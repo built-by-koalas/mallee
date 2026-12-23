@@ -253,7 +253,8 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let who = view::one_row(vec![view::agent_mark(&s.agent), Span::styled(format!("◆{}", view::CLEAR), Style::new().fg(Color::Yellow)),
         Span::styled(format!("{} asks · {}, sub of {}{host}", s.name, s.agent, app.agent_name()), view::grey())], inner);
     // what a stream asks is answered in it; a sub on another machine has its pane here
-    let terminal = |q: &sub::Question| q.request.is_none() && crate::asks::unread(&s.agent, &q.asks);
+    // (nor claude's yes to a plan, whose words are in its own thread)
+    let terminal = |q: &sub::Question| q.request.is_none() && crate::asks::unread(&s.agent, &q.asks) || mallee::plan::claudes(&s.agent, &q.asks);
     // ticks, several questions together and words of your own are answered in its own thread, and where there is no room to read it
     let quick = question.filter(|q| q.verified() && q.asks.ticked.is_empty() && q.asks.tabs.is_empty() && !terminal(q) && inner >= 13);
     let picked = pane.zip(quick).and_then(|(p, q)| app.sub_answer.get(&p.id).filter(|(asked, _)| *asked == q.key()).map(|(_, n)| *n));
@@ -1104,6 +1105,24 @@ while True:
             // first drawn with something over it: a click on what is left of its Send opens the sub's thread
             let overs: [(&str, fn(&mut App)); 2] = [("the agents' panel", |a| a.overlay = crate::Overlay::Subs), ("a long note", |a| a.session.note = "one\ntwo\nthree".into())];
             for (name, over) in overs { assert_eq!(under(&over, "rm -rf ~", 1, 60).1, "tab", "{name}"); }
+        });
+    }
+
+    #[test]
+    fn a_claude_subs_plan_is_answered_in_its_own_thread() {
+        crate::plan_comments::alone("subs::tests::a_claude_subs_plan_is_answered_in_its_own_thread", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = sub::Question { asks: crate::plan_comments::claudes_plan(), request: None, custom: false };
+            let (pane, tab) = running("docs", "asks", "");
+            app.sidebar.panes = vec![mux::Pane { parent: app.session.pane(), agent: "claude".into(), ..pane }];
+            app.session.tabs = vec![sub::Tab { question: Some(question.clone()), agent: "claude".into(), ..tab.unwrap() }];
+            app.sub_answer.insert("%docs".into(), (question.key(), 1));
+            app.sub_card = Some(("%docs".into(), question.key()));
+            (app.cols, app.reading) = (80, 74);
+            app.layout_thread();
+            let thread = view::plain(&app.shown).join("\n");
+            assert!(thread.contains("Open docs to answer"), "{thread}");
+            assert!(!app.folds.iter().any(|(_, k)| k.starts_with("pick|") || k.starts_with("send|")), "{:?}", app.folds);
         });
     }
 

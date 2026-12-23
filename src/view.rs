@@ -372,8 +372,18 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
     let there = app.there();
     app.question.bare.set(there.is_some());
     let Some(no) = there else {
-        let rows = question_body(&app.question, a, app.session.own_key(), w, notes, room);
+        // claude's plan over its question, in the words of its call: its file can be another by now. Only drawn, for the
+        // question is known by what its screen says
+        let plan = app.session.plan_question().flatten().map(|plan| crate::types::Asks { text: format!("{}\n\n{}", plan.trim(), a.text), ..a.clone() });
+        let mut rows = question_body(&app.question, plan.as_ref().unwrap_or(a), app.session.own_key(), w, notes, room);
         let text = question_text(&rows);
+        if plan.is_some() {
+            let asked = question_text(&question_body(&app.question, a, app.session.own_key(), w, notes, room));
+            for (line, _) in &mut rows[..text.saturating_sub(asked)] {
+                line.style = line.style.remove_modifier(Modifier::BOLD);
+                for span in &mut line.spans { span.style = span.style.remove_modifier(Modifier::BOLD); }
+            }
+        }
         return (rows, text);
     };
     let agent = &app.session.agent;
@@ -381,7 +391,8 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
     if no.is_some() { card.options.push("Don't run it".into()); }
     let mut rows = question_body(&app.question, &card, None, w, crate::tui::Notes::All, room);
     let text = question_text(&rows);
-    let why = fit(&crate::asks::elsewhere(agent, a), w as usize, "").into_iter().map(|l| (Line::styled(l, Style::new().fg(Color::Yellow)), None));
+    let why = if app.session.plan_question() == Some(None) { format!("{agent}'s plan can't be read here yet. Open this conversation in Terminal to answer.") } else { crate::asks::elsewhere(agent, a) };
+    let why = fit(&why, w as usize, "").into_iter().map(|l| (Line::styled(l, Style::new().fg(Color::Yellow)), None));
     rows.splice(text + 1..text + 1, why.chain([(Line::default(), None)]).collect::<Vec<_>>());
     (rows, text)
 }
@@ -427,7 +438,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     let (win, max) = if pinned { (win, text - win) } else { (room, rows.len().saturating_sub(room)) };
     let was = covered(app, frame.area().width).then(|| (q.shown.borrow().clone(), q.read.get(), q.whole.get()));
     // read so far: as it is laid out now, and of this question
-    if q.shown.borrow().as_ref().is_none_or(|(pane, was, _)| *pane != app.session.pane() || !crate::asks::same_content(was, a)) {
+    let plan = app.session.plan_question().flatten();
+    if q.shown.borrow().as_ref().is_none_or(|(pane, was, _)| *pane != app.session.pane() || !crate::asks::same_content(was, a)) || q.plan.borrow().as_deref() != plan {
         q.whole.set(false);
         q.read.set((w, 0));
         q.offset.set(0);
@@ -436,6 +448,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         q.read.set((w, 0));
         q.offset.set(0);
     }
+    if was.is_none() { *q.plan.borrow_mut() = plan.map(String::from); }
     q.page.set(if pinned { win - 1 } else { 4 });
     let mut skip = q.offset.get().min(max);
     let pick = q.pick.map_or(if there.is_some() { 1 } else { a.selected.max(1) }, |i| i as u64 + 1);
@@ -1960,11 +1973,6 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 flush(&mut folded, &mut out);
                 let what = if t.name.is_empty() { "Tool" } else { &t.name };
                 out.push(Line::styled(format!("? {what} requested · awaiting approval"), Style::new().fg(Color::Yellow)));
-                // a plan in the words of the call, over the card that asks for its yes: its file can be another by now
-                if let Some(plan) = &t.plan {
-                    out.push(Line::default());
-                    reply_lines(style, plan, width, &mut out);
-                }
                 continue;
             }
         }
@@ -5515,7 +5523,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
     });
     let marks = in_hand.is_some_and(|r| app.marks_first(r));
     // (one from another machine comes without its choices where only a terminal answers it: InboxPreview::read)
-    let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref().filter(|a| r.machine != "local" || !crate::asks::unread(&r.agent, a)))
+    let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref().filter(|a| (r.machine != "local" || !crate::asks::unread(&r.agent, a)) && !mallee::plan::claudes(&r.agent, a)))
         .filter(|a| a.tabs.is_empty() && a.ticked.is_empty() && (1..=9).contains(&a.options.len()))
         .map(|a| {
             let q = crate::Question { pick: preview.map(|n| n as usize - 1), ..Default::default() };
@@ -5597,7 +5605,9 @@ fn dashboard(app: &App, frame: &mut Frame) {
             if let Some(q) = app.queued.iter().find(|q| q.target == r.target) {
                 body.push(Line::styled(cut(&format!("{}: {}", if q.telling == crate::Telling::Look { "yours to send again or not" } else { "next" }, q.words), inner), dim()));
             }
-            if !app.layout.questions.preview() && app.auto.contains(&r.target) {
+            // (claude's plan isn't: it waits for you)
+            let plan = d.and_then(|d| d.asks.as_ref()).is_some_and(|a| mallee::plan::claudes(&r.agent, a));
+            if !app.layout.questions.preview() && app.auto.contains(&r.target) && !plan {
                 body.push(Line::styled("answered yes without you  (/auto stops it)", dim()));
             }
             // something said: set apart by a line over and under; nothing: the foot alone, right under the row

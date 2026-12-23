@@ -2562,29 +2562,97 @@ fn help_and_status_line_name_the_keys_that_work() {
     });
 }
 
+/// claude's question about its plan, as its screen has it: the plan itself isn't in it.
+pub(super) fn claudes_plan() -> Asks {
+    Asks { prompt: Some("plan".into()), text: "Would you like to proceed?".into(), options: ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).into(),
+        selected: 1, numbered: true, ..Default::default() }
+}
+
+/// claude at that question, its call with these words, and a file that says another thing by now.
+fn at_its_plan(app: &mut App, call: Option<&str>) {
+    let file = std::env::current_dir().unwrap().canonicalize().unwrap().join("p.md");
+    std::fs::write(&file, "# Beds\n\nBurn the shed").unwrap();
+    app.session.agent = "claude".into();
+    app.session.conv = Some(mallee::readers::Conversation { agent: "claude", id: "c".into(), file: file.with_file_name("t.jsonl"), ..Default::default() });
+    app.session.live.clear();
+    if let Some(plan) = call {
+        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), file: file.display().to_string(), plan: Some(plan.into()), ..Default::default() }));
+    }
+    app.session.state.asks = Some(claudes_plan());
+    app.session.take(Msg::Recapped);
+    app.question.given = true;
+}
+
 /// The refusal of a Start sends people to claude's own question: over it stand the words it asks about, never its file's.
 #[test]
 fn claudes_question_about_its_plan_stands_under_the_words_of_its_call() {
     alone("claudes_question_about_its_plan_stands_under_the_words_of_its_call", || {
         let (mut app, _tx) = app();
-        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-card-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("p.md");
-        std::fs::write(&file, "# Beds\n\nBurn the shed").unwrap();
-        app.session.agent = "claude".into();
-        app.session.conv = Some(mallee::readers::Conversation { agent: "claude", id: "c".into(), file: dir.join("t.jsonl"), ..Default::default() });
-        app.session.live.clear();
-        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), file: file.display().to_string(), plan: Some("# Beds\n\nDig the bed".into()), ..Default::default() }));
-        app.session.state.asks = Some(Asks { text: "Would you like to proceed?".into(), options: ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).into(), numbered: true, ..Default::default() });
-        app.session.take(Msg::Recapped);
-        // beside it from 100 columns on, and in the thread at any width
+        at_its_plan(&mut app, Some("# Beds\n\nDig the bed"));
+        // beside it from 100 columns on, and in its card at any width
         assert_eq!(app.session.plan_and_text().unwrap().1, "# Beds\n\nDig the bed");
-        for cols in [80, 140] {
-            (app.cols, app.reading) = (cols, 60);
-            app.layout_thread();
-            let thread = view::plain(&app.shown).join("\n");
-            assert!(thread.contains("awaiting approval") && thread.contains("Dig the bed") && !thread.contains("Burn"), "{cols}: {thread}");
+        let card = screen(&mut app).join("\n");
+        assert!(["Dig the bed", "Would you like to proceed?", "1  Yes, and use auto mode", "3  Tell Claude what to change"].iter().all(|w| card.contains(w)) && !card.contains("Burn"), "{card}");
+        // another plan than the one drawn takes no yes
+        app.session.live.get_mut(&1).unwrap().plan = Some("# Beds\n\nDig two".into());
+        app.answer(2);
+        assert!(!app.question.sending && app.question.error.is_some());
+        screen(&mut app);
+        app.answer(2);
+        assert!(app.question.sending, "{:?}", app.question.error);
+    });
+}
+
+#[test]
+fn a_yes_to_a_long_plan_waits_until_all_of_it_was_on_the_screen() {
+    alone("a_yes_to_a_long_plan_waits_until_all_of_it_was_on_the_screen", || {
+        let (mut app, _tx) = app();
+        let plan: Vec<String> = (1..=60).map(|n| format!("- step-{n:02}")).collect();
+        at_its_plan(&mut app, Some(&plan.join("\n")));
+        let has = |rows: &[String], words: &str| rows.iter().any(|r| r.contains(words));
+        let choices = |rows: &[String]| ["1  Yes, and use auto mode", "2  Yes, manually approve edits", "3  Tell Claude what to change"].iter().all(|w| has(rows, w));
+        let first = screen(&mut app);
+        assert!(choices(&first) && has(&first, "step-01") && !has(&first, "step-60"), "{first:#?}");
+        app.answer(2);
+        assert!(!app.question.sending && app.question.error.is_some());
+        let mut seen = first;
+        for _ in 0..40 {
+            if app.question.whole.get() { break; }
+            app.question_key(KeyCode::PageDown);
+            let now = screen(&mut app);
+            assert!(choices(&now), "{now:#?}");
+            seen.extend(now);
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        for n in 1..=60 { assert!(has(&seen, &format!("step-{n:02}")), "step {n} was never shown"); }
+        // the question itself is at the end, and back at its beginning the plan is still read
+        assert!(has(&seen, "Would you like to proceed?"));
+        for _ in 0..40 { app.question_key(KeyCode::PageUp); }
+        assert!(has(&screen(&mut app), "step-01"));
+        app.answer(2);
+        assert!(app.question.sending, "{:?}", app.question.error);
+    });
+}
+
+#[test]
+fn a_plan_that_cant_be_read_yet_gets_no_yes() {
+    alone("a_plan_that_cant_be_read_yet_gets_no_yes", || {
+        let (mut app, _tx) = app();
+        at_its_plan(&mut app, None);
+        app.goes_on();
+        let card = screen(&mut app).join("\n");
+        assert!(card.contains("claude's plan can't be read here yet") && card.contains("Answer in Terminal") && !card.contains("Yes,"), "{card}");
+        types(&mut app, "12\n");
+        assert!(!app.question.sending);
+        // it comes: a click or an Enter meant for the row before is no yes, drawn anew or not
+        let call = Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), plan: Some("Dig the bed".into()), ..Default::default() };
+        app.session.live.insert(1, Box::new(call));
+        app.answer(1);
+        assert!(!app.question.sending);
+        app.goes_on();
+        screen(&mut app);
+        app.submit_question();
+        assert!(!app.question.sending, "nothing is chosen in it yet");
+        app.answer(2);
+        assert!(app.question.sending, "{:?}", app.question.error);
     });
 }

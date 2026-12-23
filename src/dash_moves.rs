@@ -403,3 +403,45 @@ fn a_question_that_came_under_help_is_not_answered_in_the_inbox() {
         assert_eq!(sent(&app), ["near"]);
     });
 }
+
+/// Its words aren't in the row: a yes to claude's plan is given in its thread.
+#[test]
+fn claudes_plan_takes_no_yes_from_its_row() {
+    alone("claudes_plan_takes_no_yes_from_its_row", || {
+        let (mut app, tx) = dashboard();
+        let key = inbox_key("local", "/w/side", "%1");
+        let plan = Detail { pane: "%1".into(), asks: Some(super::plan_comments::claudes_plan()), ..Default::default() };
+        hear(&mut app, &tx, Msg::Details([(key.clone(), plan)].into()));
+        for (w, h) in [(140, 40), (80, 24)] {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| super::view::draw(&mut app, f)).unwrap();
+            assert!(!t.backend().to_string().contains("manually approve edits"), "{w}");
+        }
+        // with /auto on it waits all the same, and its row says no other thing
+        let row = app.dash_rows().into_iter().find(|r| r.key == key).unwrap();
+        app.hold(Some(&row));
+        app.auto.push(row.target);
+        app.auto_answer();
+        let mut t = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        t.draw(|f| super::view::draw(&mut app, f)).unwrap();
+        let screen = t.backend().to_string();
+        assert!(screen.contains("Open conversation to review and answer") && !screen.contains("answered yes without you"), "{screen}");
+        for n in 1..=3 { assert!(app.answer_row(&key, n).unwrap_err().contains("Open this conversation"), "{n}"); }
+        assert!(sent(&app).is_empty());
+    });
+}
+
+/// On a line of its own: after the other sentence it is past the edge at 80 columns.
+#[test]
+fn auto_says_whole_that_claudes_plans_still_wait() {
+    alone("auto_says_whole_that_claudes_plans_still_wait", || {
+        let (mut app, _tx) = dashboard();
+        app.dash = false;
+        app.place_command("auto side", &["auto", "side"]);
+        assert_eq!(app.auto, ["side"]);
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| super::view::draw(&mut app, f)).unwrap();
+        let screen = t.backend().to_string();
+        assert!(screen.contains("side is answered yes without you") && screen.contains("Plans from claude still wait for you."), "{screen}");
+    });
+}

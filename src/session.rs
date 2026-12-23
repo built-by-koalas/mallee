@@ -1282,6 +1282,13 @@ impl Session {
         read.as_ref().and_then(|(_, p)| p.clone())
     }
 
+    /// While claude asks about its plan: the words of the call it asks for, `Some(None)` where that isn't in the transcript yet.
+    pub fn plan_question(&self) -> Option<Option<&str>> {
+        self.state.asks.as_ref().filter(|a| crate::plan::claudes(self.runs(), a))?;
+        let call = self.live.values().rev().take_while(|t| t.kind != "asked").find(|t| t.name == "ExitPlanMode");
+        Some(call.filter(|t| matches!(t.status.as_str(), "" | "running")).and_then(|t| t.plan.as_deref()))
+    }
+
     fn plan_now(&self) -> Option<crate::plan::Plan> {
         let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(std::path::Path::new(""));
         crate::plan::waiting(&self.agent, file, self.live.values().map(Box::as_ref)).map(|p| self.no_box(p))
