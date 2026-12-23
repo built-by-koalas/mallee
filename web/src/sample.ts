@@ -789,7 +789,7 @@ class Host {
     const version = other ? "v2" : "v1";
     if (method === "plan") {
       Reflect.set(globalThis, "planReads", (Number(Reflect.get(globalThis, "planReads")) || 0) + 1);
-      const all = ["1. Add the rows first", "2. Round the total", "3. Mend the test in `till.test.ts`", ...(other ? ["4. Say it in the notes"] : []), ...(thread === "shed" ? Array.from({ length: 60 }, (_, i) => `${i + 4}. Look at shelf ${i + 1}`) : [])];
+      const all = ["1. Add the rows first", "2. Round the total", "3. Mend the test in `till.test.ts`", ...(other ? ["4. Say it in the notes"] : []), ...(thread === "labels" ? Array.from({ length: 60 }, (_, i) => `${i + 4}. Look at shelf ${i + 1}`) : [])];
       return { result: { version, agent: "claude", started: this.begun.has(thread), title: "Round once", markdown: `# Round once\n\n${all.join("\n")}`, steps: all.map((line, i) => ({ n: i + 1, line, text: line.replace(/^\d+\. /, "") })) } };
     }
     const came: unknown[] = Reflect.get(globalThis, "answers") ?? [];

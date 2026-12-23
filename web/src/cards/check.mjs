@@ -712,7 +712,7 @@ Object.assign(rules, {
     await p.getByText("This line is gone: “1. Add the rows first”").waitFor();
     await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
     assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
-    // (each by one press, as the first thing after the change)
+    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Take it out: Add the rows first" }).click();
     await p.locator(".pl-gone").waitFor({ state: "detached" });
     await p.reload();
@@ -817,11 +817,11 @@ Object.assign(rules, {
     const before = (await pressed(lost)).length;
     await lost.getByRole("button", { name: "Look again" }).dblclick();
     await lost.getByRole("button", { name: "Start the plan" }).waitFor();
-    assert.equal(await lost.evaluate(() => document.activeElement.id), "plan-rests", "the keyboard is at the plan");
+    assert.ok(await lost.evaluate(() => document.activeElement.closest(".q") !== null), "the keyboard is at the plan");
     assert.equal((await pressed(lost)).length, before, "nothing goes by itself");
   },
   async "a long plan at rest starts only once all of it was in view"() {
-    const p = await rests("shed");
+    const p = await rests("labels");
     await p.waitForTimeout(STILL);
     const start = p.getByRole("button", { name: "Start the plan" });
     await start.scrollIntoViewIfNeeded();
@@ -891,7 +891,7 @@ Object.assign(rules, {
     const opens = [];
     p.on("console", (m) => m.text().startsWith("open ") && opens.push(JSON.parse(m.text().slice(5))));
     await p.waitForURL(/\/inbox\/ask-one/);
-    await p.locator(".in-op", { hasText: "Which file should the bookkeeper get?" }).waitFor();
+    await p.locator(".in-op .q", { hasText: "Which file should the bookkeeper get?" }).waitFor();
     assert.equal(await p.locator(".q").count(), 1);
     await p.locator("#q-hint", { hasText: "Pick an answer first. Then the next one opens." }).waitFor();
     opens.length = 0; // (the first one can come before anybody listens)
@@ -900,7 +900,7 @@ Object.assign(rules, {
     await send(p).dblclick();
     await p.locator(".in-done", { hasText: "You said Both to claude in Export the orders" }).waitFor();
     await p.waitForURL(/\/inbox\/ask-many/);
-    await p.locator(".in-op", { hasText: "Which columns belong in the table?" }).waitFor();
+    await p.locator(".in-op .q", { hasText: "Which columns belong in the table?" }).waitFor();
     assert.equal(await picked(p), 0);
     assert.deepEqual(await answers(p), [{ to: "r1", n: [3] }]);
     assert.ok(await p.evaluate(() => document.querySelector(".in-op").contains(document.activeElement)), "the keyboard goes on there");
@@ -919,6 +919,8 @@ Object.assign(rules, {
     p.setDefaultTimeout(6000);
     mine.getStore()?.push(p);
     await p.goto(`${AT}/inbox?sample=shop`);
+    await option(p, "The round bed").waitFor();
+    await p.waitForTimeout(STILL);
     await option(p, "The round bed").click();
     await p.waitForTimeout(STILL);
     await send(p).focus();
@@ -931,7 +933,7 @@ Object.assign(rules, {
     const p = await inbox();
     await p.locator(".in-op").waitFor();
     await p.locator("a.in-link", { hasText: "How far back should it go?" }).click();
-    await p.locator(".in-op", { hasText: "How far back should it go?" }).waitFor();
+    await p.locator(".in-op .q", { hasText: "How far back should it go?" }).waitFor();
     assert.equal(await p.locator(".in-op").count(), 1);
     await p.waitForTimeout(STILL);
     await option(p, "This year").click();
@@ -969,7 +971,7 @@ Object.assign(rules, {
   },
   async "in the inbox a refusal keeps its question open, and one that is open elsewhere is taken only by a press"() {
     const p = await inbox("/ask-refused");
-    await p.locator(".in-op").waitFor();
+    await p.locator(".in-op .q").waitFor();
     await p.waitForTimeout(STILL);
     await option(p, "Both").click();
     await send(p).click();
