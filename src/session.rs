@@ -1774,7 +1774,7 @@ pub struct Session {
     pub(crate) passing: bool,
     /// model and effort for the agent of the conversation taken up next, and for no agent that runs already
     pub(crate) wakes_on: Option<(String, String)>,
-    /// what the one being started again on its conversation is started on: the ended pane that says so, and the model and effort, or why
+    /// what the one being started again on its conversation is started on: that conversation, and the model and effort, or why
     /// they aren't sent. Set anew at each such start
     woken: Option<(String, Result<(String, String), String>)>,
     /// the model and effort shown as the agent ended: others by now were picked since
@@ -4455,7 +4455,7 @@ impl Session {
         let pane = match result {
             Ok(pane) => pane,
             Err(e) => {
-                if let Some((ended, Ok(_))) = &woken && !ended.is_empty() { crate::switching::unchosen(ended); }
+                if let Some((conv, Ok(_))) = &woken && !conv.is_empty() { crate::switching::unchosen(conv); }
                 // the next message goes to the conversation that is here: its agent is the one shown
                 if s.replaces.is_some() || self.conv.is_some() { self.agent = self.target().agent; }
                 if let Some((_, model, effort)) = was.filter(|(agent, ..)| *agent == self.agent) { (self.model, self.effort) = (model, effort); }

@@ -48,7 +48,8 @@ pub fn set(list: &str, id: &str, on: bool) -> Result<Vec<String>, String> {
 
 /// A value a thread, one "id\tvalue" a line, in ~/.config/mallee/<list>: "sections" (its section's
 /// name; a project's sections are ordered as they first appear), "hidden" (when it was last
-/// active, hidden until it replies), "names" (what you renamed it to), "sidebar" (list options).
+/// active, hidden until it replies), "names" (what you renamed it to), "chosen" (the model and effort
+/// you chose for it, see `switching`), "sidebar" (list options).
 pub fn values(list: &str) -> Vec<(String, String)> {
     pairs(&ids(list))
 }

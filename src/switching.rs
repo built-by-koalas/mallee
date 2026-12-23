@@ -192,8 +192,9 @@ pub(crate) fn names(new: &str, model: &str, effort: &str, browser: Option<bool>)
     if let Some(browser) = browser { mux::tag(new, "handed", if browser { "browser" } else { "1" }); }
 }
 
-/// What the person chose through mallee, on the pane of the agent it was given to: an ended one is started again on it. What the
-/// pane says it runs on isn't enough: an agent that starts a helper names that too. The model was typed `at`, the effort `effort_at`.
+/// What the person chose for a thread through mallee, kept with the thread (`kept::values`), so also once its pane is gone: an ended
+/// agent is started again on it. What the pane says it runs on isn't enough: an agent that starts a helper names that too. The model
+/// was typed `at`, the effort `effort_at`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Chosen { agent: String, conv: String, model: String, effort: String, at: i64, effort_at: i64 }
 
@@ -203,11 +204,14 @@ const CHOSEN: &str = "chosen";
 pub(crate) fn chosen(pane: &str, agent: &str, conv: &str, model: &str, effort: &str, alone: bool) {
     let at = crate::session::now();
     let new = Chosen { agent: agent.into(), conv: conv.into(), model: model.into(), effort: effort.into(), at, effort_at: at };
-    let had = || serde_json::from_str(&mux::tagged(pane, CHOSEN)).ok();
-    match (if alone { effort_alone(new, had()) } else { Some(new) }).filter(|c| !c.conv.is_empty() && !c.model.is_empty()).map(|c| serde_json::to_string(&c)) {
-        Some(Ok(said)) => mux::tag(pane, CHOSEN, &said),
-        _ => mux::untag(pane, CHOSEN),
-    }
+    // (kept where the agent runs, and one on another machine has its conversation there)
+    if conv.is_empty() || !mux::tagged(pane, "ssh").is_empty() { return; }
+    let new = if alone { effort_alone(new, last_chosen(agent, conv)) } else { Some(new) };
+    keep_chosen(conv, new.filter(|c| !c.model.is_empty()).and_then(|c| serde_json::to_string(&c).ok()));
+}
+
+fn keep_chosen(conv: &str, said: Option<String>) {
+    if let Err(e) = crate::kept::set_value(CHOSEN, conv, said.as_deref()) { crate::session::log(format!("the chosen model isn't kept: {e}")); }
 }
 
 /// The model stays the one chosen before, from when it was. Where none was, or another one, nothing is known to be chosen.
@@ -217,25 +221,25 @@ fn effort_alone(new: Chosen, had: Option<Chosen>) -> Option<Chosen> {
 }
 
 /// Started with it, the agent didn't come up: the next try names nothing.
-pub(crate) fn unchosen(pane: &str) { mux::untag(pane, CHOSEN); }
+pub(crate) fn unchosen(conv: &str) { keep_chosen(conv, None); }
 
-/// An ended agent's pane, and the model and effort to start it on again; or why what was chosen isn't sent. None: nothing was chosen
-/// there, or it isn't sure that this still holds.
+/// An ended agent's conversation, and the model and effort to start it on again; or why what was chosen isn't sent. None: nothing was
+/// chosen for it, or it isn't sure that this still holds.
 pub(crate) fn again_on(conv: &readers::Conversation) -> Option<(String, Result<(String, String), String>)> {
-    let (pane, c) = last_chosen(&mux::all_panes(), conv, |pane| mux::tagged(pane, CHOSEN))?;
+    let c = last_chosen(conv.agent, &conv.id)?;
     let (model, effort) = holds(&c, &readers::read_end(conv, 256 * 1024))?;
     // (as one newly chosen, by the lists mallee has: no agent is run for them)
     let agents = agents::known();
     let started = crate::models::may_start_session(&agents, conv.agent, &model, &effort, None, None);
-    Some((pane, offered(&agents, conv.agent, &model, &effort, started)))
+    Some((conv.id.clone(), offered(&agents, conv.agent, &model, &effort, started)))
 }
 
-/// The one that had this conversation last, if the person chose something there.
-fn last_chosen(panes: &[mux::Pane], conv: &readers::Conversation, said: impl Fn(&str) -> String) -> Option<(String, Chosen)> {
-    let p = panes.iter().filter(|p| p.agent == conv.agent && p.alive == Some(false) && p.ssh.is_empty() && p.conversation() == conv.id)
-        .max_by_key(|p| p.id.trim_start_matches('%').parse::<u64>().ok())?;
-    let c: Chosen = serde_json::from_str(&said(&p.id)).ok()?;
-    (c.agent == conv.agent && c.conv == conv.id).then(|| (p.id.clone(), c))
+/// What the person chose for this very conversation last. One forked from it, or handed over, has an id of its own, and nothing here.
+fn last_chosen(agent: &str, conv: &str) -> Option<Chosen> { of(&crate::kept::values(CHOSEN), agent, conv) }
+
+fn of(kept: &[(String, String)], agent: &str, conv: &str) -> Option<Chosen> {
+    let (_, said) = kept.iter().find(|(id, _)| id == conv)?;
+    serde_json::from_str(said).ok().filter(|c: &Chosen| c.agent == agent && c.conv == conv)
 }
 
 /// What of it holds, by what the conversation says since: another model's reply takes all of it back, and so does another name typed
@@ -880,22 +884,14 @@ mod tests {
 
     fn opus(effort: &str) -> Chosen { Chosen { agent: "claude".into(), conv: "c1".into(), model: "opus".into(), effort: effort.into(), at: 100, effort_at: 100 } }
 
-    /// Only what the person chose on the pane that had this very conversation last.
     #[test]
     fn an_ended_agent_is_started_again_only_on_what_was_chosen_for_it() {
-        let conv = readers::Conversation { agent: "claude", id: "c1".into(), ..Default::default() };
-        let pane = |id: &str, alive: bool| mux::Pane { id: id.into(), agent: "claude".into(), conv: "c1".into(), alive: Some(alive), model: "opus".into(), effort: "high".into(), model_at: 100, ..Default::default() };
-        let said = |c: &Chosen| serde_json::to_string(c).unwrap();
-        let on = |panes: &[mux::Pane], label: String| last_chosen(panes, &conv, |id| if id == "%9" { label.clone() } else { String::new() });
-        assert_eq!(on(&[pane("%9", false)], said(&opus("high"))), Some(("%9".into(), opus("high"))));
-        // what an agent named as it started this helper; the label of another conversation, or of another agent
-        assert_eq!(on(&[pane("%9", false)], String::new()), None);
-        assert_eq!(on(&[pane("%9", false)], said(&Chosen { conv: "c2".into(), ..opus("high") })), None);
-        assert_eq!(on(&[pane("%9", false)], said(&Chosen { agent: "codex".into(), ..opus("high") })), None);
-        assert_eq!(on(&[mux::Pane { conv: "c2".into(), ..pane("%9", false) }], said(&opus("high"))), None);
-        // one that runs, and one that had the conversation since, with nothing chosen
-        assert_eq!(on(&[pane("%9", true)], said(&opus("high"))), None);
-        assert_eq!(on(&[pane("%10", false), pane("%9", false)], said(&opus("high"))), None);
+        let on = |c: &Chosen| of(&[("c0".into(), "{}".into()), ("c1".into(), serde_json::to_string(c).unwrap())], "claude", "c1");
+        assert_eq!(on(&opus("high")), Some(opus("high")));
+        // another conversation's, or another agent's; nothing, and what can't be read
+        for other in [Chosen { conv: "c2".into(), ..opus("high") }, Chosen { agent: "codex".into(), ..opus("high") }] { assert_eq!(on(&other), None); }
+        assert_eq!(of(&[], "claude", "c1"), None);
+        assert_eq!(of(&[("c1".into(), "{}".into())], "claude", "c1"), None);
     }
 
     #[test]
