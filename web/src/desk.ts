@@ -1248,10 +1248,11 @@ export class Desk {
     if (open.asked || open.refused) return;
     if (this.kept(thread).sent.length > 0) this.arrived(open);
     const { began, queue } = this.kept(thread);
-    // (mallee looks at its agent itself before it types one that waits)
-    if (began !== undefined && open.entries?.some((e) => !e.before && e.turn.n > began && e.turn.kind === "said")) this.set(thread, { worked: true, began: undefined });
+    // (mallee looks at its agent itself before it types one that waits. The Stop before it can still be told, its reply come: that
+    // counts once it is told no more, which takes something sent or its agent at work)
+    if (began !== undefined && !state?.interrupted && open.entries?.some((e) => !e.before && e.turn.n > began && e.turn.kind === "said")) this.set(thread, { worked: true, began: undefined });
     const { worked } = this.kept(thread);
-    if (failed || state?.interrupted) (worked || began !== undefined) && this.set(thread, { worked: false, began: undefined });
+    if (failed || state?.interrupted) (worked || (failed && began !== undefined)) && this.set(thread, { worked: false, ...(failed && { began: undefined }) });
     else if (state?.busy && !worked) this.set(thread, { worked: true });
     else if (worked && queue.length > 0 && !this.pausing.has(this.at(thread)) && rests(open)) void this.next(open, false);
   }
