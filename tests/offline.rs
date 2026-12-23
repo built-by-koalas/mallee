@@ -27,10 +27,10 @@ case "$*" in
     *) echo '{"type":"result","result":"ok"}' ;; esac
   done ;;
 *) while :; do
-    stty -echo; printf '\033[2J\033[H──────────\n❯ \n──────────\n? for shortcuts\n'
+    printf '\033[2J\033[H──────────\n❯ \n──────────\n? for shortcuts\n'
     read -r l || exit; echo "$l" >> "$HOME/heard"
     case "$l" in ask) one=Basic ;; "ask yes") one=Yes ;; *) continue ;; esac
-    stty echo; printf '\033[2J\033[HWhich size?\n❯ 1. '$one'\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
+    printf '\033[2J\033[HWhich size?\n❯ 1. '$one'\n  2. All\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
     read -r l || exit; echo "picked $l" >> "$HOME/heard"
   done ;;
 esac

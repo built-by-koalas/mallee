@@ -50,7 +50,6 @@ cd "$HOME" && exec sh -c "$*"
 printf '%s\n' "$*" >> "$HOME/argv"
 (pwd; git rev-parse HEAD; git branch --show-current; while [ $# -gt 1 ]; do [ "$1" = --session-id ] && echo "$2"; shift; done) > "$HOME/ran.tmp"
 mv "$HOME/ran.tmp" "$HOME/ran"
-stty -echo
 if [ -f "$HOME/asks" ]; then
     printf 'Do you trust this folder?\n❯ 1. Yes\n  2. No\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
     read -r l; echo "picked $l" >> "$HOME/told"

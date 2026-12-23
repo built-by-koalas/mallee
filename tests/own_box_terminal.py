@@ -1,0 +1,199 @@
+"""Words of the person's half written in the agent's OWN box: what mallee is given to say, in its window or in the browser, at rest or at
+work, is never put behind them. (koala, 23 December: where the box can't be read for sure nothing is typed, for every agent.) And with
+nothing in the box all of it goes, once. Scripted agents: python3 tests/own_box_terminal.py <mallee> --browser=chromium [scene …]"""
+import time
+from contextlib import nullcontext
+from typing import Callable
+
+from playwright.sync_api import Browser
+
+from phone_home import mux
+from tui_terminal import Terminal, ends_cleanly
+import web_beside
+from web_harness import Mallee, Window, main, window
+from web_long import begins_in_terminal, once
+from web_pages import with_mallee
+from switch_terminal import RESTARTED, SWITCHED, TYPED, all_told, changed, feet, foot, got, launched, screen, sends, switching, told_just, whole, writes
+
+# Forms of the box, each a file in the home. pi from 0.85.0 on has its spinner in the upper edge (custom-editor.ts, renderTopBorder): two
+# dashes, the spinner, "Working", and dashes up to the width of the lower one. codex (0.180.0, chat_composer.rs) fills its box with a colour
+# and draws no edges where it knows the terminal's own ("filled"): a bold sign, and with nothing in it a dim hint. At effort "ultra" the sign
+# is another, with edges and without. A long draft can be scrolled up to an empty row of it, with a dim arrow at that row's edge ("scrolled").
+# "strange": edges that mallee has never seen, as after an update. A sent message has codex's "›" at every effort, and an empty row over and
+# under it. (KNOWN in 0.4.7, as in 0.4.6: at "ultra", filled and at work, one of several rows is taken for a question. thread-look's f9039e74.)
+FORMS = {**{agent: (agent, ()) for agent in RESTARTED + TYPED}, "pi_edge": ("pi", ("edge",)), "pi_edge_80": ("pi", ("edge", "narrow")), "pi_hooked": ("pi", ("hooked",)), "pi_edge_hooked": ("pi", ("edge", "hooked")),
+         "codex_filled": ("codex", ("filled",)), "codex_filled_hooked": ("codex", ("filled", "hooked")),
+         "codex_ultra": ("codex", ("ultra", "hooked")), "codex_ultra_filled": ("codex", ("ultra", "filled", "hooked")),
+         "codex_scrolled": ("codex", ("scrolled", "filled", "hooked")), "codex_ultra_scrolled": ("codex", ("scrolled", "ultra", "filled", "hooked")),
+         **{f"strange_{agent}": (agent, ("strange",)) for agent in RESTARTED + TYPED}, "strange_codex_hooked": ("codex", ("hooked", "strange")),
+         "strange_pi_hooked": ("pi", ("hooked", "strange"))}
+BOXES = changed(SWITCHED,
+    ('[*shown[-14:], "", ', '[*(row for said in shown[-14:] for row in (["", said, ""] if agent == "codex" and said.startswith("›") else [said])), "", '),
+    ('rule, shown, box, queue, now, until, n, last = "─" * 100,', 'rule, shown, box, queue, now, until, n, last = "─" * (80 if (home / "narrow").exists() else 100),'),
+    ('    works = bool(now)\n', '''    works = bool(now)
+    over = works and not (home / "edge").exists()
+    edge = "── " + turn + " Working " + "─" * (len(rule) - 13) if works and not over else rule
+'''),
+    ('"pi": ([turn + " Working...", ""] * works, [rule, box,', '"pi": ([turn + " Working...", ""] * over, [edge, box,'),
+    ('    title = {"claude": (turn if', '''    filled, ultra, scrolled = ((home / name).exists() for name in ("filled", "ultra", "scrolled"))
+    if filled or ultra:
+        colour = "\\033[48;5;236m" * filled
+        fill = lambda words, long: colour + words + " " * (len(rule) - long) * filled + "\\033[0m" * filled
+        typed_rows = wide if box else ["\\033[2mAsk Codex to do anything\\033[0m" + colour]
+        if box and scrolled: typed_rows = [" " * 95 + "\\033[2m↑\\033[0m" + colour, *wide]
+        length = lambda row: len(re.sub("\\033[^m]*m", "", row))
+        first = fill("\\033[1m" + ("»" if ultra else "›") + "\\033[0m" + colour + " " + typed_rows[0], 2 + length(typed_rows[0]))
+        side = fill("", 0) if filled else rule
+        rows = (rows[0], [side, first, *(fill("  " + row, 2 + len(row)) for row in typed_rows[1:]), side, "  ? for shortcuts"])
+    if (home / "strange").exists(): rows = (rows[0], [row.translate(str.maketrans("─━┃│╭╮╰╯╹▀", "╌╌╎╎┌┐└┘╵╌")) for row in rows[1]])
+    title = {"claude": (turn if'''))
+
+
+def begins(m: Mallee, form: str, words: str) -> tuple[str, Terminal, str]:
+    """Its agent in that form, begun in mallee's window with these words: the agent, the window, the pane."""
+    agent, files = FORMS[form]
+    m.agent("Count the pears")
+    switching(m, agent)
+    (m.home / "bin" / agent).write_text((m.home / "bin" / agent).read_text().replace(SWITCHED, BOXES))
+    assert '(home / "strange")' in (m.home / "bin" / agent).read_text()
+    for file in files: file == "strange" or (m.home / file).touch()
+    t = begins_in_terminal(m, agent, words, stay=True)
+    if "strange" in files: (m.home / "strange").touch()   # (its first words are typed too: into a box that is known)
+    time.sleep(2 if "quick" not in words else 7)
+    return agent, t, launched(m)[0][0]
+
+
+def from_page(w: Window, words: str) -> None:
+    w.box.fill(words)
+    w.box.press("Enter")
+
+
+def unread_by_page(form: str) -> bool:
+    """codex's box in a form that mallee knows for empty by its hint alone: only the terminal's own words go there."""
+    return bool({"filled", "ultra"} & {*FORMS[form][1]})
+
+
+def why_not(form: str, page: bool, works: bool = False) -> str:
+    """What mallee says of a draft, and of a box it can't read (codex's filled one, once its hint is gone, is such a one)."""
+    # (without hooks mallee can't even tell whose conversation a codex shows in such a box, or a pi at work: the page is told that first)
+    agent, files = FORMS[form]
+    if page and "hooked" not in files and (form in ("codex_filled", "strange_codex") or agent == "pi" and works): return "Mallee can't tell"
+    if form.startswith("strange") or unread_by_page(form): return f"{agent}'s message box can't be read"
+    return "Finish or clear the draft in Terminal before sending." if page else "Unsent text in Terminal"
+
+
+def said_in_page(w: Window) -> str: return w.page.locator("body").inner_text() + w.box.input_value()
+
+
+def unread(browser: Browser, m: Mallee, form: str) -> None:
+    """A box that mallee doesn't know, and nothing in it: nothing is typed, from the window or the page; it says why, and keeps the words."""
+    agent, t, pane = begins(m, form, "Paint the gate, quick")
+    with window(browser, m) as w:
+        w.thread("Paint the gate").click()
+        sends(t, "Mow the lawn")
+        said = " ".join([*feet(t, 7), whole(t)])
+        assert why_not(form, False) in said and "Mow the lawn" in said, f"not said why, or the words are gone: {said}"
+        from_page(w, "Water the beds")
+        time.sleep(5)
+        said = said_in_page(w)
+        assert all_told(m, agent) == ["Paint the gate, quick"] and not any(words in screen(m, pane) for words in ("Mow the", "Water the")), f"typed: {got(m, agent)}\n{screen(m, pane)}"
+        assert why_not(form, True) in said and "Water the beds" in said, f"the page doesn't say why, or the words are gone:\n{said}"
+
+
+def goes(browser: Browser, m: Mallee, form: str) -> None:
+    """Nothing in its box: sent at rest from the window and the page, sent at work and queued at work: each arrives once.
+    (codex's filled box: the page couldn't read it after its paste, so it types nothing there and says so.)"""
+    agent, t, pane = begins(m, form, "Paint the gate, quick")
+    with window(browser, m) as w:
+        w.thread("Paint the gate").click()
+        said = ["Paint the gate, quick", "And the fence, quick"]
+        sends(t, said[-1])
+        told_just(m, agent, t, said)
+        time.sleep(3)
+        said.append("Water the beds")   # (this one works on)
+        if unread_by_page(form):
+            from_page(w, "Mow the lawn")
+            time.sleep(6)
+            assert why_not(form, True) in said_in_page(w) and "Mow the lawn" in said_in_page(w), f"the page doesn't say why, or the words are gone:\n{said_in_page(w)}"
+            assert all_told(m, agent) == said[:-1] and "Mow the" not in screen(m, pane), f"typed: {got(m, agent)}\n{screen(m, pane)}"
+            sends(t, said[-1])
+        else: from_page(w, said[-1])
+        told_just(m, agent, t, said)
+        said.append("Feed the hens")
+        sends(t, said[-1])
+        time.sleep(3)
+        said.append("Rake the leaves")
+        writes(t, said[-1])
+        t.keys("M-Enter")
+        time.sleep(1)
+        (m.home / "go").touch()
+        told_just(m, agent, t, said)
+
+
+def quiet(browser: Browser, m: Mallee, form: str) -> None:
+    """A turn without news for 14 s: a message queued in mallee's window waits for its end, and goes then."""
+    agent, t, _ = begins(m, form, "Paint the gate")
+    writes(t, "Mow the lawn")
+    t.keys("M-Enter")
+    end = time.monotonic() + 14
+    while time.monotonic() < end:
+        assert all_told(m, agent) == ["Paint the gate"], f"told in the middle of its turn: {got(m, agent)}\n{whole(t)}"
+        time.sleep(.3)
+    (m.home / "go").touch()
+    told_just(m, agent, t, ["Paint the gate", "Mow the lawn"])
+
+
+def draft(browser: Browser, m: Mallee, form: str, works: bool, how: str) -> None:
+    words = "Paint the gate" if works else "Paint the gate, quick"
+    agent, t, pane = begins(m, form, words)
+    with window(browser, m) if how == "page" else nullcontext() as w:
+        if w:
+            w.thread("Paint the gate").click()
+            web_beside.until(lambda: w.box.count() == 1, lambda: "no box in the page")
+        mux(m.home, "send-keys", "-t", pane, "-l", "And the f")
+        time.sleep(1.5)
+        if w: from_page(w, "Mow the lawn")
+        else:
+            writes(t, "Mow the lawn")
+            t.keys("M-Enter" if how == "queued" else "Enter")
+        said = feet(t, 13 if works else 7)
+        def safe(when: str) -> None:
+            shown = screen(m, pane)
+            assert all_told(m, agent) == [words], f"SENT with the person's words, or in its turn, {when}: {got(m, agent)}\n{shown}"
+            assert "And the fMow" not in shown, f"put behind the person's words, not sent, {when}; the window says {said[-2:]}\n{shown}"
+            assert "And the f" in shown, f"the person's words are gone, {when}\n{shown}"
+        safe("at work" if works else "at rest")
+        if works:
+            (m.home / "go").touch()
+            said += feet(t, 7)
+            safe("after its turn")
+        shown = said_in_page(w) if w else " ".join([*said, whole(t)])
+        print("      it says:", [line for line in shown.splitlines() if "Terminal" in line][-3:] if how == "page" else said[-2:], flush=True)
+        assert "Mow the lawn" in shown, f"what was not sent is gone:\n{shown}"
+        why = why_not(form, how == "page", works)
+        assert why in shown, f"not said why it wasn't sent, {why!r}: {said[-3:]}\n{shown}"
+        # finished by hand, they are theirs alone
+        mux(m.home, "send-keys", "-t", pane, "-l", "ence, quick")
+        mux(m.home, "send-keys", "-t", pane, "Enter")
+        time.sleep(7)
+        told = all_told(m, agent)
+        theirs = [words, "And the fence, quick"]
+        assert told == theirs or how == "queued" and told == [*theirs, "Mow the lawn"], f"not their own words, or not once: {told}\n{whole(t)}"
+
+
+def each(play: Callable[[Browser, Mallee, str], None], name: str, forms: tuple[str, ...]) -> dict[str, Callable[[Browser], None]]:
+    def one(form: str) -> Callable[[Browser], None]: return with_mallee(lambda browser, m: play(browser, m, form))
+    return {f"{name}_{form}": one(form) for form in forms}
+
+
+def drafted(works: bool, how: str) -> Callable[[Browser, Mallee, str], None]: return lambda browser, m, form: draft(browser, m, form, works, how)
+
+
+if __name__ == "__main__":
+    ends_cleanly()
+    known = tuple(form for form in FORMS if not form.startswith("strange") and "scrolled" not in form)   # (empty, a scrolled one is as the others)
+    scenes = each(goes, "goes", known) | each(quiet, "quiet", known)
+    scenes |= each(unread, "unread", tuple(form for form in FORMS if form.startswith("strange")))
+    for works, how in ((False, "sent"), (False, "page"), (True, "sent"), (True, "page"), (True, "queued")):
+        scenes |= each(drafted(works, how), f"draft_{'at_work' if works else 'at_rest'}_{how}", tuple(FORMS))
+    main(once(scenes))

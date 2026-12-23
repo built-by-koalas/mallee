@@ -335,7 +335,6 @@ def pictures(root):
     home, repo, _, agent = prepare(root)
     agent.write_text(r'''#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/argv"
-stty -echo
 echo "? for shortcuts"
 while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
 ''')
@@ -373,7 +372,6 @@ def late_prompt(root):
     home, repo, _, _ = prepare(root)
     agent = home / "bin/pi"
     agent.write_text(r'''#!/bin/sh
-stty -echo
 echo "loading"
 while test ! -f "$HOME/up"; do sleep .1; done
 echo "? for shortcuts"
