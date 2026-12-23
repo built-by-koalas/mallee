@@ -211,15 +211,24 @@ fi
             second.close()
         with (config / "locks" / ("input-" + pane.encode().hex())).open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            assert "error" in phone.request("say", text="racing input", prompt=True)
+            racing = phone.request("say", text="racing input", prompt=True)
         mux("set", "-p", "-t", pane, "@mallee_session", "changed")
-        assert "error" in phone.request("say", text="wrong session", prompt=True)
+        wrong = phone.request("say", text="wrong session", prompt=True)
         mux("set", "-p", "-t", pane, "@mallee_session", old)
-        assert "error" in phone.request("hand", agent="codex")
-        assert "error" in phone.request("say", text="escape\x1b", prompt=True)
+        hand = phone.request("hand", agent="codex")
+        escape = phone.request("say", text="escape\x1b", prompt=True)
+        print("Refused", racing, wrong, hand, escape)
+        assert all("error" in r for r in (racing, wrong, hand, escape))
         assert (home / (old + ".input")).read_text() == "desktop\n"
         print("PASS  second phone, overlapping input, changed conversation, handoff and control keys refused")
-        assert phone.request("say", text="phone", prompt=True).get("result") is True
+        said = phone.request("say", text="phone", prompt=True)
+        print("Said from the phone", said)
+        # The desktop's own message is some seconds old at most: until 3 are over nothing goes there from another mallee.
+        if "Another message has just gone there." in said.get("error", ""):
+            assert said["code"] == "busy" and (home / (old + ".input")).read_text() == "desktop\n"
+            time.sleep(3)
+            said = phone.request("say", text="phone", prompt=True)
+        assert said.get("result") is True, said
         phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to phone")
         desktop.expect("Reply to phone")
     finally:
