@@ -620,6 +620,108 @@ Object.assign(rules, {
       assert.equal(await p.locator(".q-plan, .q-option input:enabled, .q-send").count(), 0);
     }
   },
+  async "a line of the plan takes a comment, and comments go instead of an answer, all at once"() {
+    const p = await open("A plan to agree to");
+    const line = (text) => p.locator("[data-line]", { hasText: text });
+    const field = p.getByRole("textbox", { name: "Your comment on this line" });
+    await p.locator("#q-hint", { hasText: "Press a line of the plan to comment on it" }).waitFor();
+    assert.equal(await p.locator("[data-line]", { hasText: "Round once" }).count(), 0, "a heading takes none");
+    await line("Mend the test").click();
+    await field.fill("Say why");
+    await field.press("Escape");
+    assert.equal(await p.locator(".q-option").count(), 3, "put aside, it is no comment yet");
+    assert.match(await p.evaluate(() => document.activeElement.textContent), /Mend the test/, "the keyboard is on its line");
+    await p.keyboard.press("Enter");
+    assert.equal(await field.inputValue(), "Say why");
+    await field.press("Enter");
+    await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
+    assert.equal(await p.locator(".q-option").count(), 0);
+    // by the keyboard alone, two lines up
+    await p.keyboard.press("ArrowUp");
+    await p.keyboard.press("ArrowUp");
+    await p.keyboard.press("c");
+    await p.getByText("On “Add the rows first”").waitFor();
+    await p.keyboard.type("All rows");
+    await p.keyboard.press("Enter");
+    // changed, then taken out, and written again
+    await p.getByRole("button", { name: "Change" }).last().click();
+    await field.fill("Say why it broke");
+    await p.getByRole("button", { name: /^Comment/ }).click();
+    await p.getByRole("button", { name: "Take it out" }).first().click();
+    await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
+    await line("Add the rows first").click();
+    await field.fill("Each row");
+    await field.press("Enter");
+    await p.getByRole("button", { name: "Send 2 comments" }).dblclick();
+    await p.locator(".q-sent", { hasText: "Each row · Say why it broke" }).waitFor();
+    const heard = JSON.parse(await p.evaluate(() => JSON.stringify(window.answers)));
+    assert.equal(heard.length, 1);
+    assert.equal(heard[0].version, "v1");
+    assert.deepEqual(heard[0].comments, [{ n: 1, line: "1. Add the rows first", words: "Each row" }, { n: 3, line: "3. Mend the test in `till.test.ts`", words: "Say why it broke" }]);
+    await p.locator(".q").waitFor({ state: "detached" });
+    assert.equal(await p.locator(".q-over").count(), 0);
+  },
+  async "with its comments taken out a plan is answered again, and not by the same press"() {
+    const p = await open("A plan to agree to");
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await p.keyboard.type("Up");
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Take it out" }).click();
+    await option(p, "Yes, and ask").click();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r11", n: [2] }]);
+  },
+  async "on another plan a comment stays with its line or says that it is gone, and over a reload it is there"() {
+    const p = await open("A plan that was changed");
+    const says = async (line, words) => {
+      await p.locator("[data-line]", { hasText: line }).click();
+      await p.keyboard.type(words);
+      await p.keyboard.press("Enter");
+    };
+    await says("Add the rows", "All of them");
+    await says("Round the total", "Up");
+    await p.getByRole("button", { name: "Send 2 comments" }).click();
+    await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
+    await p.getByText("This line is gone: “1. Add the rows first”").waitFor();
+    await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
+    assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
+    await p.reload();
+    await p.locator(".pl-made", { hasText: "Up" }).waitFor();
+    await p.locator(".pl-made", { hasText: "All of them" }).waitFor();
+  },
+  async "comments nobody knows of are said to be that, and stay"() {
+    const p = await open("A comment nobody knows of");
+    await p.locator("[data-line]").click();
+    await p.keyboard.type("All of them");
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Send 1 comment" }).click();
+    await p.locator(".q-noted", { hasText: "Nobody knows whether your answer arrived." }).waitFor();
+    await p.locator(".pl-made", { hasText: "All of them" }).waitFor();
+    await p.waitForTimeout(1500);
+    assert.equal(await p.evaluate(() => window.answers.length), 1, "never sent again by itself");
+  },
+  async "looks: comments on a plan, light and dark, wide and 390, nothing cut off and all of it 44 high there"() {
+    for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
+      const p = await open("A plan to agree to", { colorScheme, viewport: { width, height: 844 } });
+      await p.locator("[data-line]", { hasText: "Mend the test" }).click();
+      await p.keyboard.type("Say it in the search results as well, and in the list of all that is on the shelf by the door");
+      await p.getByRole("button", { name: /^Comment/ }).click();
+      await p.locator("[data-line]", { hasText: "Round the total" }).click();
+      await p.keyboard.type("Count what this cart already holds too.");
+      const off = await p.locator(".q").evaluate((q) => [...q.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return !e.closest(".cut, .icon, .hidden, .logo") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
+      }).map((e) => e.className || e.tagName));
+      assert.deepEqual(off, [], `${width} ${colorScheme}`);
+      if (width === 390) {
+        await p.getByRole("button", { name: "Cancel" }).waitFor();
+        for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+      }
+      if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/plannote-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+    }
+  },
   async "on a phone all that can be pressed is 44 high"() {
     const narrow = { viewport: { width: 390, height: 844 } };
     for (const name of ["A long command", "Still being drawn", "Export the orders"]) {

@@ -14,7 +14,6 @@
 .q-why details p { margin-top: 6px; }
 .q-sign { margin: 0 1px; padding: 0 3px; border: 1px solid var(--fail); border-radius: 3px; color: var(--fail); font: 11px/14px var(--mono); }
 
-.q-plan { margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; }
 .q bdo { unicode-bidi: bidi-override; }
 .q-command { margin-bottom: 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); overflow: hidden; }
 .q-command pre { padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -50,6 +49,7 @@
 .q-send { display: flex; align-items: center; gap: 12px; color: var(--t3); font-size: 13px; }
 /* One size, whatever it says: a press doesn't count where Send has just moved or grown. */
 .q-send button { flex: none; width: 116px; min-height: 30px; border-radius: 7px; background: var(--pri); color: var(--on-pri); font-weight: 600; }
+.q-send .q-comments { width: auto; min-width: 116px; padding: 0 14px; }
 .q-send button[aria-disabled="true"] { background: var(--sel); color: var(--t3); cursor: default; }
 .q-send button:focus-visible { outline-offset: 2px; }
 .q-noted { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; padding: 9px 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); font-size: 13px; line-height: 19px; }

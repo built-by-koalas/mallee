@@ -1782,8 +1782,7 @@ def calls_off(g):
     w, before = g.window, g.keys()
     to = dict(thread=w.thread, target=w.state["target"])
     version = w.do("plan", thread=w.thread)["result"]["version"]
-    for method, more in (("plan_start", dict(to, version=version)),
-            ("plan_comment", dict(to, version=version, comments=[dict(n=1, line="1. Paint the gate", words="Green")])), ("open", dict(thread=w.thread, glance=True))):
+    for method, more in (("plan_start", dict(to, version=version)), ("open", dict(thread=w.thread, glance=True))):
         told = w.do(method, **more)
         assert told.get("code") == "unsupported", (method, told)
     time.sleep(1)
@@ -1791,7 +1790,7 @@ def calls_off(g):
     print("PASS  a call that no button uses is refused, and nothing is typed")
 
 
-# Into SCENES with the buttons for `plan_start` and `plan_comment`: until then both are off.
+# Into SCENES with the buttons for `plan_start` and `plan_comment`: until then the first is off.
 def plan_replies(g):
     """A plan that waits, its agent at rest: comments and Start from a page."""
     w, file = g.window, g.home / ".claude/plans/shop.md"

@@ -1,14 +1,18 @@
 // A question, a permission, or an agent's approval of its plan, at the end of the conversation. Picking only picks, and
 // only a press of Send sends: once all of the question was in view and stood still, and never by a key held down.
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
+import { lettersOn } from "../letters.ts";
 import type { Link } from "../link.ts";
 import { Logo } from "../Marks.tsx";
 import { IN_OUT, move, useOpening } from "../motion.ts";
-import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks, signs, Steady } from "../question.ts";
+import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks, Steady } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
 import { spoken, title, who } from "./aloud.ts";
-import { planFor } from "./plan.ts";
+import { comments, going, keep, linesOf, onto, renamed, went, type Comments } from "./comments.ts";
+import { Exact } from "./Exact.tsx";
+import { Lines } from "./Lines.tsx";
+import { planFor, type Given } from "./plan.ts";
 import { change, draft, listen, moved, settle } from "./drafts.ts";
 import "./question.css";
 
@@ -46,7 +50,10 @@ export function QuestionCard(props: QuestionProps) {
   const now = question ? meets(was, state, question) : was && leaves(was);
   useEffect(() => listen(() => again(undefined)), []);
   useLayoutEffect(() => {
-    if (state.was !== undefined) moved(state.was, thread);
+    if (state.was !== undefined) {
+      moved(state.was, thread);
+      renamed(state.was, thread);
+    }
     change(thread, () => now);
   });
   // The keyboard was in the card: it goes on in the conversation, not at the top of the page.
@@ -111,15 +118,6 @@ function useOpens(card: { current: HTMLElement | null }, last: { current: Opened
   useOpening(opened.current === n ? NOWHERE : card, `${n}`);
 }
 
-/** An agent's text, with a sign for each character that can't be seen. */
-function Exact({ of }: { of: string }) {
-  return (
-    <>
-      {signs(of).map((p, i) => ("sign" in p ? <span key={i} class="q-sign" title="A character that can’t be seen">{p.sign}</span> : p.text))}
-    </>
-  );
-}
-
 /** What an edit takes out or puts in. A line's end that nothing follows can't be seen: it is said. */
 function Part({ name, text }: { name: string; text: string }) {
   return (
@@ -148,7 +146,7 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
   const [early, setEarly] = useState(false);
 
   /** The plan it asks about, of this version and no other. `text` missing: it can't be shown. */
-  const [read, setRead] = useState<{ version: string; text: string | undefined }>();
+  const [read, setRead] = useState<{ version: string; text: string | undefined; steps: Given["steps"] }>();
   const version = q.plan ? q.plan_version : undefined;
   const plan = read !== undefined && read.version === version ? read.text : undefined;
   useEffect(() => {
@@ -156,17 +154,30 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
     let left = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const get = async (): Promise<void> => {
-      const text = planFor(question, await ask("plan", { thread }));
+      const given = await ask("plan", { thread });
+      const text = planFor(question, given);
       if (left) return;
-      setRead({ version, text });
+      setRead({ version, text, steps: "result" in given ? given.result.steps : [] });
       if (text === undefined) timer = setTimeout(() => void get(), AGAIN);
     };
     void get();
     return () => { left = true; clearTimeout(timer); };
   }, [version, up, d.round]);
 
+  // What is said to the lines of the plan. While there is any, it goes instead of an answer.
+  const lines = useMemo(() => (plan === undefined ? [] : linesOf(plan, read?.steps ?? [])), [plan, read]);
+  const [, anew] = useReducer((n: number) => n + 1, 0);
+  const on = version === undefined || plan === undefined ? undefined : onto(comments(thread), version, lines);
+  const say = (to: (was: Comments) => Comments): void => {
+    if (version === undefined || plan === undefined) return;
+    keep(thread, to(onto(comments(thread), version, lines)));
+    anew(undefined);
+  };
+  const goes = on ? going(on, lines) : [];
+  const says = goes.length > 0;
+
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
-  const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined}`;
+  const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined} ${says}`;
 
   /** Where all stands now. */
   const look = (): void => {
@@ -295,6 +306,21 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
     void ask("answer", what, key).then((was) => settle(key, (then) => settles(then, key, was, says)));
   };
 
+  const comment = (e: MouseEvent): void => {
+    const repeat = e.detail === 0 && held.current;
+    held.current = false;
+    const mine = draft(thread);
+    if (repeat || !up || !state.target || version === undefined || !on || !mine || mine.id !== d.id || mine.flies) return;
+    const key = crypto.randomUUID();
+    change(thread, () => flies(mine, key));
+    void ask("plan_comment", { thread, target: state.target, version, comments: goes }, key).then((was) => {
+      const now = comments(thread);
+      if (!("error" in was) && now) keep(thread, went(now, goes));
+      settle(key, (then) => settles(then, key, was, goes.map((c) => c.words).join(" · ")));
+      anew(undefined);
+    });
+  };
+
   if (d.sent !== undefined) return <section class="q" ref={card} tabIndex={-1} aria-label="Your answer"><p class="q-sent"><span aria-hidden="true">✓</span> You answered: <b><Exact of={d.sent} /></b></p></section>;
 
   const [, ...more] = q.text.split("\n");
@@ -319,8 +345,7 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
           <h2 id="q-title" ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
           {under !== "" && <p class="q-text"><Exact of={under} /></p>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
-          {/* Not as Markdown: that leaves out where a link leads, or what stands behind a fence. */}
-          {q.plan && plan && <pre class="q-plan" role="group" tabIndex={0} aria-label="The plan"><bdo dir="ltr"><Exact of={plan} /></bdo></pre>}
+          {q.plan && plan && on && <Lines key={version} lines={lines} of={on} can={!none && !d.flies} change={say} />}
           {q.command !== undefined && (
             <div class={folded ? "q-command q-folded" : "q-command"}>
               <pre role="group" tabIndex={0} aria-label="The command"><bdo dir="ltr"><Exact of={q.command} /></bdo></pre>
@@ -341,7 +366,7 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
               {folded && <button type="button" onClick={() => alter((was) => ({ ...was, opened: true }))}>Show the whole change</button>}
             </div>
           )}
-          <fieldset class="q-options" aria-labelledby="q-title">
+          {!says && <fieldset class="q-options" aria-labelledby="q-title">
             {q.options.map((o, i) => {
               const n = i + 1;
               if (whole.words && n === q.write_in) return undefined;
@@ -368,9 +393,16 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
                 />
               </div>
             )}
-          </fieldset>
+          </fieldset>}
         </div>
-        {none ? <Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.held ? "held" : q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
+        {none ? <Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.held ? "held" : q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : says ? (
+          <div class="q-send">
+            <button type="button" key="comments" class="q-comments" aria-disabled={!up || d.flies !== undefined} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
+              {d.flies ? "Sending…" : goes.length === 1 ? "Send 1 comment" : `Send ${goes.length} comments`}
+            </button>
+            <span id="q-hint">{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself." : <><Exact of={who(q)} /> makes the plan again.<span class="q-wide"> Take your comments out to answer it instead.</span></>}</span>
+          </div>
+        ) : (
           <>
             {folded && (!edit || allows.tall || q.whole === true) ? <p class="q-why">Read all of the {edit ? "change" : "command"} first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
               : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</p>
@@ -384,7 +416,9 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
               >
                 {d.flies ? "Sending…" : "Send answer"}
               </button>
-              <span id="q-hint" role={early ? "alert" : undefined}>{hint(q, d, { up, ready, seen, early })}</span>
+              <span id="q-hint" role={early ? "alert" : undefined}>{q.plan && lines.some((l) => l.takes) && up && !early && !d.flies && d.picks.length === 0 && !d.own
+                ? <><span class="q-wide">Press a line of the plan to comment on it, or {lettersOn() ? <><kbd>↑↓</kbd> and <kbd>c</kbd></> : <>choose it with <kbd>↑↓</kbd> and press <kbd>Enter</kbd></>}.</span><span class="q-narrow">Tap a line of the plan to comment on it.</span></>
+                : hint(q, d, { up, ready, seen, early })}</span>
             </div>
           </>
         )}

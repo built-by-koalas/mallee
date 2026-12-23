@@ -290,6 +290,7 @@ class Host {
   ] };
   private writing = "";
   private planned = false;
+  private replanned = false;
   private usageAsked = false;
   /** `changes`: its agent changed two more files */
   private more = false;
@@ -676,7 +677,18 @@ class Host {
       const early = card?.late && !this.planned;
       this.planned = true;
       if (!card?.plan || !card.version || early) return { error: "This thread has no plan." };
-      return { result: { version: card.version, agent: "claude", started: false, title: "", markdown: card.plan, steps: [] } } as Told<M>;
+      const { version, plan } = (this.replanned && card.next) || { version: card.version, plan: card.plan };
+      const steps = plan.split("\n").filter((line) => /^\d+\. /.test(line)).map((line, i) => ({ n: i + 1, line, text: line.replace(/^\d+\. /, "") }));
+      return { result: { version, agent: "claude", started: false, title: "", markdown: plan, steps } } as Told<M>;
+    }
+    if (method === "plan_comment" && thread !== undefined) {
+      const card = CARDS.find((c) => c.thread === thread);
+      if (card?.next && !this.replanned) {
+        this.replanned = true;
+        this.asks(thread, { ...card.asks, request: "r44", plan_version: card.next.version });
+        return { error: "The plan changed. Look at it again first. Nothing was sent.", code: "changed" };
+      }
+      return (await this.answered(thread, params)) as Told<M>;
     }
     if (method === "answer" && this.kind === "cards" && thread !== undefined) return (await this.answered(thread, params)) as Told<M>;
     if (this.kind === "cutOff" && method === "keep") {

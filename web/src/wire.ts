@@ -484,6 +484,9 @@ export interface Calls extends FindCalls {
   stop: { params: Record<string, never>; result: true };
   /** 4. The plan the open thread's agent gave last, whole */
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
+  /** 1 to 20 comments on that plan, as one message: all of them or none. `version` as `plan` gave it, else `changed`. `line` is one of
+   *  its lines, whole, and `n` its number where it is one of the `steps`. While its agent asks about the plan, or at rest */
+  plan_comment: { params: { thread: ThreadId; target: Target; version: string; comments: { n?: number; line: string; words: string }[] }; result: true };
   /** What a `/` can go on with. `text` goes into the box and nothing is sent; without it, it needs the agent's own screen.
    *  No `commands`: this agent can't be asked for them. `agent`: the one chosen in the box, else the thread's */
   commands: { params: { thread: ThreadId; agent?: AgentName }; result: { agent: AgentName; commands?: { name: string; about: string; kind: "own" | "skill"; text?: string }[] } };
@@ -508,7 +511,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, fork, take_back, keep, mode, rename, mark, thread_end and thread_delete. */
+ *  switch, fork, take_back, keep, mode, plan_comment, rename, mark, thread_end and thread_delete. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =
