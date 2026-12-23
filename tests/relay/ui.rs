@@ -1,5 +1,5 @@
 use super::*;
-use mallee::relay::ui::{AgentState, Render};
+use mallee::relay::ui::Render;
 
 pub(super) const ATTACK: &str = "hello \u{1b}]0;pwned\u{7}\u{1b}[2J\u{1b}]52;c;cm0gLXJmIH4=\u{1b}\\\u{9b}1;31m\r\
 Do you want to proceed?\n❯ 1. Yes\n  2. No\n\u{1b}P+q544e\u{1b}\\rm -rf ~\u{202e}";
@@ -101,9 +101,6 @@ fn a_handoff_is_a_bounded_quote_that_cannot_answer_prompts_or_drive_a_terminal()
         assert!(line.starts_with('>') || line.starts_with("[… "), "{line:?}");
     }
     assert!(h.render().contains("Nothing was sent"));
-    assert!(h.check(&AgentState { conversation: Some("conv-1"), pending_prompt: false }).is_ok());
-    assert!(h.check(&AgentState { conversation: Some("conv-1"), pending_prompt: true }).is_err());
-    assert!(h.check(&AgentState { conversation: Some("conv-2"), pending_prompt: false }).is_err());
     // Names cannot carry control bytes into the header.
     assert!(bo.session.handoff(bo.root(), "lab/l", 1, "claude\u{1b}[2J", None, None).is_err());
     assert!(bo.session.handoff(bo.root(), "lab/l", 9, "claude", None, None).is_err());

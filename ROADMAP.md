@@ -29,4 +29,3 @@ for teams. The same list, with what shipped, is the timeline at [mllee.dev/chang
   line, and a bar when an agent saves a newer version while you read (#1).
 - **Claude's plans in mallee.** Shipped (#33): a plan Claude puts up for review shows beside the
   conversation in full, with Start and comments on its lines.
-- **Desktop app**, in gpui, around the same core (#12): a first window is drafted, on hold.

@@ -1,5 +1,5 @@
 //! A list of changed files as a folder tree, folders first, folded and filtered.
-//! Used by the terminal review, the right sidebar, and the desktop panel.
+//! Used by the terminal review and the right sidebar.
 use std::collections::HashSet;
 
 /// A file's change kind as git names it.

@@ -95,7 +95,7 @@ Run `mallee connect --koala --sessions` over SSH to browse the host’s running 
 A first line with `"home":1` can also list every thread, not only koalas. `host` is that computer’s own name. Without `home` the host is older: use the koala list. Nothing below costs the host anything until it is asked for, and a client that never asks sees the stream above unchanged.
 
 - Send `{"id":2,"method":"watch"}` for `home` events. Each holds the whole list and comes only when it changed: `machines` (this one first, each `ok`, `connecting`, `offline` or `old`, with the reason in `said`) and `threads`. A thread has an opaque `thread` ID, its `machine`, `project`, `worktree` (empty for the main checkout), `branch`, `agent`, `title` and `state`: `asks`, `working`, `unread`, `idle` or `failed`. A helper has the `parent` that started it and its `name`. A missing optional field means not known.
-- Send `{"id":3,"method":"read","params":{"thread":"…"}}` to mark one read. It is the same unread mark the terminal and the desktop app keep.
+- Send `{"id":3,"method":"read","params":{"thread":"…"}}` to mark one read. It is the same unread mark the terminal keeps.
 
 - Send `{"id":4,"method":"open","params":{"thread":"…"}}` to follow any thread in the list, on any machine, running or at rest. It sends the agent nothing. The answer comes before anything of that thread: everything until then belongs to the one open before, which stays open if this is refused. A `reset`, its turns and its state follow. `state` then has `thread`, `title`, `machine`, `project`, `worktree`, `cwd`, `helpers`, `files` (what its own edits changed, with counts where known), `since` (when this turn began) and `failed` (its agent ended before it was done). `was` is the ID you opened it by when it has another now.
 - `state.jobs` lists the background commands (`mallee run`) that run in the open thread’s checkout: `name`, `program` (without its arguments, which mallee does not keep), `status` (`running` or `ready`) and `started`, in seconds. It is empty when none runs and missing when that is not known. `state.context` has `held` and `most`, in tokens, for an agent that says how much it can hold: codex, except from when it has compacted until its next reply. Do not guess it for the others.
@@ -586,7 +586,7 @@ relay, sends to an agent, answers a prompt or writes to a terminal other than it
 stdout. Every shown text is verified and decrypted first, then stripped of escape
 sequences (CSI, OSC, DCS and the like), C0 and C1 controls other than newline and tab, and
 bidirectional overrides. A post that fails verification shows why and none of its bytes.
-Add `--json` for the view model the desktop app uses (`mallee::relay::ui`).
+Add `--json` for the same as JSON (`mallee::relay::ui`).
 
 | Command | Does |
 | --- | --- |

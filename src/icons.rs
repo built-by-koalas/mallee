@@ -1,6 +1,6 @@
 //! Each agent's icon, one table for every app: its official logo (a 64×64 PNG shipped in the binary),
 //! the mark drawn where no picture can be, and its colour. The terminal draws the logo through kitty's
-//! graphics and falls back to the mark; the desktop draws the logo.
+//! graphics and falls back to the mark; the browser draws the logo.
 
 /// An agent's icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

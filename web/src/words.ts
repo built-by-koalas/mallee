@@ -1,5 +1,5 @@
 // A conversation as the page shows it: turns gathered into blocks, and what a folded block says.
-// The same rules as the desktop app's (desktop/src/thread.rs, src/transcript.rs).
+// The same rules as src/transcript.rs.
 import { pieces, type Inline } from "./markdown.ts";
 import type { AgentName, OpenState, Turn } from "./wire.ts";
 import type { Entry } from "./world.ts";

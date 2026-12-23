@@ -281,22 +281,6 @@ fn insert(root: &Path, name: &str, remote: Remote) -> Result<(), String> {
     })
 }
 
-/// The command that reaches `target` before it is pinned, to read its origin.
-pub(super) fn unpinned(target: &str) -> Result<Command, String> {
-    if !target_ok(target) {
-        return Err("a relay's address is an SSH destination, such as relay@relay.example.net, without spaces".into());
-    }
-    Ok(ssh(&Remote { target: target.into(), origin: String::new(), command: None }))
-}
-
-/// Pin `target` to an origin the person has compared. Contacts nothing: every later connection checks it.
-pub(super) fn pin_as(root: &Path, name: &str, target: &str, origin: &str) -> Result<(), String> {
-    if !super::auth::name_ok(name) || !target_ok(target) || !super::client::hex(origin, 32) {
-        return Err("invalid relay name, address or origin".into());
-    }
-    insert(root, name, Remote { target: target.into(), origin: origin.into(), command: None })
-}
-
 pub(super) fn remove(root: &Path, name: &str) -> Result<(), String> {
     // Check first, so a mistyped name creates nothing.
     find(root, name)?;

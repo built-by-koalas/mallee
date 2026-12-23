@@ -1,4 +1,4 @@
-//! Shared note presentation helpers used by both the desktop and terminal apps:
+//! Shared note presentation helpers for the terminal:
 //! Markdown blocks, table cells, comment matching (with exact block ranges), passage diffs,
 //! and a directory stamp for detecting changes without reading file contents.
 use std::ops::Range;

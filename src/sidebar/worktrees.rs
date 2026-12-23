@@ -260,7 +260,7 @@ impl App {
         if let Some(pick) = self.sidebar.pick.as_mut().filter(|pick| pick.project == here) { pick.project = root.clone(); }
         // The first tab of a session begins where the last window was. Another may have said meanwhile: then that holds.
         if self.sidebar.focus_said.is_none() && self.sidebar.polled.is_some() && self.world.as_ref().is_some_and(|w| !w.worktrees.is_empty()) {
-            self.sidebar.focus = worktrees::last_focus(worktrees::App::Terminal, &root).map(|key| (root, key));
+            self.sidebar.focus = worktrees::last_focus(&root).map(|key| (root, key));
             self.tell_focus("-qo", vec![]);
         }
         self.sidebar.focus_gone = self.sidebar.focus.as_ref().is_some_and(|(project, key)| {
@@ -319,7 +319,7 @@ impl App {
             if let Some(before) = before { let _ = before.join(); }
             let refused = crate::own_host().is_some() && on_host(&["set-option", how, "@mallee_focus", &said]).is_none();
             for (project, key) in kept {
-                if let Err(e) = worktrees::keep_focus(worktrees::App::Terminal, &project, key.as_ref()) { mallee::session::log(format!("keep the focus: {e}")); }
+                if let Err(e) = worktrees::keep_focus(&project, key.as_ref()) { mallee::session::log(format!("keep the focus: {e}")); }
             }
             refused.then(|| host_focus().unwrap_or_default())
         }));
@@ -744,7 +744,7 @@ mod tests {
             assert!(app.focus().is_none());
             let kept = |app: &mut App| {
                 app.sidebar.telling.take().unwrap().join().unwrap();
-                worktrees::last_focus(worktrees::App::Terminal, &here)
+                worktrees::last_focus(&here)
             };
             // the thread in hand is there: it stays, and nothing is opened
             app.focus_tree();

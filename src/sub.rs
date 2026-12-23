@@ -581,66 +581,6 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     Ok(())
 }
 
-/// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. Ok only once it
-/// rests: opencode's no can ask for a reason first, and another request can come next.
-// ponytail: that ⌃C is no yes at agy's and grok's own boxes was not tried.
-pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
-    crate::acts::hold(&p.id);
-    let input = mux::queued_input(&p.id)?;
-    let panes = mux::all_panes();
-    let live = p.current(&panes)?;
-    let same = |q: &Question| if shown.verified() { shown.same(q) } else { q.request == shown.request && asks::same_content(&shown.asks, &q.asks) };
-    observe(live).1.filter(same).ok_or("The question changed or closed. Nothing was stopped.")?;
-    if !live.stream.is_empty() { return interrupt(live); }
-    crate::acts::stopping(&live.id, || mux::keys(&live.id, crate::slash::stop_keys_asking(&live.agent)))?;
-    drop(input);
-    let (began, mut rests, mut last) = (Instant::now(), None::<Instant>, String::new());
-    while began.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(100));
-        let Ok(panes) = mux::try_all_panes() else { continue };
-        let now = match p.current(&panes) {
-            Ok(now) => now,
-            Err(_) if !mux::alive(&p.id) => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        let screen = mux::capture(&p.id);
-        // by its screen: claude and codex say nothing to their hooks when a turn is stopped
-        let looks = screen_state(now, "", &screen, &crate::detail_of(&p.agent, &screen));
-        if looks != State::Idle || screen.trim().is_empty() || asking(&p.id, &p.agent, &screen).is_some() || wants_reason(&p.agent, &screen) {
-            rests = None;
-            continue;
-        }
-        let hook = State::word(&now.state);
-        let stale = matches!(hook, Some(State::Waiting | State::Working));
-        let says_so = hook.is_some() && !stale || match p.agent.as_str() {
-            "codex" => crate::session::codex_status(&screen).1,
-            "claude" => crate::session::claude_interrupted(&screen),
-            _ => false,
-        };
-        // not every sign of work is known: unless it says that it stopped, its screen must stand still too
-        let still = without_status(&p.agent, &screen);
-        if !says_so && still != last { rests = None; }
-        last = still;
-        let wait = Duration::from_millis(if says_so { 500 } else { 2000 });
-        if rests.get_or_insert_with(Instant::now).elapsed() < wait { continue; }
-        // else it would be taken to ask, or to work, for good; not over what a message typed meanwhile made it say
-        if stale && tag(&p.id, "state") == now.state { mux::tag(&p.id, "state", "done"); }
-        return Ok(());
-    }
-    Err(format!("{} hasn't stopped yet. It may be asking something else.", p.agent))
-}
-
-/// A screen without what stands under claude's message box: a clock in the person's own status line there never stands still.
-fn without_status(agent: &str, screen: &str) -> String {
-    let lines: Vec<&str> = screen.lines().collect();
-    // (between two rules, and marked: another rule on its screen is no box's)
-    let marked = |r: &std::ops::Range<usize>| r.start > 0 && lines[r.clone()].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with('❯'));
-    match tmux::editor("claude", &lines).filter(|r| agent == "claude" && marked(r)) {
-        Some(r) => lines[..r.end].join("\n"),
-        None => screen.to_owned(),
-    }
-}
-
 /// opencode's page after a no to one of its own subagents' requests, where nothing is refused until it is sent; or a
 /// request whose choices are off the screen.
 pub(crate) fn wants_reason(agent: &str, screen: &str) -> bool {
@@ -920,21 +860,6 @@ fn said_there(p: &mux::Pane, line: &str) -> Option<String> {
     use crate::remote::machine as hosts;
     let m = hosts::Machine { name: p.machine.clone(), ssh: p.ssh.clone(), ..Default::default() };
     hosts::request(&m, line).ok()?.lines().find_map(|l| l.strip_prefix("mallee-own ")).map(String::from)
-}
-
-/// Takes off this disk what a sub on another machine was sent, once it was ended: its page in the desktop had no other
-/// copy. Only where it is certain that it ended: its terminal is gone here, and its machine says that its process is.
-// (A ps that says nothing of a process that is there says nothing at all.)
-// ponytail: an agent with no process noted there (opencode, agy, grok, headless), and one whose machine is away, leave theirs
-fn forget(p: &mux::Pane) {
-    if p.machine.is_empty() || p.own.is_empty() || crate::drafts::Unsent::read("", &crate::drafts::Unsent::elsewhere(p)) == Default::default() { return; }
-    if !mux::try_all_panes().is_ok_and(|all| all.iter().all(|now| now.id != p.id)) { return; }
-    let line = format!(r#"{}
-n=0; while runs && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done
-if runs || {{ kill -0 "$p" 2>/dev/null && [ -z "$(ps -o stat= -p "$p")" ]; }}; then echo "mallee-own running"; else echo "mallee-own ended"; fi"#, process(p));
-    if said_there(p, &line).as_deref() == Some("ended") && let Err(e) = crate::drafts::Unsent::forget(p) {
-        crate::session::log(format!("what {} was sent stays on this disk: {e}", p.name));
-    }
 }
 
 /// Says the session a sub was in last on its machine, its agent there ended where it still runs: only once a session is
@@ -2663,9 +2588,6 @@ mod tests {
     fn opencodes_page_for_a_reason_is_not_a_stopped_turn() {
         let page = "  ┃  △ Reject permission\n  ┃\n  ┃  Tell OpenCode what to do differently\n";
         assert!(wants_reason("opencode", page) && !wants_reason("codex", page) && !wants_reason("opencode", "Reject permission"));
-        assert_eq!(crate::slash::stop_keys_asking("opencode"), ["Escape"], "a second one goes back to the request");
-        assert_eq!(crate::slash::stop_keys_asking("codex"), ["Escape"]);
-        assert_eq!((crate::slash::stop_keys_asking("claude"), crate::slash::stop_keys("claude")), (["Escape"].as_slice(), ["C-c"].as_slice()));
     }
 
     #[test]
