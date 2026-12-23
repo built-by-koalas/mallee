@@ -724,26 +724,29 @@ def number(root: Path):
     g.t.expect("ask again")
     g.t.keys("Enter")
     g.t.expect("Type something")
-    g.t.keys("-l", "10 minutes")
-    g.t.expect("10 minutes")
+    # The number of words of your own is none of them.
+    g.t.keys("-l", "3ten minutes")
+    g.t.expect("› ten minutes")
     assert "Chosen 1" not in g.t.expect("")
     g.t.keys("Escape")
     g.t.expect("Resume typed answer")
-    # The first number shows the words it goes behind; emptied, a number is a choice again.
-    g.t.keys("1")
-    g.t.expect("10 minutes1")
-    g.t.keys("C-u", "Escape")
-    g.t.expect("Type something", absent="10 minutes")
+    # With words begun a number is a choice as ever, and they don't go with it.
     g.t.keys("1", "Enter")
     g.t.expect("Chosen 1", absent="Type something")
     g.t.expect("Message claude")
     g.say("ask a third time")
     g.t.expect("Type something")
-    # A space is a character too.
+    # A number typed on at once begins your words; a space is a character too.
     g.t.keys("-l", "2 beds")
     g.t.expect("2 beds")
     g.t.keys(*["BSpace"] * 6, "Escape")
     g.t.expect("Type something", absent="2 beds")
+    # Pasted is not typed on, digits or not: the number before it only chose.
+    g.t.keys("3")
+    g.t.paste("2026-12-22")
+    g.t.expect("› 2026-12-22")
+    g.t.keys(*["BSpace"] * 10, "Escape")
+    g.t.expect("Type something", absent="2026-12-22")
     # The same from the Inbox; a click is the choice.
     for typed in (True, False):
         g.t.keys("C-l")

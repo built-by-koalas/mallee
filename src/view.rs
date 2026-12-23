@@ -3517,6 +3517,7 @@ fn new_wt_card(app: &App, frame: &mut Frame) {
         else if shell { Line::styled("Run the command in the new checkout", dim()) }
         else { Line::styled("Send the task to the selected agent", dim()) };
     put(frame, x, bottom - 1, w, info);
+    if n.busy && !n.first.text.is_empty() { n.first.draw_field(frame, Rect::new(x, bottom, w, 1)); }
     if !n.busy {
         let create = app.keys.hint("enter", "create");
         let (a, b) = (shown(&create) as u16, shown(&cancel) as u16);

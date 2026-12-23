@@ -302,6 +302,8 @@ pub struct NewWt {
     pub branch: compose::Composer,
     pub task: compose::Composer,
     pub command: compose::Composer,
+    /// typed while it is made: the first message of the thread there
+    pub first: compose::Composer,
     /// the base, then the branch here (where it is another)
     pub from: Vec<String>,
     pub from_i: usize,
@@ -338,7 +340,7 @@ impl NewWt {
     }
 
     fn paste(&mut self, text: &str) {
-        if self.busy { return; }
+        if self.busy { return self.first.insert(&text.replace("\r\n", "\n").replace('\r', "\n")); }
         let text = text.trim_end_matches(['\r', '\n']);
         self.error.clear();
         if text.chars().any(char::is_control) {
@@ -690,8 +692,10 @@ struct Question {
     /// its words have gone to the agent
     sent: bool,
     paused: Option<compose::Composer>,
-    /// the number typed that marks its choice, or begins words of your own
-    digit: Option<char>,
+    /// the numbers just typed, that chose an option: typed on at once they begin words of your own ("10 minutes")
+    digits: String,
+    /// they are only the number of those words themselves
+    own_digit: bool,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
@@ -755,7 +759,6 @@ impl Question {
 
     fn back(&mut self) {
         self.on_plan = false;
-        self.digit = None;
         if let Some(field) = self.words.take() { self.paused = (!field.text.is_empty()).then_some(field); }
         self.error = None;
     }
@@ -763,7 +766,9 @@ impl Question {
     fn type_words(&mut self, text: &str) {
         let field = self.words.get_or_insert_with(|| self.paused.take().unwrap_or_default());
         self.error = None;
-        if let Some(c) = self.digit.take() { field.insert(&c.to_string()); }
+        let digits = std::mem::take(&mut self.digits);
+        // (the number that chose these words is none of them where it stands alone: not in "30 minutes" or "13 beds")
+        if !text.is_empty() && (!self.own_digit || text.starts_with(|c: char| c.is_ascii_digit())) { field.insert(&digits); }
         field.insert(text);
         self.refused = false;
     }
@@ -1033,6 +1038,8 @@ struct App {
     reviews_seen: Option<(PathBuf, std::collections::HashMap<String, std::time::SystemTime>)>,
     /// The commit each review was last opened at: a put-away one opened again (its head moved) shows again.
     review_heads: std::collections::HashMap<String, String>,
+    /// when an agent last wrote in each, as its file says
+    review_agents: std::collections::HashMap<String, String>,
     reviews_looked: Instant,
     refreshed_at: Instant,
     /// the next look only learns the times (after mallee's own changes, when the review closes)
@@ -1245,6 +1252,7 @@ impl App {
             stack_out: None,
             reviews_seen: None,
             review_heads: Default::default(),
+            review_agents: Default::default(),
             reviews_looked: Instant::now(),
             refreshed_at: Instant::now(),
             reviews_rebase: false,
@@ -2614,9 +2622,17 @@ impl App {
                     match result {
                         Err(e) => self.new_wt.error = e,
                         Ok(path) => {
-                            let w = std::mem::take(&mut self.new_wt);
+                            let mut w = std::mem::take(&mut self.new_wt);
                             self.overlay = Overlay::None;
                             self.session.note.clear();
+                            // kept as that thread's draft, which it opens with
+                            if w.on_i == 0 && w.with_i == 0 && !w.first.text.trim_start().starts_with('/') {
+                                let root = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
+                                match drafts::checkpoint(&mut None, &Self::path_of(&root, "terminal-drafts", ""), &w.first) {
+                                    Ok(()) => w.first.clear(),
+                                    Err(e) => log(format!("keep the first words of {path}: {e}")),
+                                }
+                            }
                             if w.on_i > 0 {
                                 let name = path.rsplit_once('.').map(|(_, name)| name.to_string()).unwrap_or_else(|| alone::worktree_name(&w.branch.text));
                                 self.open_remote(&format!("{name}@{}", w.on[w.on_i]), &w.checkout);
@@ -2625,6 +2641,7 @@ impl App {
                             } else {
                                 self.go_made(&path);
                             }
+                            self.keep_words(&w.first.text);
                         }
                     }
                 }
@@ -3336,9 +3353,9 @@ impl App {
         if self.question.sending || n == 0 || n as usize > a.options.len() { return; }
         let i = n as usize - 1;
         self.question.pick = Some(i);
+        self.question.digits.clear();
         self.question.follow.set(true);
         self.question.error = None;
-        self.question.digit = None;
         if self.session.own_key() == Some(n.to_string()) {
             self.question.type_words("");
             self.question.on_plan = false;
@@ -3535,10 +3552,8 @@ impl App {
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
-        if let KeyCode::Char(c) = key && self.question.digit.is_some() && matches!(action, None | Some(KeyCode::Char(' '))) {
-            return self.question.type_words(&c.to_string());
-        }
-        self.question.digit = None;
+        // (any key but the next one typed on lets go of them)
+        let mut digits = std::mem::take(&mut self.question.digits);
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
@@ -3552,17 +3567,21 @@ impl App {
             KeyCode::Backspace if multi => self.question.reset_checks(),
             KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
             _ => if let KeyCode::Char(c) = key {
-                // a number answers, as in the Inbox: at once only where it can be nothing else ("10 minutes")
+                // a number chooses: beside words of your own Enter sends the choice, and typed on at once it was their
+                // beginning (type_words)
                 if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
-                    if own && !multi && self.question.paused.is_some() {
-                        // the words begun before are in the field at once: what is seen there is what goes
-                        self.question.type_words(&c.to_string());
-                    } else if own && !multi {
+                    // (words begun before stay aside, for when their own choice is taken)
+                    if own && !multi {
                         self.question.pick = Some(n as usize - 1);
-                        self.question.digit = Some(c);
+                        digits.push(c);
+                        self.question.own_digit = self.session.own_key().as_ref() == Some(&digits);
+                        self.question.digits = digits;
                     } else { self.answer(n.into()); }
                 }
-                else if own { self.question.type_words(&c.to_string()); }
+                else if own {
+                    self.question.digits = digits;
+                    self.question.type_words(&c.to_string());
+                }
                 // no field for words here: they are the message box's, and no digit or ↵ among them answers
                 else if !c.is_whitespace() { self.words_beside(&c.to_string()); }
             }
@@ -3679,7 +3698,7 @@ impl App {
         let written = |c: &compose::Composer| !c.text.trim().is_empty();
         let command = |c: &compose::Composer| c.text.trim().len() > 1 && c.text.trim_start().starts_with('/');
         let field = match self.overlay {
-            Overlay::NewWorktree => [&self.new_wt.branch, &self.new_wt.task, &self.new_wt.command].into_iter().any(written),
+            Overlay::NewWorktree => [&self.new_wt.branch, &self.new_wt.task, &self.new_wt.command, &self.new_wt.first].into_iter().any(written),
             Overlay::Stack => self.stack_naming.is_some() && written(&self.input),
             Overlay::Memory => written(&self.input),
             _ => written(&self.new_wt.task),
@@ -4643,13 +4662,17 @@ impl App {
         // reviews are shared by the repository's worktrees: one opened in another worktree is not this one's,
         // nor is a pull request's description kept beside them
         let mut theirs = std::collections::HashSet::new();
+        // (what you did in another tab opens nothing here)
+        let mut by_agent = std::collections::HashSet::new();
         for (slug, _) in &changed {
             let v = std::fs::read_to_string(dir.join(format!("{slug}.json"))).ok().and_then(|f| serde_json::from_str::<serde_json::Value>(&f).ok()).unwrap_or_default();
             if !ours(&v, &self.session.root) {
                 theirs.insert((*slug).clone());
             }
+            let at = v["agent_at"].as_str().unwrap_or_default();
+            if self.review_agents.insert((*slug).clone(), at.into()).unwrap_or_default() != at { by_agent.insert((*slug).clone()); }
             let head = v["head"].as_str().map(String::from).unwrap_or_default();
-            if let Some(was) = self.review_heads.insert((*slug).clone(), head.clone()) && was != head && !head.is_empty() {
+            if let Some(was) = self.review_heads.insert((*slug).clone(), head.clone()) && was != head && !head.is_empty() && by_agent.contains(*slug) {
                 reopened.push((*slug).clone());
             }
         }
@@ -4658,15 +4681,16 @@ impl App {
         }
         changed.retain(|(k, _)| !theirs.contains(*k));
         changed.sort_by_key(|(_, t)| std::cmp::Reverse(**t));
-        let Some((newest, _)) = changed.first() else { return };
+        if changed.is_empty() { return; }
+        let newest = changed.iter().map(|(k, _)| *k).find(|k| by_agent.contains(*k));
         let closing = matches!(self.review_slide, Some((_, false)));
         match self.review.as_mut() {
             Some(r) if !closing && changed.iter().any(|(k, _)| **k == r.slug) => r.load(),
             // another review opened while the agent has the keys: that one, then
-            Some(r) if !closing && self.on_agent && !r.named => {
+            Some(r) if !closing && self.on_agent && !r.named => if let Some(newest) = newest {
                 *r = review::Review::kept(self.session.root.clone(), newest);
                 r.agent = self.session.agent.clone();
-            }
+            },
             // put away, then opened again on a newer commit: asked for again, so it shows
             None if self.parked.as_ref().is_some_and(|p| reopened.contains(&p.slug)) => {
                 if let Some(mut p) = self.parked.take() {
@@ -4682,12 +4706,14 @@ impl App {
                 }
                 self.session.note = format!("Review changed · {}", self.keys.hint("ctrl-r", "open review"));
             }
-            None => {
+            None => if let Some(newest) = newest {
                 let r = review::Review::kept(self.session.root.clone(), newest);
                 self.session.note = format!("{} opened a review · {}", self.session.agent, self.keys.hint("ctrl-alt-l", "go to review"));
                 self.parked = None;
                 self.show_review(r, false);
-            }
+            } else {
+                self.session.note = format!("Review changed · {}", self.keys.hint("ctrl-r", "open review"));
+            },
             _ => {}
         }
         self.session.dirty = true;
@@ -5246,13 +5272,16 @@ impl App {
 
     fn new_wt_key(&mut self, key: KeyEvent) {
         let w = &mut self.new_wt;
-        if w.busy { return; }
+        if w.busy {
+            if (key.modifiers - KeyModifiers::SHIFT).is_empty() { w.first.field_key(key.code); }
+            return;
+        }
         w.error.clear();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c')) {
             self.overlay = Overlay::None;
-            self.new_wt = NewWt::default();
-            return;
+            let w = std::mem::take(&mut self.new_wt);
+            return self.keep_words(&w.first.text);
         }
         if ctrl {
             if let Some(field) = w.field() {
@@ -6603,7 +6632,6 @@ impl App {
             Some(Hit::Submit) => self.submit_question(),
             Some(Hit::AnswerBack) if !self.question.sending => self.question.back(),
             Some(Hit::AddNote) if !self.question.sending && self.session.state.asks.as_ref().is_some_and(asks::takes_note) => {
-                self.question.digit = None;
                 self.question.follow.set(true);
                 self.question.type_words("");
             }
@@ -8721,6 +8749,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     } else if text.is_empty() || dropped_image(&text).is_some() {
                         app.question.error = Some("Attach images in the next message".into());
                     } else if app.session.own_key().is_some() {
+                        // (pasted is never typed on: a number before it only chose)
+                        app.question.digits.clear();
                         app.question.type_words(&text);
                     } else {
                         app.words_beside(&text);

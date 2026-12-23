@@ -601,20 +601,40 @@ fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
 }
 
 #[test]
-fn a_number_marks_then_moves_or_goes_on_with_the_words_begun() {
-    alone("a_number_marks_then_moves_or_goes_on_with_the_words_begun", || {
+fn a_number_chooses_and_typed_on_at_once_begins_your_words() {
+    alone("a_number_chooses_and_typed_on_at_once_begins_your_words", || {
         let (mut app, _tx) = app();
         app.keys = crate::keys::Keys::from("[questions]\ndown='j'\nup='k'").0;
         drawn(&mut app, suites("Which suite?"));
         types(&mut app, "1j");
-        assert_eq!((field(&app), app.question.pick, app.question.digit), (None, Some(1), None));
-        types(&mut app, "1 or");
-        assert_eq!(field(&app), Some("1 or"));
+        assert_eq!((field(&app), app.question.pick), (None, Some(1)));
+        // the third is words of your own: what is typed on is all of them
+        types(&mut app, "3only the beds");
+        assert_eq!(field(&app), Some("only the beds"));
         app.key(KeyCode::Esc.into());
-        // the first number shows what goes with it
+        // the words begun wait: a number is a choice as ever, and they don't go with it
         types(&mut app, "2");
-        assert_eq!(field(&app), Some("1 or2"));
+        assert_eq!((field(&app), app.question.pick), (None, Some(1)));
+        assert_eq!(app.question.paused.as_ref().map(|w| w.text.as_str()), Some("only the beds"));
         assert!(!app.question.sending);
+        types(&mut app, "\n");
+        assert!(app.question.sending && app.answer_words.is_none(), "{:?}", app.question.error);
+        // typed on at once, a number that chose an ordinary option was the first of your words
+        let typed = |first: &str, then: &str| {
+            let (mut app, _tx) = self::app();
+            drawn(&mut app, suites("Which suite?"));
+            if !first.is_empty() { types(&mut app, first); app.key(KeyCode::Esc.into()); }
+            for c in then.chars() { app.key(if c == '↓' { KeyCode::Down } else { KeyCode::Char(c) }.into()); }
+            (field(&app).map(String::from), app.question.pick)
+        };
+        for words in ["10 minutes", "1 but slower", "12 minutes", "30 minutes", "13 beds", "31 days"] { assert_eq!(typed("", words).0.as_deref(), Some(words)); }
+        // two numbers are the later choice, till they are typed on
+        assert_eq!(typed("", "12"), (None, Some(1)));
+        // another key between: the number only chose
+        assert_eq!(typed("", "1↓but slower").0.as_deref(), Some("but slower"));
+        // behind words that wait, the number with them; that of the words themselves, alone, never
+        assert_eq!(typed("not sure, maybe ", "10 minutes").0.as_deref(), Some("not sure, maybe 10 minutes"));
+        assert_eq!(typed("not sure, ", "3maybe").0.as_deref(), Some("not sure, maybe"));
     });
 }
 
@@ -940,6 +960,61 @@ fn a_thread_not_gone_to_takes_no_words_and_is_not_kept() {
         assert_eq!((free.as_str(), had == me), ("", true));
         assert!(asks && typed);
         assert_eq!((app.session.note.as_str(), app.switch_to.is_none()), ("That thread is free now, open it again", true));
+    });
+}
+
+#[test]
+fn words_typed_while_a_worktree_is_made_are_the_first_of_its_thread() {
+    alone("words_typed_while_a_worktree_is_made_are_the_first_of_its_thread", || {
+        let made = std::env::current_dir().unwrap().join("shop.tidy");
+        std::fs::create_dir(&made).unwrap();
+        let begun = || {
+            let (mut app, tx) = app();
+            app.input.set("for here");
+            (app.overlay, app.new_wt.busy) = (super::Overlay::NewWorktree, true);
+            for c in "first".chars() { app.new_wt_key(KeyCode::Char(c).into()); }
+            app.new_wt.paste(" words");
+            app.new_wt.from = vec!["main".into()];
+            let rows = screen(&mut app);
+            assert!(rows.iter().any(|r| r.contains("Creating worktree")) && rows.iter().any(|r| r.contains("› first words")), "{rows:#?}");
+            (app, tx)
+        };
+        let comes = |app: &mut App, tx: &mpsc::Sender<Msg>, made: Result<String, String>| { tx.send(Msg::Worktree(made)).unwrap(); app.drain(); };
+        let (mut app, tx) = begun();
+        comes(&mut app, &tx, Ok(made.to_string_lossy().into_owned()));
+        let scope = App::path_of(&made.canonicalize().unwrap(), "terminal-drafts", "");
+        let kept = drafts::available(&scope).unwrap();
+        assert_eq!(kept.len(), 1, "{}", app.session.note);
+        assert_eq!((drafts::read(&scope, &kept[0]).unwrap().1.text.as_str(), app.input.text.as_str()), ("first words", "for here"));
+        // not made, and the card closed: they are in the message box here
+        let (mut app, tx) = begun();
+        comes(&mut app, &tx, Err("There is such a branch".into()));
+        app.new_wt_key(KeyCode::Esc.into());
+        assert_eq!(app.input.text, "first words\nfor here");
+        // one with an agent of its own has its task: here too
+        let (mut app, tx) = begun();
+        (app.new_wt.on, app.new_wt.on_i) = (vec!["Local".into(), "box".into()], 1);
+        comes(&mut app, &tx, Ok(made.to_string_lossy().into_owned()));
+        assert_eq!(app.input.text, "first words\nfor here");
+    });
+}
+
+#[test]
+fn a_review_you_wrote_in_another_tab_does_not_open_as_the_agents() {
+    alone("a_review_you_wrote_in_another_tab_does_not_open_as_the_agents", || {
+        assert!(std::process::Command::new("git").args(["init", "-q"]).status().unwrap().success());
+        let (mut app, _tx) = app();
+        let looks = |app: &mut App| { app.reviews_looked = Instant::now().checked_sub(Duration::from_secs(2)).unwrap(); app.watch_reviews(); };
+        let reviews = std::env::current_dir().unwrap().join(".git/mallee-review/reviews");
+        std::fs::create_dir_all(&reviews).unwrap();
+        let writes = |slug: &str, more: &str| std::fs::write(reviews.join(format!("{slug}.json")), format!(r#"{{"version":1,"slug":"{slug}","target":{{"kind":"range"}}{more}}}"#)).unwrap();
+        looks(&mut app);
+        writes("yours", "");
+        looks(&mut app);
+        assert!(app.review.is_none() && app.session.note.starts_with("Review changed"), "{}", app.session.note);
+        writes("agents", r#","agent_at":"2026-12-22T10:00:00Z""#);
+        looks(&mut app);
+        assert!(app.review.as_ref().is_some_and(|r| r.slug == "agents") && app.session.note.contains("opened a review"), "{}", app.session.note);
     });
 }
 
