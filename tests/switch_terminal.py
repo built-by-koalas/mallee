@@ -579,6 +579,49 @@ def helper_forked(browser: Browser, m: Mallee, agent: str) -> None:
     assert {"claude": "--permission-mode plan", "opencode": '"default_agent": "plan"'}[agent] in launched(m)[1][2], launched(m)[1]
 
 
+def helper_from_the_panel(browser: Browser, m: Mallee) -> None:
+    """A helper that has a helper of its own goes from claude to agy by the panel: the new one is told once, and has its name, its task,
+    its lead and that helper; the old one is closed."""
+    lead = m.agent("Count the pears")
+    switching(m, "claude")
+    switching(m, "agy")
+    (m.home / "hooked").touch()
+    old = m.agent("Paint the gate, quick", parent=lead, name="gate", task="Paint the gate")
+    own = m.agent("Sort the nails, quick", parent=old, name="nails", task="Sort the nails")
+    rests(m, "claude", old)
+    t = Terminal(m.home, cwd=m.repo)
+    t.expect("PROJECTS")
+    time.sleep(3)
+    if "Count the pears" not in whole(t): t.click("main checkout")
+    t.click("Count the pears")
+    t.expect("gate claude")
+    t.keys("C-Right")   # (its row is the first under its lead)
+    t.expect("gate \u00b7 claude")
+    time.sleep(3)
+    before = len(launched(m))
+    t.keys("C-p")
+    web_beside.until(lambda: "Find a model, a command" in whole(t), lambda: f"no panel:\n{whole(t)}")
+    t.keys("-l", "agy")
+    web_beside.until(lambda: "agy takes over" in " ".join(whole(t).split()), lambda: f"agy isn't offered:\n{whole(t)}")
+    t.keys("Enter")
+    time.sleep(2)
+    words = "And the fence, quick"
+    t.keys("-l", words)   # (`sends` reads the box, and the helpers' panel stands beside it here)
+    time.sleep(1)
+    t.keys("Enter")
+    told = lambda: sum(words in one for said in got(m, "agy").values() for one in said)
+    web_beside.until(lambda: told() == 1, lambda: f"agy was told {got(m, 'agy')}\n{whole(t)}")
+    web_beside.until(lambda: old not in panes(m), lambda: f"the old one was never closed: {launched(m)}\n{whole(t)}")
+    time.sleep(2)
+    assert len(launched(m)) == before + 1 and told() == 1, f"not once: {launched(m)}, told {got(m, 'agy')}"
+    new = launched(m)[-1][0]
+    assert {new, own, lead} <= set(panes(m)), f"{new}, {own} or {lead} is gone: {panes(m)}"
+    label = lambda pane, key: str(mux(m.home, "display", "-pt", pane, f"#{{@mallee_{key}}}")).strip()
+    has = [label(new, key) for key in ("agent", "name", "task", "parent")]
+    assert has == ["agy", "gate", "Paint the gate", lead], f"the new one has {has}, its lead is {lead}"
+    assert label(own, "parent") == new, f"its own helper is left with {label(own, 'parent')}, not {new}"
+
+
 def hand_refused(browser: Browser, m: Mallee) -> None:
     """codex is picked while claude rests; then claude is spoken to in its own terminal and works, and a tool of its prints that a limit
     is reached. The message to codex: refused at the last look. claude works on, nothing is started, the words stand in the box."""
@@ -720,7 +763,7 @@ if __name__ == "__main__":
               | each(half_written, RESTARTED + ("claude",)) | each(own_shell, RESTARTED + ("claude",)) | each(helper_forked, ("claude", "opencode"))
               | each(quiet_turn, RESTARTED + TYPED) | {"quiet_turn_hooked_pi": with_mallee(lambda browser, m: quiet_turn(browser, m, "pi", True))}
               | {f"marked_{how}": with_mallee(lambda browser, m, how=how: marked(browser, m, how == "page")) for how in ("window", "page")}
-              | {"hand_refused": with_mallee(hand_refused), "left_at_its_limit": with_mallee(left_at_its_limit),
+              | {"hand_refused": with_mallee(hand_refused), "helper_from_the_panel": with_mallee(helper_from_the_panel), "left_at_its_limit": with_mallee(left_at_its_limit),
                  "left_with_a_number": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick")),
                  "left_from_the_list": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick", listed=True)),
                  "left_after_an_arrow": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "1 pear is left, quick", arrow=True)),
