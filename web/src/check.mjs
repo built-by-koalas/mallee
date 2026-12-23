@@ -480,6 +480,23 @@ const rules = {
       assert.deepEqual(await p.far(), [0, 0]);
     }
   },
+  async "a folder that somebody adds by hand goes to its usual place, though it came late before"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+    p.setDefaultTimeout(6000);
+    await p.goto(`${AT}/?sample=folders`);
+    await p.locator(".side a", { hasText: "Count the crates" }).waitFor();
+    const names = () => p.locator(".side h3").allInnerTexts();
+    assert.deepEqual(await names(), ["garden", "shop", "bakery", "attic", "shop"]);
+    await p.getByRole("button", { name: "Add a folder…" }).click();
+    const dialog = p.getByRole("dialog");
+    await dialog.getByText("bakery", { exact: true }).click();
+    const use = dialog.locator("footer .pri");
+    await use.click();
+    await dialog.getByText("is inside the project").waitFor(); // (the made-up one has an id that isn't its path)
+    await use.click();
+    await p.waitForFunction(() => document.querySelector(".side h3").textContent === "bakery");
+    assert.deepEqual(await names(), ["bakery", "garden", "shop", "attic", "shop"]);
+  },
   async "a press on a thread while the folders are still to come opens that thread"() {
     for (const kind of ["shop", "folders"]) {
       const p = await browser.newPage({ viewport: { width: 1280, height: 1400 } });

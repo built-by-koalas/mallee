@@ -130,9 +130,14 @@ class Page implements Does {
   }
 
   private places(): void {
-    void this.link.ask("places", {}).then((told) => {
+    const { route } = this;
+    void this.ask("places", {}).then((told) => {
       if ("error" in told) return;
-      this.projects = told.result.machines.find((m) => m.name === this.world.host)?.projects.map((p) => p.name) ?? [];
+      const its = told.result.machines.find((m) => m.name === this.world.host)?.projects ?? [];
+      this.projects = its.map((p) => p.name);
+      // One that the person just added is no latecomer (its address has its id): it goes where they look for it.
+      const added = route.at === "new" && its.find((p) => p.id === route.project);
+      if (added) this.came.projects.set(added.name, 0);
       this.listed = "now";
       this.draw();
     });
