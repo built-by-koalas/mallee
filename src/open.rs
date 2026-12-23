@@ -265,6 +265,11 @@ fn comments(all: &Value, plan: &str) -> Result<crate::plan::Reply, Refusal> {
     Ok(Reply::Comment { line, words })
 }
 
+/// Words of several lines as one, for a field that may take only that.
+fn one_line(words: &str) -> String {
+    words.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
 /// The plan of the open thread, as the phone shows it.
 pub(crate) fn plan(s: &Session) -> Result<Value, Refusal> {
     let (plan, text, version) = s.phone_plan().ok_or("This thread has no plan.")?;
@@ -764,13 +769,11 @@ impl Home {
         let (plan, text, version) = s.phone_plan().ok_or(Refusal::PlanChanged)?;
         if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
-        let reply = if method == "plan-start" { Reply::Start }
+        let mut reply = if method == "plan-start" { Reply::Start }
             else if p["comments"].is_null() { comments(&json!([{"line": p["line"], "words": p["text"]}]), &text)? }
             else { comments(&p["comments"], &text)? };
-        // ponytail: how claude's own field takes a line break isn't played yet: it could send the first line alone
-        if self.web && s.agent == "claude" && s.state.asks.is_some() && matches!(&reply, Reply::Comment { words, .. } if words.contains('\n')) {
-            return Err(Refusal::Unsupported("claude takes one comment at a time here, without a line break. Nothing was sent.".into()));
-        }
+        // (whether claude's own field takes a line break isn't known: it could send the first line alone)
+        if self.web && s.agent == "claude" && s.state.asks.is_some() && let Reply::Comment { words, .. } = &mut reply { *words = one_line(words); }
         if s.home() {
             if !plan.current() { return Err(Refusal::PlanChanged); }
             self.resume(s, plan.words(&reply), Some((plan, reply)), None)?;
@@ -1757,6 +1760,8 @@ mod tests {
         assert_eq!(of(json!([one("1. Dig", "Deeper")])), Ok((quoted("1. Dig"), "Deeper".into())));
         let two = format!("Deeper\n\nOn the line {}: By hand", json!(quoted("3. Run the tests")));
         assert_eq!(of(json!([one("1. Dig", "Deeper"), one("3. Run the tests", "By hand")])), Ok((quoted("1. Dig"), two)));
+        let (_, all) = of(json!([one("1. Dig", "Deeper\nand wider"), one("3. Run the tests", "By hand")])).unwrap();
+        assert_eq!(one_line(&all), format!("Deeper · and wider · On the line {}: By hand", json!(quoted("3. Run the tests"))), "as claude is told while it asks");
         // the same line twice: its number says which
         assert_eq!(of(json!([{"n": 4, "line": "2. Water", "words": "Less"}])), Ok((quoted("2. Water"), "(step 4) Less".into())));
         for bad in [json!([]), json!(null), json!([one("1. Dig", "Deeper"), one("9. Sow", "Now")]), json!([one("1. Dig", " ")]), json!([one("1. Dig", "\u{1b}[31m")]),
