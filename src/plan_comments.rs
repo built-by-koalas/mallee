@@ -1858,6 +1858,30 @@ fn a_refusal_and_whose_turn_it_is_are_seen_while_the_agent_works() {
     });
 }
 
+/// claude is picked with sonnet while /model luna is on its way to codex: what codex says of itself is codex's, and there
+/// again on the way back. claude starts on the one picked.
+#[test]
+fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
+    alone("news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        app.session.hand("claude", Some("sonnet"), Some("high"));
+        assert!(app.session.hand_next.is_some(), "{}", app.session.note);
+        let now = |app: &App| (app.session.model.clone(), app.session.effort.clone(), app.session.model_to_be().to_string());
+        let picked = ("sonnet".to_string(), "high".to_string(), "sonnet".to_string());
+        hear(&mut app, &tx, Msg::Switched(0, "luna".into(), Some("low".into())));
+        assert_eq!(now(&app), picked);
+        let mut reply = Turn { n: 9, kind: "said".into(), text: "Done.".into(), ..Default::default() };
+        reply.usage = Some(Box::new(crate::types::Usage { model: "terra".into(), ..Default::default() }));
+        hear(&mut app, &tx, Msg::Turns(0, vec![reply]));
+        assert_eq!(now(&app), picked);
+        hear(&mut app, &tx, Msg::Model(0, "luna".into()));
+        assert_eq!(now(&app), picked);
+        app.session.hand("codex", None, None);
+        assert_eq!((app.session.agent.as_str(), now(&app)), ("codex", ("luna".into(), "low".into(), "luna".into())));
+    });
+}
+
 /// grok's turns have no time. The same words sent again: the old turn, read again as the thread is taken up, is not them.
 #[test]
 fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {
