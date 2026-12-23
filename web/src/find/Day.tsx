@@ -1,9 +1,10 @@
 import { createContext, type ComponentChildren } from "preact";
-import { useContext, useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { nameOf } from "../list.ts";
-import { Icon } from "../Marks.tsx";
+import { Icon, Logo } from "../Marks.tsx";
 import type { Route } from "../route.ts";
 import { resolveOs } from "../start/logic.ts";
+import { local } from "../store.ts";
 import type { Row, ThreadId } from "../wire.ts";
 import type { FindAsk, Mark } from "./calls.ts";
 import { Find } from "./Find.tsx";
@@ -23,20 +24,26 @@ interface Keeping {
   rename: (row: Row, name: string) => Promise<string | undefined>;
   renamed: () => void;
 }
-/** Missing where mallee can't do any of it: then nothing of it shows. */
 const Here = createContext<Keeping | undefined>(undefined);
 
+/** One-letter keys, kept for this browser. */
+const LETTERS = "mallee-letters";
+
+const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
+  [...document.querySelectorAll<HTMLElement>("[data-menu]")].find((el) => el.dataset["menu"] === thread && el.checkVisibility());
+
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
-export function Day({ ask, rows, host, open, switches, up, go, children }: { ask: FindAsk | undefined; rows: readonly Row[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
+export function Day({ ask, rows, host, open, switches, up, go, children }: { ask: FindAsk; rows: readonly Row[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
   const [over, setOver] = useState<"find" | "keys" | { row: Row; at: Element }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
   const [note, setNote] = useState<{ says: string; undo?: () => void }>();
+  const [letters, setLetters] = useState(() => local.get(LETTERS) !== "off");
   const mac = resolveOs(undefined); // (the computer the browser is on, not mallee's)
   const close = (): void => setOver(undefined);
 
   const mark = (row: Row, to: Mark, undo?: Mark): void => {
     setNote(undefined);
-    void ask?.("mark", { thread: row.thread, ...to }, crypto.randomUUID()).then((told) => {
+    void ask("mark", { thread: row.thread, ...to }, crypto.randomUUID()).then((told) => {
       if ("error" in told) setNote({ says: `Nothing was changed. ${told.error}` });
       else if (undo) setNote({ says: `“${nameOf(row)}” ${"archived" in to ? "is archived" : "is hidden until it replies"}.`, undo: () => mark(row, undo) });
     });
@@ -47,12 +54,19 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     else mark(row, markOf(what, row), what === "hide" ? { hidden: false } : what === "archive" ? { archived: false } : undefined);
   };
 
+  // The field is gone, and nothing else took the keyboard: it goes on at that thread.
+  const named = useRef<ThreadId | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (named.current !== undefined && !renames && document.activeElement === document.body) (dotsOf(named.current) ?? document.querySelector<HTMLElement>(".main h1"))?.focus();
+    named.current = renames?.thread;
+  }, [renames]);
+
   const latest = useRef<(e: KeyboardEvent) => void>(() => {});
   const g = useRef(0);
   latest.current = (e) => {
-    if (!ask || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
     const writes = e.target instanceof Element && e.target.closest("textarea, select, [contenteditable], .sw, input:not([type=radio], [type=checkbox])") !== null;
-    const goes = heard({ key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, no: e.repeat || e.isComposing || e.keyCode === 229, writes }, e.timeStamp - g.current < 1500, mac === "mac");
+    const goes = heard({ key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, no: e.repeat || e.isComposing || e.keyCode === 229, writes }, e.timeStamp - g.current < 1500, mac === "mac", letters);
     // (Shift alone, on the way to a "?", is no key)
     if (e.key !== "Shift") g.current = goes === "g" ? e.timeStamp : -Infinity;
     if (goes === undefined || goes === "g") return;
@@ -65,7 +79,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
       if (next !== undefined) go({ at: "thread", thread: next });
     } else if (open !== undefined && goes === "changes") go({ at: "changes", thread: open });
     else if (row && itemsOf(row, host).length > 0) {
-      const at = [...document.querySelectorAll("[data-menu]")].find((el) => el.getAttribute("data-menu") === row.thread && el.checkVisibility()) ?? document.querySelector(".top .title");
+      const at = dotsOf(row.thread) ?? document.querySelector(".top .title");
       if (at) setOver({ row, at });
     }
   };
@@ -75,7 +89,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     return () => removeEventListener("keydown", key);
   }, []);
 
-  const keeping: Keeping | undefined = ask && {
+  const keeping: Keeping = {
     mac: mac === "mac", host, renames,
     find: () => setOver("find"),
     keys: () => setOver("keys"),
@@ -89,9 +103,9 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
   return (
     <Here.Provider value={keeping}>
       {children}
-      {ask && over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
-      {over === "keys" && <Keys mac={mac === "mac"} switches={switches} onClose={close} />}
-      {typeof over === "object" && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
+      {over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
+      {over === "keys" && <Keys mac={mac === "mac"} switches={switches} letters={letters} onLetters={(on) => { local.set(LETTERS, on ? "" : "off"); setLetters(on); }} onClose={close} />}
+      {typeof over === "object" && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
       <div class="day-note" role="status">
         {note && <><span>{note.says}</span>{note.undo && <button type="button" class="link" onClick={note.undo}>Undo</button>}<button type="button" class="tic" aria-label="Close" onClick={() => setNote(undefined)}><Icon of="close" /></button></>}
       </div>
@@ -123,5 +137,6 @@ export function Dots({ row }: { row: Row }) {
 export function Named({ row, where, children }: { row: Row | undefined; where: Where; children: ComponentChildren }) {
   const here = useContext(Here);
   if (!here || !row || here.renames?.thread !== row.thread || here.renames.where !== where) return <>{children}</>;
-  return <Name name={nameOf(row)} onSave={(name) => here.rename(row, name)} onDone={here.renamed} />;
+  const name = <Name name={nameOf(row)} onSave={(to) => here.rename(row, to)} onDone={here.renamed} />;
+  return where === "list" ? <span class="row thread"><Logo agent={row.agent} /><span class="glyph" />{name}</span> : name;
 }

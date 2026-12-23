@@ -1,5 +1,5 @@
-// What finding and keeping threads asks of mallee. ponytail: beside wire.ts until the server has them (CALLS-2.md, 2.1), then they are lines of its `Calls`.
-import type { AgentName, ThreadId } from "../wire.ts";
+// What finding and keeping threads asks of mallee: a part of wire.ts's `Calls`.
+import type { AgentName, Calls, ThreadId, Told } from "../wire.ts";
 
 /** A thread that needn't be in the list. */
 export interface Listed { thread: ThreadId; agent: AgentName; project: string; title: string; /** seconds since 1970 */ active: number; /** put away; can be missing also where it is */ away?: "archived" | "hidden" }
@@ -17,4 +17,4 @@ export interface FindCalls {
   rename: { params: { thread: ThreadId; name: string }; result: true };
   mark: { params: { thread: ThreadId } & Mark; result: true };
 }
-export type FindAsk = <M extends keyof FindCalls>(method: M, params: FindCalls[M]["params"], key?: string) => Promise<{ result: FindCalls[M]["result"] } | { error: string }>;
+export type FindAsk = <M extends keyof FindCalls>(method: M, params: Calls[M]["params"], key?: string) => Promise<Told<M>>;

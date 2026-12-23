@@ -29,17 +29,6 @@ export const wants = (node: Node): RowState => {
   return most([own, ...node.subs.map(wants)]);
 };
 
-/** Total older and put-away threads not shown in `threads` across machines. */
-export function hiddenCounts(machines: readonly { more?: number; away?: number }[] | undefined): { more: number; away: number } {
-  let more = 0;
-  let away = 0;
-  for (const m of machines ?? []) {
-    more += m.more ?? 0;
-    away += m.away ?? 0;
-  }
-  return { more, away };
-}
-
 /** Since when it is where it stands. One that works is written to all the time: by `active` two of them would keep changing places. */
 const at = (row: Row): number => (row.state === "working" ? (row.since ?? row.active) : row.active);
 

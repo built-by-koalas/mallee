@@ -14,7 +14,7 @@ export function itemsOf(row: Row, host: string | undefined): Item[] {
     { act: "pin", key: "p", label: row.pinned ? "Unpin" : "Pin to the top" },
     { act: "mute", key: "m", label: row.muted ? "Unmute" : "Mute" },
     { act: "hide", key: "h", label: "Hide until it replies", ...(row.state === "asks" && { why: "it waits for you" }) },
-    { act: "archive", key: "a", label: "Archive", ...((row.state === "working" || row.state === "asks") && { says: `${row.agent} goes on working; it stands under Archived` }) },
+    { act: "archive", key: "a", label: "Archive", ...(row.state === "working" && { says: `${row.agent} goes on working; it stands under Archived.` }), ...(row.state === "asks" && { says: `${row.agent} is asking you something. It stays in the Inbox until you answer.` }) },
   ];
 }
 
@@ -39,11 +39,12 @@ export interface Pressed {
 }
 const AFTER_G: Record<string, Goes> = { i: "inbox", r: "changes", n: "waits" };
 
-/** `after`: whether a "g" was pressed just before. `mac`: the computer the browser is on; there Ctrl+K is the field's own. */
-export function heard({ key, ctrl, meta, alt, no, writes }: Pressed, after: boolean, mac: boolean): Goes | "g" | undefined {
+/** `after`: whether a "g" was pressed just before. `mac`: the computer the browser is on; there Ctrl+K is the field's own. `letters`: off
+ *  for somebody who speaks to the computer, for words would set them off. */
+export function heard({ key, ctrl, meta, alt, no, writes }: Pressed, after: boolean, mac: boolean, letters: boolean): Goes | "g" | undefined {
   if (no || alt) return undefined;
   if (key.toLowerCase() === "k" && (mac ? meta && !ctrl : ctrl && !meta)) return "find";
-  if (ctrl || meta || writes) return undefined;
+  if (!letters || ctrl || meta || writes) return undefined;
   if (after) return AFTER_G[key];
   return key === "g" ? "g" : key === "." ? "menu" : key === "?" ? "keys" : undefined;
 }

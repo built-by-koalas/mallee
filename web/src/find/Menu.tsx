@@ -7,7 +7,7 @@ import "./find.css";
 const ICONS = { rename: "pencil", pin: "pin", mute: "bell", hide: "unseen", archive: "box" } as const satisfies Record<Act, string>;
 
 /** `at`: the button it belongs to. In a narrow window it is a sheet from below. */
-export function Menu({ items, name, at, onAct, onClose }: { items: readonly Item[]; name: string; at: DOMRect; onAct: (act: Act) => void; onClose: () => void }) {
+export function Menu({ items, name, at, letters, onAct, onClose }: { items: readonly Item[]; name: string; at: DOMRect; /** the letters press them */ letters: boolean; onAct: (act: Act) => void; onClose: () => void }) {
   const here = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const dialog = here.current?.closest("dialog");
@@ -25,7 +25,7 @@ export function Menu({ items, name, at, onAct, onClose }: { items: readonly Item
       onClose={onClose}
       onKey={(e) => {
         step(e, "button");
-        const item = !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && items.find((i) => i.key === e.key);
+        const item = letters && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && items.find((i) => i.key === e.key);
         if (!item) return;
         e.preventDefault(); // (the letter would be written in the field that comes)
         press(item);
@@ -33,8 +33,8 @@ export function Menu({ items, name, at, onAct, onClose }: { items: readonly Item
     >
       <div role="menu" aria-label={name} ref={here}>
         {items.map((i) => (
-          <button key={i.act} type="button" role="menuitem" class="mn-row" aria-disabled={i.why !== undefined || undefined} aria-keyshortcuts={i.key} onClick={() => press(i)}>
-            <Icon of={ICONS[i.act]} /><span class="cut">{i.label}{i.why !== undefined && <small> {i.why}</small>}{i.says !== undefined && <small class="mn-says">{i.says}</small>}</span><kbd>{i.key}</kbd>
+          <button key={i.act} type="button" role="menuitem" class="mn-row" aria-disabled={i.why !== undefined || undefined} aria-keyshortcuts={letters ? i.key : undefined} onClick={() => press(i)}>
+            <Icon of={ICONS[i.act]} /><span class="cut">{i.label}{i.why !== undefined && <small> {i.why}</small>}{i.says !== undefined && <small class="mn-says">{i.says}</small>}</span>{letters && <kbd>{i.key}</kbd>}
           </button>
         ))}
       </div>
@@ -46,20 +46,30 @@ export function Menu({ items, name, at, onAct, onClose }: { items: readonly Item
 export function Name({ name, onSave, onDone }: { name: string; onSave: (name: string) => Promise<string | undefined>; onDone: () => void }) {
   const field = useRef<HTMLInputElement>(null);
   const [why, setWhy] = useState<string>();
-  const at = useRef<"writes" | "saves" | "over">("writes");
-  useLayoutEffect(() => field.current?.select(), []);
-  const leave = (): void => { at.current = "over"; onDone(); };
+  const [saves, setSaves] = useState(false);
+  /** The last press was beside the field. Without one, and with nothing else that has the keyboard, its row was only moved in the list. */
+  const aside = useRef(false);
+  useLayoutEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+    const press = (e: Event): void => { aside.current = e.target !== field.current; };
+    addEventListener("pointerdown", press, true);
+    return () => removeEventListener("pointerdown", press, true);
+  }, []);
+  useLayoutEffect(() => {
+    if (!aside.current && document.activeElement === document.body) field.current?.focus();
+  });
   const save = (): void => {
-    if (at.current !== "writes") return;
+    if (saves) return;
     const text = field.current?.value.trim() ?? name;
-    if (text === name) return leave();
-    at.current = "saves";
+    if (text === name) return onDone();
+    setSaves(true);
     void onSave(text).then((error) => {
-      if (at.current === "over") return;
-      if (error === undefined) return leave();
-      at.current = "writes";
+      if (error === undefined) return onDone();
+      setSaves(false);
       setWhy(error);
-      field.current?.focus();
+      // Whoever writes elsewhere meanwhile keeps the keyboard.
+      if (document.activeElement === document.body) field.current?.focus();
     });
   };
   return (
@@ -68,18 +78,19 @@ export function Name({ name, onSave, onDone }: { name: string; onSave: (name: st
         ref={field}
         defaultValue={name}
         maxLength={120}
+        readOnly={saves}
         autocomplete="off"
         enterkeyhint="done"
         aria-label="New name"
         aria-invalid={why !== undefined}
         placeholder="Its own title"
-        onInput={() => setWhy(undefined)}
+        onInput={() => { aside.current = false; setWhy(undefined); }}
         // (another window or tab in front is no answer)
-        onBlur={() => document.hasFocus() && why === undefined && save()}
+        onBlur={(e) => { if (document.hasFocus() && (aside.current || e.relatedTarget !== null) && why === undefined) save(); }}
         onKeyDown={(e) => {
           if (e.isComposing || e.keyCode === 229) return;
-          if (e.key === "Enter" && !e.repeat) save();
-          else if (e.key === "Escape") leave();
+          if (e.key === "Enter") { if (!e.repeat) save(); }
+          else if (e.key === "Escape") { if (!saves) onDone(); }
           else return;
           e.preventDefault();
           e.stopPropagation();

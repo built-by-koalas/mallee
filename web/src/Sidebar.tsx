@@ -1,6 +1,7 @@
 import { Fragment } from "preact";
 import { useState } from "preact/hooks";
-import { hiddenCounts, holds, list, nameOf, parts, wants, type Came, type Node, type Project } from "./list.ts";
+import { holds, list, nameOf, parts, wants, type Came, type Node, type Project } from "./list.ts";
+import { Dots, FindRow, KeysButton, Named } from "./find/Day.tsx";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
@@ -11,10 +12,9 @@ import type { Row, RowState, ThreadId } from "./wire.ts";
 /** So many of the earlier threads are drawn at first, and with each press more. */
 const SOME = 50;
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines?: readonly { more?: number; away?: number }[] | undefined; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
+export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
   const { threads, open, host, now, route } = props;
   const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
-  const { more, away } = hiddenCounts(props.machines);
   const all = threads && list(threads, now, props.projects);
   const [first, ...later] = all ? parts(all, props.came) : [];
   const koalas = (of: Node[]) => of.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />);
@@ -33,6 +33,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
             </Go>
+            <FindRow />
             {first && koalas(first.koalas)}
           </div>
         )}
@@ -42,28 +43,11 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             {first && its(first.projects)}
             <button type="button" class="row quiet" aria-haspopup="dialog" onClick={props.onAdd}><Icon of="plus" /><span class="name">Add a folder…</span></button>
             {later.map((l, i) => <Fragment key={i}>{koalas(l.koalas)}{its(l.projects)}</Fragment>)}
-            {(more > 0 || away > 0) && (
-              <div class="side-notes">
-                {more > 0 && (
-                  <p class="side-note">
-                    {more === 1
-                      ? "1 older thread isn’t shown here. Find it in the terminal with Ctrl+K."
-                      : `${more} older threads aren’t shown here. Find them in the terminal with Ctrl+K.`}
-                  </p>
-                )}
-                {away > 0 && (
-                  <p class="side-note">
-                    {away === 1
-                      ? "1 thread is put away in the terminal."
-                      : `${away} threads are put away in the terminal.`}
-                  </p>
-                )}
-              </div>
-            )}
           </>
         )}
       </div>
       <div class="foot">
+        <KeysButton />
         <button type="button" class="tic" aria-label="Light or dark" title="Light or dark" onClick={turnTheme}><Icon of="sun" /></button>
       </div>
     </nav>
@@ -123,17 +107,18 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
             <Icon of="right" />
           </button>
         )}
-        <Go class={`row thread ${shown}`} to={{ at: "thread", thread: row.thread }} current={row.thread === open && "page"}>
+        <Named row={row} where="list"><Go class={`row thread ${shown}`} to={{ at: "thread", thread: row.thread }} current={row.thread === open && "page"}>
           {koala ? <Koala thinks={row.state === "working"} /> : <><Logo agent={row.agent} />{glyph}</>}
           <span class="name" title={name}>
             {name}{koala && row.project !== "" && <span class="count"> {row.project}</span>}
             {row.thread === open && !koala && row.parent === undefined && row.project !== "" && <small title={row.worktree || undefined}>{placeOf(row)}</small>}
           </span>
           {host !== undefined && row.machine !== host && <span class="count">{row.machine}</span>}
-          {row.pinned && <span class="count" title="Pinned in the terminal">pinned</span>}
-          {row.muted && <span class="count" title="Muted in the terminal">muted</span>}
+          {row.pinned && <span class="count" title="Pinned to the top">pinned</span>}
+          {row.muted && <span class="count" title="Muted: no unread mark">muted</span>}
           {koala && glyph}
-        </Go>
+        </Go></Named>
+        <Dots row={row} />
       </div>
       {subs.length > 0 && !folded && (
         <ul class="subs">{subs.map((n) => <li key={n.row.thread}><ThreadRow node={n} open={open} host={host} depth={depth + 1} /></li>)}</ul>

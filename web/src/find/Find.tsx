@@ -1,4 +1,4 @@
-import { toChildArray, type ComponentChildren } from "preact";
+import { Fragment, toChildArray, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Go } from "../Go.tsx";
 import { nameOf } from "../list.ts";
@@ -46,7 +46,7 @@ function useShelf(ask: FindAsk, up: boolean, of: Shelf, first: number) {
       if (!its) load();
       else if (its.next !== undefined && its.threads.length < to) load(its.next);
     },
-    drop: (thread: ThreadId): void => setIts((was) => was && { ...was, total: was.total - 1, threads: was.threads.filter((t) => t.thread !== thread) }),
+    drop: (thread: ThreadId): void => setIts((was) => was?.threads.some((t) => t.thread === thread) ? { ...was, total: was.total - 1, threads: was.threads.filter((t) => t.thread !== thread) } : was),
   };
 }
 
@@ -64,6 +64,7 @@ export interface FindProps {
 export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const went = useRef(false);
   const [typed, setTyped] = useState("");
   const [shelf, setShelf] = useState<"archived" | "hidden">();
   const [sought, setSought] = useState<Sought>();
@@ -123,6 +124,7 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
       class="fd"
       label="Find a thread"
       onClose={onClose}
+      went={went}
       onKey={(e) => {
         // The first one is marked while the field has the keyboard: down goes on to the second.
         const [first, second] = list.current?.querySelectorAll<HTMLElement>(".fd-row") ?? [];
@@ -137,7 +139,7 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
         <button type="button" class="link fd-close" onClick={onClose}>Close</button>
       </form>
       {/* (a link that was followed inside the page takes this away; one that opens another tab doesn't) */}
-      <div class="fd-list" ref={list} onClick={(e) => e.defaultPrevented && onClose()}>
+      <div class="fd-list" ref={list} onClick={(e) => { if (e.defaultPrevented) { went.current = true; onClose(); } }}>
         {failed !== undefined && <p class="fd-none" role="alert">{failed}</p>}
         {words !== "" ? (
           <>
@@ -155,7 +157,9 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
                 : its?.at === "enough" ? "Only the first 100 places. Type more words to find it sooner."
                 : none ? <>No thread {others && "on this computer "}is called that, and nobody said it in one.<br /><small>Archived and hidden threads were looked through as well.</small></>
                 : its?.at === "done" ? ""
-                : `Looking through what was said…${its && its.of > 0 ? ` ${its.looked} of ${its.of} threads` : ""}`}
+                : "Looking through what was said…"}
+              {/* (seen, and not read aloud with each part) */}
+              {up && its?.at === "looks" && its.of > 0 && <span aria-hidden="true"> {its.looked} of {its.of} threads</span>}
             </p>
           </>
         ) : shelf ? (
@@ -167,9 +171,9 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
           <>
             <Part title="Lately">{late.map(row)}</Part>
             {(older.shown.length > 0 || older.error !== undefined) && <Part title="Older">{older.shown.map(line)}{more(older)}</Part>}
-            {away.archived.total + away.hidden.total > 0 && (
+            {[away.archived, away.hidden].some((a) => a.total > 0 || a.error !== undefined) && (
               <Part title="Put away">
-                {(["archived", "hidden"] as const).map((of) => away[of].total > 0 && (
+                {(["archived", "hidden"] as const).map((of) => away[of].total === 0 ? <Fragment key={of}>{away[of].error !== undefined && more(away[of])}</Fragment> : (
                   <button key={of} type="button" class="fd-row" onClick={() => { setShelf(of); field.current?.focus(); }}><Icon of={of === "archived" ? "box" : "unseen"} /><span class="cut">{of === "archived" ? "Archived threads" : "Hidden until they reply"}</span><span class="says">{away[of].total}</span></button>
                 ))}
               </Part>

@@ -12,16 +12,21 @@ const keysOf = (mac: boolean, switches: boolean): [string, [string, string][]][]
   ];
 };
 
-export function Keys({ mac, switches, onClose }: { mac: boolean; switches: boolean; onClose: () => void }) {
+/** A key that is only a letter or a sign: all but those of writing. */
+const isLetter = (key: string): boolean => /^(\S|g \S|\S \S \S)$/.test(key);
+
+export function Keys({ mac, switches, letters, onLetters, onClose }: { mac: boolean; switches: boolean; letters: boolean; onLetters: (on: boolean) => void; onClose: () => void }) {
   return (
     <Over class="ks" label="Keys" onClose={onClose}>
       <header><h2>Keys</h2><button type="button" class="link" onClick={onClose}>Close</button></header>
       <div class="ks-all">
-        {keysOf(mac, switches).map(([title, keys]) => (
+        {keysOf(mac, switches).map(([title, all]) => [title, all.filter(([key]) => letters || !isLetter(key))] as const).filter(([, keys]) => keys.length > 0).map(([title, keys]) => (
           <section key={title}><h3>{title}</h3><dl>{keys.map(([key, says]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{says}</dd></div>)}</dl></section>
         ))}
       </div>
-      <p>Keys that are only letters work while you aren’t writing.</p>
+      {/* ponytail: it stands here until the browser has Settings */}
+      <label><input type="checkbox" checked={letters} onChange={(e) => onLetters(e.currentTarget.checked)} /> One-letter keys (g, ., ?)</label>
+      <p>{letters ? "They work while you aren’t writing. Turn them off if you speak to your computer." : "One-letter keys are off in this browser. There is a button for each."}</p>
     </Over>
   );
 }

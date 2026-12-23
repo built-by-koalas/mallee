@@ -1,6 +1,8 @@
 /** What mallee's server and this page say to each other. The server passes on the stream it gives a phone (`mallee
  *  connect --koala --sessions`, docs/commands.md), so a name here is the name there. Nothing else in the page reads JSON. */
 
+import type { FindCalls } from "./find/calls.ts";
+
 export type ThreadId = string;
 export type AgentName = "claude" | "codex" | "agy" | "grok" | "opencode" | "pi" | (string & {});
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
@@ -36,9 +38,9 @@ export interface Row {
   /** its agent runs */
   live: boolean;
   helpers: number;
-  /** pinned in the terminal: it stands first in its project */
+  /** pinned, here or in the terminal: it stands first in its project */
   pinned?: true;
-  /** muted in the terminal: it is never `unread`, and nothing calls for the person on its account but a question */
+  /** muted, here or in the terminal: it is never `unread`, and nothing calls for the person on its account but a question */
   muted?: true;
 }
 
@@ -354,7 +356,7 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
-export interface Calls {
+export interface Calls extends FindCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
    *  or loaded again are still on their way there: after a second the page says "Still sending" */
@@ -459,7 +461,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, fork, take_back and keep. */
+ *  switch, fork, take_back, keep, rename and mark. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =
