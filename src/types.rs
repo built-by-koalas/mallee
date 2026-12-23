@@ -37,6 +37,9 @@ pub struct WindowState {
     /// what its hooks said last it asked was allowed: session::asks_but_works
     #[serde(skip)]
     pub works_on: bool,
+    /// pi draws that it is at work: `working` never says so of it, for its hooks are what the lists go by
+    #[serde(skip)]
+    pub draws_work: bool,
     /// whose key moved a question of this pane on last: asks::mark
     #[serde(skip)]
     pub moved_on: String,

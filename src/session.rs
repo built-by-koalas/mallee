@@ -795,7 +795,9 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen), moved_on: moved_on.clone() };
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+            // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
+            draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
@@ -2767,7 +2769,7 @@ impl Session {
     pub fn see(&mut self, mut state: WindowState) {
         // (one look that couldn't tell its conversation doesn't make it anybody's)
         if let (Some(was), Some(now)) = (&self.state.asks, &mut state.asks) && now.conv.is_empty() && asks::same(was, now) { now.conv = was.conv.clone(); }
-        self.resting_since = if state.working { None } else { self.resting_since.or(Some(Instant::now())) };
+        self.resting_since = if state.working || state.draws_work { None } else { self.resting_since.or(Some(Instant::now())) };
         if state.live != self.state.live {
             self.screen_moved = Instant::now();
         }
@@ -3762,11 +3764,13 @@ impl Session {
                 }
                 on
             }
-            (None, None) => self.state.working,
+            (None, None) => self.state.working || self.state.draws_work,
             (Some(_), None) if self.state.working => {
                 self.worked = true;
                 true
             }
+            // (a long command, with no news of it)
+            (Some(_), None) if self.state.draws_work => true,
             (Some(at), None) => {
                 let replied = self.last_said > self.sent_after && self.changed.elapsed() >= STILL;
                 // never seen at work, its screen resting since: it refused before it began (opencode's model not found)
@@ -4909,6 +4913,29 @@ mod tests {
         let lines = ["Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 80982. To", "increase, visit https://example.invalid/billing.", "", "> "];
         assert_eq!(unwrapped(&lines), "Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 80982. To increase, visit https://example.invalid/billing.");
         assert_eq!(sentences("One. Two three four.", 10), "One.");
+    }
+
+    /// One long command: the thread and the screen's words stand still. Ended without its hook (codex refusing its model), it is over
+    /// all the same, once the agent has drawn no work for a while.
+    #[test]
+    fn a_quiet_turn_is_over_only_when_the_agent_draws_no_work() {
+        for (agent, hook) in [("pi", "busy"), ("pi", ""), ("codex", "busy")] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: agent.into(), ..Default::default() }));
+            let mut s = Session::new("/x".into(), agent.into(), target, tx, rx);
+            let long_ago = Instant::now() - STALLED - Duration::from_secs(1);
+            (s.hook, s.sent, s.changed, s.screen_moved, s.resting_since) = (hook.into(), Some(long_ago), long_ago, long_ago, Some(long_ago));
+            s.see(WindowState { working: agent == "codex", draws_work: agent == "pi", ..Default::default() });
+            assert!(s.busy && s.hook == hook, "{agent} {hook:?}: at work");
+            s.see(WindowState::default());
+            assert!(s.busy && s.hook == hook, "{agent} {hook:?}: only just not drawn");
+            s.resting_since = Some(long_ago);
+            s.settle();
+            assert!(!s.busy && s.hook == if hook.is_empty() { "" } else { "done" }, "{agent} {hook:?}: over");
+            // the next one begun in its own terminal
+            s.see(WindowState { draws_work: true, ..Default::default() });
+            assert_eq!(s.busy, hook.is_empty(), "{agent} {hook:?}: its hooks say it, where it has any");
+        }
     }
 
     #[test]
