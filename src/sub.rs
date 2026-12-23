@@ -256,13 +256,22 @@ fn remember_board(pane: &str, root: &str) {
 }
 
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
-pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(), String> {
+/// `conv`: what `new` was started again on. The old one is looked at once more, for it was there to be spoken to while the
+/// new one came up: at work, asking, with words in its box or in another conversation by now, it stays.
+pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>) -> Result<(), String> {
+    // (nothing is typed there from here on)
+    let _input = mux::input(old)?;
     let assigned = tag(old, "boards");
     let roots: Vec<String> = serde_json::from_str(&assigned).unwrap_or_else(|_| vec![root.into()]);
     let boards: Vec<_> = roots.iter().map(|r| crate::board::file(r)).collect();
     let _claim = names::lock()?;
     let panes = mux::listed(None, Some(new))?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
+    if p.alive != Some(false) {
+        crate::acts::at_rest(p).and_then(|()| tmux::check_draft(old, &p.agent)).map_err(|e| format!("Not switched: {e}"))?;
+        let has = crate::koala::Target::of(p).conv;
+        if conv.is_some_and(|c| !has.is_empty() && has != c) { return Err("Not switched: the agent is in another conversation now.".into()); }
+    }
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
         for key in ["from", "from_name", "forked", "base", "boards"] {

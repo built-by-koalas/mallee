@@ -3687,7 +3687,7 @@ impl Session {
                     // till the new one says the conversation in the old one's place, nobody else starts an agent on it.
                     // (without it where another keeps it for long: failed now, the switch would lose what was said meanwhile)
                     let _turn = s.conv.is_some().then(mux::start_turn).and_then(Result::ok);
-                    sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model)?;
+                    sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model, s.conv.as_ref().map(|c| c.id.as_str()))?;
                     if let Some(c) = &s.conv { mux::tag(&pane, "conv", &c.id); }
                     Ok::<_, String>(())
                 };

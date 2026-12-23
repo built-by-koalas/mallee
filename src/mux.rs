@@ -1711,6 +1711,43 @@ esac
         });
     }
 
+    /// The new agent takes up to 30 s to come up, and the old one can be spoken to meanwhile.
+    #[test]
+    fn an_agent_that_went_to_work_during_its_switch_is_kept() {
+        apart("an_agent_that_went_to_work_during_its_switch_is_kept", || {
+            let here = std::env::var("HOME").unwrap();
+            let pane = |name: &str| {
+                let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "sleep 60"]).unwrap().trim().to_string();
+                for (k, v) in [("agent", "agy"), ("started", "1")] { tag(&pane, k, v); }
+                pane
+            };
+            let old = pane("old");
+            tag(&old, "conv", "x1");
+            let conv = Conversation { agent: "agy", id: "x1".into(), cwd: here.clone(), ..Default::default() };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = crate::session::Target { pane: old.clone(), agent: "agy".into(), ..Default::default() };
+            let mut s = crate::session::Session::new(here.clone().into(), "agy".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+            s.model = "one".into();
+            let mut switch = |name: &str| {
+                let new = pane(name);
+                s.starting = Some(crate::session::Starting { agent: "agy".into(), model: "two".into(), effort: String::new(), words: None, replaces: Some((old.clone(), String::new())), conv: Some(conv.clone()) });
+                s.started(Ok(new.clone()));
+                (alive(&old), alive(&new), s.model.clone(), s.note.clone(), crate::acts::held(&new))
+            };
+            tag(&old, "state", "busy");
+            let working = switch("first");
+            tag(&old, "state", "done");
+            tag(&old, "conv", "x2");
+            let elsewhere = switch("second");
+            tag(&old, "conv", "x1");
+            let rests = switch("third");
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(working, (true, false, "one".into(), "Not switched: The agent is at work.".into(), false));
+            assert_eq!(elsewhere, (true, false, "one".into(), "Not switched: the agent is in another conversation now.".into(), false));
+            assert_eq!(rests, (false, true, "two".into(), "agy is on two".into(), false));
+        });
+    }
+
     /// Two begun in one folder from a browser, a phone or the desktop: whoever follows one labels it with what its own
     /// process has open, so that the list and every door know it.
     #[test]
