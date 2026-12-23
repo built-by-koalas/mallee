@@ -310,7 +310,11 @@ def start_fails(browser: Browser, m: Mallee, agent: str) -> None:
     assert any("ended as it started" in one for one in said), f"nobody is told that it failed: {said}"
     false = [one for one in said if "is on shop-two" in one or f"{agent} · shop-two" in one]
     assert not false, f"named by a model it never ran on: {false}"
+    # (the row over the box that says it wasn't switched names it, and rightly)
+    refused = "not switched to shop-two: it couldn't be started with it"
     above = "\n".join(right_of(t).splitlines()[:-1])
+    assert above.count(refused) == 1, f"not said over the box, once, that it failed:\n{above}"
+    above = above.replace(refused, "")
     assert "shop-two" not in above, f"its turn is named by a model it never ran on:\n{above}"
     (m.home / "fails").unlink()
     sends(t, "And the fence, quick")
