@@ -376,8 +376,8 @@ impl Target {
     pub(crate) fn check_phone(&self) -> Result<(), crate::serve::Refusal> {
         self.check_unattached()?;
         self.check_input().map_err(|_| match crate::koala::there_unsaid(self) {
-            Some(true) => crate::serve::Refusal::Busy(format!("{} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or from the terminal.", self.agent)),
-            Some(false) => crate::serve::Refusal::Unsupported(format!("{} is there, but Mallee can't tell whether it still shows this conversation. Nothing was sent. Send it from the terminal.", self.agent)),
+            Some(true) => crate::serve::Refusal::Busy(format!("{0} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or in {0}'s own terminal.", self.agent)),
+            Some(false) => crate::serve::Refusal::Unsupported(format!("{0} is there, but Mallee can't tell whether it still shows this conversation. Nothing was sent. Send it in {0}'s own terminal.", self.agent)),
             None => crate::serve::Refusal::Gone,
         })
     }
