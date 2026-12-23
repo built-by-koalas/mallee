@@ -1633,9 +1633,11 @@ pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str) {
 }
 
 /// The switch typed into an agent that takes it so, looked at under its input lock right before. For a thread of its own.
-/// Of model and effort only what isn't as it `was` is typed; the pane says both.
+/// Of model and effort only what isn't as it `was` is typed, and only that is marked: a window can have the effort of the thread it
+/// had in hand before.
 pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &str), by: Option<&crate::switching::Held>) -> Result<(), NotSwitched> {
-    let mut lines = agents::typed_switch(&t.agent, model, if effort == was.1 { "" } else { effort }).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
+    let effort = if effort == was.1 { "" } else { effort };
+    let mut lines = agents::typed_switch(&t.agent, model, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
     // (the effort alone)
     if model == was.0 && lines.len() > 1 { lines.remove(0); }
     mux::wait_started(&t.pane, || false).map_err(NotSwitched::Busy)?;
