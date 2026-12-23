@@ -877,7 +877,7 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
     assert_eq!(mode_said("claude", &rests("‼ bypass permissions on")).as_deref(), Some("bypass permissions"), "another sign");
     // its normal mode, by the feet it was seen with and by the person's own status lines
     for foot in ["? for shortcuts", "-- INSERT --", "-- INSERT -- ? for shortcuts", "esc to interrupt", "⏸ manual mode on", "-- INSERT -- ⏸ manual mode on",
-        "", "garden main", "❯ garden main", "plan: 3 left? · opus", "garden main · 12%\n  plan? 2 of 5", "garden main\n  -- INSERT --"] {
+        "", "garden main", "❯ garden main", "plan: 3 left? · opus", "garden main · 12%\n  plan? 2 of 5", "garden main\n  -- INSERT --", "❯ garden main\n  -- INSERT --"] {
         assert_eq!(mode_said("claude", &rests(foot)).as_deref(), Some("manual"), "{foot}");
         // (a foot without the box over it says nothing)
         if !foot.contains("mode") { assert_eq!(mode_said("claude", &format!("{asks}\n  {foot}\n")), None, "{foot}"); }
@@ -894,7 +894,10 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
     let whole = rests("garden main");
     // a box half drawn, a list or a question's keys under it, a mode cut off or not known
     for screen in [whole.replacen(&format!("{rule}\n"), "", 1), whole.replace(&format!("{rule}\n  garden"), "  garden"), whole.replace("❯ \n", "\n"),
-        rests("Go on?\n  ❯ Yes\n    No"), rests("1. Yes\n  2. No"), rests("Go on? · Esc to cancel"), rests("garden main\n  ⏵⏵ au"), rests("⏵⏵ some new mode on"), rests("Press Ctrl-C again to exit")] {
+        rests("Go on?\n  ❯ Yes\n    No"), rests("1. Yes\n  2. No"), rests("Go on? · Esc to cancel"), rests("garden main\n  ⏵⏵ au"), rests("⏵⏵ some new mode on"), rests("Press Ctrl-C again to exit"),
+        rests("❯ Yes\n    No\n  -- INSERT --"),
+        // the person's own line, refused on purpose: like a list, with a mode's sign, or a rule that could be the box's edge
+        rests("❯ garden main\n  12%"), rests("⏸ Some song"), rests("⏵ Some song"), rests(&format!("garden main\n{rule}"))] {
         assert_eq!(mode_said("claude", &screen), None, "{screen}");
     }
     // offered over a whole box: claude's notice, and something new. Its own row, cut off, is no offer

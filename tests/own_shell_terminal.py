@@ -91,7 +91,8 @@ class Shell:
 
 def ends(m: Mallee, s: Shell, way: str) -> None:
     if way == "command":
-        print("      says:", subprocess.run([tui_terminal.BIN, "stop"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout, flush=True)
+        said = subprocess.run([tui_terminal.BIN, "stop"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print("      says:", said.returncode, said.stdout, flush=True)   # (what it left standing is looked at first)
         return
     if way == "row":
         t = Terminal(m.home, cwd=m.repo)
@@ -102,12 +103,13 @@ def ends(m: Mallee, s: Shell, way: str) -> None:
             return next(((line.index(s.agent) + 2, y) for y, line in enumerate(whole(t).splitlines(), 1) if s.agent in line.split("│")[0] and y > 3), None)
         if not at(): t.click("main checkout")
         until("it has no row", at, 15)
+        time.sleep(1)   # (tmux 3.4 loses a press that comes at once)
         found = at()
         assert found
         x, y = found
         t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<2;{x};{y}M\033[<2;{x};{y}m".encode()))
         t.expect("Delete…")
-        time.sleep(1)   # (tmux 3.4 loses a press that comes at once)
+        time.sleep(1)   # (here too)
         t.click("Stop")
         return
     t = shown(m)
@@ -122,6 +124,12 @@ def ends(m: Mallee, s: Shell, way: str) -> None:
 def ended(browser: Browser, m: Mallee, how: str) -> None:
     """Each way there is in the terminal: the agent ends, and nothing else of the person's."""
     way, session = how.split("_", 1)
+    if way == "row":
+        # (mallee's own must be another agent, to tell the rows apart, and has to run)
+        other = m.home / "bin/codex"
+        other.unlink(missing_ok=True)
+        other.write_text((m.home / "bin/claude").read_text())
+        other.chmod(0o755)
     mallees = m.agent("Count the pears", program="codex" if way == "row" else "claude")
     switching(m, "claude")
     s = Shell(m, session, "claude", "" if way == "row" else WORDS)
@@ -172,6 +180,11 @@ def hard(browser: Browser, m: Mallee, how: str) -> None:
     time.sleep(8)
     print(f"      the agent {'runs' if runs(s.pid) else 'ended'}; the window:\n{whole(t)}", flush=True)
     s.stays("after its Stop")
+    if why == "other" and session != "work":
+        # (in a session of this name mallee goes by the process that is in front, never by the label: it knows the right one)
+        assert not runs(s.pid) and not runs(s.its), "what mallee said it stopped runs on"
+        s.answers()
+        return s.let_go()
     assert runs(s.pid), "it was killed"
     assert any(one in whole(t) for one in ("Not stopped", "still runs", *OWN)), "it runs, and mallee doesn't say so"
     assert label(m, s.pane, "agent") == "claude", "it runs, and mallee let it go"
@@ -207,6 +220,7 @@ def left(browser: Browser, m: Mallee, session: str) -> None:
     time.sleep(4)
     s.stays("after mallee stop")
     assert runs(front.read_text().strip()), "what the person runs there was ended"
+    print("      what the person runs there goes on", flush=True)
     s.let_go()
 
 
