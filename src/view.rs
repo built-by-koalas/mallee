@@ -3288,12 +3288,12 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     // the frame stands in line with the text round it, as the person's words under it do. A narrow window has no columns to give for
     // it: there it stands on the window's edges, and what is in it has the text's own
     let (text, wide) = (x, w);
-    let (x, w) = if w < 60 { (x, w) } else { (x + 2, w - 4) };
+    let (x, w) = if w < 56 { (x, w) } else { (x + 2, w - 4) };
     // (and the keys reach no more than what stands there)
     app.panel_shows.set(if inner < 5 || w < 12 { PanelShows::Nothing } else if inner < 8 { PanelShows::Choice } else { PanelShows::All });
     if app.panel_shows.get() == PanelShows::Nothing {
         clear_menu(app, frame, x, base.saturating_sub(1), w, base + 1);
-        put(frame, x, base, w, Line::styled(PANEL_LOW, Style::new().fg(Color::Yellow)));
+        put(frame, text, base, wide, Line::styled(PANEL_LOW, Style::new().fg(Color::Yellow)));
         hit(app, x, base, w, 1, Hit::Back);
         return base;
     }

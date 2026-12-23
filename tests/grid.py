@@ -296,10 +296,9 @@ def check(shot: Shot) -> None:
         l, r = shot.words(end).index("╰", left), shot.words(end).rindex("╯")
         if cols - left - 2 * MARGIN >= 120:   # as the approved picture has it: a box in the middle, the conversation behind it
             shot.want(r - l == 95 and abs((l - left) - (cols - 1 - r)) <= 1, f"the panel's box not in the middle: {l} to {r}", end)
-            shot.want(any(shot.grid[y][left + MARGIN] == "❯" for y in range(end + 1, last)), "the person's words not under the panel, in line with the text", end + 1)
         else:
-            shot.want((l, r) == (left + MARGIN, cols - MARGIN - 1), "the panel's frame not in line with the text", end)
-            shot.want(shot.grid[end + 1][left + MARGIN] == "❯", "the person's words not right under the panel, in line with the text", end + 1)
+            shot.want((l, r, end) == (left + MARGIN, cols - MARGIN - 1, last - 4), "the panel's frame not in line with the text, or not right on the person's words", end)
+        shot.want(shot.grid[last - 3][left + MARGIN] == "❯", "the person's words not where the message box has them", last - 3)
     elif name.startswith("sidebar") and cols < 140 and rules: shot.under(left, rules[-1])
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
     else:       # the agents beside the thread, where it has some
