@@ -372,7 +372,7 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
             )}
           </fieldset>
         </div>
-        {none ? <Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.request === undefined ? "drawn" : q.held ? "held" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
+        {none ? <Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.held ? "held" : q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
           <>
             {folded && (!edit || allows.tall || q.whole === true) ? <p class="q-why">Read all of the {edit ? "change" : "command"} first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
               : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</p>

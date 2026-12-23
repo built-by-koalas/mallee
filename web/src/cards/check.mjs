@@ -146,6 +146,22 @@ const rules = {
     assert.equal(await p.locator(".q-option input:enabled, .q-own:not([readonly]), .q-send").count(), 0);
     assert.deepEqual(await answers(p), []);
   },
+  async "its id comes after the card sent the person to the terminal: it opens, and is answered here"() {
+    const p = await open("Its id comes after all");
+    await p.locator(".q-why", { hasText: "own terminal" }).waitFor({ timeout: 8000 });
+    await send(p).waitFor();
+    assert.equal(await p.locator(".q-noted, .q-why").count(), 0);
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r41", n: [3] }]);
+  },
+  async "one that is held and has no id says that one like it was answered"() {
+    const p = await open("Held and without an id");
+    await p.locator(".q-why", { hasText: "One like this was answered already" }).waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
+  },
   async "hidden characters have signs"() {
     const p = await open("A command with hidden signs");
     assert.deepEqual(await p.locator(".q-command .q-sign").allInnerTexts(), ["U+202E", "U+2066", "U+200B"]);
