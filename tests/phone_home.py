@@ -906,7 +906,13 @@ def paste_part(home, repo, phone):
     wait_for(lambda: "Whose plums?" not in mux(home, "capture-pane", "-pt", pane), "the other one is still drawn")
     # the next list has it in its thread again
     phone.state(lambda r: r.get("thread") == thread and r["target"] == target and r["busy"])
-    assert phone.ask("interrupt", **here).get("result") is True, phone.events[-1]
+    stopped = phone.ask("interrupt", **here)
+    if "error" in stopped:
+        # soon after the first one's Stop: said so, no key goes, and pressed again it is stopped
+        assert "Stop was pressed there a moment ago" in stopped["error"] and len(keys.read_text().splitlines()) == 2, (stopped, keys.read_text())
+        time.sleep(3)
+        stopped = phone.ask("interrupt", **here)
+    assert stopped.get("result") is True, stopped
     phone.state(lambda r: r.get("thread") == thread and not r["busy"] and not r["stopping"])
     assert [json.loads(l) for l in keys.read_text().splitlines()] == ["\x1b"] * 4 and len(said(pane)) == 9, keys.read_text()
     # words already in the box: nothing is entered, whoever sends

@@ -10,6 +10,8 @@ pub const BUSY: &str = "The agent is at work.";
 pub(crate) const JUST: &str = "Another message has just gone there.";
 pub const HELD: &str = "Stopped: it waits until you send something.";
 pub(crate) const ANOTHER_TURN: &str = "Another message has just gone. Press Stop again to stop that.";
+/// Pressed soon after another Stop. (claude, stopped before it answers, counts as at work a moment longer)
+const STILL: &str = "Stop was pressed there a moment ago, and it may still be at work. Press Stop again in a few seconds.";
 const ENDED: &str = "The turn has ended";
 
 /// How long an agent may take to show that it works, or that it stopped.
@@ -94,12 +96,13 @@ pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { if held(&p.id) { Err
 pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { if held(&p.id) { Err(HELD.into()) } else { rests(p, true) } }
 
 #[derive(Debug, PartialEq)]
-enum Stop { Now, Look, Already, Another, Ended }
+enum Stop { Now, Look, Already, Still, Another, Ended }
 
 fn stops(last: Option<&Mark>, works: bool, me: u32, seen: Option<&Mark>, now: u128) -> Stop {
     match last {
-        // (at work still: slow to stop, or on a turn begun since that no mallee sent. Which, its rest says, or that it works on)
-        Some(m) if m.act == Act::Stopped && m.within(FRESH, now) => if works { Stop::Look } else { Stop::Already },
+        // (at work still: slow to stop, or on a turn begun since that no mallee sent. Not waited for: whoever sees to its rest
+        // needs the lock)
+        Some(m) if m.act == Act::Stopped && m.within(FRESH, now) => if works { Stop::Still } else { Stop::Already },
         Some(m) if m.act == Act::Began && m.by != me && m.within(NEWS, now) && seen != Some(m) => Stop::Another,
         Some(m) if !works && m.act != Act::Stopped && m.within(FRESH, now) => Stop::Look,
         _ if works => Stop::Now,
@@ -120,6 +123,7 @@ pub(crate) fn stop(pane: &str, agent: &str) -> Result<(), String> {
             Stop::Now => return stopping(pane, || mux::stop(pane, agent)),
             Stop::Look => std::thread::sleep(Duration::from_millis(100)),
             Stop::Already => return Ok(()),
+            Stop::Still => return Err(STILL.into()),
             Stop::Another => { *SEEN.lock().unwrap() = last; return Err(ANOTHER_TURN.into()); }
             Stop::Ended => return Err(ENDED.into()),
         }
@@ -165,7 +169,7 @@ mod tests {
         assert_eq!((stop(&mine, false, None, 1500), stop(&mine, true, None, 1500), stop(&mine, false, None, 4000)), (Stop::Look, Stop::Now, Stop::Ended));
         // two stops are one key, unless it works on
         let stopped = mark(1000, 8, Act::Stopped);
-        assert_eq!((stop(&stopped, true, None, 1500), stop(&stopped, false, None, 1500)), (Stop::Look, Stop::Already));
+        assert_eq!((stop(&stopped, true, None, 1500), stop(&stopped, false, None, 1500)), (Stop::Still, Stop::Already));
         assert_eq!((stop(&stopped, true, None, 4000), stop(&stopped, false, None, 4000)), (Stop::Now, Stop::Ended));
         assert_eq!((stops(None, true, 7, None, 0), stops(None, false, 7, None, 0)), (Stop::Now, Stop::Ended));
     }
