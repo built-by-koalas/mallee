@@ -2773,9 +2773,10 @@ def private(home, *args):
 
 def pane_of(home, cwd, state, **tags):
     """An agent's pane, as mallee labels one, that only sleeps."""
+    # (it says which thread it shows, as a real agent does: a delete is refused beside one that doesn't)
     new = ["new-window", "-dP", "-t", "agents:"] if (home / "private.sock").exists() else ["new-session", "-dP", "-s", "agents"]
     pane = private(home, *new, "-F", "#{pane_id}", "-c", str(cwd), "-n", "work", "sleep", "600")
-    for key, value in {"started": "1", "agent": "claude", "state": state, **tags}.items():
+    for key, value in {"started": "1", "agent": "claude", "state": state, "session": "s-said-%d" % time.time_ns(), **tags}.items():
         private(home, "set-option", "-p", "-t", pane, "@mallee_" + key, value)
     private(home, "set-option", "-p", "-t", pane, "remain-on-exit", "on")
     return pane
