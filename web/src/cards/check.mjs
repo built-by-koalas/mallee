@@ -273,14 +273,6 @@ const rules = {
     await p.locator("h2", { hasText: "Which file" }).waitFor();
     assert.equal(await picked(p), 1);
   },
-  async "a plan is not approved here, shown or not"() {
-    for (const name of ["A plan to agree to", "A plan that isn’t there"]) {
-      const p = await open(name);
-      assert.equal(await p.locator(".q-option input:enabled").count(), 0);
-      assert.equal(await send(p).count(), 0);
-      assert.match(await p.locator(".q-why").innerText(), /own terminal/);
-    }
-  },
 };
 
 Object.assign(rules, {
@@ -544,7 +536,7 @@ Object.assign(rules, {
     await line.waitFor({ state: "detached", timeout: 14_000 });
   },
   async "a plan that comes after its question is shown, and can be answered then"() {
-    const p = await open("A plan that comes late", {}, "&plans");
+    const p = await open("A plan that comes late");
     await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
     assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
     await p.locator(".q-plan", { hasText: "Add the rows first" }).waitFor();
@@ -573,7 +565,7 @@ Object.assign(rules, {
   },
   async "all of a plan stands in its card, as it was written, and nothing to the side"() {
     for (const width of [1440, 390]) {
-      const p = await open("A plan that hides things", { viewport: { width, height: 844 } }, "&plans");
+      const p = await open("A plan that hides things", { viewport: { width, height: 844 } });
       const plan = p.locator(".q-plan");
       await plan.waitFor();
       const text = await plan.evaluate((e) => e.textContent);
@@ -614,8 +606,8 @@ Object.assign(rules, {
     await p.locator("h2", { hasText: "sent back" }).waitFor();
     assert.notEqual(await p.evaluate(() => document.activeElement?.id), "q-title");
   },
-  async "turned on, a plan is approved only beside its own version"() {
-    let p = await open("A plan to agree to", {}, "&plans");
+  async "a plan is approved only beside its own version, and not where it can't be shown"() {
+    let p = await open("A plan to agree to");
     await p.locator(".q-plan", { hasText: "Round the total" }).waitFor();
     await p.waitForTimeout(STILL);
     await option(p, "Yes, and ask").click();
@@ -623,7 +615,7 @@ Object.assign(rules, {
     await p.locator(".q-sent").waitFor();
     assert.deepEqual(await answers(p), [{ to: "r11", n: [2] }]);
     for (const name of ["A plan of another version", "A plan that isn’t there"]) {
-      p = await open(name, {}, "&plans");
+      p = await open(name);
       await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
       assert.equal(await p.locator(".q-plan, .q-option input:enabled, .q-send").count(), 0);
     }
