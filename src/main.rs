@@ -4416,6 +4416,10 @@ impl App {
     }
 
     fn edited(&mut self) {
+        if self.input.text.is_empty() && self.vim {
+            self.vim = false;
+            self.vim_ed.reset();
+        }
         if self.session.note.starts_with("Send or clear your queue") || self.session.note.starts_with("Finish or clear the command") || self.session.note.starts_with("Cannot switch · ") || self.session.note.starts_with("No saved draft") || self.session.note.starts_with("Draft recovered") || self.session.note.starts_with("Draft kept") || self.session.note.ends_with("brings it back") || self.session.note.contains("recover private draft") { self.session.note.clear(); }
         self.menu_shut = false;
         self.sub_card = None;
@@ -5205,7 +5209,7 @@ impl App {
     fn vim_key(&mut self, key: KeyEvent) {
         use mallee::vim::{Did, Mode};
         let k = match key.code {
-            KeyCode::Enter => {
+            KeyCode::Enter if key.modifiers.is_empty() => {
                 self.vim = false;
                 self.vim_ed.reset();
                 return self.submit();
@@ -5217,7 +5221,7 @@ impl App {
                 return;
             }
             KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => "ctrl-r".to_string(),
-            KeyCode::Char(c) => c.to_string(),
+            KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => c.to_string(),
             KeyCode::Left | KeyCode::Backspace => "h".into(),
             KeyCode::Right => "l".into(),
             KeyCode::Up => "k".into(),
@@ -6797,7 +6801,7 @@ impl App {
             return;
         }
         if !self.leader && self.keys.starts_workspace(key) && self.overlay == Overlay::None
-            && (self.left_at.is_some() || (self.right.is_some() || self.page.is_some() || self.nav.is_none() && !self.vim)
+            && (self.left_at.is_some() || (self.right.is_some() || self.page.is_some() || self.nav.is_none())
                 && (self.on_agent || self.review.as_ref().is_none_or(|r| r.writing.is_none() && !r.filtering))) {
             self.leader = true;
             return;
@@ -7013,14 +7017,18 @@ impl App {
         }
         // (the key a note offers works also while vim or the thread's own question has the keys)
         if ctrl && matches!(key.code, KeyCode::Char('\\' | '4')) && self.overlay == Overlay::None && self.offered.is_some() { return self.offered_screen(); }
-        if self.vim {
-            // Tab has no use in it: the card's, as the card says
-            if key.code == KeyCode::Tab && key.modifiers.is_empty() && self.overlay == Overlay::None && !self.dash
-                && self.session.state.asks.is_none() && self.next_card() { return; }
-            return self.vim_key(key);
-        }
         if self.overlay != Overlay::None {
             return self.overlay_key(key);
+        }
+        if self.vim && !self.dash {
+            // Tab has no use in it: the card's, as the card says
+            if key.code == KeyCode::Tab && key.modifiers.is_empty()
+                && self.session.state.asks.is_none() && self.next_card() { return; }
+            let vim_takes = key == KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)
+                || (key.modifiers - KeyModifiers::SHIFT).is_empty()
+                    && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab | KeyCode::PageUp | KeyCode::PageDown | KeyCode::F(_))
+                    && !(key.code == KeyCode::Enter && key.modifiers.contains(KeyModifiers::SHIFT));
+            if vim_takes { return self.vim_key(key); }
         }
         if self.dash {
             if !self.dash_card && !ctrl {
@@ -7128,9 +7136,16 @@ impl App {
             // ⌃N: the card, or canvas (the thread a long note); the one chosen is kept for next time
             KeyCode::Char('n') if ctrl => self.toggle_canvas(),
             // ↩ sends, ⇧↩ a new line, in canvas as on the card (⌘↩ is the terminal's own: kitty's full screen)
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) && !alt => { self.input.insert("\n"); self.edited(); }
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) && !alt => {
+                self.vim = false;
+                self.vim_ed.reset();
+                self.input.insert("\n");
+                self.edited();
+            }
             KeyCode::Enter if self.canvas_on() && menu.is_empty() && !alt => self.submit(),
             KeyCode::Char('p') if ctrl => {
+                self.vim = false;
+                self.vim_ed.reset();
                 self.input.set("/");
                 self.edited();
             }
@@ -7143,6 +7158,8 @@ impl App {
             KeyCode::Up if alt => self.take_back(),
             KeyCode::Enter if alt && self.own_command() => self.submit(),
             KeyCode::Enter if alt => {
+                self.vim = false;
+                self.vim_ed.reset();
                 let text = std::mem::take(&mut self.input).sent().trim().to_string();
                 if !text.is_empty() {
                     if self.session.working() {

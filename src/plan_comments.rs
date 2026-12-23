@@ -1744,3 +1744,63 @@ fn shift_enter_adds_a_new_line_with_a_menu_open() {
         assert!(app.help.is_none());
     });
 }
+
+#[test]
+fn vim_normal_mode_keeps_ctrl_chords_shift_enter_and_alt_enter() {
+    alone("vim_normal_mode_keeps_ctrl_chords_shift_enter_and_alt_enter", || {
+        let (mut app, _tx) = app();
+        app.layout.vim_keys = true;
+        app.input.set("one two three");
+        app.key(KeyCode::Esc.into());
+        assert!(app.vim);
+
+        // Ctrl+X runs open_stop instead of cutting a letter
+        app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+        assert_eq!((app.input.text.as_str(), app.session.note.as_str()), ("one two three", "No agent is running here"));
+        app.session.note.clear();
+
+        // Ctrl+O toggles tools instead of opening a new line
+        let was_tools = app.unfold_tools;
+        app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        assert_eq!((app.unfold_tools, app.input.text.as_str()), (!was_tools, "one two three"));
+
+        // Ctrl+Z opens workspace leader instead of feeding 'z' to vim
+        app.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(app.leader);
+        app.leader = false;
+
+        // Ctrl+C clears the draft and keeps it for Ctrl+Z D recovery
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(!app.vim && app.input.text.is_empty());
+        app.recover_draft();
+        assert_eq!(app.input.text, "one two three");
+
+        // Shift+Enter inserts a new line instead of sending
+        app.key(KeyCode::Esc.into());
+        assert!(app.vim);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert_eq!(app.input.text, "one two thre\ne");
+        assert!(app.session.pending.is_none() && app.outgoing.is_none());
+
+        // Alt+Enter queues while the agent works instead of sending at once
+        app.input.set("queued words");
+        app.session.busy = true;
+        app.key(KeyCode::Esc.into());
+        assert!(app.vim);
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        assert!(!app.vim && app.input.text.is_empty());
+        assert_eq!(app.session.queue.len(), 1);
+        assert_eq!(app.session.queue[0].words, "queued words");
+
+        // Vim's own Ctrl+R redo still works in normal mode
+        app.session.busy = false;
+        app.input.set("hello");
+        app.key(KeyCode::Esc.into());
+        app.key(KeyCode::Char('x').into());
+        assert_eq!(app.input.text, "hell");
+        app.key(KeyCode::Char('u').into());
+        assert_eq!(app.input.text, "hello");
+        app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text, "hell");
+    });
+}
