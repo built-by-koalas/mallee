@@ -58,6 +58,14 @@ impl Session {
     }
 }
 
+/// A session as the count of what was used takes it; times in seconds since 1970.
+pub(crate) struct Counted { pub id: String, pub cwd: String, pub parent: String, pub created: i64, pub active: i64 }
+
+/// Every session it has, one still at work left out: its own program gives each whole.
+pub(crate) fn counted() -> Vec<Counted> {
+    sessions().into_iter().filter(Session::at_rest).map(|s| Counted { active: s.active(), created: s.times[0] / 1000, id: s.id, cwd: s.cwd, parent: s.parent }).collect()
+}
+
 /// The folder opencode keeps its data in.
 fn data() -> PathBuf {
     std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".local").join("share")).join("opencode")

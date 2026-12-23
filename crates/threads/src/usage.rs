@@ -1,8 +1,11 @@
 //! The limits of the agents' plans, from what the agents themselves write on this computer: never a sign-in file, never a
 //! provider. What isn't known is left out, not 0.
 
+mod count;
+pub use count::{Agent, Answer, By, Cost, DAYS, NotCounted, Used, answer, counting, so_far};
+
 use crate::{Value, homes, rfc3339, seconds};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -81,12 +84,49 @@ fn known(agent: &str, since: i64, age: i64) -> Vec<Limit> {
     // (locked while reading, so that those who ask at once wait for one reading)
     let mut read = READ.lock().unwrap();
     let now = now();
-    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && (0..age).contains(&(now - at)) && *at > since) { return l.clone(); }
-    let found = limits_in(agent, &homes(agent), now);
+    let fresh = |at: i64| (0..age).contains(&(now - at)) && at > since;
+    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && fresh(*at)) { return l.clone(); }
+    if folder(agent).is_none() { return vec![]; }
+    let homes = homes(agent);
+    // (what another mallee found: a command is a new one each time)
+    let file = count::kept().join(format!("limits-{agent}.json"));
+    let (at, found) = kept_limits(&file, agent, &homes).filter(|k| fresh(k.0)).unwrap_or_else(|| {
+        let found = limits_in(agent, &homes, now);
+        // can't be kept: looked for again the next time
+        let _ = keep_limits(&file, now, &found, &homes);
+        (now, found)
+    });
     read.retain(|(a, ..)| a != agent);
-    read.push((agent.to_string(), now, found.clone()));
+    read.push((agent.to_string(), at, found.clone()));
     found
 }
+
+/// A limit as it is kept for the next mallee: its account hashed, its window, percent, end, whether reached, models, and when
+/// it was told. No path, and nothing that was said.
+type KeptLimit = (u64, String, Option<f64>, Option<i64>, bool, Vec<String>, i64);
+
+/// Of other folders than those looked into now it says nothing.
+fn of(homes: &[(String, PathBuf)]) -> u64 { count::hash(&format!("{homes:?}")) }
+
+fn keep_limits(file: &Path, now: i64, found: &[Limit], homes: &[(String, PathBuf)]) -> std::io::Result<()> {
+    let kept: Vec<KeptLimit> = found.iter().map(|l| (count::hash(&l.account), l.name.clone(), l.used_percent, l.resets_at, l.reached, l.models.clone(), l.as_of)).collect();
+    if let Some(dir) = file.parent() { count::folder(dir)?; }
+    crate::save_cache(file, &(now, of(homes), kept))
+}
+
+fn kept_limits(file: &Path, agent: &str, homes: &[(String, PathBuf)]) -> Option<(i64, Vec<Limit>)> {
+    #[derive(Deserialize)]
+    struct Kept(i64, u64, Vec<KeptLimit>);
+    let Kept(at, whose, kept) = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    if whose != of(homes) { return None; }
+    let limits = kept.into_iter().filter_map(|(account, name, used_percent, resets_at, reached, models, as_of)| {
+        let account = homes.iter().find(|h| count::hash(&h.0) == account)?.0.clone();
+        Some(Limit { name, used_percent, resets_at, reached, models, account, from: from(agent), as_of })
+    }).collect();
+    Some((at, limits))
+}
+
+fn from(agent: &str) -> &'static str { if agent == "codex" { "codex's session files" } else { "claude's session files" } }
 
 fn folder(agent: &str) -> Option<&'static str> {
     match agent { "codex" => Some("sessions"), "claude" => Some("projects"), _ => None }
@@ -116,11 +156,13 @@ pub enum Refused { Until(Limit), Over }
 
 /// Whether this conversation's last turn was refused at a limit, as its file says, and whether that still holds (a minute
 /// longer than the time given, to be sure). None: it wasn't, or its file isn't found. The account's other threads, which say
-/// that too, are looked through again after `age` seconds: that is a look at every file of the week.
+/// that too, are looked through again after `age` seconds: that is a look at every file of the week. A file written to since
+/// that look has them looked through at once.
 pub fn refused(agent: &str, conversation: &str, age: i64) -> Option<Refused> {
     let (account, path) = file_of(agent, conversation)?;
     let last = read(agent, &path).refused.last()?.clone();
-    Some(still(&last, known(agent, last.at, age).into_iter().filter(|l| l.account == account)))
+    let since = last.at.max((crate::mtime_ms(&path) / 1000) as i64);
+    Some(still(&last, known(agent, since, age).into_iter().filter(|l| l.account == account)))
 }
 
 fn still(last: &Refusal, known: impl Iterator<Item = Limit>) -> Refused {
@@ -232,7 +274,8 @@ type Stamp = (u128, u64);
 fn stamp(path: &Path) -> Stamp { (crate::mtime_ms(path), std::fs::metadata(path).map_or(0, |m| m.len())) }
 
 fn read(agent: &str, path: &Path) -> Arc<Seen> {
-    static READ: Mutex<Option<HashMap<PathBuf, (Stamp, Arc<Seen>)>>> = Mutex::new(None);
+    type Read = HashMap<PathBuf, (Stamp, Arc<Seen>)>;
+    static READ: Mutex<Option<Read>> = Mutex::new(None);
     let stamp = stamp(path);
     if let Some((_, seen)) = READ.lock().unwrap().get_or_insert_default().get(path).filter(|r| r.0 == stamp) { return seen.clone(); }
     let mut seen = Seen::default();
@@ -296,7 +339,6 @@ fn fullest(windows: &[(i64, Window)], at: i64) -> Window {
 }
 
 fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
-    const FROM: &str = "codex's session files";
     let mut all = Seen::default();
     for (path, written) in files {
         // the limits are the account's: once a file says them, an older one has nothing newer
@@ -326,9 +368,9 @@ fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
         said |= hit.is_some();
         // (begun anew since, without waiting for its time: what was refused before is over)
         said |= refused.as_ref().is_some_and(|r| r.window.minutes == m && *as_of > r.at);
-        out.push(Window { used, ..newest.clone() }.limit(hit.map_or(*as_of, |r| r.at.max(*as_of)), hit.is_some(), vec![], FROM));
+        out.push(Window { used, ..newest.clone() }.limit(hit.map_or(*as_of, |r| r.at.max(*as_of)), hit.is_some(), vec![], from("codex")));
     }
-    if let Some(r) = refused && !said { out.push(r.window.limit(r.at, true, vec![], FROM)); }
+    if let Some(r) = refused && !said { out.push(r.window.limit(r.at, true, vec![], from("codex"))); }
     out
 }
 
@@ -380,7 +422,7 @@ fn claude(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
     refused.sort_by_key(|r| std::cmp::Reverse(r.at));
     let mut out: Vec<Limit> = vec![];
     for r in refused {
-        let l = r.window.limit(r.at, true, r.models, "claude's session files");
+        let l = r.window.limit(r.at, true, r.models, from("claude"));
         if !out.iter().any(|o| o.name == l.name && o.models == l.models) { out.push(l); }
     }
     out
@@ -534,6 +576,20 @@ mod tests {
             std::fs::remove_file(file).unwrap();
             assert_eq!(said, [None, Some(NOW), None], "{agent}");
         }
+    }
+
+    #[test]
+    fn a_kept_limit_comes_back_whole_and_names_no_account_and_no_folder() {
+        let dir = std::env::temp_dir().join(format!("mallee-kept-limits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, homes) = (dir.join("limits-codex.json"), [(String::new(), PathBuf::from("/src/usual")), ("bakery".to_string(), PathBuf::from("/src/second"))]);
+        let mut l = Window { minutes: 10080, used: Some(92.5), resets_at: Some(NOW + 9) }.limit(NOW, true, vec!["luna".into()], from("codex"));
+        l.account = "bakery".into();
+        keep_limits(&file, NOW, std::slice::from_ref(&l), &homes).unwrap();
+        let (text, back, other) = (std::fs::read_to_string(&file).unwrap(), kept_limits(&file, "codex", &homes), kept_limits(&file, "codex", &homes[..1]));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!((back, other), (Some((NOW, vec![l])), None));
+        assert!(!text.contains("bakery") && !text.contains("src"), "{text}");
     }
 
     #[test]

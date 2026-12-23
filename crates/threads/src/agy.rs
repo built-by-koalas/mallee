@@ -76,6 +76,18 @@ fn transcript(id: &str) -> Option<PathBuf> {
     ["transcript_full.jsonl", "transcript.jsonl"].into_iter().map(|n| logs.join(n)).find(|p| p.exists())
 }
 
+/// Every conversation's transcript.
+pub(crate) fn transcripts() -> Vec<PathBuf> {
+    std::fs::read_dir(base().join("brain")).into_iter().flatten().flatten().filter_map(|d| transcript(&d.file_name().to_string_lossy())).collect()
+}
+
+/// The conversation a transcript is of, and its folder.
+pub(crate) fn whose(transcript: &Path) -> (String, String) {
+    let id = transcript.ancestors().nth(3).and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let cwd = folders().remove(&id).unwrap_or_default().cwd;
+    (id, cwd)
+}
+
 const FOLDERS_READ: [&str; 3] = ["history.jsonl", "cache/last_conversations.json", "cache/conversation_metadata.json"];
 
 #[derive(Clone, Default)]

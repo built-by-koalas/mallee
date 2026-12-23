@@ -18,6 +18,7 @@ pub mod thread;
 pub mod cli;
 pub mod usage;
 pub use turn::{Asking, Turn, Usage, clock, offset, rfc3339, seconds};
+use turn::clock_day;
 
 pub mod claude;
 pub mod agy;

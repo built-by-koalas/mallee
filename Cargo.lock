@@ -1263,6 +1263,7 @@ dependencies = [
 name = "mallee-threads"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "serde",
  "serde_json",
 ]

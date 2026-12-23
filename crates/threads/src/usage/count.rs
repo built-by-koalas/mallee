@@ -1,0 +1,816 @@
+//! What was used: every reply once, from what each agent writes itself. Kept beside the threads, a month of it, so that only
+//! what is new is read: of a reply its number, time, thread, model and tokens, and no word of what was said.
+
+use super::{Limit, limits, time};
+use crate::{Value, clock_day, mtime_ms, offset, rfc3339, seconds};
+use memchr::{memchr, memmem, memrchr};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+const DAY: i64 = 86400;
+/// How many days are kept and can be asked for.
+pub const DAYS: u32 = 31;
+const CHUNK: usize = 4 << 20;
+/// A reply's lines are written within this of each other: a day is summed up when so much of the next has been looked into.
+const REPLY: i64 = 3600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum By { Agent, Project, Model, Day, Thread }
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Answer {
+    #[serde(serialize_with = "time")]
+    pub as_of: i64,
+    pub days: u32,
+    pub by: Vec<By>,
+    /// how many of these days are whole, today the first of them, while a count still runs; None: all
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counted: Option<u32>,
+    pub agents: Vec<Agent>,
+    pub used: Vec<Used>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_counted: Vec<NotCounted>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Agent {
+    pub name: String,
+    pub limits: Vec<Limit>,
+    /// why none is known, where none is
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits_why: Option<String>,
+}
+
+/// What was used by one agent, project, model, day or thread: only what the rows are by is named.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Used {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// the day here, not in UTC
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// how many threads it started are counted in it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subs: Option<u64>,
+    pub input: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cache_read: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cache_write: u64,
+    pub output: u64,
+    pub replies: u64,
+    /// None: the agent gives none
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+fn is_zero(n: &u64) -> bool { *n == 0 }
+
+/// `replies`: how many of the row's said what they cost.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Cost { pub usd: f64, pub from: String, pub replies: u64 }
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NotCounted { pub machine: String, pub why: String }
+
+/// A reply, kept one by one: what it would cost goes by how long each request was, and is worked out when it is shown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Line", into = "Line")]
+struct Reply {
+    /// its id, hashed: the same in every file it stands in
+    id: u64,
+    at: i64,
+    /// hashed too
+    thread: u64,
+    model: String,
+    /// not from the cache
+    input: u64,
+    cache_read: u64,
+    /// into the cache, all of it where the agent tells no kinds apart
+    write_short: u64,
+    /// into the cache for longer (claude: an hour)
+    write_long: u64,
+    /// with what it thought
+    output: u64,
+    /// what the agent itself says it cost
+    usd: Option<f64>,
+    /// asked for at a higher speed, which costs more
+    fast: bool,
+}
+
+/// `Reply` as it is written, a line each.
+type Line = (u64, i64, u64, String, u64, u64, u64, u64, u64, Option<f64>, bool);
+
+impl From<Line> for Reply {
+    fn from((id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast): Line) -> Self {
+        Self { id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast }
+    }
+}
+
+impl From<Reply> for Line {
+    fn from(r: Reply) -> Self { (r.id, r.at, r.thread, r.model, r.input, r.cache_read, r.write_short, r.write_long, r.output, r.usd, r.fast) }
+}
+
+impl Reply {
+    /// All it was given.
+    fn given(&self) -> u64 { self.input + self.cache_read + self.write_short + self.write_long }
+
+    /// The same one, read again or in another file: its largest count, its first time, and the thread that began first.
+    fn merge(&mut self, r: Reply, began: impl Fn(u64) -> (i64, i64, String)) {
+        let at = self.at.min(r.at);
+        let thread = if r.thread != self.thread && began(r.thread) < began(self.thread) { r.thread } else { self.thread };
+        if (r.output, r.given()) > (self.output, self.given()) { *self = r; }
+        (self.at, self.thread) = (at, thread);
+    }
+}
+
+/// How far a file was read, and whose it is.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct File {
+    agent: String,
+    read: u64,
+    /// when it was last written to, as it was read
+    written: i64,
+    thread: String,
+    /// the thread that started it
+    parent: String,
+    cwd: String,
+    /// when its first entry was written, and the file made: a fork begins with the entries of the one before it
+    began: (i64, i64),
+    /// what codex said of its thread by then: the model, all its tokens, and whether it names its replies
+    model: String,
+    total: u64,
+    names: bool,
+}
+
+type Files = BTreeMap<String, File>;
+
+/// FNV-1a: the same in every version of mallee, which std's isn't.
+pub(super) fn hash(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3)) }
+
+/// Where the count is kept: a cache, it can be made again.
+pub(super) fn kept() -> PathBuf { crate::kept_file().with_file_name("usage-2") }
+
+/// Its folder is nobody else's to look into.
+pub(super) fn folder(dir: &Path) -> std::io::Result<()> {
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.recursive(true).create(dir)
+}
+
+/// How far a count that runs in this process is: (days counted, of how many).
+pub fn counting() -> Option<(u32, u32)> {
+    let n = PROGRESS.load(Relaxed);
+    (n > 0).then_some(((n >> 32) as u32, n as u32))
+}
+static PROGRESS: AtomicU64 = AtomicU64::new(0);
+
+/// What was used in the last `days` days, today among them, a row for each of `by`; what is new is read first, the newest
+/// days before the others, one file at a time. The first time takes a while: `counting` says how far it is, and `so_far` gives
+/// what there is of it.
+pub fn answer(days: u32, by: &[By]) -> std::io::Result<Answer> {
+    let now = super::now();
+    let days = days.clamp(1, DAYS);
+    let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
+    // on a thread of its own: one that gave way to others can't take that back
+    std::thread::scope(|s| s.spawn(|| { gives_way(); count(&kept(), sources(now), days, now, &offset) }).join()).unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+    told(days, by, now, &offset, None)
+}
+
+/// What is kept already, without counting: today and the last days are whole long before 30 are. `counted` says how many are,
+/// by the count that runs in this process; none running, it is as of the last one.
+pub fn so_far(days: u32, by: &[By]) -> std::io::Result<Answer> {
+    let now = super::now();
+    let days = days.clamp(1, DAYS);
+    // (asked before what is kept is read: more may be in by then, never less)
+    let counted = counting().map(|(done, _)| done).filter(|done| *done < days);
+    told(days, by, now, &offsets(now - i64::from(DAYS + 1) * DAY, now, offset), counted)
+}
+
+/// This thread runs, and reads, only when nobody else wants to.
+fn gives_way() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        unsafe extern "C" { fn setpriority(which: std::ffi::c_int, who: std::ffi::c_uint, to: std::ffi::c_int) -> std::ffi::c_int; }
+        // Linux: 0, 0 is the thread that asks. macOS: PRIO_DARWIN_THREAD, itself, PRIO_DARWIN_BG
+        let (which, to) = if cfg!(target_os = "macos") { (3, 0x1000) } else { (0, 19) };
+        // SAFETY: takes three numbers and touches no memory; refused, the count runs as it did
+        unsafe { setpriority(which, 0, to); }
+    }
+}
+
+fn told(days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64, counted: Option<u32>) -> std::io::Result<Answer> {
+    let (files, used) = sum(&kept(), days, by, now, offset)?;
+    let there: HashSet<&str> = files.values().map(|f| f.agent.as_str()).collect();
+    let agents = crate::AGENTS.iter().filter_map(|a| {
+        let limits = limits(a);
+        if limits.is_empty() && !there.contains(a) { return None; }
+        let why = match *a {
+            "claude" => "its files only say when one is reached",
+            "codex" => "none told in the last 7 days",
+            "agy" | "grok" => "not in its files",
+            _ => "it has none of its own",
+        };
+        Some(Agent { name: a.to_string(), limits_why: limits.is_empty().then(|| why.into()), limits })
+    }).collect();
+    Ok(Answer { as_of: now, days, by: by.to_vec(), counted, agents, used, not_counted: vec![] })
+}
+
+/// The offset of each time from `from` to `to`, asked for as few times as can be: clocks change once in a month at most.
+fn offsets(from: i64, to: i64, ask: impl Fn(i64) -> i64) -> impl Fn(i64) -> i64 {
+    let (first, last) = (ask(from), ask(to));
+    let (mut a, mut b) = (from, to);
+    while first != last && b - a > 1 {
+        let mid = a + (b - a) / 2;
+        if ask(mid) == first { a = mid } else { b = mid }
+    }
+    move |at| if at < b { first } else { last }
+}
+
+/// When the first of the last `days` days began here.
+fn starts(days: u32, now: i64, offset: &impl Fn(i64) -> i64) -> i64 {
+    let midnight = (clock_day(now, offset) - i64::from(days) + 1) * DAY;
+    midnight - offset(midnight - offset(now))
+}
+
+/// A file to count, when it was last written, and how it is read.
+struct Source { agent: &'static str, path: PathBuf, written: i64 }
+
+/// Everything written in the time that is kept.
+fn sources(now: i64) -> Vec<Source> {
+    let since = now - i64::from(DAYS) * DAY;
+    let mut out = vec![];
+    let mut add = |agent: &'static str, files: Vec<(PathBuf, i64)>| out.extend(files.into_iter().map(|(path, written)| Source { agent, path, written }));
+    for (agent, folder) in [("claude", "projects"), ("codex", "sessions"), ("pi", "sessions")] {
+        for (_, home) in crate::homes(agent) { add(agent, super::files(&home.join(folder), since)); }
+    }
+    add("agy", crate::agy::transcripts().into_iter().map(|p| (p.clone(), written(&p))).filter(|f| f.1 > since).collect());
+    add("grok", crate::grok::counts().into_iter().map(|p| (p.clone(), written(&p))).filter(|f| f.1 > since).collect());
+    // (no file: its own program is asked for each session)
+    add("opencode", crate::opencode::counted().into_iter().map(|s| (PathBuf::from(s.id), s.active)).filter(|f| f.1 > since).collect());
+    out
+}
+
+fn written(path: &Path) -> i64 { (mtime_ms(path) / 1000) as i64 }
+
+/// Reads what is new of those written to in these days, the last written first, and keeps it. One mallee at a time: another
+/// that wants the same waits, and finds it done.
+fn count(dir: &Path, mut sources: Vec<Source>, days: u32, now: i64, offset: &impl Fn(i64) -> i64) -> std::io::Result<()> {
+    struct Done;
+    impl Drop for Done { fn drop(&mut self) { PROGRESS.store(0, Relaxed); } }
+    folder(dir)?;
+    // (waiting for another that counts is counting too)
+    let _ = PROGRESS.compare_exchange(0, u64::from(days), Relaxed, Relaxed);
+    let _done = Done;
+    let lock = private(std::fs::OpenOptions::new().create(true).write(true).truncate(false)).open(dir.join("lock"))?;
+    lock.lock()?;
+    let mut files = files_kept(dir);
+    let start = starts(days, now, offset);
+    sources.retain(|s| s.written >= start);
+    sources.sort_by_key(|s| std::cmp::Reverse(s.written));
+    let today = clock_day(now, offset);
+    let mut saved = std::time::Instant::now();
+    for s in sources {
+        let passed = (today - clock_day(s.written, offset)).clamp(0, i64::from(days)) as u64;
+        PROGRESS.store(passed << 32 | u64::from(days), Relaxed);
+        let key = s.path.to_string_lossy().into_owned();
+        let mut file = files.remove(&key).unwrap_or_default();
+        file.agent = s.agent.into();
+        // one that can't be read is tried again the next time; what was kept of it stays
+        let read = read_on(&s, &mut file, &mut |new, file| {
+            keep(dir, s.agent, new, now)?;
+            files.insert(key.clone(), file.clone());
+            if saved.elapsed().as_secs() >= 2 {
+                save(dir, &files)?;
+                saved = std::time::Instant::now();
+            }
+            Ok(())
+        });
+        if let Err(e) = read && e.kind() == std::io::ErrorKind::StorageFull { return Err(e); }
+        files.insert(key, file);
+    }
+    // what is older than a month is let go of
+    files.retain(|_, f| f.written > now - i64::from(DAYS + 1) * DAY);
+    for e in std::fs::read_dir(dir)?.flatten() {
+        if day_kept(&e.path()).is_some_and(|(_, day)| day < now.div_euclid(DAY) - i64::from(DAYS) - 1) { let _ = std::fs::remove_file(e.path()); }
+    }
+    save(dir, &files)
+}
+
+fn private(o: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(o, 0o600);
+    o
+}
+
+fn save(dir: &Path, files: &Files) -> std::io::Result<()> { crate::save_cache(&dir.join("files.json"), files) }
+
+fn files_kept(dir: &Path) -> Files {
+    std::fs::read(dir.join("files.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// "claude-20444.jsonl": the replies of one agent in one day, in UTC, counted from 1970.
+fn day_kept(path: &Path) -> Option<(String, i64)> {
+    let (agent, day) = path.file_name()?.to_str()?.strip_suffix(".jsonl")?.rsplit_once('-')?;
+    Some((agent.into(), day.parse().ok()?))
+}
+
+/// Adds these at the end of their days. They are kept before the place they were read up to is: ended in between, mallee
+/// reads them again, and the same reply twice is one.
+fn keep(dir: &Path, agent: &str, new: Vec<Reply>, now: i64) -> std::io::Result<()> {
+    let mut days: BTreeMap<i64, Vec<u8>> = BTreeMap::new();
+    // (by its own time: an old one that comes again in a fork is not new)
+    for r in new.into_iter().filter(|r| r.given() + r.output > 0 && r.at > now - i64::from(DAYS + 1) * DAY) {
+        let lines = days.entry(r.at.div_euclid(DAY)).or_default();
+        serde_json::to_writer(&mut *lines, &r)?;
+        lines.push(b'\n');
+    }
+    for (day, mut lines) in days {
+        let mut f = private(std::fs::OpenOptions::new().create(true).read(true).append(true)).open(dir.join(format!("{agent}-{day}.jsonl")))?;
+        // half a line, left by one that was ended while it wrote
+        let mut last = *b"\n";
+        if f.metadata()?.len() > 0 { f.seek(SeekFrom::End(-1))?; f.read_exact(&mut last)?; }
+        if last != *b"\n" { lines.insert(0, b'\n'); }
+        f.write_all(&lines)?;
+    }
+    Ok(())
+}
+
+/// Gives each reply kept since the day before `start` once, by its agent and id. One day is held at a time: a month of them
+/// would be hundreds of thousands.
+// ponytail: of a reply found again in a later day (a copy that gave it a new time) only the first counts, though it be the smaller
+fn each(dir: &Path, files: &Files, start: i64, mut give: impl FnMut(&str, Reply)) -> std::io::Result<()> {
+    let began: HashMap<u64, (i64, i64, String)> = files.values().map(|f| (hash(&f.thread), (f.began.0, f.began.1, f.thread.clone()))).collect();
+    let began = |t: u64| began.get(&t).cloned().unwrap_or((i64::MAX, 0, String::new()));
+    let mut agents: BTreeMap<String, Vec<(i64, PathBuf)>> = BTreeMap::new();
+    for e in std::fs::read_dir(dir)?.flatten() {
+        if let Some((agent, day)) = day_kept(&e.path()).filter(|(_, day)| *day >= start.div_euclid(DAY) - 1) { agents.entry(agent).or_default().push((day, e.path())); }
+    }
+    for (agent, mut days) in agents {
+        days.sort();
+        let (mut held, mut given): (HashMap<u64, Reply>, HashSet<u64>) = Default::default();
+        for (day, path) in days {
+            for r in std::fs::read(&path)?.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Reply>(l).ok()) {
+                if given.contains(&r.id) { continue; }
+                match held.entry(r.id) {
+                    std::collections::hash_map::Entry::Vacant(v) => { v.insert(r); }
+                    std::collections::hash_map::Entry::Occupied(mut o) => o.get_mut().merge(r, began),
+                }
+            }
+            for (id, r) in held.extract_if(|_, r| r.at < (day + 1) * DAY - REPLY) {
+                given.insert(id);
+                give(&agent, r);
+            }
+        }
+        for r in held.into_values() { give(&agent, r); }
+    }
+    Ok(())
+}
+
+/// The files, and what was used, by what is kept. Nothing kept yet: none.
+fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64) -> std::io::Result<(Files, Vec<Used>)> {
+    if !dir.exists() { return Ok(Default::default()); }
+    let files = files_kept(dir);
+    let threads: HashMap<u64, (&String, &File)> = files.iter().map(|(path, f)| (hash(&f.thread), (path, f))).collect();
+    // the thread that started the one that started it: a thread's own tokens are its subs' too
+    let top = |thread: u64| {
+        let (mut top, mut name) = (thread, threads.get(&thread).map_or("", |t| t.1.thread.as_str()));
+        for _ in 0..32 {
+            match threads.get(&top) { Some((_, f)) if !f.parent.is_empty() => (top, name) = (hash(&f.parent), f.parent.as_str()), _ => break }
+        }
+        (top, name)
+    };
+    let has = |b: By| by.contains(&b);
+    let mut projects: HashMap<&str, Option<String>> = HashMap::new();
+    // what a row is by; the row, the threads started from its own, and its agents
+    type Rows = HashMap<Vec<Option<String>>, (Used, HashSet<u64>, BTreeSet<String>)>;
+    let mut rows: Rows = HashMap::new();
+    let first = clock_day(now, offset) - i64::from(days) + 1;
+    each(dir, &files, starts(days, now, offset), |agent, r| {
+        let day = clock_day(r.at, offset);
+        if day < first { return; }
+        let (top, name) = top(r.thread);
+        // (the one that started it may not have been written to in all this time)
+        let of = threads.get(&top).or_else(|| threads.get(&r.thread));
+        let project = of.filter(|_| has(By::Project)).and_then(|(_, f)| projects.entry(&f.cwd).or_insert_with(|| project(&f.cwd)).clone());
+        let key = vec![
+            has(By::Agent).then(|| agent.to_string()), project, has(By::Model).then(|| r.model.clone()).filter(|m| !m.is_empty()),
+            has(By::Day).then(|| rfc3339(day * DAY)[..10].to_string()), has(By::Thread).then(|| name.to_string()).filter(|n| !n.is_empty()),
+        ];
+        let (row, subs, agents) = rows.entry(key).or_insert_with_key(|k| {
+            let title = of.filter(|_| has(By::Thread)).and_then(|(path, _)| crate::kept_before(path)).and_then(|(_, h)| h).map(|h| h.0).filter(|t| !t.is_empty());
+            (Used { agent: k[0].clone(), project: k[1].clone(), model: k[2].clone(), day: k[3].clone(), thread: k[4].clone(), title, ..Default::default() }, HashSet::new(), BTreeSet::new())
+        });
+        (row.input, row.cache_read, row.cache_write, row.output, row.replies) = (row.input + r.input, row.cache_read + r.cache_read, row.cache_write + r.write_short + r.write_long, row.output + r.output, row.replies + 1);
+        if let Some(usd) = r.usd {
+            let c = row.cost.get_or_insert_with(|| Cost { usd: 0.0, from: agent.to_string(), replies: 0 });
+            (c.usd, c.replies) = (c.usd + usd, c.replies + 1);
+            if !c.from.split(", ").any(|a| a == agent) { c.from = format!("{}, {agent}", c.from); }
+        }
+        if top != r.thread { subs.insert(r.thread); }
+        if !agents.contains(agent) { agents.insert(agent.to_string()); }
+    })?;
+    let mut out: Vec<Used> = rows.into_values().map(|(mut row, subs, agents)| {
+        if has(By::Thread) && !subs.is_empty() { row.subs = Some(subs.len() as u64); }
+        if let (1, Some(agent)) = (agents.len(), agents.first()) {
+            row.from = Some(match agent.as_str() { "agy" => "agy's transcripts", "grok" => "grok's usage files", "opencode" => "opencode's own export", "codex" => "codex's session files", "pi" => "pi's session files", _ => "claude's session files" }.into());
+        }
+        row
+    }).collect();
+    let most = |u: &Used| u.input + u.cache_read + u.cache_write + u.output;
+    out.sort_by(|a, b| b.day.cmp(&a.day).then(most(b).cmp(&most(a))).then_with(|| (&a.agent, &a.project, &a.model, &a.thread).cmp(&(&b.agent, &b.project, &b.model, &b.thread))));
+    drop(threads);
+    Ok((files, out))
+}
+
+/// A folder's project: its repository, for a worktree the one it is of; without one the folder itself.
+fn project(cwd: &str) -> Option<String> {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let dir = Path::new(cwd);
+    for d in dir.ancestors() {
+        let git = d.join(".git");
+        if git.is_dir() { return name(d); }
+        if let Ok(link) = std::fs::read_to_string(&git) {
+            // "gitdir: /src/shop/.git/worktrees/till"
+            let of = link.trim().strip_prefix("gitdir: ").and_then(|g| g.split_once("/.git/")).map(|(main, _)| PathBuf::from(main));
+            return name(of.as_deref().unwrap_or(d));
+        }
+    }
+    name(dir)
+}
+
+type Keep<'a> = &'a mut dyn FnMut(Vec<Reply>, &File) -> std::io::Result<()>;
+
+/// Reads on in one from where it was read up to, and gives what is new of it, a part at a time.
+fn read_on(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
+    match s.agent {
+        "grok" => {
+            if file.written == s.written && file.read > 0 { return Ok(()); }
+            let (thread, cwd, turns) = crate::grok::counted(&s.path);
+            let turns: Vec<(&str, i64, &Value)> = turns.iter().filter_map(|t| Some((t["turnId"].as_str()?, seconds(t["endedAt"].as_str()?)?, t))).collect();
+            let began = turns.iter().map(|t| t.1).min().unwrap_or(s.written);
+            *file = File { agent: s.agent.into(), read: 1, written: s.written, thread, cwd, began: (began, 0), total: file.total, ..Default::default() };
+            let of = hash(&file.thread);
+            let new = turns.iter().filter(|t| t.1 as u64 >= file.total).map(|(id, at, t)| {
+                let n = |k: &str| t[k].as_u64().unwrap_or(0);
+                Reply { id: hash(id), at: *at, thread: of, model: t["primaryModelId"].as_str().unwrap_or("").into(), input: n("inputTokens"), cache_read: n("cachedReadTokens"), write_short: n("cacheCreationTokens"), output: n("outputTokens"), ..Default::default() }
+            }).collect();
+            file.total = turns.iter().map(|t| t.1).max().unwrap_or(0) as u64;
+            keep(new, file)
+        }
+        "opencode" => {
+            if file.written == s.written { return Ok(()); }
+            let id = s.path.to_string_lossy();
+            let Some(session) = crate::opencode::counted().into_iter().find(|c| c.id == id) else { return Ok(()) };
+            let of = hash(&session.id);
+            let new = crate::opencode::sub_turns(&session.id).into_iter().filter_map(|t| {
+                let u = t.usage?;
+                Some(Reply { id: hash(&u.message), at: seconds(&t.at)?, thread: of, model: u.model, input: u.input, cache_read: u.cache_read, write_short: u.cache_write, output: u.out, usd: (u.cost > 0.0).then_some(u.cost), ..Default::default() })
+            }).collect();
+            *file = File { agent: s.agent.into(), written: s.written, thread: session.id, parent: session.parent, cwd: session.cwd, began: (session.created, 0), ..Default::default() };
+            keep(new, file)
+        }
+        _ => lines(s, file, keep),
+    }
+}
+
+/// A file that only grows, an entry a line: read on in parts, and only the lines that count are looked into.
+fn lines(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
+    let mut f = std::fs::File::open(&s.path)?;
+    let meta = f.metadata()?;
+    let mut before = *b"\n";
+    if file.read > 0 && file.read <= meta.len() {
+        f.seek(SeekFrom::Start(file.read - 1))?;
+        f.read_exact(&mut before)?;
+    }
+    // shorter than it was, or another in its place: from its start. What it says again is counted once
+    if file.read > meta.len() || before != *b"\n" { *file = File { agent: s.agent.into(), ..Default::default() }; }
+    file.written = s.written;
+    if file.thread.is_empty() { whose(s, &mut f, &meta, file)?; }
+    f.seek(SeekFrom::Start(file.read))?;
+    let of = hash(&file.thread);
+    let (mut buf, mut held) = (vec![0; CHUNK.min((meta.len() - file.read) as usize + 1)], 0);
+    loop {
+        let began = std::time::Instant::now();
+        if held == buf.len() { buf.resize(buf.len() * 2, 0); } // a line longer than all of it
+        let n = f.read(&mut buf[held..])?;
+        if n == 0 { return Ok(()); } // half a line at the end is left for the next time
+        let Some(end) = memrchr(b'\n', &buf[held..held + n]).map(|i| held + i + 1) else { held += n; continue };
+        let mut new: HashMap<u64, Reply> = HashMap::new();
+        let mut one = |r: Reply| {
+            // an answer still being written says a smaller number first
+            if new.get(&r.id).is_none_or(|was| r.output >= was.output) { new.insert(r.id, r); }
+        };
+        match s.agent {
+            "codex" => codex(&buf[..end], file, of, &mut one),
+            "agy" => marked(&buf[..end], b"\"output_tokens\":", |l| if let Some(r) = agy(l, of) { one(r) }),
+            "pi" => marked(&buf[..end], b"\"usage\":{", |l| if let Some(r) = pi(l, of) { one(r) }),
+            _ => marked(&buf[..end], b"\"usage\":{", |l| if let Some(r) = claude(l, of) { one(r) }),
+        }
+        file.read += end as u64;
+        keep(new.into_values().collect(), file)?;
+        buf.copy_within(end..held + n, 0);
+        held = held + n - end;
+        // as long a rest as it took, so that half the disk and half a core are left to others
+        std::thread::sleep(began.elapsed().min(std::time::Duration::from_millis(100)));
+    }
+}
+
+/// Whose file it is, by its name, its place and its first entries.
+fn whose(s: &Source, f: &mut std::fs::File, meta: &std::fs::Metadata, file: &mut File) -> std::io::Result<()> {
+    file.thread = s.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let made = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    file.began = (i64::MAX, made);
+    if s.agent == "claude" {
+        // <the thread>/subagents/agent-<id>.jsonl, a workflow's one folder deeper
+        let dirs: Vec<&Path> = s.path.ancestors().skip(1).take(4).collect();
+        if let Some(d) = dirs.windows(2).find(|d| d[0].ends_with("subagents")) { file.parent = d[1].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(); }
+    } else if s.agent == "agy" {
+        let (thread, cwd) = crate::agy::whose(&s.path);
+        (file.thread, file.cwd) = (thread, cwd);
+    }
+    f.seek(SeekFrom::Start(0))?;
+    let mut head = Vec::new();
+    std::io::BufReader::new(&mut *f).take(1 << 20).read_to_end(&mut head)?;
+    for l in head.split(|b| *b == b'\n').take(50) {
+        let Ok(e) = serde_json::from_slice::<Value>(l) else { continue };
+        if let Some(at) = e["timestamp"].as_str().or(e["created_at"].as_str()).and_then(seconds) { file.began.0 = file.began.0.min(at); }
+        let p = if s.agent == "codex" { &e["payload"] } else { &e };
+        if (s.agent == "codex" && e["type"] == "session_meta") || (s.agent == "pi" && e["type"] == "session") {
+            if let Some(id) = p["id"].as_str() { file.thread = id.into(); }
+            if let Some(id) = p["parent_thread_id"].as_str() { file.parent = id.into(); }
+        }
+        if file.cwd.is_empty() && let Some(cwd) = p["cwd"].as_str() { file.cwd = cwd.into(); }
+        if !file.cwd.is_empty() && file.began.0 < i64::MAX { break; }
+    }
+    if file.began.0 == i64::MAX { file.began.0 = made; }
+    Ok(())
+}
+
+/// Each line with this in it. In what was said a quote is escaped, so only an entry's own fields are found.
+fn marked(buf: &[u8], mark: &[u8], mut each: impl FnMut(&[u8])) {
+    let find = memmem::Finder::new(mark);
+    let mut from = 0;
+    while let Some(at) = find.find(&buf[from..]) {
+        let at = from + at;
+        let start = memrchr(b'\n', &buf[..at]).map_or(0, |i| i + 1);
+        let end = memchr(b'\n', &buf[at..]).map_or(buf.len(), |i| at + i);
+        each(&buf[start..end]);
+        from = end;
+    }
+}
+
+fn claude(line: &[u8], of: u64) -> Option<Reply> {
+    #[derive(Deserialize)]
+    struct Entry { r#type: String, timestamp: String, message: Message }
+    #[derive(Deserialize)]
+    struct Message { id: String, model: String, usage: Usage }
+    #[derive(Deserialize)]
+    struct Usage {
+        #[serde(default)] input_tokens: u64,
+        #[serde(default)] cache_read_input_tokens: u64,
+        #[serde(default)] cache_creation_input_tokens: u64,
+        #[serde(default)] output_tokens: u64,
+        cache_creation: Option<Written>,
+        speed: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Written { #[serde(default)] ephemeral_1h_input_tokens: u64 }
+    let Entry { r#type, timestamp, message: Message { id, model, usage: u } } = serde_json::from_slice(line).ok()?;
+    if r#type != "assistant" || model == "<synthetic>" { return None; }
+    let write_long = u.cache_creation.map_or(0, |w| w.ephemeral_1h_input_tokens).min(u.cache_creation_input_tokens);
+    Some(Reply {
+        id: hash(&id), at: seconds(&timestamp)?, thread: of, model, input: u.input_tokens, cache_read: u.cache_read_input_tokens,
+        write_short: u.cache_creation_input_tokens - write_long, write_long, output: u.output_tokens, usd: None, fast: u.speed.as_deref() == Some("fast"),
+    })
+}
+
+fn pi(line: &[u8], of: u64) -> Option<Reply> {
+    let e: Value = serde_json::from_slice(line).ok()?;
+    let (m, at) = (&e["message"], e["timestamp"].as_str()?);
+    let u = &m["usage"];
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let model = m["model"].as_str().unwrap_or("");
+    let model = match m["provider"].as_str() { Some(p) if !p.is_empty() && !model.is_empty() && !model.contains('/') => format!("{p}/{model}"), _ => model.into() };
+    // a cost of 0 is one it doesn't know
+    Some(Reply {
+        id: hash(&format!("{} {at}", e["id"].as_str()?)), at: seconds(at)?, thread: of, model, input: n("input"), cache_read: n("cacheRead"), write_short: n("cacheWrite"), output: n("output"),
+        usd: u["cost"]["total"].as_f64().filter(|c| *c > 0.0), ..Default::default()
+    })
+}
+
+fn agy(line: &[u8], of: u64) -> Option<Reply> {
+    let e: Value = serde_json::from_slice(line).ok()?;
+    let (at, model) = (e["created_at"].as_str()?, e["model"].as_str().unwrap_or(""));
+    let [input, cached, out] = ["input_tokens", "cache_read_tokens", "output_tokens"].map(|k| e[k].as_u64().unwrap_or(0));
+    Some(Reply { id: hash(&format!("{at} {model} {input} {cached} {out}")), at: seconds(at)?, thread: of, model: model.into(), input, cache_read: cached, output: out, ..Default::default() })
+}
+
+/// codex names each reply since it writes token_usage_record; before that only a count says that one came, and only where
+/// the thread's total moved. What a fork brings along is in its first total.
+fn codex(buf: &[u8], file: &mut File, of: u64, one: &mut impl FnMut(Reply)) {
+    let mut from = 0;
+    while let Some(end) = memchr(b'\n', &buf[from..]).map(|i| from + i) {
+        let line = &buf[from..end];
+        from = end + 1;
+        // (its kind stands first in the line)
+        let head = &line[..line.len().min(200)];
+        if !["\"token_usage_record\"", "\"token_count\"", "\"turn_context\""].iter().any(|k| memmem::find(head, k.as_bytes()).is_some()) { continue; }
+        let Ok(e) = serde_json::from_slice::<Value>(line) else { continue };
+        let (p, Some(at)) = (&e["payload"], e["timestamp"].as_str()) else { continue };
+        let reply = |id: &str, model: &str, u: &Value| {
+            let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            // its input is all it was given, the cached with it
+            Some(Reply {
+                id: hash(id), at: seconds(at)?, thread: of, model: model.into(), input: n("input_tokens").saturating_sub(n("cached_input_tokens")), cache_read: n("cached_input_tokens"),
+                write_short: n("cache_write_input_tokens"), output: n("output_tokens"), ..Default::default()
+            })
+        };
+        if e["type"] == "turn_context" {
+            if let Some(m) = p["model"].as_str() { file.model = m.into(); }
+        } else if e["type"] == "token_usage_record" && let Some(id) = p["response_id"].as_str() {
+            file.names = true;
+            if let Some(r) = reply(id, p["model"].as_str().unwrap_or(&file.model), &p["usage"]) { one(r); }
+        } else if p["type"] == "token_count" && !file.names {
+            let (all, last) = (&p["info"]["total_token_usage"], &p["info"]["last_token_usage"]);
+            let (Some(total), Some(new)) = (all["total_tokens"].as_u64(), last["total_tokens"].as_u64()) else { continue };
+            let brought = file.total == 0 && total > new;
+            if total != file.total && !brought && let Some(r) = reply(&format!("{at} {total} {new}"), &file.model, last) { one(r); }
+            file.total = total;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const NOW: i64 = 1_798_000_000;
+
+    /// A home of made-up files, its count beside it.
+    struct Home(PathBuf);
+    impl Home {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("mallee-count-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn add(&self, file: &str, lines: &[Value]) {
+            let path = self.0.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            for l in lines { writeln!(f, "{l}").unwrap(); }
+        }
+        /// Counted in the order given, as if the last were the oldest; `at`: how far the clock here is from UTC.
+        fn used(&self, files: &[(&'static str, &str)], days: u32, by: &[By], at: i64) -> Vec<Used> {
+            let sources = files.iter().enumerate().map(|(i, (agent, f))| Source { agent, path: self.0.join(f), written: NOW - i as i64 }).collect();
+            let dir = self.0.join("kept");
+            count(&dir, sources, days, NOW, &|_| at).unwrap();
+            sum(&dir, days, by, NOW, &|_| at).unwrap().1
+        }
+    }
+    impl Drop for Home { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    fn claude(id: &str, ago: i64, out: u64) -> Value {
+        json!({"type": "assistant", "timestamp": rfc3339(NOW - ago), "cwd": "/src/shop/till", "message": {"id": id, "model": "claude-opus-5-6", "content": [{"type": "text", "text": "\"usage\":{"}],
+            "usage": {"input_tokens": 3, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 7, "output_tokens": out}}})
+    }
+    fn numbers(u: &[Used]) -> Vec<(u64, u64, u64, u64, u64)> { u.iter().map(|u| (u.input, u.cache_read, u.cache_write, u.output, u.replies)).collect() }
+
+    #[test]
+    fn a_reply_counts_once_by_its_largest_number_to_the_thread_that_began_first() {
+        let (a, b, sub) = (("claude", "p/a.jsonl"), ("claude", "p/b.jsonl"), ("claude", "p/a/subagents/agent-1.jsonl"));
+        for order in [[a, b, sub], [sub, b, a]] {
+            let h = Home::new("once");
+            // written as it came, said twice; then a fork that has it too, with less
+            h.add(a.1, &[claude("m0", 9000, 1), claude("m1", 900, 5), claude("m1", 899, 20)]);
+            h.add(b.1, &[claude("m1", 899, 9), claude("m2", 50, 2)]);
+            h.add(sub.1, &[claude("m3", 60, 4)]);
+            let threads = h.used(&order, 1, &[By::Thread], 0);
+            assert_eq!(threads.iter().map(|u| (u.thread.as_deref().unwrap(), u.output, u.replies, u.subs)).collect::<Vec<_>>(), [("a", 25, 3, Some(1)), ("b", 2, 1, None)]);
+            for by in [By::Agent, By::Project, By::Model, By::Day] { assert_eq!(numbers(&h.used(&order, 1, &[by], 0)), [(12, 200, 28, 27, 4)], "{by:?}"); }
+            // half an entry is left, and counts when it is whole; a larger number of a reply kept before replaces that
+            let more = claude("m4", 5, 100).to_string() + "\n";
+            let write = |s: &str| std::fs::OpenOptions::new().append(true).open(h.0.join(b.1)).unwrap().write_all(s.as_bytes()).unwrap();
+            write(&more[..40]);
+            assert_eq!(h.used(&order, 1, &[By::Agent], 0)[0].output, 27);
+            write(&more[40..]);
+            h.add(b.1, &[claude("m2", 4, 12)]);
+            assert_eq!((h.used(&order, 1, &[By::Agent], 0)[0].output, h.used(&order, 1, &[By::Agent], 0)[0].replies), (137, 5));
+            // written anew and shorter: what it says again isn't new
+            std::fs::remove_file(h.0.join(a.1)).unwrap();
+            h.add(a.1, &[claude("m0", 9000, 1), claude("m5", 3, 1000)]);
+            assert_eq!(h.used(&order, 1, &[By::Agent], 0)[0].output, 1137);
+        }
+    }
+
+    #[test]
+    fn a_reply_is_one_over_midnight_and_in_a_copy_of_another_day() {
+        let h = Home::new("midnight");
+        let night = NOW.rem_euclid(DAY); // so long ago it was 0:00 in UTC
+        let f = [("claude", "p/a.jsonl"), ("claude", "p/b.jsonl")];
+        h.add(f[0].1, &[claude("m1", night + 5, 4), claude("m1", night - 5, 9), claude("m0", night + 3 * 3600, 1)]);
+        h.add(f[1].1, &[claude("m0", 60, 1)]);
+        assert_eq!(numbers(&h.used(&f, 2, &[By::Agent], 0)), [(6, 100, 14, 10, 2)]);
+    }
+
+    #[test]
+    fn how_long_it_is_kept_and_how_fast_it_came_stay_with_each_reply() {
+        let mut e = claude("m1", 50, 5);
+        e["message"]["usage"]["cache_creation"] = json!({"ephemeral_5m_input_tokens": 3, "ephemeral_1h_input_tokens": 4});
+        e["message"]["usage"]["speed"] = "fast".into();
+        let r = super::claude(e.to_string().as_bytes(), 1).unwrap();
+        assert_eq!((r.write_short, r.write_long, r.given(), r.fast), (3, 4, 60, true));
+        assert_eq!(serde_json::from_str::<Reply>(&serde_json::to_string(&r).unwrap()).unwrap(), r);
+        let r = super::claude(claude("m1", 50, 5).to_string().as_bytes(), 1).unwrap();
+        assert_eq!((r.write_short, r.write_long, r.fast), (7, 0, false));
+    }
+
+    #[test]
+    fn what_is_older_than_the_time_asked_for_does_not_count() {
+        let h = Home::new("old");
+        let f = [("claude", "p/a.jsonl")];
+        // 2026-12-23T04:26:40Z
+        h.add(f[0].1, &[claude("m0", 40 * DAY, 1), claude("m1", 5 * 3600, 2), claude("m2", 3600, 4)]);
+        assert_eq!(h.used(&f, 1, &[By::Agent], 0)[0].output, 4);
+        // half past five and a half here: both today; with an hour less than UTC m1 is yesterday's
+        assert_eq!(h.used(&f, 1, &[By::Agent], 19_800)[0].output, 6);
+        let days = h.used(&f, 31, &[By::Day], -4 * 3600);
+        assert_eq!(days.iter().map(|u| (u.day.as_deref().unwrap(), u.output)).collect::<Vec<_>>(), [("2026-12-23", 0), ("2026-12-22", 6)][1..]);
+        assert!(std::fs::read_dir(h.0.join("kept")).unwrap().flatten().all(|e| day_kept(&e.path()).is_none_or(|(_, d)| d >= NOW.div_euclid(DAY) - 1)));
+    }
+
+    #[test]
+    fn codex_counts_by_the_name_of_a_reply_or_where_its_total_moved() {
+        let count = |ago: i64, total: u64, last: u64| json!({"timestamp": rfc3339(NOW - ago), "type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"total_tokens": total}, "last_token_usage": {"input_tokens": last - 10, "cached_input_tokens": 60, "output_tokens": 10, "total_tokens": last}}}});
+        let head = |id: &str, parent: Option<&str>| json!({"timestamp": rfc3339(NOW - 900), "type": "session_meta", "payload": {"id": id, "cwd": "/src/shop", "parent_thread_id": parent}});
+        let model = |m: &str| json!({"timestamp": rfc3339(NOW - 800), "type": "turn_context", "payload": {"model": m}});
+        let h = Home::new("codex");
+        let f = [("codex", "s/rollout-a.jsonl"), ("codex", "s/rollout-b.jsonl")];
+        // as it was: a count said twice, a model changed midway; a fork's first total brings 500 along
+        h.add(f[0].1, &[head("a", None), model("luna"), count(700, 100, 100), count(699, 100, 100), model("astra"), count(600, 300, 200)]);
+        h.add(f[1].1, &[head("b", Some("a")), model("luna"), count(500, 600, 100),
+            json!({"timestamp": rfc3339(NOW - 400), "type": "token_usage_record", "payload": {"response_id": "r1", "model": "luna", "usage": {"input_tokens": 90, "cached_input_tokens": 60, "output_tokens": 10, "total_tokens": 100}}}),
+            count(399, 700, 100)]);
+        assert_eq!(numbers(&h.used(&f, 1, &[By::Thread], 0)), [(190, 180, 0, 30, 3)]);
+        assert_eq!(h.used(&f, 1, &[By::Model], 0).iter().map(|u| (u.model.clone().unwrap(), u.replies)).collect::<Vec<_>>(), [("astra".into(), 1), ("luna".into(), 2)]);
+    }
+
+    #[test]
+    fn a_cost_is_only_what_its_agent_gave() {
+        let h = Home::new("cost");
+        let pi = |id: &str, cost: f64| json!({"type": "message", "id": id, "timestamp": rfc3339(NOW - 50), "message": {"provider": "local", "model": "fast", "usage": {"input": 10, "output": 2, "cost": {"total": cost}}}});
+        h.add("s/1_x.jsonl", &[json!({"type": "session", "id": "x", "timestamp": rfc3339(NOW - 60), "cwd": "/src/shop"}), pi("a", 0.25), pi("b", 0.0), pi("a", 0.25)]);
+        let u = h.used(&[("pi", "s/1_x.jsonl")], 1, &[By::Agent, By::Model], 0);
+        assert_eq!((u[0].model.as_deref(), u[0].replies, u[0].cost.clone()), (Some("local/fast"), 2, Some(Cost { usd: 0.25, from: "pi".into(), replies: 1 })));
+    }
+
+    #[test]
+    fn two_that_count_at_once_and_one_ended_halfway_count_nothing_twice() {
+        let h = Home::new("two");
+        let lines: Vec<Value> = (0..3000).map(|i| claude(&format!("m{i}"), 3000 - i, 1)).collect();
+        h.add("p/a.jsonl", &lines);
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| assert_eq!(h.used(&[("claude", "p/a.jsonl")], 1, &[By::Agent], 0)[0].replies, 3000)); });
+        // ended after the replies were kept, before their place was, in the middle of a line
+        let day = std::fs::read_dir(h.0.join("kept")).unwrap().flatten().map(|e| e.path()).find(|p| day_kept(p).is_some()).unwrap();
+        std::fs::remove_file(h.0.join("kept/files.json")).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&day).unwrap().write_all(b"[12,1798").unwrap();
+        assert_eq!(h.used(&[("claude", "p/a.jsonl")], 1, &[By::Agent], 0)[0].replies, 3000);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&day).unwrap().permissions()) & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(h.0.join("kept")).unwrap().permissions()) & 0o777, 0o700);
+        assert!(!std::fs::read_to_string(day).unwrap().contains("usage"));
+    }
+
+    #[test]
+    fn a_change_of_the_clock_is_found_and_a_worktree_is_its_repositorys() {
+        let ask = std::cell::Cell::new(0);
+        let at = offsets(0, 32 * DAY, |t| { ask.set(ask.get() + 1); if t < 1_000_000 { 3600 } else { 7200 } });
+        assert_eq!((at(999_999), at(1_000_000)), (3600, 7200));
+        assert!(ask.get() < 30);
+        let h = Home::new("tree");
+        std::fs::create_dir_all(h.0.join("shop/.git/worktrees/till")).unwrap();
+        std::fs::create_dir_all(h.0.join("shop.till/src")).unwrap();
+        std::fs::write(h.0.join("shop.till/.git"), format!("gitdir: {}/shop/.git/worktrees/till\n", h.0.display())).unwrap();
+        for (dir, name) in [("shop.till/src", "shop"), ("shop", "shop"), ("gone/bakery", "bakery")] { assert_eq!(project(&h.0.join(dir).to_string_lossy()).as_deref(), Some(name)); }
+    }
+}

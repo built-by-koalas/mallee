@@ -92,6 +92,20 @@ fn usage(id: &str) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(host_session(id).join("usage.json")).ok()?).ok()
 }
 
+/// Every session's usage.json.
+pub(crate) fn counts() -> Vec<PathBuf> {
+    let dir = grok_home().join("agent-host").join("sessions");
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|d| d.path().join("usage.json")).filter(|p| p.exists()).collect()
+}
+
+/// The session a usage.json is of, its folder, and what each of its turns took.
+pub(crate) fn counted(file: &Path) -> (String, String, Vec<Value>) {
+    let id = file.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let turns = usage(&id).and_then(|u| u["turns"].as_array().cloned()).unwrap_or_default();
+    let cwd = metadata(&id).and_then(|m| m["workspacePaths"][0].as_str().map(String::from)).unwrap_or_default();
+    (id, cwd, turns)
+}
+
 /// A folder as grok names its sessions' folder: URL-encoded.
 fn encoded(cwd: &str) -> String {
     cwd.bytes()
