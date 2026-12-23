@@ -36,7 +36,15 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 - **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. Of a file that can hold secrets, such as `.env`, it shows the name and the counts, not the lines. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
-- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. A helper that is done isn't listed. For agy, grok and opencode 2, and for claude and codex without mallee's hooks, mallee reads "done" from the agent's screen: if you stop one, it can show as done too. pi shows it only with mallee's hooks. The browser tab's title shows a ◆ when someone waits.
+- **Start a plan, or comment on it.** **Start the plan** stands under a plan that waits for you. It counts only once you have seen all of the plan. To comment, press a line and write; all comments go as one message, and the agent makes the plan again.
+- **Find a thread.** Press **Ctrl+K**, on a Mac **Cmd+K**, and type a part of its name or of what was said in it. Older, archived and hidden threads are there too.
+- **Rename, pin, mute, hide or archive a thread** in its menu: press **…** in its row, or **.** with the thread open.
+- **End an agent** in the same menu. Mallee first says what ends with it. The thread stays.
+- **Delete a thread** there too, if its agent doesn't run. Its file moves to mallee's own bin on this computer. An agent that runs outside tmux isn't seen, so close it first.
+- **Change the mode** of claude, agy, grok or opencode while it rests: press the mode at the message box.
+- **Be told when an agent asks.** Press the bell at the foot of the list and turn it on; your browser asks you first. It works only while a mallee page is open.
+- **See the keys.** Press **?**. You can turn the one-letter keys off there.
+- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. You can answer there. A helper that is done isn't listed. For agy, grok and opencode 2, and for claude and codex without mallee's hooks, mallee reads "done" from the agent's screen: if you stop one, it can show as done too. pi shows it only with mallee's hooks. The browser tab's title shows a ◆ when someone waits.
 - **Switch between light and dark** at the foot of the list.
 
 If you have no agent or no project yet, the page leads you through it.
@@ -58,7 +66,7 @@ What you write and don't send is kept, also when you close the window.
 
 Some questions can't be answered in the browser. The card says so, and nothing is sent.
 
-- **Plans.** You can read a plan in its thread, but you approve it in the terminal.
+- **A plan mallee can't read.** While it can't show you the plan an agent asks about, you can't approve it in the browser.
 - **A very long edit.** If it doesn't fit in the agent's own window, you can only say no in the browser. To allow it, use the agent's own terminal.
 - **A command mallee can't show whole.** Here too you can only say no.
 - **Questions of codex without mallee's hooks, and of opencode 2.** You can read them in the browser, but not answer them. If your tmux is older than 3.8, as on Ubuntu 24.04, the same goes for grok and for claude without mallee's hooks, and for all four on the phone too. `tmux -V` shows your version.
@@ -71,15 +79,11 @@ To get there, open a terminal and run `mallee`. Choose the thread in the list, t
 
 These are in the terminal app:
 
-- Searching your threads, and opening older ones the list doesn't show
-- Renaming, pinning and archiving threads
-- Changing the mode of a thread that has begun
+- Changing the mode of codex, pi or a helper
 - Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. A skill of your own with the same name can't be called from the browser either. The agent's own commands, such as `/compact`, you can type; there is no menu for all of them.
 - Naming a file with **@** from a menu
-- Answering in the Inbox. In the browser it takes you to the thread, and you answer there.
 - Worktrees and stacks
 - Memory
-- Notifications. In the browser only the tab's title shows that someone waits.
 - Commenting on a thread's changes. In the browser you can read them.
 - Pictures and attachments
 - Shells, jobs and dev servers
