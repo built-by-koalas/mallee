@@ -598,10 +598,108 @@ pub fn known_models_for(agent: &str) -> Vec<crate::agents::Model> {
         .unwrap_or_default()
 }
 
+/// Resolves `raw_model` (and optional `effort` for `agy`) leniently against `list`:
+/// - If `list` resolves the name (exact, partial, or `agy` base + effort), enforces rules for that
+///   resolved id and returns it.
+/// - If it fits several models, refuses only when at least one match is `"never"`.
+/// - If `list` doesn't know it, allows it unless `"never"` matches the name itself.
+/// - If `list` is empty, refuses when a targeted `"never"` rule applies, or for `pi` when the name
+///   has no `/` and any `"never"` rule applies to `pi`.
+fn check_lenient_in(
+    rules: &[Rule],
+    agent: &str,
+    raw_model: &str,
+    effort: &str,
+    list: &[crate::agents::Model],
+) -> Result<Started, No> {
+    crate::agents::valid_model_name(raw_model).map_err(No::NotOffered)?;
+    let model_owned = agy_with_effort(agent, raw_model, effort);
+    let model = model_owned.as_str();
+    let (base, _) = crate::agents::split_model_suffix(agent, model);
+    match crate::agents::resolve_in_list_with_label(agent, model, list) {
+        Ok((mut resolved, label, checked)) => {
+            allow_model_with_no(rules, agent, &resolved, &label)?;
+            let (res_base, _) = crate::agents::split_model_suffix(agent, &resolved);
+            if res_base != resolved {
+                allow_model_with_no(rules, agent, res_base, &label)?;
+            }
+            if list.is_empty() && !checked {
+                let targeted = rules.iter().any(|r| r.is_never() && r.agent != "*" && glob_match(&r.agent, agent));
+                let pi_part = agent == "pi" && !model.contains('/') && agent_has_never(rules, agent);
+                if targeted || pi_part {
+                    return Err(No::Rule(format!(
+                        "{agent}'s model list isn't available to check \"{model}\" against your \"never\" rule in models.toml."
+                    )));
+                }
+            }
+            if agent == "agy" {
+                if let Some((fam, eff)) = crate::agents::split_agy_effort(&resolved) {
+                    let base_label = crate::agents::strip_label_effort(&label, eff);
+                    allow_model_with_no(rules, agent, fam, &base_label)?;
+                } else if !list.is_empty() {
+                    let variants: Vec<&crate::agents::Model> = list
+                        .iter()
+                        .filter(|m| crate::agents::split_agy_effort(&m.id).is_some_and(|(b, _)| b == resolved))
+                        .collect();
+                    if !variants.is_empty()
+                        && variants.iter().all(|v| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &v.id, &v.label)))
+                    {
+                        allow_model_with_no(rules, agent, &variants[0].id, &variants[0].label)?;
+                    }
+                    if !variants.is_empty() {
+                        if effort.is_empty() {
+                            if variants.iter().any(|v| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &v.id, &v.label))) {
+                                let effs: Vec<&str> = variants
+                                    .iter()
+                                    .filter_map(|v| crate::agents::split_agy_effort(&v.id).map(|(_, e)| e))
+                                    .collect();
+                                return Err(No::Rule(format!("Name an effort for {resolved}: {}.", effs.join(", "))));
+                            }
+                        } else {
+                            let full_id = format!("{resolved}-{effort}");
+                            let full_label = list.iter().find(|m| m.id == full_id).map_or("", |m| m.label.as_str());
+                            allow_model_with_no(rules, agent, &full_id, full_label)?;
+                            if list.iter().any(|m| m.id == full_id) {
+                                resolved = full_id;
+                            }
+                        }
+                    }
+                } else if !effort.is_empty() {
+                    allow_model_with_no(rules, agent, &format!("{resolved}-{effort}"), "")?;
+                }
+            }
+            Ok(Started { model: resolved, rule: None, checked })
+        }
+        Err(err) => {
+            if err.contains("is several of") {
+                let n = base.to_lowercase();
+                let any_never = list
+                    .iter()
+                    .filter(|m| m.id.to_lowercase().contains(&n) || m.label.to_lowercase().contains(&n))
+                    .any(|m| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &m.id, &m.label)));
+                if any_never {
+                    return Err(No::Rule(err));
+                }
+                return Ok(Started { model: model.to_string(), rule: None, checked: false });
+            }
+            // Unknown to the list: still refuse explicit "never" hits, otherwise let it through.
+            allow_own_model_no(rules, agent, model)?;
+            if base != model {
+                allow_model_with_no(rules, agent, base, "")?;
+            }
+            if agent == "agy" && !effort.is_empty() && crate::agents::split_agy_effort(model).is_none() {
+                allow_model_with_no(rules, agent, &format!("{model}-{effort}"), "")?;
+            }
+            Ok(Started { model: model.to_string(), rule: None, checked: false })
+        }
+    }
+}
+
 /// Checks a start/switch on the terminal's own thread using `agents` (or `agents::known()` when
 /// empty), never running an external agent command (Point A).
-/// When `current_model` matches `model` (and for `agy` no different effort was named), skips list
-/// lookup and checks only `"never"` (Point C / Must 1).
+/// When `current_model` matches `model` (and for `agy` no different effort was named), checks
+/// leniently against the list so unchecked partial names cannot slip past `"never"` while hidden
+/// own models still go through.
 pub fn may_start_session(
     agents: &[crate::agents::AgentInfo],
     agent: &str,
@@ -611,11 +709,6 @@ pub fn may_start_session(
     last_used: Option<&str>,
 ) -> Result<Started, No> {
     let rules = load_no()?;
-    let eff_model = agy_with_effort(agent, model, effort);
-    if !model.is_empty() && current_model == Some(model) && eff_model == model {
-        allow_own_model_no(&rules, agent, model)?;
-        return Ok(Started { model: model.to_string(), rule: None, checked: true });
-    }
     let known;
     let list: &[crate::agents::Model] = match agents.iter().find(|a| a.name == agent).filter(|a| !a.models.is_empty()) {
         Some(a) => &a.models,
@@ -624,6 +717,10 @@ pub fn may_start_session(
             &known
         }
     };
+    let eff_model = agy_with_effort(agent, model, effort);
+    if !model.is_empty() && current_model == Some(model) && eff_model == model {
+        return check_lenient_in(&rules, agent, model, effort, list);
+    }
     may_start_person_in(&rules, agent, &eff_model, effort, list, last_used)
 }
 
@@ -631,12 +728,11 @@ pub fn may_start_session(
 /// `known_models_for` without spawning any external agent command.
 pub fn may_switch(agent: &str, model: &str, effort: &str, own: Option<&str>) -> Result<Started, No> {
     let rules = load_no()?;
+    let list = known_models_for(agent);
     let eff_model = agy_with_effort(agent, model, effort);
     if !model.is_empty() && own == Some(model) && eff_model == model {
-        allow_own_model_no(&rules, agent, model)?;
-        return Ok(Started { model: model.to_string(), rule: None, checked: true });
+        return check_lenient_in(&rules, agent, model, effort, &list);
     }
-    let list = known_models_for(agent);
     may_start_person_in(&rules, agent, &eff_model, effort, &list, None)
 }
 
@@ -709,79 +805,7 @@ pub fn check_slash_model_in(
         return unnamed_blocked(rules, agent, list).map_or(Ok(()), |u| Err(name_model_err(agent, &u)));
     }
     let effort = parts.next().unwrap_or("");
-    let model_owned = agy_with_effort(agent, raw_model, effort);
-    let model = model_owned.as_str();
-    let (base, _) = crate::agents::split_model_suffix(agent, model);
-    match crate::agents::resolve_in_list_with_label(agent, model, list) {
-        Ok((resolved, label, checked)) => {
-            let (res_base, _) = crate::agents::split_model_suffix(agent, &resolved);
-            allow_model_with(rules, agent, &resolved, &label)?;
-            if res_base != resolved {
-                allow_model_with(rules, agent, res_base, &label)?;
-            }
-            if list.is_empty() && !checked {
-                let targeted = rules.iter().any(|r| r.is_never() && r.agent != "*" && glob_match(&r.agent, agent));
-                let pi_part = agent == "pi" && !model.contains('/') && agent_has_never(rules, agent);
-                if targeted || pi_part {
-                    return Err(format!("{agent}'s model list isn't available to check \"{model}\" against your \"never\" rule in models.toml."));
-                }
-            }
-            if agent == "agy" {
-                if let Some((fam, eff)) = crate::agents::split_agy_effort(&resolved) {
-                    let base_label = crate::agents::strip_label_effort(&label, eff);
-                    allow_model_with(rules, agent, fam, &base_label)?;
-                } else if !list.is_empty() {
-                    let variants: Vec<&crate::agents::Model> = list
-                        .iter()
-                        .filter(|m| crate::agents::split_agy_effort(&m.id).is_some_and(|(b, _)| b == resolved))
-                        .collect();
-                    if !variants.is_empty()
-                        && variants.iter().all(|v| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &v.id, &v.label)))
-                    {
-                        allow_model_with(rules, agent, &variants[0].id, &variants[0].label)?;
-                    }
-                    if !variants.is_empty()
-                        && effort.is_empty()
-                        && variants.iter().any(|v| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &v.id, &v.label)))
-                    {
-                        let effs: Vec<&str> = variants
-                            .iter()
-                            .filter_map(|v| crate::agents::split_agy_effort(&v.id).map(|(_, e)| e))
-                            .collect();
-                        return Err(format!("Name an effort for {resolved}: {}.", effs.join(", ")));
-                    }
-                }
-                if !effort.is_empty() && crate::agents::split_agy_effort(&resolved).is_none() {
-                    let full_id = format!("{resolved}-{effort}");
-                    let full_label = list.iter().find(|m| m.id == full_id).map_or("", |m| m.label.as_str());
-                    allow_model_with(rules, agent, &full_id, full_label)?;
-                }
-            }
-            Ok(())
-        }
-        Err(err) => {
-            if err.contains("is several of") {
-                let n = base.to_lowercase();
-                let any_never = list
-                    .iter()
-                    .filter(|m| m.id.to_lowercase().contains(&n) || m.label.to_lowercase().contains(&n))
-                    .any(|m| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &m.id, &m.label)));
-                if any_never {
-                    return Err(err);
-                }
-                return Ok(());
-            }
-            // Unknown to the list: still refuse explicit "never" hits, otherwise let the agent see it.
-            allow_model_with(rules, agent, model, "")?;
-            if base != model {
-                allow_model_with(rules, agent, base, "")?;
-            }
-            if agent == "agy" && !effort.is_empty() && crate::agents::split_agy_effort(model).is_none() {
-                allow_model_with(rules, agent, &format!("{model}-{effort}"), "")?;
-            }
-            Ok(())
-        }
-    }
+    check_lenient_in(rules, agent, raw_model, effort, list).map(|_| ()).map_err(String::from)
 }
 
 /// Refuses words sent as a `/model <name>` command (with any whitespace, including `\n`) if
@@ -1507,6 +1531,38 @@ mod tests {
         assert_eq!(may_switch(&ca, &cm, &ce, None).unwrap().model, cm);
         assert_eq!(may_switch("codex", "hidden-shop-model", "high", Some("hidden-shop-model")).unwrap().model, "hidden-shop-model");
         assert!(matches!(may_switch("codex", "gpt-6-luna", "high", Some("gpt-6-luna")), Err(No::Rule(_))));
+        // Sixth reading: start and warm_up must resolve "last used" partial names (pi "fab") and
+        // agy bare name + effort through the list, while still allowing a hidden codex model.
+        let pi_models = vec![Model { id: "anthropic/fable-5-2".into(), label: "Fable 5.2".into(), ..Model::default() }];
+        std::fs::write(agy_cache.join("models-pi.json"), serde_json::to_vec(&pi_models).unwrap()).unwrap();
+        let (mut s, _) = make("pi", "fab");
+        s.used("pi", "fab");
+        s.start(Some("hi"));
+        assert!(s.note.contains("never") && s.starting.is_none(), "{}", s.note);
+        let (mut s, _) = make("pi", "fab");
+        s.used("pi", "fab");
+        s.warm_up();
+        assert!(s.warm.is_none());
+        crate::session::remember("pi", "fab");
+        let (mut s, _) = make("pi", "fab");
+        s.start(Some("hi"));
+        assert!(s.note.contains("never") && s.starting.is_none(), "{}", s.note);
+        let (mut s, _) = make("pi", "fab");
+        s.warm_up();
+        assert!(s.warm.is_none());
+        let (mut s, _) = make("agy", "gemini-4-carbon");
+        s.agents = agy_info.clone();
+        s.effort = "high".into();
+        s.used("agy", "gemini-4-carbon");
+        s.start(Some("hi"));
+        assert!(s.note.contains("never") && s.starting.is_none(), "{}", s.note);
+        let (mut s, _) = make("agy", "gemini-4-carbon");
+        s.agents = agy_info.clone();
+        s.effort = "low".into();
+        s.used("agy", "gemini-4-carbon");
+        s.start(Some("hi"));
+        assert_eq!(s.model, "gemini-4-carbon-low", "{}", s.note);
+        assert!(s.starting.is_some());
         // Must 3 & Must 8: create a tiny fake claude transcript for thread resume and sub start --from.
         let cwd_str = root.to_string_lossy().into_owned();
         let claude_key: String = cwd_str.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
