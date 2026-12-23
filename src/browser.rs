@@ -9,6 +9,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use std::sync::atomic::Ordering::SeqCst;
 
 /// A thread's id as the browser's list has it. Err: it can't be shown there.
 fn thread(conv: Option<(&str, &str)>, pane: Option<&mallee::mux::Pane>) -> Result<Option<String>, String> {
@@ -26,6 +27,8 @@ fn opened(said: Opened) -> (String, Option<String>) {
     match said {
         Opened::Browser => ("Opened in the browser. /web stop closes it there".into(), None),
         Opened::Address(url) => (String::new(), Some(url)),
+        // (no card: it would come over what the person types by now)
+        Opened::Unused(_) => ("The browser hasn't come to it yet. Shows nothing? /web address".into(), None),
     }
 }
 
@@ -40,10 +43,12 @@ impl App {
 
     /// `address`: shown in any case, for who sits elsewhere and nothing here can tell.
     pub(super) fn open_browser(&mut self, address: bool) {
-        if self.browsing.as_ref().is_some_and(|j| !j.is_finished()) { return self.session.note = "Still opening the browser…".into(); }
+        // (the address is asked for while a browser that shows an error is still waited for)
+        if !address && self.browsing.as_ref().is_some_and(|j| !j.is_finished()) { return self.session.note = "Still opening the browser…".into(); }
         let conv = self.session.conv.as_ref().map(|c| (c.agent, c.id.as_str()));
+        let note = if address { "Getting the address…" } else { "Opening in the browser… Shows nothing? /web address" };
         match thread(conv, self.thread_pane()) {
-            Ok(id) => self.browsing = Some(self.browser("Opening in the browser…", move || web::open(id.as_deref(), address || away()).map(opened))),
+            Ok(id) => self.browsing = Some(self.browser(note, move || web::open(id.as_deref(), address || away()).map(opened))),
             Err(e) => self.session.note = e,
         }
     }
@@ -53,14 +58,16 @@ impl App {
         self.browser("Closing it in the browser…", || Ok((if web::stop()? { "Mallee in the browser is closed. Your agents go on" } else { "Mallee is not open in the browser" }.into(), None)));
     }
 
-    /// Off the drawing thread: a start can take seconds.
+    /// Off the drawing thread: a start can take seconds. One that ends after a newer one began has nothing more to say, but
+    /// for an address, which was asked for.
     fn browser(&mut self, note: &str, does: impl FnOnce() -> Result<(String, Option<String>), String> + Send + 'static) -> std::thread::JoinHandle<()> {
         self.session.note = note.into();
         self.session.dirty = true;
-        let tx = self.session.tx.clone();
+        let (tx, jobs) = (self.session.tx.clone(), self.browser_jobs.clone());
+        let mine = jobs.fetch_add(1, SeqCst) + 1;
         std::thread::spawn(move || {
             let (said, address) = does().unwrap_or_else(|e| (format!("Not done in the browser: {e}"), None));
-            let _ = tx.send(Msg::Browser(said, address));
+            if address.is_some() || jobs.load(SeqCst) == mine { let _ = tx.send(Msg::Browser(said, address)); }
         })
     }
 
@@ -84,7 +91,7 @@ impl App {
 /// The card's rows. The address is never cut: it goes on in the next row, with nothing put between.
 fn rows(a: &Address, w: usize) -> Vec<Line<'static>> {
     let words = |text: &str| crate::view::wrap(text, w).into_iter().map(|l| Line::styled(l, crate::view::grey())).collect::<Vec<_>>();
-    let mut rows = words("No browser opened: you are here over ssh, or this computer has no screen. Open this address in a browser on this computer:");
+    let mut rows = words("Open this address in a browser on this computer:");
     rows.push(Line::default());
     let url: Vec<char> = a.url.chars().collect();
     rows.extend(url.chunks(w.max(1)).map(|part| Line::raw(part.iter().collect::<String>())));
@@ -135,12 +142,14 @@ mod tests {
     }
 
     #[test]
-    fn opened_again_too_soon_it_says_so_and_a_stop_goes_through() {
-        alone("browser::tests::opened_again_too_soon_it_says_so_and_a_stop_goes_through", || {
+    fn opened_again_too_soon_it_says_so_and_a_stop_goes_through_and_has_the_last_word() {
+        alone("browser::tests::opened_again_too_soon_it_says_so_and_a_stop_goes_through_and_has_the_last_word", || {
             let (mut app, _tx) = app();
             let (tx, rx) = mpsc::channel();
             app.session.tx = tx;
             let (go, wait) = mpsc::channel::<()>();
+            let (go_too, wait_too) = mpsc::channel::<()>();
+            let address = app.browser("Getting…", move || { let _ = wait_too.recv(); Ok((String::new(), Some("the address".into()))) });
             app.browsing = Some(app.browser("Opening…", move || { let _ = wait.recv(); Ok(("first".into(), None)) }));
             app.open_in_browser();
             assert_eq!(app.session.note, "Still opening the browser…");
@@ -149,7 +158,10 @@ mod tests {
             assert!(matches!(rx.try_recv(), Ok(Msg::Browser(said, None)) if said == "closed"));
             go.send(()).unwrap();
             app.browsing.take().unwrap().join().unwrap();
-            assert!(matches!(rx.try_recv(), Ok(Msg::Browser(said, None)) if said == "first"));
+            assert!(rx.try_recv().is_err(), "said over what came after it");
+            go_too.send(()).unwrap();
+            address.join().unwrap();
+            assert!(matches!(rx.try_recv(), Ok(Msg::Browser(_, Some(url))) if url == "the address"));
         });
     }
 
