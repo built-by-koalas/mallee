@@ -44,7 +44,9 @@ def patched(agent, *changes):
 # ten; a "mute" one is over without a word, its hook still busy; "deafer" is ten seconds; a "taker" reads its
 # keys at once and acts on them ten seconds later ("taker60": sixty), a spinner running all the while; a "thrower" loses
 # the first key; "run 1.5" wants to run the same command twice, 1.5 s apart ("run long 1.5": one of 200 lines), "tick" asks for several, "tick bar" with claude's bar and its review; "edit 1.5" to edit a file twice, in boxes taller than the window; "helpers": two ask at once, the hook of the second comes while the first one's box stands, for ten seconds; "sticky" words stand in its box
-# for two more; "plan" asks to start a plan, "plan older" in other words; a command begins no turn, and is in the conversation only with "sonnet".
+# for two more; "plan" asks to start a plan, "plan older" in other words; a command begins no turn, and is in the conversation only with "sonnet";
+# an "unread" one, and its Stop, get into the conversation four seconds after that Stop, and what it says of the Stop leaves
+# its screen a second before, as when a menu opens there; a "broken" turn fails; "/compact" works for five seconds, and no hook tells of it.
 words_terminal.CLAUDE = patched(
     words_terminal.CLAUDE,
     ("    buf += os.read(0, 65536)\n", "    got = os.read(0, 65536)\n    with (home / 'keys').open('ab') as f: f.write(got)\n    buf += got\n"
@@ -54,10 +56,10 @@ words_terminal.CLAUDE = patched(
      "            got = os.read(0, 65536); buf += got\n"
      "            with (home / 'keys').open('ab') as f: f.write(got)\n"
      "        draw()\n"),
-    ("    global busy\n    told(words);", "    global busy, began\n    began = time.time(); told(words);"),
-    ('if busy and (not busy.startswith("work")', 'if busy and (not busy.startswith("slow") or time.time() > began + 2) and (not busy.startswith("work")'),
+    ("    global busy\n    told(words);", "    global busy, began, unread\n    began = time.time(); unread = [] if 'unread' in words else unread; told(words);"),
+    ('if busy and (not busy.startswith("work")', 'if busy and (not busy.startswith("slow") or time.time() > began + 2) and (not busy.startswith("/compact") or time.time() > began + 5) and (not busy.startswith("work")'),
     ("            asks = True\n", "            pause = float(words.split()[-1]) if 'pause' in words else 0; asks, more, deaf = True, 'twice' in words, 10 if 'deafer' in words else 5 if 'deaf' in words else 0; helpers, other = 'helpers' in words, any(w in words for w in ('helpers', 'thrower', 'other')); second = False; deaf = 7 if helpers else deaf; more = more or helpers; taker = 60 if 'taker60' in words else 10 if 'taker' in words else 0; spins, thrower = taker, 'thrower' in words\n"),
-    ("        draw()\n    if not select.select(", "        draw()\n        if asks and deaf: time.sleep(3 if helpers else 0); hook('PermissionRequest', tool_name='AskUserQuestion') if helpers else None; time.sleep(deaf); deaf = 0\n    if tough and time.time() > tough: tough = 0; stop(True); draw()\n    if late and time.time() > late[1]: words, late = late[0], None; begin(words); draw()\n    if due and time.time() > due: leave(); draw()\n    if anew and time.time() > anew: anew, asks = 0, True; again(); draw()\n    if sticky and time.time() > sticky: field, sticky = '', 0; draw()\n    if not select.select("),
+    ("        draw()\n    if not select.select(", "        draw()\n        if asks and deaf: time.sleep(3 if helpers else 0); hook('PermissionRequest', tool_name='AskUserQuestion') if helpers else None; time.sleep(deaf); deaf = 0\n    if tough and time.time() > tough: tough = 0; stop(True); draw()\n    if read_at and time.time() > read_at: rows, unread, read_at = unread, None, 0; [write(k, c, **m) for k, c, m in rows]\n    if read_at and time.time() > read_at - 1 and any('Interrupted' in x for x in said): said[:] = [x for x in said if 'Interrupted' not in x]; draw()\n    if late and time.time() > late[1]: words, late = late[0], None; begin(words); draw()\n    if due and time.time() > due: leave(); draw()\n    if anew and time.time() > anew: anew, asks = 0, True; again(); draw()\n    if sticky and time.time() > sticky: field, sticky = '', 0; draw()\n    if not select.select("),
     ('if c in "12\\r": asks = False; write(', 'if plan == "run": ran(c)\n                elif plan == "tick": tick(c)\n                elif plan == "doors": door(c)\n                elif thrower: thrower = False\n                elif c in "12\\r": asks, more = more, False; write('),
     ('            buf = b""\n            stop(); draw()', '            buf = b""\n            ran("\\x1b") if asks and plan == "run" else stop()\n            draw()'),
     ("            buf = buf[m.end():]\n", "            if asks and plan == 'tick' and m[0] == b'\\x1b[C': tick('right')\n            buf = buf[m.end():]\n"),
@@ -66,8 +68,14 @@ words_terminal.CLAUDE = patched(
     ('stop_reason="end_turn"); said.append("⏺ " + words); hook("Stop")', 'stop_reason="tool_use" if asks else "end_turn"); said.append("⏺ " + words); hook("PostToolUse" if asks else "Stop")'),
     ('reply("Chosen " + c)\n', 'reply("Chosen " + c); again() if asks else None; anew, pause = time.time() + pause if pause else 0, 0\n'),
     ("if words: steered.append(words) if busy else begin(words)", "if words: enter(words)"),
+    ('            if (home / "limit").exists():\n', '            if "broken" in words: write("assistant", [dict(type="text", text="API Error: 500 Internal server error")], model="<synthetic>", stop_reason="stop_sequence", isApiErrorMessage=True); said.append("⏺ API Error: 500 Internal server error"); hook("StopFailure")\n            elif (home / "limit").exists():\n'),
+    ('            else: reply("Done: "', '            elif words == "/compact": said.append("  ⎿ Compacted")\n            else: reply("Done: "'),
+    # (with the time at which it was typed)
+    ("def write(kind, content, **more):\n", "def write(kind, content, at=None, **more):\n"),
+    ('    with log.open("a") as f: f.write(json.dumps(dict(type=kind,', '    now = at or now\n    if unread is not None: unread.append((kind, content, dict(more, at=now))); return\n    with log.open("a") as f: f.write(json.dumps(dict(type=kind,'),
+    ('    busy = None; write("user", [dict(type="text", text="[Request', '    if unread is not None: read_at = time.time() + 4\n    busy = None; write("user", [dict(type="text", text="[Request'),
     # ("work tough" is slow to stop, two seconds; "work lost" loses the first Stop)
-    ("def stop():\n    global busy\n    if not busy: return\n", "def stop(now=False):\n    global busy, tough, lost\n    if not busy: return\n    if 'tough' in busy and not now: tough = tough or time.time() + 2; return\n    if 'lost' in busy and lost != busy: lost = busy; return\n"),
+    ("def stop():\n    global busy\n    if not busy: return\n", "def stop(now=False):\n    global busy, tough, lost, read_at\n    if not busy: return\n    if 'tough' in busy and not now: tough = tough or time.time() + 2; return\n    if 'lost' in busy and lost != busy: lost = busy; return\n"),
     ('        if words.startswith("ask"):\n', '''        if words.startswith("plan"):
             asks, plan = True, words
             write("assistant", [dict(type="tool_use", id="p1", name="ExitPlanMode", input=dict(plan="# The shop\\n\\n1. Paint the gate"))], model="claude-opus-5-6", stop_reason="tool_use")
@@ -94,17 +102,18 @@ words_terminal.CLAUDE = patched(
         [" ❯ 1. Yes, and use auto mode", "   2. Yes, manually approve edits", "   3. Tell Claude what to change"]) + ["", " esc to cancel"]
     elif asks: out += (["✶✳✢"[int(time.time() * 5) % 3] + f" Whirring… ({int(time.time()) % 60}s)"] if spins else []) + ['''),
     ("tty.setraw(0); os.write", '''anew, pause = 0, 0
-tough, lost = 0, ""
+tough, lost, unread, read_at = 0, "", None, 0
 command = "cargo test"
 late, sticky, more, deaf, plan, taker, spins, thrower, helpers, other, second, edits, runs, gap, due = None, 0, False, 0, "", 0, 0, False, False, False, False, False, 0, 0, 0
 def enter(words):
-    global late, busy, field, sticky
+    global late, busy, field, sticky, began
     if "sticky" in words: field, sticky = words, time.time() + 2
     if busy or late:
         steered.append(words)
         with (home / "steered").open("a") as f: f.write(words + "\\n")
     elif words.startswith("/"):
         told(words); said.append("❯ " + words)
+        if words == "/compact": busy, began = words, time.time()
         if "sonnet" in words:
             name, _, more = words.partition(" ")
             write("user", f"<command-name>{name}</command-name>\\n<command-message>{name[1:]}</command-message>\\n<command-args>{more}</command-args>")
@@ -581,14 +590,13 @@ def stop_holds_there(g):
     print("PASS  stopped in the terminal, what waits in the browser stays until the person goes on")
 
 
-def stop_then_press(g):
-    """Two wait in the browser, the turn is stopped there, and the person presses Send on the first. (Its turn has to be seen: the next one
-    goes by itself only once the agent has worked since the Stop.)"""
+def stop_then_press(g, words="slow reeds"):
+    """Two wait in the browser, the turn is stopped there, and the person presses Send on the first."""
     w = g.window
     g.works("work on the pond")
     until(lambda: w.state["busy"], "work in the browser")
     mine = dict(thread=w.thread, target=w.state["target"])
-    first, then = (w.do("queue", text=text, **mine)["result"]["id"] for text in ("slow reeds", "then the ducks"))
+    first, then = (w.do("queue", text=text, **mine)["result"]["id"] for text in (words, "then the ducks"))
     time.sleep(2.5)
     assert w.do("interrupt", **mine) == {"result": True}
     until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the stop")
@@ -598,16 +606,67 @@ def stop_then_press(g):
     assert "result" not in unpressed and len(g.told()) == 2, f"nobody pressed: {unpressed}, {g.told()}"
     told = w.do("say", queued=first, pressed=True, **mine)
     assert "result" in told, told
-    until(lambda: g.told()[-1] == "slow reeds", lambda: f"the one that was pressed: {g.told()}")
+    until(lambda: g.told()[-1] == words, lambda: f"the one that was pressed: {g.told()}")
 
     def goes():
         if w.goes_on(): w.do("say", queued=then, **mine)
         return "then the ducks" in g.told()
 
     until(goes, lambda: f"the next one, by itself again: {g.told()}")
-    g.tells("Plant the peas", "work on the pond", "slow reeds", "then the ducks")
+    g.tells("Plant the peas", "work on the pond", words, "then the ducks")
     assert g.steered() == [], g.steered()
-    print("PASS  stopped, then Send pressed on what waits in the browser: it goes, once, and the next one after it")
+    print("PASS  stopped, then Send pressed on what waits in the browser: it goes, once, and the next one after it:", words)
+
+
+def stop_then_press_short(g):
+    """The same with a turn that is over before anybody sees it."""
+    stop_then_press(g, "then the reeds")
+
+
+def esc_there(g, sent):
+    """Esc in the agent's own screen, while one waits on each side. The message sent last, from `sent`, gets into the
+    conversation 4 s after that: it is no going on, and what waits stays until the person sends something."""
+    w = g.window
+    began = ["Plant the peas", "work unread"]
+    g.quiet()   # (just after another message one from the browser is refused)
+    if sent == "terminal": g.say("work unread")
+    else: assert "result" in (told := w.say("work unread")), told
+    until(lambda: g.told() == began and w.state["busy"], lambda: f"the work: {g.told()}")
+    g.t.expect("Esc stop")   # (the terminal has seen it too: before, what is queued there goes at once)
+    g.say("then the reeds", key="M-Enter")
+    g.t.expect("waits")
+    queued = w.do("queue", thread=w.thread, target=w.state["target"], text="then the ducks")["result"]["id"]
+    time.sleep(2.5)
+    def read(): return any("work unread" in log.read_text() for log in (g.home / ".claude/projects").rglob("*.jsonl"))
+    assert not read(), "it was read before the stop, so this shows nothing"
+    g.agent("send-keys", "-t", "%0", "Escape")
+    until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the stop")
+    start, late = time.monotonic(), None
+
+    def goes():
+        if w.goes_on(): w.do("say", thread=w.thread, target=w.state["target"], queued=queued)
+        return g.told()
+
+    while time.monotonic() < start + 14:
+        if late is None and read():
+            late = time.monotonic() - start
+            assert "Interrupted" not in g.agent("capture-pane", "-pt", "%0"), "its screen still tells of the stop, which alone holds all back: this shows nothing"
+        assert goes() == began, f"stopped, and {time.monotonic() - start:.1f} s after it one went that waited (read after {late}): {g.told()}"
+        time.sleep(.2)
+    assert late and late > 2, f"it was read after {late} s, so this shows nothing"
+    g.t.expect("waits")
+    assert "result" in w.say("paint the gate")
+    until(lambda: len(goes()) == 5, lambda: f"what waited, after the person's own: {g.told()}")
+    time.sleep(2)
+    assert g.told()[:3] == [*began, "paint the gate"] and sorted(g.told()[3:]) == ["then the ducks", "then the reeds"], g.told()
+    assert g.steered() == [], g.steered()
+    print(f"PASS  Esc in the agent's own screen, the message from the {sent} read {late:.1f} s later: what waits on both sides stays, then goes once")
+
+
+def esc_there_terminal(g): esc_there(g, "terminal")
+
+
+def esc_there_browser(g): esc_there(g, "browser")
 
 
 def stop_then_enter(g):
@@ -629,6 +688,156 @@ def late_here(g):
     g.tells("Plant the peas", "work on the pond", "late paint", "then the reeds")
     assert g.steered() == [], f"it went into the late agent's turn: {g.steered()}"
     print("PASS  an agent that shows its work after 10 s: what waits in the terminal goes after it has answered the browser's")
+
+
+# A codex that works on each message until Esc, or answers one with "paint" at once. What was typed before the Esc is in its
+# conversation four seconds after it, with the time at which it was typed; the banner has left its screen a second before.
+# (when a real codex writes a message down, and which time it gives it then, is not known here)
+CODEX = r'''
+import json, os, re, select, subprocess, sys, time, tty
+from pathlib import Path
+box, log = Path(sys.argv[1]), Path(sys.argv[2])
+said, field, busy, stopped, late, buf = [], "", 0, 0, [], b""
+def tag(state): subprocess.run(["tmux", "set-option", "-p", "-t", os.environ["TMUX_PANE"], "@mallee_state", state])
+def row(role, text): return dict(type="response_item", timestamp=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), payload=dict(type="message", role=role, content=[dict(type="input_text" if role == "user" else "output_text", text=text)]))
+def write(*rows):
+    with log.open("a") as f: f.writelines(json.dumps(r) + "\n" for r in rows)
+def draw():
+    out = said[-6:] + ([f"• Working ({int(time.time() - busy)}s • esc to interrupt)"] if busy else []) + (["■ Conversation interrupted - tell the model what to do differently."] if stopped else []) + ["", "─" * 60, "› " + field, "─" * 60, "  gpt-6 · ~/garden"]
+    os.write(1, ("\033[2J\033[H" + "\r\n".join(out)).encode())
+def enter(words):
+    global busy, stopped
+    with (box / "told").open("a") as f: f.write(json.dumps([words, bool(busy)]) + "\n")
+    said.append("› " + words)
+    if "paint" in words or "then" in words: stopped = 0; write(row("user", words), row("assistant", "Done: " + words)); said.append("• Done: " + words); tag("done")
+    else: busy = time.time(); late.append(row("user", words)); tag("busy")
+tty.setraw(0); os.write(1, b"\033[?2004h"); draw()
+at = 0
+while True:
+    if at and stopped and time.time() > at - 1: stopped = 0; draw()
+    if at and time.time() > at: write(*late); late.clear(); at = 0
+    if not select.select([0], [], [], .1)[0]:
+        if buf == b"\x1b":
+            buf = b""
+            if busy: busy, stopped, at = 0, 1, time.time() + 4
+            draw()
+        if busy: draw()
+        continue
+    buf += os.read(0, 65536)
+    while buf:
+        if buf.startswith(b"\x1b[200~"):
+            if b"\x1b[201~" not in buf: break
+            text, buf = buf[6:].split(b"\x1b[201~", 1); field += text.decode()
+        elif buf[:1] == b"\x1b":
+            m = re.match(rb"\x1b\[[0-9;?]*[A-Za-z~]", buf)
+            if not m: break
+            buf = buf[m.end():]
+        else:
+            c, buf = buf[:1].decode(errors="ignore"), buf[1:]
+            if c == "\r":
+                words, field = field.strip(), ""
+                if words: enter(words)
+            elif c == "\x7f": field = field[:-1]
+            elif c == "\x15": field = ""
+            elif c >= " ": field += c
+    draw()
+'''
+
+
+def esc_there_codex(g):
+    """The same with a codex, which has no hook for a Stop: the message from the browser, then one typed in its own screen."""
+    conv, now = str(uuid.uuid4()), time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    log = g.home / time.strftime(f".codex/sessions/%Y/%m/%d/rollout-%Y-%m-%dT%H-%M-%S-{conv}.jsonl")
+    log.parent.mkdir(parents=True)
+    def item(role, text): return dict(type="response_item", timestamp=now, payload=dict(type="message", role=role, content=[dict(type="input_text" if role == "user" else "output_text", text=text)]))
+    log.write_text("".join(json.dumps(r) + "\n" for r in (dict(type="session_meta", timestamp=now, payload=dict(id=conv, cwd=str(g.repo))), item("user", "Plant the peas"), item("assistant", "Done"))))
+    box = g.home / "box-codex"
+    box.mkdir()
+    (box / "codex.py").write_text(CODEX)
+    space = g.agent("display-message", "-pt", "%0", "#{session_name}").strip()
+    pane = g.agent("new-window", "-d", "-t", space + ":", "-c", str(g.repo), "-n", "codex", "-P", "-F", "#{pane_id}", f"exec python3 {box}/codex.py {box} {log}").strip()
+    for name, value in dict(agent="codex", conv=conv, session=conv, started="1", state="done").items(): g.agent("set-option", "-p", "-t", pane, "@mallee_" + name, value)
+    w = g.window
+    until(lambda: any(conv in t and row["live"] for t, row in w.threads.items()), lambda: f"its thread and agent in the list: {w.threads}")
+    w.thread = next(t for t in w.threads if conv in t)
+    assert (told := w.do("open", thread=w.thread)).get("result") is True, told
+    until(lambda: (w.state.get("target") or {}).get("pane") == pane, "the agent")
+    time.sleep(3)
+
+    def told(): return [json.loads(line) for line in (box / "told").read_text().splitlines()] if (box / "told").exists() else []
+    def screen(): return g.agent("capture-pane", "-pt", pane)
+
+    want, took = [], []
+    for sent in ("browser", "agent's own screen"):
+        g.quiet()
+        words = f"work from the {sent.split()[-1]}"
+        if sent == "browser": assert "result" in (answer := w.say(words)), answer
+        else: g.agent("send-keys", "-t", pane, "-l", words); g.agent("send-keys", "-t", pane, "Enter")
+        want.append([words, False])
+        until(lambda: told() == want and w.state["busy"], lambda: f"the work: {told()} {w.state}")
+        queued = w.do("queue", thread=w.thread, target=w.state["target"], text="then " + words)["result"]["id"]
+        time.sleep(2.5)
+        assert words not in log.read_text(), "it was read before the stop, so this shows nothing"
+        g.agent("send-keys", "-t", pane, "Escape")
+        until(lambda: "Conversation interrupted" in screen(), "the stop")
+        start, late, rested = time.monotonic(), None, False
+        while time.monotonic() < start + 14:
+            if late is None and words in log.read_text():
+                late = time.monotonic() - start
+                assert "Conversation interrupted" not in screen(), "its screen still tells of the stop, which alone holds all back: this shows nothing"
+            rested = rested or late is not None and w.rests()
+            if w.goes_on(): w.do("say", thread=w.thread, target=w.state["target"], queued=queued)
+            assert told() == want, f"from the {sent}: stopped, and {time.monotonic() - start:.1f} s after it what waited went (read after {late}): {told()}"
+            time.sleep(.2)
+        assert late and late > 2, f"it was read after {late} s, so this shows nothing"
+        assert rested, f"told busy to the end, though it was stopped, so this shows nothing: {w.state}"
+        took.append(f"{late:.1f}")
+        assert "result" in (answer := w.do("say", thread=w.thread, target=w.state["target"], queued=queued, pressed=True)), answer
+        want.append(["then " + words, False])
+        until(lambda: told() == want, lambda: f"sent by the person: {told()}")
+    print(f"PASS  Esc in a codex's own screen, the message from the browser and from there read {' and '.join(took)} s later: what waits stays until it is sent")
+
+
+def failed_there(g):
+    """A turn that failed while one waits in the browser. Tried at each rest, as no page does, mallee itself refuses it and
+    says why; sent by the person it goes, once."""
+    w = g.window
+    g.works("work broken")
+    until(lambda: w.state["busy"], "work in the browser")
+    mine = dict(thread=w.thread, target=w.state["target"], queued=w.do("queue", thread=w.thread, target=w.state["target"], text="then the reeds")["result"]["id"])
+    (g.home / "finish").touch()
+    until(lambda: "API Error" in g.agent("capture-pane", "-pt", "%0"), "the failure")
+    told, end = [], time.monotonic() + 8
+    while time.monotonic() < end:
+        if w.rests(): told.append(w.do("say", **mine))
+        assert g.told() == ["Plant the peas", "work broken"], f"it failed, and what waited went: {g.told()}"
+        time.sleep(.2)
+    held = [t["error"] for t in told if t.get("code") == "held"]
+    assert held and all("Its last turn failed" in e for e in held), f"not held, or not said why: {told[-5:]}"
+    assert "result" in (sent := w.do("say", pressed=True, **mine)), sent
+    g.tells("Plant the peas", "work broken", "then the reeds")
+    assert g.steered() == [], g.steered()
+    print("PASS  after a turn that failed mallee holds back what waits in the browser, says why, and sends it once it is pressed:", held[-1])
+
+
+def own_command(g):
+    """The agent's own command from the browser, while a message waits in the terminal after a Stop. It begins no usual turn:
+    it goes once, and what waits stays until the person sends it, then goes once."""
+    stopped_there(g)
+    assert "result" in (said := g.window.say("/compact")), said
+    want = ["Plant the peas", "work on the pond", "/compact"]
+    until(lambda: g.told() == want, lambda: f"the command: {g.told()}")
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        assert g.told() == want and g.steered() == [], f"what waited went after the command, or into it: {g.told()} {g.steered()}"
+        time.sleep(.2)
+    g.t.expect("waits")
+    g.t.keys("Enter")
+    until(lambda: "then the reeds" in g.told(), lambda: f"Enter on what waits: {g.told()}")
+    time.sleep(3)
+    g.tells(*want, "then the reeds")
+    assert g.steered() == [], g.steered()
+    print("PASS  /compact from the browser while one waits in the terminal: it went once; what waited stayed until Enter, then went once")
 
 
 def late_there(g):
@@ -1876,7 +2085,7 @@ def other_names(root):
     print("PASS  the browser follows the thread of a mallee with another name, and of one without a host of its own")
 
 
-SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, late_here, late_there, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older,
+SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, esc_there_codex, late_here, late_there, failed_there, own_command, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older,
           plain_claude, plain_codex, plain_codex_beside, plain_agy, plain_grok, plain_opencode,
           alike_codex, alike_agy, alike_grok, alike_opencode, agy_late_browser, agy_late_terminal, agy_late_sub, other_names]
 
