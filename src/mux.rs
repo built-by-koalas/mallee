@@ -137,6 +137,9 @@ impl Pane {
         Ok(p)
     }
 
+    /// Found after a switch that was cut off: the agent it was to replace, or that was to replace it, may run too.
+    pub fn left_over(&self) -> bool { self.parent.is_empty() && self.task.ends_with(LEFT_OVER) }
+
     /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
     pub fn followed_elsewhere(&self) -> bool {
         followed_elsewhere(&self.follower)
@@ -524,6 +527,29 @@ fn left_alone(pane: &str, follower: &str) -> bool {
     follower != std::process::id().to_string() && !followed_elsewhere(follower)
 }
 
+const LEFT_OVER: &str = ", from a switch that was cut off";
+
+/// One `left_alone` becomes a thread of its own for good, whoever opens it next: its labels say so from now on. False where
+/// it isn't left alone after all, or just now one agent takes another's place (`sub::replace` hides one for that moment).
+fn found(pane: &str) -> bool {
+    let Some(_names) = crate::sub::names::try_lock() else { return false };
+    let Ok(_follower) = follower_lock() else { return false };
+    let parent = tagged(pane, "parent");
+    // (another mallee found it since this list was read)
+    if parent.is_empty() { return true; }
+    if parent != SWITCHING || !left_alone(pane, &tagged(pane, "follower")) { return false; }
+    // (one at rest that nobody ever sent anything is left out of the threads, but for this)
+    if tagged(pane, "since").is_empty() { tag(pane, "since", "0"); }
+    // what its row says it is
+    tag(pane, "task", &format!("{}{LEFT_OVER}", tagged(pane, "agent")));
+    // nothing goes to it by itself
+    crate::acts::hold(pane);
+    // the other one has the name, and works in that worktree: it isn't put away as this one is stopped
+    for k in ["name", "worktree"] { untag(pane, k); }
+    untag(pane, "parent");
+    true
+}
+
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
@@ -545,7 +571,7 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
             let mut parent = l(3);
             let lost = parent == SWITCHING && replacement != Some(&p.id);
             if lost {
-                if !left_alone(&p.id, &l(4)) { return None; }
+                if !left_alone(&p.id, &l(4)) || !found(&p.id) { return None; }
                 parent.clear();
             }
             let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
@@ -572,7 +598,6 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 state: terminal.as_ref().map_or_else(|| l(2), |sh| sh.state.clone()),
                 watched: p.watched,
                 parent,
-                // (the other one has the name)
                 name: if lost { String::new() } else { l(13) },
                 branch: l(14),
                 from: l(15),
@@ -581,13 +606,12 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 factory: l(18),
                 own: l(19),
                 turn: l(20),
-                task: l(21),
+                task: if lost { tagged(&p.id, "task") } else { l(21) },
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
-                worktree: l(7),
+                worktree: if lost { String::new() } else { l(7) },
                 machine: l(9),
-                // (one at rest that nobody ever sent anything is left out of the threads, but for this)
                 since: l(10).parse().ok().or(lost.then_some(0)),
                 cwd: p.cwd,
                 alive: p.alive,
@@ -1973,11 +1997,13 @@ esac
             let gone = dead.id().to_string();
             dead.wait().unwrap();
             let new = shown("new", "agy", AGY);
-            for (k, v) in [("parent", SWITCHING), ("name", "tests")] { tag(&new, k, v); }
+            let listed = || all_panes().into_iter().find(|p| p.id == new);
             let is = |follower: &str, starting: i64| {
+                for (k, v) in [("parent", SWITCHING), ("name", "tests"), ("worktree", "/shop.tests")] { tag(&new, k, v); }
+                untag(&new, "since");
                 tag(&new, "follower", follower);
                 if starting == 0 { untag(&new, "starting"); } else { tag(&new, "starting", &(crate::session::now() - starting).to_string()); }
-                all_panes().into_iter().find(|p| p.id == new).map(|p| (p.parent, p.name, p.since))
+                listed().map(|p| (p.parent, p.name, p.since))
             };
             let (me, other) = (std::process::id().to_string(), std::os::unix::process::parent_id().to_string());
             // (up only by its box where another is closed for it, however long it takes)
@@ -1985,10 +2011,22 @@ esac
             let stuck = shown("stuck", "agy", "Loading");
             let ups = [up(&new, true), up(&stuck, true), up(&stuck, false)];
             let hidden = [is(&me, 60), is(&other, 60), is("", 1), is("", 0)];
+            // (one takes another's place just now)
+            let names = crate::sub::names::lock().unwrap();
+            let replacing = is(&gone, 0);
+            drop(names);
             let found = [is(&gone, 1), is(&gone, 0), is("", 60)];
+            // and it stays, whoever has it from then on
+            let claimed = claim(&new, None);
+            let stays = listed().map(|p| (p.left_over(), p.name.clone(), p.since, p.follower == me));
+            let says = (listed().map(|p| (p.task, p.worktree)), crate::acts::held(&new));
+            let target = crate::session::Target { pane: new.clone(), agent: "agy".into(), observing: Some((pid(&new).unwrap(), String::new())), opened: listed().map(std::sync::Arc::new), ..Default::default() };
+            let takes = target.check_input();
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(ups, [true, false, true]);
-            assert_eq!(hidden, [None, None, None, None]);
+            assert_eq!((hidden, replacing), ([None, None, None, None], None));
+            assert_eq!((claimed, stays, takes), (Ok(true), Some((true, String::new(), Some(0), true)), Ok(())));
+            assert_eq!(says, (Some(("agy, from a switch that was cut off".into(), String::new())), true));
             assert_eq!(found, [(); 3].map(|()| Some((String::new(), String::new(), Some(0)))));
         });
     }

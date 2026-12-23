@@ -1800,7 +1800,9 @@ impl Session {
             p.id != h.pane || (selected.is_empty() && !resume_recipient(p, &h.conv, false))
                 || (!selected.is_empty() && p.id != selected)
         }) {
-            return self.note = "The active agent is ambiguous or changed. Select the live thread again.".into();
+            let two = panes.iter().filter(|p| matches_conversation(p, &h.conv)).count() > 1;
+            return self.note = if two { "This thread is open in two places · close one of them first" }
+                else { "The active agent is ambiguous or changed. Select the live thread again." }.into();
         }
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
         // said before the thread on screen is cleared for it
