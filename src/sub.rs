@@ -303,7 +303,12 @@ fn still(p: &mux::Pane, conv: Option<&str>, screen: &str, limit: bool) -> Result
 fn limit_menu(p: &mux::Pane, screen: &str) -> bool {
     p.agent == "claude" && matches!(p.state.as_str(), "failed" | "asks") && crate::session::limit_said(&p.agent, screen).is_some()
         && !crate::acts::draws_work(p) && asks::permission(&p.id).is_none()
-        && asks::on_screen(&p.agent, screen).is_some_and(|a| a.options.iter().any(|o| o.to_lowercase().contains("limit to reset")))
+        && asks::on_screen(&p.agent, screen).is_some_and(|a| asks_of_limit(&p.agent, &a))
+}
+
+/// The question is claude's own about its limit, by its answers. Whether it may be closed for that `limit_menu` says.
+pub(crate) fn asks_of_limit(agent: &str, a: &crate::types::Asks) -> bool {
+    agent == "claude" && a.options.iter().any(|o| o.to_lowercase().contains("limit to reset"))
 }
 
 /// `closable` before anything is started, by the panes as they are now. One that is gone has nothing to lose.
