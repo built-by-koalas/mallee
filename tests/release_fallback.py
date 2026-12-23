@@ -1,5 +1,5 @@
 """The release workflow without the desktop app: the CLI ships, the platform is marked and the run goes red.
-Runs the steps' own scripts from check.yml in temporary folders, with stand-ins for what they build and call.
+Runs the steps' own scripts from package.yml in temporary folders, with stand-ins for what they build and call.
 Run python3 tests/release_fallback.py [workflow file]."""
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ import textwrap
 
 VERSION = "9.8.7"
 root = Path(__file__).resolve().parent.parent
-workflow = Path(sys.argv[1]) if len(sys.argv) > 1 else root / ".github/workflows/check.yml"
+workflow = Path(sys.argv[1]) if len(sys.argv) > 1 else root / ".github/workflows/package.yml"
 
 
 def steps(job):
