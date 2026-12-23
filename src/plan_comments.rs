@@ -975,6 +975,9 @@ fn words_typed_while_a_worktree_is_made_are_the_first_of_its_thread() {
             (app.overlay, app.new_wt.busy) = (super::Overlay::NewWorktree, true);
             for c in "first".chars() { app.new_wt_key(KeyCode::Char(c).into()); }
             app.new_wt.paste(" words");
+            app.new_wt.from = vec!["main".into()];
+            let rows = screen(&mut app);
+            assert!(rows.iter().any(|r| r.contains("Creating worktree")) && rows.iter().any(|r| r.contains("› first words")), "{rows:#?}");
             (app, tx)
         };
         let comes = |app: &mut App, tx: &mpsc::Sender<Msg>, made: Result<String, String>| { tx.send(Msg::Worktree(made)).unwrap(); app.drain(); };
