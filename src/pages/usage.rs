@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use super::{Did, Page};
@@ -1191,9 +1191,10 @@ mod tests {
                 without: Some("Without requests that name no model: no price known.".into()),
                 ..sample_answer(30, None, false, false, false)
             });
-            no_model.by = vec![By::Model];
+            no_model.by = By::Model;
             let s = draw_text(&mut no_model, 120, 30);
-            assert!(s.contains(usage::NO_MODEL) && s.contains("no price known"));
+            // (the line under the sum has both words too: this is its row)
+            assert!(s.lines().any(|l| l.contains(usage::NO_MODEL) && l.contains(NO_PRICE) && !l.contains("Without")), "{s}");
         });
     }
 
