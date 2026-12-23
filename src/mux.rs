@@ -2640,11 +2640,11 @@ esac
             let dir = hc_stands_in();
             let sent = || std::fs::read_to_string(dir.join("sent")).unwrap();
             std::fs::write(dir.join("state"), "asks").unwrap();
-            let said = say("t1", "claude", "go on");
+            let said = say("t1", "claude", "go on", Who::now());
             assert!(said.as_ref().is_err_and(|e| e.contains("Nothing was sent") && !crate::sub::maybe_sent(e)), "{said:?}");
             assert_eq!(sent(), "");
             std::fs::write(dir.join("state"), "done").unwrap();
-            assert_eq!((say("t1", "claude", "go on"), sent().as_str()), (Ok(()), "go on\n"));
+            assert_eq!((say("t1", "claude", "go on", Who::now()), sent().as_str()), (Ok(()), "go on\n"));
         });
     }
 
@@ -3276,7 +3276,7 @@ while True:
             tag(&half, "starting", &(crate::session::now() - 60).to_string());
             for _ in 0..3 { switching::carry_with(&left, find).unwrap(); }
             let both = (alive(&left), alive(&half), is(&left).map(|s| s.0));
-            let held = [&left, &half].map(|p| (say(p, "opencode", "more") == Err(switching::CUT.into()), switching::choose(p, switching::read(&left).unwrap().unwrap()).is_err(), crate::acts::may_report(&all_panes().into_iter().find(|q| q.id == **p).unwrap()).is_err()));
+            let held = [&left, &half].map(|p| (say(p, "opencode", "more", Who::now()) == Err(switching::CUT.into()), switching::choose(p, switching::read(&left).unwrap().unwrap()).is_err(), crate::acts::may_report(&all_panes().into_iter().find(|q| q.id == **p).unwrap()).is_err()));
             let (id, sides) = switching::choice(&half).unwrap().unwrap();
             // a terminal hears of it whichever of the two it has in hand
             let heard = [&left, &half].map(|p| {
