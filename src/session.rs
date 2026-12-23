@@ -1290,7 +1290,7 @@ impl Session {
     pub fn plan_question(&self) -> Option<Option<&str>> {
         self.state.asks.as_ref().filter(|a| crate::plan::claudes(self.runs(), a))?;
         let call = self.live.values().rev().take_while(|t| t.kind != "asked").find(|t| t.name == "ExitPlanMode");
-        Some(call.filter(|t| matches!(t.status.as_str(), "" | "running")).and_then(|t| t.plan.as_deref()))
+        Some(call.filter(|t| matches!(t.status.as_str(), "" | "running")).and_then(|t| t.plan.as_deref()).filter(|p| !p.trim().is_empty()))
     }
 
     fn plan_now(&self) -> Option<crate::plan::Plan> {
@@ -2204,15 +2204,19 @@ impl Session {
         Ok(())
     }
 
-    /// The plan last given here, started or not, its markdown, and what names this version of it to a phone.
+    /// The plan last given here, started or not, its markdown (while claude asks about it the words of its call, never its file's), and what names this version of it to a phone.
     pub(crate) fn phone_plan(&self) -> Option<(crate::plan::Plan, String, String)> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(Path::new(""));
         let mut plan = self.no_box(crate::plan::find(&self.agent, file, self.live.values().map(Box::as_ref))?);
         plan.started |= self.plan_starting.as_ref() == Some(&plan.key());
-        let text = plan.text();
         let mut hash = DefaultHasher::new();
-        (plan.key(), &text).hash(&mut hash);
+        let text = match self.plan_question().flatten().filter(|_| self.runs() == self.agent) {
+            // (its file may be written to while it asks: that is no other question)
+            Some(words) => words.to_owned(),
+            None => { plan.key().hash(&mut hash); plan.text() }
+        };
+        text.hash(&mut hash);
         Some((plan, text, format!("{:016x}", hash.finish())))
     }
 

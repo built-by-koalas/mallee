@@ -87,12 +87,21 @@ impl Plan {
     /// after it, is one not yet seen. Reads the whole transcript.
     pub fn current(&self) -> bool {
         if let From::File(f) = &self.from && changed(f) != Some(self.version) { return false; }
-        // nothing to read again where there is no transcript
-        let Some(agent) = crate::agents::AGENTS.iter().find(|a| **a == self.agent && !self.log.as_os_str().is_empty()) else { return true };
+        // a transcript on another machine, or one not read by its file alone, has nothing more to say
+        self.again().is_none_or(|now| now.from == self.from && !now.started)
+    }
+
+    /// Whether claude's last call still asks for a yes to these `words`, wherever its file is by now. Reads the whole transcript.
+    pub fn still_asks(&self, words: &str) -> bool {
+        self.again().is_none_or(|now| !now.started && match &now.from { From::Turn(text) => text == words, From::File(_) => now.asked.as_deref() == Some(words) })
+    }
+
+    /// The plan its transcript gives last. None: nothing to read again.
+    fn again(&self) -> Option<Plan> {
+        let agent = crate::agents::AGENTS.iter().find(|a| **a == self.agent && !self.log.as_os_str().is_empty())?;
         let id = self.log.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let turns = readers::read(&readers::Conversation { agent, id, file: self.log.clone(), ..Default::default() });
-        // a transcript on another machine, or one not read by its file alone, has nothing more to say
-        find(&self.agent, &self.log, turns.iter()).is_none_or(|now| now.from == self.from && !now.started)
+        find(&self.agent, &self.log, turns.iter())
     }
 }
 

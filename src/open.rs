@@ -204,12 +204,16 @@ pub(crate) fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, Stri
 
 /// The version of the plan its agent's own approval is about. None: not known, or not in the transcript yet.
 fn plan_asked(s: &Session) -> Option<String> {
+    // (one picked to take over isn't the one that asks)
+    if s.runs() != s.agent { return None; }
     let (plan, text, version) = s.phone_plan()?;
     // claude's call for the approval is open as long as it asks: one that has ended was of the plan before
     let since = s.live.values().rev().find(|t| t.kind == "asked").map(|t| t.n);
     // the others can ask before their plan is in the transcript: one from before the person's last words is not it
     let log = s.conv.as_ref().map_or(Path::new(""), |c| c.file.as_path());
     crate::plan::find(&s.agent, log, s.live.values().map(Box::as_ref).filter(|t| since.is_none_or(|n| t.n > n)))?;
+    // claude's is the words of its call, as they are shown: whatever its file says by now. Without them there is none
+    if let Some(words) = s.plan_question() { return words.filter(|_| !plan.started).map(|_| version); }
     let ended = s.agent == "claude" && s.live.values().rev().find(|t| t.name == "ExitPlanMode").is_some_and(|t| !t.status.is_empty());
     (!plan.started && !ended && plan.may_start(&text).is_ok()).then_some(version)
 }
@@ -239,7 +243,10 @@ pub(crate) fn plan_as_read(s: &Session, question: &Value, shown: &Value) -> bool
     let Some(read) = question.get("plan_version") else { return true };
     if shown["plan"] != true { return read.is_null(); }
     // the whole transcript is read for it, and the file, as they are by now
-    read.is_string() && *read == json!(plan_asked(s)) && s.phone_plan().is_some_and(|(plan, ..)| plan.current())
+    read.is_string() && *read == json!(plan_asked(s)) && s.phone_plan().is_some_and(|(plan, ..)| match s.plan_question().flatten() {
+        Some(words) => plan.still_asks(words),
+        None => plan.current(),
+    })
 }
 
 /// So many comments go with one message.
@@ -795,7 +802,9 @@ impl Home {
         let (plan, text, version) = s.phone_plan().ok_or(Refusal::PlanChanged)?;
         if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
-        let refused = |e: String| if e == CHANGED { Refusal::PlanChanged } else { e.into() };
+        // (before any key: a page takes an error without a code for something that may have gone)
+        let web = self.web;
+        let refused = |e: String| if e == CHANGED { Refusal::PlanChanged } else if web { Refusal::NotSwitched("failed", e) } else { e.into() };
         let mut reply = if method == "plan-start" { plan.may_start(&text).map_err(refused)?; Reply::Start }
             else if p["comments"].is_null() { comments(&json!([{"line": p["line"], "words": p["text"]}]), &text)? }
             else { comments(&p["comments"], &text)? };
@@ -1868,6 +1877,41 @@ mod tests {
         assert!(plan_asked(&s).is_some());
         s.live.insert(5, Box::new(types::Turn { n: 5, kind: "asked".into(), text: "Shorter".into(), ..Default::default() }));
         assert_eq!(plan_asked(&s), None);
+    }
+
+    #[test]
+    fn claudes_approval_is_of_the_words_of_its_call_whatever_its_file_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().canonicalize().unwrap();
+        let file = at.join("p.md");
+        std::fs::write(&file, "# Mend the cart").unwrap();
+        let mut s = session();
+        s.agent = "claude".into();
+        s.conv = Some(crate::readers::Conversation { agent: "claude", id: "t".into(), file: at.join("t.jsonl"), ..Default::default() });
+        let call = |words: Option<&str>| Box::new(types::Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), file: file.display().to_string(), plan: words.map(Into::into), ..Default::default() });
+        s.live.insert(1, call(Some("# Mend the cart")));
+        let (rests, given) = (plan(&s).unwrap(), json!({"plan": true}));
+        let options = ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).to_vec();
+        s.state.asks = Some(types::Asks { text: "Would you like to proceed?".into(), options, numbered: true, ..Default::default() });
+        let version = plan_asked(&s).unwrap();
+        // written to since: the same question, the same words, and the same version
+        std::fs::write(&file, "# Drop the table").unwrap();
+        assert_eq!((plan(&s).unwrap()["markdown"].clone(), plan_asked(&s)), (json!("# Mend the cart"), Some(version.clone())));
+        assert!(plan_as_read(&s, &json!({"plan_version": version}), &given));
+        // Start goes by the file, and says no
+        let (found, text, _) = s.phone_plan().unwrap();
+        assert!(crate::plan::Plan { asked: Some(text.clone()), ..found }.may_start(&text).is_err());
+        // without its words, or before they are there, there is nothing a yes could be to
+        for words in [None, Some(" ")] {
+            s.live.insert(1, call(words));
+            assert_eq!(plan_asked(&s), None, "{words:?}");
+            assert!(!plan_as_read(&s, &json!({"plan_version": version}), &given));
+        }
+        // at rest the plan is its file
+        s.state.asks = None;
+        s.live.insert(1, call(Some("# Mend the cart")));
+        let now = plan(&s).unwrap();
+        assert!(now["markdown"] == "# Drop the table" && now["version"] != rests["version"]);
     }
 
     #[test]
