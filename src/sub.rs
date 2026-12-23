@@ -513,8 +513,8 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             remember_board(&p.id, root);
             drop(claim);
             assign(p, &t.what)?;
-            tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
-            println!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name);
+            let kept = tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
+            println!("{}", kept.unwrap_or_else(|| format!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name)));
         }
         "take" => {
             let me = me();
@@ -820,10 +820,11 @@ pub fn maybe_sent(e: &str) -> bool {
 
 /// Told now, or held for when its machine is back. After the task before it, never while that one is being given: that one is
 /// settled whole (`give_held`), and what was joined to it meanwhile would go with it, though its lead was told it is kept.
-pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
+/// What to say of one that is kept: no failure, or its lead would give it again.
+pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, String> {
     // (not held: nobody looks for the end of its limit)
     crate::acts::may_ask(p)?;
-    let unsettled = || format!("Whether {0} has the task before this one isn't settled yet. This one was neither sent nor kept: look there (mallee sub read {0}), then give it again.", p.name);
+    let unsettled = || format!("Not sent and not kept: it isn't clear yet whether {0} has the task before this one. Look there (mallee sub read {0}), then give this one again.", p.name);
     let began = Instant::now();
     // (who gives one looks at its box for some 5 seconds before its Enter, and as long after it)
     let _giving = loop {
@@ -836,15 +837,15 @@ pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
         // it stands in its box, or a mallee was killed at it: joined to that, neither would be known there again
         if ["typed", "giving"].iter().any(|k| !tag(&p.id, k).is_empty()) { return Err(unsettled()); }
         keep(&p.id, &format!("{held}\n\n{task}"))?;
-        return Err(format!("{0} doesn't have the task before this one yet. Nothing was sent. {0} is given both once it can be.", p.name));
+        return Ok(Some(format!("Kept, not sent yet: {} gets the task before this one first, then this one. Don't give it again.", p.name)));
     }
-    tell(p, task).map_err(|e| {
-        if maybe_sent(&e) { return e; }
+    tell(p, task).map(|()| None).or_else(|e| {
+        if maybe_sent(&e) { return Err(e); }
         // left by a mallee killed once that task was settled: not of this one
         mux::untag(&p.id, "giving");
         match keep(&p.id, task) {
-            Ok(()) => format!("{e} {} is given it once it can be.", p.name),
-            Err(lost) => format!("{e} {lost}"),
+            Ok(()) => Ok(Some(format!("{e} {} is given it once it can be.", p.name))),
+            Err(lost) => Err(format!("{e} {lost}")),
         }
     })
 }
@@ -1831,7 +1832,7 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
             return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
         give_held(p, &pending).map_err(|e| after_answer(asks::taken(&p.id), ANSWER_WENT, "Its task was not sent yet.", e))?;
-        return Ok(format!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name));
+        return Ok(format!("{} {} answered{}; mallee sub wait {}", p.name, p.agent, if tag(&p.id, "pending").is_empty() { ", and given its task" } else { "" }, p.name));
     }
     // (whether it has its task is as unsure as before)
     let unsure = tag(&p.id, "reported") == format!("{}:unsure", tag(&p.id, "sent"));

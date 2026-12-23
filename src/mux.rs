@@ -1877,11 +1877,11 @@ mod tests {
             let both = tagged(&p.id, "pending");
             let nothing_more = typed("own") == went;
             let _ = tmux::run(&["kill-server"]);
-            assert_eq!((&first, &second), (&Ok(()), &Ok(())), "{went:?}, kept: {kept:?}");
+            assert_eq!((&first, &second), (&Ok(()), &Ok(None)), "{went:?}, kept: {kept:?}");
             let at = ["Paint the gate", "Mend the fence"].map(|w| went.match_indices(w).map(|(i, _)| i).collect::<Vec<_>>());
             assert!(at.iter().all(|a| a.len() == 1) && at[0] < at[1] && kept.is_empty(), "{went:?}, kept: {kept:?}");
-            assert!(refused.as_ref().is_err_and(|e| e.contains("neither sent nor kept")) && left == "Paint the gate", "{refused:?} {left}");
-            assert!(waits.as_ref().is_err_and(|e| e.contains("given both once it can be")) && both == "Paint the gate\n\nMend the fence" && nothing_more, "{waits:?} {both}");
+            assert!(refused.as_ref().is_err_and(|e| e.starts_with("Not sent and not kept: ")) && left == "Paint the gate", "{refused:?} {left}");
+            assert!(waits.as_ref().is_ok_and(|w| w.as_ref().is_some_and(|w| w.starts_with("Kept, not sent yet: "))) && both == "Paint the gate\n\nMend the fence" && nothing_more, "{waits:?} {both}");
         });
     }
 
