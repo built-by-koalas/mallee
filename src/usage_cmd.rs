@@ -250,6 +250,9 @@ fn paint(s: &str, code: &str, color: bool) -> String {
     if color { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
 }
 
+/// Titles, models and folders are others' words: none of them steers the terminal.
+fn plain(s: &str) -> String { s.chars().filter(|c| !c.is_control()).collect() }
+
 fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl Fn(i64) -> i64, color: bool) -> String {
     let mut out = String::new();
     let mut limit_rows: Vec<(String, String)> = Vec::new();
@@ -266,8 +269,8 @@ fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl 
             continue;
         }
         for (i, (account, limits)) in by_account(&agent.limits).into_iter().enumerate() {
-            let name = if account.is_empty() { agent.name.clone() } else { format!("{} {account}", agent.name) };
-            let prefix = plan_of(agent, account).map_or(String::new(), |p| format!("{p}: "));
+            let name = if account.is_empty() { agent.name.clone() } else { plain(&format!("{} {account}", agent.name)) };
+            let prefix = plan_of(agent, account).map_or(String::new(), |p| plain(&format!("{p}: ")));
             let parts: Vec<String> = limits.iter().map(|l| {
                 let value = limit_value(l);
                 let time = limit_time(l, now, &offset);
@@ -276,6 +279,7 @@ fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl 
                 } else {
                     format!("{} {value}, {time}", window_label(l))
                 };
+                let body = plain(&body);
                 if limit_is_amber(l) { paint(&body, "33", color) } else { body }
             }).collect();
             let mut line = format!("{prefix}{}", parts.join(" · "));
@@ -298,7 +302,7 @@ fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl 
     let period = days_label(ans.days);
     let rows: Vec<(String, String, String, String, String)> = ans.used.iter().map(|u| {
         let rate = u.at_api_rates.map_or_else(|| NO_PRICE.to_string(), fmt_usd);
-        (used_label(u, &ans.by), fmt_tokens(u.input), fmt_tokens(u.cache_read + u.cache_write), fmt_tokens(u.output), rate)
+        (plain(&used_label(u, &ans.by)), fmt_tokens(u.input), fmt_tokens(u.cache_read + u.cache_write), fmt_tokens(u.output), rate)
     }).collect();
     let (tin, tcache, tout) = totals(&ans.used);
     let all_rate = ans.at_api_rates.map_or_else(|| NO_PRICE.to_string(), fmt_usd);
@@ -318,14 +322,14 @@ fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl 
 
     out.push('\n');
     if let Some(without) = &ans.without {
-        out.push_str(&format!("{}\n", paint(without, "33", color)));
+        out.push_str(&format!("{}\n", paint(&plain(without), "33", color)));
     }
     out.push_str(&format!("{}\n", rates_note(ans.prices_of.as_deref(), true)));
     if let Some(own) = own_cost_line(&ans.own_cost) {
         out.push_str(&format!("{own}\n"));
     }
     for line in not_counted_lines(&ans.not_counted) {
-        out.push_str(&format!("{line}\n"));
+        out.push_str(&format!("{}\n", plain(&line)));
     }
     out
 }
@@ -423,5 +427,9 @@ mod tests {
         assert!(table.contains("Not counted: box, its mallee is older."));
         assert!(!table.contains("0%"));
         assert!(!table.contains("spent") && !table.contains("paid"));
+        let title = "Water\u{1b}]0;x\u{7} the\u{9b}2J beds\r\n";
+        let steers = Answer { by: vec![By::Thread], used: vec![Used { title: Some(title.into()), ..Default::default() }], without: Some(format!("Without {title}")), ..ans };
+        let table = render_table(&steers, None, now, utc, false);
+        assert!(table.contains("Water]0;x the2J beds ") && !table.chars().any(|c| c.is_control() && c != '\n'), "{table:?}");
     }
 }
