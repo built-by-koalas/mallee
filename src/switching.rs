@@ -269,7 +269,7 @@ fn started_for(id: &str) -> Result<Option<String>, String> {
 }
 
 /// The living agent that this one was started to replace, with its switch.
-fn made_for(pane: &str) -> Result<Option<(String, Switch)>, String> {
+pub(crate) fn made_for(pane: &str) -> Result<Option<(String, Switch)>, String> {
     let id = mux::try_tagged(pane, MADE_FOR)?;
     if id.is_empty() { return Ok(None); }
     for (old, _) in mux::by_label(LABEL)? {

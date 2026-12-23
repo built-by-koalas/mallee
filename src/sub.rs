@@ -2565,9 +2565,10 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             let w = watches.entry(p.id.clone()).or_default();
             // Delayed command hints must follow this pane even if its name is reused.
             let id = id_of(&p.id);
-            // (one of two after a switch that was cut off was told nothing: its last words are the old one's)
+            // (one of two after a switch that was cut off was told nothing: its last words are the old one's. Asked of the switch:
+            // the label alone can outlast it)
             if let Some((key, words)) = w.step(&root, p, &id)
-                && tag(&p.id, "reported") != key && tag(&p.id, crate::switching::MADE_FOR).is_empty()
+                && tag(&p.id, "reported") != key && crate::switching::made_for(&p.id).is_ok_and(|of| of.is_none())
             {
                 on(p.id.clone(), key, format!("[{id}] {words}"));
             }

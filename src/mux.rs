@@ -2946,9 +2946,18 @@ while True:
             let [lead, old, new] = ["lead", "old", "new"].map(|n| shown(n, "opencode", screen));
             for (k, v) in [("parent", lead.as_str()), ("name", "tests"), ("session", "x1"), ("sent", "100"), ("reported", "100:replied:t7")] { tag(&old, k, v); }
             for (k, v) in [("parent", SWITCHING), ("name", "tests")] { tag(&new, k, v); }
+            // while a switch that was cut off stands, the new one's last words are the old one's; the label alone says nothing
+            use crate::switching::{self, At, Switch};
+            tag(&new, switching::MADE_FOR, "s1");
+            let label = switching::made_for(&new).unwrap().is_none();
+            switching::write(&old, Some(&Switch { id: "s1".into(), pid: pid(&old).unwrap(), conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: At::Going, why: None, put_away: false, browser: false, agent: String::new() })).unwrap();
+            let stands = switching::made_for(&new).unwrap().is_some();
+            switching::write(&old, None).unwrap();
+            untag(&new, switching::MADE_FOR);
             let done = crate::sub::replace(&here, &old, &new, "two", Some("x1"), 0);
             let has = ["parent", "sent", "reported"].map(|k| tagged(&new, k));
             let _ = tmux::run(&["kill-server"]);
+            assert_eq!((label, stands), (true, true));
             assert_eq!((done, has), (Ok(()), [lead, "100".into(), "100:replied:t7".into()]));
         });
     }
