@@ -882,12 +882,14 @@ impl Sidebar {
                     Span::styled("/", Style::new().fg(accent()).bold()), Span::styled(" filter", dim()),
                 ])
             }
-        } else if w >= 48 && self.docked.get() {
-            Line::styled(format!("1–4 section · {} · {} · ⌃H thread", app.keys.hint("enter", "open"), app.keys.hint("esc", "back")), dim())
-        } else if w >= 36 {
-            Line::styled(format!("1–4 section · {} · {}", app.keys.hint("enter", "open"), app.keys.hint("esc", "back")), dim())
         } else {
-            Line::styled(format!("1–4 section · {}", app.keys.hint("esc", "back")), dim())
+            let key = |k: String| Span::styled(k, Style::new().fg(accent()).bold());
+            let bound = |binding| key(app.keys.hint(binding, ""));
+            let mut spans = vec![key("1–4".into()), Span::styled(" section  ", dim())];
+            if w >= 36 { spans.extend([bound("enter"), Span::styled(" open  ", dim())]); }
+            spans.extend([bound("esc"), Span::styled(" back", dim())]);
+            if w >= 48 && self.docked.get() { spans.extend([Span::raw("  "), key("⌃H".into()), Span::styled(" thread", dim())]); }
+            Line::from(spans)
         };
         put(frame, x, bottom, w, hint);
         let filter = if self.filtering || !self.filter.is_empty() {
