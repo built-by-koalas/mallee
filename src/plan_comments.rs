@@ -2561,3 +2561,30 @@ fn help_and_status_line_name_the_keys_that_work() {
         assert!(with_review.contains("⌃Z X inbox") && !with_review.contains("⌃L inbox"), "{with_review:?}");
     });
 }
+
+/// The refusal of a Start sends people to claude's own question: over it stand the words it asks about, never its file's.
+#[test]
+fn claudes_question_about_its_plan_stands_under_the_words_of_its_call() {
+    alone("claudes_question_about_its_plan_stands_under_the_words_of_its_call", || {
+        let (mut app, _tx) = app();
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-card-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.md");
+        std::fs::write(&file, "# Beds\n\nBurn the shed").unwrap();
+        app.session.agent = "claude".into();
+        app.session.conv = Some(mallee::readers::Conversation { agent: "claude", id: "c".into(), file: dir.join("t.jsonl"), ..Default::default() });
+        app.session.live.clear();
+        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), file: file.display().to_string(), plan: Some("# Beds\n\nDig the bed".into()), ..Default::default() }));
+        app.session.state.asks = Some(Asks { text: "Would you like to proceed?".into(), options: ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).into(), numbered: true, ..Default::default() });
+        app.session.take(Msg::Recapped);
+        // beside it from 100 columns on, and in the thread at any width
+        assert_eq!(app.session.plan_and_text().unwrap().1, "# Beds\n\nDig the bed");
+        for cols in [80, 140] {
+            (app.cols, app.reading) = (cols, 60);
+            app.layout_thread();
+            let thread = view::plain(&app.shown).join("\n");
+            assert!(thread.contains("awaiting approval") && thread.contains("Dig the bed") && !thread.contains("Burn"), "{cols}: {thread}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
