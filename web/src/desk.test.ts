@@ -1788,17 +1788,30 @@ for (const sends of [false, true]) test(`somebody types on without a pause${send
   }
 });
 
-test("sent just before a save was due, and typed on: no draft follows for half a second", async (t) => {
+for (const method of ["say", "queue"] as const) test(`a ${method} just before a save was due, and typed on: no draft follows for half a second`, async (t) => {
   const { desk, mallee, pass } = await setup(t);
-  mallee.told["say"] = new Promise(() => {});
+  mallee.told[method] = new Promise(() => {});
   await pass(100);
   desk.type("a", "Sent");
   await pass(480);
-  desk.send(open());
-  await pass(5);
+  if (method === "say") desk.send(open());
+  else void desk.wait(open({ busy: true, target }));
+  await pass(4);
   desk.type("a", "More");
   await pass(480);
-  assert.equal(mallee.asked.at(-1)?.method, "say");
+  assert.equal(mallee.asked.at(-1)?.method, method);
   await pass(40);
   assert.deepEqual([mallee.asked.at(-1)?.method, mallee.asked.at(-1)?.params["text"]], ["draft", "More"]);
+});
+
+test("a late answer doesn't take the thread back from another window", async (t) => {
+  const { desk, mallee, pass, arrive, answer } = await slowly(t, "say");
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 600);
+  await arrive();
+  desk.look(lost());
+  const n = mallee.of("kept").length;
+  answer();
+  await pass(1000);
+  assert.equal(mallee.of("kept").length, n);
 });

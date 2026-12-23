@@ -826,7 +826,8 @@ export class Desk {
 
   /** It can have been sent twice, the second time long after: another window can have written before it came. */
   private late(thread: ThreadId, asked: number): void {
-    if (Date.now() - asked < TWICE) return;
+    // (another window that took the thread meanwhile keeps it: to read makes it this one's)
+    if (Date.now() - asked < TWICE || !this.mine.has(this.at(thread))) return;
     const { worked } = this.kept(thread);
     void this.reads(this.at(thread), true).then(() => {
       if (!worked) return;
