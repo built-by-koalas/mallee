@@ -31,7 +31,7 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 - **Follow your threads.** The list has your projects, with their threads and helpers. Open a thread to see what its agent says, does and changes, as it happens. Longer steps are folded; press one to open it.
 - **Start a thread.** Press **New thread** under a project, say what you want, and choose the agent and its model. **In its own copy** leaves your files as they are. **In the folder itself** changes them right away.
 - **Add a project.** Press **Add a folder…** and choose its folder.
-- **Write to an agent.** Enter sends, **Shift+Enter** starts a new line. While the agent works, **Send now** reaches it at once and **Send when done** waits for it.
+- **Write to an agent.** Enter sends, **Shift+Enter** starts a new line. While the agent works, Enter or **Send now** reaches it at once; **Send when done** (**Alt+Enter**, on a Mac **Option+Enter**) waits for it.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
 - **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. The browser tab's title shows a ◆ when someone waits.
@@ -41,9 +41,14 @@ If you have no agent or no project yet, the page leads you through it.
 
 ## Messages that wait
 
-A message sent with **Send when done** goes out when the agent is done, but only while a browser window has that thread open. Take it back with the **×** beside it.
+A message sent with **Send when done** goes out by itself when the agent is done, as long as a browser window has that thread open. Don't want it any more? Take it back with the **×** beside it.
 
-After a Stop it waits for you: press **Send now** beside it. It also waits for you if mallee in the browser was stopped and opened again in between.
+Sometimes it waits for you:
+
+- **The agent finished while no window had the thread open, or it ended early.** Press **Send now** beside the message.
+- **You pressed Stop.** The message waits until you press **Send now** or send something else; then it follows.
+- **You used `/model` in the terminal.** The message may need **Send now** too.
+- **Mallee in the browser was stopped and opened again, or the agent was started anew.** The message says so. Take it back with the **×**, look at it, and send it again.
 
 What you write and don't send is kept, also when you close the window.
 
@@ -52,9 +57,9 @@ What you write and don't send is kept, also when you close the window.
 Some questions can't be answered in the browser. The card says so, and nothing is sent.
 
 - **Plans.** You can read a plan in its thread, but you approve it in the terminal.
-- **A very long edit.** If it doesn't fit in the agent's own window, you can only say no in the browser. A Yes goes only in the agent's own terminal.
+- **A very long edit.** If it doesn't fit in the agent's own window, you can only say no in the browser. To allow it, use the agent's own terminal.
 - **A command mallee can't show whole.** Here too you can only say no.
-- **A question mallee can't tell from another one.** That can happen when two helpers ask at the same time. After 5 seconds the card says "Answer this one in claude's own terminal. It can't be answered here."
+- **Two questions at once, or the same one again.** Mallee may not know which one your answer would reach. If two helpers ask at the same time, the card can say after 5 seconds: "Answer this one in claude's own terminal. It can't be answered here." If the same question comes again right after your answer, the card opens once the agent has taken that answer.
 
 To get there, open a terminal and run `mallee`. Choose the thread in the list, then **Answer in Terminal**.
 
@@ -67,13 +72,13 @@ These are in the terminal app:
 - Shells, jobs and dev servers
 - Notes, designs and factory runs
 - Layout, keys and other settings
-- Writing to agents on [other machines](remote.md)
+- Threads on [other machines](remote.md)
 
 ## Good to know
 
 - **Only this computer can open it.** Other computers in your network can't. If you work on this computer over SSH, `/web address` shows the address and the `ssh` command to run first on the computer in front of you.
-- **Three windows at most.** Open one more, and one you aren't looking at can be let go. It then says "This window rests." Press **Use this window** to go on there.
-- **A thread is open in one browser window at a time.** The other one says so and offers **Use it here**.
+- **Three windows or tabs at most.** Open a fourth, and the one that has been out of sight longest rests: it says "This window rests." If none of the three can rest, because you can see them all or messages wait there, the new one does. Close one, then press **Use this window**.
+- **A thread is open in one browser window at a time.** The other one says so and offers **Use it here**. If your phone or another app has it, close it there first.
 - **Agents keep their own permissions.** What an agent may do without asking is the same as in the terminal. Its mode stands under the message box.
 
 ## Problems
