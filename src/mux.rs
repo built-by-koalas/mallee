@@ -2877,7 +2877,10 @@ while True:
             tag(&half, "state", "busy");
             let looked = keep(&left, "c5", [&left, &half]).is_err() && alive(&half);
             tag(&half, "state", "done");
+            // (a /new in its own window meanwhile: it isn't followed as the one with the switch's conversation)
+            tag(&left, "session", "ses_2");
             keep(&left, "c5", [&left, &half]).unwrap();
+            let another = tagged(&left, "conv");
             let back = (looked, alive(&left), alive(&half), tagged(&left, "parent") == lead, tagged(&own, "parent") == left, tagged(&own, "from") == format!("s{left_id}"), crate::board::read(&board)[0].by == format!("s{left_id}"));
             // one that never came up can't be the one kept, and has no words to lose; a page of its own can stand over some
             let blank = |n: u32| { let (left, half) = cut(n); tmux::run(&["respawn-pane", "-k", "-t", &half, "printf page; exec sleep 60"]).unwrap(); std::thread::sleep(std::time::Duration::from_millis(300)); (left, half) };
@@ -2927,6 +2930,7 @@ while True:
             same!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
             same!((listed, up), (2, Ok(())));
             same!(back, (true, true, false, true, true, true, true));
+            same!(another, "");
             same!(blank, (true, true, true, false));
             same!(kept_new, (false, true, Some(At::Done), [true; 3], true));
             same!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
