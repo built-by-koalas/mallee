@@ -506,11 +506,17 @@ pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String,
     let agent = agents.iter().find(|a| a.name == name && a.installed).ok_or("Choose an installed agent.")?;
     let model = p["model"].as_str().ok_or("Choose a model.")?;
     let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
-    if !model.is_empty() && !agent.models.iter().any(|m| m.id == model) { return Err("Choose a listed model.".into()); }
+    if !model.is_empty()
+        && !agent.models.iter().any(|m| {
+            m.id == model || (name == "agy" && agents::split_agy_effort(&m.id).is_some_and(|(b, _)| b == model))
+        })
+    {
+        return Err("Choose a listed model.".into());
+    }
     if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
     let rules = crate::models::load()?;
     let last = crate::session::last_chosen().filter(|(a, m)| a == &name && !m.is_empty()).map(|(_, m)| m);
-    let started = crate::models::may_start_person_in(&rules, &name, &model, &agent.models, last.as_deref())?;
+    let started = crate::models::may_start_person_in(&rules, &name, &model, effort, &agent.models, last.as_deref())?;
     Ok((name.into(), started.model, effort.into()))
 }
 
@@ -624,7 +630,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         "mode" => s.take_mode(text("mode").ok_or("mode: no mode")?),
         "model" if s.koala_project.is_some() && s.home() && s.starting.is_none() && s.conv.is_none() => {
             let model = text("model").ok_or("model: no model")?;
-            let started = crate::models::may_start_session(&s.agents, &s.agent, model, None, None)?;
+            let started = crate::models::may_start_session(&s.agents, &s.agent, model, text("effort").unwrap_or(&s.effort), None, None)?;
             s.model = started.model;
             if let Some(effort) = text("effort") { s.effort = effort.into(); }
         }

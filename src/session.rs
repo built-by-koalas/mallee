@@ -2761,20 +2761,7 @@ impl Session {
     }
 
     /// A replacement helper starts in the old helper's checkout, even from koala's tab.
-    fn launch_next(&mut self, mut start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
-        let last = self.last_model_for(&start.agent);
-        match crate::models::may_start_session(&self.agents, &start.agent, &start.model, None, last.as_deref()) {
-            Ok(started) => {
-                if !started.model.is_empty() {
-                    start.model = started.model;
-                }
-            }
-            Err(e) => {
-                self.note = e.clone();
-                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
-                return;
-            }
-        }
+    fn launch_next(&mut self, start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
         let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
         let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
         let replacing_sub = sub.is_some();
@@ -2850,7 +2837,7 @@ impl Session {
         let effort = effort.map(String::from).unwrap_or_else(|| if same { was_effort.clone() } else { String::new() });
         let last = self.last_model_for(&to);
         let current = same.then_some(was_model.as_str());
-        let model = match crate::models::may_start_session(&self.agents, &to, &model, current, last.as_deref()) {
+        let model = match crate::models::may_start_session(&self.agents, &to, &model, &effort, current, last.as_deref()) {
             Ok(started) => started.model,
             Err(e) => return self.note = e,
         };
@@ -2961,7 +2948,7 @@ impl Session {
         }
         if let Some(s) = &self.starting { return self.note = format!("{} is starting: switch once it runs", s.agent); }
         let last = self.last_model_for(agent);
-        let model = match crate::models::may_start_session(&self.agents, agent, model.unwrap_or(""), None, last.as_deref()) {
+        let model = match crate::models::may_start_session(&self.agents, agent, model.unwrap_or(""), effort.unwrap_or(""), None, last.as_deref()) {
             Ok(started) => (!started.model.is_empty()).then_some(started.model),
             Err(e) => return self.note = e,
         };
@@ -3264,7 +3251,8 @@ impl Session {
     /// is ready; what you said is on screen at once.
     pub fn start(&mut self, text: Option<&str>) {
         let last = self.last_model_for(&self.agent);
-        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, None, last.as_deref()) {
+        let current = last.as_deref().filter(|m| !self.model.is_empty() && *m == self.model);
+        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) {
             Ok(started) => {
                 if !started.model.is_empty() {
                     self.model = started.model;
@@ -3353,7 +3341,7 @@ impl Session {
             if self.working() { return self.note = format!("{} is at work: esc stops it, then switch its model", self.agent); }
             if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
         }
-        let started = match crate::models::may_start_session(&self.agents, &self.agent, model, Some(&self.model), None) {
+        let started = match crate::models::may_start_session(&self.agents, &self.agent, model, effort.unwrap_or(&self.effort), Some(&self.model), None) {
             Ok(s) => s,
             Err(e) => return self.note = e,
         };
@@ -3467,7 +3455,8 @@ impl Session {
             return;
         }
         let last = self.last_model_for(&self.agent);
-        let Ok(started) = crate::models::may_start_session(&self.agents, &self.agent, &self.model, None, last.as_deref()) else {
+        let current = last.as_deref().filter(|m| !self.model.is_empty() && *m == self.model);
+        let Ok(started) = crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) else {
             return;
         };
         if !started.model.is_empty() {
@@ -3847,7 +3836,8 @@ impl Session {
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
         let last = self.last_model_for(&self.agent);
-        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, None, last.as_deref()) {
+        let current = (self.agent == h.was.0).then_some(h.was.1.as_str());
+        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) {
             Ok(started) => {
                 if !started.model.is_empty() {
                     self.model = started.model;
@@ -5193,5 +5183,43 @@ impl Session {
         let (agent, model) = (s.agent.clone(), s.model.clone());
         s.used(&agent, &model);
         Ok(s)
+    }
+
+    #[test]
+    fn launch_next_does_not_recheck_model() {
+        if std::env::var_os("MALLEE_LAUNCH_NEXT_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::launch_next_does_not_recheck_model", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_LAUNCH_NEXT_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("PATH", "")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let (tx, _rx) = mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+        s.agents = vec![agents::AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            models: vec![agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() }],
+            ..Default::default()
+        }];
+        s.launch_next(
+            Starting { agent: "agy".into(), model: "hidden-shop-model".into(), effort: "high".into(), words: None, replaces: None, conv: None },
+            vec!["agy".into()],
+            None,
+        );
+        assert!(s.starting.is_some() && !s.note.contains("has no model"), "{}", s.note);
     }
 }

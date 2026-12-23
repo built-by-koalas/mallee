@@ -2270,7 +2270,7 @@ impl App {
         // (one that ended here still has its conversation: another agent takes that over)
         if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
             if let Some(m) = model.as_deref() {
-                match models::may_start_session(&self.session.agents, &agent, m, None, None) {
+                match models::may_start_session(&self.session.agents, &agent, m, "", None, None) {
                     Ok(started) => model = Some(started.model),
                     Err(e) => return self.session.note = e,
                 }
@@ -9259,5 +9259,68 @@ mod input_tests {
             }
             assert_eq!(keys, "abc");
         });
+    }
+}
+
+#[cfg(test)]
+mod models_door_tests {
+    use super::*;
+
+    #[test]
+    fn ribbon_refuses_never_model_and_return_draft_restores_words() {
+        if std::env::var_os("MALLEE_MAIN_DOOR_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "models_door_tests::ribbon_refuses_never_model_and_return_draft_restores_words", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_MAIN_DOOR_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_DATA_HOME", home.path())
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let root = std::env::current_dir().unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut session = mallee::Session::new(root.clone(), "claude".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+        session.agents = vec![mallee::agents::AgentInfo {
+            name: "claude".into(),
+            installed: true,
+            models: vec![
+                mallee::agents::Model { id: "sonnet".into(), label: "Sonnet".into(), ..Default::default() },
+                mallee::agents::Model { id: "fable".into(), label: "Fable".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        }];
+        session.model = "sonnet".into();
+        let (refresh_machines, _) = mpsc::sync_channel(1);
+        let (refresh_projects, _) = mpsc::channel();
+        let mut app = App::new(session, tui::Layout::default(), Arc::default(), Arc::default(), refresh_machines, refresh_projects);
+        // Ribbon index: agent 0 = claude; model 0 = "", 1 = sonnet, 2 = fable.
+        app.ribbon = (0, 2);
+        app.take_ribbon();
+        assert!(app.session.note.contains("never"), "{}", app.session.note);
+        assert_eq!(app.session.model, "sonnet");
+        assert!(mallee::session::last_chosen().is_none_or(|(_, m)| m != "fable"));
+        // return_draft restores unsent words into the composer box.
+        let scope = root.join("drafts/shop-conv");
+        let mut sent = compose::Composer::default();
+        sent.set("shop unsent words".into());
+        let mut active = None;
+        drafts::checkpoint(&mut active, &scope, &sent).unwrap();
+        let draft = active.unwrap();
+        app.outgoing = Some((draft, sent));
+        app.input = compose::Composer::default();
+        app.return_draft();
+        assert_eq!(app.input.text, "shop unsent words");
+        assert!(app.outgoing.is_none());
     }
 }

@@ -579,6 +579,14 @@ pub fn resolve_in_list_with_label(agent: &str, name: &str, list: &[Model]) -> Re
     match matches.as_slice() {
         [one] => return Ok((format!("{}{suffix}", one.id), one.label.clone(), true)),
         many if many.len() > 1 => {
+            if agent == "agy" {
+                let first_base = split_agy_effort(&many[0].id);
+                if let Some((base, eff)) = first_base
+                    && many.iter().all(|m| split_agy_effort(&m.id).is_some_and(|(b, _)| b == base))
+                {
+                    return Ok((base.to_string(), strip_label_effort(&many[0].label, eff), true));
+                }
+            }
             let ids: Vec<&str> = many.iter().map(|m| m.id.as_str()).collect();
             return Err(format!("\"{name}\" is several of {agent}'s: {}. Name one.", ids.join(", ")));
         }

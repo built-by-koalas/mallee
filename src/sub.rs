@@ -574,8 +574,8 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 
 /// Says words to a sub as its next turn, and when.
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
-    p.current(&mux::all_panes())?;
     crate::models::check_slash_model(&p.agent, words)?;
+    p.current(&mux::all_panes())?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
@@ -976,8 +976,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                         let rules = &rules;
                         sc.spawn(move || {
                             let (a, m) = n.split_once(':').unwrap_or((n, ""));
-                            let list = crate::agents::models_for(a);
-                            crate::models::may_start_agent_in(rules, a, m, &list).map(|_| ()).map_err(|e| format!("mallee sub start: {e}"))
+                            let list = if crate::models::needs_model_list(rules, a, m) {
+                                crate::agents::models_for(a)
+                            } else {
+                                Vec::new()
+                            };
+                            crate::models::may_start_agent_in(rules, a, m, "", &list).map(|_| ()).map_err(|e| format!("mallee sub start: {e}"))
                         })
                     })
                     .collect();
@@ -1093,21 +1097,32 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     crate::trace("sub args");
     let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
     let named = model.clone();
-    let list = crate::agents::models_for(agent);
-    let started = crate::models::may_start_agent_in(&rules, agent, &model, &list).map_err(|e| format!("mallee sub start: {e}"))?;
-    model = started.model;
-    if !model.is_empty() {
-        if agent == "agy" {
-            model = crate::agents::id_for_in("agy", &model, &effort, &list).map_err(|e| format!("mallee sub start: {e}"))?;
-            crate::models::allow_with(&rules, agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
-        }
-        if !started.checked {
-            let _ = writeln!(out, "{agent}: {model} (not checked)");
-        } else if model != named {
-            let _ = writeln!(out, "{agent}: {named} is {model}");
-        }
-        if let Some(rule) = started.rule {
-            let _ = writeln!(out, "{agent} {model}: {rule}");
+    let from_thread = (!from.is_empty() && model.is_empty())
+        .then(|| -> Result<crate::readers::Conversation, String> {
+            let threads = crate::threads::all();
+            Ok(crate::threads::find(&threads, &from)?.clone())
+        })
+        .transpose()?;
+    if let Some(c) = from_thread.as_ref().filter(|c| c.agent == agent.as_str() && !c.model.is_empty()) {
+        crate::models::allow_own_model(&rules, agent, &c.model).map_err(|e| format!("mallee sub start: {e}"))?;
+        model = c.model.clone();
+    } else {
+        let list = if crate::models::needs_model_list(&rules, agent, &model) {
+            crate::agents::models_for(agent)
+        } else {
+            Vec::new()
+        };
+        let started = crate::models::may_start_agent_in(&rules, agent, &model, &effort, &list).map_err(|e| format!("mallee sub start: {e}"))?;
+        model = started.model;
+        if !model.is_empty() {
+            if !started.checked {
+                let _ = writeln!(out, "{agent}: {model} (not checked)");
+            } else if model != named {
+                let _ = writeln!(out, "{agent}: {named} is {model}");
+            }
+            if let Some(rule) = started.rule {
+                let _ = writeln!(out, "{agent} {model}: {rule}");
+            }
         }
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
@@ -1158,8 +1173,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (mut then, mut forked) = (Vec::new(), String::new());
     let mut shown = headline(&task);
     if !from.is_empty() {
-        let threads = crate::threads::all();
-        let c = crate::threads::find(&threads, &from)?;
+        let fetched;
+        let c = match from_thread.as_ref() {
+            Some(c) => c,
+            None => {
+                fetched = crate::threads::all();
+                crate::threads::find(&fetched, &from)?
+            }
+        };
         if resume && !c.asked.is_empty() { shown = headline(&c.asked); }
         forked = c.id.clone();
         match crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {

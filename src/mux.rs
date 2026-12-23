@@ -1795,4 +1795,26 @@ esac
         assert!(c.contains(&r#"permissions.mallee.network.unix_sockets={"/private/tmp/tmux-501/default"="allow"}"#.to_string()));
         assert!(c.contains(&"features.network_proxy=true".to_string()));
     }
+
+    #[test]
+    fn say_to_locked_and_say_elsewhere_refuse_slash_model_never() {
+        if std::env::var_os("MALLEE_MUX_SLASH_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "mux::tests::say_to_locked_and_say_elsewhere_refuse_slash_model_never", "--nocapture"])
+                .env("MALLEE_MUX_SLASH_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let pane = Pane { id: "%999".into(), agent: "claude".into(), ..Default::default() };
+        assert!(matches!(say_to_locked(&pane, "/model fable"), Err(e) if e.contains("never")));
+        assert!(matches!(say_elsewhere(&pane.id, &pane.agent, Some(&pane), "/model fable"), Err(e) if e.contains("never")));
+    }
 }

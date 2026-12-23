@@ -7,7 +7,10 @@
 //! "codex:gpt-6.3-astra" = "only for review"
 //! ```
 //!
-//! `"never"` is enforced everywhere mallee starts or switches an agent via [`allow`].
+//! `"never"` is enforced everywhere mallee starts or switches an agent via [`may_start`]
+//! (and [`may_start_session`] / [`may_start_known`] on the terminal's thread).
+//! Note: a version-only pattern like `"claude:*-5-2" = "never"` does not match the short alias
+//! `"fable"` because it does not name a family; use `"claude:fable"` or `"claude:claude-fable*"`.
 //! Any other rule text is shown alongside the model, not enforced.
 
 use serde::Serialize;
@@ -342,32 +345,53 @@ fn allow_model_with(rules: &[Rule], agent: &str, model: &str, label: &str) -> Re
     Ok(())
 }
 
-/// THE question before any start or switch (pure version for tests).
-/// Resolves `model` against `list`, enforces `"never"` (by id, label, and claude family aliases),
-/// and returns the resolved id to start or type.
-pub fn may_start_in(
+/// Checks `"never"` only for a model a thread already runs on or was last used with (no list
+/// lookup). For `agy`, also checks the base name without its effort suffix.
+pub fn allow_own_model(rules: &[Rule], agent: &str, model: &str) -> Result<(), String> {
+    allow_model_with(rules, agent, model, "")?;
+    if agent == "agy"
+        && let Some((base, _)) = crate::agents::split_agy_effort(model)
+    {
+        allow_model_with(rules, agent, base, "")?;
+    }
+    Ok(())
+}
+
+/// Whether starting `agent` with `model` needs its model list (either a model is named, or a
+/// `"never"` rule applies to `agent`). Rule 7: avoid spawning an agent for its list otherwise.
+pub fn needs_model_list(rules: &[Rule], agent: &str, model: &str) -> bool {
+    !model.is_empty() || agent_has_never(rules, agent)
+}
+
+/// THE question before any start or switch, with optional `effort` (pure version for tests).
+/// Resolves `model` against `list`, enforces `"never"` (by id, label, claude family aliases,
+/// and for `agy` the full `<name>-<effort>` id), and returns the id to start or type.
+pub fn may_start_effort_in(
     rules: &[Rule],
     agent: &str,
     model: &str,
+    effort: &str,
     list: &[crate::agents::Model],
     _anyway: bool,
 ) -> Result<Started, String> {
     if model.is_empty() {
         return Ok(Started { model: String::new(), rule: None, checked: true });
     }
-    let (resolved, label, checked) = crate::agents::resolve_in_list_with_label(agent, model, list)?;
+    let (mut resolved, mut label, checked) = crate::agents::resolve_in_list_with_label(agent, model, list)?;
     let (base, _) = crate::agents::split_model_suffix(agent, &resolved);
     allow_model_with(rules, agent, &resolved, &label)?;
     if base != resolved {
         allow_model_with(rules, agent, base, &label)?;
     }
-    // Point B: if the list isn't available and a "never" rule specifically targets this agent,
-    // an unresolvable name could be an alias/substring for the blocked model.
-    if list.is_empty()
-        && !checked
-        && rules.iter().any(|r| r.is_never() && r.agent != "*" && glob_match(&r.agent, agent))
-    {
-        return Err(format!("{agent}'s model list isn't available to check \"{model}\" against your \"never\" rule in models.toml."));
+    // Point B / Must 6: if the list isn't available, refuse unresolvable names when a "never"
+    // rule specifically targets this agent, or for `pi` when a name has no "/" and any "never"
+    // rule applies to `pi` (since `pi` accepts part names).
+    if list.is_empty() && !checked {
+        let targeted = rules.iter().any(|r| r.is_never() && r.agent != "*" && glob_match(&r.agent, agent));
+        let pi_part = agent == "pi" && !model.contains('/') && agent_has_never(rules, agent);
+        if targeted || pi_part {
+            return Err(format!("{agent}'s model list isn't available to check \"{model}\" against your \"never\" rule in models.toml."));
+        }
     }
     if agent == "agy" {
         if let Some((fam, eff)) = crate::agents::split_agy_effort(&resolved) {
@@ -383,6 +407,20 @@ pub fn may_start_in(
             {
                 allow_model_with(rules, agent, &variants[0].id, &variants[0].label)?;
             }
+            if !variants.is_empty() {
+                let full_id = crate::agents::id_for_in("agy", &resolved, effort, list)?;
+                let full_label = list.iter().find(|m| m.id == full_id).map_or(label.as_str(), |m| m.label.as_str());
+                allow_model_with(rules, agent, &full_id, full_label)?;
+                resolved = full_id;
+                label = full_label.to_string();
+            } else if !effort.is_empty() {
+                // Grouped list (e.g. serve::choice): still check `<name>-<effort>` against rules.
+                let full_id = format!("{resolved}-{effort}");
+                allow_model_with(rules, agent, &full_id, "")?;
+            }
+        } else if !effort.is_empty() {
+            let full_id = format!("{resolved}-{effort}");
+            allow_model_with(rules, agent, &full_id, "")?;
         }
     }
     let rule = rule_for_model(rules, agent, &resolved, &label)
@@ -390,6 +428,17 @@ pub fn may_start_in(
         .filter(|r| !r.is_never())
         .map(|r| r.text.clone());
     Ok(Started { model: resolved, rule, checked })
+}
+
+/// THE question before any start or switch (pure version for tests, without effort).
+pub fn may_start_in(
+    rules: &[Rule],
+    agent: &str,
+    model: &str,
+    list: &[crate::agents::Model],
+    anyway: bool,
+) -> Result<Started, String> {
+    may_start_effort_in(rules, agent, model, "", list, anyway)
 }
 
 /// Whether starting `agent` with no model named (or `grok:default` when no single default model
@@ -456,13 +505,14 @@ pub fn may_start_person_in(
     rules: &[Rule],
     agent: &str,
     model: &str,
+    effort: &str,
     list: &[crate::agents::Model],
     last_used: Option<&str>,
 ) -> Result<Started, String> {
     if model.is_empty() || (agent == "grok" && model == "default") {
         may_start_unnamed_person_in(rules, agent, list, last_used)
     } else {
-        may_start_in(rules, agent, model, list, false)
+        may_start_effort_in(rules, agent, model, effort, list, false)
     }
 }
 
@@ -482,12 +532,13 @@ pub fn may_start_session(
     agents: &[crate::agents::AgentInfo],
     agent: &str,
     model: &str,
+    effort: &str,
     current_model: Option<&str>,
     last_used: Option<&str>,
 ) -> Result<Started, String> {
     let rules = load()?;
     if !model.is_empty() && current_model == Some(model) {
-        allow_model_with(&rules, agent, model, "")?;
+        allow_own_model(&rules, agent, model)?;
         return Ok(Started { model: model.to_string(), rule: None, checked: true });
     }
     let known;
@@ -498,41 +549,60 @@ pub fn may_start_session(
             &known
         }
     };
-    may_start_person_in(&rules, agent, model, list, last_used)
+    may_start_person_in(&rules, agent, model, effort, list, last_used)
 }
 
 /// Checks a start/switch using cached/known models only (never runs an external agent).
-pub fn may_start_known(agent: &str, model: &str, last_used: Option<&str>) -> Result<Started, String> {
+pub fn may_start_known(agent: &str, model: &str, effort: &str, last_used: Option<&str>) -> Result<Started, String> {
     let rules = load()?;
     let list = known_models_for(agent);
-    may_start_person_in(&rules, agent, model, &list, last_used)
+    may_start_person_in(&rules, agent, model, effort, &list, last_used)
 }
 
 /// Checks an AGENT's or FILE's start (`sub start`, review pass, factory) with Rule 10.
-pub fn may_start_agent_in(rules: &[Rule], agent: &str, model: &str, list: &[crate::agents::Model]) -> Result<Started, String> {
+pub fn may_start_agent_in(
+    rules: &[Rule],
+    agent: &str,
+    model: &str,
+    effort: &str,
+    list: &[crate::agents::Model],
+) -> Result<Started, String> {
     if model.is_empty() || (agent == "grok" && model == "default") {
         if let Some(usable) = unnamed_blocked(rules, agent, list) {
             return Err(name_model_err(agent, &usable));
         }
         return Ok(Started { model: String::new(), rule: None, checked: true });
     }
-    may_start_in(rules, agent, model, list, false)
+    may_start_effort_in(rules, agent, model, effort, list, false)
 }
 
-/// THE question before any start or switch (CLI commands only; may run the agent for its list).
-/// On the terminal's own thread, use [`may_start_session`] or [`may_start_known`].
-pub fn may_start(agent: &str, model: &str, anyway: bool) -> Result<Started, String> {
+/// THE question before any start or switch, with optional effort (CLI commands only; may run the
+/// agent for its list). On the terminal's own thread, use [`may_start_session`] or [`may_start_known`].
+pub fn may_start_effort(agent: &str, model: &str, effort: &str, anyway: bool) -> Result<Started, String> {
     let rules = load()?;
     if model.is_empty() {
         return Ok(Started { model: String::new(), rule: None, checked: true });
     }
     let list = crate::agents::models_for(agent);
-    may_start_in(&rules, agent, model, &list, anyway)
+    may_start_effort_in(&rules, agent, model, effort, &list, anyway)
 }
 
-/// Refuses words sent as a `/model <name>` command (with any whitespace, including `\n`) if
-/// [`may_start_known`] refuses that model. Never runs an external agent command.
-pub fn check_slash_model(agent: &str, text: &str) -> Result<(), String> {
+/// THE question before any start or switch (CLI commands only; may run the agent for its list).
+/// On the terminal's own thread, use [`may_start_session`] or [`may_start_known`].
+pub fn may_start(agent: &str, model: &str, anyway: bool) -> Result<Started, String> {
+    may_start_effort(agent, model, "", anyway)
+}
+
+/// Checks words typed as `/model <name> [effort]` against `rules` and `list`.
+/// - `default` counts as no name (refused only where Rule 10 says so).
+/// - Ambiguous matches are refused only when at least one matching model is `"never"`.
+/// - A name not in `list` still passes `"never"` checks, then goes through to the agent.
+pub fn check_slash_model_in(
+    rules: &[Rule],
+    agent: &str,
+    text: &str,
+    list: &[crate::agents::Model],
+) -> Result<(), String> {
     let trimmed = text.trim_start();
     let Some(rest) = trimmed.strip_prefix("/model") else {
         return Ok(());
@@ -540,10 +610,84 @@ pub fn check_slash_model(agent: &str, text: &str) -> Result<(), String> {
     if rest.is_empty() || !rest.chars().next().is_some_and(char::is_whitespace) {
         return Ok(());
     }
-    let Some(model) = rest.split_whitespace().next() else {
+    let mut parts = rest.split_whitespace();
+    let Some(model) = parts.next() else {
         return Ok(());
     };
-    may_start_known(agent, model, None).map(|_| ())
+    crate::agents::valid_model_name(model)?;
+    if model == "default" {
+        return unnamed_blocked(rules, agent, list).map_or(Ok(()), |u| Err(name_model_err(agent, &u)));
+    }
+    let effort = parts.next().unwrap_or("");
+    let (base, _) = crate::agents::split_model_suffix(agent, model);
+    match crate::agents::resolve_in_list_with_label(agent, model, list) {
+        Ok((resolved, label, checked)) => {
+            let (res_base, _) = crate::agents::split_model_suffix(agent, &resolved);
+            allow_model_with(rules, agent, &resolved, &label)?;
+            if res_base != resolved {
+                allow_model_with(rules, agent, res_base, &label)?;
+            }
+            if list.is_empty() && !checked {
+                let targeted = rules.iter().any(|r| r.is_never() && r.agent != "*" && glob_match(&r.agent, agent));
+                let pi_part = agent == "pi" && !model.contains('/') && agent_has_never(rules, agent);
+                if targeted || pi_part {
+                    return Err(format!("{agent}'s model list isn't available to check \"{model}\" against your \"never\" rule in models.toml."));
+                }
+            }
+            if agent == "agy" {
+                if let Some((fam, eff)) = crate::agents::split_agy_effort(&resolved) {
+                    let base_label = crate::agents::strip_label_effort(&label, eff);
+                    allow_model_with(rules, agent, fam, &base_label)?;
+                } else if !list.is_empty() {
+                    let variants: Vec<&crate::agents::Model> = list
+                        .iter()
+                        .filter(|m| crate::agents::split_agy_effort(&m.id).is_some_and(|(b, _)| b == resolved))
+                        .collect();
+                    if !variants.is_empty()
+                        && variants.iter().all(|v| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &v.id, &v.label)))
+                    {
+                        allow_model_with(rules, agent, &variants[0].id, &variants[0].label)?;
+                    }
+                }
+                if !effort.is_empty() && crate::agents::split_agy_effort(&resolved).is_none() {
+                    let full_id = format!("{resolved}-{effort}");
+                    let full_label = list.iter().find(|m| m.id == full_id).map_or("", |m| m.label.as_str());
+                    allow_model_with(rules, agent, &full_id, full_label)?;
+                }
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if err.contains("is several of") {
+                let n = base.to_lowercase();
+                let any_never = list
+                    .iter()
+                    .filter(|m| m.id.to_lowercase().contains(&n) || m.label.to_lowercase().contains(&n))
+                    .any(|m| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &m.id, &m.label)));
+                if any_never {
+                    return Err(err);
+                }
+                return Ok(());
+            }
+            // Unknown to the list: still refuse explicit "never" hits, otherwise let the agent see it.
+            allow_model_with(rules, agent, model, "")?;
+            if base != model {
+                allow_model_with(rules, agent, base, "")?;
+            }
+            if agent == "agy" && !effort.is_empty() && crate::agents::split_agy_effort(model).is_none() {
+                allow_model_with(rules, agent, &format!("{model}-{effort}"), "")?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Refuses words sent as a `/model <name>` command (with any whitespace, including `\n`) if
+/// [`check_slash_model_in`] refuses that model. Never runs an external agent command.
+pub fn check_slash_model(agent: &str, text: &str) -> Result<(), String> {
+    let rules = load()?;
+    let list = known_models_for(agent);
+    check_slash_model_in(&rules, agent, text, &list)
 }
 
 /// At most [`SHORT_LIMIT`] models of one agent, in [`catalog`] order (with a rule of the person's,
@@ -907,14 +1051,17 @@ mod tests {
                 "#,
             )
             .unwrap();
+            let tmux_dir = home.path().join("tmux");
+            std::fs::create_dir_all(&tmux_dir).unwrap();
             let mut run = Command::new(std::env::current_exe().unwrap());
             run.args(["--exact", "models::tests::every_door_refuses_never_models", "--nocapture"])
                 .current_dir(home.path())
                 .env("MALLEE_MODELS_DOOR_TEST", "1")
                 .env("HOME", home.path())
                 .env("XDG_CONFIG_HOME", home.path())
-                .env("XDG_DATA_HOME", home.path());
-            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] {
+                .env("XDG_DATA_HOME", home.path())
+                .env("TMUX_TMPDIR", &tmux_dir);
+            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET", "CLAUDE_CONFIG_DIR"] {
                 run.env_remove(var);
             }
             let out = run.output().unwrap();
@@ -1032,6 +1179,167 @@ mod tests {
         let (mut s, _) = make("claude", "sonnet");
         s.fork(None, None, None, None);
         assert!(s.hand_next.is_some() && !s.note.contains("Name a model"), "{}", s.note);
+        // Must 2: hand_now accepts the thread's own hidden model when agent matches h.was.0.
+        let (mut s, rx) = make("codex", "hidden-shop-model");
+        s.agents = vec![AgentInfo {
+            name: "codex".into(),
+            installed: true,
+            models: vec![Model { id: "gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() }],
+            ..Default::default()
+        }];
+        let h_own = Hand {
+            from: "codex".into(),
+            id: "c2".into(),
+            turns: vec![],
+            was: ("codex".into(), "hidden-shop-model".into(), String::new()),
+            fork: true,
+        };
+        s.hand_now(h_own, "carry on");
+        assert!(!s.note.contains("has no model"), "{}", s.note);
+        assert!(s.pending.is_some() && s.starting.is_some());
+        drop(rx);
+        // Must 2: start and warm_up accept last_used hidden model without "has no model".
+        let (mut s, _) = make("codex", "hidden-shop-model");
+        s.agents = vec![AgentInfo {
+            name: "codex".into(),
+            installed: true,
+            models: vec![Model { id: "gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() }],
+            ..Default::default()
+        }];
+        s.recent.push(("codex".into(), "hidden-shop-model".into()));
+        s.start(Some("hi"));
+        assert!(!s.note.contains("has no model") && s.starting.is_some(), "{}", s.note);
+        let (mut s, _) = make("codex", "hidden-shop-model");
+        s.agents = vec![AgentInfo {
+            name: "codex".into(),
+            installed: true,
+            models: vec![Model { id: "gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() }],
+            ..Default::default()
+        }];
+        s.recent.push(("codex".into(), "hidden-shop-model".into()));
+        s.warm_up();
+        assert!(s.warm.is_some());
+        // Must 5: agy name + effort enforced across switch_model, hand, fork, serve::choice.
+        let agy_info = vec![AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            efforts: vec!["low".into(), "high".into()],
+            models: vec![
+                Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Model::default() },
+                Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Model::default() },
+            ],
+            ..Default::default()
+        }];
+        let agy_cfg = root.join("mallee/models.toml");
+        std::fs::write(
+            &agy_cfg,
+            r#"
+            "*:*fable*" = "never"
+            "claude:claude-opus-5-6" = "never"
+            "claude:haiku" = "never: shop test"
+            "codex:gpt-6-luna" = "never"
+            "agy:gemini-4-carbon-high" = "never"
+            "#,
+        )
+        .unwrap();
+        let (mut s, _) = make("agy", "gemini-4-carbon-low");
+        s.agents = agy_info.clone();
+        s.switch_model("gemini-4-carbon", Some("high"));
+        assert!(s.note.contains("never") && s.model == "gemini-4-carbon-low", "{}", s.note);
+        let (mut s, _) = make("claude", "sonnet");
+        s.agents = agy_info.clone();
+        s.hand("agy", Some("gemini-4-carbon"), Some("high"));
+        assert!(s.note.contains("never") && s.hand_next.is_none(), "{}", s.note);
+        let (mut s, _) = make("claude", "sonnet");
+        s.agents = agy_info.clone();
+        s.fork(Some("agy"), Some("gemini-4-carbon"), Some("high"), None);
+        assert!(s.note.contains("never") && s.hand_next.is_none(), "{}", s.note);
+        assert!(crate::serve::choice(&agy_info, &serde_json::json!({"agent": "agy", "model": "gemini-4-carbon", "effort": "high"})).is_err());
+        assert_eq!(
+            crate::serve::choice(&agy_info, &serde_json::json!({"agent": "agy", "model": "gemini-4-carbon", "effort": "low"})),
+            Ok(("agy".into(), "gemini-4-carbon-low".into(), "low".into()))
+        );
+        // Must 8: sub::tell itself refuses /model fable before touching tmux.
+        let pane = crate::mux::Pane { id: "%999".into(), agent: "claude".into(), ..Default::default() };
+        assert!(matches!(crate::sub::tell(&pane, "/model fable"), Err(e) if e.contains("never")));
+        // Must 8: Home::start for another machine refuses never model before checking links.
+        let (s, _) = make("claude", "sonnet");
+        let mut home_state = crate::home::Home::new(root.clone());
+        home_state.watched = true;
+        home_state.read = true;
+        let remote_err = home_state.start(
+            &s,
+            &serde_json::json!({"machine": "other-shop-box", "agent": "claude", "model": "fable", "text": "hi"}),
+            &serde_json::json!(1),
+        );
+        assert!(matches!(remote_err, Err(crate::serve::Refusal::Message(m)) if m.contains("never")), "{remote_err:?}");
+        // Must 3 & Must 8: create a tiny fake claude transcript for thread resume and sub start --from.
+        let cwd_str = root.to_string_lossy().into_owned();
+        let claude_key: String = cwd_str.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let proj = root.join(".claude/projects").join(claude_key);
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(
+            proj.join("shop-thread.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"cwd\":{:?},\"timestamp\":\"2026-12-23T10:00:00Z\",\"message\":{{\"content\":\"shop task\"}}}}\n\
+                 {{\"type\":\"assistant\",\"timestamp\":\"2026-12-23T10:00:01Z\",\"message\":{{\"id\":\"m1\",\"model\":\"claude-sonnet-5-6\",\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}],\"usage\":{{\"input_tokens\":10,\"output_tokens\":5}}}}}}\n",
+                cwd_str
+            ),
+        )
+        .unwrap();
+        let res_err = crate::threads::resume(&["shop-thread".into(), "--model".into(), "fable".into()]);
+        assert!(matches!(res_err, Err(ref e) if e.contains("never")), "{res_err:?}");
+        if crate::mux::missing().is_ok() {
+            // Must 8: comparison whose second member is refused starts none.
+            let cmp_err = crate::sub::start(&cwd_str, &["claude,codex:gpt-6-luna".into(), "shop compare".into()], None);
+            assert!(matches!(cmp_err, Err(ref e) if e.contains("never")), "{cmp_err:?}");
+            // Must 3: sub start --from on same agent without --model keeps the thread's own model (no "Name a model").
+            let from_err = crate::sub::start(
+                &cwd_str,
+                &["claude".into(), "--from".into(), "shop-thread".into(), "--worktree".into(), "missing-shop".into(), "go on".into()],
+                None,
+            );
+            assert!(!matches!(from_err, Err(ref e) if e.contains("Name a model")), "{from_err:?}");
+        }
+    }
+
+    #[test]
+    fn third_reading_rules_for_pi_slash_model_agy_and_list_need() {
+        use crate::agents::Model;
+        let fable_star = parse_rules(r#""*:*fable*" = "never""#).unwrap();
+        let agy_high_never = parse_rules(r#""agy:gemini-4-carbon-high" = "never""#).unwrap();
+        let claude = [
+            Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+            Model { id: "sonnet".into(), label: "Sonnet".into(), ..Model::default() },
+            Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+        ];
+        let agy_list = [
+            Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Model::default() },
+            Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Model::default() },
+            Model { id: "gemini-4-neon-low".into(), label: "Gemini 4 Neon (Low)".into(), ..Model::default() },
+        ];
+        // Must 4: only query an agent for its list when a model is named or a never rule applies.
+        assert!(!needs_model_list(&[], "grok", ""));
+        assert!(needs_model_list(&[], "grok", "grok-4.7"));
+        assert!(needs_model_list(&fable_star, "grok", ""));
+        // Must 5 + Should 1: agy short/partial name + effort resolves to full id and enforces rule on it.
+        assert!(may_start_effort_in(&agy_high_never, "agy", "gemini-4-carbon", "high", &agy_list, false).is_err());
+        assert_eq!(
+            may_start_effort_in(&agy_high_never, "agy", "carbon", "low", &agy_list, false).unwrap().model,
+            "gemini-4-carbon-low"
+        );
+        // Must 6: pi with empty list refuses bare name (no `/`) under global `*:*fable*`, allows provider/model.
+        assert!(may_start_in(&fable_star, "pi", "fab", &[], false).is_err());
+        assert!(may_start_in(&fable_star, "pi", "anthropic/sonnet", &[], false).is_ok());
+        assert!(may_start_in(&fable_star, "pi", "anthropic/fable", &[], false).is_err());
+        // Must 7: /model default counts as no name; unknown names pass unless never; ambiguous refuses only if one is never.
+        assert!(check_slash_model_in(&[], "claude", "/model default", &claude).is_ok());
+        assert!(matches!(check_slash_model_in(&fable_star, "claude", "/model default", &claude), Err(e) if e.starts_with("Name a model for claude")));
+        assert!(check_slash_model_in(&fable_star, "claude", "/model shop-agent-only", &claude).is_ok());
+        assert!(check_slash_model_in(&agy_high_never, "agy", "/model carbon", &agy_list).is_err());
+        assert!(check_slash_model_in(&[], "agy", "/model carbon", &agy_list).is_ok());
+        assert!(check_slash_model_in(&agy_high_never, "agy", "/model gemini-4-carbon high", &agy_list).is_err());
+        assert!(check_slash_model_in(&agy_high_never, "agy", "/model gemini-4-carbon low", &agy_list).is_ok());
     }
 
     #[test]
@@ -1074,12 +1382,12 @@ mod tests {
         );
         // 3. Agent/file start refuses with usable names; grok:default treated as unnamed.
         assert_eq!(
-            may_start_agent_in(&fable_star, "claude", "", &claude),
+            may_start_agent_in(&fable_star, "claude", "", "", &claude),
             Err("Name a model for claude: one of opus, sonnet, haiku.".into())
         );
-        assert!(may_start_agent_in(&fable_star, "codex", "", &codex).is_ok());
+        assert!(may_start_agent_in(&fable_star, "codex", "", "", &codex).is_ok());
         assert_eq!(
-            may_start_agent_in(&grok_rule, "grok", "default", &grok_plain),
+            may_start_agent_in(&grok_rule, "grok", "default", "", &grok_plain),
             Err("Name a model for grok: one of grok-y.".into())
         );
     }
