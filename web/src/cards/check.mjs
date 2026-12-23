@@ -835,6 +835,7 @@ Object.assign(rules, {
     await p.locator(".in-op", { hasText: "Which file should the bookkeeper get?" }).waitFor();
     assert.equal(await p.locator(".q").count(), 1);
     await p.locator("#q-hint", { hasText: "Pick an answer first. Then the next one opens." }).waitFor();
+    opens.length = 0; // (the first one can come before anybody listens)
     await p.waitForTimeout(STILL);
     await option(p, "Both").click();
     await send(p).dblclick();
@@ -854,6 +855,19 @@ Object.assign(rules, {
     await p.locator(".in-op", { hasText: "Which columns belong in the table?" }).waitFor();
     assert.deepEqual(opens.at(-1), { thread: "ask-many", glance: true });
   },
+  async "after the last answer in the inbox the keyboard is on what was said, and nothing is headed as waiting"() {
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    p.setDefaultTimeout(6000);
+    mine.getStore()?.push(p);
+    await p.goto(`${AT}/inbox?sample=shop`);
+    await option(p, "The round bed").click();
+    await p.waitForTimeout(STILL);
+    await send(p).focus();
+    await p.keyboard.press("Enter");
+    await p.locator(".in-done", { hasText: "You said The round bed" }).waitFor();
+    assert.ok(await p.evaluate(() => document.activeElement.matches(".in-done")), await p.evaluate(() => document.activeElement.outerHTML.slice(0, 200)));
+    assert.ok((await p.locator("#inbox-waiting").boundingBox()).height <= 1);
+  },
   async "in the inbox a question of several parts stays until the last one, and another row opens by a press"() {
     const p = await inbox();
     await p.locator(".in-op").waitFor();
@@ -865,6 +879,7 @@ Object.assign(rules, {
     await send(p).click();
     await p.locator(".in-op", { hasText: "Where should the button go?" }).waitFor();
     assert.equal(await p.locator(".in-done").count(), 0);
+    assert.ok(await p.evaluate(() => !document.activeElement.closest(".hidden")), "the keyboard is where it can be seen");
     await p.waitForTimeout(STILL);
     await option(p, "In the menu").click();
     await send(p).click();

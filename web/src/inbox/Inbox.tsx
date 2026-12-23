@@ -102,7 +102,7 @@ function Section(props: {
   if (props.items.length === 0 && !props.first) return undefined;
   return (
     <section class="in-section" aria-labelledby={props.id}>
-      <h2 id={props.id}>{props.title}</h2>
+      <h2 id={props.id} class={props.items.length === 0 ? "hidden" : undefined}>{props.title}</h2>
       <ul class="in-list">
         {props.first}
         {props.items.map((row) => {
@@ -139,6 +139,7 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
   const its = row && row.state !== "asks" ? draft(row.thread) : undefined;
   const stays = its !== undefined && its.sent === undefined;
   const items = stays && row ? [row, ...waiting] : waiting;
+  const others = (r: Row): boolean => !stays || r !== row;
 
   // Whether another one was open here before this one.
   const last = useRef<{ thread: ThreadId | undefined; comes: boolean }>({ thread, comes: false });
@@ -146,6 +147,8 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
 
   // An answer was given: that is said in one line, and the next question opens. Its row is as it stood when Send was pressed, for
   // the agent can have gone on before this is known; and so can the person, who then stays where they are.
+  const said = useRef<HTMLLIElement>(null);
+  const lands = useRef(false);
   const takes = useRef<((row: Row, says: string) => void) | undefined>(undefined);
   useLayoutEffect(() => {
     takes.current = (was, says) => {
@@ -153,8 +156,14 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
       if (row?.thread !== (find(threads, was.thread)?.thread ?? was.thread)) return;
       const next = nextHere(waiting, was.thread, host);
       if (next) go({ at: "inbox", thread: next.thread }, true);
+      lands.current = !next;
     };
   });
+  // It was the last one: its row goes, with the button that had the keyboard.
+  useLayoutEffect(() => {
+    if (lands.current && document.activeElement === document.body) said.current?.focus();
+    lands.current = false;
+  }, [done]);
   useEffect(() => () => { takes.current = undefined; }, []);
   useEffect(() => {
     if (!done || done.late) return;
@@ -214,7 +223,7 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
               <Section
                 id="inbox-waiting" title="Waits for you" items={items} all={threads ?? []} nowMs={nowMs} host={host}
                 first={done && (
-                  <li key="done" class="in-done">
+                  <li key="done" class="in-done" ref={said} tabIndex={-1}>
                     <Icon of="tick" /><span class="in-said">You said <b><Exact of={done.says} /></b> to {done.agent}{done.agent === "koala" ? "" : ` in ${done.name}`}</span>
                     <Go class="link in-there" to={{ at: "thread", thread: done.thread }}>Open the thread</Go>
                   </li>
@@ -224,9 +233,9 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
                   : undefined)}
               />
               <p class="hidden" role="status">{done && !done.late ? `You said ${done.says} to ${done.agent}` : ""}</p>
-              <Section id="inbox-failed" title="Ended early" items={groups.failed} all={threads ?? []} nowMs={nowMs}
+              <Section id="inbox-failed" title="Ended early" items={groups.failed.filter(others)} all={threads ?? []} nowMs={nowMs}
                 way={(r) => <button type="button" class="b" aria-label={`Go on: ${inboxMeta(r, threads ?? [])}`} disabled={!up} onClick={() => goOn(r.thread)}>Go on</button>} />
-              <Section id="inbox-unread" title="Done, not looked at yet" items={groups.unread} all={threads ?? []} nowMs={nowMs} />
+              <Section id="inbox-unread" title="Done, not looked at yet" items={groups.unread.filter(others)} all={threads ?? []} nowMs={nowMs} />
             </>
           )}
         </div>

@@ -140,6 +140,8 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
   const body = useRef<HTMLDivElement>(null);
   const send = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  /** Where the keyboard goes on at the beginning of the question. (in the inbox its row says what is asked, not the heading) */
+  const lands = (): HTMLElement | null | undefined => (inbox ? card.current?.closest("li")?.querySelector<HTMLElement>(".in-link") : heading.current ?? card.current);
   const [steady] = useState(() => new Steady());
   const sight = useRef(new Sight());
   const at = useRef("");
@@ -224,7 +226,7 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
   useLayoutEffect(() => {
     born.current = performance.now();
     // Another question in the place of the one before, or the same after an answer that didn't go through: who was in it begins at its beginning.
-    if (inside.current) (heading.current ?? card.current)?.focus({ preventScroll: true });
+    if (inside.current) lands()?.focus({ preventScroll: true });
   }, [d.asked, d.round, d.sent === undefined]);
   useEffect(() => steady.moved(performance.now()), [up]);
   useEffect(() => {
@@ -284,13 +286,13 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
   // Shut for a moment (drawn again, held), and what had the keyboard with it: it goes back to the choice.
   useLayoutEffect(() => {
     if (none || !inside.current || document.activeElement !== document.body) return;
-    (body.current?.querySelector<HTMLElement>("input:checked:enabled") ?? heading.current)?.focus({ preventScroll: true });
+    (body.current?.querySelector<HTMLElement>("input:checked:enabled") ?? lands())?.focus({ preventScroll: true });
   }, [none]);
   const edit = q.kind === "permission" ? changeOf(question) : undefined;
   // A change that comes or goes can shut or take away what had the keyboard.
   useLayoutEffect(() => {
     const at = document.activeElement;
-    if (inside.current && (at === document.body || at?.matches(":disabled"))) heading.current?.focus({ preventScroll: true });
+    if (inside.current && (at === document.body || at?.matches(":disabled"))) lands()?.focus({ preventScroll: true });
   }, [edit?.id]);
   // "Show the whole…" is gone once it was pressed: the keyboard goes on at what it opened.
   useLayoutEffect(() => {
