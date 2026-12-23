@@ -1904,6 +1904,30 @@ fn the_panel_says_that_the_question_comes_first() {
     });
 }
 
+/// The panel's Usage row says the fullest limit of the agent that runs, never one of another.
+#[test]
+fn the_usage_row_says_the_fullest_limit_of_the_agent_that_runs() {
+    let limit = |name: &str, used_percent, resets_at, reached| mallee::readers::usage::Limit {
+        name: name.into(), used_percent, resets_at, reached, models: vec![], account: String::new(), from: "", as_of: 0,
+    };
+    let said = |l| crate::limits_said(l, 0, |_| 0);
+    let (hours, week) = (limit("5 hours", Some(12.4), Some(3600), false), limit("week", Some(82.0), Some(7200), false));
+    assert_eq!(said(vec![hours, week.clone()]), ["week 82%, until 02:00", "5 hours 12%, until 01:00"]);
+    // one that holds stands before all, also where it isn't said how full it is; one that says nothing stands last
+    assert_eq!(said(vec![limit("month", None, None, false), week, limit("5 hours", None, Some(3600), true)]), ["5 hours reached, until 01:00", "week 82%, until 02:00", "month"]);
+    alone("the_usage_row_says_the_fullest_limit_of_the_agent_that_runs", || {
+        let (mut app, tx) = app();
+        app.session.target.lock().unwrap().pane = "no such pane".into();
+        let runs = app.session.runs().to_string();
+        for (agent, shown) in [("another", "no limit known"), (runs.as_str(), "week 82%, until 02:00")] {
+            hear(&mut app, &tx, Msg::Limits(agent.into(), vec!["week 82%, until 02:00".into(), "5 hours 12%".into()]));
+            assert_eq!(app.does_right("Usage"), shown);
+        }
+        app.go(crate::Go::Does("Usage"));
+        assert_eq!(app.session.note, format!("{runs}: week 82%, until 02:00 · 5 hours 12%"));
+    });
+}
+
 /// ⌃K opens the panel, and typing there finds models and commands alike. The row in hand is the same one however the list
 /// changes under it; once it is gone Enter does nothing.
 #[test]

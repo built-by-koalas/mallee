@@ -3301,10 +3301,10 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
         at += 1;
     }
     let first = doing.unwrap_or(0).saturating_sub(room.saturating_sub(1)).min(does.len() - room);
-    for (k, (name, key, why)) in does.iter().enumerate().skip(first).take(room) {
+    for (k, (name, _, why)) in does.iter().enumerate().skip(first).take(room) {
         let (on, row) = (doing == Some(k), at + gap + (k - first) as u16);
         let style = match (why, on) { (Some(_), _) => HOME_META, (_, true) => HOME_TEXT.bold(), _ => HOME_TEXT };
-        let right = why.clone().unwrap_or_else(|| if key.is_empty() { String::new() } else { app.keys.shown(key) });
+        let right = app.does_right(name);
         put(frame, x, row, w, menu_line(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(*name, style)], &right, w, on));
         hit(app, x, row, w, 1, Hit::RibbonRow(crate::Row::Does(*name)));
     }
@@ -3616,7 +3616,7 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16, rows:
             let key = match row {
                 Go::Popup(p) => cut(p.hint(), w.saturating_sub(16) as usize),
                 Go::Model(a, m) if *a == app.session.agent && runs == Some(m) => "✓ Current".into(),
-                Go::Does(name) => app.ribbon_does().into_iter().find(|(n, ..)| n == name).and_then(|(.., why)| why).unwrap_or_default(),
+                Go::Does(name) => app.does_right(name),
                 Go::Do(_, k) if k.contains(' ') => app.keys.shown(k),
                 Go::Do(_, k) => app.keys.hint(k, "").trim_end().to_owned(),
                 _ => String::new(),

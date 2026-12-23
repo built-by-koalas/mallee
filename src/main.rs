@@ -578,6 +578,19 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
 /// How well a query matches: its letters in order, case aside; the lower the
 /// closer (all of it together, then the shortest stretch holding them), None
 /// when it does not.
+/// An agent's limits as they are said, the one that holds or is nearest to it first: "week 82%, until Wed 01:00".
+fn limits_said(mut limits: Vec<readers::usage::Limit>, now: i64, offset: impl Fn(i64) -> i64) -> Vec<String> {
+    let full = |l: &readers::usage::Limit| if l.reached { f64::INFINITY } else { l.used_percent.unwrap_or(-1.0) };
+    limits.sort_by(|a, b| full(b).total_cmp(&full(a)));
+    limits.iter().map(|l| {
+        // (another account than the usual one is named)
+        let of = if l.account.is_empty() { String::new() } else { format!("{}: ", l.account) };
+        let much = if l.reached { " reached".into() } else { l.used_percent.map_or(String::new(), |p| format!(" {p:.0}%")) };
+        let until = l.resets_at.map_or(String::new(), |at| format!(", until {}", readers::clock(at, now, &offset)));
+        format!("{of}{}{much}{until}", l.name)
+    }).collect()
+}
+
 /// The models of the agents that what is typed finds: (the agent's place, the model), the closest first,
 /// each word matching the agent or the model, one used (`recent`) first among equals.
 fn found_models(q: &str, agents: &[(String, Vec<String>)], recent: &[(String, String)]) -> Vec<(usize, String)> {
@@ -926,6 +939,8 @@ struct App {
     /// what is found by typing, as drawn, and the row in hand there; None the first
     found_drawn: std::cell::RefCell<Vec<Go>>,
     found_held: std::cell::RefCell<Option<Go>>,
+    /// the limits known of this agent as the panel opened, the fullest first
+    limits: (String, Vec<String>),
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
     mode_pick: usize,
@@ -1187,6 +1202,7 @@ impl App {
             ribbon_row: Row::Model,
             found_drawn: Default::default(),
             found_held: Default::default(),
+            limits: Default::default(),
             ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
@@ -1611,8 +1627,22 @@ impl App {
         rows.push(("New conversation", "", not_now.or(works.then(|| format!("stop {now} first")))));
         rows.push(("Fork to a helper", "ctrl-f", None));
         rows.push(("Review changes", "ctrl-r", None));
+        rows.push(("Usage", "", None));
         rows.push(("Commands and skills", "/", None));
         rows
+    }
+
+    /// The limits known of the agent that runs.
+    fn limits_known(&self) -> &[String] { if self.limits.0 == self.session.runs() { &self.limits.1 } else { &[] } }
+
+    /// What stands at the right of one of these rows: why not now, how full the fullest limit is, or its key.
+    fn does_right(&self, name: &str) -> String {
+        match self.ribbon_does().into_iter().find(|(n, ..)| *n == name) {
+            Some((.., Some(why))) => why,
+            Some(("Usage", ..)) => self.limits_known().first().cloned().unwrap_or_else(|| "no limit known".into()),
+            Some((_, key, _)) if !key.is_empty() => self.keys.shown(key),
+            _ => String::new(),
+        }
     }
 
     /// ↑↓: the row before or after; one with nothing to choose is passed by.
@@ -1655,6 +1685,11 @@ impl App {
         let command = match what {
             "Stop" => return self.session.interrupt(),
             "Fork to a helper" => return self.session.fork_thread(),
+            // ponytail: all limits in a line, until there is a page of usage to open
+            "Usage" => {
+                let known = self.limits_known().join(" · ");
+                return self.session.note = format!("{}: {}", self.session.runs(), if known.is_empty() { "no limit known" } else { &known });
+            }
             "Review changes" => {
                 let r = self.unpark(false);
                 return self.show_review(r, true);
@@ -2430,6 +2465,12 @@ impl App {
         self.links = None;
         self.machine_threads = mallee::context::palette();
         self.reach = threads::machines().into_iter().map(|(name, _)| name).collect();
+        // (read from the agent's files: not on the screen's thread)
+        let (agent, tx) = (self.session.runs().to_string(), self.session.tx.clone());
+        thread::spawn(move || {
+            let said = limits_said(readers::usage::limits(&agent), mallee::session::now(), readers::offset);
+            let _ = tx.send(Msg::Limits(agent, said));
+        });
         let agents = self.ribbon_agents();
         let ai = agents.iter().position(|a| *a == self.session.agent).unwrap_or(0);
         let mi = view::current_model(&self.session.models_of(&agents[ai]), &self.session.model).unwrap_or(0);
@@ -2987,6 +3028,7 @@ impl App {
                 Msg::Said(..) => {}
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
+                Msg::Limits(agent, said) => (self.limits, self.session.dirty) = ((agent, said), true),
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Browser(said, address) => self.browser_said(said, address),
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,
