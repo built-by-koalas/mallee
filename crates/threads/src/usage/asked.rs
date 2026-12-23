@@ -12,11 +12,11 @@ type Window = (String, Option<f64>, Option<i64>, bool, Vec<String>);
 
 /// Why an asking brought nothing. mallee's own words, never the agent's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Failed { NotInstalled, NoAnswer, Unreadable }
+pub enum Failed { NotInstalled, TooOld, NoAnswer, Unreadable }
 
 impl Failed {
     fn says(self) -> &'static str {
-        match self { Failed::NotInstalled => "not installed here", Failed::NoAnswer => "didn't answer", Failed::Unreadable => "its answer couldn't be read" }
+        match self { Failed::NotInstalled => "not installed here", Failed::TooOld => "needs agy 1.5.22", Failed::NoAnswer => "didn't answer", Failed::Unreadable => "its answer couldn't be read" }
     }
 }
 
