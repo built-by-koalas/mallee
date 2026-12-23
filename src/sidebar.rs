@@ -903,6 +903,7 @@ impl App {
             let shown = front.clone();
             state.reading = Some(std::thread::spawn(move || {
                 let mut panes = mux::all_panes();
+                mallee::acts::limits(&mut panes);
                 // (the screens of those without hooks are read for the Inbox alone, but for the one in sight)
                 mallee::acts::turns(&mut panes, &shown, |p| (p.id == shown).then(|| sub::state(p)));
                 (panes, told.then(host_focus).flatten())
@@ -1113,7 +1114,7 @@ impl App {
             if detail.is_some_and(|d| d.asks.is_some() || d.sign_in) { t.row.glyph = Some(sub::State::Waiting); }
             else if let Some(glyph) = tab.and_then(|tab| sub::State::word(tab.state)) {
                 t.row.glyph = t.row.glyph.max(Some(glyph));
-            } else if detail.is_some_and(|d| d.working) { t.row.glyph = Some(sub::State::Working); }
+            } else if p.limit.is_empty() && detail.is_some_and(|d| d.working) { t.row.glyph = Some(sub::State::Working); }
             t.row.unread = p.unread() || self.finished.contains(&key);
             if current {
                 self.selected_agent(&mut t.row, path, Some(p));
@@ -1232,6 +1233,9 @@ impl App {
                 }
                 _ => {}
             }
+            // at its limit, until when: before any place
+            let is = |p: &&mux::Pane| !p.limit.is_empty() && match &row.item { Item::Agent(id) => *id == p.id, Item::Thread { id, .. } => id == p.conversation(), _ => false };
+            if row.glyph == Some(sub::State::Failed) && let Some(p) = self.sidebar.panes.iter().find(is) { row.subtitle = Some(p.limit.clone()); }
         }
         rows
     }
@@ -2520,6 +2524,18 @@ mod tests {
         assert!(i_after < i_before, "beta moved above alpha when it began working");
         assert_eq!(app.left_at, Some(cursor.clone()));
         assert_eq!(after[i_after].item, cursor);
+    }
+
+    #[test]
+    fn a_helper_at_its_limit_says_until_when_with_nobody_having_opened_it() {
+        let mut app = crate::sizes::app("sidebar");
+        app.sidebar.marks.options = ListOptions::default();
+        let helper = |state: &str, limit: &str| mux::Pane { id: "%91".into(), agent: "codex".into(), name: "gate".into(), parent: "-".into(), state: state.into(), limit: limit.into(), ..Default::default() };
+        for (state, limit, glyph) in [("busy", "", sub::State::Working), ("failed", "limit reached: goes on 16:59", sub::State::Failed)] {
+            app.sidebar.panes = vec![helper(state, limit)];
+            let row = app.left_rows().into_iter().find(|r| r.item == Item::Agent("%91".into())).expect("its row");
+            assert_eq!((row.glyph, row.subtitle.filter(|s| s.starts_with("limit")).unwrap_or_default().as_str()), (Some(glyph), limit));
+        }
     }
 
     #[test]

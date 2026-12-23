@@ -103,6 +103,13 @@ fn limits_in(agent: &str, homes: &[(String, PathBuf)], now: i64) -> Vec<Limit> {
     }).collect()
 }
 
+/// When this conversation's last turn was refused at a limit, as its file says; None once another began.
+pub fn turn_refused(agent: &str, conversation: &str) -> Option<i64> {
+    let (_, path) = file_of(agent, conversation)?;
+    // (an agent at work writes all the time: its entries are looked into only where one can say it)
+    if says_limit(&path) { read(agent, &path).ended } else { None }
+}
+
 /// What became of a turn that was refused at a limit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refused { Until(Limit), Over }
@@ -193,6 +200,8 @@ struct Seen {
     /// each model, and when the last thing it replied to was asked: a long answer begun before the limit can end after it
     replied: Vec<(String, i64)>,
     asked: i64,
+    /// when the last turn was refused, with none begun since
+    ended: Option<i64>,
     /// the model that replied last
     model: String,
 }
@@ -252,6 +261,7 @@ pub(crate) fn codex_refused(e: &Value) -> bool {
 
 fn codex_entry(e: &Value, at: i64, seen: &mut Seen) {
     let p = &e["payload"];
+    if e["type"] == "event_msg" && matches!(p["type"].as_str(), Some("task_complete" | "task_started")) { seen.ended = codex_refused(e).then_some(at); }
     if codex_refused(e) {
         seen.refused = vec![Refusal { at, window: fullest(&seen.windows, at), models: vec![] }];
     } else if e["type"] == "event_msg" && p["type"] == "token_count" {
@@ -320,6 +330,7 @@ pub(crate) fn claude_refused(e: &Value) -> bool {
 }
 
 fn claude_entry(e: &Value, at: i64, seen: &mut Seen) {
+    if matches!(e["type"].as_str(), Some("user" | "assistant")) && e["isSidechain"] != true { seen.ended = claude_refused(e).then_some(at); }
     if claude_refused(e) {
         let i = &e["apiErrorParams"]["rate_limit_info"];
         let kind = i["rateLimitType"].as_str().unwrap_or("");
@@ -361,7 +372,7 @@ fn claude(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
 
 fn says_limit(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    const WORD: &[u8] = b"\"usage_limit_reached\"";
+    const WORDS: [&[u8]; 2] = [b"\"usage_limit_reached\"", b"\"usage_limit_exceeded\""]; // claude's, codex's
     static SAYS: Mutex<Option<HashMap<PathBuf, (Stamp, bool)>>> = Mutex::new(None);
     let stamp = stamp(path);
     if let Some((_, says)) = SAYS.lock().unwrap().get_or_insert_default().get(path).filter(|r| r.0 == stamp) { return *says; }
@@ -370,7 +381,7 @@ fn says_limit(path: &Path) -> bool {
         f.seek(SeekFrom::Start(stamp.1.saturating_sub(END))).ok()?;
         let mut b = Vec::new();
         f.take(END).read_to_end(&mut b).ok()?;
-        Some(b.windows(WORD.len()).any(|w| w == WORD))
+        Some(WORDS.iter().any(|word| b.windows(word.len()).any(|w| w == *word)))
     };
     let says = look().unwrap_or(false);
     SAYS.lock().unwrap().get_or_insert_default().insert(path.to_path_buf(), (stamp, says));

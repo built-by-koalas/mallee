@@ -54,6 +54,8 @@ pub struct Pane {
     pub factory: String,
     /// its last turn, as whoever follows the list saw it (`acts::turns`)
     pub turn: String,
+    /// that it is at its limit and until when, in words, where `acts::limits` looked; "" for one that isn't
+    pub limit: String,
 }
 
 impl Pane {
@@ -568,6 +570,7 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 factory: l(18),
                 own: l(19),
                 turn: l(20),
+                limit: String::new(),
                 task: l(21),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
@@ -1313,6 +1316,19 @@ mod tests {
             };
             file("other", told(60, now + 9000) + &ended(59));
             file("own", ended(30));
+            // at work by its hooks and its screen, its thread open nowhere
+            let at_work = lead("own");
+            tag(&at_work.id, "state", "busy");
+            let looks = || {
+                let mut p = vec![Pane { agent: "codex".into(), state: "busy".into(), conv: "own".into(), alive: Some(true), ..at_work.clone() }];
+                let state = crate::sub::state(&p[0]);
+                crate::acts::limits(&mut p);
+                (state, p.remove(0).limit)
+            };
+            let refused = looks();
+            tag(&at_work.id, "sent", &now.to_string());
+            let sent_since = looks();
+            let _ = tmux::run(&["kill-pane", "-t", &at_work.id]);
             let p = lead("own");
             let report = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_report);
             let (own, waits) = (typed("own"), crate::acts::why_held(&p.id));
@@ -1335,6 +1351,8 @@ mod tests {
             draws_words(&p, "late", 3);
             let late = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
             let _ = tmux::run(&["kill-server"]);
+            assert!(refused.0 == crate::sub::State::Failed && refused.1.starts_with("limit reached: goes on "), "{refused:?}");
+            assert_eq!(sent_since, (crate::sub::State::Working, String::new()));
             assert!(held.is_some_and(|w| w.contains("resets Mon 3pm")));
             assert!(late.is_ok(), "{late:?}");
             assert!(report.as_ref().is_err_and(|e| e.contains("At its limit. It goes on ")), "{report:?}");

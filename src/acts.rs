@@ -124,9 +124,40 @@ fn hold_of(pane: &str) -> Option<Hold> {
     if !failed { return None; }
     // in other words than those known, or none: its file says it
     Some(match usage::refused(&agent, &mux::tagged(pane, "conv")) {
-        Some(usage::Refused::Until(l)) => Hold::Limit(l.resets_at.map_or("It doesn't say until when.".into(), |at| format!("It goes on {}.", crate::readers::clock(at, crate::session::now(), crate::readers::offset)))),
+        Some(usage::Refused::Until(l)) => Hold::Limit(format!("It {}.", goes_on(&l))),
         _ => Hold::Failed,
     })
+}
+
+fn goes_on(l: &usage::Limit) -> String {
+    l.resets_at.map_or("doesn't say until when".into(), |at| format!("goes on {}", crate::readers::clock(at, crate::session::now(), crate::readers::offset)))
+}
+
+/// When it goes on, of an agent whose last turn was refused at its limit.
+pub(crate) fn until(agent: &str, conversation: &str) -> String {
+    match usage::refused(agent, conversation) {
+        Some(usage::Refused::Until(l)) => goes_on(&l),
+        _ => "it can go on now".into(),
+    }
+}
+
+/// `until`, where its file says that its last turn ended so and nothing was sent since, whatever its hooks and its screen still
+/// say. For every list: nobody need have it open.
+// ponytail: typed into its own window again after a refusal, it is said to be at its limit until its file has the new turn
+pub fn limited(p: &mux::Pane) -> Option<String> {
+    // (another machine's files aren't here)
+    if !p.machine.is_empty() { return None; }
+    let at = usage::turn_refused(&p.agent, p.conversation())?;
+    let sent = last_at(&p.id).max(mux::tagged(&p.id, "sent").parse().ok());
+    if sent.is_some_and(|sent| at < sent) { return None; }
+    Some(until(&p.agent, p.conversation()))
+}
+
+/// The agents listed as at work or failed that are at their limit, marked so. Off the screen's thread.
+pub fn limits(panes: &mut [mux::Pane]) {
+    for p in panes.iter_mut().filter(|p| matches!(sub::State::word(&p.state), Some(sub::State::Working | sub::State::Failed))) {
+        if let Some(when) = limited(p) { (p.state, p.limit) = ("failed".into(), format!("{}: {when}", sub::LIMIT)); }
+    }
 }
 
 /// Why nothing goes by itself to it, said to a person. Every queue asks here, the terminal's and the browser's.

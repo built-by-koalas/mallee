@@ -1625,6 +1625,8 @@ enum Phase {
     Limit(String),
 }
 
+pub(crate) const LIMIT: &str = "limit reached";
+
 fn said_phase(p: &Phase) -> String {
     match p {
         Phase::Working(d) if !d.is_empty() => format!("working: {d}"),
@@ -1632,7 +1634,7 @@ fn said_phase(p: &Phase) -> String {
         Phase::Resting => "at rest".into(),
         Phase::Asks(a, _) => format!("asks: {}", a.text),
         Phase::Ended(why) => format!("ended: {why}"),
-        Phase::Limit(why) => format!("limit reached: {why}"),
+        Phase::Limit(why) => format!("{LIMIT}: {why}"),
     }
 }
 
@@ -1736,13 +1738,14 @@ pub(crate) fn background_question(p: &mux::Pane, screen: &str) -> bool {
 fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> State {
     if d.asks.is_some() || d.sign_in || background_question(p, screen) { return State::Waiting; }
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
-    match State::hook(hook) {
+    let state = match State::hook(hook) {
         State::Working | State::Idle if p.agent == "codex" && crate::session::at_limit("codex", screen).is_some() => State::Failed,
         State::Idle if d.working || spinner => State::Working,
         State::Waiting | State::Working if crate::session::stopped_short(&p.agent, screen) => State::Idle,
         State::Waiting if crate::session::asks_but_works(&p.agent, screen) => State::Working,
         state => state,
-    }
+    };
+    if state == State::Working && crate::acts::limited(p).is_some() { State::Failed } else { state }
 }
 
 /// Observe a pane without opening a background question or sending any input.
@@ -1895,6 +1898,7 @@ impl Sub {
         let now = match tab.as_ref().map(|t| (t.state, t)) {
             Some(("working", t)) => Now::Working(t.doing.to_lowercase()),
             Some(("asks", t)) => Now::Asks(t.said.clone()),
+            Some(("ended", t)) if t.limit().is_some() => Now::Failed(t.said.clone()),
             Some(("ended", _)) => told().filter(|n| matches!(n, Now::Failed(_))).unwrap_or(Now::Failed(String::new())),
             Some(("done", t)) if !t.said.trim().is_empty() => Now::Replied(t.said.trim().into()),
             Some(_) => told().unwrap_or(Now::Quiet("at rest")),
@@ -1971,7 +1975,7 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
     }
     let d = crate::detail_of(&p.agent, &screen);
     let state = screen_state(p, &tag(&p.id, "state"), &screen, &d);
-    if state == State::Failed && let Some(why) = crate::session::at_limit(&p.agent, &screen) { return (Phase::Limit(why), screen); }
+    if state == State::Failed && let Some(why) = crate::session::at_limit(&p.agent, &screen).or_else(|| crate::acts::limited(p)) { return (Phase::Limit(why), screen); }
     let working = state == State::Working;
     (if working { Phase::Working(d.doing) } else { Phase::Resting }, screen)
 }
@@ -2123,6 +2127,8 @@ pub struct Watch {
     /// the turn those words are of (its conversation, and where in it), "" off its screen
     turn: String,
     question: Option<Question>,
+    /// its file said at the look before that it is at its limit
+    limited: bool,
     /// a question seen once: told only when the next look still shows it (words being typed into
     /// agy's prompt look like a cursor on options for a moment)
     asked: String,
@@ -2220,12 +2226,13 @@ impl Watch {
                 self.state = "ended";
                 Some(("ended".into(), format!("{name} {agent} ended: {why}")))
             }
-            // (told something this moment, the screen can still show the turn before's)
-            Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) => None,
+            // (told something this moment, the screen can still show the turn before's, and so can its file. One that
+            // draws on, as if at work, is never still: two looks then)
+            Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) && !std::mem::replace(&mut self.limited, crate::acts::limited(p).is_some()) => None,
             Phase::Limit(why) => {
                 // on its pane, as claude's hook says it: every queue asks there. (without hooks nothing would take it off again)
                 if tag(&p.id, "state") == "busy" { mux::tag(&p.id, "state", "failed"); }
-                (self.state, self.said) = ("ended", why.clone());
+                (self.state, self.said) = ("ended", said_phase(&phase));
                 Some((format!("{sent}:limit"), format!("{name} {agent} ended: limit reached: {why}")))
             }
         }
@@ -2256,6 +2263,11 @@ pub struct Tab {
     pub from: String,
     /// the main agent's: its conversation's thread; a sub's: the thread it was forked from; "" for none
     pub thread: String,
+}
+
+impl Tab {
+    /// That it ended at its limit, and until when: in words.
+    pub fn limit(&self) -> Option<&str> { (self.state == "ended" && self.said.starts_with(LIMIT)).then_some(&self.said) }
 }
 
 /// Follows the subs of the agent mallee shows (its pane from `shown()`; the main agent's, while a sub

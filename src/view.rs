@@ -4145,6 +4145,9 @@ fn mood(app: &App) -> (String, String, Color) {
         let long = if live.detail.is_empty() { long } else { format!("{long}  ·  {}", live.detail.replace(" · ", "  ·  ")) };
         return ("ʕ•ᴥ•ʔ".into(), format!("{what}{long}"), Color::Blue);
     }
+    if let Some(when) = app.session.at_limit() {
+        return ("ʕ×ᴥ×ʔ".into(), format!("limit reached · {when}"), Color::Red);
+    }
     if app.session.recap_writing {
         return (["ʕ•ᴥ•ʔ✎", "ʕ•ᴥ•ʔ ✎"][(ms / 500 % 2) as usize].into(), "writing the recap".into(), Color::Gray);
     }
@@ -4388,7 +4391,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                     "working" => format!("{} {}", spin(), if t.doing.is_empty() { "working".into() } else { t.doing.to_lowercase() }),
                     "asks" => "asks you".into(),
                     "done" => "✓ done".into(),
-                    "ended" => "ended".into(),
+                    "ended" => t.limit().unwrap_or("ended").into(),
                     _ => "at rest".into(),
                 };
                 if k > 0 {
@@ -5240,7 +5243,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
                     q
                 }
                 "done" => vec![Line::styled(cut(&format!("done · {}", t.said.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()), inner), Style::new().fg(Color::Green))],
-                "ended" => vec![Line::styled("ended", Style::new().fg(Color::Red))],
+                "ended" => vec![Line::styled(cut(t.limit().unwrap_or("ended"), inner), Style::new().fg(Color::Red))],
                 _ => vec![Line::styled("at rest", dim())],
             };
             for child in &t.children {

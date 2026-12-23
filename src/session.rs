@@ -89,8 +89,8 @@ pub enum Msg {
     /// the name the agent gave the conversation followed under this epoch
     Named(u64, String),
     /// when the last turn of the conversation followed under this epoch was refused at its agent's limit, as its file says;
-    /// None once another begins
-    Refused(u64, Option<i64>),
+    /// None once another begins. And until when, in words
+    Refused(u64, Option<(i64, String)>),
     /// a part of a long transcript before what is read of it (none at first), and where it begins
     Earlier(u64, Vec<Turn>, Option<u64>),
     /// words looked for in the part of a long transcript not read yet: whether they are there (read
@@ -1261,6 +1261,7 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     thread::spawn(move || {
+        let (agent, id) = (conv.agent.clone(), conv.id.clone());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let mut writes = watch::writes(&conv);
         // a long one followed from its end, what is before it read when read up to (Session::read_earlier);
@@ -1283,7 +1284,8 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
             let fresh = follower.changes();
             if refused != follower.refused() {
                 refused = follower.refused();
-                if tx.send(Msg::Refused(epoch, refused)).is_err() { return; }
+                let until = refused.map(|at| (at, crate::acts::until(&agent, &id)));
+                if tx.send(Msg::Refused(epoch, until)).is_err() { return; }
             }
             if follower.title() != named {
                 named = follower.title().to_string();
@@ -1626,6 +1628,8 @@ pub struct Session {
     hook_read: bool,
     /// when its last turn was refused at a limit, by its file, and whether its pane has been read busy since
     refused_limit: Option<(i64, bool)>,
+    /// and until when, in words
+    limit: Option<String>,
     rest_unread: bool,
     /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
     unseen_turn: bool,
@@ -2408,6 +2412,7 @@ impl Session {
             mode_next: String::new(),
             hand_was: None,
             refused_limit: None,
+            limit: None,
             model_next: None,
             hand_started: None,
             agents: Vec::new(),
@@ -2575,7 +2580,7 @@ impl Session {
                 }
             }
             Msg::Named(e, name) if e == epoch => self.named = name,
-            Msg::Refused(e, at) if e == epoch => self.refused_limit = at.map(|at| (at, false)),
+            Msg::Refused(e, at) if e == epoch => (self.refused_limit, self.limit) = at.map(|(at, until)| ((at, false), until)).unzip(),
             Msg::Earlier(e, turns, from) if e == epoch => {
                 trace(&format!("read {} turns before, more: {}", turns.len(), from.is_some()));
                 let below = turns.first().map(|t| t.n).or(self.unread.map(|u| u.1)).unwrap_or(readers::FROM_END + 1);
@@ -3109,6 +3114,9 @@ impl Session {
         self.refused_limit = Some((at, self.hook == "busy"));
     }
 
+    /// Until when it is at its limit, while its last turn has ended so.
+    pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().filter(|_| self.hook == "failed") }
+
     /// A stop it has not followed for a while, so that it is said and can be tried again.
     pub fn stop_failed(&mut self) -> bool {
         if self.stopping.is_none_or(|when| when.elapsed() < STOP_TIMEOUT) { return false; }
@@ -3552,6 +3560,7 @@ impl Session {
 
     pub fn unfollow(&mut self) {
         self.refused_limit = None;
+        self.limit = None;
         if let Some(stop) = self.follower.take() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -3719,7 +3728,8 @@ impl Session {
         };
         self.busy = match (self.sent, pane_says) {
             (Some(_), _) if just_sent => true,
-            _ if self.agent == "codex" && self.state.working => true,
+            // (refused at its limit, by its file: then its screen says "Working" of a turn that has ended)
+            _ if self.agent == "codex" && self.state.working && self.at_limit().is_none() => true,
             (_, Some(on)) => {
                 if !on {
                     self.sent = None;
@@ -4192,15 +4202,20 @@ mod tests {
         let e = s.target().epoch;
         let read = |s: &mut Session| { s.take(Msg::Pane(e, "busy".into(), String::new())); s.busy };
         // refused before anyone looked: its first look at the file says so, its pane only then that it is busy
-        s.take(Msg::Refused(e + 1, Some(7)));
+        let refused = |at| Some((at, "goes on 16:59".to_string()));
+        s.take(Msg::Refused(e + 1, refused(7)));
         assert!(read(&mut s) && read(&mut s), "another conversation's");
-        s.take(Msg::Refused(e, Some(7)));
+        s.take(Msg::Refused(e, refused(7)));
         assert!(read(&mut s), "a turn just begun, its file not written yet");
         s.take(Msg::Refused(e, None));
         assert!(read(&mut s) && read(&mut s));
-        s.take(Msg::Refused(e, Some(9)));
+        s.take(Msg::Refused(e, refused(9)));
+        // its screen goes on saying "Working"
+        s.state.working = true;
         assert!(read(&mut s) && !read(&mut s));
-        assert_eq!(s.hook, "failed");
+        assert_eq!((s.hook.as_str(), s.at_limit()), ("failed", Some("goes on 16:59")));
+        s.take(Msg::Refused(e, None));
+        assert!(read(&mut s), "another turn");
     }
 
     #[test]
