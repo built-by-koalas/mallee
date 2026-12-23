@@ -1186,6 +1186,7 @@ mod tests {
                 .env("HOME", home.path())
                 .env("XDG_CONFIG_HOME", home.path())
                 .env("XDG_DATA_HOME", home.path())
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
                 .env("PATH", path)
                 .env("TMUX_TMPDIR", &tmux_dir);
             for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET", "CLAUDE_CONFIG_DIR"] {
@@ -1458,6 +1459,19 @@ mod tests {
         assert!(matches!(may_switch("claude", "fable", "", None), Err(No::Rule(_))));
         assert!(matches!(may_switch("claude", "unknown-shop", "", None), Err(No::NotOffered(_))));
         assert!(matches!(may_switch("agy", "gemini-4-carbon-low", "high", Some("gemini-4-carbon-low")), Err(No::Rule(_))));
+        // b-factory conditions: choice_no round-trips through may_switch (agy full id included);
+        // own model passes even when absent from the list, stopped only by "never".
+        let agy_cache = root.join("cache/mallee/driver");
+        std::fs::create_dir_all(&agy_cache).unwrap();
+        std::fs::write(agy_cache.join("models-agy.json"), serde_json::to_vec(&agy_info[0].models).unwrap()).unwrap();
+        let (ca, cm, ce) = crate::serve::choice_no(
+            &agy_info,
+            &serde_json::json!({"agent": "agy", "model": "gemini-4-carbon", "effort": "low"}),
+        )
+        .unwrap();
+        assert_eq!(may_switch(&ca, &cm, &ce, None).unwrap().model, cm);
+        assert_eq!(may_switch("codex", "hidden-shop-model", "high", Some("hidden-shop-model")).unwrap().model, "hidden-shop-model");
+        assert!(matches!(may_switch("codex", "gpt-6-luna", "high", Some("gpt-6-luna")), Err(No::Rule(_))));
         // Must 3 & Must 8: create a tiny fake claude transcript for thread resume and sub start --from.
         let cwd_str = root.to_string_lossy().into_owned();
         let claude_key: String = cwd_str.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
