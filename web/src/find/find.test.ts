@@ -216,7 +216,7 @@ test("the question names who ends along with it, and that what waits stays", () 
   const ends = (waiting: number, ...names: string[]): Ends => ({ helpers: names.map((name, i) => ({ name, agent: "codex", works: i === 0 })), waiting, end: true, delete: "", stamp: "" });
   assert.deepEqual([ends(0), ends(1, "tests"), ends(2, "tests", "")].map((e) => [helpersWords(e), heldWords(e)]), [
     [undefined, undefined],
-    ["The helper it started ends too: tests (working).", "1 message still waits. It stays here, and isn’t sent by itself."],
-    ["The 2 helpers it started end too: tests (working), codex.", "2 messages still wait. They stay here, and aren’t sent by themselves."],
+    ["The helper it started ends too: tests (working).", "1 message still waits. It stays here, and isn’t sent until you go on with the thread."],
+    ["The 2 helpers it started end too: tests (working), codex.", "2 messages still wait. They stay here, and aren’t sent until you go on with the thread."],
   ]);
 });

@@ -71,5 +71,5 @@ export function helpersWords({ helpers }: Ends): string | undefined {
 /** What waits stays once its agent has ended: it goes to nobody by itself. */
 export function heldWords({ waiting }: Ends): string | undefined {
   if (waiting === 0) return undefined;
-  return waiting === 1 ? "1 message still waits. It stays here, and isn’t sent by itself." : `${waiting} messages still wait. They stay here, and aren’t sent by themselves.`;
+  return waiting === 1 ? "1 message still waits. It stays here, and isn’t sent until you go on with the thread." : `${waiting} messages still wait. They stay here, and aren’t sent until you go on with the thread.`;
 }

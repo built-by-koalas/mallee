@@ -136,7 +136,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
           key={`end ${over.row.thread}`}
           row={over.row}
           ask={ask}
-          onDone={({ ended }) => done(over.row, `${over.row.agent} has ended in “${nameOf(over.row)}”${ended === 1 ? "" : ended === 2 ? ", with its helper" : `, with its ${ended - 1} helpers`}.`)}
+          onDone={({ ended }, shown) => done(over.row, `${shown?.agent?.name ?? over.row.agent} has ended in “${nameOf(over.row)}”${ended === 1 ? "" : ended === 2 ? ", with its helper" : `, with its ${ended - 1} helpers`}.`)}
           onLate={(says) => setNote({ says })}
           onClose={close}
         />
