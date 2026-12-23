@@ -1694,10 +1694,29 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &st
                 if n > 0 { mark_switched(t, model, "", alone); }
                 if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) }
             })?;
+        // (a switch off the record was chosen for good: nobody need be looking as it is carried out)
+        if by.is_some() && t.agent == "claude" && line.starts_with("/model ") { agrees_to_switch(&t.pane); }
     }
     thread::sleep(Duration::from_millis(300));
     mark_switched(t, model, effort, alone);
     Ok(())
+}
+
+/// claude may ask back right after `/model`. That one question gets its yes, by its number; every other gets no key.
+fn agrees_to_switch(pane: &str) {
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(100));
+        if asks::on_screen("claude", &mux::capture(pane)).is_some_and(|a| asks_to_switch(&a)) {
+            if let Err(e) = mux::keys(pane, &["1"]) { log(format!("switch: {e}")); }
+            // (gone from the screen, or whoever looks next takes it for one that asks)
+            thread::sleep(Duration::from_millis(500));
+            return;
+        }
+    }
+}
+
+fn asks_to_switch(a: &crate::types::Asks) -> bool {
+    a.numbered && a.text == "Switch model?" && matches!(a.options.as_slice(), [yes, no] if yes.starts_with("Yes, switch to ") && no == "No, go back")
 }
 
 /// Shift+tab until the agent says that it is in `to`, once round at most: gives what it said last, and whether a key went.

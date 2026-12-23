@@ -603,6 +603,9 @@ fn thread(agent: &str, folder: &str, id: &str) -> Option<readers::Conversation> 
 impl Job {
     pub fn run(self) { let _ = self.run_with(thread); }
 
+    /// `run`, with how it ended: the new pane, or None where it was typed or waits (the record says which).
+    pub(crate) fn run_said(self) -> Result<Option<String>, String> { self.run_with(thread) }
+
     /// For the terminal it was chosen in, which has the conversation. The new pane; None where it waits.
     pub(crate) fn run_on(self, conv: readers::Conversation) -> Result<Option<String>, String> { self.run_with(move |_: &str, _: &str, _: &str| Some(conv.clone())) }
 

@@ -2971,6 +2971,53 @@ esac
         });
     }
 
+    /// `mallee sub model` on claude: its "Switch model?" gets the yes and nothing else does; one at work waits.
+    #[test]
+    fn sub_model_says_yes_to_claudes_own_question() {
+        apart("sub_model_says_yes_to_claudes_own_question", || {
+            let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+            std::fs::write(dir.join("claude.py"), r#"
+import os, sys, tty
+tty.setraw(0)
+box, asks = b"", False
+def draw():
+    rule = "─" * 40
+    if asks: return os.write(1, ("\x1b[2J\x1b[H%s\r\n Switch model?\r\n\r\n Your next response will be slower.\r\n\r\n ❯ 1. Yes, switch to Haiku 5.5\r\n   2. No, go back\r\n\r\n Enter to confirm · Esc to cancel" % rule).encode())
+    os.write(1, ("\x1b[2J\x1b[H⏺ Done.\r\n%s\r\n❯ %s\r\n%s\r\n  ⏸ manual mode on" % (rule, box.decode(errors="ignore"), rule)).encode())
+draw()
+while True:
+    got = os.read(0, 4096)
+    if not got: break
+    if asks:
+        with open("lines", "ab") as f: f.write(b"key " + got + b"\n")
+        asks, got = False, b""
+    box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
+    while b"\r" in box:
+        line, box = box.split(b"\r", 1)
+        asks = line.startswith(b"/model")
+        with open("lines", "ab") as f: f.write(line + b"\n")
+    draw()
+"#).unwrap();
+            let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", "own", "cd \"$MALLEE_NO\"; exec python3 claude.py"]).unwrap().trim().to_string();
+            for (k, v) in [("agent", "claude"), ("state", "done"), ("started", "1"), ("session", "t1")] { tag(&pane, k, v); }
+            for _ in 0..250 {
+                if capture(&pane).contains("manual mode on") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let it = || all_panes().into_iter().find(|p| p.id == pane).unwrap();
+            let other = crate::sub::switch_model(&it(), "codex", "shop-one");
+            let changed = (crate::sub::switch_model(&it(), "claude", "haiku"), tagged(&pane, "model"));
+            tag(&pane, "state", "busy");
+            let waits = crate::sub::switch_model(&it(), "claude", "opus");
+            let lines = std::fs::read_to_string(dir.join("lines")).unwrap();
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(other, "not changed: it is claude, and this command keeps the kind of agent");
+            assert_eq!(changed, ("changed".to_string(), "haiku".to_string()));
+            assert_eq!(waits, "after this turn");
+            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1"]);
+        });
+    }
+
     /// Chosen at rest it is on its way before the call returns: words sent in that moment wait for it, and never reach the old model.
     #[test]
     fn words_sent_as_a_switch_is_typed_come_after_it() {
