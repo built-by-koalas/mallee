@@ -143,9 +143,9 @@ for (const method of ["say", "queue"] as const) {
     const { desk, mallee, pass, arrive, answer } = await slowly(t, method);
     if (when.startsWith("a")) await arrive();
     desk.type("a", "Later");
-    await pass(600);
-    assert.equal(mallee.of("draft").length, 1, "not at once: sent a second time by `link` it has to be there first");
-    await pass(200);
+    await pass(400);
+    assert.equal(mallee.of("draft").length, 1, "not at once: a draft that overtakes the message stops it");
+    await pass(150);
     // (a window that closes now, and whose last save is lost)
     assert.deepEqual(has(mallee), ["Later", "Sent"]);
     if (when.startsWith("never") || when.startsWith("arrived")) return;
@@ -1773,4 +1773,32 @@ test("one that was to wait never got there, was taken back with no answer, and a
   await desk.load("a");
   await pass(1500);
   assert.deepEqual([desk.box("a").text, desk.box("a").queue.length, mallee.draft], ["Theirs\n\nMine", 0, "Theirs\n\nMine"]);
+});
+
+for (const sends of [false, true]) test(`somebody types on without a pause${sends ? ", a message on its way" : ""}: never more than the last half second is unsaved`, async (t) => {
+  const { desk, mallee, pass } = sends ? await slowly(t, "say") : await setup(t);
+  let text = "";
+  for (let i = 0; i < 40; i++) {
+    text += String.fromCharCode(97 + (i % 26));
+    desk.type("a", text);
+    await pass(100);
+    // (the page is left here, and its last save doesn't arrive)
+    const saved = mallee.draft.split("\n\n").at(-1) ?? "";
+    if (i > 6) assert.ok(text.startsWith(saved) && text.length - saved.length <= 6, `${text.length - saved.length} keys unsaved`);
+  }
+});
+
+test("sent just before a save was due, and typed on: no draft follows for half a second", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.told["say"] = new Promise(() => {});
+  await pass(100);
+  desk.type("a", "Sent");
+  await pass(480);
+  desk.send(open());
+  await pass(5);
+  desk.type("a", "More");
+  await pass(480);
+  assert.equal(mallee.asked.at(-1)?.method, "say");
+  await pass(40);
+  assert.deepEqual([mallee.asked.at(-1)?.method, mallee.asked.at(-1)?.params["text"]], ["draft", "More"]);
 });
