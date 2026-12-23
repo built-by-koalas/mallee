@@ -444,12 +444,16 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
             cursor = opts.len() as u64;
         }
     }
+    // the field under claude's plan holds a comment of many rows: it ends at the blank row over the keys, which stand last
+    let field = at.last().filter(|_| agent == "claude" && cursor > 0 && lines[..first].iter().rfind(|l| drawn(l)).is_some_and(|l| l.trim() == "Would you like to proceed?"))
+        .and_then(|&i| lines[i + 1..].iter().rposition(|l| l.trim().is_empty()).map(|blank| i + 1 + blank))
+        .filter(|&end| lines[end..].iter().any(|l| hint(l)) && !lines[last..end].iter().any(|l| l.trim().starts_with("────")));
     // under each numbered option, the words saying what it means (claude's questions draw them)
     let notes: Vec<String> = at
         .iter()
         .enumerate()
         .map(|(k, &i)| {
-            let end = at.get(k + 1).copied().unwrap_or((i + 3).min(lines.len()));
+            let end = at.get(k + 1).copied().unwrap_or((i + 3).max(field.unwrap_or(0)).min(lines.len()));
             lines[i + 1..end].iter().filter(|l| drawn(l) && !hint(l)).map(|l| l.trim_matches(FRAME)).collect::<Vec<_>>().join(" ")
         })
         .collect();
@@ -497,7 +501,7 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
         }
     }
     // drawn last, the agent's hints and status under it: no more than a few lines
-    if lines[last + 1..].iter().filter(|l| drawn(l)).count() > 8 {
+    if lines[last.max(field.unwrap_or(0)) + 1..].iter().filter(|l| drawn(l)).count() > 8 {
         return None;
     }
     let above = &lines[..first];
