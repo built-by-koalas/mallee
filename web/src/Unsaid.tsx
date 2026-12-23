@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 
 /** Puts it on the clipboard, and says so. */
-export function Copy({ text, says }: { text: string; says: string }) {
+export function Copy({ text, says, look = "b" }: { text: string; says: string; look?: string }) {
   const [was, setWas] = useState<"copied" | "failed">();
   const copy = async (): Promise<void> => {
     try {
@@ -14,7 +14,7 @@ export function Copy({ text, says }: { text: string; says: string }) {
   const told = was === "copied" ? "Copied" : was === "failed" ? "Couldn’t copy: select it instead" : "";
   return (
     <>
-      <button type="button" class="b" onClick={() => void copy()}>{told || says}</button>
+      <button type="button" class={look} onClick={() => void copy()}>{told || says}</button>
       <span class="hidden" role="status">{told}</span>
     </>
   );
