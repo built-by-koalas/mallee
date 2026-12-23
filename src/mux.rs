@@ -1984,7 +1984,7 @@ esac
             let pane = there.id.as_str();
             let now = pid(pane).unwrap();
             let put = |at, pid, why| {
-                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false };
+                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false, both: false };
                 switching::write(pane, Some(&s)).unwrap();
                 (switching::read(pane) == Ok(Some(s))).to_string()
             };
@@ -2009,7 +2009,7 @@ esac
             // at its limit as well: a report would be lost there
             let limited = shown("limited", "claude", &format!("⏺ You've hit your limit · resets 4:59pm\n\n{0}\n❯ \n{0}\n  ? for shortcuts", "─".repeat(40)));
             tag(&limited, "state", "failed");
-            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false };
+            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false, both: false };
             switching::write(&limited, Some(&s)).unwrap();
             let report = crate::acts::why_no_report(&limited).unwrap_or_default();
             // chosen for the agent that ran there before
@@ -2067,7 +2067,7 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let chosen = |id: String, model: &str, effort: &str, was: (&str, &str)| Switch {
-                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false,
+                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, both: false,
             };
             let mut refused = 0;
             for n in 0..5 {
@@ -2083,6 +2083,8 @@ while True:
             let last = switching::read(&pane).unwrap().map(|s| (s.id, s.at));
             // the effort alone; a switch at work waits, one from before it is given up for it; and one with words in the box isn't begun
             switching::choose(&pane, chosen("e".into(), "opus", "low", ("opus", "high"))).unwrap().unwrap().run();
+            // from the browser both are typed, though it thinks that this one runs already
+            switching::choose(&pane, Switch { both: true, ..chosen("b".into(), "opus", "low", ("opus", "low")) }).unwrap().unwrap().run();
             tag(&pane, "state", "busy");
             let waits = ["w1", "w2"].map(|id| switching::choose(&pane, chosen(id.into(), "haiku", "", ("opus", "low"))).unwrap().is_none());
             let other = switching::take_back(&pane, "w1").is_err();
@@ -2108,6 +2110,7 @@ while True:
             let _ = tmux::run(&["kill-server"]);
             let mut said: Vec<String> = (0..5).flat_map(|n| [format!("/model model{n}"), format!("words{n}")]).collect();
             said.push("/effort low".into());
+            said.extend(["/model opus".into(), "/effort low".into()]);
             assert_eq!(lines.lines().collect::<Vec<_>>(), said);
             assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));
             assert_eq!((waits, other, back), ([true; 2], true, true));
@@ -2131,7 +2134,7 @@ while True:
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "opencode", id: id.into(), cwd: folder.into(), ..Default::default() });
             let put = |pane: &str, id: &str, at| switching::write(pane, Some(&Switch {
-                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false,
+                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false, both: false,
             })).unwrap();
             let is = |pane: &str| switching::read(pane).unwrap().map(|s| (s.at, s.why));
             let shows = |pane: &str| {

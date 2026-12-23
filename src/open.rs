@@ -258,7 +258,12 @@ pub(crate) struct Phone {
     pub work: crate::start::Work,
     /// the threads begun from here: in the list soon, if they aren't yet
     begun: Vec<String>,
+    /// it was told that two agents have the open thread's conversation
+    two: bool,
 }
+
+/// To whoever has no such choice: a phone, and the browser for a thread on another machine.
+const CHOOSE_THERE: &str = "Two agents have this conversation. Choose in the terminal which one stays.";
 
 impl Phone {
     pub fn asks(&self, id: &str) -> bool { self.asked.iter().any(|a| a.id == json!(id)) }
@@ -458,7 +463,8 @@ impl Home {
         if s.state.background > 0 && p["ends_programs"] != true && crate::agents::typed_switch(&s.agent, &model, &effort).is_none() {
             return changed("Programs it left running would end with it. Look again, then switch.");
         }
-        Ok(json!({"pane": target.pane, "pid": target.pid, "conv": target.conv, "model": model, "effort": effort, "was": [s.model, s.effort]}))
+        Ok(json!({"pane": target.pane, "pid": target.pid, "conv": target.conv, "model": model, "effort": effort, "was": [s.model, s.effort],
+            "waits": s.switch.as_ref().filter(|w| w.at == crate::switching::At::Waits).map(|w| &w.id)}))
     }
 
     /// Something for the open thread: for no other one, wherever it is.
@@ -524,7 +530,7 @@ impl Home {
         Some(session_request(s, method, p).map_err(|e| match e {
             // the browser shows the two beside it; a phone has no such choice yet, and knows `busy`
             Refusal::Busy(why) if why == crate::switching::CUT => if self.web { Refusal::NotSwitched("cut", why) }
-                else { Refusal::Busy("Two agents have this conversation. Choose in the terminal which one stays.".into()) },
+                else { Refusal::Busy(CHOOSE_THERE.into()) },
             e => e,
         }))
     }
@@ -757,6 +763,10 @@ impl Home {
                 Some(Ok(false)) => {} // passed on: that machine's answer is its
                 Some(Err(why)) => self.phone.out.push(why.reply(w.id)),
             }
+        }
+        // said as they are seen, not only once a message is refused. (The apps that are out show a note over the thread)
+        if std::mem::replace(&mut self.phone.two, s.cut.is_some()) != s.cut.is_some() && s.cut.is_some() && !self.web {
+            self.phone.out.push(json!({"event": "note", "text": CHOOSE_THERE}));
         }
         let now = Instant::now();
         while let Some(i) = self.phone.asked.iter().position(|a| a.open.as_ref().is_some_and(|(_, until)| *until <= now)) {
@@ -1083,6 +1093,8 @@ mod tests {
         ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
         let side = |pane: &str, pid| crate::switching::Side { pane: pane.into(), pid, agent: "claude".into(), model: "opus".into(), effort: String::new(), works: false, acted: None };
         s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
+        let notes = |home: &mut Home, s: &mut Session| home.tick(s).0.iter().filter(|l| l["event"] == "note").count();
+        assert_eq!((notes(&mut home, &mut s), notes(&mut home, &mut s)), (1, 0), "a phone hears where to choose, once");
         let two = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
         let keep = |id: &str, pane: &str, sides: &Value| json!({"thread": "claude:a", "id": id, "pane": pane, "sides": sides});
         let back = json!({"thread": "claude:a", "id": "s1", "target": {"pane": "%1", "pid": 7, "agent": "claude", "conv": "a"}});
@@ -1097,7 +1109,7 @@ mod tests {
         // its agent ended in the middle of a switch: what is said next wakes it, and isn't refused as to one being switched
         // (there is nothing to wake here, which is said instead)
         s.cut = None;
-        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "opus".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Going, why: None, put_away: false });
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "opus".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Going, why: None, put_away: false, both: false });
         s.opened.as_mut().unwrap().t.head.conv.file = Default::default();
         let says = json!({"thread": "claude:a", "text": "Go on"});
         let error = |home: &mut Home, s: &mut Session| ask(home, s, 3, "say", says.clone())[0]["error"].clone();
@@ -1126,7 +1138,10 @@ mod tests {
         let code = |home: &Home, s: &Session, p: &Value| home.may_switch(s, p).map_or_else(|e| e.reply(json!(1))["code"].clone(), |v| v);
         assert_eq!(code(&home, &s, &good), "unsupported", "a phone");
         home.web = true;
-        assert_eq!(code(&home, &s, &good), json!({"pane": "%1", "pid": 7, "conv": "a", "model": "two", "effort": "high", "was": ["one", "high"]}));
+        assert_eq!(code(&home, &s, &good), json!({"pane": "%1", "pid": 7, "conv": "a", "model": "two", "effort": "high", "was": ["one", "high"], "waits": null}));
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Waits, why: None, put_away: false, both: true });
+        assert_eq!(code(&home, &s, &but("to", choice("opencode", "one", "high")))["waits"], "s1", "back to what runs: the one it was shown is put away");
+        s.switch = None;
         for (p, why) in [
             (but("thread", json!("claude:b")), "gone"), (but("target", Value::Null), "gone"), (but("target", json!({"pane": "%1", "pid": 8, "agent": "opencode", "conv": "a"})), "gone"),
             (but("from", choice("opencode", "two", "high")), "changed"), (but("from", choice("opencode", "one", "")), "changed"), (but("from", Value::Null), "changed"),

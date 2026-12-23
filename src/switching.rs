@@ -7,6 +7,7 @@ use crate::session::{Msg, NotSwitched, Session, Target};
 use crate::{mux, readers, sub};
 use mallee_driver::agents;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
 const LABEL: &str = "switch";
 /// Refused for what passes by itself soon (`acts::passes`).
@@ -80,6 +81,10 @@ pub struct Switch {
     /// failed, and a person closed the word of it: no longer shown, while what waited is held by it still
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub put_away: bool,
+    /// model and effort are both typed, whatever `was` says: a window of the browser hears of a switch typed elsewhere a moment
+    /// late, and what was left out by that would be said to run
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub both: bool,
 }
 
 /// The one of the agent that runs in this pane now. No answer, or one that can't be read, is not "none".
@@ -113,6 +118,8 @@ impl Held {
         if s.model.is_empty() || !plain(&s.model) || !plain(&s.effort) { return Err(NotSwitched::Unsupported("Not switched: that is no model's name.".into())); }
         let typed = agents::typed_switch(&agent, &s.model, &s.effort).is_some();
         if !typed && s.conv.is_empty() { return Err(NotSwitched::Unsupported(format!("Say something first: {agent} takes a model as it starts."))); }
+        // (`Failed` is no end of one that waits: the next mallee carries it out)
+        let run = Run::begins().ok_or_else(|| NotSwitched::Failed("Not switched: mallee is being stopped.".into()))?;
         let _input = mux::queued_input(&self.pane).map_err(NotSwitched::Failed)?;
         let next = match look(&self.pane, &agent, &s) {
             Ok(()) => Switch { at: At::Going, why: None, ..s },
@@ -120,7 +127,7 @@ impl Held {
         };
         if read(&self.pane).map_err(NotSwitched::Failed)?.as_ref() != Some(&next) { write(&self.pane, Some(&next)).map_err(NotSwitched::Failed)?; }
         drop(_input);
-        Ok((next.at == At::Going).then_some(Job { held: self, switch: next, agent, typed }))
+        Ok((next.at == At::Going).then_some(Job { held: self, switch: next, agent, typed, _run: run }))
     }
 
     /// Nobody carries it out any more. It is never done a second time, and no living agent is closed here: either of two can
@@ -295,20 +302,32 @@ pub(crate) fn passes_on(old: &str, new: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A switch that is `Going` already, for a thread of its own: up to half a minute. Dropped instead, the next look settles it.
-/// Held by each switch that is being carried out in this process.
-static RUNS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+/// How many are being carried out in this process, and whether it is ending: then no other begins.
+static RUNS: (AtomicUsize, AtomicBool) = (AtomicUsize::new(0), AtomicBool::new(false));
 
-/// Before this process ends: those on their way have this long, and no other begins. Cut off, it would leave two agents.
-pub(crate) fn finish(within: std::time::Duration) {
-    let late = std::time::Instant::now() + within;
-    while std::time::Instant::now() < late {
-        if let Ok(all) = RUNS.try_write() { return std::mem::forget(all); }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+struct Run;
+
+impl Run {
+    /// Counted before it is looked whether it ends, so `finish` either sees it or it doesn't begin.
+    fn begins() -> Option<Self> {
+        RUNS.0.fetch_add(1, SeqCst);
+        let run = Self;
+        (!RUNS.1.load(SeqCst)).then_some(run)
     }
 }
 
-pub struct Job { held: Held, switch: Switch, agent: String, typed: bool }
+impl Drop for Run {
+    fn drop(&mut self) { RUNS.0.fetch_sub(1, SeqCst); }
+}
+
+/// Before this process ends: those on their way have until then, and no other begins. Cut off, one would leave two agents.
+pub(crate) fn finish(late: std::time::Instant) {
+    RUNS.1.store(true, SeqCst);
+    while RUNS.0.load(SeqCst) > 0 && std::time::Instant::now() < late { std::thread::sleep(std::time::Duration::from_millis(50)); }
+}
+
+/// A switch that is `Going` already, for a thread of its own: up to half a minute. Dropped instead, the next look settles it.
+pub struct Job { held: Held, switch: Switch, agent: String, typed: bool, _run: Run }
 
 type Find = fn(&str, &str, &str) -> Option<readers::Conversation>;
 
@@ -320,12 +339,11 @@ impl Job {
     pub fn run(self) { self.run_with(thread) }
 
     fn run_with(self, find: Find) {
-        let _on = RUNS.read();
         let ended = if self.typed {
             let t = Target { pane: self.held.pane.clone(), agent: self.agent.clone(), conversation: self.switch.conv.clone(), ..Default::default() };
-            let Switch { model, effort, was, .. } = &self.switch;
-            let effort = if *effort == was.1 { "" } else { effort };
-            crate::session::type_switch(&t, model, effort, *model == was.0, Some(&self.held)).map(|()| None)
+            let Switch { model, effort, was, both, .. } = &self.switch;
+            let effort = if !both && *effort == was.1 { "" } else { effort };
+            crate::session::type_switch(&t, model, effort, !both && *model == was.0, Some(&self.held)).map(|()| None)
         } else { self.start(find).map(Some) };
         // (another agent is being started at this moment)
         let ended = ended.map_err(|no| match no { NotSwitched::Failed(e) if e.contains(mux::ANOTHER_STARTS) => NotSwitched::Busy(e), no => no });

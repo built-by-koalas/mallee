@@ -3599,7 +3599,7 @@ impl Session {
             pid: 0, conv: t.conversation.clone(), model: model.into(),
             // (the one it has goes along: an agent that is started again would lose it)
             effort: effort.unwrap_or(&self.effort).into(),
-            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false,
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, both: false,
         };
         thread::spawn(move || match crate::switching::choose(&t.pane, switch) {
             Ok(None) => {}

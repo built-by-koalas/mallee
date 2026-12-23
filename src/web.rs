@@ -364,7 +364,9 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
 
 /// What a window's child found may be done about its agent's model.
 #[derive(Deserialize)]
-struct Switches { pane: String, pid: u32, conv: String, model: String, effort: String, was: (String, String) }
+struct Switches { pane: String, pid: u32, conv: String, model: String, effort: String, was: (String, String),
+    /// the one that waits, as the window was shown it
+    waits: Option<String> }
 
 impl Switches {
     /// Carried out here, whatever becomes of the window. `id` is the key of the press.
@@ -374,13 +376,14 @@ impl Switches {
         if crate::mux::pid(&self.pane) != Some(self.pid) { return refused("The agent is gone. Nothing was switched.", "gone"); }
         // what runs already: one that waits is put away by that
         if (&self.model, &self.effort) == (&self.was.0, &self.was.1) {
-            return match switching::read(&self.pane).map(|s| s.filter(|s| s.at == At::Waits)) {
-                Ok(Some(s)) => switching::take_back(&self.pane, &s.id).map_or_else(|e| refused(&e, switching::code(&e)), |()| json!({"result": {"at": "now", "id": s.id}})),
-                Ok(None) => json!({"result": {"at": "now", "id": id}}),
-                Err(e) => refused(&e, "failed"),
+            return match (switching::read(&self.pane), self.waits) {
+                (Err(e), _) => refused(&e, "failed"),
+                (Ok(_), Some(id)) => switching::take_back(&self.pane, &id).map_or_else(|e| refused(&e, switching::code(&e)), |()| json!({"result": {"at": "now", "id": id}})),
+                (Ok(Some(s)), None) if matches!(s.at, At::Waits | At::Going) => refused("Another switch was chosen since. Look again.", "changed"),
+                (Ok(_), None) => json!({"result": {"at": "now", "id": id}}),
             };
         }
-        let switch = Switch { id: id.into(), pid: self.pid, conv: self.conv, model: self.model, effort: self.effort, was: self.was, at: At::Waits, why: None, put_away: false };
+        let switch = Switch { id: id.into(), pid: self.pid, conv: self.conv, model: self.model, effort: self.effort, was: self.was, at: At::Waits, why: None, put_away: false, both: true };
         match switching::choose(&self.pane, switch) {
             Ok(None) => json!({"result": {"at": "waits", "id": id}}),
             Ok(Some(job)) => {
@@ -503,13 +506,13 @@ impl Server {
         // what began before that has this; what comes after sees that it is too late
         let late = Instant::now() + acts;
         while matches!(self.acts.try_write(), Err(TryLockError::WouldBlock)) && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
+        crate::switching::finish(late);
         for stream in self.streams.lock().unwrap().values() { stream.close(); }
         let late = Instant::now() + Duration::from_secs(35);
         while self.windows.try_write().is_err() && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
     }
 
     fn end(&self) -> ! {
-        crate::switching::finish(START);
         if let Ok(socket) = socket() { let _ = std::fs::remove_file(socket); }
         std::process::exit(0)
     }
