@@ -52,6 +52,7 @@ pub struct CatalogAgent {
     pub installed: bool,
     pub model: String,
     pub efforts: Vec<String>,
+    pub switches: &'static str,
     pub models: Vec<CatalogModel>,
     pub more: usize,
 }
@@ -65,12 +66,41 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// True when the rule's first word is `never` (any case), alone or followed by whitespace,
+    /// `:`, `,`, or `.`.
     pub fn is_never(&self) -> bool {
-        self.text.trim().eq_ignore_ascii_case("never")
+        let lower = self.text.trim().to_lowercase();
+        let Some(rest) = lower.strip_prefix("never") else {
+            return false;
+        };
+        rest.is_empty() || matches!(rest.chars().next(), Some(' ' | '\t' | ':' | ',' | '.'))
     }
 
     pub fn matches(&self, agent: &str, model: &str) -> bool {
-        glob_match(&self.agent, agent) && glob_match(&self.model, model)
+        self.matches_model(agent, model, "")
+    }
+
+    /// Matches `(agent, model)` against the rule, also checking `label` and (for claude full names
+    /// like `claude-fable-5-2`) whether the rule's short model name appears as a `-<name>-` token
+    /// or `-<name>` suffix.
+    pub fn matches_model(&self, agent: &str, model: &str, label: &str) -> bool {
+        if !glob_match(&self.agent, agent) {
+            return false;
+        }
+        if glob_match(&self.model, model) {
+            return true;
+        }
+        if !label.is_empty() && glob_match(&self.model, label) {
+            return true;
+        }
+        if agent == "claude" && !self.model.contains('*') {
+            let m = model.to_lowercase();
+            let short = self.model.to_lowercase();
+            if m.starts_with("claude-") && (m.contains(&format!("-{short}-")) || m.ends_with(&format!("-{short}"))) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Number of literal (non-`*`) characters in the pattern, used to pick the most specific note.
@@ -146,10 +176,14 @@ pub fn load() -> Result<Vec<Rule>, String> {
 /// The rule that applies to `(agent, model)`: any matching `"never"` wins over other notes;
 /// otherwise the most specific matching rule (earliest on a tie).
 pub fn rule_for<'a>(rules: &'a [Rule], agent: &str, model: &str) -> Option<&'a Rule> {
+    rule_for_model(rules, agent, model, "")
+}
+
+pub fn rule_for_model<'a>(rules: &'a [Rule], agent: &str, model: &str, label: &str) -> Option<&'a Rule> {
     if model.is_empty() {
         return None;
     }
-    let matching: Vec<&Rule> = rules.iter().filter(|r| r.matches(agent, model)).collect();
+    let matching: Vec<&Rule> = rules.iter().filter(|r| r.matches_model(agent, model, label)).collect();
     if let Some(never) = matching.iter().copied().find(|r| r.is_never()) {
         return Some(never);
     }
@@ -162,12 +196,14 @@ pub fn agent_has_never(rules: &[Rule], agent: &str) -> bool {
 }
 
 /// Checks `rules` for `(agent, model)` and returns the plain refusal sentence when `"never"`.
+/// Also rejects unsafe model names (`-`, whitespace, control chars).
 pub fn allow_with(rules: &[Rule], agent: &str, model: &str) -> Result<(), String> {
     if model.is_empty() {
         return Ok(());
     }
-    if rules.iter().any(|r| r.is_never() && r.matches(agent, model)) {
-        return Err(format!("{agent} {model}: never (your rule in models.toml)."));
+    crate::agents::valid_model_name(model)?;
+    if let Some(rule) = rules.iter().find(|r| r.is_never() && r.matches(agent, model)) {
+        return Err(format!("{agent} {model}: {} (your rule in models.toml).", rule.text));
     }
     Ok(())
 }
@@ -189,7 +225,7 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                 .iter()
                 .enumerate()
                 .map(|(idx, m)| {
-                    let rule = rule_for(rules, &a.name, &m.id);
+                    let rule = rule_for_model(rules, &a.name, &m.id, &m.label);
                     let never = rule.is_some_and(Rule::is_never);
                     let rule_text = rule.map(|r| r.text.clone()).unwrap_or_default();
                     let recent_pos = recent.iter().position(|(ra, rm)| ra == &a.name && rm == &m.id);
@@ -221,7 +257,7 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                             default: m.default,
                             rule: rule_text,
                             usable: !never,
-                            why: if never { "your rule: never".to_string() } else { String::new() },
+                            why: if never { format!("your rule: {rule_text}") } else { String::new() },
                         },
                     )
                 })
@@ -232,6 +268,7 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                 installed: a.installed,
                 model: a.model.clone(),
                 efforts: a.efforts.clone(),
+                switches: crate::agents::switches(&a.name),
                 models: models.into_iter().map(|(_, _, m)| m).collect(),
                 more: 0,
             }
@@ -256,7 +293,7 @@ pub fn model_detail(m: &CatalogModel) -> String {
         if m.usable {
             parts.push(m.rule.clone());
         } else {
-            parts.push("never (your rule)".to_string());
+            parts.push(format!("{} (your rule)", m.rule));
         }
     }
     parts.join("  · ")
@@ -388,6 +425,24 @@ mod tests {
         assert_eq!(allow_with(&rules, "claude", "fable"), Err("claude fable: never (your rule in models.toml).".into()));
         assert_eq!(allow_with(&rules, "opencode", "anthropic/fable-4"), Err("opencode anthropic/fable-4: never (your rule in models.toml).".into()));
         assert_eq!(allow_with(&rules, "pi", "anthropic/claude-fable"), Err("pi anthropic/claude-fable: never (your rule in models.toml).".into()));
+        // Rule 1: never followed by :, ,, ., or space, said back in the person's own words.
+        let own = parse_rules(
+            r#"
+            "claude:fable" = "NEVER: too expensive"
+            "codex:shop-never" = "never, ask first"
+            "grok:shop-word" = "nevermind just a note"
+            "#,
+        )
+        .unwrap();
+        assert!(own[0].is_never() && own[1].is_never() && !own[2].is_never());
+        assert_eq!(allow_with(&own, "claude", "fable"), Err("claude fable: NEVER: too expensive (your rule in models.toml).".into()));
+        // Rule 5: short rule claude:fable stops claude-fable-5-2, and label matching works.
+        assert!(allow_with(&own, "claude", "claude-fable-5-2").is_err());
+        assert!(own[0].matches_model("claude", "short-id", "Fable"));
+        // Rule 4: unsafe names refused even without rules.
+        assert!(allow_with(&[], "claude", "-x").is_err());
+        assert!(allow_with(&[], "claude", "a b").is_err());
+        assert!(allow_with(&[], "claude", "a\nb").is_err());
         assert!(allow_with(&rules, "claude", "opus").is_ok());
         assert!(allow_with(&rules, "claude", "").is_ok());
         assert!(agent_has_never(&rules, "claude"));
@@ -471,6 +526,7 @@ mod tests {
         assert_eq!(json["installed"], true);
         assert_eq!(json["model"], "");
         assert_eq!(json["efforts"], serde_json::json!(["low", "high"]));
+        assert_eq!(json["switches"], "typed");
         assert!(json["models"][2].get("about").is_none());
         assert!(json["models"][2].get("context").is_none());
         assert!(json["models"][2].get("why").is_none());

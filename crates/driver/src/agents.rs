@@ -409,6 +409,15 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Whether a model name is safe to pass to an agent: rejects a leading `-`, whitespace, or any
+/// control character (even when the agent's model list is unavailable).
+pub fn valid_model_name(name: &str) -> Result<(), String> {
+    if name.starts_with('-') || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("a model name cannot start with - or contain spaces or control characters.".to_string());
+    }
+    Ok(())
+}
+
 /// Resolves `name` against `list`. Returns `(model_id, unchecked)` where `unchecked` is true when
 /// the name was allowed without being in `list` (claude full names like `claude-opus-5-6`, or an
 /// empty list when the agent couldn't be queried).
@@ -416,6 +425,7 @@ pub fn resolve_in_list(agent: &str, name: &str, list: &[Model]) -> Result<(Strin
     if name.is_empty() {
         return Ok((String::new(), false));
     }
+    valid_model_name(name)?;
     if list.is_empty() {
         return Ok((name.to_string(), true));
     }
@@ -538,6 +548,11 @@ pub fn argv(agent: &str, model: &str, effort: &str, then: &[String]) -> Vec<Stri
         _ => {}
     }
     a
+}
+
+/// How this agent switches models: `"typed"` in place, or `"restart"` on its conversation.
+pub fn switches(agent: &str) -> &'static str {
+    if matches!(agent, "claude" | "codex" | "pi") { "typed" } else { "restart" }
 }
 
 /// What is typed into a running agent to switch it; None for one that takes
@@ -667,6 +682,16 @@ mod tests {
         assert_eq!(resolve_in_list("claude", "claude-opus-5-6", &claude), Ok(("claude-opus-5-6".into(), true)));
         assert_eq!(resolve_in_list("claude", "opsu", &claude), Err("claude has no model \"opsu\". Near: opus.".into()));
         assert_eq!(resolve_in_list("opencode", "shop/model", &[]), Ok(("shop/model".into(), true)));
+        // Rule 4: invalid names are refused even when the list is empty.
+        assert!(resolve_in_list("opencode", "-x", &[]).is_err());
+        assert!(resolve_in_list("codex", "a b", &codex).is_err());
+        assert!(resolve_in_list("claude", "opus\n", &claude).is_err());
+        assert_eq!(switches("claude"), "typed");
+        assert_eq!(switches("codex"), "typed");
+        assert_eq!(switches("pi"), "typed");
+        assert_eq!(switches("agy"), "restart");
+        assert_eq!(switches("grok"), "restart");
+        assert_eq!(switches("opencode"), "restart");
     }
 
     #[test]

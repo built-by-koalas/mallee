@@ -850,7 +850,6 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let resume = match p.agent.as_str() { "codex" => "resume", "pi" => "--session", _ => "--resume" };
     let then = [p.agent.clone(), resume.into(), last_session(p)?];
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
-    crate::models::allow(&p.agent, &p.model)?;
     let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
     let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
@@ -961,6 +960,22 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let names: Vec<&str> = agent.split(',').filter(|a| !a.is_empty()).collect();
         if names.len() > 1 && rest.iter().any(|a| ["--model", "-m", "--worktree", "-w"].contains(&a.as_str())) {
             return Err("mallee sub start: with several agents, name each one's model as agent:model; --worktree takes one (one branch each would be several worktrees: start them one by one)".into());
+        }
+        // Check every member's model and rule before starting any pane in a comparison.
+        if names.len() > 1 {
+            let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
+            for n in &names {
+                let (a, m) = n.split_once(':').unwrap_or((n, ""));
+                if !mux::AGENTS.contains(&a) { return Err(format!("mallee sub: no agent {a}")); }
+                if m.is_empty() {
+                    if crate::models::agent_has_never(&rules, a) {
+                        return Err(format!("mallee sub start: {a} has a \"never\" rule in models.toml; name a model with {a}:<model> (mallee agents {a})"));
+                    }
+                } else {
+                    let (resolved, _) = crate::agents::resolve_model_checked(a, m).map_err(|e| format!("mallee sub start: {e}"))?;
+                    crate::models::allow_with(&rules, a, &resolved).map_err(|e| format!("mallee sub start: {e}"))?;
+                }
+            }
         }
         // Refuse a conflicting set before starting any member. Hold the claim until
         // every pane has its name, not while waiting for agents to answer.

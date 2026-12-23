@@ -621,7 +621,9 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         }
         "mode" => s.take_mode(text("mode").ok_or("mode: no mode")?),
         "model" if s.koala_project.is_some() && s.home() && s.starting.is_none() && s.conv.is_none() => {
-            s.model = text("model").ok_or("model: no model")?.into();
+            let model = text("model").ok_or("model: no model")?;
+            crate::models::allow(&s.agent, model)?;
+            s.model = model.into();
             if let Some(effort) = text("effort") { s.effort = effort.into(); }
         }
         "model" => s.switch_model(text("model").ok_or("model: no model")?, text("effort")),

@@ -2830,6 +2830,7 @@ impl Session {
         let same = to == was_agent;
         let model = model.map(String::from).unwrap_or_else(|| if same { was_model.clone() } else { String::new() });
         let effort = effort.map(String::from).unwrap_or_else(|| if same { was_effort.clone() } else { String::new() });
+        if let Err(e) = crate::models::allow(&to, &model) { return self.note = e; }
         let h = match self.hand_next.take() {
             Some(mut h) => {
                 if self.before.last().is_some_and(|t| t.kind == "switch") {
@@ -2936,6 +2937,7 @@ impl Session {
             return self.note = format!("{} is at work: esc stops it, then switch", self.agent);
         }
         if let Some(s) = &self.starting { return self.note = format!("{} is starting: switch once it runs", s.agent); }
+        if let Err(e) = crate::models::allow(agent, model.unwrap_or("")) { return self.note = e; }
         let h = match self.hand_next.take() {
             // switched again before saying anything: the same conversation, another agent
             Some(mut h) => {
