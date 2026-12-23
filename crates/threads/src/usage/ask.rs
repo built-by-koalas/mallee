@@ -231,7 +231,10 @@ mod tests {
             assert_eq!(limits, Err(why), "{does}");
             assert!(begun.elapsed() < Duration::from_secs(4), "{does}: waits for nobody longer than it must");
         }
-        assert_eq!(ask("agy", Path::new("/src/shop/no-agy"), Path::new("/"), WITHIN).0, Err(Failed::NotInstalled));
+        let (dir, _) = stand_in("agy", "");
+        let (limits, _) = ask("agy", &dir.join("no-agy"), &dir, WITHIN);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(limits, Err(Failed::NotInstalled));
     }
     #[test]
     fn an_agy_that_would_take_the_words_for_a_message_is_not_asked() {
