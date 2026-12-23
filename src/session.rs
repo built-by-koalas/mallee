@@ -1671,10 +1671,8 @@ pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str, alone: bool) 
 /// had in hand before.
 pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &str), by: Option<&crate::switching::Held>) -> Result<(), NotSwitched> {
     let effort = if effort == was.1 { "" } else { effort };
-    let mut lines = agents::typed_switch(&t.agent, model, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
-    // (the effort alone)
-    let alone = model == was.0 && lines.len() > 1;
-    if alone { lines.remove(0); }
+    let alone = model == was.0 && !effort.is_empty();
+    let lines = agents::typed_switch(&t.agent, if alone { "" } else { model }, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
     mux::wait_started(&t.pane, || false).map_err(NotSwitched::Busy)?;
     // (an effort named right after a model waits for that one)
     let _input = mux::queued_input(&t.pane).map_err(NotSwitched::Failed)?;
@@ -3910,7 +3908,7 @@ impl Session {
     }
 
     /// The effort alone was chosen, for the agent thought to be on this `model`: the person can have set another in its own screen,
-    /// so none is typed. One on its way to it goes along; and codex takes both in one line.
+    /// so none is typed. One on its way to it goes along.
     pub fn switch_effort(&mut self, model: &str, effort: &str) {
         let alone = model == self.model;
         if (self.working() || self.told()) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, Some(effort)); }
