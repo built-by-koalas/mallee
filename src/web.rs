@@ -16,6 +16,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
 use std::time::{Duration, Instant};
 
+mod added;
 mod folders;
 mod words;
 use folders::Folders;
@@ -36,7 +37,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/opencode.png", "image/png", include_bytes!("../web/dist/opencode.png")),
     ("/pi.png", "image/png", include_bytes!("../web/dist/pi.png")),
 ];
-const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
+const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\n\
 X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
@@ -318,6 +319,8 @@ fn serve() -> Result<(), String> {
         Err(e) => { println!("{e}"); return Err(e); }
     };
     crate::switching::watch();
+    server.words.added.parts();
+    server.words.cleans();
     let asked = server.clone();
     std::thread::spawn(move || for s in own.incoming().flatten() {
         let server = asked.clone();
@@ -576,7 +579,38 @@ impl Server {
                     Err(e) => say(400, json!({"error": format!("Not a request: {e}")})),
                 }
             }
+            ("POST", "/api/file") => self.file(&stream, &mut r),
             _ => say(404, json!({"error": "There is no such thing."})),
+        }
+    }
+
+    /// Bytes for the box of a thread: the body is all of one file. A stop doesn't wait for them, so nothing of `acts` is held.
+    fn file(&self, socket: &TcpStream, r: &mut http::Request) -> std::io::Result<()> {
+        // (one that is refused before it was read isn't answered with 200: what still comes is then read away, see `send`)
+        let no = |status: u16, why: Value| http::reply(socket, status, HEADERS, &why);
+        if r.header("origin") != format!("http://{}", self.host) { return no(403, json!({"error": "Another page asked for this."})); }
+        if r.header("content-type") != "application/octet-stream" { return no(415, json!({"error": "Only the bytes of a file."})); }
+        if r.len == 0 { return no(400, refused("An empty file can't be added.", "unsupported")); }
+        let len = r.len as u64;
+        if len > added::BIG { return no(413, refused(&format!("Too big: at most {} MB.", added::BIG >> 20), "big")); }
+        if self.stopping.load(SeqCst) { return no(409, refused(STOPPED, "stream")); }
+        let (thread, name, window) = (http::unescape(r.header("x-mallee-thread")), http::unescape(r.header("x-mallee-name")), r.header("x-mallee-stream").to_owned());
+        // a thread that isn't there yet has only its box. Any other is the one this window has, and its agent can read what lies here
+        if thread != "new" {
+            let Some(stream) = self.streams.lock().unwrap().get(&window).cloned() else { return no(409, lost()) };
+            let its = stream.thread.lock().unwrap().clone();
+            if !its.is_some_and(|its| self.same(&its, &thread)) { return no(409, refused("That thread isn't open here any more.", "gone")); }
+            let told = stream.ask("here", json!({"thread": thread}), None, false);
+            if told.get("error").is_some() { return no(409, told); }
+        }
+        self.words.cleans();
+        let told = self.words.added.receive(&name, len, |to| r.body_into(to, added::SLOW)).and_then(|file| {
+            let may = |now: &str| if self.elsewhere(&thread, now, &window) { Err(refused("Another window has this thread now. The file wasn't kept.", "changed")) } else { Ok(()) };
+            self.words.adds(&thread, &file, &may).map(|()| file)
+        });
+        match told {
+            Ok(file) => http::reply(socket, 200, HEADERS, &json!({"result": file})),
+            Err(why) => no(409, why),
         }
     }
 
@@ -615,6 +649,10 @@ impl Server {
         // before it is kept anywhere: it stays the page's draft. (One that waits came through here as it was queued)
         if matches!(method, "say" | "queue" | "start" | "fork") && crate::slash::of_mallee(p["text"].as_str().unwrap_or("")) {
             return refused("That is a command of the terminal app.", "command");
+        }
+        let files = p["files"].as_array().is_some_and(|files| !files.is_empty());
+        if files && matches!(method, "say" | "queue" | "start" | "fork") && crate::slash::of_an_agent(p["text"].as_str().unwrap_or("")) {
+            return refused("A command goes without files. Nothing was sent.", "command");
         }
         // an old tab's must not come over what the one that has the thread has written since
         let may = |now: &str| if self.elsewhere(thread, now, &ask.stream) { Err(refused("Another window has this thread now. Nothing was kept or sent.", "changed")) } else { Ok(()) };
@@ -656,13 +694,14 @@ impl Server {
             "start" => {
                 // out of the box before it begins, and the new thread's before this is answered (`hear`)
                 let text = p["text"].as_str().unwrap_or("");
-                if text.trim().is_empty() { return refused("There are no words. Nothing was started.", "not_started"); }
+                if text.trim().is_empty() && !files { return refused("There are no words. Nothing was started.", "not_started"); }
                 match self.words.leaves("new", p, key, text, &ask.stream, &|_| Ok(())) {
                     Err(no) => return no,
                     // asked again, it goes on where it was and gives the thread that began: as long as that is known (`start::once`)
                     Ok(Some(unsure)) if !crate::config_file("phone-starts").join(key).exists() => return unsure,
                     Ok(_) => {}
                 }
+                params["text"] = match self.words.typed("new", key, text) { Ok(typed) => json!(typed), Err(no) => return no };
                 params["key"] = json!(key);
                 let mut told = stream.ask_for(method, params, None, true, rest(None));
                 // it says `maybe` where one can have begun
@@ -687,7 +726,7 @@ impl Server {
             }
             "say" => {
                 let text = p["text"].as_str().unwrap_or("");
-                if text.trim().is_empty() { return refused("There are no words. Nothing was sent.", "unsupported"); }
+                if text.trim().is_empty() && !files { return refused("There are no words. Nothing was sent.", "unsupported"); }
                 // kept before any of them is typed, with what came of it
                 let there = |now: &str| if self.streams.lock().unwrap().contains_key(&ask.stream) { may(now) } else { Err(lost()) };
                 match self.words.leaves(thread, p, key, text, &ask.stream, &there) {
@@ -695,8 +734,10 @@ impl Server {
                     Ok(Some(known)) => return known,
                     Ok(None) => {}
                 }
+                let typed = match self.words.typed(thread, key, text) { Ok(typed) => typed, Err(no) => return no };
+                params["text"] = json!(typed);
                 if !p["with"].is_null() && p["with"]["agent"] != p["from"]["agent"] {
-                    let told = self.hands_over(thread, p, key, text, &ask.stream, || stream.ask(method, params, None, false));
+                    let told = self.hands_over(thread, p, key, &typed, &ask.stream, || stream.ask(method, params, None, false));
                     let _ = self.words.heard(thread, key, &told, false);
                     return told;
                 }
@@ -715,10 +756,14 @@ impl Server {
                 let began = match crate::threads::forked(&crate::threads::web_forks(), key) {
                     Some(began) => began,
                     None => {
+                        let (typed, files) = match self.words.forks(thread, p, p["text"].as_str().unwrap_or("")) { Ok(all) => all, Err(no) => return no };
+                        params["text"] = json!(typed);
                         let told = stream.ask(method, params, None, false);
                         let Ok(fork) = serde_json::from_value::<crate::threads::Fork>(told["result"].clone()) else { return told };
                         // done here whatever becomes of the window, and answered once the new one has the words or keeps them for it
-                        crate::threads::fork_for(key, &fork, p["text"].as_str().unwrap_or(""))
+                        let began = crate::threads::fork_for(key, &fork, &typed);
+                        if began.is_ok() { let _ = self.words.went_with(thread, &files); }
+                        began
                     }
                 };
                 match began {
@@ -961,6 +1006,17 @@ fn ended(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// A turn that a person's files went with: they are told beside its words. None: it is told as it came.
+fn with_files(line: &str) -> Option<String> {
+    if !line.contains("):") { return None; }
+    let mut told: Value = serde_json::from_str(line).ok()?;
+    let turn = &mut told["turn"];
+    if !matches!(turn["kind"].as_str(), Some("asked" | "command")) { return None; }
+    let (text, files) = added::apart(turn["text"].as_str()?)?;
+    (turn["text"], turn["added"]) = (json!(text), json!(files));
+    Some(told.to_string())
+}
+
 /// All the child says, until it ends or nobody takes it.
 fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>) {
     let mut out = BufReader::new(out);
@@ -1020,7 +1076,8 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
                 }
                 told.to_string()
             }
-            (Some("home" | "reset" | "turn" | "state" | "note"), _) => line.trim_end().to_owned(),
+            (Some("turn"), _) => with_files(&line).unwrap_or_else(|| line.trim_end().to_owned()),
+            (Some("home" | "reset" | "state" | "note"), _) => line.trim_end().to_owned(),
             (None, Some(id)) => {
                 let Some(asked) = stream.asked.lock().unwrap().remove(&id) else { continue };
                 let mut answer: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -1527,6 +1584,63 @@ mod tests {
         let sent = passed("answer", &json!({"thread": "claude:c1", "question": {"request": "r1", "more": 1}, "n": [1], "prompt": true})).unwrap();
         assert_eq!((sent["question"].as_object().unwrap().len(), &sent["n"], sent.get("text"), sent.get("prompt")), (QUESTION.len(), &json!([1]), None, None));
         assert!(sent["question"].get("command").is_some_and(Value::is_null), "said to be missing");
+    }
+
+    #[test]
+    fn a_file_comes_up_only_from_the_page_itself_and_goes_out_nowhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // what is sent, and how it is answered
+        let sends = |request: String| {
+            let mut page = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (socket, _) = listener.accept().unwrap();
+            std::thread::scope(|s| {
+                s.spawn(|| { let _ = server.handle(socket); });
+                page.write_all(request.as_bytes()).unwrap();
+                page.shutdown(Shutdown::Write).unwrap();
+                let mut told = String::new();
+                let _ = page.read_to_string(&mut told);
+                let (head, body) = told.split_once("\r\n\r\n").unwrap();
+                (head.split(' ').nth(1).unwrap().parse::<u16>().unwrap(), serde_json::from_str::<Value>(body).unwrap_or_default(), body.to_owned())
+            })
+        };
+        let good = [("Host", "127.0.0.1:7447"), ("Origin", "http://127.0.0.1:7447"), ("X-Mallee-Key", "the key"), ("Content-Type", "application/octet-stream"),
+            ("X-Mallee-Thread", "new"), ("X-Mallee-Name", "texts%0A%2F.csv"), ("Content-Length", "9")];
+        let with = |name: &str, value: Option<&str>| {
+            let heads: String = good.iter().filter_map(|(n, v)| Some(format!("{n}: {}\r\n", if *n == name { value? } else { *v }))).collect();
+            sends(format!("POST /api/file HTTP/1.1\r\n{heads}\r\nkettle, 1"))
+        };
+        let lies = || std::fs::read_dir(dir.path().join("web-files")).map_or(0, |all| all.count());
+        for (name, value, status) in [("X-Mallee-Key", Some("no key"), 401), ("X-Mallee-Key", None, 401), ("Origin", Some("http://127.0.0.1:9999"), 403), ("Origin", None, 403), ("Host", Some("evil.example"), 403),
+            ("Content-Type", Some("text/plain"), 415), ("Content-Length", None, 400), ("Content-Length", Some("0"), 400), ("Content-Length", Some("20971521"), 413), ("X-Mallee-Thread", Some("claude%3Ac1"), 409),
+            // (it ends before all of it came)
+            ("Content-Length", Some("10"), 409)] {
+            assert_eq!(with(name, value).0, status, "{name} {value:?}");
+            assert_eq!(lies(), 0, "{name} {value:?}");
+        }
+        let (status, told, _) = with("", None);
+        let id = told["result"]["id"].as_str().unwrap().to_owned();
+        assert_eq!((status, &told["result"]), (200, &json!({"id": id, "name": "texts__.csv", "size": 9})));
+        let file = dir.path().join("web-files").join(format!("{id}.csv"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "kettle, 1");
+        for path in [format!("/api/file/{id}"), "/api/file".into(), format!("/web-files/{id}.csv"), format!("/{id}.csv")] {
+            assert!(!sends(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:7447\r\nX-Mallee-Key: the key\r\n\r\n")).2.contains("kettle"), "{path}");
+        }
+        // a command of an agent's own goes without
+        for (text, code) in [("/compact", "command"), (" /model opus", "command"), ("/copy-check", "stream")] {
+            let told = server.act(&Ask { stream: "one".into(), method: "say".into(), params: json!({"thread": "claude:c1", "target": {"machine": ""}, "text": text, "files": [id]}), key: None }, "press-one");
+            assert_eq!(told["code"], code, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_turn_is_told_with_its_files_beside_its_words() {
+        let line = |kind: &str, text: &str| json!({"event": "turn", "turn": {"n": 4, "kind": kind, "text": text}}).to_string();
+        let words = "[Image #1] Like this\n\nmug.png (3f0c9a41b27e):";
+        let told: Value = serde_json::from_str(&with_files(&line("asked", words)).unwrap()).unwrap();
+        assert_eq!(told["turn"], json!({"n": 4, "kind": "asked", "text": "Like this", "added": [{"id": "3f0c9a41b27e", "name": "mug.png"}]}));
+        for other in [line("said", words), line("asked", "Like this (one): two"), line("asked", "Like this")] { assert_eq!(with_files(&other), None); }
     }
 
     #[test]

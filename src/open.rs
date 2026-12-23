@@ -430,7 +430,7 @@ impl Home {
             "fork" if self.web => self.may_fork(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
-            "commands" | "names" if self.web => return self.to_open(s, method, p, id),
+            "commands" | "names" | "here" if self.web => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
     }
@@ -608,7 +608,7 @@ impl Home {
         if let Some(far) = &self.phone.far {
             if far.thread != thread && far.asked != thread { return Some(Err(Refusal::Gone)); }
             let machine = far.machine.clone();
-            if matches!(method, "commands" | "names") { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
+            if matches!(method, "commands" | "names" | "here") { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
             if !far.ready { return Some(Err(Refusal::Busy(format!("{machine} is not connected. Nothing was sent.")))); }
             return self.pass(&machine, method, p.clone(), id).err().map(Err);
         }
@@ -617,8 +617,10 @@ impl Home {
         if matches!(method, "review" | "fix") && let Some(machine) = o.elsewhere() {
             return Some(Err(Refusal::Unsupported(format!("Its changes are on {machine}. Open the thread there."))));
         }
-        if matches!(method, "commands" | "names") {
+        if matches!(method, "commands" | "names" | "here") {
             if let Some(machine) = o.elsewhere() { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
+            // (asked by `mallee web` itself, before it takes a file for it)
+            if method == "here" { return Some(Ok(json!(true))); }
             let agent = p["agent"].as_str().unwrap_or(&s.agent).to_owned();
             if method == "commands" && !mux::AGENTS.contains(&&*agent) { return Some(Err(Refusal::Unsupported("Mallee doesn't know that agent.".into()))); }
             let (commands, typed) = (method == "commands", p["typed"].as_str().unwrap_or("").to_owned());
@@ -1482,7 +1484,7 @@ mod tests {
         assert_eq!(ask(&mut home, &mut s, 9, "commands", json!({"thread": "claude:a", "agent": "sh"}))[0]["code"], "unsupported");
         // run on another machine from a pane here: what is installed here says nothing of it
         home.sample_elsewhere(&mut s);
-        for method in ["commands", "names"] { assert_eq!(ask(&mut home, &mut s, 9, method, json!({"thread": "claude:a"}))[0]["code"], "unsupported"); }
+        for method in ["commands", "names", "here"] { assert_eq!(ask(&mut home, &mut s, 9, method, json!({"thread": "claude:a"}))[0]["code"], "unsupported"); }
         home.web = false;
         let refused = ask(&mut home, &mut s, 3, "agents", json!({"thread": "claude:a"}));
         assert!(refused[0]["code"] == "unsupported" && refused[0]["error"].as_str().unwrap().contains("box"), "{refused:?}");

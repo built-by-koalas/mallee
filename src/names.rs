@@ -19,6 +19,7 @@ struct Listed { folder: String, at: Instant, files: Vec<String>, changed: HashSe
 struct Now {
     last: Option<Arc<Listed>>,
     /// one list is made at a time, however long git takes
+    // ponytail: a git that never ends leaves this window without names until it is opened again
     listing: bool,
     /// the last that was asked: whatever was asked before is of no more use
     asked: u64,

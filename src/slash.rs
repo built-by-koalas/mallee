@@ -43,6 +43,12 @@ pub const OWN: &[(&str, &str, bool, &str)] = &[
     ("stop", "end the agent and its subs, and leave mallee (mallee stop: every agent here)", true, ""),
 ];
 
+/// Whether the first word is a command some agent has itself, as far as mallee knows them.
+pub fn of_an_agent(text: &str) -> bool {
+    let first = text.split_whitespace().next().and_then(|word| word.strip_prefix('/'));
+    first.is_some_and(|name| crate::mux::AGENTS.iter().any(|agent| builtins(agent).iter().any(|own| own.0 == name) || native(agent).iter().any(|(_, names)| names.split(' ').any(|own| own == name))))
+}
+
 /// What main.rs's `place_command` does.
 pub const PLACE_COMMANDS: [&str; 7] = ["places", "go", "dash", "remove", "all", "next", "auto"];
 
