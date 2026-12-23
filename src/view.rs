@@ -5749,7 +5749,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     }
     app.composer_at.set(if inline { (queue.y, input.bottom()) } else { (top, bottom) });
     if let Some(field) = field {
-        draw_chips(app, frame, queue, first_chip);
+        draw_chips(app, frame, queue, first_chip, input.y);
         field.draw(app, frame, input, first, gap, quiet);
     } else {
         composer(app, frame, cx, py, cw, n);
@@ -5785,7 +5785,9 @@ fn composer_chips(app: &App) -> u16 {
     if app.overlay == Overlay::None { app.session.queue.len().min(2) as u16 + app.cut().map_or(0, |_| crate::cut::ROWS) } else { 0 }
 }
 
-fn draw_chips(app: &App, frame: &mut Frame, area: Rect, first: u16) {
+/// (never on the message's own rows, which begin at `until`: a low window has no room for all of them)
+fn draw_chips(app: &App, frame: &mut Frame, mut area: Rect, first: u16, until: u16) {
+    area.height = area.height.min(until.saturating_sub(area.y));
     if area.is_empty() { return; }
     let rows = app.cut_lines().into_iter().chain(chips(app).into_iter().enumerate().map(|(i, chip)| (chip, Some(Hit::Chip(i)))));
     for (y, (row, does)) in (area.y..area.bottom()).zip(rows.skip(first as usize)) {
@@ -5814,7 +5816,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
             if app.box_has_keys() { more.push("↑ to answer".into()); }
             head.push(Span::styled(more.iter().map(|m| format!(" · {m}")).collect::<String>(), grey()));
             put(frame, x + 2, top, w.saturating_sub(4), one_row(head, w.saturating_sub(4) as usize));
-            draw_chips(app, frame, Rect::new(x + 2, top + 1, w.saturating_sub(4), composer_chips(app)), 0);
+            draw_chips(app, frame, Rect::new(x + 2, top + 1, w.saturating_sub(4), composer_chips(app)), 0, py);
             prompt(app, frame, x + 2, py, w.saturating_sub(4), n);
             return top;
         }
@@ -5827,7 +5829,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
         None if app.layout.mode == crate::tui::Mode::Canvas => {}
         None => card(frame, x, top, w, height),
     }
-    draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0);
+    draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0, py);
     // a column of room inside the card on each side, so the icon and Send don't touch its edges
     prompt(app, frame, x + 1, py, w.saturating_sub(2), n);
     top
@@ -6214,7 +6216,7 @@ fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u1
         let py = footer.saturating_sub(gap + n);
         field.draw(app, frame, Rect::new(x, py, w, n), 0, gap, quiet);
         let top = py.saturating_sub(1 + composer_chips(app));
-        draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0);
+        draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0, py);
         top
     } else {
         let n = composer_rows(app, w, frame.area().height);

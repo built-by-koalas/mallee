@@ -1922,8 +1922,25 @@ fn of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay() {
         let after = screen(&mut app).join("\n");
         assert!(!after.contains("Closing the other one") && after.contains("Two agents have this conversation"), "{after}");
         assert_eq!((app.input.text.as_str(), app.session.pending.is_none()), ("go on", true));
-        // the choice over, the keys are the message's again
-        hear(&mut app, &tx, Msg::Switch(0, None, None));
+        // out of view (scrolled up) no key chooses or keeps: the first one only brings them back
+        for key in [KeyCode::Down, KeyCode::Enter] {
+            app.key(KeyCode::Down.into());
+            assert!(screen(&mut app).join("\n").contains("Enter keeps it"));
+            app.hits.borrow_mut().clear();
+            app.scroll = 5;
+            app.key(key.into());
+            let back = screen(&mut app).join("\n");
+            assert!(app.scroll == 0 && back.contains("↑↓ choose") && !back.contains("Closing the other one"), "{back}");
+        }
+        // a list open over the message has these keys
+        app.input.set("Look at @seeds");
+        *app.files.lock().unwrap() = vec!["seeds.txt".into()];
+        assert!(!app.menu().is_empty() && !app.cut_key(KeyCode::Down.into()));
+        app.input.set("go on");
+        assert!(app.cut_key(KeyCode::Down.into()));
+        // the choice over, or the agent in hand ended: the keys are the message's again
+        hear(&mut app, &tx, Msg::Ended(0, String::new()));
+        assert!(app.session.cut.is_none() && !app.cut_key(enter) && app.input.text == "go on");
         assert!(!screen(&mut app).join("\n").contains("Two agents have this conversation"));
     });
 }

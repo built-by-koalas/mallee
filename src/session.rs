@@ -2791,6 +2791,8 @@ impl Session {
                     self.ended = Some(std::mem::take(&mut t.pane)).filter(|p| !p.is_empty());
                     self.state = WindowState::default();
                 }
+                // (one of two that has ended leaves nothing to choose)
+                self.cut = None;
                 // it is not at work: it is gone; what it last said is why
                 if self.stopped.is_none() || self.busy {
                     let not = if self.switch.take().is_some_and(|s| s.at == crate::switching::At::Waits) { "Not switched: " } else { "" };
