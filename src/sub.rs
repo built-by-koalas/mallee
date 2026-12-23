@@ -1795,10 +1795,10 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
 }
 
 fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply, asked: asks::Asked) -> Result<String, String> {
-    let who = Who::of_command();
     p.current(&mux::all_panes())?;
     if let Some(request) = request {
         if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
+        let who = Who::of_command();
         mux::reach(&p.id)?;
         let dir = std::path::PathBuf::from(&p.stream);
         let before = mux::tagged(&p.id, "moved_on");
@@ -1813,7 +1813,6 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
     }
     if !p.stream.is_empty() { return Err("Check the agent’s current request.".into()); }
     asks::reply_for(&p.id, &p.agent, a, &reply, asked)?;
-    who.went(&p.id);
     // a task held back while it asked goes in now, once it is ready for it
     let pending = tag(&p.id, "pending");
     if !pending.is_empty() {

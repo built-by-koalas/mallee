@@ -2053,6 +2053,58 @@ mod tests {
         });
     }
 
+    /// The stop looks for ten seconds who works. What a person allows in that time is theirs: no key breaks it off.
+    #[test]
+    fn an_agent_answered_while_all_are_being_stopped_goes_on() {
+        apart("an_agent_answered_while_all_are_being_stopped_goes_on", || {
+            let rule = "─".repeat(40);
+            let working = format!("⏺ Sleeping\r\n✻ Coalescing… (3s)\r\n{rule}\r\n❯ \r\n{rule}\r\n  esc to interrupt\r\n");
+            const NAMES: [&str; 3] = ["thread", "board", "deaf"];
+            let all = NAMES.map(|name| { let p = resting(name, ""); tag(&p.id, "name", name); p });
+            let draw = |p: &Pane, state: &str, screen: &str| {
+                let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+                std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}")).unwrap();
+                tag(&p.id, "state", state);
+            };
+            let [thread, board, deaf] = &all;
+            for p in [thread, board] { draw(p, "asks", "Which test suite?\r\n❯ 1. Unit\r\n  2. Integration\r\nEnter to select · ↑/↓ to navigate · Esc to cancel\r\n"); }
+            // (at work all the time, so that the stop goes on looking)
+            draw(deaf, "busy", &working);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let halt = crate::halt::begin(crate::halt::EVERYWHERE).unwrap();
+            let (answered, stood) = std::thread::scope(|s| {
+                let stops = s.spawn(|| crate::halt::stop_work(&halt));
+                for (p, name) in [(thread, "thread"), (board, "board")] {
+                    let (draw, working) = (&draw, &working);
+                    s.spawn(move || for _ in 0..1000 {
+                        if !typed(name).is_empty() { return draw(p, "busy", working); }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    });
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let one = || crate::asks::Reply::Choices(vec![1]);
+                let asks = |p: &Pane| crate::asks::on_pane(&p.id, "claude", &capture(&p.id)).unwrap();
+                // its thread, in the terminal; the dashboard and the Inbox send theirs as the second does
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut session = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *session.target.lock().unwrap() = crate::session::Target {
+                    pane: thread.id.clone(), agent: "claude".into(), conversation: "t1".into(), observing: Some((thread.pid, "t1".into())), ..Default::default()
+                };
+                session.state.asks = Some(asks(thread));
+                session.answer(one(), None);
+                let second = crate::asks::reply(&board.id, "claude", &asks(board), &one());
+                let first = session.rx.iter().find_map(|m| if let crate::session::Msg::Answered(_, _, said) = m { Some(said) } else { None });
+                ((first, second), stops.join().unwrap())
+            });
+            let free = [thread, board, deaf].map(|p| !crate::acts::held(&p.id));
+            let keys = NAMES.map(typed);
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(answered, (Some(Ok(Some(1))), Ok(())));
+            assert_eq!((keys[0].as_str(), keys[1].as_str(), keys[2].is_empty()), ("1", "1", false), "the answer alone, and the stop did go on: {keys:?}");
+            assert_eq!(free, [true, true, false], "{stood:?}");
+        });
+    }
+
     /// Its box: it shows the words typed there until their Enter.
     fn takes_them(p: &Pane, name: &'static str) {
         let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();

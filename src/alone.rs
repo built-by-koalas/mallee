@@ -1003,8 +1003,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     // an older Mallee gave out ids that a second question in the same words shares
                     let prompt = asks::pane_prompt(id, &win.agent, &a).ok_or("Cannot verify this question. Answer it in Terminal.")?;
                     if asks::exact_id(&prompt, &a) != *expected { return Err(CHANGED.into()); }
-                    asks::reply_locked(input, id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None)?;
-                    who.went(id);
+                    asks::reply_locked(input, id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None, who)?;
                     Ok(format!("Answered {} in {name}", win.agent))
                 }
                 ("inbox-tell", [agent, words]) if *agent == win.agent => {
@@ -1030,10 +1029,8 @@ pub fn run(args: &[String]) -> Result<String, String> {
         "answer" => {
             let n = more.first().and_then(|n| n.parse().ok()).ok_or(USAGE)?;
             let p = pane()?;
-            let who = crate::halt::asked(&p.id)?;
-            crate::asks::answer(&p.id, &p.agent, n)?;
-            who.went(&p.id);
-            Ok(format!("answered {n} in {name}"))
+            crate::halt::asked(&p.id)?;
+            crate::asks::answer(&p.id, &p.agent, n).map(|_| format!("answered {n} in {name}"))
         }
         "tell" => {
             let p = pane()?;

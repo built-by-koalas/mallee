@@ -622,18 +622,24 @@ pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<
 pub(crate) type Asked<'a> = Option<&'a dyn Fn() -> bool>;
 
 pub(crate) fn reply_for(pane: &str, agent: &str, expected: &Asks, reply: &Reply, asked: Asked) -> Result<(), String> {
+    // (as of now: waiting for the pane takes time, and a stop pressed meanwhile is the later word)
+    let who = crate::halt::Who::of_command();
     // The next tab can appear while the last answer still waits for its redraw.
     let before = permission(pane);
     let input = crate::mux::queued_input(pane)?;
     if permission(pane) != before { return Err(crate::sub::CHANGED.into()); }
-    reply_locked(input, pane, agent, expected, reply, None, asked)
+    reply_locked(input, pane, agent, expected, reply, None, asked, who)
 }
 
 /// With the pane's input lock, given back as soon as the answer is out: from then on `tried` holds this question, and no other.
-pub(crate) fn reply_locked(input: std::fs::File, pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>, asked: Asked) -> Result<(), String> {
+/// `who` answers, and when: the one a person answers goes on, whatever else is stopped.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reply_locked(input: std::fs::File, pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>, asked: Asked, who: crate::halt::Who) -> Result<(), String> {
     let before = crate::mux::tagged(pane, "tried");
     let said = reply_under(pane, agent, expected, reply, request, asked);
     let was = crate::mux::tagged(pane, "tried");
+    // (before a stop that still looks for agents at work gets the lock, and breaks off what was just allowed)
+    if said.is_ok() { who.went(pane); }
     drop(input);
     // (one that pressed nothing has nothing to look for)
     if was != before { look_gone(pane, agent, &was); }
