@@ -2661,6 +2661,7 @@ while True:
         t.expect("Manage permissions")
         t.click("Back to Mallee")
         t.expect("Answer in Terminal")
+        time.sleep(1)  # (a choice counts once the question has stood there for 0.7 s)
         t.click("Reconnect extension")
         # (there a moment before anything is in it)
         chosen = lambda: (repo / "selected").exists() and (repo / "selected").read_text()
