@@ -542,6 +542,35 @@ fn a_draft_for_a_thread_with_no_id_yet_stays_with_it() {
 }
 
 #[test]
+fn words_come_back_also_from_a_thread_left_before_its_conversation_was_known() {
+    alone("killed::words_come_back_also_from_a_thread_left_before_its_conversation_was_known", || {
+        for known in [false, true] {
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            app.input.set("half a message");
+            assert!(app.leave_thread() && app.input.text.is_empty());
+            // a sub's thread in front, for a moment or longer
+            let goes = |app: &mut App, pane: &str, conversation: &str| {
+                let mut t = app.session.target.lock().unwrap();
+                (t.pane, t.conversation) = (pane.into(), conversation.into());
+            };
+            goes(&mut app, "the sub's pane", if known { "c2" } else { "" });
+            app.put_words_back();
+            assert!(app.input.text.is_empty());
+            assert!(app.leave_thread());
+            goes(&mut app, PANE, "c1");
+            app.put_words_back();
+            assert_eq!(app.input.text, "half a message", "{known}: {}", app.session.note);
+            // once only
+            app.put_words_back();
+            assert_eq!(app.input.text, "half a message");
+            app.input.clear();
+            app.keep_yours().unwrap();
+        }
+    });
+}
+
+#[test]
 fn what_is_kept_of_an_agent_not_known_or_dead_is_offered() {
     alone("killed::what_is_kept_of_an_agent_not_known_or_dead_is_offered", || {
         let typed = |app: &mut App| {
@@ -772,8 +801,12 @@ fn a_thread_that_is_refused_leaves_what_was_written_in_the_field() {
         let mut app = open("c1", PANE);
         let conv = Conversation { agent: "claude", id: "c9".into(), cwd: here, ..Default::default() };
         app.session.heads = vec![head(conv, &[])];
+        app.put_words_back();
         app.input.set("one");
+        // (as words put back and not touched since)
+        app.put_back = Some(app.input.clone());
         app.take_up("c9", false);
+        app.put_words_back();
         for name in ["a", "b"] { tmux(&["kill-session", "-t", name]); }
         assert!(app.session.note.contains("ambiguous"), "{}", app.session.note);
         assert_eq!((app.input.text.as_str(), app.session.target().conversation.as_str()), ("one", "c1"));
