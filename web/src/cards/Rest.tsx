@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { lettersOn } from "../letters.ts";
 import type { Link } from "../link.ts";
 import type { OpenState, Target, ThreadId } from "../wire.ts";
-import { answered, begun, comments, doubt, doubted, going, keep, linesOf, MOST, onto, takesUp, went, type Comments } from "./comments.ts";
+import { answered, begun, comments, doubt, flies as goesNow, going, hears, keep, linesOf, looked, MOST, named, onto, pressed, takesUp, went, type Comments } from "./comments.ts";
 import { Exact } from "./Exact.tsx";
 import { Lines } from "./Lines.tsx";
 import { waits, type Given } from "./plan.ts";
@@ -20,7 +20,6 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
   const [round, setRound] = useState(0);
   const [, setDrawn] = useState(0);
   const again = (): void => setRound((n) => n + 1);
-  const [flies, setFlies] = useState(false);
   /** Something went for this version: its agent takes it up. */
   const [gone, setGone] = useState<string | undefined>(undefined);
   /** Why nothing went. */
@@ -29,7 +28,10 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
   const held = useRef(false);
   const card = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  /** Look again was pressed: it is read. Then its button goes. */
+  const reads = useRef(false);
   const looks = useRef(false);
+  useEffect(() => hears(() => setDrawn((n) => n + 1)), []);
 
   // Each change of its state can be one of the plan.
   useEffect(() => {
@@ -45,7 +47,9 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
   const goes = on ? going(on, lines) : [];
   const says = goes.length > 0;
   /** Something may have gone. Then it isn't offered again before the person looked. */
-  const unsure = flies || !plan ? undefined : doubt(thread, plan.version);
+  const its = plan && doubt(thread, plan.version);
+  const flies = goesNow(its);
+  const unsure = flies ? undefined : its;
   // Its Start is the Yes to a plan: the same rule as where it is asked about.
   const { body, send, seen, early, counts } = useSeen(`${plan?.version} ${says} ${unsure !== undefined}`, up, plan !== undefined);
   // The button that was pressed to look goes: the keyboard goes on at the plan's beginning, or where the plan was.
@@ -68,38 +72,39 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
     held.current = false;
     if (flies || !up || !counts(repeat, !says)) return;
     if (line !== undefined && begun(on, line).trim() !== (on.made.find((m) => m.at === line)?.words ?? "")) return setNote("Nothing was sent: a comment is still being written. Press Comment, or put it aside.");
-    setFlies(true);
     setNote(undefined);
     // (until its answer is there, also for who looks at another thread meanwhile, or loads the page again)
     const key = crypto.randomUUID();
-    doubted(thread, { version, says: UNSURE, key });
+    pressed(thread, { version, says: UNSURE, key });
     const told = says ? await ask("plan_comment", { thread, target, version, comments: goes }, key) : await ask("plan_start", { thread, target, version }, key);
     const maybe = "error" in told && told.code === "maybe";
-    const its = answered(key, maybe ? { says: `${UNSURE} ${told.error}` } : { went: !("error" in told) }) ?? thread;
-    setFlies(false);
+    if (!("error" in told)) setGone(version);
+    answered(key, maybe ? { says: `${UNSURE} ${told.error}` } : { went: !("error" in told) });
     if ("error" in told) {
       if (!maybe) setNote(told.error);
       return again();
     }
-    const now = comments(its);
-    if (says && now) keep(its, went(now, goes));
-    setGone(version);
+    const now = comments(named(thread));
+    if (says && now) keep(named(thread), went(now, goes));
     // The button goes, and the keyboard with it, where it is still there. Who writes somewhere else by now keeps it.
     const has = document.activeElement;
     if (card.current && (has === document.body || card.current.contains(has))) document.querySelector<HTMLElement>(".main h1")?.focus();
   };
   // The plan that was looked at stands until it is known how it is now.
   const looksAgain = async (): Promise<void> => {
+    if (!unsure || reads.current) return;
+    reads.current = true;
     const told = await ask("plan", { thread });
+    reads.current = false;
     if ("error" in told) return;
     looks.current = true;
-    doubted(thread);
+    looked(thread, unsure);
     setNote(undefined);
     setRead(told.result);
   };
   return (
     <section class="q" ref={card} aria-labelledby={NAME}>
-      {(unsure ?? note) !== undefined && <p class="q-noted" role="alert"><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={unsure ?? note ?? ""} /></span></p>}
+      {(unsure?.says ?? note) !== undefined && <p class="q-noted" role="alert"><span class="glyph asks" aria-hidden="true">◆</span><span><Exact of={unsure?.says ?? note ?? ""} /></span></p>}
       <div class="q-body" ref={body}>
         <h2 id={NAME} ref={heading} tabIndex={-1}><Exact of={state.agent} />’s plan</h2>
         <Lines key={version} lines={lines} of={on} can={!flies} at={line} setAt={(at) => { setNote(undefined); setWrites(at === undefined ? undefined : { version, at }); }} change={change} />

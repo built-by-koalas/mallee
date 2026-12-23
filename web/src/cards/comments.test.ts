@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answered, aside, begun, doubt, doubted, going, linesOf, makes, margin, MOST, onto, readDoubts, readKept, renamed, room, takesOut, takesUp, types, went, type Comments } from "./comments.ts";
+import { answered, aside, begun, doubt, flies, going, hears, linesOf, looked, makes, margin, MOST, named, onto, pressed, readDoubts, readKept, renamed, room, takesOut, takesUp, types, went, type Comments } from "./comments.ts";
 
 const step = (n: number, line: string) => ({ n, line, text: line.slice(3) });
 const PLAN = "## Beds\n\n1. Dig\n2. Water\n```\n1. Dig\n```\n- By hand\n2. Water";
@@ -64,15 +64,33 @@ test("what is kept of a press nobody knows of is read again, and what is none is
 });
 
 test("what became of a press is known under the name its thread has by then, and the plan isn't offered again at once", () => {
-  doubted("was", { version: "v1", says: "Nobody knows", key: "k" });
+  pressed("was", { version: "v1", says: "Nobody knows", key: "k" });
   renamed("was", "is");
-  assert.deepEqual([doubt("was", "v1"), doubt("is", "v1")], [undefined, "Nobody knows"]);
-  assert.equal(answered("another", { went: true }), undefined);
-  assert.equal(answered("k", { went: true }), "is");
+  assert.deepEqual([named("was"), doubt("was", "v1"), doubt("is", "v1")?.says, flies(doubt("is", "v1"))], ["is", undefined, "Nobody knows", true]);
+  answered("another", { went: true });
+  answered("k", { went: true });
   assert.deepEqual([doubt("is", "v1"), takesUp("is", "v1"), takesUp("is", "v2"), takesUp("was", "v1")], [undefined, true, false, false]);
-  doubted("no", { version: "v1", says: "Nobody knows", key: "n" });
+  pressed("no", { version: "v1", says: "Nobody knows", key: "n" });
   answered("n", { went: false });
-  assert.equal(takesUp("no", "v1"), false, "a refusal is offered again");
+  assert.deepEqual([doubt("no", "v1"), takesUp("no", "v1")], [undefined, false], "a refusal is offered again");
+});
+
+test("to look again clears what was looked at: no press made since, and none that is still on its way", () => {
+  const first = { version: "v1", says: "Nobody knows", key: "1" };
+  let heard = 0;
+  const deaf = hears(() => heard++);
+  pressed("a", first);
+  looked("a", first);
+  assert.equal(flies(doubt("a", "v1")), true, "still on its way");
+  answered("1", { says: "Nobody knows whether" });
+  assert.deepEqual([doubt("a", "v1")?.says, flies(doubt("a", "v1")), heard], ["Nobody knows whether", false, 2]);
+  looked("a", first);
+  assert.equal(doubt("a", "v1"), undefined);
+  pressed("a", { ...first, key: "2" });
+  answered("2", { says: "Nor of this" });
+  looked("a", first); // a second read, come late
+  assert.equal(doubt("a", "v1")?.says, "Nor of this");
+  deaf();
 });
 
 test("what the browser kept is taken only where it is comments", () => {

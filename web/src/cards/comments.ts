@@ -140,33 +140,56 @@ export function readDoubts(text: string | undefined): Map<ThreadId, Doubt> {
   }
 }
 const doubts = readDoubts(session.get(DOUBTS));
-export const doubt = (thread: ThreadId, version: string): string | undefined => { const its = doubts.get(thread); return its?.version === version ? its.says : undefined; };
-/** Without `its`: it is known, or the person looked. */
-export function doubted(thread: ThreadId, its?: Doubt): void {
+/** The presses this window still waits for: one of them is no doubt yet. */
+const flying = new Set<string>();
+export const flies = (its: Doubt | undefined): boolean => its?.key !== undefined && flying.has(its.key);
+const ears = new Set<() => void>();
+/** Told whenever something of a press at a plan at rest is known, wherever it was made. */
+export function hears(ear: () => void): () => void {
+  ears.add(ear);
+  return () => void ears.delete(ear);
+}
+export const doubt = (thread: ThreadId, version: string): Doubt | undefined => { const its = doubts.get(thread); return its?.version === version ? its : undefined; };
+function put(thread: ThreadId, its?: Doubt): void {
   if (its) doubts.set(thread, its);
   else doubts.delete(thread);
   session.set(DOUBTS, JSON.stringify([...doubts]));
+  for (const ear of [...ears]) ear();
 }
-
+/** It is pressed, and goes. */
+export function pressed(thread: ThreadId, its: Doubt & { key: string }): void {
+  flying.add(its.key);
+  put(thread, its);
+}
+/** The person looked again: at `its`, and at no press made since, nor at one that is still on its way. */
+export function looked(thread: ThreadId, its: Doubt): void {
+  const now = doubts.get(thread);
+  if (now && now.version === its.version && now.key === its.key && !flies(now)) put(thread);
+}
 /** What became of a press, under the name its thread has now: `says` where nobody knows, `went` where it did. */
-export function answered(key: string, of: { says: string } | { went: boolean }): ThreadId | undefined {
+export function answered(key: string, of: { says: string } | { went: boolean }): void {
+  flying.delete(key);
   const [thread, its] = [...doubts].find(([, d]) => d.key === key) ?? [];
-  if (thread === undefined || !its) return undefined;
-  doubted(thread, "says" in of ? { ...its, says: of.says } : undefined);
+  if (thread === undefined || !its) return;
   if ("went" in of && of.went) taken.set(thread, { version: its.version, until: Date.now() + TAKES });
-  return thread;
+  put(thread, "says" in of ? { ...its, says: of.says } : undefined);
 }
 /** Its agent takes it up: so long the same plan isn't offered again, also to who comes back before that is seen. */
 const TAKES = 4000;
 const taken = new Map<ThreadId, { version: string; until: number }>();
 export const takesUp = (thread: ThreadId, version: string): boolean => { const its = taken.get(thread); return its?.version === version && Date.now() < its.until; };
 
+const names = new Map<ThreadId, ThreadId>();
+/** What a thread is called by now, for an answer that comes after its agent named it. */
+export const named = (thread: ThreadId): ThreadId => names.get(thread) ?? thread;
+
 /** Its agent named the conversation. */
 export function renamed(was: ThreadId, thread: ThreadId): void {
+  if (was !== thread) names.set(was, thread);
   const its = doubts.get(was);
   if (its && was !== thread) {
-    doubted(was);
-    doubted(thread, its);
+    put(was);
+    put(thread, its);
   }
   const up = taken.get(was);
   if (up && was !== thread) taken.set(thread, up);

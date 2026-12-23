@@ -10,7 +10,7 @@ import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, only
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
 import { ours, spoken, title, who } from "./aloud.ts";
-import { begun, comments, going, keep, linesOf, MOST, onto, renamed, went, type Comments } from "./comments.ts";
+import { begun, comments, going, keep, linesOf, MOST, named, onto, renamed, went, type Comments } from "./comments.ts";
 import { Exact } from "./Exact.tsx";
 import { Lines } from "./Lines.tsx";
 import { planFor, type Given } from "./plan.ts";
@@ -260,8 +260,8 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
     const key = crypto.randomUUID();
     change(thread, () => flies(mine, key));
     void ask("plan_comment", { thread, target: state.target, version, comments: goes }, key).then((was) => {
-      const now = comments(thread);
-      if (!("error" in was) && now) keep(thread, went(now, goes));
+      const now = comments(named(thread));
+      if (!("error" in was) && now) keep(named(thread), went(now, goes));
       const says = goes.map((c) => c.words).join(" · ");
       settle(key, (then) => settles(then, key, was, says));
       if (!("error" in was)) inbox?.sent(says, true);
