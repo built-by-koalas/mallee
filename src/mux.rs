@@ -1407,10 +1407,17 @@ mod tests {
             let asks = serde_json::json!({"timestamp": crate::types::rfc3339(crate::session::now()), "type": "user", "message": {"role": "user", "content": "Go on"}});
             std::fs::write(&file, format!("{entry}{asks}\n")).unwrap();
             let works = crate::acts::may_ask(&p);
+            // the report that waited goes, once that turn is over
+            tag(&p.id, "state", "done");
+            untag(&p.id, "acted");
+            draws_words(&p, "gate", 3);
+            let after = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
+            let once = typed("gate").matches("WORDS").count();
             let _ = tmux::run(&["kill-server"]);
             assert!(asked.as_ref().is_err_and(|e| e.contains("limit reached, end not known")), "{asked:?}");
             assert!(report.as_ref().is_err_and(|e| e.contains("At its limit")), "{report:?}");
             assert_eq!((nothing.as_str(), works), ("", Ok(())));
+            assert_eq!((after, once), (Ok(()), 1));
         });
     }
 
