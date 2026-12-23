@@ -1450,7 +1450,7 @@ pub(crate) fn codex_locked(screen: &str) -> bool {
 pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
     if mux::alive(pane) { return Ok(()); }
     let said = mux::capture(pane);
-    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("it gave no reason");
     mux::close(pane);
     Err(format!("{agent} ended as it started: {last}"))
 }
@@ -1613,6 +1613,10 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, same_model: boo
             // (the model may be there, and the effort not)
             .map_err(|e| if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) })?;
     }
+    // (taken, and no question about it: whoever opens the thread next, or starts the agent again, goes by the pane's own mark)
+    // ponytail: one refused without a question is marked all the same; each agent's own answer to it, once those are known
+    thread::sleep(Duration::from_millis(300));
+    if !asks::may_ask(&t.agent, &mux::capture(&t.pane)) { crate::switching::names(&t.pane, model, effort, None); }
     Ok(())
 }
 

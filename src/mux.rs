@@ -2262,17 +2262,20 @@ esac
             std::fs::write(dir.join("claude.py"), r#"
 import os, sys, tty
 tty.setraw(0)
-box = b""
+box, asks = b"", False
 def draw():
     rule = "─" * 40
+    if asks: return os.write(1, ("\x1b[2J\x1b[H%s\r\n Switch the model?\r\n\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Enter to confirm · Esc to cancel" % rule).encode())
     os.write(1, ("\x1b[2J\x1b[H⏺ Done.\r\n%s\r\n❯ %s\r\n%s\r\n  ⏸ manual mode on" % (rule, box.decode(errors="ignore"), rule)).encode())
 draw()
 while True:
     got = os.read(0, 4096)
     if not got: break
+    if asks: asks, got = False, b""
     box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
     while b"\r" in box:
         line, box = box.split(b"\r", 1)
+        asks = b"shop-asks" in line
         with open("lines", "ab") as f: f.write(line + b"\n")
     draw()
 "#).unwrap();
@@ -2300,12 +2303,16 @@ while True:
                 runs.join().unwrap();
             }
             let last = switching::read(&pane).unwrap().map(|s| (s.id, s.at));
+            // the pane says what it runs on once that was typed, not while it waits, nor where the agent asks about it
+            let marks = || (tagged(&pane, "model"), tagged(&pane, "effort"));
+            let held = marks();
             // right behind a message of this very process, before the agent shows any work: a model waits, however often it is
             // looked at, and another agent is refused, for that one never waits
             crate::acts::mark(&pane, crate::acts::Act::Began);
             let behind = switching::choose(&pane, chosen("m".into(), "haiku", "", ("opus", "high"))).unwrap().is_none();
             for _ in 0..3 { switching::carry_with(&pane, |_, _, _| None).unwrap(); }
             let behind = (behind, switching::read(&pane).unwrap().map(|s| (s.id, s.at)));
+            let waiting = marks();
             switching::take_back(&pane, "m").unwrap();
             let handed = switching::choose(&pane, Switch { agent: "codex".into(), ..chosen("a".into(), "", "", ("opus", "high")) }).err();
             later();
@@ -2314,6 +2321,16 @@ while True:
             later();
             // from the browser both are typed, though it thinks that this one runs already
             switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("opus", "low")) }).unwrap().unwrap().run();
+            let both = marks();
+            later();
+            switching::choose(&pane, chosen("q".into(), "claude-shop-asks", "", ("opus", "low"))).unwrap().unwrap().run();
+            let asked = (capture(&pane).contains("Switch the model?"), marks());
+            tmux::run(&["send-keys", "-t", &pane, "Escape"]).unwrap();
+            for _ in 0..250 {
+                if capture(&pane).contains("manual mode on") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            later();
             tag(&pane, "state", "busy");
             let waits = ["w1", "w2"].map(|id| switching::choose(&pane, chosen(id.into(), "haiku", "", ("opus", "low"))).unwrap().is_none());
             let other = switching::take_back(&pane, "w1").is_err();
@@ -2354,7 +2371,10 @@ while True:
             let _ = tmux::run(&["kill-server"]);
             let mut said: Vec<String> = (0..5).flat_map(|n| [format!("/model claude-shop-{n}"), format!("words{n}")]).collect();
             said.push("/effort low".into());
-            said.extend(["/model opus".into(), "/effort low".into()]);
+            said.extend(["/model opus".into(), "/effort low".into(), "/model claude-shop-asks".into()]);
+            let mark = |model: &str, effort: &str| (model.to_string(), effort.to_string());
+            assert_eq!((held, waiting), (mark("claude-shop-4", "high"), mark("claude-shop-4", "high")));
+            assert_eq!((both, asked), (mark("opus", "low"), (true, mark("opus", "low"))));
             assert_eq!(lines.lines().collect::<Vec<_>>(), said);
             assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));
             assert_eq!((waits, other, back), ([true; 2], true, true));
@@ -2634,6 +2654,25 @@ while True:
             assert!(matches!(far, Some(crate::session::NotSwitched::Unsupported(_))), "{far:?}");
             assert!(matches!(streamed, Some(crate::session::NotSwitched::Unsupported(_))), "{streamed:?}");
             assert_eq!(typed, Some((At::Failed, Some(Why::Maybe))));
+        });
+    }
+
+    /// Why an agent ended as it started is what it said last itself, not the line tmux puts under that.
+    #[test]
+    fn an_agent_that_ends_as_it_starts_gives_its_own_reason() {
+        apart("an_agent_that_ends_as_it_starts_gives_its_own_reason", || {
+            let ends = |name: &str, does: &str| {
+                let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, "sleep 60"]).unwrap().trim().to_string();
+                tmux::run(&["set-option", "-p", "-t", &pane, "remain-on-exit", "on"]).unwrap();
+                tmux::run(&["respawn-pane", "-k", "-t", &pane, does]).unwrap();
+                for _ in 0..250 { if !alive(&pane) { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+                (crate::session::check_started(&pane, "codex"), there(&pane))
+            };
+            let _keep = shown("keep", "codex", "here");
+            let (says, silent) = (ends("says", "echo 'Error: that model is not to be had'; exit 1"), ends("silent", "exit 1"));
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(says, (Err("codex ended as it started: Error: that model is not to be had".into()), false));
+            assert_eq!(silent, (Err("codex ended as it started: it gave no reason".into()), false));
         });
     }
 
