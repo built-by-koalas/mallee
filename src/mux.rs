@@ -2102,6 +2102,26 @@ esac
         pane
     }
 
+    /// A pi without hooks says that it works by its spinner alone, also under a notice whose rules are as wide as its box's.
+    /// A switch waits for it; a person's own words go into its turn, as pi takes them.
+    #[test]
+    fn a_pi_at_work_under_a_notice_is_at_work_and_takes_a_persons_words() {
+        apart("a_pi_at_work_under_a_notice_is_at_work_and_takes_a_persons_words", || {
+            let rule = "─".repeat(40);
+            let notice = format!("\x1b[33m{rule}\x1b[39m\n Update Available\n\x1b[33m{rule}\x1b[39m");
+            let screen = |over: &str| format!("{notice}\n\n{over}\n\x1b[34m{rule}\x1b[39m\n \n\x1b[34m{rule}\x1b[39m\n0.0%/1.0M (auto)   a model");
+            let (works, rests) = (shown("works", "pi", &screen("⠹ Working ~s")), shown("rests", "pi", &screen("Done.")));
+            let of = |id: &str| {
+                let p = all_panes().into_iter().find(|p| p.id == id).unwrap();
+                (crate::acts::draws_work(&p), crate::acts::at_rest(&p).is_err(), crate::acts::takes_a_persons(&p))
+            };
+            let (works, rests) = (of(&works), of(&rests));
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(works, (true, true, Ok(false)));
+            assert_eq!(rests, (false, false, Ok(false)));
+        });
+    }
+
     /// Closed for another in its place, an agent takes with it what is written in its own box and seen by nobody here.
     #[test]
     fn an_agent_is_closed_for_another_only_with_nothing_to_lose() {
