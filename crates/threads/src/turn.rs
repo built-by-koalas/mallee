@@ -172,3 +172,52 @@ pub fn rfc3339(secs: i64) -> String {
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
+
+/// How far the clock here is from UTC at that time, in seconds: a day or a limit's end on the other side of a change to
+/// summer time has another offset than now. `date` is asked, for std doesn't say.
+pub fn offset(at: i64) -> i64 {
+    static ASKED: std::sync::Mutex<Option<std::collections::HashMap<i64, i64>>> = std::sync::Mutex::new(None);
+    // (clocks change on a quarter of an hour, never within one)
+    *ASKED.lock().unwrap().get_or_insert_default().entry(at.div_euclid(900)).or_insert_with(|| {
+        let mut date = std::process::Command::new("date");
+        if cfg!(target_os = "linux") { date.arg("-d").arg(format!("@{at}")) } else { date.arg("-r").arg(at.to_string()) };
+        date.arg("+%z").output().ok().and_then(|o| zone(String::from_utf8_lossy(&o.stdout).trim())).unwrap_or(0)
+    })
+}
+
+/// "+0530" in seconds.
+fn zone(said: &str) -> Option<i64> {
+    let (sign, digits) = said.split_at_checked(1)?;
+    let n: i64 = digits.parse().ok().filter(|_| digits.len() == 4)?;
+    let secs = (n / 100 * 60 + n % 100) * 60;
+    match sign { "+" => Some(secs), "-" => Some(-secs), _ => None }
+}
+
+/// A time to come as a person says it: "16:59" today, "Wed 01:00" within the week, "26 Dec 16:59" after it. `offset` is
+/// `offset`, or a test's.
+pub fn clock(at: i64, now: i64, offset: impl Fn(i64) -> i64) -> String {
+    let (here, today) = (at + offset(at), (now + offset(now)).div_euclid(86400));
+    let (day, date) = (here.div_euclid(86400), rfc3339(here));
+    let hour = &date[11..16];
+    match day - today {
+        0 => hour.into(),
+        1..7 => format!("{} {hour}", ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][day.rem_euclid(7) as usize]),
+        _ => {
+            let month = date[5..7].parse::<usize>().unwrap_or(1);
+            let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            format!("{} {} {hour}", date[8..10].trim_start_matches('0'), names[month - 1])
+        }
+    }
+}
+
+#[test]
+fn a_time_is_said_by_the_clock_it_will_have_then() {
+    let at = |t: &str| seconds(t).unwrap();
+    assert_eq!([zone("+0530"), zone("-0500"), zone("EST")], [Some(19_800), Some(-18_000), None]);
+    // summer time begins on Sunday the 29th, at one o'clock UTC
+    let rome = |t: i64| if t < at("2026-03-29T01:00:00Z") { 3600 } else { 7200 };
+    let now = at("2026-03-27T23:30:00Z"); // Saturday, 00:30 there
+    for (t, said) in [("2026-03-28T22:00:00Z", "23:00"), ("2026-03-28T23:00:00Z", "Sun 00:00"), ("2026-03-30T10:00:00Z", "Mon 12:00"), ("2026-04-04T10:00:00Z", "4 Apr 12:00")] {
+        assert_eq!(clock(at(t), now, rome), said);
+    }
+}

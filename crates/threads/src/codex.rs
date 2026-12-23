@@ -166,8 +166,8 @@ pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
         }
         Some("turn_context") => ctx.model = p["model"].as_str().unwrap_or("").to_string(),
         Some("event_msg") if p["type"] == "token_count" => usage(&p["info"], ctx),
-        Some("event_msg") if p["type"] == "task_complete" => ctx.refused = crate::usage::codex_refused(e),
-        Some("event_msg") if p["type"] == "task_started" => ctx.refused = false,
+        Some("event_msg") if p["type"] == "task_complete" => ctx.refused = crate::usage::codex_refused(e).then(|| crate::seconds(&at).unwrap_or(0)),
+        Some("event_msg") if p["type"] == "task_started" => ctx.refused = None,
         Some("response_item") => item(p, at, ctx),
         _ => {}
     }

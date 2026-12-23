@@ -1278,6 +1278,40 @@ mod tests {
     }
 
     #[test]
+    fn a_report_is_not_spent_on_a_lead_that_only_its_file_says_is_at_its_limit() {
+        apart("a_report_is_not_spent_on_a_lead_that_only_its_file_says_is_at_its_limit", || {
+            let now = crate::session::now();
+            let (_, home) = crate::readers::homes("codex").remove(0);
+            assert!(home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
+            let dir = home.join("sessions/2026/12/23");
+            std::fs::create_dir_all(&dir).unwrap();
+            let entry = |ago: i64, kind: &str, more: serde_json::Value| {
+                let mut e = serde_json::json!({"timestamp": crate::types::rfc3339(now - ago), "type": "event_msg", "payload": more});
+                e["payload"]["type"] = kind.into();
+                format!("{e}\n")
+            };
+            let ended = |ago| entry(ago, "task_complete", serde_json::json!({"error": {"codex_error_info": "usage_limit_exceeded"}}));
+            let told = |ago, resets_at: i64| entry(ago, "token_count", serde_json::json!({"rate_limits": {"limit_id": "codex", "primary": {"used_percent": 100.0, "window_minutes": 10080, "resets_at": resets_at}}}));
+            let file = |name: &str, said: String| std::fs::write(dir.join(format!("rollout-2026-12-23T03-04-05-{name}.jsonl")), said).unwrap();
+            // its last turn failed, on the screen in words nobody knows; the thread is new at the limit another was told of
+            let lead = |name: &'static str| {
+                let p = resting(name, "");
+                for (k, v) in [("agent", "codex"), ("state", "failed"), ("conv", name)] { tag(&p.id, k, v); }
+                p
+            };
+            file("other", told(60, now + 9000) + &ended(59));
+            file("own", ended(30));
+            let p = lead("own");
+            let report = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_report);
+            let (own, waits) = (typed("own"), crate::acts::why_held(&p.id));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(report.as_ref().is_err_and(|e| e.contains("At its limit. It goes on ")), "{report:?}");
+            assert_eq!(own, "");
+            assert!(waits.is_some_and(|w| w.contains("At its limit: ")));
+        });
+    }
+
+    #[test]
     fn a_message_not_drawn_away_yet_is_no_draft_of_a_person() {
         apart("a_message_not_drawn_away_yet_is_no_draft_of_a_person", || {
             let rule = "─".repeat(40);

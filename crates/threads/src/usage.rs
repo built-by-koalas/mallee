@@ -3,8 +3,9 @@
 
 use crate::{Value, homes, rfc3339, seconds};
 use serde::{Serialize, Serializer};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const DAY: i64 = 86400;
@@ -17,8 +18,6 @@ const END: u64 = 256 << 10;
 const SAME: i64 = 60;
 /// Counts of threads side by side come in out of order (98, 99, 98): the highest of this long before the newest.
 const SIDE_BY_SIDE: i64 = 600;
-/// A reply begun before the limit was reached can end after it, in another thread.
-const BEGUN_BEFORE: i64 = 60;
 
 /// One window of an agent's plan.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -47,8 +46,9 @@ fn time<S: Serializer>(at: &i64, s: S) -> Result<S::Ok, S::Error> { s.serialize_
 
 fn time_known<S: Serializer>(at: &Option<i64>, s: S) -> Result<S::Ok, S::Error> { time(&at.unwrap_or_default(), s) }
 
-/// Whether an agent is at its limit now, and until when. `account` "" the usual one; `model` "" not chosen yet: only a
-/// limit of all its models counts. None: not known to be.
+/// Whether an agent is at its limit now, and until when: the question of whoever would start or send something. `account` ""
+/// the usual one; `model` "" not chosen yet: only a limit of all its models counts. None: not known to be, or not until
+/// when; one like that is shown (`limits`) and refuses nothing, for only a reply could end it.
 pub fn at_limit(agent: &str, account: &str, model: &str) -> Option<Limit> {
     pick(limits(agent), account, model)
 }
@@ -57,48 +57,80 @@ fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
     // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
     let model = model.split('[').next().unwrap_or("");
     limits.into_iter()
-        .filter(|l| l.reached && l.account == account && (l.models.is_empty() || (!model.is_empty() && l.models.iter().any(|m| m.contains(model)))))
+        .filter(|l| l.reached && l.resets_at.is_some() && l.account == account)
+        .filter(|l| l.models.is_empty() || (!model.is_empty() && l.models.iter().any(|m| m.contains(model))))
         .max_by_key(|l| l.resets_at)
 }
 
 /// Every limit known now, reached or not, of each account; one whose time has come is gone. None at all: not known.
 pub fn limits(agent: &str) -> Vec<Limit> {
-    type Read = Vec<(String, Instant, Vec<Limit>)>;
+    let mut all = known(agent, 0);
+    all.retain(|l| l.resets_at.is_none_or(|at| now() < at));
+    all
+}
+
+fn now() -> i64 { std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
+
+/// The limits read a moment ago at most, and after `since`; one whose time has just come is among them still.
+fn known(agent: &str, since: i64) -> Vec<Limit> {
+    type Read = Vec<(String, i64, Vec<Limit>)>;
     static READ: Mutex<Read> = Mutex::new(Vec::new());
     // (locked while reading, so that those who ask at once wait for one reading)
     let mut read = READ.lock().unwrap();
-    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && at.elapsed() < Duration::from_secs(5)) { return l.clone(); }
-    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = now();
+    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && (0..5).contains(&(now - at)) && *at > since) { return l.clone(); }
     let found = limits_in(agent, &homes(agent), now);
     read.retain(|(a, ..)| a != agent);
-    read.push((agent.to_string(), Instant::now(), found.clone()));
+    read.push((agent.to_string(), now, found.clone()));
     found
 }
 
+fn folder(agent: &str) -> Option<&'static str> {
+    match agent { "codex" => Some("sessions"), "claude" => Some("projects"), _ => None }
+}
+
 fn limits_in(agent: &str, homes: &[(String, PathBuf)], now: i64) -> Vec<Limit> {
+    let Some(folder) = folder(agent) else { return vec![] };
     homes.iter().flat_map(|(account, home)| {
-        let mut all = match agent {
-            "codex" => codex(&files(&home.join("sessions"), now), now),
-            "claude" => claude(&files(&home.join("projects"), now), now),
-            _ => vec![],
-        };
-        all.retain(|l| l.resets_at.is_none_or(|at| now < at));
+        let files = files(&home.join(folder), now);
+        let mut all = if agent == "codex" { codex(&files, now) } else { claude(&files, now) };
+        all.retain(|l| l.resets_at.is_none_or(|at| now < at + SAME));
         for l in &mut all { l.account.clone_from(account); }
         all
     }).collect()
 }
 
-/// When this conversation's last turn was refused at a limit, when that limit ends, also if that is past by now.
-/// None: it wasn't refused, or no time was given.
-// ponytail: looks through all of the agent's folders, asked every few seconds only while words without a time stand there
-pub fn refused_until(agent: &str, conversation: &str) -> Option<i64> {
-    let folder = match agent { "codex" => "sessions", "claude" => "projects", _ => return None };
+/// What became of a turn that was refused at a limit.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused { Until(Limit), Over }
+
+/// Whether this conversation's last turn was refused at a limit, as its file says, and whether that still holds (a minute
+/// longer than the time given, to be sure). None: it wasn't, or its file isn't found.
+pub fn refused(agent: &str, conversation: &str) -> Option<Refused> {
+    let (account, path) = file_of(agent, conversation)?;
+    let last = read(agent, &path).refused.last()?.clone();
+    Some(still(&last, known(agent, last.at).into_iter().filter(|l| l.account == account)))
+}
+
+fn still(last: &Refusal, known: impl Iterator<Item = Limit>) -> Refused {
+    known.filter(|l| l.reached && (l.models.is_empty() || l.models == last.models)).max_by_key(|l| l.resets_at).map_or(Refused::Over, Refused::Until)
+}
+
+/// A conversation's file and the account it is of. Looked for in all folders once; not found, again after a while.
+fn file_of(agent: &str, conversation: &str) -> Option<(String, PathBuf)> {
+    type Found = HashMap<(String, String), (Instant, Option<(String, PathBuf)>)>;
+    static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+    let folder = folder(agent)?;
     if conversation.is_empty() { return None; }
-    homes(agent).iter().find_map(|(_, home)| {
-        let files = files(&home.join(folder), 0);
-        let (path, _) = files.iter().find(|(p, _)| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(conversation)))?;
-        read(agent, path).refused.last()?.window.resets_at
-    })
+    let key = (agent.to_string(), conversation.to_string());
+    if let Some((at, found)) = FOUND.lock().unwrap().get_or_insert_default().get(&key)
+        && (found.as_ref().is_some_and(|f| f.1.exists()) || (found.is_none() && at.elapsed() < Duration::from_secs(10))) { return found.clone(); }
+    let found = homes(agent).into_iter().find_map(|(account, home)| {
+        let named = |p: &PathBuf| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(conversation));
+        files(&home.join(folder), 0).into_iter().map(|f| f.0).find(named).map(|p| (account, p))
+    });
+    FOUND.lock().unwrap().get_or_insert_default().insert(key, (Instant::now(), found.clone()));
+    found
 }
 
 /// The transcripts below `dir` written to in the week before `now`, the newest first.
@@ -139,13 +171,13 @@ impl Window {
 }
 
 #[derive(Clone, Debug)]
-struct Refused { at: i64, window: Window, models: Vec<String> }
+struct Refusal { at: i64, window: Window, models: Vec<String> }
 
-impl Refused {
+impl Refusal {
     /// Without a time given it ends with its window, counted from the refusal; it never stands for good.
     fn over(&self, now: i64) -> bool {
         let long = if self.window.minutes > 0 { self.window.minutes * 60 } else { WEEK };
-        now >= self.window.resets_at.unwrap_or(self.at + long)
+        now >= self.window.resets_at.map_or(self.at + long, |at| at + SAME)
     }
 }
 
@@ -154,13 +186,17 @@ impl Refused {
 struct Seen {
     windows: Vec<(i64, Window)>,
     /// what was refused, with no reply after it in this file
-    refused: Vec<Refused>,
-    /// the last reply of each model
+    refused: Vec<Refusal>,
+    /// each model, and when the last thing it replied to was asked: a long answer begun before the limit can end after it
     replied: Vec<(String, i64)>,
+    asked: i64,
+    /// the model that replied last
+    model: String,
 }
 
 impl Seen {
-    fn reply(&mut self, model: &str, at: i64) {
+    fn reply(&mut self, model: &str) {
+        let at = self.asked;
         self.refused.retain(|r| !r.models.is_empty() && !r.models.iter().any(|m| m == model));
         match self.replied.iter_mut().find(|r| r.0 == model) {
             Some(r) => r.1 = r.1.max(at),
@@ -169,13 +205,22 @@ impl Seen {
     }
 }
 
-fn read(agent: &str, path: &Path) -> Seen {
+/// What a file is by: written to again, it is read again.
+type Stamp = (u128, u64);
+
+fn stamp(path: &Path) -> Stamp { (crate::mtime_ms(path), std::fs::metadata(path).map_or(0, |m| m.len())) }
+
+fn read(agent: &str, path: &Path) -> Arc<Seen> {
+    static READ: Mutex<Option<HashMap<PathBuf, (Stamp, Arc<Seen>)>>> = Mutex::new(None);
+    let stamp = stamp(path);
+    if let Some((_, seen)) = READ.lock().unwrap().get_or_insert_default().get(path).filter(|r| r.0 == stamp) { return seen.clone(); }
     let mut seen = Seen::default();
-    let mut model = String::new();
     for e in end_of(path) {
         let Some(at) = e["timestamp"].as_str().and_then(seconds) else { continue };
-        if agent == "codex" { codex_entry(&e, at, &mut seen) } else { claude_entry(&e, at, &mut model, &mut seen) }
+        if agent == "codex" { codex_entry(&e, at, &mut seen) } else { claude_entry(&e, at, &mut seen) }
     }
+    let seen = Arc::new(seen);
+    READ.lock().unwrap().get_or_insert_default().insert(path.to_path_buf(), (stamp, seen.clone()));
     seen
 }
 
@@ -205,11 +250,7 @@ pub(crate) fn codex_refused(e: &Value) -> bool {
 fn codex_entry(e: &Value, at: i64, seen: &mut Seen) {
     let p = &e["payload"];
     if codex_refused(e) {
-        // the fuller one of those it told of last is the one that was reached
-        let last = seen.windows.last().map(|w| w.0);
-        let full = seen.windows.iter().filter(|w| Some(w.0) == last).max_by(|a, b| a.1.used.unwrap_or(0.0).total_cmp(&b.1.used.unwrap_or(0.0)));
-        let window = full.map_or(Window { minutes: 0, used: None, resets_at: None }, |w| w.1.clone());
-        seen.refused = vec![Refused { at, window, models: vec![] }];
+        seen.refused = vec![Refusal { at, window: fullest(&seen.windows, at), models: vec![] }];
     } else if e["type"] == "event_msg" && p["type"] == "token_count" {
         let r = &p["rate_limits"];
         // another plan's or one model's says nothing of codex's own; after a refusal one with no windows comes ("premium")
@@ -218,9 +259,17 @@ fn codex_entry(e: &Value, at: i64, seen: &mut Seen) {
             let Some(used) = w["used_percent"].as_f64() else { continue };
             seen.windows.push((at, Window { minutes: w["window_minutes"].as_i64().unwrap_or(0), used: Some(used), resets_at: w["resets_at"].as_i64() }));
         }
-    } else if e["type"] == "response_item" && (p["role"] == "assistant" || matches!(p["type"].as_str(), Some("reasoning" | "function_call" | "custom_tool_call"))) {
-        seen.reply("", at);
+    } else if e["type"] == "response_item" {
+        if p["role"] == "assistant" || matches!(p["type"].as_str(), Some("reasoning" | "function_call" | "custom_tool_call")) { seen.reply(""); } else { seen.asked = at; }
     }
+}
+
+/// The window that was reached by a refusal at `at`: the fullest of those told last before it.
+fn fullest(windows: &[(i64, Window)], at: i64) -> Window {
+    let before = || windows.iter().filter(|(told, w)| *told <= at && w.resets_at.is_none_or(|end| end > at));
+    let last = before().map(|w| w.0).max().unwrap_or(0);
+    before().filter(|w| w.0 >= last - SIDE_BY_SIDE).max_by(|a, b| a.1.used.unwrap_or(0.0).total_cmp(&b.1.used.unwrap_or(0.0)))
+        .map_or(Window { minutes: 0, used: None, resets_at: None }, |w| w.1.clone())
 }
 
 fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
@@ -230,12 +279,16 @@ fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
         // the limits are the account's: once a file says them, an older one has nothing newer
         if all.windows.iter().map(|w| w.0).max().is_some_and(|newest| *written < newest - SIDE_BY_SIDE) { break; }
         let seen = read("codex", path);
-        all.windows.extend(seen.windows);
-        all.refused.extend(seen.refused);
-        all.replied.extend(seen.replied);
+        all.windows.extend(seen.windows.iter().cloned());
+        all.refused.extend(seen.refused.iter().cloned());
+        all.replied.extend(seen.replied.iter().cloned());
     }
     let replied = all.replied.iter().map(|r| r.1).max().unwrap_or(0);
-    let refused = all.refused.into_iter().filter(|r| !r.over(now) && replied <= r.at + BEGUN_BEFORE).max_by_key(|r| r.at);
+    let refused = all.refused.into_iter().max_by_key(|r| r.at).map(|mut r| {
+        // a thread that is new at the limit is refused before it is told of any window: others were
+        if r.window.minutes == 0 { r.window = fullest(&all.windows, r.at); }
+        r
+    }).filter(|r| !r.over(now) && replied <= r.at);
     let mut minutes: Vec<i64> = all.windows.iter().map(|w| w.1.minutes).collect();
     minutes.sort();
     minutes.dedup();
@@ -261,34 +314,37 @@ pub(crate) fn claude_refused(e: &Value) -> bool {
     e["type"] == "assistant" && e["isApiErrorMessage"] == true && e["apiError"] == "usage_limit_reached"
 }
 
-fn claude_entry(e: &Value, at: i64, model: &mut String, seen: &mut Seen) {
+fn claude_entry(e: &Value, at: i64, seen: &mut Seen) {
     if claude_refused(e) {
         let i = &e["apiErrorParams"]["rate_limit_info"];
         let kind = i["rateLimitType"].as_str().unwrap_or("");
         let minutes = if kind.starts_with("five_hour") { 300 } else if kind.starts_with("seven_day") { 10080 } else { 0 };
         // one that isn't of the plan as a whole holds for the model that ran into it: with that not known, it isn't one
-        let models = if matches!(kind, "five_hour" | "seven_day" | "") { vec![] } else { vec![model.clone()] };
+        let models = if matches!(kind, "five_hour" | "seven_day" | "") { vec![] } else { vec![seen.model.clone()] };
         if models.iter().any(String::is_empty) { return; }
-        let r = Refused { at, window: Window { minutes, used: None, resets_at: i["resetsAt"].as_i64() }, models };
+        let r = Refusal { at, window: Window { minutes, used: None, resets_at: i["resetsAt"].as_i64() }, models };
         seen.refused.retain(|o| o.models != r.models || o.window.minutes != r.window.minutes);
         seen.refused.push(r);
     } else if e["type"] == "assistant" && e["isApiErrorMessage"] != true && let Some(m) = e["message"]["model"].as_str().filter(|m| *m != "<synthetic>") {
-        *model = m.into();
-        seen.reply(m, at);
+        // (a side task kept in the same file can run on another)
+        if e["isSidechain"] != true || seen.model.is_empty() { seen.model = m.into(); }
+        seen.reply(m);
+    } else if e["type"] == "user" {
+        seen.asked = at;
     }
 }
 
 /// claude's files say only that a limit was reached; how much is left it tells its status line alone.
 fn claude(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
-    let mut refused: Vec<Refused> = vec![];
+    let mut refused: Vec<Refusal> = vec![];
     for (path, _) in files {
         // (looked for as bytes first: a week of claude's files is a thousand and more, and hardly one has it)
-        if says(path, b"\"usage_limit_reached\"") { refused.extend(read("claude", path).refused.into_iter().filter(|r| !r.over(now))); }
+        if says_limit(path) { refused.extend(read("claude", path).refused.iter().filter(|r| !r.over(now)).cloned()); }
     }
     let Some(first) = refused.iter().map(|r| r.at).min() else { return vec![] };
     let mut replied: Vec<(String, i64)> = vec![];
-    for (path, _) in files.iter().take_while(|(_, written)| *written > first) { replied.extend(read("claude", path).replied); }
-    refused.retain(|r| !replied.iter().any(|(m, at)| *at > r.at + BEGUN_BEFORE && (r.models.is_empty() || r.models.contains(m))));
+    for (path, _) in files.iter().take_while(|(_, written)| *written > first) { replied.extend(read("claude", path).replied.iter().cloned()); }
+    refused.retain(|r| !replied.iter().any(|(m, at)| *at > r.at && (r.models.is_empty() || r.models.contains(m))));
     refused.sort_by_key(|r| std::cmp::Reverse(r.at));
     let mut out: Vec<Limit> = vec![];
     for r in refused {
@@ -298,12 +354,22 @@ fn claude(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
     out
 }
 
-fn says(path: &Path, what: &[u8]) -> bool {
+fn says_limit(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
-    let from = f.metadata().map_or(0, |m| m.len()).saturating_sub(END);
-    let mut b = Vec::new();
-    f.seek(SeekFrom::Start(from)).is_ok() && f.take(END).read_to_end(&mut b).is_ok() && b.windows(what.len()).any(|w| w == what)
+    const WORD: &[u8] = b"\"usage_limit_reached\"";
+    static SAYS: Mutex<Option<HashMap<PathBuf, (Stamp, bool)>>> = Mutex::new(None);
+    let stamp = stamp(path);
+    if let Some((_, says)) = SAYS.lock().unwrap().get_or_insert_default().get(path).filter(|r| r.0 == stamp) { return *says; }
+    let look = || {
+        let mut f = std::fs::File::open(path).ok()?;
+        f.seek(SeekFrom::Start(stamp.1.saturating_sub(END))).ok()?;
+        let mut b = Vec::new();
+        f.take(END).read_to_end(&mut b).ok()?;
+        Some(b.windows(WORD.len()).any(|w| w == WORD))
+    };
+    let says = look().unwrap_or(false);
+    SAYS.lock().unwrap().get_or_insert_default().insert(path.to_path_buf(), (stamp, says));
+    says
 }
 
 #[cfg(test)]
@@ -323,7 +389,9 @@ mod tests {
         [json!({"timestamp": t(at), "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": "premium", "primary": null, "secondary": null}}}),
          json!({"timestamp": t(at), "type": "event_msg", "payload": {"type": "task_complete", "error": {"message": "shop", "codex_error_info": "usage_limit_exceeded"}}})]
     }
-    fn replied(at: i64) -> Value { json!({"timestamp": t(at), "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": []}}) }
+    fn said_by(at: i64, role: &str) -> Value { json!({"timestamp": t(at), "type": "response_item", "payload": {"type": "message", "role": role, "content": []}}) }
+    fn answer(asked: i64, at: i64) -> [Value; 2] { [said_by(asked, "user"), said_by(at, "assistant")] }
+    fn claude_answer(asked: i64, at: i64, model: &str) -> [Value; 2] { [json!({"timestamp": t(asked), "type": "user", "message": {"content": "Trim the API"}}), claudes(at, model)] }
     fn claudes(at: i64, model: &str) -> Value { json!({"timestamp": t(at), "type": "assistant", "message": {"model": model, "content": []}}) }
     fn claude_no(at: i64, kind: &str, error: &str) -> Value {
         json!({"timestamp": t(at), "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit", "apiError": error, "message": {"model": "<synthetic>", "content": []},
@@ -370,30 +438,43 @@ mod tests {
         assert_eq!(reached(&[&file], NOW), Some(RESET));
         assert_eq!(reached(&[&file], RESET), None, "at its time it is over");
         // more was bought: a reply after it, in this thread or another, with the same reset time
-        assert_eq!(reached(&[&[&file[..], &[replied(NOW - 499)]].concat()], NOW), None);
-        assert_eq!(reached(&[&file, &[counted(NOW - 10, 100.0, RESET), replied(NOW - 10)]], NOW), None);
-        // one begun before it and ended just after, elsewhere, says nothing
-        assert_eq!(reached(&[&file, &[replied(NOW - 490)]], NOW), Some(RESET));
+        assert_eq!(reached(&[&[&file[..], &answer(NOW - 400, NOW - 390)].concat()], NOW), None);
+        assert_eq!(reached(&[&file, &[&answer(NOW - 499, NOW - 498)[..], &[counted(NOW - 498, 100.0, RESET)]].concat()], NOW), None);
+        // a long one asked for before it and ended minutes after, elsewhere, says nothing
+        assert_eq!(reached(&[&file, &answer(NOW - 510, NOW - 90)], NOW), Some(RESET));
         // the week began anew before its time
         assert_eq!(reached(&[&file, &[counted(NOW - 10, 1.0, RESET + 90_000)]], NOW), None);
-        // no window told: reached all the same, not for good
+        // a thread new at the limit is told no window: the one others were told holds, and its time
+        let new = [said_by(NOW - 101, "user"), refused(NOW - 100)[1].clone()];
+        assert_eq!(reached(&[&file, &new], NOW), Some(RESET));
+        assert_eq!(said("codex", &[&file, &new], RESET), vec![], "and at that time it is over");
+        assert_eq!(reached(&[&file, &new, &answer(NOW - 50, NOW - 40)], NOW), None);
+        // no window told anywhere: it is said, refuses nothing, and is not for good
         let [_, no] = refused(NOW - 500);
         let l = said("codex", &[std::slice::from_ref(&no)], NOW);
         assert_eq!((l.len(), l[0].reached, l[0].resets_at, l[0].used_percent), (1, true, None, None));
+        assert_eq!(pick(l, "", ""), None);
+        assert_eq!(said("codex", &[std::slice::from_ref(&no), &answer(NOW - 50, NOW - 40)], NOW), vec![]);
         assert_eq!(said("codex", &[&[no]], NOW + 8 * DAY), vec![]);
     }
 
     #[test]
     fn claude_at_the_limit_of_one_model_goes_on_with_another() {
         const NO: &str = "usage_limit_reached";
-        let l = said("claude", &[&[claudes(NOW - 600, "claude-fable-5-2"), claude_no(NOW - 500, "seven_day_overage_included", NO)], &[claudes(NOW - 10, "claude-opus-5-6")]], NOW);
+        let l = said("claude", &[&[claudes(NOW - 600, "claude-fable-5-2"), claude_no(NOW - 500, "seven_day_overage_included", NO)], &claude_answer(NOW - 20, NOW - 10, "claude-opus-5-6")], NOW);
         assert_eq!(l.iter().map(|l| (l.name.as_str(), l.resets_at, l.models.join(" "))).collect::<Vec<_>>(), [("week", Some(RESET), "claude-fable-5-2".to_string())]);
         assert!(pick(l.clone(), "", "").is_none() && pick(l.clone(), "", "opus").is_none() && pick(l.clone(), "work", "fable").is_none());
         assert!(pick(l, "", "fable").is_some());
         // the whole plan's: every model, till one replies
         let all = [claudes(NOW - 600, "claude-opus-5-6"), claude_no(NOW - 500, "five_hour", NO)];
         assert_eq!(pick(said("claude", &[&all], NOW), "", "opus").map(|l| l.name), Some("5 hours".into()));
-        assert_eq!(said("claude", &[&all, &[claudes(NOW - 10, "claude-opus-5-6")]], NOW), vec![]);
+        assert_eq!(said("claude", &[&all, &claude_answer(NOW - 20, NOW - 10, "claude-opus-5-6")], NOW), vec![]);
+        assert_eq!(said("claude", &[&all, &claude_answer(NOW - 900, NOW - 10, "claude-opus-5-6")], NOW).len(), 1, "asked for before it");
+        // a side task's model in the same file is not the one that was refused
+        let mut side = claudes(NOW - 550, "claude-haiku-5-5");
+        side["isSidechain"] = true.into();
+        let l = said("claude", &[&[claudes(NOW - 600, "claude-fable-5-2"), side, claude_no(NOW - 500, "seven_day_overage_included", NO)]], NOW);
+        assert_eq!(l[0].models, ["claude-fable-5-2"]);
         // a passing overload, or a model to be paid for
         assert_eq!(said("claude", &[&[claude_no(NOW - 5, "seven_day", "model_requires_usage_credits")]], NOW), vec![]);
     }
@@ -410,8 +491,30 @@ mod tests {
             let mut f = crate::Follower::new(crate::Conversation { agent, file: file.clone(), ..Default::default() });
             let said = [&next, &no, &next].map(|l| { writeln!(out, "{l}").unwrap(); f.changes(); f.refused() });
             std::fs::remove_file(file).unwrap();
-            assert_eq!(said, [false, true, false], "{agent}");
+            assert_eq!(said, [None, Some(NOW), None], "{agent}");
         }
+    }
+
+    #[test]
+    fn a_refused_conversation_waits_for_the_limit_of_its_own_account() {
+        let home = std::env::temp_dir().join(format!("mallee-accounts-{}", std::process::id()));
+        let homes = [("", "usual"), ("work", "work")].map(|(a, d)| (a.to_string(), home.join(d)));
+        let write = |i: usize, lines: &[Value]| {
+            let dir = homes[i].1.join("sessions/2026/12/23");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("rollout-2026-12-23T03-04-05-c1.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        };
+        let now = now();
+        write(0, &[counted(now - 50, 20.0, now + 9000)]);
+        write(1, &[counted(now - 50, 100.0, now + 9000), refused(now - 49)[1].clone()]);
+        let all = limits_in("codex", &homes, now);
+        let later = limits_in("codex", &homes, now + 9000 + SAME);
+        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(all.iter().map(|l| (l.account.as_str(), l.reached)).collect::<Vec<_>>(), [("", false), ("work", true)]);
+        assert!(pick(all.clone(), "", "").is_none() && pick(all.clone(), "work", "").is_some());
+        let last = Refusal { at: now - 49, window: Window { minutes: 0, used: None, resets_at: None }, models: vec![] };
+        assert_eq!(still(&last, all.iter().filter(|l| l.account == "work").cloned()), Refused::Until(all[1].clone()));
+        assert_eq!(still(&last, later.into_iter()), Refused::Over);
     }
 
     #[test]

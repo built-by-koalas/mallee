@@ -88,8 +88,9 @@ pub enum Msg {
     Turns(u64, Vec<Turn>),
     /// the name the agent gave the conversation followed under this epoch
     Named(u64, String),
-    /// a turn of the conversation followed under this epoch was refused just now at its agent's limit, as its file says
-    Refused(u64),
+    /// when the last turn of the conversation followed under this epoch was refused at its agent's limit, as its file says;
+    /// None once another begins
+    Refused(u64, Option<i64>),
     /// a part of a long transcript before what is read of it (none at first), and where it begins
     Earlier(u64, Vec<Turn>, Option<u64>),
     /// words looked for in the part of a long transcript not read yet: whether they are there (read
@@ -1271,9 +1272,10 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
                 trace("reading");
             }
             let fresh = follower.changes();
-            // (not what stood there when it was opened: that can be long over, and a new turn just begun)
-            let was = refused.replace(follower.refused());
-            if follower.refused() && was == Some(false) && tx.send(Msg::Refused(epoch)).is_err() { return; }
+            if refused != follower.refused() {
+                refused = follower.refused();
+                if tx.send(Msg::Refused(epoch, refused)).is_err() { return; }
+            }
             if follower.title() != named {
                 named = follower.title().to_string();
                 if tx.send(Msg::Named(epoch, named.clone())).is_err() {
@@ -1603,6 +1605,8 @@ pub struct Session {
     pub stopping: Option<Instant>,
     /// whether its pane has said yet what its hooks say; and that it came to rest by its screen alone before that
     hook_read: bool,
+    /// when its last turn was refused at a limit, by its file, and whether its pane has been read busy since
+    refused: Option<(i64, bool)>,
     rest_unread: bool,
     /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
     unseen_turn: bool,
@@ -2357,6 +2361,7 @@ impl Session {
             stopped: None,
             stopping: None,
             hook_read: false,
+            refused: None,
             rest_unread: false,
             unseen_turn: false,
             old_banner: None,
@@ -2544,12 +2549,7 @@ impl Session {
                 }
             }
             Msg::Named(e, name) if e == epoch => self.named = name,
-            // said on its pane, as claude's hook does: codex's says nothing, and its screen can be in other words
-            Msg::Refused(e) if e == epoch && self.hook == "busy" => {
-                if !self.home() { mux::tag(&self.pane(), "state", "failed"); }
-                self.hook = "failed".into();
-                self.settle();
-            }
+            Msg::Refused(e, at) if e == epoch => self.refused = at.map(|at| (at, false)),
             Msg::Earlier(e, turns, from) if e == epoch => {
                 trace(&format!("read {} turns before, more: {}", turns.len(), from.is_some()));
                 let below = turns.first().map(|t| t.n).or(self.unread.map(|u| u.1)).unwrap_or(readers::FROM_END + 1);
@@ -2678,6 +2678,7 @@ impl Session {
                 self.hook = state;
                 self.title = title;
                 self.hook_read = true;
+                self.refused_yet();
                 self.settle();
                 if std::mem::take(&mut self.rest_unread) && !self.busy { self.rested = true; }
             }
@@ -3013,6 +3014,18 @@ impl Session {
         } else if self.stopping.is_some() && state != sub::State::Failed {
             self.confirm_stop();
         }
+    }
+
+    /// Busy by its pane, refused at its limit by its file: said on the pane, as claude's hook does, for codex's says nothing
+    /// and its screen can be in other words. Only where it is read so twice and nothing was sent since: a turn just begun is
+    /// busy a moment before its file has it.
+    fn refused_yet(&mut self) {
+        let Some((at, twice)) = self.refused else { return };
+        if self.hook == "busy" && twice && (self.home() || crate::acts::last_at(&self.pane()).is_none_or(|sent| at >= sent)) {
+            if !self.home() { mux::tag(&self.pane(), "state", "failed"); }
+            self.hook = "failed".into();
+        }
+        self.refused = Some((at, self.hook == "busy"));
     }
 
     /// A stop it has not followed for a while, so that it is said and can be tried again.
@@ -3406,6 +3419,7 @@ impl Session {
     }
 
     pub fn unfollow(&mut self) {
+        self.refused = None;
         if let Some(stop) = self.follower.take() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -4027,12 +4041,17 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "codex".into(), Default::default(), tx, rx);
         let e = s.target().epoch;
-        s.take(Msg::Pane(e, "busy".into(), String::new()));
-        assert!(s.busy);
-        s.take(Msg::Refused(e + 1));
-        assert!(s.busy, "another conversation's");
-        s.take(Msg::Refused(e));
-        assert_eq!((s.busy, s.hook.as_str()), (false, "failed"));
+        let read = |s: &mut Session| { s.take(Msg::Pane(e, "busy".into(), String::new())); s.busy };
+        // refused before anyone looked: its first look at the file says so, its pane only then that it is busy
+        s.take(Msg::Refused(e + 1, Some(7)));
+        assert!(read(&mut s) && read(&mut s), "another conversation's");
+        s.take(Msg::Refused(e, Some(7)));
+        assert!(read(&mut s), "a turn just begun, its file not written yet");
+        s.take(Msg::Refused(e, None));
+        assert!(read(&mut s) && read(&mut s));
+        s.take(Msg::Refused(e, Some(9)));
+        assert!(read(&mut s) && !read(&mut s));
+        assert_eq!(s.hook, "failed");
     }
 
     #[test]
