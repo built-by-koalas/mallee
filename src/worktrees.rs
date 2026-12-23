@@ -418,17 +418,13 @@ pub fn keep_fold(project: &str, key: Option<&Key>, open: Option<bool>) -> Result
     Ok(folds(project))
 }
 
-/// An app: each begins with its own last focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum App {
-    Terminal,
-    Desktop,
-}
+/// Whose focus a line of the file is: until 0.4.8 the desktop app kept its own there too.
+const TERMINAL: &str = "terminal";
 
-/// The worktree the app's last window in `project` was focused on. Only to begin with: a window's focus is its own and
+/// The worktree the last window in `project` was focused on. Only to begin with: a window's focus is its own and
 /// follows no other's. Let go of it once `stands` says the worktree isn't there.
-pub fn last_focus(app: App, project: &str) -> Option<Key> {
-    kept::ids("worktree-focus").iter().filter_map(|l| focus(l)).find(|(a, at, _)| *a == app.word() && at == project).map(|(.., key)| key)
+pub fn last_focus(project: &str) -> Option<Key> {
+    kept::ids("worktree-focus").iter().filter_map(|l| focus(l)).find(|(a, at, _)| *a == TERMINAL && at == project).map(|(.., key)| key)
 }
 
 fn focus(line: &str) -> Option<(String, String, Key)> {
@@ -437,15 +433,9 @@ fn focus(line: &str) -> Option<(String, String, Key)> {
 }
 
 /// Kept at each change of a window's focus; None when it shows all again.
-pub fn keep_focus(app: App, project: &str, key: Option<&Key>) -> Result<(), String> {
+pub fn keep_focus(project: &str, key: Option<&Key>) -> Result<(), String> {
     kept::change("worktree-focus", |lines| {
-        lines.retain(|l| focus(l).is_none_or(|(a, at, _)| a != app.word() || at != project));
-        lines.extend(key.map(|k| serde_json::json!([app.word(), project, k.machine, k.path]).to_string()));
+        lines.retain(|l| focus(l).is_none_or(|(a, at, _)| a != TERMINAL || at != project));
+        lines.extend(key.map(|k| serde_json::json!([TERMINAL, project, k.machine, k.path]).to_string()));
     }).map(drop)
-}
-
-impl App {
-    fn word(self) -> &'static str {
-        match self { Self::Terminal => "terminal", Self::Desktop => "desktop" }
-    }
 }

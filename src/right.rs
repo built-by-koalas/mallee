@@ -48,7 +48,7 @@ fn section_key(key: KeyEvent) -> Option<Section> {
     }
 }
 
-/// Changes' two groups, as the desktop has them: what is not committed yet, then the branch's
+/// Changes' two groups: what is not committed yet, then the branch's
 /// commits since its base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group { Uncommitted, Branch }
@@ -87,7 +87,7 @@ impl Row {
 }
 
 /// The checkout's uncommitted edits, then its branch's files since its base, as mallee's core
-/// lists them for the desktop's Changes and the status bar's totals.
+/// lists them for the status bar's totals.
 pub(super) fn changes(root: &Path) -> Result<(Vec<ChangedFile>, Vec<ChangedFile>), String> {
     let here = root.to_string_lossy();
     let branch = match alone::checkout_status(&here, &here) {

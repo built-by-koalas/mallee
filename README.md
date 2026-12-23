@@ -25,10 +25,6 @@ curl -fsSL https://raw.githubusercontent.com/built-by-koalas/mallee/main/install
 
 It downloads the build for your computer, checks it against its published checksum, and puts it in `~/.local/bin`. [Read the script](install.sh) first if you like; it's 30 lines. If `~/.local/bin` isn't on your PATH yet, it prints the line to add.
 
-**The Mac app**, for macOS 12 or newer, is a window on the same threads. It uses the `mallee` command, so install that first. Then download `mallee-desktop-macos-aarch64.zip` (Apple Silicon) or `mallee-desktop-macos-x86_64.zip` (Intel) from the [release page](https://github.com/built-by-koalas/mallee/releases), unzip it and drag **Mallee** to Applications.
-
-Apple hasn't signed the app, so macOS stops it the first time. Open it once and click **Done**. Then go to **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** next to Mallee, and confirm. The button stays for about an hour after you tried to open the app. On macOS 14 or older, you can Control-click the app and choose **Open** instead. After that it opens like any other app.
-
 <details>
 <summary>Other ways to install</summary>
 
@@ -126,4 +122,4 @@ The [docs](docs/index.md) cover [how mallee works](docs/concepts.md), [worktrees
 
 ## License
 
-[MIT](LICENSE). The bundled Notes editor and Markdown libraries have [their own notices](src/notes_vendor/LICENSES.txt). The desktop app on Linux includes IBM Plex Sans, under the [SIL Open Font License](desktop/fonts/LICENSE-IBMPlexSans.txt).
+[MIT](LICENSE). The bundled Notes editor and Markdown libraries have [their own notices](src/notes_vendor/LICENSES.txt).

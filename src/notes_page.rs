@@ -38,8 +38,6 @@ struct Places {
     mine: PathBuf,
     /// the repository's designs folder
     designs: Option<PathBuf>,
-    /// the project an app serves them for; none: the folder this is run in
-    root: Option<PathBuf>,
     key: String,
 }
 
@@ -60,7 +58,7 @@ pub fn run(mine: bool, slug: Option<String>, browser: bool) -> Result<(), String
 
 /// The notes server, opened at `page` (`/` the notes, `/design` the canvas) with `open` after its key.
 pub(crate) fn serve(name: &str, page: &str, open: &str, browser: bool) -> Result<(), String> {
-    let (listener, places, url) = listen(None, page)?;
+    let (listener, places, url) = listen(page)?;
     let url = format!("{url}{open}");
     println!("{name}: {url}\n(If the browser shows nothing, open this address. ⌃C to stop)");
     if browser && let Err(e) = http::open_browser(&url) { eprintln!("The browser could not be opened: {e}"); }
@@ -68,26 +66,13 @@ pub(crate) fn serve(name: &str, page: &str, open: &str, browser: bool) -> Result
     Ok(())
 }
 
-/// The canvas of the project at `root`, for an app to open: its address, the same each time, served from a thread
-/// for as long as the app runs.
-pub(crate) fn canvas(root: &Path) -> Result<String, String> {
-    static SERVED: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(vec![]);
-    let mut served = SERVED.lock().map_err(|e| e.to_string())?;
-    if let Some((_, url)) = served.iter().find(|(r, _)| r == root) { return Ok(url.clone()); }
-    let (listener, places, url) = listen(Some(root), "/design")?;
-    std::thread::spawn(move || answer(&listener, places));
-    served.push((root.to_path_buf(), url.clone()));
-    Ok(url)
-}
-
 /// A port of this machine's for a project's notes and designs, and the address of `page` there, with its key.
-fn listen(root: Option<&Path>, page: &str) -> Result<(TcpListener, Places, String), String> {
-    let at = root.unwrap_or(Path::new("."));
+fn listen(page: &str) -> Result<(TcpListener, Places, String), String> {
+    let at = Path::new(".");
     let places = Places {
         repo: crate::notes::repo_dir_in(at),
         mine: crate::notes::global_dir(),
         designs: crate::design::repo_dir_in(at),
-        root: root.map(Path::to_path_buf),
         key: http::key()?,
     };
     let (listener, port) = http::listen(7427..7447)?;
@@ -201,10 +186,7 @@ fn design(method: &str, path: &str, q: &dyn Fn(&str) -> String, body: &Value, pl
         ("GET", "/api/design/editing") => {
             let slug = q("slug");
             let d = designs.read(&slug)?.ok_or_else(|| format!("no design {slug}"))?;
-            Ok(json!(match &places.root {
-                Some(root) => crate::design::editing_in(root, &slug, &d.html),
-                None => crate::design::editing(&slug, &d.html, &mallee_threads::thread::folders()),
-            }))
+            Ok(json!(crate::design::editing(&slug, &d.html, &mallee_threads::thread::folders())))
         }
         ("POST", "/api/design/comment") => {
             let (slug, frame, path, base) = clicked(&designs)?;

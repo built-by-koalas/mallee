@@ -74,13 +74,6 @@ impl Pane {
         crate::remote::machine::known(&self.machine, &self.ssh)
     }
 
-    /// The same for a page that shows it: one not heard of for a while is looked at too, for a machine gone silent
-    /// says nothing itself.
-    pub fn watch_machine(&self) -> Result<(), crate::remote::machine::Offline> {
-        if self.ssh.is_empty() { return Ok(()); }
-        crate::remote::machine::watched(&self.machine, &self.ssh)
-    }
-
     pub(crate) fn actor(&self) -> &str {
         if !self.name.is_empty() { &self.name }
         else if self.session == tmux::session(&crate::config_file("agent").to_string_lossy()) { "koala" }

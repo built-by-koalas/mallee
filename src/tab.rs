@@ -1,4 +1,4 @@
-//! What a document tab is called, and which file it holds, the same in the terminal and the desktop.
+//! What a document tab is called, and which file it holds, the same wherever it is shown.
 use std::path::{Component, Path, PathBuf};
 
 /// The path with `.` and `..` resolved by name, so one file opens one tab.

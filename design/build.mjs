@@ -1,9 +1,7 @@
-// node design/build.mjs: writes the koala artwork into the repository. Needs rsvg-convert, magick and iconutil; CI does not run this.
+// node design/build.mjs: writes the koala artwork into the repository. Needs rsvg-convert and magick; CI does not run this.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {copyFileSync, mkdirSync, writeFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {BOX, LOOP, SHAPES, SIZES, draw, icon, pose, svg, terminal} from './koala-set.mjs';
@@ -27,22 +25,6 @@ write('ios/Mallee/Assets.xcassets/Mark.imageset/mark-light.svg', lightMark);
 
 // icons, drawn by icon() in koala-set.mjs
 const grey = {k: '#F4F4F4', n: '#8A8A8A', d: '#1A1A1A'};
-const mac = pt => pt === 16 ? icon({r: 220, head: true}) : pt === 32 ? icon({margin: 32, r: 205, head: true}) : icon({margin: 100, r: 185});
-const tmp = mkdtempSync(join(tmpdir(), 'mallee-icon-'));
-try {
-  const iconset = join(tmp, 'Mallee.iconset');
-  mkdirSync(iconset);
-  for (const s of [16, 32, 128, 256, 512]) for (const x of [1, 2]) {
-    execFileSync('rsvg-convert', ['-w', s * x, '-h', s * x, '-o', join(iconset, `icon_${s}x${s}${x > 1 ? '@2x' : ''}.png`)], {input: mac(s)});
-  }
-  execFileSync('iconutil', ['-c', 'icns', '-o', made('macos/Mallee.icns'), iconset]);
-} finally {
-  rmSync(tmp, {recursive: true, force: true});
-}
-
-const linux = s => icon({r: 220, head: s <= 48});
-for (const s of [16, 24, 32, 48, 64, 128, 256, 512]) png(linux(s), s, `linux/icons/${s}.png`);
-
 const flat = (s, w, f) => { png(s, w, f); execFileSync('magick', [root + f, '-alpha', 'off', '-strip', '-define', 'png:exclude-chunks=date,time', 'PNG24:' + root + f]); };
 const appIcon = 'ios/Mallee/Assets.xcassets/AppIcon.appiconset/';
 flat(icon(), 1024, appIcon + 'Icon.png');
@@ -67,7 +49,7 @@ const strip = (name, shape, mode, count) => {
 for (const [n, shape] of [['', 'full'], ['small-', 'small']]) for (const mode of ['idle', 'think']) {
   const name = n + mode;
   strip(name, shape, mode, LOOP[mode] / 50);
-  if (shape === 'small') copyFileSync(root + `ios/Mallee/${name}.png`, made(`desktop/icons/koala-${name}.png`));
+  if (shape === 'small') copyFileSync(root + `ios/Mallee/${name}.png`, made(`src/icons/koala-${name}.png`));
 }
 
 // the terminal: frames of 100 ms, equal ones once. A palette entry is [glyph, ink?, ground?]; 0 is blank

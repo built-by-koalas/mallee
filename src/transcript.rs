@@ -1,4 +1,4 @@
-//! The parts of a conversation shared by the terminal and desktop, before line wrapping or styling.
+//! The parts of a conversation shared by the terminal, the browser and the phone, before line wrapping or styling.
 
 use crate::types::Turn;
 

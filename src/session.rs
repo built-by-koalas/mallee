@@ -3483,16 +3483,6 @@ impl Session {
         true
     }
 
-    /// A passive client has a real pane observation but no TUI screen watcher.
-    pub fn observe_turn(&mut self, state: sub::State) {
-        self.busy = state == sub::State::Working;
-        if self.busy {
-            self.stopped = None;
-        } else if self.stopping.is_some() && state != sub::State::Failed {
-            self.confirm_stop();
-        }
-    }
-
     /// Busy by its pane, refused at its limit by its file: said on the pane, as claude's hook does, for codex's says nothing
     /// and its screen can be in other words. Only where it is read so twice and nothing was sent since: a turn just begun is
     /// busy a moment before its file has it.
@@ -4826,17 +4816,6 @@ mod tests {
         assert!(closes_with_esc("  ❯ Manage permissions\n    Turn off\n\n  ↑/↓ to navigate · enter to select · Esc to close\n\n"));
         assert!(!closes_with_esc("  ❯ 1. Yes\n    2. No\n  Esc to cancel"));
         assert!(!closes_with_esc("press esc to close it\none\ntwo\nthree\n● Working… (esc to interrupt)"));
-    }
-
-    #[test]
-    fn the_queue_goes_one_at_a_time_once_the_turn_ends_and_nothing_is_asked() {
-        let mut queue = vec!["first".to_string(), "second".to_string()];
-        assert_eq!(next_queued(&mut queue, true, false), None);
-        assert_eq!(next_queued(&mut queue, false, true), None);
-        assert_eq!(next_queued(&mut queue, false, false).as_deref(), Some("first"));
-        assert_eq!(queue, ["second"]);
-        assert_eq!(next_queued(&mut queue, false, false).as_deref(), Some("second"));
-        assert_eq!(next_queued(&mut queue, false, false), None);
     }
 
     use super::*;
@@ -6173,12 +6152,6 @@ const SENT_GRACE: Duration = Duration::from_millis(1500);
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(6);
 const RESTS: Duration = Duration::from_millis(300);
 const STALLED: Duration = Duration::from_secs(10);
-
-/// What waits for the agent's turn to end (alt enter in the TUI, ⌥⏎ on the desktop) goes once the turn
-/// has ended and the agent asks nothing: the first queued, one at a time.
-pub fn next_queued(queue: &mut Vec<String>, busy: bool, asking: bool) -> Option<String> {
-    (!busy && !asking && !queue.is_empty()).then(|| queue.remove(0))
-}
 
 /// The agent and model last chosen, kept as two lines, for mallee started with none named.
 pub fn remember(agent: &str, model: &str) {

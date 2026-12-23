@@ -1,4 +1,4 @@
-/* The desktop app's colours and measures: desktop/src/theme.rs. */
+/* Mallee's colours and measures. */
 :root {
   color-scheme: dark light;
   --bg: light-dark(#ffffff, #111315);

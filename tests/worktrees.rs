@@ -49,7 +49,7 @@ fn named<'a>(all: &'a [Entry], name: &str) -> &'a Entry {
     all.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("no {name}"))
 }
 
-/// The desktop app's own listing leaves out what costs a git call for each worktree, and nothing the picker shows.
+/// The names alone leave out what costs a git call for each worktree, and nothing the picker shows.
 #[test]
 fn the_names_alone_are_the_same_worktrees() {
     let (_temp, root) = garden();

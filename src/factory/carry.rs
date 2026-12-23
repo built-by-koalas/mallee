@@ -6,7 +6,7 @@
 //! and one that cannot be told apart from none waits for the person. Nothing here pushes, opens or merges.
 use super::proof::{self, Ran, Said, Verdict};
 use super::run::*;
-use super::{By, Choice, Gate, Mode, STARTER, Workflow, run::Store};
+use super::{By, Choice, Gate, Host, Mode, STARTER, Workflow, run::Store};
 use crate::job::Status;
 use crate::review::{Open, Reviews};
 use crate::session::now;
@@ -17,6 +17,11 @@ use std::time::{Duration, Instant};
 /// How long an agent at rest may take to show its result.
 const GRACE: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(500);
+
+/// Where a run works. One from before 0.4.2 has "this Mac" as its label.
+fn place(host: &Host) -> &str {
+    if host.name == mallee_machines::machines::LOCAL { crate::places::this_host() } else { &host.label }
+}
 
 /// Why a wait was cut short.
 enum Cut { Stop, Time }
@@ -418,7 +423,7 @@ fn draft(run: &Run) -> String {
         Evidence::Command { argv, commit, exit, expected: true, .. } => Some(format!("- `{}` at {}: {}", shown_line(argv), short(commit), if *exit == Some(0) { "passes" } else { "fails, as it should without the fix" })),
         _ => None,
     }).collect();
-    if !checks.is_empty() { out += &format!("\n## Checked on {}\n\n{}\n\nThese ran locally. They are not this pull request's CI.\n", super::said::place(&run.setup.host), checks.join("\n")); }
+    if !checks.is_empty() { out += &format!("\n## Checked on {}\n\n{}\n\nThese ran locally. They are not this pull request's CI.\n", place(&run.setup.host), checks.join("\n")); }
     for (s, r) in run.setup.workflow.steps.iter().zip(&run.steps) {
         if let (Some(Gate::Judgment { question }), Some(a)) = (&s.gate, r.attempts.last()) { out += &format!("\n## {}\n\n{question}\n\n{}\n", s.title, a.line); }
     }

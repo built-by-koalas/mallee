@@ -1,6 +1,5 @@
-//! Relay views for the CLI and the desktop app: JSON view models plus sanitized text.
-//! These views work offline. Only the `live` submodule reaches a relay: live updates, one-shot sync,
-//! presence and reviewed posts. Nothing here answers a prompt, runs an agent or types into a terminal.
+//! Relay views for the CLI: JSON view models plus sanitized text.
+//! These views work offline. Nothing here answers a prompt, runs an agent or types into a terminal.
 //! Every shown byte is verified first, then stripped of terminal control sequences.
 use super::client::Session;
 use super::{envelope, head, keychain, membership, open, org, roster};
@@ -10,14 +9,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-
-mod account;
-mod live;
-pub use super::org::{Action as OrgAction, Role, Target as ShareWith};
-pub use account::*;
-pub use live::{
-    Calls, LiveStop, LiveSubscription, LiveUpdate, PresencePeer, PublishOutcome, RemoteInfo, Route, draft_kept, remotes, watch_thread, watch_thread_over,
-};
 
 pub(super) const HELP: &str = "mallee relay threads [--json]          local threads: unread, seq, epoch, drafts, state
 mallee relay show <log> [--json]        verified posts from the local copy; marks them read
@@ -329,7 +320,7 @@ pub struct Review {
     pub text: Text,
     /// What is different from the audience of this device's last post here, sent or queued. None before the first.
     pub since: Option<Since>,
-    /// Give this to [`Session::publish_reviewed`] once the person approves.
+    /// `mallee relay post --review` takes it once the person approves.
     pub code: String,
 }
 
@@ -421,15 +412,6 @@ impl Render for Drafts {
     }
 }
 
-/// What the TUI or desktop sees of the target agent right before it hands an excerpt over.
-#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
-pub struct AgentState<'a> {
-    /// The conversation the agent shows now.
-    pub conversation: Option<&'a str>,
-    /// A question or permission prompt is waiting. A handoff must never answer it.
-    pub pending_prompt: bool,
-}
-
 /// A quoted excerpt of one verified post, prepared for one local agent. Nothing has been delivered.
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Handoff {
@@ -440,24 +422,11 @@ pub struct Handoff {
     pub author: String,
     pub agent: String,
     pub provider: Option<String>,
-    /// The conversation the excerpt was prepared for, rechecked by [`Handoff::check`].
+    /// The conversation the excerpt was prepared for.
     pub conversation: Option<String>,
     pub excerpt: Text,
     /// The only text to give the agent: a header and the excerpt with every line quoted.
     pub prompt: String,
-}
-
-impl Handoff {
-    /// Recheck right before delivery. Delivery itself stays with the caller, as literal pasted text.
-    pub fn check(&self, now: &AgentState<'_>) -> Result<(), String> {
-        if now.pending_prompt {
-            return Err("the agent is waiting on a question or permission. Answer it in its own terminal first; a relay handoff never answers it".into());
-        }
-        if now.conversation != self.conversation.as_deref() {
-            return Err("the active conversation changed since this handoff was prepared. Prepare it again".into());
-        }
-        Ok(())
-    }
 }
 
 impl Render for Handoff {
@@ -604,11 +573,7 @@ impl Session {
         if self.local_store(root)?.is_none() {
             return Ok(Reader::empty(log));
         }
-        self.read_posts(&self.client(root, log)?, log, 0)
-    }
-
-    /// `reader` on an open local copy, with only the posts after sequence `after`.
-    fn read_posts(&self, db: &Connection, log: &str, after: i64) -> Result<Reader, String> {
+        let db = &self.client(root, log)?;
         let (org, thread) = parts(log)?;
         let wrap = self.wrap.as_ref().ok_or(LOCKED)?;
         // A pinned thread without posts can still be quarantined, frozen or corrupt.
@@ -622,14 +587,13 @@ impl Session {
         let (history, quarantined) = membership::load_local_history(db, &self.origin, log, &me, wrap)?;
         let last_seen = seen(db, log).map_err(sql)?;
         let mut stmt = db
-            .prepare("SELECT seq, id, body FROM thread_events WHERE log=?1 AND seq>?2 ORDER BY seq")
+            .prepare("SELECT seq, id, body FROM thread_events WHERE log=?1 ORDER BY seq")
             .map_err(sql)?;
         let rows = stmt
-            .query_map(params![log, after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))
+            .query_map([log], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))
             .map_err(sql)?;
         let mut posts = Vec::new();
-        // The epoch rule spans the posts left out.
-        let mut min_epoch = super::client::last_epoch(db, &self.origin, org, thread, log, after)?;
+        let mut min_epoch = 0;
         for row in rows {
             let (seq, id, body) = row.map_err(sql)?;
             let mut post = Post {
@@ -672,7 +636,7 @@ impl Session {
         Ok(Reader {
             log: log.into(),
             epoch: history.epoch(),
-            seq: posts.last().map_or(after, |p| p.seq),
+            seq: posts.last().map_or(0, |p| p.seq),
             quarantined,
             frozen: !history.members.contains_key(&(me.account.clone(), me.signing.clone())),
             posts,
@@ -1073,26 +1037,6 @@ mod tests {
             assert!(out.contains("lab/ l"), "{out:?}");
             assert_eq!(sanitize(&out), out);
         }
-    }
-
-    #[test]
-    fn handoff_check_refuses_pending_prompts_and_changed_conversations() {
-        let h = Handoff {
-            log: "lab/l".into(),
-            seq: 1,
-            id: "x".into(),
-            epoch: 1,
-            author: "a".into(),
-            agent: "claude".into(),
-            provider: None,
-            conversation: Some("c1".into()),
-            excerpt: Text::new(b"hi", 10, 10),
-            prompt: String::new(),
-        };
-        assert!(h.check(&AgentState { conversation: Some("c1"), pending_prompt: false }).is_ok());
-        assert!(h.check(&AgentState { conversation: Some("c1"), pending_prompt: true }).unwrap_err().contains("never answers"));
-        assert!(h.check(&AgentState { conversation: Some("c2"), pending_prompt: false }).unwrap_err().contains("changed"));
-        assert!(h.check(&AgentState { conversation: None, pending_prompt: false }).is_err());
     }
 
     #[test]

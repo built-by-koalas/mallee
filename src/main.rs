@@ -4651,7 +4651,7 @@ impl App {
     /// The words put in the field by themselves are there as they came, with nothing attached since.
     fn untouched(&self) -> bool {
         let input = &self.input;
-        self.put_back.as_ref().is_some_and(|w| (&w.text, &w.images, &w.attached) == (&input.text, &input.images, &input.attached))
+        self.put_back.as_ref().is_some_and(|w| (&w.text, &w.images) == (&input.text, &input.images))
     }
 
     /// A thread, or the page of a new one, opened: what was typed there and not sent is in the field again.

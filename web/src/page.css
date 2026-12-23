@@ -1,4 +1,4 @@
-/* The desktop app's frame: the list 240, rows 28, the conversation 720 wide at 16/23. */
+/* The frame: the list 240, rows 28, the conversation 720 wide at 16/23. */
 * { box-sizing: border-box; }
 html, body, #page { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--t1); font: 13.5px/20px var(--sans); }
@@ -23,8 +23,8 @@ h1:focus-visible, .lands > :focus-visible { outline: 0; }
 .glyph.failed, .failed { color: var(--fail); }
 
 /* The koala: strips of 128 px frames, dark above light, 50 ms each. It moves only while it works, and one at a time. */
-.koala { flex: none; width: 16px; height: 16px; background: url("../../desktop/icons/koala-small-idle.png") 0 0 / auto 32px; }
-.koala.thinks { background-image: url("../../desktop/icons/koala-small-think.png"); animation: think 5s steps(100) infinite; }
+.koala { flex: none; width: 16px; height: 16px; background: url("../../src/icons/koala-small-idle.png") 0 0 / auto 32px; }
+.koala.thinks { background-image: url("../../src/icons/koala-small-think.png"); animation: think 5s steps(100) infinite; }
 @keyframes think { to { background-position-x: -1600px; } }
 .frame:has(.now .koala.thinks, .ws-koala) .side .koala { animation: none; }
 @media (prefers-reduced-motion: reduce) { .koala.thinks { animation: none; } }

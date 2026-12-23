@@ -1,6 +1,6 @@
 //! Whether anyone looks at this mallee, as its terminal's focus says. What is asked of git, opencode and
 //! other machines only to be shown waits longer while no one does. What agents wait on never does.
-//! A program that says nothing of it (the desktop, `mallee serve`) is looked at.
+//! A program that says nothing of it (`mallee serve`) is looked at.
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
