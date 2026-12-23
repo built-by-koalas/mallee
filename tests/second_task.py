@@ -13,7 +13,7 @@ from run_all import run_all
 from tui_terminal import BIN, ends_cleanly, environment, isolated, prepare
 
 # Its box between two rules, as mallee looks for it. ~/told: what it was sent, one line each. An Enter leaves the words in the box
-# for `slow` seconds; with ~/shut it says meanwhile that it asks, so nothing more can be sent to it. ~/asks: it asks for as long as that file is there. ~/ends: it ends after so many seconds, without a box.
+# for `slow` seconds, and for as long as ~/shut is there: then it says that it asks, so nothing more can be sent to it. ~/asks: it asks for as long as that file is there. ~/ends: it ends after so many seconds, without a box.
 HELPER = r'''#!/usr/bin/env python3
 import os, select, subprocess, time, tty
 from pathlib import Path
@@ -42,6 +42,7 @@ while True:
             buf = buf[1:]
             if box:
                 draw(); (home / "shut").exists() and hook("asks"); (home / "entered").touch(); time.sleep(float((home / "slow").read_text()))
+                while (home / "shut").exists(): time.sleep(.05)
                 with (home / "told").open("a") as f: f.write(repr(box) + "\n")
                 sent, box = ["› " + box.split("\n")[0]], ""; hook("busy"); draw(); time.sleep(.5); sent += ["", "• Done."]; hook("done")
         else: buf = buf[1:]
@@ -60,7 +61,7 @@ def until(done: Callable[[], bool], what: str | Callable[[], str], seconds: floa
 
 class Lead:
     def __init__(self, root: Path, slow: float = 0):
-        self.home, self.repo, _, _ = prepare(root)
+        self.home, self.repo, _, _ = prepare(root, "codex")
         (self.home / "bin/codex").write_text(HELPER)
         (self.home / "bin/codex").chmod(0o700)
         (self.home / "slow").write_text(str(slow))
@@ -98,11 +99,15 @@ def ends(run: subprocess.Popen[str]) -> tuple[int, str]:
 def given_while_the_first_is_typed(root: Path) -> None:
     """The first task's words stand in the box still, its Enter pressed, and the helper takes nothing more as the second comes.
     0.4.9 joined the second to the first, said that it was kept, and forgot both as the first arrived."""
-    lead = Lead(root, slow=3)
+    lead = Lead(root)
     (lead.home / "shut").touch()
     first = lead.begin("start", "codex", "--name", "trim", FIRST)
     until(lambda: lead.there("entered"), "the first task's Enter", 30)
-    second = lead.sub("board", "give", "1", "trim")
+    giving = lead.begin("board", "give", "1", "trim")
+    # (mallee looks for 5 seconds whether the first left the box)
+    time.sleep(2)
+    (lead.home / "shut").unlink()
+    second = ends(giving)
     said = (ends(first), second)
     print("      the lead read:", said, flush=True)
     lead.once_in_order(FIRST, GATE, said=said)
