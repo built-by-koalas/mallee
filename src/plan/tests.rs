@@ -341,4 +341,11 @@ fn a_start_at_claudes_box_is_for_the_plan_it_asks_about_and_no_earlier_one() {
         assert!(says(sent_back.clone() + &more).unwrap_err().contains("another version"), "{what}");
     }
     assert_eq!(says(sent_back + &call("p2", serde_json::json!({"plan": "# Beds\n"}))), Ok(()), "asked again in the same words");
+    let file = write(&dir.0.join("p.md"), "# Beds\n", T);
+    let filed = Plan { from: From::File(file.into()), ..beds.clone() };
+    assert_eq!(filed.is_asked(), Ok(()), "with a file as well");
+    write(&dir.0.join("p.md"), "# Sheds\n", T);
+    assert!(filed.is_asked().is_err(), "its file says another thing");
+    fs::remove_file(&log).unwrap();
+    for log in [log.clone(), PathBuf::new()] { assert!(Plan { log, ..beds.clone() }.is_asked().is_err(), "no transcript"); }
 }
