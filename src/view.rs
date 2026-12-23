@@ -2958,6 +2958,13 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         let left = vec![Span::styled(says, Style::new().fg(c))];
         let right = if app.session.working() && !card_has_keys(app) { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
+    } else if let Some(says) = app.session.at_limit() {
+        // by the card, before anything is sent, whatever else is said there: a person's own message goes all the same
+        let mut left = vec![Span::styled(says.to_string(), if says == mallee::acts::OVER { grey() } else { Style::new().fg(Color::Red) })];
+        if app.session.state.background > 0 { left.push(Span::styled(format!(" · {} still running", app.session.state.background), Style::new().fg(Color::Yellow))); }
+        let whole = app.session.note.lines().count() > 1;
+        if !whole && !app.session.note.is_empty() { left.push(word(&format!(" · {}", app.session.note))); }
+        (left, if whole { vec![word(&app.keys.hint("esc", "close"))] } else { vec![] })
     } else if app.session.state.background > 0 && matches!(app.session.note.as_str(), "" | "Interrupted") {
         let prefix = if app.session.stopped.is_some() { "Turn stopped · " } else { "" };
         let terminal = app.keys.button("Terminal", "ctrl-\\");
@@ -4389,7 +4396,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                     "working" => format!("{} {}", spin(), if t.doing.is_empty() { "working".into() } else { t.doing.to_lowercase() }),
                     "asks" => "asks you".into(),
                     "done" => "✓ done".into(),
-                    "ended" => "ended".into(),
+                    "ended" => t.limit().unwrap_or("ended").into(),
                     _ => "at rest".into(),
                 };
                 if k > 0 {
@@ -5241,7 +5248,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
                     q
                 }
                 "done" => vec![Line::styled(cut(&format!("done · {}", t.said.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()), inner), Style::new().fg(Color::Green))],
-                "ended" => vec![Line::styled("ended", Style::new().fg(Color::Red))],
+                "ended" => vec![Line::styled(cut(t.limit().unwrap_or("ended"), inner), if t.limit() == Some(mallee::acts::OVER) { grey() } else { Style::new().fg(Color::Red) })],
                 _ => vec![Line::styled("at rest", dim())],
             };
             for child in &t.children {

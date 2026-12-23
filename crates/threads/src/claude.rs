@@ -311,7 +311,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
             ctx.cwd = c.to_string();
         }
     let at = e["timestamp"].as_str().unwrap_or("").to_string();
-    if matches!(e["type"].as_str(), Some("user" | "assistant")) { ctx.refused = crate::usage::claude_refused(e).then(|| crate::seconds(&at).unwrap_or(0)); }
+    ctx.refused = crate::usage::claude_ended(e, crate::seconds(&at).unwrap_or(0), ctx.refused);
     match e["type"].as_str() {
         // its name: the one you gave it (/rename) over the one claude gave it
         Some("custom-title") => {
