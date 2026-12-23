@@ -435,7 +435,7 @@ def half_written(browser: Browser, m: Mallee, agent: str) -> None:
     sends(t, f"/model {shops(agent)[0]}")
     said = feet(t, 5)
     print("      says:", said, flush=True)
-    why = f"words may stand in {agent}'s own box" if agent in RESTARTED else "Unsent text in Terminal"
+    why = f"words may stand in {agent}'s own box"
     assert any(why in one for one in said), f"not said why: {said}"
     assert typed(m) == [], f"typed behind words of the person's: {typed(m)}"
     assert launched(m) == [first] and first[0] in panes(m) and "And the f" in screen(m, first[0]), f"{launched(m)}, open {panes(m)}\n{screen(m, first[0])}"
@@ -468,7 +468,10 @@ def marked(browser: Browser, m: Mallee, by_page: bool) -> None:
     assert "❯ ~/garden main" in screen(m, first[0]), screen(m, first[0])
     said = ["Paint the gate, quick", "And the fence, quick"]
     with window(browser, m) if by_page else nullcontext() as w:
-        if w: w.thread("Paint the gate").click()
+        if w:
+            w.thread("Paint the gate").click()
+            w.until("the thread never opened", lambda: "Done with it." in w.page.locator("body").inner_text())
+            time.sleep(1)
         chooses = (lambda model: in_page(w, model)) if w else (lambda model: in_panel(t, model))
         if w:
             w.box.fill(said[-1])
