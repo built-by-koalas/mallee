@@ -470,7 +470,8 @@ fi
             pane = extra(space, name, r"""stty -icanon -echo; i=0
 printf '\033[2J\033[H tab\n  ┃  Questions\n  ┃\n  ┃  Which plum?\n  ┃\n  ┃  1. Red\n  ┃     The red one.\n  ┃  2. Blue\n  ┃     The blue one.\n  ┃  3. Type your own answer\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss\n  ┃\n'
 (while [ $i -lt %d ]; do printf '\0337\033[H\033[48;5;%%dm tab\033[0m\0338' $((232 + i %% 9)); i=$((i+1)); sleep .1; done) &
-cat > "$HOME/%s.input" """ % (redraws, name))
+dd bs=1 count=1 of="$HOME/%s.input" 2>/dev/null
+printf '\033[2J\033[H  ┃\n  ┃  Build\n  ╹▀▀▀▀▀▀▀▀\n'; cat >> "$HOME/%s.input" """ % (redraws, name, name))
             mux("set", "-p", "-t", pane, "@mallee_agent", "opencode")
             mux("set", "-pu", "-t", pane, "@mallee_session")
             target = dict(agent="opencode", pane=pane, pid=int(mux("display", "-pt", pane, "#{pane_pid}")), conv="")
@@ -495,7 +496,10 @@ cat > "$HOME/%s.input" """ % (redraws, name))
             end = time.monotonic() + 3
             while q["prompt"] != q["request"] and time.monotonic() < end: q = phone.request("state")["result"]["asks"]
             assert q["request"] == again["request"]
+            # (its number is the answer, and its box goes: an Enter after it would be the next question's)
             assert phone.request("answer", target=target, question=q, n=[1]).get("result") is True, phone.events[-1]
+            time.sleep(.5)
+            assert (home / "fades.input").read_bytes() == b"1"
         print("PASS  a question still being drawn has no request, and the one told after is the one answered" if counts else
               "PASS  a question that nothing names has no request on a tmux that doesn't count redraws")
 
