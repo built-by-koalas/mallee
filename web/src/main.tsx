@@ -267,7 +267,7 @@ class Page implements Does {
 // The same tab given a new address changes only what is behind its "#".
 addEventListener("hashchange", () => location.hash.startsWith("#c=") && location.reload());
 
-interface Made { link: Connect; switches: (draw: () => void, go: (thread: ThreadId) => void) => NonNullable<Does["switcher"]> }
+interface Made { link: Connect; switches?: (draw: () => void, go: (thread: ThreadId) => void) => NonNullable<Does["switcher"]> }
 async function made(): Promise<Made | undefined> {
   if (!import.meta.env.DEV) return undefined;
   const { KINDS, sample } = await import("./sample.ts");
@@ -275,8 +275,8 @@ async function made(): Promise<Made | undefined> {
   const kind = KINDS.find((k) => k === asked);
   if (!kind) return undefined;
   sessionStorage.setItem("sample", kind);
-  const { switches } = await import("./switch/made-up.ts");
-  return { link: sample(kind), switches };
+  // (the panel only here: all others are as the page is without it)
+  return { link: sample(kind), ...(kind === "shop" && { switches: (await import("./switch/made-up.ts")).switches }) };
 }
 
 dresses();

@@ -1186,6 +1186,8 @@ const rules = {
     await anew();
     assert.notDeepEqual(await names(), before);
     assert.equal(await panel.getByRole("radio", { name: "Sonnet" }).isChecked(), true);
+    assert.equal(await p.evaluate(() => document.activeElement?.closest("label")?.textContent), "Sonnet", "the keyboard is where it was");
+    await panel.focus(); // (as after a click in Safari)
     await p.keyboard.press("Enter");
     await p.locator(".sw-chosen").getByText("Switch to Sonnet · high").waitFor();
     await p.keyboard.press("Control+p");
@@ -1201,37 +1203,49 @@ const rules = {
     assert.deepEqual(heard, [`command ${command}`]);
   },
   async "two agents after a cut-off switch: nothing is sent, words stay, and one is kept only by a press while the other rests"() {
-    const p = await open("/t/paths?sample=shop&two");
+    const p = await open("/t/paths?sample=cutOff");
     const heard = [];
     p.on("console", (m) => m.text().startsWith("keep") && heard.push(m.text()));
     const card = p.getByRole("region", { name: "Two agents have this conversation" });
     const one = (name) => card.getByRole("listitem", { name });
-    const keep = (name) => one(name).getByRole("button", { name: "Keep this one" });
+    const keep = one("carbon").getByRole("button", { name: "Keep this one" });
     await box(p).fill("Water them");
     await box(p).press("Enter");
     await box(p).press("Alt+Enter");
     assert.equal(await p.getByRole("button", { name: "Send", exact: true }).isDisabled(), true);
     assert.deepEqual([await box(p).inputValue(), await p.locator(".person").count(), await p.locator(".queue li").count()], ["Water them", 1, 0]);
-    // The new one works: the old one can't be kept, for that would close it in the middle.
+    // The new one works: the old one can't be kept, for that would close it in the middle. Not all is known of it.
     await one("carbon").getByText("The other one is working: stop it first.").waitFor();
-    assert.deepEqual([await keep("carbon").isDisabled(), await keep("helium").isEnabled(), heard], [true, true, []]);
-    await p.keyboard.press("Control+p");
-    await p.getByRole("dialog", { name: "Switch" }).getByRole("radio", { name: "Sonnet" }).check();
-    await p.getByText("Choose first which of the two agents stays.").waitFor();
-    await p.keyboard.press("Escape");
-    await one("helium").getByRole("button", { name: "Stop" }).click();
+    await one("model not known").getByText("not known when it last did something").waitFor();
+    assert.equal(await keep.isDisabled(), true);
+    await one("model not known").getByRole("button", { name: "Stop" }).click();
     await p.waitForTimeout(500);
-    await keep("carbon").click();
-    await card.waitFor({ state: "detached" });
-    assert.deepEqual([heard, await box(p).inputValue(), await p.locator(".person").count()], [[`keep ${JSON.stringify({ pane: "%1", id: "s1", sides: [{ pane: "%1", pid: 7 }, { pane: "%2", pid: 9 }] })}`], "Water them", 1], "chosen, and nothing sent");
-    assert.match(await p.locator("[data-switch]").innerText(), /carbon/);
-    // Words in the other one's own box: said, and both stay.
-    await p.goto(`${AT}/t/paths?sample=shop&two=draft`);
-    await card.waitFor();
-    await p.waitForTimeout(600);
-    await keep("helium").click();
-    await card.getByRole("alert").getByText("Words stand in the other one’s own box").waitFor();
+    // Refused: said, both stay, and it can be pressed again.
+    await keep.click();
+    await card.getByRole("alert").getByText("Words stand in the other agent’s own box").waitFor();
     assert.equal(await card.getByRole("listitem").count(), 2);
+    await keep.click();
+    await card.waitFor({ state: "detached" });
+    const press = `keep ${JSON.stringify({ thread: "paths", pane: "%1", id: "s3", sides: [{ pane: "%1", pid: 7 }, { pane: "%2", pid: 9 }] })}`;
+    assert.deepEqual([heard, await box(p).inputValue(), await p.locator(".person").count()], [[press, press], "Water them", 1], "chosen, and nothing sent");
+    await box(p).press("Enter");
+    await p.locator(".person", { hasText: "Water them" }).waitFor();
+  },
+  async "a switch that waits or failed, chosen in any window, stands over the message box and can be put away"() {
+    const p = await open("/t/till?sample=switching");
+    const line = p.locator(".sw-chosen");
+    await line.getByText("Switch to sonnet · high").waitFor();
+    await line.getByText("when claude is done, or stopped").waitFor();
+    await box(p).fill("Then the window");
+    await p.getByRole("button", { name: "Send when done" }).click();
+    await line.getByRole("button", { name: "Take it back" }).click();
+    await line.waitFor({ state: "detached" });
+    assert.equal(await p.locator(".queue li", { hasText: "Then the window" }).count(), 1);
+    await p.goto(`${AT}/t/paths?sample=switching`);
+    await p.getByRole("alert").getByText("Not switched to haiku · high").waitFor();
+    await line.getByText("It goes on with opus.").waitFor();
+    await line.getByRole("button", { name: "Close" }).click();
+    await line.waitFor({ state: "detached" });
   },
   async "in a narrow window all buttons under the message stand together at the right"() {
     const p = await open("/t/till?sample=shop");

@@ -1,9 +1,11 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { mayWrite, type Box, type Desk } from "./desk.ts";
+import type { Link } from "./link.ts";
 import { Icon, Logo } from "./Marks.tsx";
 import { modeOf } from "./modes.ts";
 import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
+import { useStands } from "./switch/stands.ts";
 import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
 
@@ -51,7 +53,7 @@ function Fresh({ onPress, since, ...of }: { onPress: () => void; /** when they l
 const TAKING = "Taking it back. It may still be sent until Mallee answers.";
 const OFF = "Not taken back: not connected. It may still be sent.";
 
-export function Composer({ open, box, desk, up, name, failed, switcher }: { open: Open; box: Box; desk: Desk; up: boolean; name: string; /** its last turn failed */ failed: boolean; switcher?: Switcher | undefined }) {
+export function Composer({ open, box, desk, ask, up, name, failed, switcher }: { open: Open; box: Box; desk: Desk; ask: Link["ask"]; up: boolean; name: string; /** its last turn failed */ failed: boolean; switcher?: Switcher | undefined }) {
   const { state, thread } = open;
   const works = state?.busy === true;
   const turned = useRef({ works, at: -Infinity });
@@ -94,8 +96,12 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
     return () => removeEventListener("keydown", key);
   }, [can]);
   const typed = box.text.trim() !== "";
-  const two = switcher?.two;
-  const may = up && mayWrite(open) && !two;
+  const stands = useStands(open, ask, desk);
+  const { two } = stands;
+  const above = switcher?.above ?? stands.above;
+  // (nothing is said to an agent that is being replaced)
+  const going = above?.at === "going";
+  const may = up && mayWrite(open) && !two && !going;
   const send = (): void => void (may && desk.send(open));
   const wait = (): void => void (up && works && !two && state.target && desk.wait(open));
   const hint =
@@ -109,6 +115,7 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
     !up ? "Not connected. Your words are kept."
     : !typed ? undefined
     : two ? "Kept here until you’ve chosen which agent stays."
+    : going ? "Kept here until it has switched."
     : state?.asks ? "Kept here until you’ve answered."
     : works && other !== undefined ? `Waits until ${name} is done, then ${other} gets it`
     : works ? "Enter sends now, Option or Alt+Enter when it is done"
@@ -146,8 +153,8 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
           ))}
         </ul>
       )}
-      {two && <Two key={two.cut.id} {...two} agents={switcher.agents} />}
-      {switcher?.above && <Chosen {...switcher.above} works={works} from={switcher.now.runs.agent} models={switcher.agents.find((a) => a.name === switcher.above?.to.agent)?.models ?? []} onBack={switcher.onBack} />}
+      {two && <Two key={two.cut.id} {...two} agents={switcher?.agents ?? []} />}
+      {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={switcher?.above ? switcher.onBack : stands.onBack} />}
       <div class="box">
         {switcher && switches && <Panel {...closing(switcher, () => setSwitches(false))} />}
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && (alt || other !== undefined) ? wait() : send())} />
@@ -171,7 +178,7 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
 }
 
 /** All that is done in the panel closes it. */
-function closing({ above, two: _, ...of }: Switcher, onClose: () => void): ComponentProps<typeof Panel> {
+function closing({ above, ...of }: Switcher, onClose: () => void): ComponentProps<typeof Panel> {
   const then = <A extends unknown[]>(does: (...a: A) => void) => (...a: A): void => { onClose(); does(...a); };
   return { ...of, ...((above?.at === "waits" || above?.at === "message") && { chosen: above.to }), onClose, onSwitch: then(of.onSwitch), onBack: then(of.onBack), onAct: then(of.onAct), onCommand: then(of.onCommand), onThread: then(of.onThread) };
 }

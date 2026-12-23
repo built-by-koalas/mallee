@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -265,6 +265,15 @@ class Host {
   private takes = 0;
   /** The line is lost, for what waits. */
   private cut = false;
+  /** `switching`: one waits (till), and one failed (paths). `cutOff`: two agents have a thread (paths) */
+  private switches = new Map<string, NonNullable<OpenState["switch"]>>([
+    ["till", { id: "s1", to: { agent: "claude", model: "sonnet", effort: "high" }, at: "waits" }],
+    ["paths", { id: "s2", to: { agent: "claude", model: "haiku", effort: "high" }, at: "failed", error: "claude didn’t take the new model. It goes on with opus." }],
+  ]);
+  private two: OpenState["cut"] = { id: "s3", sides: [
+    { pane: "%1", pid: 7, agent: "agy", model: "carbon", effort: "high", works: false, acted: Date.now() - 300_000 },
+    { pane: "%2", pid: 9, agent: "agy", model: "", effort: "", works: true },
+  ] };
   private writing = "";
   private planned = false;
   /** `changes`: its agent changed two more files */
@@ -394,6 +403,8 @@ class Host {
       ...((r.thread === "till" || r.thread === "window") && { review: true }),
       ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }, ...(this.more ? [{ path: "src/basket.ts", added: 40, removed: 0 }, { path: "src/crate.ts", added: 24, removed: 0 }] : [])] }),
       ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
+      ...(this.kind === "switching" && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread }, ...(this.switches.has(r.thread) && { switch: this.switches.get(r.thread)! }) }),
+      ...(this.kind === "cutOff" && r.thread === "paths" && { target: { pane: "%1", pid: 7, agent: "agy", conv: r.thread }, ...(this.two && { cut: this.two }) }),
       ...(asked && { asks: asked }),
       ...(card?.where !== undefined && card.asks.request !== undefined && { answered: { request: card.asks.request, where: card.where } }),
       ...(this.kind !== "cards" && r.state === "asks" && {
@@ -532,7 +543,21 @@ class Host {
         kept.queue = queue;
         return this.take(id, first?.text ?? "");
       }
+      case "take_back":
+        this.switches.delete(id);
+        this.state();
+        return true;
+      case "keep":
+        this.two = undefined;
+        this.state();
+        return true;
       case "interrupt":
+        if (this.kind === "cutOff" && this.two) {
+          const rests = <S extends { pane: string; works: boolean }>(s: S): S => (s.pane === ask.params.target.pane ? { ...s, works: false } : s);
+          this.two = { ...this.two, sides: [rests(this.two.sides[0]), rests(this.two.sides[1])] };
+          this.state();
+          return true;
+        }
         this.stopped = true;
         this.rows = this.rows.map((r) => (r.thread === id ? { ...r, state: "idle", doing: "" } : r));
         this.after(500, () => {
@@ -568,6 +593,11 @@ class Host {
       return { result: { version: card.version, agent: "claude", started: false, title: "", markdown: card.plan, steps: [] } } as Told<M>;
     }
     if (method === "answer" && this.kind === "cards" && thread !== undefined) return (await this.answered(thread, params)) as Told<M>;
+    if (this.kind === "cutOff" && method === "keep") {
+      console.log("keep", JSON.stringify(params));
+      // (the first press finds words in the other one's box)
+      if (!this.planned) return (this.planned = true), { error: "Words stand in the other agent’s own box. It stays open: send or clear them there first.", code: "draft" };
+    }
     if (method === "home") this.open = undefined;
     if (method === "open" && thread !== undefined) {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };

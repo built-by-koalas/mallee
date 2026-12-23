@@ -1,7 +1,7 @@
 // What the panel offers, and what it says before anything is pressed. The server decides again at the press.
-import type { AgentName } from "../wire.ts";
+import type { AgentName, Calls, Choice, OpenState, Side } from "../wire.ts";
 
-export interface Choice { agent: AgentName; model: string; effort: string }
+export type { Choice, Side };
 
 /** Why one can't be chosen now; `until` as RFC 3339 where the end is known. */
 export interface Usable { usable: boolean; why?: string; until?: string }
@@ -183,22 +183,13 @@ export function rowsOf({ runs: { agent }, at, closed, sending, doing }: Now, usa
   ];
 }
 
-/** One of two agents that have the same conversation (switch-state.md, `Side`). Model and effort can be "": not known. */
-export interface Side extends Choice {
-  pane: string;
-  pid: number;
-  works: boolean;
-  /** milliseconds since 1970; missing: not known */
-  acted?: number;
-}
-
-/** A switch that was cut off: first the agent that was there, second the one that was to follow it. */
-export interface Cut { id: string; sides: readonly [Side, Side] }
+/** A switch that was cut off (switch-state.md): first the agent that was there, second the one that was to follow it. */
+export type Cut = NonNullable<OpenState["cut"]>;
 
 /** The press: `pane` stays. Both are named as they were shown; if they aren't those any more, nothing is closed. */
-export interface Keep { pane: string; id: string; sides: { pane: string; pid: number }[] }
+export type Keep = Omit<Calls["keep"]["params"], "thread">;
 
-export const keepOf = ({ id, sides }: Cut, { pane }: Side): Keep => ({ pane, id, sides: sides.map((s) => ({ pane: s.pane, pid: s.pid })) });
+export const keepOf = ({ id, sides }: Cut, { pane }: Side): Keep => ({ pane, id, sides: [{ pane: sides[0].pane, pid: sides[0].pid }, { pane: sides[1].pane, pid: sides[1].pid }] });
 
 /** Why this one can't be kept now: the other is closed by it, and never at work. (Asking, or with words in its box: the server says so.) */
 export const keeps = (one: Side, { sides }: Cut): string | undefined =>

@@ -2,7 +2,6 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Logo } from "../Marks.tsx";
 import { find, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
-import type { TwoProps } from "./Two.tsx";
 import "./switch.css";
 
 export interface PanelProps {
@@ -26,9 +25,15 @@ export interface PanelProps {
 
 /** What the message box needs of it. Without one, agent and model are only read there. */
 export interface Switcher extends Omit<PanelProps, "chosen" | "onClose"> {
-  /** two agents have the conversation: nothing is sent until one was chosen */
-  two?: Omit<TwoProps, "agents">;
-  above?: { to: Choice; at: "waits" | "going" | "message" | "failed"; /** why it failed, or what it waits for besides its turn: words in the agent's own box */ error?: string };
+  above?: Above;
+}
+
+/** The line over the message box. */
+export interface Above {
+  to: Choice;
+  at: "waits" | "going" | "message" | "failed";
+  /** why it failed, or what it waits for besides its turn: words in the agent's own box */
+  error?: string;
 }
 
 export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch, onBack, onAct, onCommand, onThread, onClose }: PanelProps) {
@@ -63,6 +68,11 @@ export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch,
     const first = matchMedia("(pointer: coarse)").matches ? panel.current : panel.current?.querySelector("input");
     first?.focus({ preventScroll: true });
   }, []);
+  // A choice that is moved as its list comes anew loses the keyboard: it gets it back.
+  const had = useRef<HTMLElement | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (document.activeElement === document.body && had.current?.isConnected) had.current.focus({ preventScroll: true });
+  });
   useEffect(() => {
     const aside = (e: Event): void => {
       if (e.target instanceof Element && !panel.current?.contains(e.target) && !e.target.closest("[data-switch]")) onClose();
@@ -96,6 +106,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch,
       role="dialog"
       aria-label="Switch"
       tabIndex={-1}
+      onFocusIn={(e) => { had.current = e.target instanceof HTMLElement ? e.target : undefined; }}
       onKeyDown={(e) => {
         if (e.isComposing || e.keyCode === 229) return;
         // Held, it would go on to what the first press only brought: nobody has read that yet.
@@ -104,6 +115,10 @@ export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch,
           e.preventDefault();
           e.stopPropagation();
           onClose();
+        } else if (e.key === "Enter" && e.target === panel.current) {
+          // (Safari gives a choice that is clicked no keyboard: it is here then)
+          e.preventDefault();
+          if (!found) go();
         } else if (e.key === "ArrowDown") step(e, 1);
         else if (e.key === "ArrowUp") step(e, -1);
       }}
@@ -190,7 +205,7 @@ function Group({ title, more, children }: { title: string; more: number; childre
 }
 
 /** Above the message box: a switch that waits, runs or failed (the server has it), or an agent chosen for this message (only this box has it). */
-export function Chosen({ to, at, from, works, error, models, onBack }: { /** the one that runs is at work: a message for another waits until it is done */ works: boolean; to: Choice; at: "waits" | "going" | "message" | "failed"; from: string; error?: string; models?: AgentOf["models"]; onBack?: () => void }) {
+export function Chosen({ to, at, from, works, error, models, onBack }: { /** the one that runs is at work: a message for another waits until it is done */ works: boolean; from: string; models?: AgentOf["models"]; onBack?: (() => void) | undefined } & Above) {
   const name = nameOf(to, models);
   const [says, why] =
     at === "message" ? to.agent === from ? [`${from} goes on with ${name} from this message`, ""] : [`${to.agent} takes over with this message`, [name, to.agent === "pi" && "never asks", works && `when ${from} is done`].filter(Boolean).join(" · ")]
