@@ -71,7 +71,7 @@ function News({ text }: { text: string }) {
   return (
     <>
       <Fold says={{ parts: [{ text: "News from a helper", name: false }], failed: 0 }}><Markdown text={text.split("\n").slice(1).join("\n") || text} /></Fold>
-      {told.length > 0 && <p class="told">{told.map((h) => <Go key={h.thread} class="more" to={{ at: "thread", thread: h.thread }}>Open {h.name}</Go>)}</p>}
+      {told.length > 0 && <p class="leads">{told.map((h) => <Go key={h.thread} class="more" to={{ at: "thread", thread: h.thread }}>Open {h.name}</Go>)}</p>}
     </>
   );
 }

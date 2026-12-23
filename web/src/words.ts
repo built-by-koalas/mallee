@@ -73,6 +73,14 @@ export function replies(all: readonly Block[], open: boolean): Map<string, strin
   return told;
 }
 
+/** The commands a box that holds only "/…" can go on with: those that begin so first, then those that have it. */
+export function slashed<C extends { name: string }>(box: string, all: readonly C[]): C[] {
+  const typed = /^\/(\S*)$/.exec(box)?.[1]?.toLowerCase();
+  if (typed === undefined) return [];
+  const at = (c: C): number => c.name.replace(/^\//, "").toLowerCase().indexOf(typed);
+  return all.filter((c) => at(c) >= 0).sort((a, b) => Math.min(at(a), 1) - Math.min(at(b), 1));
+}
+
 export function blocks(entries: readonly Entry[]): Block[] {
   const all: { id: string; kind: Kind; turns: Turn[] }[] = [];
   for (const { id, turn } of entries) {

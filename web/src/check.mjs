@@ -903,6 +903,17 @@ const rules = {
     await p.locator(".top .who [title=Branch]", { hasText: "till" }).waitFor();
     await p.close();
   },
+  async "a slash lists commands, and picking one only fills the box"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("/re");
+    await p.getByRole("group", { name: /commands and skills/ }).waitFor();
+    await box(p).press("Tab");
+    await p.waitForFunction(() => document.querySelector("textarea").value === "/review ");
+    await box(p).fill("/co");
+    await p.getByRole("button", { name: /^\/compact/ }).click();
+    await p.waitForFunction(() => document.querySelector("textarea").value === "/compact ");
+    await p.close();
+  },
   async "a whole reply is copied with one press"() {
     const q = await open("/t/window?sample=shop");
     await q.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });

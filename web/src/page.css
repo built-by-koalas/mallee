@@ -147,7 +147,8 @@ pre { margin: 0; overflow-x: auto; font-size: 13px; line-height: 20px; }
 /* Under the block, not over it: it hides none of the code. */
 .prose .pre { display: flex; flex-direction: column; align-items: flex-end; }
 .prose .pre pre { align-self: stretch; }
-.told { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+@media (max-width: 720px) { .slash .modes-foot { display: none; } }
+.leads { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .table { overflow-x: auto; }
 table { border-collapse: collapse; font-size: 14px; line-height: 20px; }
 th, td { padding: 5px 16px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: normal; }

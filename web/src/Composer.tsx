@@ -6,6 +6,7 @@ import { Going } from "./Go.tsx";
 import { Icon, Logo } from "./Marks.tsx";
 import { modeOf } from "./modes.ts";
 import { ModeButton, ModeMenu, useModes } from "./Modes.tsx";
+import { Slash } from "./Slash.tsx";
 import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
 import { useSwitcher, type Around } from "./switch/switcher.ts";
 import { useStands } from "./switch/stands.ts";
@@ -180,6 +181,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       <div class="box">
         {switcher && switches && <Panel {...closing({ ...switcher, ...(above && { above }), ...(back && { onBack: back }) }, () => setSwitches(false))} />}
         {moding?.shown && other === undefined && <ModeMenu {...moding} />}
+        {box.text.startsWith("/") && state && !moding?.shown && <Slash thread={thread} agent={other ?? state.agent} typed={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
           {switcher
