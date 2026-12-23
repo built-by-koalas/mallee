@@ -1186,6 +1186,42 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_fork_for_the_browser_is_started_once_and_found_again() {
+        apart("a_fork_for_the_browser_is_started_once_and_found_again", || {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+            let (lead, new) = (resting("lead", ""), resting("new", ""));
+            tag(&new.id, "session", "t2");
+            // in place of the program: it keeps what it is told, and marks the one that is there already as started by it
+            let mallee = dir.join("stand-in");
+            std::fs::write(&mallee, format!("#!/bin/sh\ncat >>told; echo >>told; echo \"$TMUX_PANE $*\" >>args\n[ -e fails ] && {{ echo 'mallee: no such model' >&2; exit 1; }}\n\
+                tmux set-option -p -t '{}' @mallee_parent '{}'; tmux set-option -p -t '{}' @mallee_press \"$7\"\n", new.id, lead.id, new.id)).unwrap();
+            std::fs::set_permissions(&mallee, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let fork = crate::threads::Fork { lead: lead.id.clone(), conv: "t1".into(), folder: dir.to_string_lossy().into_owned(), agent: "claude".into(), model: "opus".into(), effort: String::new(), mode: "ask".into() };
+            let keys = dir.join("keys");
+            let words = "--new\nsay \"no\"";
+            let press = |key: &str| crate::threads::fork_with(&mallee, &keys, key, &fork, words);
+            std::fs::write(dir.join("fails"), "").unwrap();
+            let failed = press("first-key");
+            std::fs::remove_file(dir.join("fails")).unwrap();
+            let forks = [press("first-key"), press("first-key")];
+            // another `mallee web` ended in the middle of it: never a second, and the first is found once it is there
+            std::fs::write(keys.join("other-key"), r#"{"begun":true}"#).unwrap();
+            let unsure = press("other-key");
+            tag(&new.id, "press", "other-key");
+            let found = press("other-key");
+            let (told, args) = (std::fs::read_to_string(dir.join("told")).unwrap(), std::fs::read_to_string(dir.join("args")).unwrap());
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(failed, Err("no such model".into()));
+            assert_eq!(forks, [Ok("claude:t2".into()), Ok("claude:t2".into())]);
+            assert!(matches!(unsure, Err(crate::serve::Refusal::Maybe(_))), "{unsure:?}");
+            assert_eq!(found, Ok("claude:t2".into()));
+            assert_eq!(told, format!("{0}\n{0}\n", serde_json::json!(words)), "the one that failed, and one more");
+            assert_eq!(args.lines().last(), Some(format!("{} thread fork t1 --agent claude --for-press first-key --model opus --mode ask", lead.id).as_str()));
+        });
+    }
+
     /// A claude at rest at its prompt, a stand-in in a tmux of its own, `draft` in its box. What it is sent is in the file typed-`name`.
     fn resting(name: &str, draft: &str) -> Pane {
         let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());

@@ -1193,7 +1193,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (mut model, mut effort, mut words, mut new, mut branch, mut machine, mut from) = (String::new(), String::new(), Vec::new(), false, String::new(), String::new(), String::new());
     let mut mode = String::new();
     let mut headless = false;
-    let mut explicit = None;
+    let (mut explicit, mut press) = (None, String::new());
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1214,6 +1214,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 new = true;
             }
             "--on" => machine = it.next().cloned().unwrap_or_default(),
+            // the press in the browser that this one is for: by it that one finds it again
+            "--for-press" => press = it.next().cloned().unwrap_or_default(),
             // carries on a thread (mallee thread fork)
             "--from" => {
                 from = it.next().cloned().unwrap_or_default();
@@ -1409,7 +1411,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 mux::tag(&pane, k, v);
             }
         }
-        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked)] {
+        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked), ("press", press)] {
             mux::tag(&pane, k, &v);
         }
         if let Some(dir) = &stream {

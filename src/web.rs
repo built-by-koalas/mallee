@@ -349,6 +349,11 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
             let choice = |c: &Value| json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]});
             json!({"thread": p["thread"], "target": target(), "from": choice(&p["from"]), "to": choice(&p["to"]), "ends_programs": p["ends_programs"] == true})
         }
+        "fork" => {
+            let choice = |c: &Value| json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]});
+            json!({"thread": p["thread"], "target": target(), "text": p["text"], "from": choice(&p["from"]),
+                "to": p.get("to").filter(|to| !to.is_null()).map(choice), "never_asks": p["never_asks"] == true})
+        }
         "take_back" => json!({"thread": p["thread"], "target": target(), "id": p["id"]}),
         "keep" => json!({"thread": p["thread"], "id": p["id"], "pane": p["pane"],
             "sides": p["sides"].as_array().into_iter().flatten().take(3).map(|s| json!({"pane": s["pane"], "pid": s["pid"]})).collect::<Vec<_>>()}),
@@ -575,7 +580,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "take_back" | "keep") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -606,7 +611,7 @@ impl Server {
         let (method, p) = (ask.method.as_str(), &ask.params);
         let thread = p["thread"].as_str().unwrap_or("");
         // before it is kept anywhere: it stays the page's draft. (One that waits came through here as it was queued)
-        if matches!(method, "say" | "queue" | "start") && crate::slash::of_mallee(p["text"].as_str().unwrap_or("")) {
+        if matches!(method, "say" | "queue" | "start" | "fork") && crate::slash::of_mallee(p["text"].as_str().unwrap_or("")) {
             return refused("That is a command of the terminal app.", "command");
         }
         // an old tab's must not come over what the one that has the thread has written since
@@ -703,6 +708,16 @@ impl Server {
                 let told = stream.ask(method, params, None, false);
                 let Ok(to) = serde_json::from_value::<Switches>(told["result"].clone()) else { return told };
                 to.goes(key)
+            }
+            "fork" => {
+                let told = stream.ask(method, params, None, false);
+                let Ok(fork) = serde_json::from_value::<crate::threads::Fork>(told["result"].clone()) else { return told };
+                // done here whatever becomes of the window, and answered once the new one has the words or keeps them for it
+                match crate::threads::fork_for(key, &fork, p["text"].as_str().unwrap_or("")) {
+                    Ok(thread) => json!({"result": {"thread": thread}}),
+                    Err(crate::serve::Refusal::Message(why)) => refused(&why, "failed"),
+                    Err(why) => json!({"error": why.reply(Value::Null)["error"], "code": "maybe"}),
+                }
             }
             "answer" => {
                 if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
@@ -1551,6 +1566,8 @@ mod tests {
         assert_eq!(passed("switch", &json!({"to": {"agent": "claude", "model": "opus", "effort": "high", "argv": ["-x"]}, "mode": "auto"})).unwrap(),
             json!({"thread": null, "target": null, "from": {"agent": null, "model": null, "effort": null}, "to": to, "ends_programs": false}));
         assert_eq!(passed("take_back", &json!({"id": "s1", "at": 1})).unwrap(), json!({"thread": null, "target": null, "id": "s1"}));
+        assert_eq!(passed("fork", &json!({"text": "Go", "from": to, "mode": "auto", "folder": "/x", "never_asks": 1})).unwrap(),
+            json!({"thread": null, "target": null, "text": "Go", "from": to, "to": null, "never_asks": false}));
         let sides = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
         assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
             json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
