@@ -372,6 +372,34 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
     Ok(told)
 }
 
+/// Every call the page can make, by its name in `wire.ts`. One that isn't here is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Does {
+    /// looks only
+    Reads,
+    /// changes what mallee keeps or shows, and done twice it comes to the same
+    Keeps,
+    /// reaches an agent or starts a program: refused without a key of its own for the press, and done once for each
+    Acts,
+}
+
+impl Call {
+    fn of(name: &str) -> Option<Call> { serde_json::from_value(name.into()).ok() }
+
+    /// (no `_` here: a new call must say it. In doubt it acts)
+    fn does(self) -> Does {
+        match self {
+            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Usage => Does::Reads,
+            Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop => Does::Keeps,
+            Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::Answer => Does::Acts,
+        }
+    }
+}
+
 /// What is passed on of a request, with only the fields it has. None: not a method of the page's.
 fn passed(method: &str, p: &Value) -> Option<Value> {
     let target = || match &p["target"] {
@@ -571,7 +599,8 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "usage_ask") { return self.act(ask, ""); }
+        let Some(call) = Call::of(&ask.method) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
+        if call.does() != Does::Acts { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -1509,6 +1538,19 @@ mod tests {
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
         for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
+    }
+
+    #[test]
+    fn every_call_that_acts_wants_a_key_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let ask = |name: &str| server.ask(&Ask { stream: "closed".into(), key: None, method: name.into(), params: json!({}) });
+        let calls = include_str!("../web/src/wire.ts").split_once("export interface Calls {").unwrap().1.split_once("\n}").unwrap().0;
+        let names = calls.lines().filter_map(|l| l.strip_prefix("  ")?.split_once(':')).map(|l| l.0).filter(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        let acts: Vec<&str> = names.filter(|n| Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does() == Does::Acts).collect();
+        assert_eq!(acts, ["say", "queue", "interrupt", "start", "usage_ask", "answer"]);
+        for name in acts { assert_eq!(ask(name)["error"], "Send a key of its own with each thing done.", "{name}"); }
+        assert_eq!(ask("nobody_thought_of_it")["code"], "unsupported");
     }
 
     #[test]
