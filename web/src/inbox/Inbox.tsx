@@ -1,6 +1,6 @@
 import type { ComponentChildren, JSX } from "preact";
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
-import { title } from "../cards/aloud.ts";
+import { ours, title, who } from "../cards/aloud.ts";
 import { draft, listen } from "../cards/drafts.ts";
 import { Exact } from "../cards/Exact.tsx";
 import { QuestionCard } from "../cards/Question.tsx";
@@ -69,12 +69,13 @@ function Here({ row, all, nowMs, more, comes, sent, open, refused, ask, up }: { 
   }, []);
   const its = open?.thread === row.thread || open?.by === row.thread ? open : undefined;
   const state = its && !its.asked && !its.refused ? its.state : undefined;
+  const q = state?.asks && drawable(state.asks, state.agent);
   const to: Route = { at: "thread", thread: row.thread };
   const there = <Go class="link in-there" to={to}>Open the thread</Go>;
   return (
     <li class="in-item in-op">
       <div class="in-link" ref={head} tabIndex={-1}>
-        <Text row={row} all={all} headline={state?.asks ? <Exact of={title(drawable(state.asks, state.agent))} /> : inboxHeadline(row)} />
+        <Text row={row} all={all} headline={q ? <Exact of={ours(q) ? title(q) : `${who(q)} asks`} /> : inboxHeadline(row)} />
         <When row={row} nowMs={nowMs} />
       </div>
       <div class="in-open">

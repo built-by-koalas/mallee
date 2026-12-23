@@ -928,6 +928,28 @@ Object.assign(rules, {
     await send(p).click();
     await p.locator(".in-done", { hasText: "You said In the menu" }).waitFor();
   },
+  async "in the inbox a question of one very long line is answered only once all of it was in view"() {
+    const p = await inbox("/ask-line", { viewport: { width: 390, height: 844 } });
+    await p.locator(".in-op .q-option").first().waitFor();
+    const end = () => p.locator(".scroll").last().evaluate((b) => b.scrollTo(0, b.scrollHeight));
+    await end();
+    assert.ok((await p.locator("#q-title").boundingBox()).height > 844, "taller than the window");
+    await option(p, "The first half").click();
+    await p.waitForTimeout(STILL);
+    await end();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.waitForTimeout(300);
+    assert.deepEqual(await answers(p), []);
+    await p.locator(".scroll").last().evaluate(async (b) => {
+      for (let y = b.scrollHeight; y >= 0; y -= 300) { b.scrollTop = y; await new Promise((r) => setTimeout(r, 40)); }
+      b.scrollTop = b.scrollHeight;
+    });
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".in-done", { hasText: "You said The first half" }).waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r46", n: [1] }]);
+  },
   async "in the inbox a refusal keeps its question open, and one that is open elsewhere is taken only by a press"() {
     const p = await inbox("/ask-refused");
     await p.locator(".in-op").waitFor();

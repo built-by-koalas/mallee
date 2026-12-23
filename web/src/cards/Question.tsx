@@ -9,7 +9,7 @@ import { IN_OUT, move, useOpening } from "../motion.ts";
 import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
-import { spoken, title, who } from "./aloud.ts";
+import { ours, spoken, title, who } from "./aloud.ts";
 import { begun, comments, going, keep, linesOf, MOST, onto, renamed, went, type Comments } from "./comments.ts";
 import { Exact } from "./Exact.tsx";
 import { Lines } from "./Lines.tsx";
@@ -290,7 +290,8 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
             <Logo agent={q.asked_by.agent} /><span class="glyph asks" aria-hidden="true">◆</span><b><Exact of={who(q)} /> asks</b>
             {q.tabs.length > 1 && <span class="q-step">Question {q.tab + 1} of {q.tabs.length}</span>}
           </p>
-          <h2 id="q-title" class={inbox && "hidden"} ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
+          {/* (in the inbox our own words stand in the row; the agent's stay here, where it is measured that all was seen) */}
+          <h2 id="q-title" class={inbox && ours(q) ? "hidden" : undefined} ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
           {under !== "" && <p class="q-text"><Exact of={under} /></p>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
           {q.plan && plan && on && <Lines key={version} lines={lines} of={on} can={!none && !d.flies} at={line} setAt={(at) => { setUnsaid(false); setWrites(at === undefined || version === undefined ? undefined : { version, at }); }} change={say} />}
