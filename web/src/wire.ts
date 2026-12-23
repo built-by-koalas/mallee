@@ -213,7 +213,8 @@ export type FromServer =
   /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer in it: that says nothing
    *  of the thread, which can be open here. `machines`, whole each time and this computer first, says how many aren't in it,
    *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
-   *  hidden in the terminal, helpers not counted. Missing: none. A hidden one is back as it replies or asks */
+   *  hidden in the terminal, helpers not counted. Missing: none. One that asks, itself or a helper,
+   *  is in the list for as long as it does and not in `away`; a hidden one is back as it replies too */
   | { event: "home"; host: string; threads: Row[]; machines?: { name: string; more?: number; away?: number }[]; changes?: true; gone?: ThreadId[] }
   /** all of them, and again when one was installed, signed in or out */
   | { event: "agents"; agents: Agent[] }

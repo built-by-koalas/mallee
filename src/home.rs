@@ -99,8 +99,8 @@ impl Marks {
         Self { archived: ids("archived"), pinned: ids("pinned"), muted: ids("muted"), hidden: kept::values("hidden"), names: kept::values("names").into_iter().collect() }
     }
 
-    /// Threads of yours carry them, not koala's nor helpers. What one started goes away with it, and a helper that asks brings
-    /// a hidden one back; an archived one stays away, as in the terminal, which shows its question nowhere either.
+    /// Threads of yours carry them, not koala's nor helpers. What one started goes away with it. One that asks, itself or a
+    /// helper of it, is in the list for as long as it does, hidden or archived: nobody waits unseen.
     fn put(&self, threads: &mut [Thread]) {
         let above: HashMap<String, String> = threads.iter().filter_map(|t| Some((t.row.thread.clone(), t.row.parent.clone()?))).collect();
         let top = |id: &str| {
@@ -116,7 +116,8 @@ impl Marks {
             if let Some(name) = self.names.get(id) { t.row.title.clone_from(name); }
             (t.row.pinned, t.row.muted) = (self.pinned.contains(id), self.muted.contains(id));
             if t.row.muted && t.row.state == State::Unread { t.row.state = State::Idle; }
-            if self.archived.contains(id) || kept::still_hidden(&self.hidden, id, t.row.active, t.row.state == State::Working, asking.contains(&t.row.thread)) {
+            let asks = asking.contains(&t.row.thread);
+            if !asks && (self.archived.contains(id) || kept::still_hidden(&self.hidden, id, t.row.active, t.row.state == State::Working, false)) {
                 away.insert(t.row.thread.clone());
             }
         }
@@ -886,15 +887,19 @@ mod tests {
         assert_eq!((row("c1")["title"].as_str(), row("c1")["muted"].as_bool(), row("c1")["state"].as_str()), (Some("The shop's till"), Some(true), Some("idle")));
         assert!(row("old")["pinned"] == true && row("c5")["title"] != "Mine" && row("c1").get("pinned").is_none());
         assert_eq!(rows_of(&plain).find(|(t, _)| *t == "claude:c1").unwrap().1["state"], "unread");
-        // archived: gone with what it started, also while it asks, as in the terminal
+        // archived: gone with what it started, but not while it asks
         assert_eq!(looks(&s, &Marks { archived: id("c1"), ..Default::default() }, &mut home).0, "c2 c5 old");
-        assert_eq!(looks(&s, &Marks { archived: id("c2"), ..Default::default() }, &mut home).0, "c1 c3 c5 old");
+        let (ids, away, _) = looks(&s, &Marks { archived: id("c2"), ..Default::default() }, &mut home);
+        assert_eq!((ids.as_str(), away), ("c1 c2 c3 c5 old", None));
         // hidden until it replies: back as it was written to since, asks, or a helper of it asks
         assert_eq!(looks(&s, &Marks { hidden: hid("c1", 50), ..Default::default() }, &mut home).1, Some(1));
         assert_eq!(looks(&s, &Marks { hidden: hid("c1", 49), ..Default::default() }, &mut home).0, "c1 c2 c3 c5 old");
         assert_eq!(looks(&s, &Marks { hidden: hid("c2", 60), ..Default::default() }, &mut home).0, "c1 c2 c3 c5 old");
         s.states.insert("%3".into(), sub::State::Waiting);
         assert_eq!(looks(&s, &Marks { hidden: hid("c1", 50), ..Default::default() }, &mut home).0, "c1 c2 c3 c5 old");
+        assert_eq!(looks(&s, &Marks { archived: id("c1"), ..Default::default() }, &mut home).0, "c1 c2 c3 c5 old");
+        s.states.insert("%3".into(), sub::State::Working);
+        assert_eq!(looks(&s, &Marks { archived: id("c1"), ..Default::default() }, &mut home).0, "c2 c5 old", "answered, it goes again");
     }
 
     #[test]
