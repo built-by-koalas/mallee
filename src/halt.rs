@@ -289,37 +289,72 @@ const UNREAD: &str = "Its screen can't be read.";
 type Did<T> = Result<T, (i32, String)>;
 const OLDER: &str = "Its mallee is older and doesn't know the stop.";
 
-/// The same asked of every other machine at once: of its whole mallee, or of the project whose folder here is `root`. Each that
-/// has mallee, and that project, by its name. The word is one that an older mallee refuses: its `stop` would end every agent.
-fn elsewhere<T: Send>(root: Option<&str>, ask: impl Fn(&dyn Fn(&[&str]) -> Did<String>) -> Did<T> + Sync) -> Result<Vec<(String, Result<T, String>)>, String> {
+/// Why another machine didn't do it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Undone {
+    Not(String),
+    /// the call was cut off: it may have done it
+    Unsure(String),
+}
+
+impl Undone {
+    pub fn stopping(&self, machine: &str) -> String {
+        match self {
+            Self::Not(why) => format!("{machine} was not stopped: {why}"),
+            Self::Unsure(why) => format!("Nobody can say whether {machine} is stopped: {why}"),
+        }
+    }
+
+    pub fn lifting(&self, machine: &str) -> String {
+        match self {
+            Self::Not(why) => format!("If {machine} is stopped, it still is: {why}"),
+            Self::Unsure(why) => format!("Nobody can say whether {machine} is still stopped: {why}"),
+        }
+    }
+}
+
+/// What each other machine did, by its name.
+type There<T> = Result<Vec<(String, Result<T, Undone>)>, String>;
+
+/// The same asked of every other machine at once: of its whole mallee, or of the project whose folder here is `root`. Left out
+/// is only one where the project just isn't. The word is one that an older mallee refuses: its `stop` would end every agent.
+fn elsewhere<T: Send>(root: Option<&str>, ask: impl Fn(&dyn Fn(&[&str]) -> Did<String>) -> Did<T> + Sync) -> There<T> {
     let machines: Vec<_> = hosts::list()?.into_iter().filter(|m| m.name != mallee_machines::LOCAL).collect();
     if machines.is_empty() { return Ok(vec![]); }
     let project = root.map(|root| hosts::project_guard(root).map(|guard| (root, guard))).transpose()?;
     let one = &|m: &mallee_machines::machines::Machine| {
         let there = match &project {
-            None => Ok(String::new()),
-            Some((root, guard)) => hosts::folder(root, &m.name).and_then(|dir| hosts::cd(&dir)).map(|cd| format!("{}; {cd}; {guard}; ", hosts::PATH)),
+            None => Ok((String::new(), false)),
+            Some((root, guard)) => hosts::folder_known(root, &m.name).and_then(|(dir, said)| Ok((format!("{}; {}; {guard}; ", hosts::PATH, hosts::cd(&dir)?), said))),
         };
-        let did = there.map_err(|e| (1, e)).and_then(|there| ask(&|words| alone::line_on(m, &format!("{there}{}", alone::mallee_line(words)))));
-        match did {
+        let (there, said) = match there { Ok(there) => there, Err(e) => return Some(Err(Undone::Not(e))) };
+        // (a look takes as long as the stop goes on)
+        let within = |words: &[&str]| if words.contains(&"look") { hosts::WITHIN * 2 } else { hosts::WITHIN };
+        match ask(&|words| alone::line_on(m, &format!("{there}{}", alone::mallee_line(words)), within(words))) {
             Ok(did) => Some(Ok(did)),
-            // no mallee there, or this project isn't (`hosts::cd`)
-            Err((127 | 2 | 3, _)) => None,
-            Err((_, why)) => Some(Err(if why.contains("unknown argument") { OLDER.into() } else { why })),
+            // the project isn't where it would be (`hosts::cd`), or no mallee is that could have it
+            Err((2, _)) if project.is_some() && !said => None,
+            Err((127, _)) if project.is_some() => None,
+            Err((127, _)) => Some(Err(Undone::Not("mallee isn't found there.".into()))),
+            Err((_, why)) if why.contains("unknown argument") => Some(Err(Undone::Not(OLDER.into()))),
+            Err((_, why)) => Some(Err(match why.split_once(" What was sent ") {
+                Some((why, rest)) if rest.starts_with(hosts::MAYBE_SENT) => Undone::Unsure(why.into()),
+                _ => Undone::Not(why),
+            })),
         }
     };
     Ok(std::thread::scope(|s| {
         let asked: Vec<_> = machines.iter().map(|m| (m, s.spawn(move || one(m)))).collect();
-        asked.into_iter().filter_map(|(m, did)| Some((m.name.clone(), did.join().unwrap_or_else(|_| Some(Err("It didn't answer.".into())))?))).collect()
+        asked.into_iter().filter_map(|(m, did)| Some((m.name.clone(), did.join().unwrap_or_else(|_| Some(Err(Undone::Unsure("It didn't answer.".into()))))?))).collect()
     }))
 }
 
 /// How the agents stand on one other machine that is stopped, or why nobody knows.
 pub type Looked = Result<Vec<Stood>, String>;
 
-/// Stops the other machines too. Written down there first, in a call of its own that doesn't take long: an error says that this
-/// may not have happened.
-pub fn stop_elsewhere(root: Option<&str>) -> Result<Vec<(String, Result<Looked, String>)>, String> {
+/// Stops the other machines too. Written down there first, in a call of its own that doesn't take long.
+pub fn stop_elsewhere(root: Option<&str>) -> There<Looked> {
     elsewhere(root, |mallee| {
         let halt = mallee(if root.is_some() { &["halt", "begin"] } else { &["halt", "begin", "--everywhere"] })?;
         let looked = mallee(&["halt", "look", halt.trim()]).map_err(|(_, why)| why);
@@ -328,9 +363,9 @@ pub fn stop_elsewhere(root: Option<&str>) -> Result<Vec<(String, Result<Looked, 
 }
 
 /// Lifts the stop on the other machines: whether there was one. One whose mallee is older had none.
-pub fn lift_elsewhere(root: Option<&str>) -> Result<Vec<(String, Result<bool, String>)>, String> {
+pub fn lift_elsewhere(root: Option<&str>) -> There<bool> {
     let mut did = elsewhere(root, |mallee| mallee(if root.is_some() { &["halt", "lift"] } else { &["halt", "lift", "--everywhere"] }).map(|said| said.trim() == "true"))?;
-    did.retain(|(_, did)| !matches!(did, Err(why) if why == OLDER));
+    did.retain(|(_, did)| !matches!(did, Err(Undone::Not(why)) if why == OLDER));
     Ok(did)
 }
 
@@ -400,7 +435,8 @@ pub fn stop_command(args: &[String]) -> Result<(), String> {
         Err(why) => println!("Other machines were not stopped: {why}"),
         Ok(there) => for (machine, did) in there {
             match did {
-                Err(why) => println!("{machine} was not stopped: {why}"),
+                Err(no @ Undone::Not(_)) => println!("{}", no.stopping(&machine)),
+                Err(no) => println!("{} Run this again, or {lift} to lift it.", no.stopping(&machine)),
                 Ok(Err(why)) => println!("{machine} is stopped too. Nobody can say who still works there: {why}"),
                 Ok(Ok(stood)) => {
                     println!("{machine} is stopped too.");
@@ -433,7 +469,7 @@ pub fn lift_command(args: &[String]) -> Result<(), String> {
         Ok(asked) => for (machine, did) in asked {
             match did {
                 Ok(was) => if was { there = true; println!("{machine} was lifted too."); },
-                Err(why) => println!("If {machine} is stopped, it still is: {why} Run this again to lift it."),
+                Err(no) => println!("{} Run this again to lift it.", no.lifting(&machine)),
             }
         },
     }

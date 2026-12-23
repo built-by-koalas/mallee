@@ -21,7 +21,10 @@ fn the_other_machines_are_stopped_and_lifted_with_this_one_and_each_that_was_not
     }
     // box has the project, and garden has not; old's mallee writes down what it is told; far is not reached
     assert!(Command::new("git").args(["clone", "-q", "shop", "box/shop"]).current_dir(&home).status().unwrap().success());
-    for name in ["box", "garden"] {
+    // moved's folder was said, and is gone; cut does what it is told, and is cut off before it can say so
+    assert!(Command::new("git").args(["clone", "-q", "shop", "cut/shop"]).current_dir(&home).status().unwrap().success());
+    write("config/mallee/machine-roots.json", &format!(r#"{{"{}/shop":{{"moved":"~/away/shop"}}}}"#, home.display()));
+    for name in ["box", "garden", "moved", "cut"] {
         std::fs::create_dir_all(home.join(name).join(".local/bin")).unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mallee"), home.join(name).join(".local/bin/mallee")).unwrap();
     }
@@ -35,9 +38,11 @@ case "$1" in -O) exit 1 ;; --) shift ;; esac
 if [ "$name" = far ] || {{ [ "$name" = box ] && [ -f "{0}/away" ]; }}; then echo "ssh: connect to host $name port 22: No route to host" >&2; exit 255; fi
 export HOME="{0}/$name" XDG_CONFIG_HOME="{0}/$name/config" XDG_DATA_HOME="{0}/$name/data" XDG_CACHE_HOME="{0}/$name/cache" MALLEE_MUX_TMUX_SOCKET="{0}/$name/mux"
 cd "$HOME"
-exec sh -c "$*"
+sh -c "$*"; code=$?
+case "$name $*" in "cut "*begin*) echo "Connection to cut closed by remote host." >&2; exit 255 ;; esac
+exit $code
 "#, home.display()));
-    write("config/mallee/runtimes.json", r#"[{"name":"box","ssh":"box"},{"name":"far","ssh":"far"},{"name":"garden","ssh":"garden"},{"name":"old","ssh":"old"}]"#);
+    write("config/mallee/runtimes.json", r#"[{"name":"box","ssh":"box"},{"name":"cut","ssh":"cut"},{"name":"moved","ssh":"moved"},{"name":"far","ssh":"far"},{"name":"garden","ssh":"garden"},{"name":"old","ssh":"old"}]"#);
     let run = |args: &[&str]| mallee(&home, "shop", false, args);
     let stopped = |name: &str| std::fs::read_to_string(home.join(name).join("config/mallee/stopped.json")).is_ok_and(|all| all.contains("\"at\""));
 
@@ -45,6 +50,7 @@ exec sh -c "$*"
     let said = run(&["stop", "--work"]);
     assert!(said.0 && ["shop is stopped.", "box was not stopped: ", "far was not stopped: ", "old was not stopped: Its mallee is older"].iter().all(|s| said.1.contains(s)), "{said:?}");
     assert!(!said.1.contains("garden") && !stopped("box"), "the project isn't there: {said:?}");
+    assert!(["moved was not stopped: ", "~/away/shop", "Nobody can say whether cut is stopped: "].iter().all(|s| said.1.contains(s)) && stopped("cut"), "{said:?}");
     std::fs::remove_file(home.join("away")).unwrap();
     let said = run(&["stop", "--work"]);
     assert!(said.0 && said.1.contains("box is stopped too.\n") && stopped("box") && !stopped("garden"), "{said:?}");
