@@ -225,6 +225,7 @@ def esc_there(browser: Browser) -> None:
             with window(browser, Server(g.web.host, g.web.enter)) as w:
                 w.open("Plant the peas")
                 takes(w)
+                w.wait(3.5)   # (just after another message one from the browser is refused)
                 w.say("work unread")
                 w.until("the work never came", lambda: "work unread" in g.told())
                 w.box.fill("then the reeds")
