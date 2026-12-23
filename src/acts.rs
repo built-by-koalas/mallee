@@ -10,8 +10,9 @@ pub const BUSY: &str = "The agent is at work.";
 pub(crate) const JUST: &str = "Another message has just gone there.";
 pub const HELD: &str = "Stopped: it waits until you send something.";
 pub(crate) const ANOTHER_TURN: &str = "Another message has just gone. Press Stop again to stop that.";
-/// Pressed soon after another Stop. (claude, stopped before it answers, counts as at work a moment longer)
-const STILL: &str = "Stop was pressed there a moment ago, and it may still be at work. Press Stop again in a few seconds.";
+/// Pressed soon after another Stop. (claude, stopped before it answers, counts as at work a moment longer) Said alone, without "Couldn't stop": the
+/// first one may well be stopping it.
+pub const STILL: &str = "Stop was pressed there a moment ago, and it may still be at work. Press Stop again in a few seconds.";
 const ENDED: &str = "The turn has ended";
 
 /// How long an agent may take to show that it works, or that it stopped.

@@ -2422,7 +2422,7 @@ impl Session {
                 if at == epoch && self.stopping == Some(sent) {
                     self.stopping = None;
                     // no reason given: it was a menu, and it is closed
-                    if !why.is_empty() { self.note = format!("Couldn't stop {} · {why}", self.agent); }
+                    if !why.is_empty() { self.note = self.not_stopped(&why); }
                 }
             }
             Msg::SendFailed(at, e) if at == epoch => {
@@ -2904,7 +2904,7 @@ impl Session {
         if phone {
             // a phone is told true only once the key went
             if let Err(why) = stop() {
-                self.note = format!("Couldn't stop {} · {}", self.agent, if why.is_empty() { "a menu was open, and is closed" } else { &why });
+                self.note = self.not_stopped(if why.is_empty() { "a menu was open, and is closed" } else { &why });
                 return;
             }
         } else {
@@ -2919,6 +2919,10 @@ impl Session {
         self.stopping = Some(sent);
         self.note.clear();
         self.dirty = true;
+    }
+
+    fn not_stopped(&self, why: &str) -> String {
+        if why == crate::acts::STILL { why.into() } else { format!("Couldn't stop {} · {why}", self.agent) }
     }
 
     /// claude, stopped, begins at once on the message that was steering it: its next turn, not a rest.
@@ -4223,6 +4227,19 @@ mod tests {
         s.take(Msg::SendFailed(0, "Unsent text in Terminal".into()));
         s.see(banner());
         assert_eq!(s.note, "Unsent text in Terminal");
+    }
+
+    #[test]
+    fn a_second_stop_is_not_said_to_have_failed_while_the_first_one_works() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        for (why, note) in [(crate::acts::STILL, crate::acts::STILL), ("The turn has ended", "Couldn't stop claude · The turn has ended")] {
+            let sent = Instant::now();
+            s.stopping = Some(sent);
+            s.take(Msg::InterruptFailed(0, sent, why.into()));
+            assert!(s.stopping.is_none());
+            assert_eq!(s.note, note);
+        }
     }
 
     #[test]
