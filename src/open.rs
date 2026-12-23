@@ -280,6 +280,8 @@ pub(crate) struct Phone {
     begun: Vec<String>,
     /// it was told that a switch left the open thread two agents
     two: bool,
+    /// the open thread is shown in the inbox: its question, not the thread. It isn't read by that
+    glance: bool,
 }
 
 /// To whoever has no such choice: a phone, and the browser for a thread on another machine.
@@ -422,6 +424,7 @@ impl Home {
             "open" => {
                 let Some(thread) = thread.filter(|_| self.watched) else { return Some(Err("Ask for the list of threads first.".into())) };
                 self.drop_opens();
+                self.phone.glance = p["glance"] == true;
                 self.phone.waiting = Some(Waiting { id: id.clone(), thread: thread.into(), until: Instant::now() + WAIT, reads: self.reads });
                 return None; // `tick` answers, before anything of the thread
             }
@@ -937,7 +940,7 @@ impl Home {
 
     /// Answers an `open` that can be by now. What it gives goes to the phone before anything of its session.
     pub(crate) fn tick(&mut self, s: &mut Session) -> (Vec<Value>, bool) {
-        *self.front.lock().unwrap() = self.in_sight(s.pane(), crate::attention::on());
+        *self.front.lock().unwrap() = self.in_sight(s.pane(), crate::attention::on() && !self.phone.glance);
         if let Some(w) = self.phone.waiting.take() {
             match self.try_open(s, &w) {
                 None => self.phone.waiting = Some(w),

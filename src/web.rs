@@ -95,8 +95,8 @@ struct Stream {
     host: OnceLock<String>,
     /// the one it has open
     thread: Mutex<Option<String>>,
-    /// what that asks, as the window was told it last
-    asks: Mutex<Value>,
+    /// what a thread asks, as the window was told it last, and which: read as one, for another can be opened between the two
+    asks: Mutex<(Option<String>, Value)>,
     /// the agents' line, as the window was told it last
     agents: Mutex<Value>,
     /// the tab it is of, which keeps its name over a reload
@@ -334,6 +334,8 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         t => json!({"pane": t["pane"], "pid": t["pid"], "agent": t["agent"], "conv": t["conv"], "machine": t["machine"]}),
     };
     Some(match method {
+        // (`glance`: shown in the inbox, where a thread isn't read)
+        "open" if p["glance"] == true => json!({"thread": p["thread"], "glance": true}),
         "open" | "read" | "review" | "plan" => json!({"thread": p["thread"]}),
         "home" | "places" => json!({}),
         "say" => {
@@ -727,7 +729,7 @@ impl Server {
                 }
             }
             "answer" => {
-                if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
+                if let Err(why) = self.may_answer(&stream, thread, p) { return why; }
                 stream.ask(method, params, None, true)
             }
             _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "mode")),
@@ -754,6 +756,12 @@ impl Server {
                 json!({"result": {"through": p["seen"].as_u64().unwrap_or(0), "thread": new.thread}})
             }
         }
+    }
+
+    /// An answer goes only to the thread this window has open: in the inbox one opens after the other.
+    fn may_answer(&self, stream: &Stream, thread: &str, p: &Value) -> Result<(), Value> {
+        let (open, shown) = stream.asks.lock().unwrap().clone();
+        answers(if open.is_some_and(|open| self.same(&open, thread)) { &shown } else { &Value::Null }, p)
     }
 
     /// Whether both are names of one thread, now or before. Never asked with `streams` or `ending` held: whoever has the names
@@ -1000,7 +1008,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
                 gave_up = pair;
             }
             *stream.thread.lock().unwrap() = head.thread.clone();
-            *stream.asks.lock().unwrap() = head.asks.unwrap_or_default();
+            *stream.asks.lock().unwrap() = (head.thread.clone(), head.asks.unwrap_or_default());
         }
         let told = match (head.event.as_deref(), head.id) {
             (Some("agents"), _) => {
@@ -1327,6 +1335,11 @@ mod tests {
         let (mine, other, third) = (window("claude:c2", None), window("claude:c1", child.stdin.take()), window("claude:c3", None));
         for (name, s) in [("mine", &mine), ("other", &other), ("third", &third)] { server.streams.lock().unwrap().insert(name.into(), s.clone()); }
         server.words.moved("pane:7:%1", "claude:c1").unwrap();
+        // an answer goes by either name to the one it has open, and to no other
+        let asks = json!({"request": "r1", "kind": "question", "text": "Which mugs?", "no_plan": true});
+        *mine.asks.lock().unwrap() = (Some("claude:c1".into()), asks.clone());
+        let code = |thread: &str| server.may_answer(&mine, thread, &json!({"question": asks, "n": [1]})).err().map(|no| no["code"].clone());
+        assert_eq!([code("claude:c1"), code("pane:7:%1"), code("claude:c3")], [None, None, Some(json!("changed"))]);
         // asked for by the one name while the other window goes by the other, both ways
         for (asked, its) in [("pane:7:%1", "claude:c1"), ("claude:c1", "pane:7:%1"), ("claude:c1", "claude:c1")] {
             *other.thread.lock().unwrap() = Some(its.into());
@@ -1569,6 +1582,7 @@ mod tests {
         assert_eq!(passed("say", &json!({"again": 5})).unwrap()["again"], 5);
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
+        assert_eq!(passed("open", &json!({"thread": "claude:c1", "glance": true, "more": 1})).unwrap(), json!({"thread": "claude:c1", "glance": true}));
         let to = json!({"agent": "claude", "model": "opus", "effort": "high"});
         assert_eq!(passed("switch", &json!({"to": {"agent": "claude", "model": "opus", "effort": "high", "argv": ["-x"]}, "mode": "auto"})).unwrap(),
             json!({"thread": null, "target": null, "from": {"agent": null, "model": null, "effort": null}, "to": to, "ends_programs": false}));
