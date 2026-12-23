@@ -1553,6 +1553,47 @@ def starts_a_thread(browser: Browser, m: Mallee) -> None:
     assert started(m) == before + 1, started(m)
 
 
+def a_label_makes_no_new_question(browser: Browser, m: Mallee) -> None:
+    """mallee learns which conversation an agent has while its question stands here: what was picked stays picked. One that
+    is new, in the very same words, takes the pick away and says so."""
+    claude = m.home / "bin/claude"
+    says = 'tag("session", cid)\n'   # (its hook does, as it begins)
+    assert says in claude.read_text(), "the stand-in says its conversation in another way now"
+    claude.write_text(claude.read_text().replace(says, ""))
+    sign_in(m)
+    with window(browser, m, "/new/garden") as w:
+        w.page.get_by_role("combobox", name="Where it works").select_option(label="In the folder itself")
+        w.page.get_by_role("textbox", name="What should be done").fill("ask again")
+        w.button("Start").click()
+        expect(w.card).to_contain_text("rm -rf build")
+        pane = next(a.split()[0] for a in phone_home.mux(m.home, "list-panes", "-a", "-F", "#{pane_id} #{@mallee_agent}").splitlines() if a.endswith(" claude"))
+        no = w.card.get_by_role("radio").last   # (what isn't known whole can only be refused)
+        w.wait(1)
+        no.check()
+        assert not tag(m, pane, "conv"), "it was known before anything was picked"
+        sessions = m.home / ".claude/sessions"
+        sessions.mkdir(exist_ok=True)
+        thread = next((m.home / ".claude/projects").rglob(f"chat-*-{pane[1:]}.jsonl"))
+        pid = phone_home.mux(m.home, "display", "-pt", pane, "#{pane_pid}").strip()
+        (sessions / f"{pid}.json").write_text(json.dumps({"sessionId": thread.stem}))
+        with thread.open("a") as more: more.write("\n")   # it looks again when a thread was written to
+        w.until("mallee did not learn its conversation", lambda: tag(m, pane, "conv") == thread.stem)
+        w.wait(4)
+        expect(no).to_be_checked()
+        expect(w.card).not_to_contain_text("new question")
+        (m.home / "again").touch()
+        w.until("it did not ask again", lambda: tag(m, pane, "permission") == "ask again1")
+        expect(w.card).to_contain_text("This is a new question")
+        expect(w.card.get_by_role("radio", checked=True)).to_have_count(0)
+        assert m.log(pane, "keys") == b"", m.log(pane, "keys")
+        no.check()
+        w.wait(1)
+        w.card.get_by_role("button", name="Send answer").click()
+        w.until("the answer did not arrive", lambda: m.log(pane, "keys"))
+        w.wait(1)
+    assert m.log(pane, "keys") == b"4", m.log(pane, "keys")
+
+
 def shop_at_home(m: Mallee) -> Path:
     """A project mallee doesn't know yet, where the page for choosing a folder begins to look."""
     shop: Path = m.home / "shop"
@@ -1799,7 +1840,7 @@ CUTS = tuple(cuts(act) for act in ("send", "send as it is named", "send when don
 REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission,
         a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, says_only_no_to_what_is_cut,
         ends_a_word_without_sending, composes_words, stops_by_its_button_alone, stops_once, waits_its_turn, waits_after_a_failed_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
-        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, begins_with_no_project, begins_with_no_agent, one_agent_is_not_signed_in, inbox_shows_what_waits, inbox_has_what_the_terminal_left_unread, inbox_has_what_was_done_meanwhile, inbox_has_what_was_done_beside_a_terminal,
+        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, a_label_makes_no_new_question, begins_with_no_project, begins_with_no_agent, one_agent_is_not_signed_in, inbox_shows_what_waits, inbox_has_what_the_terminal_left_unread, inbox_has_what_was_done_meanwhile, inbox_has_what_was_done_beside_a_terminal,
         inbox_leaves_out_a_helper_that_is_done, welcome_where_it_is_not_known, says_that_it_is_gone, keeps_it_when_another_mallee_answers, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
 
 if __name__ == "__main__":
