@@ -199,6 +199,10 @@ fn sends(dir: &Path) {
         refused(tell());
         assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     }
+    // a worktree there with an @ in its name is asked of that machine, not of one named by the rest
+    share(true);
+    let why = mallee::alone::ask("fix@2@mini", &root, "tell", &["lost"]).unwrap_err();
+    assert!(why.contains(words) && !why.contains("2@mini"), "{why}");
     mallee(&["sub", "board", "add", "a job"]).unwrap();
     refused(mallee(&["sub", "board", "give", "1", "typed"]));
     assert!(!mallee(&["sub", "board"]).unwrap().contains("typed"), "not given to a sub that was not told");
