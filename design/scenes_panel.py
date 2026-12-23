@@ -29,7 +29,7 @@ def panel():
         for pane in subprocess.run([*inner, "list-panes", "-aF", "#{pane_id} #{@mallee_agent}"], env=env(), text=True, capture_output=True, check=True).stdout.splitlines():
             if pane.endswith(" claude"): subprocess.run([*inner, "set", "-p", "-t", pane.split()[0], "@mallee_state", "busy"], env=env(), check=True)
         time.sleep(2)
-        s.keys("C-p"); s.wait("Find a model"); s.keys("Right"); s.wait("is at work"); still("panel-work")
+        s.keys("C-p"); s.wait("Find a model"); s.keys("Right"); s.wait("to the end of this turn"); still("panel-work")
         return s
     except BaseException:
         if s: s.close()

@@ -147,6 +147,8 @@ pub enum Hit {
     Chip(usize),
     /// one of the two agents a switch that was cut off left; None: the one chosen stays
     Stays(Option<usize>),
+    /// the switch that waits, taken back; the word of one that failed, put away
+    SwitchBack,
     /// a row of the / or @ menu
     Menu(usize),
     /// a conversation on the timeline
@@ -2441,6 +2443,8 @@ impl App {
         let models = s.models_of(now);
         let same = model.is_empty() || view::current_model(&models, s.model_to_be()).is_some_and(|i| models[i] == model);
         let effort = self.ribbon_effort.as_ref().filter(|e| self.input.text.is_empty() && (other || !same || **e != s.effort));
+        // (the one that runs, chosen again: nothing waits any more)
+        if !other && same && effort.is_none() && self.switch_waits() { return Some(Ok(format!("{now} stays as it is, and the switch that waits is taken back."))); }
         if s.home() && !(s.disconnected() && other) || !other && same && effort.is_none() { return None; }
         let named = [if same { s.model_to_be() } else { &model }].into_iter().chain(effort.map(|e| e.as_str())).collect::<Vec<_>>().join(" · ");
         // another one was picked already and starts with the next message: until then there is a way back, and nothing else to stop it
@@ -2456,10 +2460,12 @@ impl App {
         }
         if s.cut.is_some() { return Some(Err("Two agents have this conversation. Choose first which one stays.".into())); }
         if s.state.asks.is_some() && !(other && s.asks_of_limit()) { return Some(Err("Answer the question first.".into())); }
-        if s.working() { return Some(Err(if other { format!("Stop {} first.", s.runs()) } else { format!("{now} is at work. Switch its model when it is done.") })); }
-        if s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
+        if s.switch.as_ref().is_some_and(|s| s.at == mallee::switching::At::Going) { return Some(Err(format!("{} is being switched. Choose again in a moment.", s.runs()))); }
+        if s.working() && other { return Some(Err(format!("Stop {} first.", s.runs()))); }
+        if !s.working() && s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
         if !other && same && s.model_to_be().is_empty() { return Some(Err("Choose a model with that effort.".into())); }
         if restarts && s.conv.is_none() { return Some(Err(format!("Say something first: {now} takes a model as it starts."))); }
+        if s.working() { return Some(Ok(format!("{now} works to the end of this turn, then goes on with {named}."))); }
         let stay = format!("Thoughts and tool output stay with {}.", s.runs());
         Some(Ok(if other && agent == "pi" {
             // (all of it in the first sentence, which stands in a narrow window too)
@@ -2495,6 +2501,7 @@ impl App {
             match model.filter(|_| !stays) {
                 Some(m) => self.session.switch_model(&m, effort.as_deref()),
                 None if effort.is_some() => self.session.switch_model(&self.session.model_to_be().to_string(), effort.as_deref()),
+                None if self.switch_waits() => self.switch_back(),
                 None => {}
             }
         } else {
@@ -6154,6 +6161,7 @@ impl App {
     /// alt ↑: the last thing queued comes back into the field.
     fn take_back(&mut self) {
         if let Some(last) = self.session.queue.len().checked_sub(1) { self.unqueue(last); }
+        else if self.switch_shown().is_some_and(|s| s.at != mallee::switching::At::Going) { self.switch_back(); }
         else if let Some(i) = self.queued.iter().rposition(|q| q.telling != Telling::Now) {
             self.take_next_back(i);
         } else if let Some(q) = self.queued.last() {
@@ -6771,6 +6779,7 @@ impl App {
             Some(Hit::Picker) => self.open_ribbon(),
             Some(Hit::Stays(Some(i))) => self.cut_choose(i),
             Some(Hit::Stays(None)) => self.cut_keep(),
+            Some(Hit::SwitchBack) => self.switch_back(),
             Some(Hit::Chip(i)) if i < self.session.queue.len() => {
                 self.unqueue(i);
             }

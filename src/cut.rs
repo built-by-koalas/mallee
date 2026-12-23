@@ -3,7 +3,7 @@
 //! is never for what came to stand there meanwhile.
 use std::sync::mpsc;
 
-use mallee::switching::{self, Side};
+use mallee::switching::{self, At, Side, Switch};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -135,6 +135,40 @@ impl App {
             if let Err(e) = stopped { let _ = tx.send(mallee::Msg::Failed(e)); }
         });
         true
+    }
+
+    /// The switch that waits, goes on or failed, to be shown; where it left two agents, those are.
+    pub(super) fn switch_shown(&self) -> Option<&Switch> {
+        self.session.switch.as_ref().filter(|s| self.overlay == Overlay::None && self.session.cut.is_none() && s.at != At::Done && !s.put_away)
+    }
+
+    pub(super) fn switch_waits(&self) -> bool { self.session.switch.as_ref().is_some_and(|s| s.at == At::Waits) }
+
+    /// Taken back while it waits; of one that failed the word is put away. What waited behind that is held still.
+    pub(super) fn switch_back(&mut self) {
+        let Some(s) = self.session.switch.clone().filter(|s| matches!(s.at, At::Waits | At::Failed) && !s.put_away) else { return };
+        let (t, tx) = (self.session.target(), self.session.tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(match switching::take_back(&t.pane, &s.id) {
+                Ok(()) => mallee::Msg::Switch(t.epoch, (s.at == At::Failed).then(|| Switch { put_away: true, ..s }), None),
+                Err(e) => mallee::Msg::Failed(e),
+            });
+        });
+    }
+
+    pub(super) fn switch_row(&self) -> Option<(Line<'static>, Option<Hit>)> {
+        let s = self.switch_shown()?;
+        let name = [mallee::session::model_name(&s.model), s.effort.clone()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
+        let runs = self.session.runs();
+        // (alt ↑ takes the message beside it first)
+        let back = if self.session.queue.is_empty() { "  alt ↑ ×" } else { "  ×" };
+        let (words, style, back) = match (s.at, s.why) {
+            (At::Failed, why) => (format!("not switched to {name}{}", why.map(|w| format!(": {}", w.said())).unwrap_or_default()), Style::new().fg(Color::Yellow), back),
+            (At::Waits, None) => (format!("switches to {name} when {runs} is done"), view::grey(), back),
+            (At::Waits, Some(why)) => (format!("switches to {name} later: {}", why.said()), view::grey(), back),
+            (At::Going | At::Done, _) => (format!("switching to {name}…"), view::grey(), ""),
+        };
+        Some((Line::from(vec![Span::styled("( ", view::dim()), Span::styled(words, style), Span::styled(back, view::dim()), Span::styled(" )", view::dim())]), (!back.is_empty()).then_some(Hit::SwitchBack)))
     }
 
     pub(super) fn cut_lines(&self) -> Vec<(Line<'static>, Option<Hit>)> {
