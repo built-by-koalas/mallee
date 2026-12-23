@@ -36,6 +36,9 @@ export interface UsageProps {
   ask: Link["ask"];
   up: boolean;
   now: Date;
+  /** Wired only once the authenticated POST call for `usage::ask_all` lands. */
+  onAskAll?: () => void;
+  asking?: boolean;
 }
 
 const POLL_MS = 2000;
@@ -52,11 +55,33 @@ function AgentNameCell({ name, subtitle }: { name: AgentName; subtitle?: string 
   );
 }
 
-function Limits({ agents, now }: { agents: readonly UsageAgent[]; now: Date }): JSX.Element {
+function Limits({
+  agents,
+  now,
+  up,
+  onAskAll,
+  asking,
+}: {
+  agents: readonly UsageAgent[];
+  now: Date;
+  up: boolean;
+  onAskAll?: (() => void) | undefined;
+  asking?: boolean | undefined;
+}): JSX.Element {
   const ordered = sortAgents(agents);
   return (
     <section aria-labelledby="us-limits">
-      <div class="us-hdr"><h2 id="us-limits">Limits</h2></div>
+      <div class="us-hdr">
+        <h2 id="us-limits">Limits</h2>
+        <button
+          type="button"
+          class="us-lnk"
+          disabled={!up || onAskAll === undefined || asking === true}
+          onClick={() => onAskAll?.()}
+        >
+          {asking ? "Asking…" : "Ask all"}
+        </button>
+      </div>
       {ordered.map((agent) => {
         const failed = agent.ask_failed !== undefined && (
           <div key={`${agent.name}-failed`} class="us-lim us-same">
@@ -137,7 +162,7 @@ function TokenCells({ row }: { row: UsageUsed }): JSX.Element {
 }
 
 /** Token counts, plan limits and API-rate equivalents (never a bill). */
-export function Usage({ ask, up, now }: UsageProps): JSX.Element {
+export function Usage({ ask, up, now, onAskAll, asking }: UsageProps): JSX.Element {
   const [days, setDays] = useState<UsageDays>(USAGE_FULL_DAYS);
   const [by, setBy] = useState<UsageBy>("agent");
   const [data, setData] = useState<UsageAnswer>();
@@ -247,7 +272,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
           {data === undefined && error === undefined && <Rows count={6} label="Reading usage" />}
           {data !== undefined && (
             <>
-              <Limits agents={data.agents} now={now} />
+              <Limits agents={data.agents} now={now} up={up} onAskAll={onAskAll} asking={asking} />
               <section aria-labelledby="us-used">
                 <div class="us-hdr">
                   <h2 id="us-used">Used</h2>

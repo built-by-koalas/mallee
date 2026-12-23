@@ -713,9 +713,7 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAns
     asked
       ? { name: "agy", limits: [{ name: "week", used_percent: 23, resets_at: later(72), reached: false, from: "agy's own answer", as_of: asOf }] }
       : { name: "agy", limits: [], limits_why: "not asked yet" },
-    asked
-      ? { name: "grok", limits: [{ name: "week", used_percent: 40, reached: false, from: "grok's own answer", as_of: asOf }] }
-      : { name: "grok", limits: [], limits_why: "not asked yet" },
+    { name: "grok", limits: [], limits_why: "not asked yet" },
     asked
       ? {
           name: "opencode",
