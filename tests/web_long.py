@@ -517,6 +517,13 @@ def says(role, text):
         rows = [dict(role=role, message=dict(content=[dict(type="text", text="<user_query>" + text + "</user_query>" if role == "user" else text)]))]
         if first: write(host / "sessions" / cid / "meta.json", json.dumps(dict(title=text)), "w")
     write(log, "".join(json.dumps(row) + "\n" for row in rows))
+    holds()
+def holds():
+    # the real codex has its transcript open from its first message, or from when it takes it up, until it ends: mallee asks for that
+    global transcript
+    if agent == "codex" and log.exists() and (not transcript or transcript.name != str(log)): transcript = open(log, "a")
+transcript = None
+if old: holds()
 def tell(**tags):
     # what mallee's hooks say on its pane (that the real ones do is codex_done's and pi_done's to show); agy and grok have none
     if (home / "hooked").exists() and agent in ("claude", "codex", "pi"):
