@@ -105,7 +105,7 @@ pub fn passes(why: &str) -> bool { [BUSY, JUST, switching::FIRST, switching::GOI
 /// At work by its hook or by its screen. `p` as it was listed just now.
 pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
 
-fn draws_work(p: &mux::Pane) -> bool {
+pub(crate) fn draws_work(p: &mux::Pane) -> bool {
     let screen = mux::capture(&p.id);
     // (stopped, the call it stopped at still stands above, as if it did that)
     !crate::session::stopped_short(&p.agent, &screen) && crate::session::detail_of(&p.agent, &screen).working
@@ -118,6 +118,11 @@ pub(crate) fn said_to(p: &mux::Pane) -> Act { if works(p) { Act::Steered } else 
 
 fn rests(p: &mux::Pane, own: bool) -> Result<(), String> {
     if sub::state(p) == sub::State::Waiting || works(p) { return Err(BUSY.into()); }
+    no_news(p, own)
+}
+
+/// Nothing was sent to it a moment ago (`own`: by this process neither).
+pub(crate) fn no_news(p: &mux::Pane, own: bool) -> Result<(), String> {
     let news = |m: Mark| (own || m.by != std::process::id()) && m.act != Act::Stopped && m.within(FRESH, now());
     if last(&p.id).is_some_and(news) { Err(JUST.into()) } else { Ok(()) }
 }

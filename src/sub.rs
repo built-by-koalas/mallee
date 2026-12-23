@@ -260,20 +260,28 @@ fn remember_board(pane: &str, root: &str) {
 /// that can't be read.
 pub(crate) fn closable(p: &mux::Pane, conv: Option<&str>) -> Result<(), String> {
     if p.alive == Some(false) { return Ok(()); }
+    if p.terminal.is_some() { return Err(format!("Not switched: {} was started in your own terminal, which would close with it.", p.agent)); }
     let screen = mux::capture(&p.id);
-    // (at its limit it may ask what to do about that: no turn is lost, and that is when it is left for another)
-    let limit = crate::session::limit_said(&p.agent, &screen).is_some();
-    if !limit { crate::acts::at_rest(p).map_err(|e| format!("Not switched: {e}"))?; }
+    // (at its limit it asks what to do about that: no turn is lost, and that is when it is left for another)
+    let limit = limit_menu(p, &screen);
+    if limit { crate::acts::no_news(p, false) } else { crate::acts::at_rest(p) }.map_err(|e| format!("Not switched: {e}"))?;
     let has = crate::koala::Target::of(p).conv;
     if conv.is_some_and(|c| !has.is_empty() && has != c) { return Err("Not switched: the agent is in another conversation now.".into()); }
     let in_tmux = mux::under() == mallee_mux::Mux::Tmux;
     if in_tmux { tmux::check_unattached(&p.id).map_err(|e| format!("Not switched: {e}"))?; }
-    if !p.stream.is_empty() || limit && asks::may_ask(&p.agent, &screen) { return Ok(()); }
-    match p.agent.as_str() {
-        "claude" | "codex" if in_tmux => tmux::check_draft(&p.id, &p.agent),
-        "claude" | "codex" => Ok(()),
-        _ => tmux::check_phone_input(&p.id, &p.agent, &screen),
-    }.map_err(|_| format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent))
+    if !p.stream.is_empty() || limit { return Ok(()); }
+    tmux::check_phone_input(&p.id, &p.agent, &screen).map_err(|_| format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent))
+}
+
+/// claude at its limit asks what to do: its own menu as the question on its screen, right under the words of the limit.
+/// Words on a screen alone never say so, a tool or claude itself can write them: no turn runs, by its hooks and its screen,
+/// and no permission is open.
+// ponytail: known by "limit to reset" in one of its answers. A menu in other words is taken for any question, and refused.
+// Once the agents' own files say that a limit is reached (mallee_threads::usage), those decide.
+fn limit_menu(p: &mux::Pane, screen: &str) -> bool {
+    p.agent == "claude" && matches!(p.state.as_str(), "failed" | "asks") && crate::session::limit_said(&p.agent, screen).is_some()
+        && !crate::acts::draws_work(p) && asks::permission(&p.id).is_none()
+        && asks::on_screen(&p.agent, screen).is_some_and(|a| a.options.iter().any(|o| o.to_lowercase().contains("limit to reset")))
 }
 
 /// `closable` before anything is started, by the panes as they are now. One that is gone has nothing to lose.

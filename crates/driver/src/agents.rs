@@ -368,7 +368,7 @@ mod tests {
             ("opencode", "build", "ask", "ask"), ("opencode", "build", "", ""), ("opencode", "plan", "", "plan"),
             ("grok", "default", "", "ask"), ("grok", "auto-review", "", "auto"), ("grok", "always-approve", "", ""), ("pi", "high", "", ""),
         ] { assert_eq!(may(agent, shown, started), can, "{agent} {shown} {started}"); }
-        let line = |agent: &str, can: &str| held_to(agent, can, "", argv(agent, "", "", &[])).join(" ");
+        let line = |agent: &str, can: &'static str| held_to(agent, can, "", argv(agent, "", "", &[])).0.join(" ");
         for (agent, asks) in [("claude", "--permission-mode manual"), ("codex", "-a on-request -s read-only"), ("agy", "request-review"),
             ("grok", "--permission-mode default"), ("opencode", r#""resource":"shell:*""#)] {
             assert!(line(agent, "ask").contains(asks), "{}", line(agent, "ask"));
@@ -383,6 +383,16 @@ mod tests {
             ("grok", "auto", "--permission-mode auto"), ("grok", "edits", "--permission-mode default"), ("grok", "plan", "--permission-mode plan"),
             ("opencode", "auto", "policies"), ("opencode", "edits", "policies"), ("opencode", "plan", r#""default_agent":"plan""#),
         ] { assert!(line(agent, can).contains(says), "{agent} {can}: {}", line(agent, can)); }
+        // it says what it was started in, not what the one before might do: opencode from an agent in auto asks, and still
+        // does when it starts again, or hands over in turn
+        let (_, label) = held_to("opencode", "auto", "", argv("opencode", "", "", &[]));
+        let again = in_shown_mode("opencode", "build", label, "m", argv("opencode", "m", "", &[])).join(" ");
+        assert!(again.contains("policies") && !again.contains("--auto"), "{again}");
+        assert_eq!(may("opencode", "build", label), "ask");
+        for (agent, can, label) in [("opencode", "plan", "ask"), ("codex", "edits", "ask"), ("codex", "plan", "ask"), ("codex", "auto", "auto"),
+            ("grok", "edits", "ask"), ("grok", "auto", "auto"), ("agy", "edits", "edits"), ("claude", "plan", "plan"), ("pi", "ask", ""), ("claude", "", "")] {
+            assert_eq!(held_to(agent, can, "", argv(agent, "", "", &[])).1, label, "{agent} {can}");
+        }
         for (agent, can, helper) in [("grok", "auto", "ask"), ("agy", "edits", "ask"), ("agy", "auto", ""), ("claude", "edits", "edits"), ("codex", "auto", "auto"), ("pi", "", "")] {
             assert_eq!(helper_mode(agent, can), helper, "{agent} {can}");
         }
