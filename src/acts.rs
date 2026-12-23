@@ -29,6 +29,13 @@ pub(crate) enum Act { Began, Steered, Stopped }
 #[derive(Clone, Debug, PartialEq)]
 struct Mark { at: u128, by: u32, act: Act }
 
+/// When something was last typed there by mallee, or its screen last changed: a turn begun in its own window shows only there.
+// ponytail: a window made larger draws anew, and counts
+pub(crate) fn acted_at(pane: &str) -> Option<u64> {
+    let drawn = (mux::under() == mallee_mux::Mux::Tmux).then(|| crate::tmux::run(&["display-message", "-p", "-t", pane, "#{window_activity}"]).ok()?.trim().parse::<u64>().ok()).flatten();
+    drawn.map(|s| s * 1000).max(last(pane).and_then(|m| u64::try_from(m.at).ok()))
+}
+
 /// In milliseconds.
 pub fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
 

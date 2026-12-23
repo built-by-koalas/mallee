@@ -12,6 +12,8 @@ const LABEL: &str = "switch";
 /// Refused for what passes by itself soon (`acts::passes`).
 pub(crate) const GOING: &str = "The agent is being switched.";
 pub(crate) const FIRST: &str = "The agent is switched first.";
+/// Refused until a person chose.
+pub(crate) const CUT: &str = "A switch was cut off, and two agents have this conversation. Choose which one to keep.";
 const UNKNOWN: &str = "A switch waits there that this mallee can't read.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,23 +120,111 @@ impl Held {
         Ok((next.at == At::Going).then_some(Job { held: self, switch: next, agent, typed }))
     }
 
-    /// Nobody carries it out any more. It is never done a second time: what is there says how far it came.
-    /// Started again, the old agent stays if it is there still, for a person can have gone on in its own terminal since, and
-    /// the new one doesn't know that turn.
+    /// Nobody carries it out any more. It is never done a second time, and no living agent is closed here: either of two can
+    /// have had a turn since that the other doesn't know. Both are held (`stands`) until a person chooses (`keep`).
     fn settle(&self, s: Switch) -> Result<(), String> {
         let failed = |why| self.put(Some(&Switch { at: At::Failed, why: Some(why), ..s.clone() }));
         let old = &self.pane;
         if agents::typed_switch(&mux::tagged(old, "agent"), &s.model, &s.effort).is_some() { return failed(Why::Maybe); }
-        // (by its own id alone: any other agent here is somebody's)
-        let Some(new) = mux::by_label(MADE_FOR)?.into_iter().find(|(_, id)| *id == s.id).map(|(pane, _)| pane) else { return failed(Why::NotStarted) };
-        let _input = mux::queued_input(&new)?;
-        // (somebody is at that one: both stay, for a person to see)
-        if sub::closable_now(&new, None).is_err() { return failed(Why::Maybe); }
-        // ponytail: a helper's tasks on the board stay with the new one, and may need giving again
-        sub::not_replaced(old, &new);
-        mux::close(&new);
-        failed(Why::NotStarted)
+        let Some(new) = started_for(&s.id)? else {
+            // (a Stop, or what ran under the new one, is the old one's again)
+            sub::not_replaced(old, &mux::tagged(old, "replaced_by"))?;
+            return failed(Why::NotStarted);
+        };
+        // both of a helper's are in the list, for a Stop to find them. The old one's `replaced_by` stays: a Stop there holds
+        // the new one too
+        if mux::starting(&new) { return Ok(()); }
+        sub::both_listed(old, &new);
+        // (its program ended, and only the pane is there: the new one has its place, and there is nothing to choose)
+        if !mux::alive(old) { sub::replace(&mux::cwd(old), old, &new, &s.model, Some(&s.conv), 0)?; }
+        Ok(())
     }
+}
+
+/// The living agent that was started for this switch.
+fn started_for(id: &str) -> Result<Option<String>, String> {
+    Ok(mux::by_label(MADE_FOR)?.into_iter().find(|(pane, of)| of == id && mux::alive(pane)).map(|(pane, _)| pane))
+}
+
+/// The living agent that this one was started to replace, with its switch.
+fn made_for(pane: &str) -> Result<Option<(String, Switch)>, String> {
+    let id = mux::try_tagged(pane, MADE_FOR)?;
+    if id.is_empty() { return Ok(None); }
+    for (old, _) in mux::by_label(LABEL)? {
+        if old != pane && mux::alive(&old) && let Some(s) = read(&old)?.filter(|s| s.at == At::Going && s.id == id) { return Ok(Some((old, s))); }
+    }
+    Ok(None)
+}
+
+/// How a switch stands that has begun, asked of either of its two agents. Worked out each time and written nowhere, so it is
+/// over as soon as one of them is gone.
+enum Stands { No, Going, Cut { old: String, new: String, switch: Switch } }
+
+fn stands(pane: &str) -> Result<Stands, String> {
+    let (old, new, switch) = match read(pane)? {
+        Some(s) if s.at == At::Going => match started_for(&s.id)? { Some(new) => (pane.to_string(), new, s), None => return Ok(Stands::Going) },
+        _ => match made_for(pane)? { Some((old, s)) => (old, pane.to_string(), s), None => return Ok(Stands::No) },
+    };
+    // (whoever is at it has the lock. One that was coming up as its mallee ended gets its half minute)
+    if mux::starting(&new) || mux::pane_lock(&old, LABEL)?.is_none() { return Ok(Stands::Going); }
+    Ok(Stands::Cut { old, new, switch })
+}
+
+/// One of the two agents a switch that was cut off left on one conversation.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Side {
+    pub pane: String,
+    pub pid: u32,
+    pub agent: String,
+    /// "" where it isn't known
+    pub model: String,
+    pub effort: String,
+    pub works: bool,
+    /// when it last did something, in milliseconds: what was typed into its own window counts too. None: not known
+    pub acted: Option<u64>,
+}
+
+/// What a person has to choose: the switch's id, the agent that was there and the one that was to follow it. None: nothing.
+pub fn choice(pane: &str) -> Result<Option<(String, [Side; 2])>, String> {
+    let Stands::Cut { old, new, switch: s } = stands(pane)? else { return Ok(None) };
+    let panes = mux::all_panes();
+    let side = |pane: String, model: String, effort: String| Side {
+        pid: mux::pid(&pane).unwrap_or_default(), agent: mux::tagged(&pane, "agent"), works: panes.iter().find(|p| p.id == pane).is_some_and(crate::acts::works), acted: crate::acts::acted_at(&pane), pane, model, effort,
+    };
+    Ok(Some((s.id, [side(old, s.was.0, s.was.1), side(new, s.model, s.effort)])))
+}
+
+/// A person chose the agent in this pane: the other one is closed, after a last look, and this one has the name, the place, the
+/// helpers and the tasks. Nothing is sent by that: what waited waits until a person sends something. Refused, both stay.
+/// `seen`: pane and process of the two that were shown (`choice`).
+pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> {
+    const SETTLED: &str = "These are not the same two agents any more. Nothing was closed.";
+    let Stands::Cut { old, new, .. } = stands(pane)? else { return Err(SETTLED.into()) };
+    let held = Held::take(&old)?.ok_or(GOING)?;
+    let s = read(&old)?.filter(|s| s.at == At::Going && s.id == id && [&old, &new].iter().zip(seen).all(|(now, (then, pid))| *now == then && mux::pid(now) == Some(pid))).ok_or(SETTLED)?;
+    if pane == new {
+        // (what isn't done yet of that, or all of it again)
+        sub::both_listed(&old, &new);
+        crate::acts::hold(&new);
+        for k in ["koala_project", "mode"] {
+            let of = mux::tagged(&old, k);
+            if !of.is_empty() { mux::tag(&new, k, &of); }
+        }
+        sub::replace(&mux::cwd(&old), &old, &new, &s.model, Some(&s.conv), 0)?;
+        mux::untag(&new, MADE_FOR);
+        return Ok(());
+    }
+    {
+        let _input = mux::input(&new)?;
+        match sub::closable_now(&new, None) {
+            // (it never came up: no box, no words)
+            Err(NotSwitched::Draft(_)) if crate::tmux::editor(&mux::tagged(&new, "agent"), &mux::capture(&new).lines().collect::<Vec<_>>()).is_none() => {}
+            said => said.map_err(|no| no.to_string())?,
+        }
+        sub::not_replaced(&old, &new)?;
+        mux::close(&new);
+    }
+    held.put(Some(&Switch { at: At::Failed, why: Some(Why::NotStarted), ..s }))
 }
 
 /// Whether the agent can be switched now. No lock is needed to ask.
@@ -190,8 +280,8 @@ impl Job {
         let s = self.switch;
         let written = match ended {
             Ok(None) => self.held.put(Some(&Switch { at: At::Done, ..s })),
-            // (`passes_on`)
-            Ok(Some(_)) => Ok(()),
+            // (`passes_on`; the old one is gone)
+            Ok(Some(new)) => { mux::untag(&new, MADE_FOR); Ok(()) }
             Err(no) => self.held.put(Some(&match (passes(&no), &no) {
                 (Some(why), _) => Switch { at: At::Waits, why, ..s },
                 (None, NotSwitched::Maybe(_)) => Switch { at: At::Failed, why: Some(Why::Maybe), ..s },
@@ -240,6 +330,7 @@ impl Job {
 /// Of `s` the process, `at` and `why` are found here.
 pub fn choose(pane: &str, s: Switch) -> Result<Option<Job>, NotSwitched> {
     let going = || NotSwitched::Busy(GOING.into());
+    may_type(pane, None).map_err(|e| if e == CUT { NotSwitched::Unsupported(e) } else { NotSwitched::Busy(e) })?;
     let held = Held::take(pane).map_err(NotSwitched::Failed)?.ok_or_else(going)?;
     if read(pane).map_err(NotSwitched::Failed)?.is_some_and(|s| s.at == At::Going) { return Err(going()); }
     let pid = mux::pid(pane).ok_or_else(|| NotSwitched::Gone("Not switched: the agent is gone.".into()))?;
@@ -248,6 +339,7 @@ pub fn choose(pane: &str, s: Switch) -> Result<Option<Job>, NotSwitched> {
 
 /// × on it. One that waits is gone; of one that failed only the word is, what waited is held by it still.
 pub fn take_back(pane: &str, id: &str) -> Result<(), String> {
+    may_type(pane, None)?;
     let held = Held::take(pane)?.ok_or(GOING)?;
     match read(pane)? {
         Some(s) if s.id != id => Err("Another switch was chosen since.".into()),
@@ -307,19 +399,17 @@ pub(crate) fn write(pane: &str, s: Option<&Switch>) -> Result<(), String> {
 /// Before anything is typed there, by whomever: not into one that is about to be closed, or told its model. But for who does that.
 pub(crate) fn may_type(pane: &str, by: Option<&Held>) -> Result<(), String> {
     if by.is_some_and(|held| held.pane == pane) { return Ok(()); }
-    match read(pane)? {
-        Some(Switch { at: At::Going, .. }) => Err(GOING.into()),
-        _ => Ok(()),
+    match stands(pane)? {
+        Stands::No => Ok(()),
+        Stands::Going => Err(GOING.into()),
+        Stands::Cut { .. } => Err(CUT.into()),
     }
 }
 
 /// Before what goes by itself: a switch that waits goes first. (after one that failed: `acts::why_held`)
 pub(crate) fn may_go(pane: &str) -> Result<(), String> {
-    match read(pane)? {
-        Some(Switch { at: At::Waits, .. }) => Err(FIRST.into()),
-        Some(Switch { at: At::Going, .. }) => Err(GOING.into()),
-        _ => Ok(()),
-    }
+    if read(pane)?.is_some_and(|s| s.at == At::Waits) { return Err(FIRST.into()); }
+    may_type(pane, None)
 }
 
 /// The switch that failed, if a person sent nothing since.

@@ -2103,28 +2103,53 @@ while True:
             let new = made("s1");
             let after = (alive(&old), starts(), new.iter().map(|p| is(p)).collect::<Vec<_>>());
             let goes = (tagged(&new[0], "conv"), crate::acts::held(&new[0]), tagged(&new[0], "follower"));
-            // whoever carried it out ended before the new one had the old one's place: that one goes, and nobody else's
-            let (left, half, other) = (shown("left", "opencode", screen), shown("half", "opencode", screen), shown("other", "opencode", screen));
-            put(&left, "s2", At::Going);
-            tag(&half, switching::MADE_FOR, "s2");
-            tag(&other, switching::MADE_FOR, "s9");
+            let project = (tagged(&new[0], "koala_project"), std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap(), tagged(&new[0], switching::MADE_FOR));
+            // whoever carried it out ended in the middle: both live, and nothing is closed however often it is looked at
+            let cut = |n: u32| {
+                let (left, half) = (shown(&format!("left{n}"), "opencode", screen), shown(&format!("half{n}"), "opencode", screen));
+                put(&left, &format!("c{n}"), At::Going);
+                tag(&half, switching::MADE_FOR, &format!("c{n}"));
+                (left, half)
+            };
+            let refuses = |pane: &str| switching::may_type(pane, None).err().unwrap_or_default();
+            let keep = |pane: &str, id: &str, two: [&str; 2]| switching::keep(pane, id, two.map(|p| (p, pid(p).unwrap_or_default())));
+            let (left, half) = cut(1);
+            // the new one comes up still: that has its time
+            starts_up(&half);
             switching::carry_with(&left, find).unwrap();
-            let middle = (is(&left), alive(&left), alive(&half), alive(&other));
-            // and right before it closed the old one: a person can have gone on there, so that one stays all the same
-            let last = shown("last", "opencode", screen);
-            put(&left, "s3", At::Going);
-            tag(&last, switching::MADE_FOR, "s3");
-            tag(&left, "replaced_by", &last);
+            let comes = (refuses(&left), refuses(&half), switching::choice(&left).unwrap().is_none());
+            tag(&half, "starting", &(crate::session::now() - 60).to_string());
+            for _ in 0..3 { switching::carry_with(&left, find).unwrap(); }
+            let both = (alive(&left), alive(&half), is(&left).map(|s| s.0));
+            let held = [&left, &half].map(|p| (say(p, "opencode", "more") == Err(switching::CUT.into()), switching::choose(p, switching::read(&left).unwrap().unwrap()).is_err(), crate::acts::may_report(&all_panes().into_iter().find(|q| q.id == **p).unwrap()).is_err()));
+            let (id, sides) = switching::choice(&half).unwrap().unwrap();
+            let sides = (id, sides.map(|s| (s.pane, s.model, s.works, s.acted.is_some_and(|at| crate::acts::now().abs_diff(at.into()) < 60_000))));
+            // Stop finds each of them
+            let stops = [&left, &half].map(|p| { tag(p, "state", "busy"); let said = crate::acts::stop(p, "opencode"); tag(p, "state", "done"); untag(p, "held"); said });
+            // chosen: not while the other one works, nor for another switch
+            tag(&half, "state", "busy");
+            let at_work = keep(&left, "c1", [&left, &half]).is_err() && keep(&left, "c0", [&left, &half]).is_err() && alive(&half);
+            tag(&half, "state", "done");
+            let others = keep(&left, "c1", [&left, &old]).is_err() && alive(&half);
+            keep(&left, "c1", [&left, &half]).unwrap();
+            let kept_old = (alive(&left), alive(&half), is(&left), switching::choice(&left).unwrap().is_none(), refuses(&left));
+            // the new one, a helper whose lead and own helper go with it, left right before the old one was closed
+            let (left, half) = cut(2);
+            let (lead, own) = (shown("lead", "opencode", screen), shown("own", "opencode", screen));
+            for (pane, key, value) in [(&left, "parent", SWITCHING), (&left, "parent_was", lead.as_str()), (&left, "name", "tests"), (&left, "replaced_by", half.as_str()), (&half, "parent", lead.as_str()), (&half, "name", "tests"), (&own, "parent", half.as_str())] { tag(pane, key, value); }
             switching::carry_with(&left, find).unwrap();
-            let end = (alive(&left), alive(&last), is(&left), tagged(&left, "replaced_by"), starts());
-            // the new one is at work: neither is closed
-            let worked = shown("worked", "opencode", screen);
-            put(&left, "s5", At::Going);
-            tag(&worked, switching::MADE_FOR, "s5");
-            tag(&worked, "state", "busy");
+            let listed = all_panes().into_iter().filter(|p| p.id == left || p.id == half).count();
+            keep(&half, "c2", [&left, &half]).unwrap();
+            let kept_new = (alive(&left), alive(&half), is(&half).map(|s| s.0), [tagged(&half, "parent") == lead, tagged(&half, "name") == "tests", tagged(&own, "parent") == half], crate::acts::held(&half));
+            // one of them ended by itself: the other goes on, and nobody is asked
+            let (left, half) = cut(3);
+            close(&half);
             switching::carry_with(&left, find).unwrap();
-            let both = (alive(&left), alive(&worked), is(&left));
-            let project = (tagged(&new[0], "koala_project"), std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap());
+            let alone = (is(&left), alive(&left));
+            let (left, half) = cut(4);
+            close(&left);
+            let alone = (alone, refuses(&half));
+            let ends = starts();
             // typed, nobody knows whether it arrived
             let typed = resting("typed", "").id;
             put(&typed, "s4", At::Going);
@@ -2135,10 +2160,17 @@ while True:
             assert_eq!(asks, (Some((At::Waits, Some(Why::Asks))), 0));
             assert_eq!(after, (false, 1, vec![Some((At::Done, None))]));
             assert_eq!(goes, ("ses_1".into(), true, String::new()));
-            assert_eq!(middle, (Some((At::Failed, Some(Why::NotStarted))), true, false, true));
-            assert_eq!(end, (true, false, Some((At::Failed, Some(Why::NotStarted))), String::new(), 1));
-            assert_eq!(both, (true, true, Some((At::Failed, Some(Why::Maybe)))));
-            assert_eq!(project, ("/shop".into(), "x/shop\n".into()));
+            assert_eq!(project, ("/shop".into(), "x/shop\n".into(), String::new()));
+            assert_eq!(comes, (switching::GOING.into(), switching::GOING.into(), true));
+            assert_eq!((both, held), ((true, true, Some(At::Going)), [(true, true, true); 2]));
+            assert_eq!((sides.0.as_str(), sides.1.map(|s| (s.1, s.2, s.3))), ("c1", [(String::new(), false, true), ("two".into(), false, true)]));
+            assert_eq!(stops, [Ok(()), Ok(())]);
+            assert!(at_work && others);
+            assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
+            assert_eq!(listed, 2);
+            assert_eq!(kept_new, (false, true, Some(At::Done), [true; 3], true));
+            assert_eq!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
+            assert_eq!(ends, 1, "nothing was started for any of it");
             assert_eq!(free, 50);
             assert!(matches!(streamed, Some(crate::session::NotSwitched::Unsupported(_))), "{streamed:?}");
             assert_eq!(typed, Some((At::Failed, Some(Why::Maybe))));
