@@ -555,6 +555,7 @@ def typed_while_taking_back(browser: Browser, m: Mallee) -> None:
                 b.hold("answer" if way == "answer missing" else "request" if way == "not arrived" else None)
                 w.button("Take it back into the message box").click()
                 if way != "as it goes": w.until("nothing was taken back", lambda: b.held)
+                b.drafts.clear()
                 adds(w, "Later words")
                 w.wait(wait / 1000)
                 w.wait(.05)
@@ -567,6 +568,7 @@ def typed_while_taking_back(browser: Browser, m: Mallee) -> None:
                             once_in_the_box(anew, "Own words")
                             later = anew.box.input_value().count("Later words")
                             assert later <= 1, f"typed once, there {later} times"
+                            assert later or not any("Later words" in d for d in b.drafts), "what was typed last arrived, and is gone"
                             if later == 0: how += " (KNOWN: what was typed after the press is gone)"
                     else:
                         w.page.reload()
@@ -675,8 +677,9 @@ def saves_as_it_closes(browser: Browser, m: Mallee) -> None:
                 takes(anew)
                 box = anew.box.input_value()
             how = f"{'asked first' if asked else 'closed'}, {'a Send on its way' if pending else 'only typed'}, {wait * 1000:.0f} ms, the box: {box!r}"
-            if before: print(f"      {how}: saved before it closed, says nothing", flush=True)
+            if "late words" in box and before: print(f"      {how}: saved before it closed, says nothing", flush=True)
             elif "late words" in box: came.append(pending)
+            elif any("late words" in d for d in b.drafts): reds.append(f"{how}: what was typed last arrived, and is gone")
             else: print(f"      {how} (KNOWN: the last half second is gone)", flush=True)
             if box.count("Early words") != 1 or (pending and box.count(mine) != 1): reds.append(how)
     print(f"      the last save came in {len(came)} of 4", flush=True)
@@ -709,6 +712,7 @@ def left_for_another_page(browser: Browser, m: Mallee) -> None:
                     sends_into_nothing(w, f"And the plums {n}")
                 w.box.fill("Early words")
                 w.wait(2)
+                b.drafts.clear()
                 w.box.fill("Early words, late words")
                 w.wait(random.uniform(.05, .4))
                 path = urlsplit(w.page.url).path
@@ -724,6 +728,7 @@ def left_for_another_page(browser: Browser, m: Mallee) -> None:
                     box = anew.box.input_value()
             how = f"{'a message on its way' if pending else 'only typed'}, a new tab: {box!r}"
             if box.count("Early words") != 1 or (pending and box.count(f"And the plums {n}") != 1): reds.append(how)
+            elif "late words" not in box and any("late words" in d for d in b.drafts): reds.append(f"{how}: its last save arrived, and is gone")
             elif "late words" not in box: print(f"      {how} (KNOWN: the last half second is gone)", flush=True)
     assert not reds, f"words are gone, or there twice: {reds}"
 

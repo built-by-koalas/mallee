@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import time
 from typing import Callable, Iterator, Literal, Optional
 from urllib.parse import urlsplit
@@ -126,6 +127,7 @@ class Between(Server):
         self.breaks: Optional[Literal["cut", "silent"]] = None
         self.broken: Optional[Literal["cut", "silent"]] = None
         self.back = threading.Event()
+        self.fell: list[str] = []     # what went wrong in a connection's thread, where no scene would hear of it
         self.refuses = False          # each message after that names another process, and mallee says that its agent is gone
         self.door = socket.create_server(("127.0.0.1", 0))
         super().__init__(f"127.0.0.1:{self.door.getsockname()[1]}", m.code)
@@ -151,7 +153,11 @@ class Between(Server):
         while True:
             try: page, _ = self.door.accept()
             except OSError: return
-            threading.Thread(target=self.one, args=(page,), daemon=True).start()
+            threading.Thread(target=self.told, args=(page,), daemon=True).start()
+
+    def told(self, page: socket.socket) -> None:
+        try: self.one(page)
+        except Exception: self.fell.append(traceback.format_exc())
 
     def one(self, page: socket.socket) -> None:
         """One connection, which has one request."""
@@ -175,7 +181,7 @@ class Between(Server):
                 self.broken, self.breaks = self.breaks, None
             if self.gone(): return
             if said.get("method") == "draft": self.drafts.append(p["text"])
-            if said.get("method") == "say": self.says.append(p["text"])
+            if said.get("method") == "say": self.says.append(p.get("text", ""))   # (one that waited goes by its id)
             if said.get("method") == "say" and self.refuses:   # (as long as before, for the head says how long)
                 body, changed = re.subn(rb'("pid": ?)(\d)', lambda d: d[1] + (b"2" if d[2] == b"1" else b"1"), body)
                 if changed != 1: self.says.clear()   # (it names no agent: the scene hears that nothing was said)
@@ -208,6 +214,7 @@ def between(m: Mallee) -> Iterator[Between]:
     finally:
         b.door.close()
         b.mend()
+    assert not b.fell, "the proxy dropped a call:\n" + b.fell[0]
 
 
 @contextmanager
