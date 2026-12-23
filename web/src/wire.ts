@@ -349,9 +349,11 @@ export interface Calls {
    *  `over` as in `draft`, with the texts that still had these words in them: another window's words stay in the box.
    *  Its key again: tried again only where `sent` has it as `failed`.
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
-   *  One goes from each, whichever window says it, and none once something newer was said: else `went_on` */
+   *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
+   *  `again`: these words were refused before, first at that time (ms). Did the terminal send the same ones since, they are
+   *  answered as sent, and not typed a second time */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`

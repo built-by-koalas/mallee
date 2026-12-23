@@ -549,6 +549,11 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     if s.phone_lease.is_some() && !matches!(method, "state" | "say" | "answer" | "interrupt") {
         return Err("Open the koala on the desktop to do that.".into());
     }
+    // refused before and pressed again, and the terminal sent the same words meanwhile: they went, and don't go twice
+    // ponytail: words typed in the agent's own screen are seen only once a turn has them
+    if method == "say" && let (Some(since), Some(words)) = (p["again"].as_u64(), text("text")) && crate::acts::went_since(&s.pane(), words, since) {
+        return Ok(json!({"through": 0}));
+    }
     match method {
         "say" | "answer" if s.phone_lease.is_some() => s.target().check_phone()?,
         "say" | "shared_say" | "answer" | "mode" | "model" => s.target().check_input()?,
