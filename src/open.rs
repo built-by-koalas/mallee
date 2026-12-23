@@ -80,7 +80,7 @@ impl Opened {
         // (its hook's word comes in the same line as that it no longer works: the list is up to 2 s behind it, and doesn't
         // have every thread. With no hook to go by, at rest or its agent gone, what was last seen of it)
         state["failed"] = json!(if s.hook.is_empty() { row.state == State::Failed } else { sub::State::word(&s.hook) == Some(sub::State::Failed) });
-        if let Some(when) = s.at_limit() { state["limit"] = json!(when); }
+        if let Some(says) = s.at_limit() { state["limit"] = json!({"says": says, "over": says == crate::acts::OVER}); }
         // (its program alone: a job's arguments are kept nowhere, they can hold a secret)
         if let Some(jobs) = &self.jobs {
             state["jobs"] = jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started})).collect();
@@ -983,7 +983,8 @@ mod tests {
         hook(&mut s, "done");
         assert_eq!(says(&s), (Some(false), Some(false)));
         // refused at its limit: said beside the box until another turn begins
-        for (refused, says) in [(Some((9, "goes on 16:59".to_string())), json!("goes on 16:59")), (None, Value::Null)] {
+        for (refused, says) in [(Some((9, "limit reached: goes on 16:59".to_string())), json!({"says": "limit reached: goes on 16:59", "over": false})),
+            (Some((9, crate::acts::OVER.to_string())), json!({"says": crate::acts::OVER, "over": true})), (None, Value::Null)] {
             let epoch = s.target().epoch;
             s.take(Msg::Refused(epoch, refused));
             assert_eq!(crate::serve::state(&s)["limit"], says);

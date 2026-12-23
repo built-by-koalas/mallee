@@ -433,7 +433,7 @@ fn closer(p: &mux::Pane, state: sub::State) -> (String, Option<String>) {
             let d = session::detail_of(&p.agent, &mux::capture(&p.id));
             (koala::short(if d.doing.is_empty() { &d.said } else { &d.doing }), None)
         }
-        sub::State::Failed => (crate::acts::limited(p).map(|when| format!("{}: {when}", sub::LIMIT)).unwrap_or_default(), None),
+        sub::State::Failed => (crate::acts::limited(p).unwrap_or_default(), None),
         _ => (String::new(), None),
     }
 }

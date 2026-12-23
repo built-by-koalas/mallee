@@ -1630,7 +1630,7 @@ enum Phase {
     Resting,
     Asks(Asks, Option<String>),
     Ended(String),
-    /// its turn was refused, its limit reached: its own words
+    /// its turn was refused, its limit reached: said whole, with its own words or until when
     Limit(String),
 }
 
@@ -1643,7 +1643,7 @@ fn said_phase(p: &Phase) -> String {
         Phase::Resting => "at rest".into(),
         Phase::Asks(a, _) => format!("asks: {}", a.text),
         Phase::Ended(why) => format!("ended: {why}"),
-        Phase::Limit(why) => format!("{LIMIT}: {why}"),
+        Phase::Limit(says) => says.clone(),
     }
 }
 
@@ -1984,7 +1984,7 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
     }
     let d = crate::detail_of(&p.agent, &screen);
     let state = screen_state(p, &tag(&p.id, "state"), &screen, &d);
-    if state == State::Failed && let Some(why) = crate::session::at_limit(&p.agent, &screen).or_else(|| crate::acts::limited(p)) { return (Phase::Limit(why), screen); }
+    if state == State::Failed && let Some(says) = crate::session::at_limit(&p.agent, &screen).map(|why| format!("{LIMIT}: {why}")).or_else(|| crate::acts::limited(p)) { return (Phase::Limit(says), screen); }
     let working = state == State::Working;
     (if working { Phase::Working(d.doing) } else { Phase::Resting }, screen)
 }
@@ -2240,11 +2240,11 @@ impl Watch {
             // (told something this moment, the screen can still show the turn before's, and so can its file. One that
             // draws on, as if at work, is never still: two looks then)
             Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) && !twice => None,
-            Phase::Limit(why) => {
+            Phase::Limit(says) => {
                 // on its pane, as claude's hook says it: every queue asks there. (without hooks nothing would take it off again)
                 if tag(&p.id, "state") == "busy" { mux::tag(&p.id, "state", "failed"); }
-                (self.state, self.said) = ("ended", said_phase(&phase));
-                Some((format!("{sent}:limit"), format!("{name} {agent} ended: limit reached: {why}")))
+                (self.state, self.said) = ("ended", says.clone());
+                Some((format!("{sent}:limit"), format!("{name} {agent} ended: {says}")))
             }
         }
     }
@@ -2278,7 +2278,7 @@ pub struct Tab {
 
 impl Tab {
     /// That it ended at its limit, and until when: in words.
-    pub fn limit(&self) -> Option<&str> { (self.state == "ended" && self.said.starts_with(LIMIT)).then_some(&self.said) }
+    pub fn limit(&self) -> Option<&str> { (self.state == "ended" && (self.said.starts_with(LIMIT) || self.said == crate::acts::OVER)).then_some(&self.said) }
 }
 
 /// Follows the subs of the agent mallee shows (its pane from `shown()`; the main agent's, while a sub

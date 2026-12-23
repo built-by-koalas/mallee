@@ -1364,10 +1364,10 @@ mod tests {
             let late = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
             let _ = tmux::run(&["kill-server"]);
             assert!(refused.0 == crate::sub::State::Failed && refused.1.starts_with("limit reached: goes on "), "{refused:?}");
-            assert!(refusals.iter().all(|r| r.as_ref().is_err_and(|e| e.contains("t its limit"))), "{refusals:?}");
+            assert!(refusals.iter().all(|r| r.as_ref().is_err_and(|e| (e.contains("At its limit") || e.contains("limit reached: ")))), "{refusals:?}");
             assert_eq!(nothing, "");
             assert!(told[0].is_none() && told[1].as_ref().is_some_and(|k| k.ends_with(":limit")) && told[2] == told[1], "{told:?}");
-            assert_eq!(past.as_deref(), Some("it can go on now"));
+            assert_eq!(past.as_deref(), Some(crate::acts::OVER));
             assert_eq!(sent_since, (crate::sub::State::Working, String::new()));
             assert!(held.is_some_and(|w| w.contains("resets Mon 3pm")));
             assert!(late.is_ok(), "{late:?}");
@@ -1392,6 +1392,78 @@ mod tests {
     }
 
     #[test]
+    fn what_an_agent_sends_waits_for_a_limit_whose_end_is_not_known_and_new_work_ends_it() {
+        apart("what_an_agent_sends_waits_for_a_limit_whose_end_is_not_known_and_new_work_ends_it", || {
+            let p = refused_claude("gate", "failed");
+            // one model's limit, in a thread that no model has replied in: nothing says which
+            let file = crate::readers::homes("claude").remove(0).1.join("projects/-shop/gate.jsonl");
+            let entry = std::fs::read_to_string(&file).unwrap().replace("five_hour", "seven_day_opus");
+            std::fs::write(&file, &entry).unwrap();
+            // a command typed by mallee begins no turn
+            tag(&p.id, "acted", &format!("{}000 1 began", crate::session::now()));
+            let asked = crate::sub::tell(&p, "WORDS");
+            let report = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
+            let nothing = typed("gate");
+            let asks = serde_json::json!({"timestamp": crate::types::rfc3339(crate::session::now()), "type": "user", "message": {"role": "user", "content": "Go on"}});
+            std::fs::write(&file, format!("{entry}{asks}\n")).unwrap();
+            let works = crate::acts::may_ask(&p);
+            let _ = tmux::run(&["kill-server"]);
+            assert!(asked.as_ref().is_err_and(|e| e.contains("limit reached, end not known")), "{asked:?}");
+            assert!(report.as_ref().is_err_and(|e| e.contains("At its limit")), "{report:?}");
+            assert_eq!((nothing.as_str(), works), ("", Ok(())));
+        });
+    }
+
+    #[test]
+    fn a_persons_message_from_the_browser_goes_at_a_limit_over_a_dead_working() {
+        apart("a_persons_message_from_the_browser_goes_at_a_limit_over_a_dead_working", || {
+            let there = refused_claude("gate", "busy");
+            let rule = "─".repeat(40);
+            let tty = tmux::run(&["display-message", "-p", "-t", &there.id, "#{pane_tty}"]).unwrap();
+            let draw = |screen: &str, shows: &str| {
+                std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}")).unwrap();
+                for _ in 0..100 {
+                    if capture(&there.id).contains(shows) { return; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("never drawn: {shows}");
+            };
+            let agent = pid(&there.id).unwrap();
+            let sends = |waited: bool| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: there.id.clone(), agent: "claude".into(), conversation: "gate".into(), observing: Some((agent, "gate".into())), ..Default::default()
+                };
+                s.phone_prompt("WORDS", false, waited).map_err(|e| e.reply(serde_json::Value::Null).to_string())
+            };
+            let working = |words: &str| format!("⏺ Sleeping\r\n✻ Coalescing… (3s)\r\n{rule}\r\n❯ {words}\r\n{rule}\r\n  esc to interrupt\r\n");
+            draw(&working("half a thought"), "half a thought");
+            let draft = sends(false);
+            draw(" Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n", "Do you want");
+            let question = sends(false);
+            draw(&working(""), "Coalescing");
+            let waits = sends(true);
+            let nothing = typed("gate");
+            let dead = crate::session::detail_of("claude", &capture(&there.id)).working;
+            let own = std::thread::scope(|s| {
+                let sent = s.spawn(|| sends(false));
+                for _ in 0..500 {
+                    if typed("gate").contains("WORDS") { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                draw(&working("WORDS"), "❯ WORDS");
+                sent.join().unwrap()
+            });
+            let _ = tmux::run(&["kill-server"]);
+            assert!(dead, "the stand-in's screen says that it works");
+            assert!(draft.is_err() && question.is_err() && waits.is_err(), "{draft:?} {question:?} {waits:?}");
+            assert_eq!(nothing, "");
+            assert!(own.is_ok(), "{own:?}");
+        });
+    }
+
+    #[test]
     fn a_task_goes_to_a_helper_that_is_not_at_its_limit() {
         apart("a_task_goes_to_a_helper_that_is_not_at_its_limit", || {
             let shop = std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join("shop");
@@ -1413,7 +1485,7 @@ mod tests {
             let (alone, nothing) = (takes(), typed("gate"));
             let _ = tmux::run(&["kill-server"]);
             assert!(added.is_ok(), "{added:?}");
-            assert!(given.as_ref().is_err_and(|e| e.starts_with("At its limit. It goes on ")), "{given:?}");
+            assert!(given.as_ref().is_err_and(|e| e.contains("limit reached: goes on ")), "{given:?}");
             assert!(tasks.len() == 1 && tasks[0].by.is_empty() && !tasks[0].done, "the task waits still, for another");
             assert_eq!((first, alone), (Some(helpers[1].id.clone()), None), "a start takes the other, or none");
             assert_eq!(nothing, "");
@@ -1438,7 +1510,7 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             for (waits, asked, nothing, own, went) in said {
                 assert!(waits.as_ref().is_err_and(|e| e.contains("At its limit: ")), "{waits:?}");
-                assert!(asked.as_ref().is_err_and(|e| e.starts_with("At its limit. It goes on ")), "{asked:?}");
+                assert!(asked.as_ref().is_err_and(|e| e.contains("limit reached: goes on ")), "{asked:?}");
                 assert_eq!(nothing, "");
                 assert!(own.is_ok() && went.contains("WORDS"), "{own:?} {went}");
             }

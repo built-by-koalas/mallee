@@ -2082,10 +2082,11 @@ impl Session {
         let _input = mux::input(&target.pane).map_err(Busy)?;
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
+        let mut limited = false;
         if waited {
             crate::acts::may_go(&listed).map_err(|e| if e.contains(crate::acts::WAITS) { Held(e) } else { Busy(e) })?;
         } else if !steer {
-            crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
+            limited = crate::acts::takes_a_persons(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
         }
         // the last permission its hooks told of: another one can come before its box is drawn
         let permission = asks::permission(&target.pane);
@@ -2099,15 +2100,15 @@ impl Session {
                 _ => false,
             };
             let refused = hook == "asks" && stopped_short(&self.agent, screen) && asks::permission(&target.pane) == permission;
-            (hook != "asks" || refused) && (steer || hook != "busy" || interrupted)
+            (hook != "asks" || refused) && (steer || limited || hook != "busy" || interrupted)
                 // the call it stopped at still stands above, as if it did that
-                && !screen.trim().is_empty() && (steer || refused || interrupted || self.at_limit().is_some() || !detail_of(&self.agent, screen).working)
+                && !screen.trim().is_empty() && (steer || limited || refused || interrupted || !detail_of(&self.agent, screen).working)
                 && !asks::may_ask(self.runs(), screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
         // the question just answered can still be what was last read: the screen looked at now says whether it is there
         let asks = self.state.asks.is_some() && !self.answered_just_now(&serde_json::Value::Null);
-        if (self.busy && !steer) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
+        if (self.busy && !steer && !limited) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
             return Err(Busy(CHECK.into()));
         }
         let read = || tmux::screen(&target.pane, &self.agent);
@@ -3119,7 +3120,7 @@ impl Session {
         self.refused_limit = Some((at, self.hook == "busy"));
     }
 
-    /// Until when it is at its limit, while its last turn has ended so.
+    /// That it is at its limit and until when, or that this is over, in words, while its last turn has ended so.
     pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().filter(|_| self.hook != "busy") }
 
     /// A stop it has not followed for a while, so that it is said and can be tried again.
@@ -4207,7 +4208,7 @@ mod tests {
         let e = s.target().epoch;
         let read = |s: &mut Session| { s.take(Msg::Pane(e, "busy".into(), String::new())); s.busy };
         // refused before anyone looked: its first look at the file says so, its pane only then that it is busy
-        let refused = |at| Some((at, "goes on 16:59".to_string()));
+        let refused = |at| Some((at, "limit reached: goes on 16:59".to_string()));
         s.take(Msg::Refused(e + 1, refused(7)));
         assert!(read(&mut s) && read(&mut s), "another conversation's");
         s.take(Msg::Refused(e, refused(7)));
@@ -4218,7 +4219,7 @@ mod tests {
         // its screen goes on saying "Working"
         s.state.working = true;
         assert!(read(&mut s) && !read(&mut s));
-        assert_eq!((s.hook.as_str(), s.at_limit()), ("failed", Some("goes on 16:59")));
+        assert_eq!((s.hook.as_str(), s.at_limit()), ("failed", Some("limit reached: goes on 16:59")));
         s.take(Msg::Refused(e, None));
         assert!(read(&mut s), "another turn");
     }

@@ -125,10 +125,14 @@ fn hold_of(pane: &str) -> Option<Hold> {
     let conversation = conversation(pane);
     if !failed && refused_at(pane, &agent, &conversation).is_none() { return None; }
     Some(match usage::refused(&agent, &conversation, 5) {
-        Some(usage::Refused::Until(l)) => Hold::Limit(format!("It {}.", when(&l))),
+        Some(usage::Refused::Until(l)) => Hold::Limit(goes_on_at(&l).map_or(NO_END.into(), |at| format!("It goes on {at}."))),
+        // (refused by its file, and nothing says at which limit)
+        None if usage::turn_refused(&agent, &conversation).is_some() => Hold::Limit(NO_END.into()),
         _ => Hold::Failed,
     })
 }
+
+const NO_END: &str = "Its end is not known.";
 
 /// As `Pane::conversation`, of one that isn't listed.
 fn conversation(pane: &str) -> String {
@@ -147,30 +151,43 @@ fn refused_at(pane: &str, agent: &str, conversation: &str) -> Option<i64> {
     sent.is_none_or(|sent| at >= sent).then_some(at)
 }
 
-/// For what an agent sends to another (`mallee sub ask`): not to one that its file says is at its limit until a time known.
-/// A person's own words go to it all the same: they may have bought more.
+/// For what an agent sends to another (`mallee sub ask`): not to one at its limit, for as long as that is the last thing in its
+/// own file, whatever was sent since. A person's own words go to it all the same: they may have bought more.
 pub(crate) fn may_ask(p: &mux::Pane) -> Result<(), String> {
-    if refused_at(&p.id, &p.agent, p.conversation()).is_none() { return Ok(()); }
+    // (another machine's files aren't here)
+    if !p.machine.is_empty() || usage::turn_refused(&p.agent, p.conversation()).is_none() { return Ok(()); }
     match usage::refused(&p.agent, p.conversation(), 5) {
-        Some(usage::Refused::Until(l)) if l.resets_at.is_some() => Err(format!("At its limit. It {}. Nothing was sent.", when(&l))),
-        _ => Ok(()),
+        Some(usage::Refused::Over) => Ok(()),
+        r => Err(format!("{}'s {}. Nothing was sent.", p.actor(), said(r.as_ref()))),
     }
 }
 
-fn when(l: &usage::Limit) -> String {
-    l.resets_at.map_or(UNKNOWN.into(), |at| format!("goes on {}", crate::readers::clock(at, crate::session::now(), crate::readers::offset)))
+/// For a person's own message from the browser: also to one at its limit whose hooks and screen still say that it works. A
+/// question open there and a message of this moment hold it as ever. And whether it is at its limit.
+pub(crate) fn takes_a_persons(p: &mux::Pane) -> Result<bool, String> {
+    if refused_at(&p.id, &p.agent, p.conversation()).is_none() { return at_rest(p).map(|()| false); }
+    if sub::state(p) == sub::State::Waiting { return Err(BUSY.into()); }
+    no_news(p, false).map(|()| true)
 }
 
-/// When it goes on, of an agent whose last turn was refused at its limit.
-pub(crate) fn until(agent: &str, conversation: &str) -> String {
-    match usage::refused(agent, conversation, 60) {
-        Some(usage::Refused::Until(l)) => when(&l),
-        Some(usage::Refused::Over) => "it can go on now".into(),
-        None => UNKNOWN.into(),
-    }
+fn goes_on_at(l: &usage::Limit) -> Option<String> {
+    l.resets_at.map(|at| crate::readers::clock(at, crate::session::now(), crate::readers::offset))
 }
 
-const UNKNOWN: &str = "doesn't say until when";
+/// Said of one refused at a limit whose time has come.
+pub const OVER: &str = "limit over, it can go on";
+
+fn said(refused: Option<&usage::Refused>) -> String {
+    let at = match refused {
+        Some(usage::Refused::Over) => return OVER.into(),
+        Some(usage::Refused::Until(l)) => goes_on_at(l),
+        None => None,
+    };
+    at.map_or_else(|| format!("{}, end not known", sub::LIMIT), |at| format!("{}: goes on {at}", sub::LIMIT))
+}
+
+/// How an agent stands whose last turn was refused at its limit, in words: until when, or that it is over.
+pub(crate) fn until(agent: &str, conversation: &str) -> String { said(usage::refused(agent, conversation, 60).as_ref()) }
 
 /// `until`, where its file says that its last turn ended so and nothing was sent since, whatever its hooks and its screen still
 /// say. For every list: nobody need have it open.
@@ -181,7 +198,7 @@ pub fn limited(p: &mux::Pane) -> Option<String> {
 /// The agents listed as at work or failed that are at their limit, marked so. Off the screen's thread.
 pub fn limits(panes: &mut [mux::Pane]) {
     for p in panes.iter_mut().filter(|p| matches!(sub::State::word(&p.state), Some(sub::State::Working | sub::State::Failed))) {
-        if let Some(when) = limited(p) { (p.state, p.limit) = ("failed".into(), format!("{}: {when}", sub::LIMIT)); }
+        if let Some(says) = limited(p) { (p.state, p.limit) = ("failed".into(), says); }
     }
 }
 
