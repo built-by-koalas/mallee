@@ -84,6 +84,11 @@ def stopped(*_):
 signal.signal(signal.SIGINT, stopped)
 print("──────────\n❯ \n──────────\n? for shortcuts", flush=True)
 for words in sys.stdin:
+    if words.strip() == "fixture":
+        # the sub's task is typed to it: taken without a word, as a reply would be told to the desktop's koala.
+        # (Its tmux is the probe below: a pane starts with the PATH of who asked for it)
+        print("──────────\n❯ \n──────────\n? for shortcuts", flush=True)
+        continue
     with (home / (cid + ".input")).open("a") as log:
         print(words.strip(), file=log)
     with (dir / (cid + ".jsonl")).open("a") as out:
@@ -230,6 +235,7 @@ fi
     try:
         host = phone.hello.pop("host")
         assert host and host != "this computer"
+        assert phone.hello.pop("version")
         assert phone.hello == {"connect": 1, "koala": 1, "sessions": True, "home": 1}
 
         def event(name):
@@ -437,6 +443,8 @@ fi
         print("PASS  no text delivered to an unverifiable write-in field")
 
         # opencode fades its tab bar as it asks: only the redraw counter names its question, and one that rested is told
+        # A tmux before 3.8 doesn't count them: no request, however long it rests.
+        counts = mux("display", "-pt", live["pane"], "#{pane_output_generation}")
         for name, redraws in [("fades", 6), ("spins", 10**6)]:
             pane = extra(space, name, r"""stty -icanon -echo; i=0
 printf '\033[2J\033[H tab\n  ┃  Questions\n  ┃\n  ┃  Which plum?\n  ┃\n  ┃  1. Red\n  ┃     The red one.\n  ┃  2. Blue\n  ┃     The blue one.\n  ┃  3. Type your own answer\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss\n  ┃\n'
@@ -447,7 +455,7 @@ cat > "$HOME/%s.input" """ % (redraws, name))
             target = dict(agent="opencode", pane=pane, pid=int(mux("display", "-pt", pane, "#{pane_pid}")), conv="")
             assert phone.request("select", target=target).get("result") is True
             mine = lambda r: r.get("event") == "state" and r.get("target") == target and r.get("asks")
-            if name == "spins":
+            if name == "spins" or not counts:
                 end = time.monotonic() + 2
                 while time.monotonic() < end:
                     q = phone.request("state")["result"]["asks"]
@@ -467,7 +475,8 @@ cat > "$HOME/%s.input" """ % (redraws, name))
             while q["prompt"] != q["request"] and time.monotonic() < end: q = phone.request("state")["result"]["asks"]
             assert q["request"] == again["request"]
             assert phone.request("answer", target=target, question=q, n=[1]).get("result") is True, phone.events[-1]
-        print("PASS  a question still being drawn has no request, and the one told after is the one answered")
+        print("PASS  a question still being drawn has no request, and the one told after is the one answered" if counts else
+              "PASS  a question that nothing names has no request on a tmux that doesn't count redraws")
 
         def interrupted(name, line, agent="codex"):
             banner = "■ Conversation interrupted - tell the model what to do differently." if agent == "codex" else "⎿ Interrupted · What should Claude do instead?"
