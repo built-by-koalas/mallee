@@ -29,7 +29,8 @@ pub(crate) enum Act { Began, Steered, Stopped }
 #[derive(Clone, Debug, PartialEq)]
 struct Mark { at: u128, by: u32, act: Act }
 
-fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
+/// In milliseconds.
+pub fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
 
 impl Mark {
     fn read(said: &str) -> Option<Self> {
@@ -54,8 +55,17 @@ fn last(pane: &str) -> Option<Mark> { Mark::read(&mux::tagged(pane, "acted")) }
 pub fn hold(pane: &str) {
     // (tmux takes no name for the pane it is asked from)
     if pane.is_empty() { return; }
-    if let Some(pid) = mux::pid(pane) { mux::tag(pane, "held", &pid.to_string()); }
+    if let Some(pid) = mux::pid(pane) {
+        // (a label of its own: a mallee from before it compares all of "held". First, or the mark would have the time of an older one)
+        mux::tag(pane, "held_at", &now().to_string());
+        mux::tag(pane, "held", &pid.to_string());
+    }
 }
+
+fn held_at(pane: &str) -> u128 { mux::tagged(pane, "held_at").parse().unwrap_or(0) }
+
+/// Stopped by a person at this time or later (`now`), and sent nothing since. A mark without a time is an older one.
+pub(crate) fn stopped_since(pane: &str, since: u128) -> bool { stopped(pane) && held_at(pane) >= since }
 
 /// Whether a person stopped the agent that is there now, and sent it nothing since.
 fn stopped(pane: &str) -> bool {
@@ -87,8 +97,14 @@ pub fn why_held(pane: &str) -> Option<String> {
 
 pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 
-/// A person's message was sent, not only tried.
-pub fn goes_on(pane: &str) { if !pane.is_empty() { mux::untag(pane, "held"); } }
+/// A person's message was sent, not only tried; they sent it at `since` (`now`). A Stop pressed after that, while it was typed,
+/// is of this turn, and holds on.
+pub fn goes_on(pane: &str, since: u128) {
+    if pane.is_empty() || stopped_since(pane, since) { return; }
+    mux::untag(pane, "held");
+    // (pressed between that look and this: its time is written before its mark)
+    if held_at(pane) >= since { hold(pane); }
+}
 
 /// Refused for what passes by itself soon.
 pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
