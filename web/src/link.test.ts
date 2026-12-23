@@ -157,3 +157,56 @@ test("a long text still goes as the window closes, counted in bytes with all tha
   assert.deepEqual(kept, [true, false, false, true]);
   for (const end of ends) end();
 });
+
+test("a message repeated after the line was lost waits until its thread is open on the new stream, but not for ever", async (t) => {
+  for (const opens of [1500, undefined]) {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    Object.assign(globalThis, { addEventListener: () => {}, document: { hidden: false, addEventListener: () => {} } });
+    let streams = 0;
+    let cut = (): void => {};
+    const known = new Set<string>();
+    const asked: string[] = [];
+    t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+      if (path !== "/api/do") {
+        const stream = `s${++streams}`;
+        return new Response(new ReadableStream({ start: (to) => {
+          to.enqueue(new TextEncoder().encode(`{"event":"hello","stream":"${stream}","host":"h","version":"0","os":"mac"}\n`));
+          cut = () => to.close();
+        } }));
+      }
+      const { stream, method, key } = JSON.parse(String(init.body)) as { stream: string; method: string; key?: string };
+      asked.push(`${stream} ${method} ${key ?? ""}`);
+      if (method === "open") known.add(stream);
+      if (method === "say" && stream === "s1") {
+        cut();
+        throw new TypeError("lost");
+      }
+      return new Response(JSON.stringify(method === "open" || known.has(stream) || method === "start" ? { result: true } : { error: "Its agent is gone.", code: "gone" }));
+    });
+    const pass = async (ms: number): Promise<void> => {
+      for (let at = 0; at < ms; at += 100) {
+        for (let i = 0; i < 9; i++) await new Promise(setImmediate);
+        t.mock.timers.tick(100);
+      }
+    };
+    const link = connect(["key"], () => "tab", () => {})({ line: () => {}, status: () => {} });
+    await pass(100);
+    await link.ask("open", { thread: "a" });
+    let told: unknown;
+    void link.ask("say", { thread: "a", text: "Mine" }, "press").then((its) => (told = its));
+    await pass(opens ?? 0);
+    if (opens !== undefined) {
+      assert.deepEqual([streams, told], [2, undefined], "the stream is there again, and its thread isn't open");
+      await link.ask("open", { thread: "a" });
+      await pass(600);
+      assert.deepEqual(told, { result: true });
+    } else {
+      // (somebody went elsewhere: said as ever, after ten seconds)
+      await pass(11_000);
+      assert.deepEqual(told, { error: "Its agent is gone.", code: "gone" });
+    }
+    assert.deepEqual(asked.filter((a) => a.includes("say")), ["s1 say press", "s2 say press"], "once more, under the same key");
+    t.mock.reset();
+    t.mock.timers.reset();
+  }
+});
