@@ -119,6 +119,8 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
   const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
   const [limit, setLimit] = useState(FILES_PAGE);
   const inFlight = useRef(false);
+  /** Try again was pressed, and hasn't helped yet. */
+  const pressed = useRef(false);
   const dirty = useRef(false);
   const gen = useRef(0);
   const upRef = useRef(up);
@@ -195,6 +197,11 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     load();
   }, [load, up, mark]);
 
+  const again = (): void => {
+    pressed.current = true;
+    load();
+  };
+
   const current: typeof view = view.thread === thread ? view : { thread };
   const changes = current.changes;
 
@@ -208,6 +215,13 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     const top = scroller.getBoundingClientRect().top;
     const delta = scrollDelta(el.getBoundingClientRect().top, top, saved.offset);
     if (delta !== 0) scroller.scrollTop += delta;
+  }, [view]);
+
+  useLayoutEffect(() => {
+    if (!pressed.current || current.error !== undefined) return;
+    pressed.current = false;
+    // (the button that had it is gone)
+    if (document.activeElement === document.body) (scrollRef.current ?? document.querySelector<HTMLElement>(".main h1"))?.focus({ preventScroll: true });
   }, [view]);
 
   const entries = current.entries ?? NONE;
@@ -239,7 +253,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
             <p>{current.error || "mallee didn’t get an answer about the files."}</p>
             <p class="ch-err-detail">The files are as the agent left them.</p>
             <p class="ch-empty-act">
-              <button type="button" class="plain" onClick={load}>Try again</button>
+              <button type="button" class="plain" onClick={again}>Try again</button>
             </p>
           </Empty>
         </>
@@ -273,7 +287,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
 
   const visible = entries.slice(0, limit);
   const remaining = entries.length - visible.length;
-  const fileCount = changes.files > 0 ? changes.files : files.length;
+  const fileCount = changes.files > 0 ? changes.files : files.filter((f) => entries.some((e) => e.path === f.path && !e.gone)).length;
 
   return (
     <>
@@ -281,8 +295,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
       <div class="ch-split" ref={splitRef}>
         <nav class="ch-files" aria-label="Changed files">
           <p class="ch-files-head">
-            {`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}
-            <Counts added={changes.added} removed={changes.removed} />
+            {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}<Counts added={changes.added} removed={changes.removed} /></>}
           </p>
           <ul class="ch-files-list">
             {files.map((file) => (
@@ -334,7 +347,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
         {current.error !== undefined && (
           <div class="ch-band">
             <span>Could not refresh changes. Showing the previous list. </span>
-            <button type="button" class="plain" onClick={load}>Try again</button>
+            <button type="button" class="plain" onClick={again}>Try again</button>
           </div>
         )}
       </div>
