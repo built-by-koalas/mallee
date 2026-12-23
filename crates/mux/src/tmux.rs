@@ -343,9 +343,9 @@ pub fn close(pane: &str) {
     let _ = run(&["kill-pane", "-t", pane]);
 }
 
-/// Whether the pane's program still runs.
+/// Whether the pane's program still runs. Not where an agent was ended and the shell it ran in stays: nothing goes there.
 pub fn alive(pane: &str) -> bool {
-    run(&["display", "-p", "-t", pane, "#{pane_dead}"]).is_ok_and(|o| o.trim() == "0")
+    run(&["display", "-p", "-t", pane, "#{pane_dead}#{@mallee_ended}"]).is_ok_and(|o| o.trim() == "0")
 }
 
 /// Whether the pane is still there (closed, it is gone; its program ended, it stays).

@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import time
+from contextlib import nullcontext
 from typing import Callable
 
 from playwright.sync_api import Browser
@@ -12,7 +13,7 @@ from playwright.sync_api import Browser
 from phone_home import mux
 from tui_terminal import Terminal, ends_cleanly
 import web_beside
-from web_harness import Mallee, main, window
+from web_harness import Mallee, Window, main, window
 import web_long
 from web_long import begins_in_terminal, got, once, right_of
 from web_pages import with_mallee
@@ -43,7 +44,7 @@ flag = re.search(r"--(?:permission-)?mode[ =]([\\w-]+)", said)
 mode = config.get("default_agent") or ("always-approve" if "--always-approve" in said else "ask" if "request-review" in said else flag[1] if flag else modes[0])
 mode = dict(grok={{"auto": "auto-review"}}, claude={{"acceptEdits": "accept edits"}}).get(agent, {{}}).get(mode, mode)
 with (home / "begun").open("a") as out:'''),
-    ('rule, "  ? for shortcuts"]', f'rule, "  " + {CLAUDE_SAYS!r}.get(mode, "")]'),
+    ('rule, "  ? for shortcuts"]', f'rule, *["❯ ~/garden main · 42% left"] * (home / "marked").exists(), "  " + {CLAUDE_SAYS!r}.get(mode, "")]'),   # ("marked": a status line of the person's own)
     # at its limit it asks what to do ("limit"); and at work a tool of its can print such words ("prints")
     ('return QUESTION[agent]', 'return LIMIT if limit else QUESTION[agent]'),
     ('def drawn():', '''LIMIT = ["⏺ You've hit your session limit · resets 1am", "", rule, " What do you want to do?", "", " ❯ 1. Stop and wait for limit to reset", "   2. Upgrade your plan", "", " Enter to confirm · Esc to cancel"]
@@ -445,6 +446,57 @@ def half_written(browser: Browser, m: Mallee, agent: str) -> None:
     if agent in RESTARTED: switches(m, agent, t, shops(agent)[0])
 
 
+def in_page(w: Window, model: str) -> None:
+    """By the page's panel: Ctrl-P, the model's name, Enter takes the first row of that name, and its button chooses it."""
+    w.box.press("Control+p")
+    panel = w.page.get_by_role("dialog", name="Switch")
+    panel.get_by_label("Find a model, command or thread").fill(model)
+    panel.get_by_label("Find a model, command or thread").press("Enter")
+    panel.get_by_role("button", name=re.compile("^(Switch|Choose)")).click()
+
+
+def marked(browser: Browser, m: Mallee, by_page: bool) -> None:
+    """claude with a status line of the person's own that begins with "❯", as its box does. It is empty: a message goes, a model is typed, each
+    once. With words half written in the box: no model behind them. And codex takes the thread over: claude is closed. (b-review)"""
+    m.agent("Count the pears")
+    switching(m, "claude")
+    switching(m, "codex")
+    for file in ("hooked", "marked"): (m.home / file).touch()
+    t = begins_in_terminal(m, "claude", "Paint the gate, quick", stay=True)
+    first = launched(m)[0]
+    rests(m, "claude", first[0], t)
+    assert "❯ ~/garden main" in screen(m, first[0]), screen(m, first[0])
+    said = ["Paint the gate, quick", "And the fence, quick"]
+    with window(browser, m) if by_page else nullcontext() as w:
+        if w: w.thread("Paint the gate").click()
+        chooses = (lambda model: in_page(w, model)) if w else (lambda model: in_panel(t, model))
+        if w:
+            w.box.fill(said[-1])
+            w.box.press("Enter")
+        else: sends(t, said[-1])
+        told_just(m, "claude", t, said)
+        rests(m, "claude", first[0], t)
+        chooses("haiku")
+        web_beside.until(lambda: typed(m) != [], lambda: whole(t))
+        time.sleep(3)
+        assert len(typed(m)) == 1 and "haiku" in typed(m)[0], f"not typed once: {typed(m)}"
+        rests(m, "claude", first[0], t)
+        mux(m.home, "send-keys", "-t", first[0], "-l", "Mow the l")
+        time.sleep(1.5)
+        chooses("sonnet")
+        time.sleep(6)
+        shown = w.page.locator("body").inner_text() if w else whole(t)
+        assert len(typed(m)) == 1 and "Mow the l" in screen(m, first[0]), f"typed behind words of the person's: {typed(m)}\n{screen(m, first[0])}"
+        assert "words may stand in claude's own box" in " ".join(shown.split()), f"not said why:\n{shown}"
+        said.append("Mow the lawn, quick")
+        mux(m.home, "send-keys", "-t", first[0], "-l", "awn, quick")
+        mux(m.home, "send-keys", "-t", first[0], "Enter")
+        told_just(m, "claude", t, said)
+        rests(m, "claude", first[0], t)
+    picks(t, "/harness codex")
+    taken_over(m, t, "codex", "Water the beds, quick", closes=first[0])
+
+
 def picks(t: Terminal, command: str) -> None:
     sends(t, command)
     web_beside.until(lambda: "starts with what you say next" in foot(t), lambda: whole(t))
@@ -653,6 +705,7 @@ if __name__ == "__main__":
               | each(while_it_asks, RESTARTED + ("claude", "codex")) | each(just_sent, RESTARTED + TYPED) | each(another_at_work, RESTARTED + TYPED)
               | each(half_written, RESTARTED + ("claude",)) | each(own_shell, RESTARTED + ("claude",)) | each(helper_forked, ("claude", "opencode"))
               | each(quiet_turn, RESTARTED + TYPED) | {"quiet_turn_hooked_pi": with_mallee(lambda browser, m: quiet_turn(browser, m, "pi", True))}
+              | {f"marked_{how}": with_mallee(lambda browser, m, how=how: marked(browser, m, how == "page")) for how in ("window", "page")}
               | {"hand_refused": with_mallee(hand_refused), "left_at_its_limit": with_mallee(left_at_its_limit),
                  "left_with_a_number": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick")),
                  "left_from_the_list": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick", listed=True)),

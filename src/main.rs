@@ -2670,7 +2670,7 @@ impl App {
         // (what `hand` and `try_switch` refuse is refused here, before Enter)
         if (other || restarts) && !s.home() {
             if self.thread_pane().is_some_and(|p| !p.machine.is_empty()) { return Some(Err(format!("{} runs on another machine and can't be switched from here.", s.runs()))); }
-            if s.target().terminal.is_some() { return Some(Err(format!("{} was started in your own terminal, which would close with it.", s.runs()))); }
+            if s.target().terminal.is_some() || self.thread_pane().is_some_and(mux::Pane::own_shell) { return Some(Err(format!("{} was started in your own terminal, which would close with it. End it there, or start a new thread.", s.runs()))); }
         }
         if let Some((_, sides)) = &s.cut { return Some(Err(format!("{} Choose first which one stays.", cut::cut_off(sides)))); }
         if s.state.asks.is_some() && !(other && s.asks_of_limit()) { return Some(Err("Answer the question first.".into())); }
@@ -2887,11 +2887,20 @@ impl App {
     fn stop_all(&mut self) {
         let root = self.session.root.to_string_lossy().into_owned();
         let main = self.session.tabs.first().map_or(self.session.pane(), |t| t.pane.clone());
-        self.session.unfollow();
-        for p in mux::panes(&root).iter().filter(|p| p.parent == main) {
-            self.session.said_at_end.push(sub::end(&root, p));
+        let panes = mux::all_panes();
+        let lead = panes.iter().find(|p| p.id == main);
+        let ended = || {
+            if let Some(p) = lead { sub::may_end(p).map_err(|e| format!("Not stopped: {e}"))?; }
+            let mut said = vec![];
+            for p in mux::panes(&root).iter().filter(|p| p.parent == main) { said.push(sub::end(&root, p)?); }
+            match lead { Some(p) => sub::end_agent(p).map_err(|e| format!("Not stopped: {e}"))?, None => mux::close(&main) }
+            Ok::<_, String>(said)
+        };
+        match ended() {
+            Ok(said) => self.session.said_at_end.extend(said),
+            Err(e) => { self.session.dirty = true; self.session.note = e; return; }
         }
-        mux::close(&main);
+        self.session.unfollow();
         self.session.said_at_end.push(format!("{} stopped", self.session.agent));
         self.stopped_all = true;
         self.quit = true;

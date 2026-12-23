@@ -136,7 +136,7 @@ def beside(browser: Browser, m: Mallee) -> None:
 
 def goes_on(browser: Browser, m: Mallee) -> None:
     """Archived while it works: its agent works on. While it asks it can't be hidden, and archived it stays in the list."""
-    pane = m.agent("count slowly")
+    pane = m.agent("work")
     asks = m.agent("ask once")
     with tab(m) as w:
         def row(state: str) -> Json:
@@ -151,7 +151,10 @@ def goes_on(browser: Browser, m: Mallee) -> None:
         refused(w, "mark", "failed", thread=waits, hidden=True)
         asked(w, "mark", thread=waits, archived=True)
         time.sleep(5)
+        assert asked(w, "thread_ends", thread=works)["agent"]["does"] == "works", "archived, it no longer works"
         assert waits not in [r["thread"] for r in asked(w, "older", of="archived")["threads"]], "nobody sees that it asks"
+        last = next(e for e in reversed(w.events) if e.get("event") == "home")
+        assert waits in [r["thread"] for r in last["threads"]], "it asks, and is no longer in the list"
         print("      works:", works, " asks:", waits, flush=True)
         assert {pane, asks} <= set(panes(m)), f"archiving ended one: {panes(m)}"
 

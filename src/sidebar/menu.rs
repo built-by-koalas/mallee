@@ -406,7 +406,7 @@ impl App {
             }
             Act::CopyText(text) => mallee::compose::copy(&text).map(|()| format!("copied {}", cut(&text, 40))),
             Act::Stop => match &item {
-                Item::Agent(pane) => self.pane(pane).map(|p| sub::end(&sub::folder_of(&p), &p)).ok_or_else(|| "it has stopped already".into()),
+                Item::Agent(pane) => self.pane(pane).ok_or_else(|| "it has stopped already".into()).and_then(|p| sub::end(&sub::folder_of(&p), &p)),
                 _ => return,
             },
             Act::Delete => {
@@ -554,10 +554,12 @@ impl App {
 
     /// What the question named, stopped.
     pub(crate) fn stop_named(&mut self, subs: &[mux::Pane], own: Option<&(mux::Pane, bool)>) {
-        for p in subs { sub::end(&sub::folder_of(p), p); }
-        if let Some((p, agents)) = own {
-            if *agents { sub::end(&sub::folder_of(p), p); } else { mux::close(&p.id); }
-        }
+        let ended = subs.iter().try_for_each(|p| sub::end(&sub::folder_of(p), p).map(|_| ())).and_then(|()| match own {
+            Some((p, true)) => sub::end(&sub::folder_of(p), p).map(|_| ()),
+            Some((p, false)) => sub::end_agent(p),
+            None => Ok(()),
+        });
+        if let Err(e) = ended { return self.session.note = e; }
         self.sidebar.panes.retain(|p| own.is_none_or(|(o, _)| o.id != p.id) && !subs.iter().any(|s| s.id == p.id));
     }
 
