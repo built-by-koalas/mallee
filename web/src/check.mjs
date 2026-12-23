@@ -897,6 +897,14 @@ const rules = {
       await p.close();
     }
   },
+  async "a block of code is copied whole with one press, and says so"() {
+    const p = await open("/t/window?sample=shop");
+    await p.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
+    await p.locator(".prose .pre").getByRole("button", { name: "Copy" }).click();
+    await p.locator(".prose .pre").getByRole("button", { name: "Copied" }).waitFor();
+    assert.equal(await p.evaluate(() => window.copied), "mkdir beds\nls beds");
+    await p.close();
+  },
   async "a turn up that moved nothing is taken back by one down, by wheel, finger or key"() {
     const p = await open("/t/till?sample=long");
     const latest = p.locator("button.end");

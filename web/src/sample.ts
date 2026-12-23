@@ -88,7 +88,7 @@ const SEEDS: Turn[] = [
 const words = (id: string): Turn[] => [
   turn(1, "asked", `Go on with ${id}.`),
   turn(2, "tool", "Ran ls", { note: "ls -la\nwc -l *", status: "error", output: "ls: beds: no such folder", lines: 1 }),
-  turn(3, "said", "There is no folder of that name here. Nothing was changed."),
+  turn(3, "said", `There is no folder of that name here. Nothing was changed.${id === "window" ? "\n\n```sh\nmkdir beds\nls beds\n```" : ""}`),
 ];
 
 const agent = (name: string, installed: boolean, models: string[], efforts: string[]): Places["machines"][number]["agents"][number] => ({

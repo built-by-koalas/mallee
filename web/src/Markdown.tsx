@@ -2,6 +2,7 @@ import { Fragment } from "preact";
 import { memo } from "preact/compat";
 import { pieces, type Inline } from "./markdown.ts";
 import { CodeLine } from "./pieces/Cards.tsx";
+import { Copy } from "./Unsaid.tsx";
 
 /** An agent's words, each piece an element and each text a text. */
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
@@ -24,9 +25,12 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
             return <blockquote key={i}><Words of={p.of} /></blockquote>;
           case "code":
             return (
-              <pre key={i} tabIndex={0}>
-                <code>{p.text.split("\n").map((line, k) => <Fragment key={k}><CodeLine text={line} lang={p.lang} />{"\n"}</Fragment>)}</code>
-              </pre>
+              <div key={i} class="pre">
+                <pre tabIndex={0}>
+                  <code>{p.text.split("\n").map((line, k) => <Fragment key={k}><CodeLine text={line} lang={p.lang} />{"\n"}</Fragment>)}</code>
+                </pre>
+                <Copy text={p.text} says="Copy" look="more" />
+              </div>
             );
           case "table":
             return (
