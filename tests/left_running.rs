@@ -13,7 +13,7 @@ const A_MINUTE: usize = 6;
 /// Answers what it is told once, and keeps a transcript as claude does.
 const CLAUDE: &str = r#"#!/bin/sh
 case " $* " in *" -p "*) exit;; esac
-printf '? for shortcuts\n❯ '
+printf '? for shortcuts\n❯ \n'
 read said
 id=a1b2c3d4-0000-4000-8000-000000000001; case $said in second*) id=a1b2c3d4-0000-4000-8000-000000000002;; esac
 at=$(date -u +%Y-%m-%dT%H:%M:%SZ) here=$(pwd)
@@ -28,7 +28,7 @@ q() { printf '\033[2J\033[HWhich test suite?\r\n%s 1. Unit\r\n%s 2. Type somethi
 stty raw -echo; q '❯' ' '; dd bs=1 count=1 2>/dev/null >/dev/null; q ' ' '❯'; exec sleep 300;;
 esac
 printf '{"type":"assistant","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn","content":[{"type":"text","text":"All done here."}]}}\n' $id "$here" $at >> "$to/$id.jsonl"
-printf '\033[2J\033[H? for shortcuts\n❯ '
+printf '\033[2J\033[H? for shortcuts\n❯ \n'
 while read more; do
 printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' $id "$here" $(date -u +%Y-%m-%dT%H:%M:%SZ) "$more" >> "$to/$id.jsonl"
 case $more in hooked*) tmux set -p -t $TMUX_PANE @mallee_state busy;; esac
@@ -36,7 +36,7 @@ printf '\033[2J\033[H✻ Working… (esc to interrupt)\n'
 sleep 14
 printf '{"type":"assistant","sessionId":"%s","cwd":"%s","timestamp":"%s","message":{"role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn","content":[{"type":"text","text":"The long turn is done."}]}}\n' $id "$here" $(date -u +%Y-%m-%dT%H:%M:%SZ) >> "$to/$id.jsonl"
 case $more in hooked*) tmux set -p -t $TMUX_PANE @mallee_state done;; esac
-printf '\033[2J\033[H? for shortcuts\n❯ '
+printf '\033[2J\033[H? for shortcuts\n❯ \n'
 done
 "#;
 
@@ -303,7 +303,7 @@ fn a_home_keeps_its_agent_when_another_tab_is_closed() {
     // all six are here, so agy is the fifth in the menu
     for agent in ["pi", "opencode", "grok"] { lab.program(agent, "#!/bin/sh\nexit 1\n"); }
     for agent in ["codex", "agy"] {
-        lab.program(agent, &format!("#!/bin/sh\nprintf '? for shortcuts\\n› '\nwhile read -r said; do printf '%s\\n' \"$said\" >> \"$HOME/{agent}-was-told\"; done\n"));
+        lab.program(agent, &format!("#!/bin/sh\nprintf '? for shortcuts\\n› \\n'\nwhile read -r said; do printf '%s\\n' \"$said\" >> \"$HOME/{agent}-was-told\"; done\n"));
     }
     std::fs::write(lab.root.join("home/config/mallee/last"), "codex\n\n").unwrap();
     let host = lab.open("--here");

@@ -87,18 +87,9 @@ pub(crate) fn line_input(pane: &str) -> Result<bool, String> {
     let flags = tcgetattr(fd).map_err(|e| e.to_string())?.local_modes;
     if !flags.contains(LocalModes::ICANON) { return Ok(false); }
     if column != "0" || !flags.contains(LocalModes::ECHO) {
-        return Err(HALF_LINE.into());
+        return Err("Finish or clear the answer in Terminal.".into());
     }
     Ok(true)
-}
-
-/// Said by `line_input` of a terminal that does take whole lines, where something stands on that line or isn't echoed.
-pub(crate) const HALF_LINE: &str = "Finish or clear the answer in Terminal.";
-
-/// Whether the cursor stands behind a prompt's sign and nothing else is on that row: a line nobody has begun.
-pub(crate) fn bare_prompt(pane: &str) -> bool {
-    let row = run(&["display", "-p", "-t", pane, "#{cursor_y}"]).ok().and_then(|y| y.trim().parse::<usize>().ok());
-    row.zip(run(&["capture-pane", "-p", "-t", pane]).ok()).is_some_and(|(y, screen)| matches!(screen.lines().nth(y).map(str::trim), Some("❯" | "›" | ">")))
 }
 
 /// How much was typed into a pane that its program hasn't read yet. None where that can't be seen from here.
