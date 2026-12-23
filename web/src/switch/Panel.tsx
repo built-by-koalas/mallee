@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Logo } from "../Marks.tsx";
 import { find, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
+import type { TwoProps } from "./Two.tsx";
 import "./switch.css";
 
 export interface PanelProps {
@@ -25,6 +26,8 @@ export interface PanelProps {
 
 /** What the message box needs of it. Without one, agent and model are only read there. */
 export interface Switcher extends Omit<PanelProps, "chosen" | "onClose"> {
+  /** two agents have the conversation: nothing is sent until one was chosen */
+  two?: Omit<TwoProps, "agents">;
   above?: { to: Choice; at: "waits" | "going" | "message" | "failed"; /** why it failed, or what it waits for besides its turn: words in the agent's own box */ error?: string };
 }
 

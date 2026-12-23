@@ -4,6 +4,7 @@ import { mayWrite, type Box, type Desk } from "./desk.ts";
 import { Icon, Logo } from "./Marks.tsx";
 import { modeOf } from "./modes.ts";
 import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
+import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
 
 /** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
@@ -93,10 +94,12 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
     return () => removeEventListener("keydown", key);
   }, [can]);
   const typed = box.text.trim() !== "";
-  const may = up && mayWrite(open);
+  const two = switcher?.two;
+  const may = up && mayWrite(open) && !two;
   const send = (): void => void (may && desk.send(open));
-  const wait = (): void => void (up && works && state.target && desk.wait(open));
+  const wait = (): void => void (up && works && !two && state.target && desk.wait(open));
   const hint =
+    two ? "Choose first which agent stays" :
     state?.asks ? "Answer the question first"
     : state?.sign_in ? `Sign in to ${name} first`
     : works && other === undefined ? `Tell ${name} more…`
@@ -105,6 +108,7 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
   const says =
     !up ? "Not connected. Your words are kept."
     : !typed ? undefined
+    : two ? "Kept here until you’ve chosen which agent stays."
     : state?.asks ? "Kept here until you’ve answered."
     : works && other !== undefined ? `Waits until ${name} is done, then ${other} gets it`
     : works ? "Enter sends now, Option or Alt+Enter when it is done"
@@ -142,6 +146,7 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
           ))}
         </ul>
       )}
+      {two && <Two key={two.cut.id} {...two} agents={switcher.agents} />}
       {switcher?.above && <Chosen {...switcher.above} works={works} from={switcher.now.runs.agent} models={switcher.agents.find((a) => a.name === switcher.above?.to.agent)?.models ?? []} onBack={switcher.onBack} />}
       <div class="box">
         {switcher && switches && <Panel {...closing(switcher, () => setSwitches(false))} />}
@@ -152,7 +157,7 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
             : state && <Runs agent={state.agent} model={state.model} />}
           {mode && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
-          {works && typed && <button class={other === undefined ? "b" : "b pri"} disabled={!up || !state.target} onClick={wait}>Send when done</button>}
+          {works && typed && <button class={other === undefined ? "b" : "b pri"} disabled={!up || !state.target || two !== undefined} onClick={wait}>Send when done</button>}
           {works && typed && other === undefined && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}
           {works ? (
             <Fresh key="stop" since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onPress={() => void desk.stop(open)}><i /></Fresh>
@@ -166,7 +171,7 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
 }
 
 /** All that is done in the panel closes it. */
-function closing({ above, ...of }: Switcher, onClose: () => void): ComponentProps<typeof Panel> {
+function closing({ above, two: _, ...of }: Switcher, onClose: () => void): ComponentProps<typeof Panel> {
   const then = <A extends unknown[]>(does: (...a: A) => void) => (...a: A): void => { onClose(); does(...a); };
   return { ...of, ...((above?.at === "waits" || above?.at === "message") && { chosen: above.to }), onClose, onSwitch: then(of.onSwitch), onBack: then(of.onBack), onAct: then(of.onAct), onCommand: then(of.onCommand), onThread: then(of.onThread) };
 }

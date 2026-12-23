@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { find, modelsOf, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Now } from "./logic.ts";
+import { find, keepOf, keeps, lastDid, modelsOf, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Cut, type Now, type Side } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -42,6 +42,19 @@ test("no row can be pressed that the agent can't take now, and a fork says where
   assert.deepEqual(with_pi.filter((r) => r.off).map((r) => r.act), ["stop", "compact", "fresh"]);
   const names = (at: Now["at"]) => rowsOf(now({ at })).map((r) => r.act);
   for (const at of ["works", "asks", "starting", "sleeps"] as const) assert.deepEqual(names(at), names("rests"), "no row comes or goes");
+});
+
+test("of two agents none is kept while the other works, and the press names both as they were shown", () => {
+  const side = (pane: string, pid: number, works: boolean, acted?: number): Side => ({ ...runs, pane, pid, works, ...(acted !== undefined && { acted }) });
+  const cut = (a: boolean, b: boolean): Cut => ({ id: "s1", sides: [side("%1", 7, a), side("%2", 9, b)] });
+  const may = (c: Cut) => c.sides.map((s) => keeps(s, c) === undefined);
+  assert.deepEqual([may(cut(false, false)), may(cut(false, true)), may(cut(true, true))], [[true, true], [false, true], [false, false]]);
+  const c = cut(false, false);
+  assert.deepEqual(keepOf(c, c.sides[1]), { pane: "%2", id: "s1", sides: [{ pane: "%1", pid: 7 }, { pane: "%2", pid: 9 }] });
+  assert.deepEqual([plan({ at: "two" }, { model: "sonnet" }).does, rowsOf(now({ at: "two" })).filter((r) => r.off).map((r) => r.act)], ["refused", ["stop", "compact", "fresh", "fork"]]);
+  assert.equal(lastDid(side("%1", 7, false, new Date(2026, 11, 23, 8, 5).getTime()), today), "last did something at 08:05");
+  assert.equal(lastDid(side("%1", 7, false, new Date(2026, 11, 20, 8, 5).getTime()), today), "last did something at Sun 20 Dec, 08:05");
+  assert.match(lastDid(side("%1", 7, false), today), /not known/);
 });
 
 test("a rule and a reached limit hold for the model and for its agent", () => {

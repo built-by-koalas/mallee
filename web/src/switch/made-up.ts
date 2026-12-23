@@ -1,7 +1,7 @@
 // Made-up agents, rules and limits for the panel: its tests, and its looks in `?sample=shop`. The words are mallee's own. In no built page.
 import type { ThreadId } from "../wire.ts";
 import { type Open } from "../world.ts";
-import type { AgentOf, Choice, ModelOf } from "./logic.ts";
+import type { AgentOf, Choice, Cut, ModelOf, Side } from "./logic.ts";
 import type { Switcher } from "./Panel.tsx";
 
 const model = (id: string, more: Partial<ModelOf> = {}): ModelOf => ({ id, label: id, efforts: ["low", "medium", "high"], usable: true, ...more });
@@ -28,10 +28,40 @@ const THREADS = [
   { thread: "seeds", title: "Seed packets by season", agent: "codex", project: "shop" },
 ];
 
-/** `?sample=shop`: a switch that waits (till), one at once (paths), one of a thread without an agent (labels), a restart that may end two programs and fails with neon (watering). */
+/** `?sample=shop`: a switch that waits (till), one at once (paths), one of a thread without an agent (labels),
+ *  with `&two` two agents that have it (`&two=draft`: words stand in the box of the first), a restart that may end two programs and fails with neon (watering). */
 export function switches(draw: () => void, go: (thread: ThreadId) => void): (open: Open, row?: { parent?: ThreadId }) => Switcher | undefined {
   const runs = new Map<ThreadId, Choice>();
   const doing = new Set<ThreadId>();
+  const asked = new URLSearchParams(location.search).get("two") ?? undefined;
+  let error: string | undefined;
+  let keeping: string | undefined;
+  let cut: Cut | undefined = asked === undefined ? undefined : { id: "s1", sides: [
+    { pane: "%1", pid: 7, agent: "agy", model: "carbon", effort: "high", works: false, acted: Date.now() - 300_000 },
+    { pane: "%2", pid: 9, agent: "agy", model: "helium", effort: "high", works: true, acted: Date.now() - 20_000 },
+  ] };
+  const two = (thread: ThreadId, of: Cut): NonNullable<Switcher["two"]> => ({
+    cut: of, ...(error !== undefined && { error }), ...(keeping !== undefined && { keeping }),
+    onStop: ({ pane }) => {
+      const rests = (s: Side): Side => (s.pane === pane ? { ...s, works: false } : s);
+      cut = { ...of, sides: [rests(of.sides[0]), rests(of.sides[1])] };
+      draw();
+    },
+    onKeep: (keep) => {
+      console.log("keep", JSON.stringify(keep));
+      if (asked === "draft" && keep.pane === "%2") error = "Words stand in the other one’s own box. It stays open: send or clear them in its terminal, then choose again.";
+      else {
+        keeping = keep.pane;
+        setTimeout(() => {
+          const kept = of.sides.find((s) => s.pane === keep.pane);
+          if (kept) runs.set(thread, { agent: kept.agent, model: kept.model, effort: kept.effort });
+          cut = keeping = error = undefined;
+          draw();
+        }, 800);
+      }
+      draw();
+    },
+  });
   // (a rule of the page has the lists come anew, the other way round)
   let [agents, commands] = [AGENTS, COMMANDS];
   addEventListener("made-up-lists", () => {
@@ -43,7 +73,7 @@ export function switches(draw: () => void, go: (thread: ThreadId) => void): (ope
   return ({ thread, state }, row) => {
     if (!state || row?.parent !== undefined) return undefined;
     const its = runs.get(thread) ?? { agent: state.agent, model: state.agent === "agy" ? "carbon" : state.agent === "grok" ? "grok-4.7" : state.model, effort: state.effort };
-    const at = thread === "labels" ? "sleeps" as const : state.asks ? "asks" as const : state.starting || above.get(thread)?.at === "going" ? "starting" as const : state.busy ? "works" as const : "rests" as const;
+    const at = cut ? "two" as const : thread === "labels" ? "sleeps" as const : state.asks ? "asks" as const : state.starting || above.get(thread)?.at === "going" ? "starting" as const : state.busy ? "works" as const : "rests" as const;
     const goes = (to: Choice): void => {
       above.set(thread, { to, at: "going" });
       setTimeout(() => {
@@ -59,7 +89,7 @@ export function switches(draw: () => void, go: (thread: ThreadId) => void): (ope
     return {
       now: { runs: its, at, may: its.agent === "opencode" ? "" : state.mode === "auto" ? "auto" : "ask", background: its.agent === "agy" ? 2 : 0, terminal: 0, ...(state.pending !== undefined && { sending: true as const }), ...(doing.has(thread) && { doing: "fork" as const }) },
       agents, commands, threads: THREADS,
-      ...(now && { above: now }),
+      ...(now && { above: now }), ...(cut && { two: two(thread, cut) }),
       usage: "codex: limit reached",
       onSwitch: (_, to, plan) => {
         if (plan.does === "now") goes(to);

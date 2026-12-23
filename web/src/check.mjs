@@ -1200,6 +1200,39 @@ const rules = {
     await panel.waitFor({ state: "detached" });
     assert.deepEqual(heard, [`command ${command}`]);
   },
+  async "two agents after a cut-off switch: nothing is sent, words stay, and one is kept only by a press while the other rests"() {
+    const p = await open("/t/paths?sample=shop&two");
+    const heard = [];
+    p.on("console", (m) => m.text().startsWith("keep") && heard.push(m.text()));
+    const card = p.getByRole("region", { name: "Two agents have this conversation" });
+    const one = (name) => card.getByRole("listitem", { name });
+    const keep = (name) => one(name).getByRole("button", { name: "Keep this one" });
+    await box(p).fill("Water them");
+    await box(p).press("Enter");
+    await box(p).press("Alt+Enter");
+    assert.equal(await p.getByRole("button", { name: "Send", exact: true }).isDisabled(), true);
+    assert.deepEqual([await box(p).inputValue(), await p.locator(".person").count(), await p.locator(".queue li").count()], ["Water them", 1, 0]);
+    // The new one works: the old one can't be kept, for that would close it in the middle.
+    await one("carbon").getByText("The other one is working: stop it first.").waitFor();
+    assert.deepEqual([await keep("carbon").isDisabled(), await keep("helium").isEnabled(), heard], [true, true, []]);
+    await p.keyboard.press("Control+p");
+    await p.getByRole("dialog", { name: "Switch" }).getByRole("radio", { name: "Sonnet" }).check();
+    await p.getByText("Choose first which of the two agents stays.").waitFor();
+    await p.keyboard.press("Escape");
+    await one("helium").getByRole("button", { name: "Stop" }).click();
+    await p.waitForTimeout(500);
+    await keep("carbon").click();
+    await card.waitFor({ state: "detached" });
+    assert.deepEqual([heard, await box(p).inputValue(), await p.locator(".person").count()], [[`keep ${JSON.stringify({ pane: "%1", id: "s1", sides: [{ pane: "%1", pid: 7 }, { pane: "%2", pid: 9 }] })}`], "Water them", 1], "chosen, and nothing sent");
+    assert.match(await p.locator("[data-switch]").innerText(), /carbon/);
+    // Words in the other one's own box: said, and both stay.
+    await p.goto(`${AT}/t/paths?sample=shop&two=draft`);
+    await card.waitFor();
+    await p.waitForTimeout(600);
+    await keep("helium").click();
+    await card.getByRole("alert").getByText("Words stand in the other one’s own box").waitFor();
+    assert.equal(await card.getByRole("listitem").count(), 2);
+  },
   async "in a narrow window all buttons under the message stand together at the right"() {
     const p = await open("/t/till?sample=shop");
     await p.setViewportSize({ width: 390, height: 844 });

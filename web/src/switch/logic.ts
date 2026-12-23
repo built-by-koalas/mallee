@@ -28,8 +28,9 @@ export interface AgentOf extends Usable {
 
 export interface Now {
   runs: Choice;
-  /** `rests` also where it was stopped. `sleeps`: no agent runs, a message starts it (the state has no `target`) */
-  at: "rests" | "works" | "asks" | "starting" | "sleeps";
+  /** `rests` also where it was stopped. `sleeps`: no agent runs, a message starts it (the state has no `target`).
+   *  `two`: two agents have the conversation, until a person chose one (right.md 18) */
+  at: "rests" | "works" | "asks" | "starting" | "sleeps" | "two";
   /** what the one that runs may do without the person, as the server has it (`may` in crates/driver/src/commands.rs): "auto"
    *  checks itself before what is risky, "" is held by nothing. The server demands the second yes by the same */
   may: "ask" | "plan" | "edits" | "auto" | "";
@@ -68,15 +69,20 @@ export const same = (a: Choice, b: Choice): boolean => a.agent === b.agent && a.
 export const nameOf = ({ model, effort }: Choice, models: readonly ModelOf[] = []): string =>
   [models.find((m) => m.id === model)?.label ?? model, effort].filter(Boolean).join(" · ");
 
-/** "limit reached until 01:00", in the time of who reads it. */
+/** "13:00", with the day where it is another and not close, in the time of who reads it. */
+function clock(at: Date, now: Date): string {
+  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (at.toDateString() === now.toDateString() || Math.abs(at.getTime() - now.getTime()) < 12 * 3600_000) return time;
+  // (some browsers put a comma after the weekday)
+  return `${at.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "")}, ${time}`;
+}
+
+/** "limit reached until 01:00" */
 export function whyNot({ usable, why, until }: Usable, now: Date): string | undefined {
   if (usable) return undefined;
   const end = until === undefined ? undefined : new Date(until);
   if (!end || Number.isNaN(end.getTime()) || end <= now) return why ?? "can’t be used now";
-  const time = end.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  // (some browsers put a comma after the weekday)
-  const day = end.toDateString() === now.toDateString() || end.getTime() - now.getTime() < 12 * 3600_000 ? "" : `${end.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "")}, `;
-  return `${why ?? "can’t be used"} until ${day}${time}`;
+  return `${why ?? "can’t be used"} until ${clock(end, now)}`;
 }
 
 export interface Plan {
@@ -115,6 +121,7 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   if (!model && (other || to.model !== runs.model)) return refused("Choose a model.");
   const modelNot = model && whyNot(model, today);
   if (modelNot !== undefined) return refused(`${model?.label} can’t be chosen (${modelNot}).`);
+  if (now.at === "two") return refused("Choose first which of the two agents stays.");
   if (now.at === "asks") return refused("Answer the question first.");
   if (now.at === "starting") return refused(`${runs.agent} is starting. Wait a moment.`);
   if (other) {
@@ -153,6 +160,7 @@ export function rowsOf({ runs: { agent }, at, closed, sending, doing }: Now, usa
   const first =
     closed !== undefined ? "only in the terminal"
     : at === "works" ? `stop ${agent} first`
+    : at === "two" ? "choose first which agent stays"
     : at === "asks" ? "answer the question first"
     : at === "starting" ? `${agent} is starting`
     : undefined;
@@ -165,7 +173,7 @@ export function rowsOf({ runs: { agent }, at, closed, sending, doing }: Now, usa
   const none = its === undefined ? undefined : { says: its, off: true as const };
   const goes = { says: "on its way", off: true as const };
   return [
-    { act: "stop", label: "Stop", ...(closed !== undefined ? not : at !== "works" && { says: `${agent} isn’t working`, off: true as const }) },
+    { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" ? not : at !== "works" && { says: `${agent} isn’t working`, off: true as const }) },
     { act: "compact", label: "Compact", ...(at === "works" && closed === undefined ? (none ?? { says: `when ${agent} is done` }) : (not ?? none)) },
     { act: "fresh", label: "New conversation", ...(doing === "fresh" ? goes : (not ?? none)) },
     { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : not ?? { says: "both work in the same folder" }) },
@@ -174,6 +182,30 @@ export function rowsOf({ runs: { agent }, at, closed, sending, doing }: Now, usa
     { act: "commands", label: `${agent}’s commands and skills`, says: "/" },
   ];
 }
+
+/** One of two agents that have the same conversation (switch-state.md, `Side`). Model and effort can be "": not known. */
+export interface Side extends Choice {
+  pane: string;
+  pid: number;
+  works: boolean;
+  /** milliseconds since 1970; missing: not known */
+  acted?: number;
+}
+
+/** A switch that was cut off: first the agent that was there, second the one that was to follow it. */
+export interface Cut { id: string; sides: readonly [Side, Side] }
+
+/** The press: `pane` stays. Both are named as they were shown; if they aren't those any more, nothing is closed. */
+export interface Keep { pane: string; id: string; sides: { pane: string; pid: number }[] }
+
+export const keepOf = ({ id, sides }: Cut, { pane }: Side): Keep => ({ pane, id, sides: sides.map((s) => ({ pane: s.pane, pid: s.pid })) });
+
+/** Why this one can't be kept now: the other is closed by it, and never at work. (Asking, or with words in its box: the server says so.) */
+export const keeps = (one: Side, { sides }: Cut): string | undefined =>
+  sides.some((s) => s.pane !== one.pane && s.works) ? "The other one is working: stop it first." : undefined;
+
+export const lastDid = ({ acted }: Side, today: Date): string =>
+  acted === undefined ? "not known when it last did something" : `last did something at ${clock(new Date(acted), today)}`;
 
 export interface Command { name: string; about: string }
 export interface Listed { thread: string; title: string; agent: AgentName; project: string }
