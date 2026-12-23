@@ -13,6 +13,7 @@ use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod ask_card;
 mod browser;
+mod cut;
 mod factory_cli;
 mod grid;
 mod hosted;
@@ -144,6 +145,8 @@ pub enum Hit {
     Picker,
     /// a message waiting for the turn: back into the field
     Chip(usize),
+    /// one of the two agents a switch that was cut off left; None: the one chosen stays
+    Stays(Option<usize>),
     /// a row of the / or @ menu
     Menu(usize),
     /// a conversation on the timeline
@@ -834,6 +837,7 @@ struct App {
     /// the sub whose card in the thread has the keys (its pane), and for which question, by Tab or a choice clicked; what the
     /// message box takes ends it
     pub sub_card: Option<(String, u64)>,
+    cut: cut::Cut,
     /// the Send buttons of subs' questions last drawn as such, by their keys: the others open the sub's thread
     pub sub_sends: std::cell::RefCell<std::collections::HashSet<String>>,
     /// the pane followed, and since when (seconds)
@@ -1245,6 +1249,7 @@ impl App {
             composer_at: Default::default(),
             sub_changed: Default::default(),
             sub_card: None,
+            cut: Default::default(),
             sub_sends: Default::default(),
             followed: Default::default(),
             opened_folds: Default::default(),
@@ -2449,6 +2454,7 @@ impl App {
             if self.thread_pane().is_some_and(|p| !p.machine.is_empty()) { return Some(Err(format!("{} runs on another machine and can't be switched from here.", s.runs()))); }
             if s.target().terminal.is_some() { return Some(Err(format!("{} was started in your own terminal, which would close with it.", s.runs()))); }
         }
+        if s.cut.is_some() { return Some(Err("Two agents have this conversation. Choose first which one stays.".into())); }
         if s.state.asks.is_some() && !(other && s.asks_of_limit()) { return Some(Err("Answer the question first.".into())); }
         if s.working() { return Some(Err(if other { format!("Stop {} first.", s.runs()) } else { format!("{now} is at work. Switch its model when it is done.") })); }
         if s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
@@ -2691,6 +2697,7 @@ impl App {
     fn drain(&mut self) {
         self.ask_notes_new();
         self.refresh_sidebar();
+        self.cut_tick();
         while let Ok(msg) = self.session.rx.try_recv() {
             let mut unconfirmed = None;
             if let Some((draft, input)) = &self.outgoing {
@@ -6762,6 +6769,8 @@ impl App {
         match hit {
             Some(Hit::Picker) if self.overlay == Overlay::Ribbon => self.overlay_key(KeyCode::Esc.into()),
             Some(Hit::Picker) => self.open_ribbon(),
+            Some(Hit::Stays(Some(i))) => self.cut_choose(i),
+            Some(Hit::Stays(None)) => self.cut_keep(),
             Some(Hit::Chip(i)) if i < self.session.queue.len() => {
                 self.unqueue(i);
             }
@@ -7322,6 +7331,7 @@ impl App {
         if self.overlay != Overlay::None {
             return self.overlay_key(key);
         }
+        if !self.dash && self.cut_key(key) { return; }
         if self.vim && !self.dash {
             // Tab has no use in it: the card's, as the card says
             if key.code == KeyCode::Tab && key.modifiers.is_empty()

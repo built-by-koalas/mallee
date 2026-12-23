@@ -2758,7 +2758,7 @@ impl Draft {
         }
         let ready = quiet && !app.input.text.trim().is_empty();
         let mode = vim_mode(app).is_some();
-        if let Some(send) = self.send && !card_has_keys(app) && (mode || !inline || ready && app.scroll == 0) {
+        if let Some(send) = self.send && !card_has_keys(app) && app.cut().is_none() && (mode || !inline || ready && app.scroll == 0) {
             let row = area.bottom() - 1;
             let len = Span::raw(&send).width() as u16;
             let style = if mode {
@@ -5782,14 +5782,15 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
 /// The composer: a card holding the chips (what waits for the turn) and the
 /// line you type on, `n` rows of it from py; its top edge's row.
 fn composer_chips(app: &App) -> u16 {
-    if app.overlay == Overlay::None { app.session.queue.len().min(2) as u16 } else { 0 }
+    if app.overlay == Overlay::None { app.session.queue.len().min(2) as u16 + app.cut().map_or(0, |_| crate::cut::ROWS) } else { 0 }
 }
 
 fn draw_chips(app: &App, frame: &mut Frame, area: Rect, first: u16) {
     if area.is_empty() { return; }
-    for (y, (i, chip)) in (area.y..area.bottom()).zip(chips(app).into_iter().enumerate().skip(first as usize)) {
-        hit(app, area.x, y, (chip.width() as u16).min(area.width), 1, Hit::Chip(i));
-        put(frame, area.x, y, area.width, chip);
+    let rows = app.cut_lines().into_iter().chain(chips(app).into_iter().enumerate().map(|(i, chip)| (chip, Some(Hit::Chip(i)))));
+    for (y, (row, does)) in (area.y..area.bottom()).zip(rows.skip(first as usize)) {
+        if let Some(does) = does { hit(app, area.x, y, (row.width() as u16).min(area.width), 1, does); }
+        put(frame, area.x, y, area.width, one_row(row.spans, area.width as usize));
     }
 }
 
