@@ -904,6 +904,41 @@ if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while runs && [ $n -lt 50 ];
 if runs; then echo "mallee-own running"; else look; echo "mallee-own ${{s:-none}}"; fi"#, process(p))
 }
 
+/// Says that machine's time and the last line of this session that names a model: a reply's, or codex's word of its next
+/// turn. A helper of the agent's own (in the same file, or in one of its own) and what claude writes itself are none.
+fn model_line(p: &mux::Pane, session: &str) -> String {
+    let (dir, name, says) = match p.agent.as_str() {
+        "codex" => ("${CODEX_HOME:-$HOME/.codex}/sessions/", format!("rollout-*-{session}.jsonl"), r#"grep '"type":"turn_context"'"#),
+        "pi" => ("${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/sessions/", format!("*{session}.jsonl"), r#"grep '"role":"assistant"'"#),
+        _ => ("${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/", format!("{session}.jsonl"), r#"grep '"type":"assistant"' | grep -v -e '"isSidechain":true' -e '"model":"<'"#),
+    };
+    format!(r#"c=$(find "{dir}" -type f -name '{name}' 2>/dev/null | head -n 1); [ -f "$c" ] && l=$(cat "$c" | {says} | tail -n 1) && printf 'mallee-own %s %s\n' "$(date +%s)" "$l""#)
+}
+
+/// The model that line names, and when, by this computer's clock. (`now`; the other's can be off)
+fn replied_on(agent: &str, said: &str, now: i64) -> Option<(String, i64)> {
+    let (there, line) = said.split_once(' ')?;
+    let e: serde_json::Value = serde_json::from_str(line).ok()?;
+    let at = crate::types::seconds(e["timestamp"].as_str()?)? + now - there.parse::<i64>().ok()?;
+    let model = match agent {
+        "codex" => e["payload"]["model"].as_str()?.to_string(),
+        // (as the reader has it: provider/model)
+        "pi" => match (e["message"]["provider"].as_str().unwrap_or(""), e["message"]["model"].as_str()?) {
+            (by, model) if !by.is_empty() && !model.contains('/') => format!("{by}/{model}"),
+            (_, model) => model.to_string(),
+        },
+        _ => e["message"]["model"].as_str()?.to_string(),
+    };
+    (!model.is_empty()).then_some((model, at))
+}
+
+/// Whether a reply on `said` is one of the model marked: claude's short names stand for a family, with its window ("opus[1m]").
+fn same_model(agent: &str, marked: &str, said: &str) -> bool {
+    let bare = |m: &str| m.split('[').next().unwrap_or(m).rsplit('/').next().unwrap_or(m).to_string();
+    let (marked, said) = (bare(marked), bare(said));
+    marked == said || agent == "claude" && crate::models::claude_families(&marked).iter().any(|family| said.contains(family))
+}
+
 /// The session a sub's agent was in last on its machine, its process there ended if it runs on without its
 /// connection: two would write to one session. One that ended and is not yet collected (Z) is still listed, by name.
 fn last_session(p: &mux::Pane) -> Result<String, String> {
@@ -959,14 +994,23 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let p = &now_there(false)?.filter(can_go_on).ok_or("The agent changed. Nothing was sent.")?;
     mux::reach(&p.id)?;
     let resume = match p.agent.as_str() { "codex" => "resume", "pi" => "--session", _ => "--resume" };
-    let then = [p.agent.clone(), resume.into(), last_session(p)?];
+    let session = last_session(p)?;
+    // (what was seen last is true: a reply made there after the mark. Its effort was the other model's)
+    let other = said_there(p, &model_line(p, &session)).and_then(|said| replied_on(&p.agent, &said, crate::session::now()))
+        .filter(|(model, at)| *at > p.marked_at() && !same_model(&p.agent, &p.model, model)).map(|(model, _)| model);
+    let (model, effort) = other.as_deref().map_or((p.model.as_str(), p.effort.as_str()), |model| (model, ""));
+    let then = [p.agent.clone(), resume.into(), session];
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
-    let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
+    let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, model, effort, &then))?;
     let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let dir = mux::cwd(&p.id);
     mux::under().restart_pane(&p.session, &p.id, &dir, None, &argv)?;
     up(p)?;
+    if let Some(model) = &other {
+        crate::switching::names(&p.id, model, "", None);
+        mux::untag(&p.id, "effort");
+    }
     let p = &now_there(true)?.ok_or("The agent changed. Nothing was sent.")?;
     let shown = |screen: &str| shows(screen, words);
     // (its title can be the lost one's still, a spinner in it)
@@ -2700,6 +2744,46 @@ mod tests {
         assert_eq!(last(), format!("mallee-own {id}"));
         rollout(&format!("{}0000000", &id[..29]), "");
         assert_eq!(last(), "mallee-own none");
+    }
+
+    /// A helper is started again on what was seen last: on its mark, till a later main reply names another model.
+    #[test]
+    fn a_helper_is_started_again_on_the_model_seen_last() {
+        let id = "01a291a1-72c3-77f2-afca-e0f880ee42d8";
+        let tmp = tempfile::tempdir().unwrap();
+        let on = |agent: &str, folder: &str, name: &str, lines: &[&str]| {
+            let dir = tmp.path().join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
+            let p = mux::Pane { agent: agent.into(), ..Default::default() };
+            let out = std::process::Command::new("sh").args(["-c", &model_line(&p, id)]).env("HOME", tmp.path())
+                .env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR").output().unwrap();
+            let said = String::from_utf8(out.stdout).unwrap();
+            let now = said.trim().strip_prefix("mallee-own ").unwrap().split(' ').next().unwrap().parse().unwrap();
+            replied_on(agent, said.trim().strip_prefix("mallee-own ").unwrap(), now)
+        };
+        // typed by the person, or refused with no question: its reply says it. A side task's line after that doesn't count,
+        // nor what claude writes itself
+        let claude = on("claude", ".claude/projects/-shop", &format!("{id}.jsonl"), &[
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:01:00.000Z","message":{"model":"claude-opus-5-6"}}"#,
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:02:00.000Z","message":{"model":"claude-sonnet-5-6"}}"#,
+            r#"{"type":"assistant","isSidechain":true,"timestamp":"1970-01-01T00:03:00.000Z","message":{"model":"claude-haiku-5-5"}}"#,
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:04:00.000Z","message":{"model":"<synthetic>"}}"#,
+        ]);
+        assert_eq!(claude, Some(("claude-sonnet-5-6".into(), 120)));
+        let codex = on("codex", ".codex/sessions/2026/12/19", &format!("rollout-2026-12-19T23-06-46-{id}.jsonl"), &[
+            r#"{"timestamp":"1970-01-01T00:01:00.000Z","type":"turn_context","payload":{"model":"gpt-6-luna"}}"#,
+        ]);
+        assert_eq!(codex, Some(("gpt-6-luna".into(), 60)));
+        let pi = on("pi", ".pi/agent/sessions/--shop--", &format!("2026-12-19_{id}.jsonl"), &[
+            r#"{"type":"message","timestamp":"1970-01-01T00:01:00.000Z","message":{"role":"assistant","provider":"local","model":"fast"}}"#,
+        ]);
+        assert_eq!(pi, Some(("local/fast".into(), 60)));
+        // the other computer's clock is an hour fast
+        assert_eq!(replied_on("codex", r#"3660 {"timestamp":"1970-01-01T01:00:50.000Z","payload":{"model":"x"}}"#, 60), Some(("x".into(), 50)));
+        // the family that was chosen, with its window, stays as it was chosen
+        assert!(same_model("claude", "opus[1m]", "claude-opus-5-6") && same_model("claude", "opusplan", "claude-sonnet-5-6") && same_model("pi", "fast", "local/fast"));
+        assert!(!same_model("claude", "opus", "claude-sonnet-5-6") && !same_model("codex", "gpt-6", "gpt-6-luna"));
     }
 
     #[test]

@@ -169,7 +169,7 @@ pub struct Started {
     pub checked: bool,
 }
 
-fn claude_families(name: &str) -> &'static [&'static str] {
+pub(crate) fn claude_families(name: &str) -> &'static [&'static str] {
     match name.to_lowercase().as_str() {
         // `best` is fable where available, else opus.
         "best" => &["fable", "opus"],

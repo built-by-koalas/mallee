@@ -120,7 +120,7 @@ pub enum Msg {
     /// how the switch of the agent under this epoch stands now, and the two to choose from where it was cut off
     Switch(u64, Option<crate::switching::Switch>, Option<(String, [crate::switching::Side; 2])>),
     /// the conversation followed is on another model now (grok switched to one in its usage)
-    Model(u64, String),
+    Model(u64, String, i64),
     /// every agent mallee knows, with its models and efforts
     Agents(Vec<AgentInfo>),
     /// the repository's conversations, the last written to first
@@ -1130,7 +1130,7 @@ pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>)
         }
         Some(c) if !c.model.is_empty() && c.model != *model => {
             *model = c.model.clone();
-            let _ = tx.send(Msg::Model(t.epoch, c.model));
+            let _ = tx.send(Msg::Model(t.epoch, c.model, c.model_at));
         }
         _ => {}
     }
@@ -1460,7 +1460,7 @@ pub(crate) fn codex_locked(screen: &str) -> bool {
 pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
     if mux::alive(pane) { return Ok(()); }
     let said = mux::capture(pane);
-    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("it gave no reason");
     mux::close(pane);
     Err(format!("{agent} ended as it started: {last}"))
 }
@@ -1625,6 +1625,14 @@ impl std::fmt::Display for NotSwitched {
     }
 }
 
+/// Typed and taken, with no question about it on a screen that can be read: the pane says from now what its agent runs on.
+/// Whoever opens the thread next goes by that, and what a helper is started again on, till a later reply names another.
+// ponytail: refused without a question, or asked about later than this look, the mark is wrong until that reply
+pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str) {
+    let screen = mux::capture(&t.pane);
+    if !screen.trim().is_empty() && !asks::may_ask(&t.agent, &screen) { crate::switching::names(&t.pane, model, effort, None); }
+}
+
 /// The switch typed into an agent that takes it so, looked at under its input lock right before. For a thread of its own.
 pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, same_model: bool, by: Option<&crate::switching::Held>) -> Result<(), NotSwitched> {
     let mut lines = agents::typed_switch(&t.agent, model, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
@@ -1637,8 +1645,14 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, same_model: boo
     for (n, line) in lines.iter().enumerate() {
         t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, line, by))
             // (the model may be there, and the effort not)
-            .map_err(|e| if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) })?;
+            .map_err(|e| {
+                // (the model went, and its effort didn't)
+                if n > 0 { mark_switched(t, model, ""); }
+                if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) }
+            })?;
     }
+    thread::sleep(Duration::from_millis(300));
+    mark_switched(t, model, effort);
     Ok(())
 }
 
@@ -1960,6 +1974,11 @@ impl Session {
         if runs {
             self.agent = h.agent.clone();
             self.model = h.model.clone();
+            self.model_chosen = 0;
+            if let Some(p) = mux::all_panes().into_iter().find(|p| p.id == h.pane) {
+                if p.marks_after(h.conv.model_at) { self.model.clone_from(&p.model); }
+                self.marked(&p);
+            }
             self.skills = slash::skills(&self.agent, &self.root);
             self.retarget(h.pane.clone());
             return self.found(h);
@@ -2803,7 +2822,7 @@ impl Session {
                 *self.edit_before() = before;
                 self.dirty = true;
             }
-            Msg::Model(e, model) if e == epoch && model != *self.runs_on().0 => {
+            Msg::Model(e, model, at) if e == epoch && self.replied_since(at) && model != *self.runs_on().0 => {
                 self.runs_on().0.clone_from(&model);
                 let agent = self.runs().to_string();
                 self.used(&agent, &model);
@@ -3237,7 +3256,7 @@ impl Session {
         }
         let had = !self.target().conversation.is_empty() && self.cleared_from.is_none();
         self.cleared_from = None;
-        if !head.model.is_empty() {
+        if !head.model.is_empty() && (self.replied_since(head.conv.model_at) || self.runs_on().0.is_empty()) {
             // (agy's name says its effort as well)
             let runs = self.runs().to_string();
             let (model, effort) = self.runs_on();
@@ -3893,6 +3912,15 @@ impl Session {
         self.note = format!("{} was switched to {}{effort} {}", self.runs(), model_name(&s.model), if s.browser { "in the browser" } else { OTHER_WINDOW });
     }
 
+    /// What was seen last is true: from here on only a reply made after this pane's mark names another model.
+    pub(crate) fn marked(&mut self, p: &mux::Pane) {
+        // (a reply of the mark's own second was made before it: a switch is typed only at rest)
+        self.model_chosen = if p.model.is_empty() { 0 } else { p.marked_at() + 1 };
+    }
+
+    /// Whether a reply of this time says what the agent runs on now. (0: its time isn't known, and it is believed)
+    fn replied_since(&self, at: i64) -> bool { at == 0 || at >= self.model_chosen }
+
     /// The agent goes on with this model now, and this effort if one was named.
     pub(crate) fn is_on(&mut self, model: String, effort: Option<String>) {
         self.note = format!("{} is on {model}{}", self.runs(), effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
@@ -4313,8 +4341,7 @@ impl Session {
         if !mode.is_empty() { mux::tag(&pane, "mode", &mode); }
         if let Some(project) = &self.koala_project {
             mux::tag(&pane, "koala_project", &project.to_string_lossy());
-            mux::tag(&pane, "model", &s.model);
-            mux::tag(&pane, "effort", &s.effort);
+            crate::switching::names(&pane, &s.model, &s.effort, None);
         }
         if self.sessions {
             let claim = mux::pane_lock(&pane, "phone");
@@ -5182,6 +5209,32 @@ mod tests {
         s.switch_model("haiku", None);
         s.take(Msg::Switched(0, "haiku".into(), None));
         assert_eq!((s.model.as_str(), s.model_to_be()), ("haiku", "haiku"));
+    }
+
+    /// A thread opened anew names what was seen last: the pane's mark, or the model of a reply made after it.
+    #[test]
+    fn a_thread_opened_anew_names_the_model_seen_last() {
+        let opened = |replied: &str, at: i64| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+            let p = mux::Pane { model: "haiku".into(), since: Some(10), model_at: 100, ..Default::default() };
+            s.model.clone_from(&p.model);
+            s.marked(&p);
+            let c = Conversation { agent: "claude", id: "c1".into(), model: replied.into(), model_at: at, ..Default::default() };
+            s.found(head(c, &[]));
+            s
+        };
+        // replied before the switch, and in its very second: the mark stands, also as that reply is read once more
+        for at in [90, 100] {
+            let mut s = opened("claude-opus-5-6", at);
+            assert_eq!(s.model, "haiku");
+            s.take(Msg::Model(s.target().epoch, "claude-opus-5-6".into(), at));
+            assert_eq!(s.model, "haiku");
+            // the person typed /model there, or the switch had been refused and nothing was asked: the next reply says so
+            s.take(Msg::Model(s.target().epoch, "claude-sonnet-5-6".into(), 200));
+            assert_eq!(s.model, "claude-sonnet-5-6");
+        }
+        assert_eq!(opened("claude-opus-5-6", 200).model, "claude-opus-5-6");
     }
 
     #[test]

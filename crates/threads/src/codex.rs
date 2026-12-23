@@ -164,7 +164,7 @@ pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
                 ctx.cwd = p["cwd"].as_str().unwrap_or("").to_string();
             }
         }
-        Some("turn_context") => ctx.model = p["model"].as_str().unwrap_or("").to_string(),
+        Some("turn_context") => (ctx.model, ctx.model_at) = (p["model"].as_str().unwrap_or("").to_string(), crate::turn::seconds(&at).unwrap_or(0)),
         Some("event_msg") if p["type"] == "token_count" => usage(&p["info"], ctx),
         Some("event_msg") if p["type"] == "task_complete" => ctx.refused = crate::usage::codex_refused(e).then(|| crate::seconds(&at).unwrap_or(0)),
         Some("event_msg") if p["type"] == "task_started" => ctx.refused = None,
@@ -608,10 +608,10 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
             continue;
         }
         let cwd = meta.cwd;
-        let Some((asked, said, turns, model)) = super::file_head(&path, line) else { continue };
+        let Some((asked, said, turns, model, model_at)) = super::file_head(&path, line) else { continue };
         let id = id_of(&path);
         let asked = names.get(&id).cloned().unwrap_or(asked);
-        out.push(Conversation { agent: "codex", id, active: mtime(&path), file: path, cwd, asked, said, turns, model, ..Default::default() });
+        out.push(Conversation { agent: "codex", id, active: mtime(&path), file: path, cwd, asked, said, turns, model, model_at, ..Default::default() });
     }
     super::save_kept();
     out
@@ -734,15 +734,15 @@ mod tests {
         let model = |m: &str| json!({"type":"turn_context","payload":{"model":m}});
         let msg = |role: &str, text: &str| json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"text":text}]}});
         writeln!(f, "{}\n{}", model("first"), msg("user", "hello")).unwrap();
-        assert_eq!(crate::file_head(&path, line), Some(("hello".into(), String::new(), 1, "first".into())));
+        assert_eq!(crate::file_head(&path, line), Some(("hello".into(), String::new(), 1, "first".into(), 0)));
         writeln!(f, "{}", msg("assistant", "yes")).unwrap();
         write!(f, "{}", model("next")).unwrap();
         assert_eq!(crate::file_head(&path, line).unwrap().3, "first");
         writeln!(f).unwrap();
-        assert_eq!(crate::file_head(&path, line), Some(("hello".into(), "yes".into(), 1, "next".into())));
+        assert_eq!(crate::file_head(&path, line), Some(("hello".into(), "yes".into(), 1, "next".into(), 0)));
         assert!(!crate::TAILS.lock().unwrap().as_ref().is_some_and(|tails| tails.contains_key(&path)));
         std::fs::write(&path, format!("{}\n", msg("user", "new"))).unwrap();
-        assert_eq!(crate::file_head(&path, line), Some(("new".into(), String::new(), 1, String::new())));
+        assert_eq!(crate::file_head(&path, line), Some(("new".into(), String::new(), 1, String::new(), 0)));
         std::fs::remove_file(path).unwrap();
     }
 

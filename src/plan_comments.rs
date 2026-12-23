@@ -1887,7 +1887,7 @@ fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
         reply.usage = Some(Box::new(crate::types::Usage { model: "terra".into(), ..Default::default() }));
         hear(&mut app, &tx, Msg::Turns(0, vec![reply]));
         assert_eq!(now(&app), picked);
-        hear(&mut app, &tx, Msg::Model(0, "luna".into()));
+        hear(&mut app, &tx, Msg::Model(0, "luna".into(), 0));
         assert_eq!(now(&app), picked);
         app.session.hand("codex", None, None);
         assert_eq!((app.session.agent.as_str(), now(&app)), ("codex", ("luna".into(), "low".into(), "luna".into())));
