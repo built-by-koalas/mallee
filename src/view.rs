@@ -5605,7 +5605,9 @@ fn dashboard(app: &App, frame: &mut Frame) {
             if let Some(q) = app.queued.iter().find(|q| q.target == r.target) {
                 body.push(Line::styled(cut(&format!("{}: {}", if q.telling == crate::Telling::Look { "yours to send again or not" } else { "next" }, q.words), inner), dim()));
             }
-            if !app.layout.questions.preview() && app.auto.contains(&r.target) {
+            // (claude's plan isn't: it waits for you)
+            let plan = d.and_then(|d| d.asks.as_ref()).is_some_and(|a| mallee::plan::claudes(&r.agent, a));
+            if !app.layout.questions.preview() && app.auto.contains(&r.target) && !plan {
                 body.push(Line::styled("answered yes without you  (/auto stops it)", dim()));
             }
             // something said: set apart by a line over and under; nothing: the foot alone, right under the row

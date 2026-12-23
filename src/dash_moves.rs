@@ -417,6 +417,15 @@ fn claudes_plan_takes_no_yes_from_its_row() {
             t.draw(|f| super::view::draw(&mut app, f)).unwrap();
             assert!(!t.backend().to_string().contains("manually approve edits"), "{w}");
         }
+        // with /auto on it waits all the same, and its row says no other thing
+        let row = app.dash_rows().into_iter().find(|r| r.key == key).unwrap();
+        app.hold(Some(&row));
+        app.auto.push(row.target);
+        app.auto_answer();
+        let mut t = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        t.draw(|f| super::view::draw(&mut app, f)).unwrap();
+        let screen = t.backend().to_string();
+        assert!(screen.contains("Open conversation to review and answer") && !screen.contains("answered yes without you"), "{screen}");
         for n in 1..=3 { assert!(app.answer_row(&key, n).unwrap_err().contains("Open this conversation"), "{n}"); }
         assert!(sent(&app).is_empty());
     });
