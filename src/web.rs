@@ -781,6 +781,8 @@ fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
     // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
     // on their way are said. In the terminal's group they could stay half typed
     let mut child = Command::new(exe).args(["connect", "--koala", "--sessions", "--web"]).process_group(0)
+        // (`mallee web` can be started over ssh itself: its child is this computer's browser's all the same)
+        .env_remove("SSH_CONNECTION").env_remove("SSH_ORIGINAL_COMMAND")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
     Ok((child, Arc::new(stream)))

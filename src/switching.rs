@@ -12,10 +12,10 @@ const LABEL: &str = "switch";
 /// Refused for what passes by itself soon (`acts::passes`).
 pub(crate) const GOING: &str = "The agent is being switched.";
 pub(crate) const FIRST: &str = "The agent is switched first.";
-/// Refused until a person chose.
 const ANOTHER: &str = "Another switch was chosen since.";
 const DONE: &str = "It was switched already.";
 pub(crate) const SETTLED: &str = "These are not the same two agents any more. Nothing was closed.";
+/// Refused until a person chose.
 pub const CUT: &str = "A switch was cut off, and two agents have this conversation. Choose which one to keep.";
 const UNKNOWN: &str = "A switch waits there that this mallee can't read.";
 
@@ -254,7 +254,9 @@ pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> 
         if let Some(pid) = mux::pid(&new) { mux::tag(&old, "replaced", &format!("{new} {pid} {}", s.conv)); }
         mux::close(&new);
     }
-    held.put(Some(&Switch { at: At::Failed, why: Some(Why::NotStarted), ..s }))
+    // (it is closed, whatever tmux says to this: `settle` writes the same at the next look)
+    if let Err(e) = held.put(Some(&Switch { at: At::Failed, why: Some(Why::NotStarted), ..s })) { crate::session::log(format!("switch: {e}")); }
+    Ok(())
 }
 
 /// Whether the agent can be switched now. No lock is needed to ask.

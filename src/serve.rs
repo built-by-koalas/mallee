@@ -235,7 +235,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
     let mut home = project.as_ref().filter(|_| sessions).map(|dir| Home::new(dir.clone()));
     let key = if sessions { only_mallee(args.iter().any(|a| a == "--phone")) } else { None };
-    if let Some(home) = &mut home { home.web = key.is_none() && args.iter().any(|a| a == "--web"); }
+    if let Some(home) = &mut home { home.web = args.iter().any(|a| a == "--web") && ["SSH_CONNECTION", "SSH_ORIGINAL_COMMAND"].iter().all(|k| std::env::var_os(k).is_none()); }
     let hello = project.as_ref().map(|_| if let Some(home) = &home { with_home(sessions_greeting(key), &home.host) }
         else { greeting(machines, crate::alone::projects(&crate::config_file("projects"))) });
     let inbox = project.map(|dir| {
