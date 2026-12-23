@@ -416,7 +416,7 @@ def says_why(foot: str, above: str, root: Path) -> None:
     t, agent = claude_with_modes(root, foot, above=above)
     choose(t, "plan")
     t.keys("Enter")
-    t.expect("no key pressed")
+    t.expect("No key pressed")
     assert agent.got() == b"", agent.got()
     print("PASS  where no key goes, the terminal says why")
 
