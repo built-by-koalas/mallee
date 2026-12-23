@@ -116,6 +116,7 @@ fn is_zero(n: &u64) -> bool { *n == 0 }
 pub struct Cost { pub usd: f64, pub from: String, pub replies: u64 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+/// `machine`: another computer, or the agent whose files here couldn't be read.
 pub struct NotCounted { pub machine: String, pub why: String }
 
 /// A reply, kept one by one: what it would cost goes by how long each request was, and is worked out when it is shown.
@@ -234,18 +235,20 @@ pub fn so_far(days: u32, by: &[By]) -> std::io::Result<Answer> {
     let days = days.clamp(1, DAYS);
     let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
     // (asked before what is kept is read: more may be in by then, never less)
-    let (counted, as_of) = whole(ended(&kept()), counting().map_or(0, |c| c.0), days, now, &offset);
+    let (counted, as_of) = whole(ended(&kept()).as_ref(), counting().map_or(0, |c| c.0), days, now, &offset);
     told(days, by, now, as_of, &offset, counted)
 }
 
-/// From when on everything is kept, and as of when: what the last count that ended left.
-type Ended = (i64, i64);
+/// From when on everything is kept, and as of when: what the last count that ended left. And how many files of each agent it
+/// couldn't read.
+type Ended = (i64, i64, BTreeMap<String, u32>);
 
 fn ended(dir: &Path) -> Option<Ended> { serde_json::from_slice(&std::fs::read(dir.join("counted.json")).ok()?).ok() }
 
 /// How many of these days are whole (None: all), and as of when. `done`: by the count that runs.
-fn whole(ended: Option<Ended>, done: u32, days: u32, now: i64, offset: &impl Fn(i64) -> i64) -> (Option<u32>, i64) {
-    let (before, at) = ended.map_or((0, now), |(since, at)| ((clock_day(now, offset) - clock_day(since, offset) + 1).clamp(0, i64::from(days)) as u32, at));
+fn whole(ended: Option<&Ended>, done: u32, days: u32, now: i64, offset: &impl Fn(i64) -> i64) -> (Option<u32>, i64) {
+    // (one that ended before these days began has nothing of them)
+    let (before, at) = ended.filter(|e| e.1 >= starts(days, now, offset)).map_or((0, now), |(since, at, _)| ((clock_day(now, offset) - clock_day(*since, offset) + 1).clamp(0, i64::from(days)) as u32, *at));
     let counted = done.max(before);
     ((counted < days).then_some(counted), if done > before { now } else { at })
 }
@@ -275,10 +278,13 @@ fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64
         };
         Some(Agent { name: a.to_string(), limits_why: limits.is_empty().then_some(why), limits })
     }).collect();
+    let not_counted = ended(&kept()).into_iter().flat_map(|e| e.2).map(|(machine, n)| {
+        NotCounted { machine, why: if n == 1 { "one of its files can't be read".into() } else { format!("{n} of its files can't be read") } }
+    }).collect();
     let without: BTreeSet<&String> = used.iter().flat_map(|u| &u.no_price_for).collect();
     let no_price_for = without.into_iter().cloned().collect();
     let at_api_rates = used.iter().filter_map(|u| u.at_api_rates).reduce(|a, b| a + b);
-    Ok(Answer { as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted: vec![] })
+    Ok(Answer { as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted })
 }
 
 /// The offset of each time from `from` to `to`, asked for as few times as can be: clocks change once in a month at most.
@@ -332,7 +338,8 @@ fn count(dir: &Path, mut sources: Vec<Source>, days: u32, now: i64, offset: &imp
     let mut files = files_kept(dir);
     let start = starts(days, now, offset);
     // what an earlier count left holds on where this one joins it
-    let since = ended(dir).filter(|(_, at)| *at >= start).map_or(start, |(since, _)| since.min(start));
+    let (since, before) = ended(dir).filter(|e| e.1 >= start && e.0 < start).map_or((start, BTreeMap::new()), |e| (e.0, e.2));
+    let mut unread: BTreeMap<String, u32> = BTreeMap::new();
     sources.retain(|s| s.written >= start);
     sources.sort_by_key(|s| std::cmp::Reverse(s.written));
     let today = clock_day(now, offset);
@@ -356,7 +363,11 @@ fn count(dir: &Path, mut sources: Vec<Source>, days: u32, now: i64, offset: &imp
             Ok(())
         });
         // one that can't be read is tried again the next time, what was kept of it stays; but nothing kept is no count
-        if let Err(e) = read && !kept { return Err(e); }
+        if let Err(e) = read {
+            if !kept { return Err(e); }
+            // (gone since it was listed: nothing to say)
+            if e.kind() != std::io::ErrorKind::NotFound { *unread.entry(s.agent.into()).or_default() += 1; }
+        }
         files.insert(key, file);
     }
     // what is older than a month is let go of
@@ -365,7 +376,9 @@ fn count(dir: &Path, mut sources: Vec<Source>, days: u32, now: i64, offset: &imp
         if day_kept(&e.path()).is_some_and(|(_, day)| day < now.div_euclid(DAY) - i64::from(DAYS) - 1) { let _ = std::fs::remove_file(e.path()); }
     }
     save(dir, &files)?;
-    crate::save_cache(&dir.join("counted.json"), &(since, now))
+    // (this one didn't look at all that an earlier one couldn't read)
+    for (agent, n) in before { let now = unread.entry(agent).or_default(); *now = n.max(*now); }
+    crate::save_cache(&dir.join("counted.json"), &(since, now, unread))
 }
 
 fn private(o: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
@@ -812,7 +825,7 @@ mod tests {
         let h = Home::new("part");
         let dir = h.0.join("kept");
         let utc = |_: i64| 0;
-        let so_far = |done, days| whole(ended(&dir), done, days, NOW, &utc);
+        let so_far = |done, days| whole(ended(&dir).as_ref(), done, days, NOW, &utc);
         assert_eq!((so_far(0, 30), so_far(7, 30)), ((Some(0), NOW), (Some(7), NOW)));
         // one day counted, thirty asked for; then a week ago's count of 30, and one of today that joins it, and one that doesn't
         count(&dir, vec![], 1, NOW, &utc).unwrap();
@@ -820,8 +833,10 @@ mod tests {
         count(&dir, vec![], 30, NOW - 3600, &utc).unwrap();
         count(&dir, vec![], 1, NOW, &utc).unwrap();
         assert_eq!(so_far(0, 30), (None, NOW));
+        // tomorrow nothing of that day is counted yet
+        assert_eq!(whole(ended(&dir).as_ref(), 0, 1, NOW + DAY, &utc), (Some(0), NOW + DAY));
         count(&dir, vec![], 1, NOW + 3 * DAY, &utc).unwrap();
-        assert_eq!(whole(ended(&dir), 0, 30, NOW + 3 * DAY, &utc).0, Some(1));
+        assert_eq!(whole(ended(&dir).as_ref(), 0, 30, NOW + 3 * DAY, &utc).0, Some(1));
     }
 
     #[test]
@@ -837,6 +852,11 @@ mod tests {
         assert_eq!(ended(&dir), None);
         std::fs::remove_dir(&day).unwrap();
         assert_eq!(h.used(&f, 1, &[By::Agent], 0)[0].output, 5);
+        // one that can't be read is told, one that is gone isn't
+        let two = vec![Source { agent: "codex", path: h.0.join("p"), written: NOW }, Source { agent: "pi", path: h.0.join("none.jsonl"), written: NOW }];
+        count(&dir, two, 7, NOW, &|_| 0).unwrap();
+        count(&dir, vec![], 1, NOW, &|_| 0).unwrap();
+        assert_eq!(ended(&dir).unwrap().2, BTreeMap::from([("codex".to_string(), 1)]));
         // no usage.json there: as if never looked at
         let (gone, mut file) = (Source { agent: "grok", path: h.0.join("gone/usage.json"), written: NOW }, File::default());
         assert!(read_on(&gone, &mut file, &mut |_, _| panic!("nothing to keep")).is_err());
