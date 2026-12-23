@@ -8005,7 +8005,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee worktrees: the repository's worktrees and mallee's agents in them, as another machine's mallee asks.\n\
                      mallee projects: the folders mallee was opened in, the last first.\n\
                      Leaving: ⌃C ⌃C or /quit leaves the agent running; /stop ends it and its subs and leaves;\n\
-                     mallee stop ends every agent mallee runs here.\n\nDefault shortcuts · use /help for your current keys and /layout for appearance\n{HELP}"
+                     mallee stop ends every agent mallee runs here.\nmallee stop --work stops their work and leaves them open; mallee lift lifts that.\n\nDefault shortcuts · use /help for your current keys and /layout for appearance\n{HELP}"
                 );
                 std::process::exit(0);
             }
@@ -8560,7 +8560,11 @@ fn run() -> Result<(), String> {
         return models::run_cli(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "stop") {
-        return sub::stop_all();
+        // (a word it doesn't know ends nobody: it can be a slip in --work)
+        return if all.len() == 1 { sub::stop_all() } else { mallee::halt::stop_command(&all[1..]) };
+    }
+    if all.first().is_some_and(|a| a == "lift") {
+        return mallee::halt::lift_command(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "projects") {
         // the folders mallee has been opened in, alone, the last opened first (mallee keeps them)

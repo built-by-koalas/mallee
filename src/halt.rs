@@ -259,6 +259,66 @@ fn stands(p: &mux::Pane, press: bool) -> Option<How> {
 
 const UNREAD: &str = "Its screen can't be read.";
 
+/// A project as a person knows it: its main checkout's folder.
+pub fn named(place: &str) -> String {
+    let path = Path::new(place);
+    let dir = if path.file_name().is_some_and(|n| n == ".git") { path.parent().unwrap_or(path) } else { path };
+    dir.file_name().map_or_else(|| place.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Which place a command means: the project it is run in, or everything.
+fn meant(args: &[&str], usage: &str) -> Result<String, String> {
+    match args {
+        [] => place(&sub::root()?).ok_or("This folder is gone.".into()),
+        ["--everywhere"] => Ok(EVERYWHERE.into()),
+        _ => Err(usage.into()),
+    }
+}
+
+/// `mallee stop --work`: every agent rests, and stays.
+pub fn stop_command(args: &[String]) -> Result<(), String> {
+    const USE: &str = "mallee stop ends every agent mallee runs here. mallee stop --work [--everywhere] stops their work and leaves them open. Nothing was stopped.";
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let place = match args.iter().position(|a| *a == "--work") {
+        Some(at) => meant(&[&args[..at], &args[at + 1..]].concat(), USE)?,
+        None => return Err(USE.into()),
+    };
+    let halt = begin(&place)?;
+    let (what, lift) = if place == EVERYWHERE { ("Everything on this computer".into(), "mallee lift --everywhere") } else { (named(&place), "mallee lift") };
+    println!("{what} is stopped. mallee starts and sends nothing there by itself until you run: {lift}");
+    for s in stop_work(&halt)? { println!("  {}", s.said()); }
+    Ok(())
+}
+
+/// `mallee lift`, a person's alone.
+pub fn lift_command(args: &[String]) -> Result<(), String> {
+    if by_agent() { return Err("Only the person lifts the stop. Nothing was changed.".into()); }
+    let place = meant(&args.iter().map(String::as_str).collect::<Vec<_>>(), "mallee lift [--everywhere]")?;
+    let all = all();
+    let everything = "Everything on this computer is stopped. To lift that: mallee lift --everywhere";
+    if !all.iter().any(|h| h.place == place) {
+        return Err(if all.iter().any(|h| h.place == EVERYWHERE) { everything } else { "Nothing is stopped here." }.into());
+    }
+    lift(&place)?;
+    if place != EVERYWHERE && all.iter().any(|h| h.place == EVERYWHERE) { println!("{} was lifted. {everything}", named(&place)); return Ok(()); }
+    println!("Lifted. What waited goes now. The agents that were stopped rest until you write to them.");
+    for h in all.iter().filter(|h| h.place != place) { println!("{} is still stopped.", named(&h.place)); }
+    Ok(())
+}
+
+impl Stood {
+    /// In a list, to a person.
+    pub fn said(&self) -> String {
+        let who = if self.name == self.agent { self.name.clone() } else { format!("{} ({})", self.name, self.agent) };
+        match &self.how {
+            How::Rests => format!("{who} stopped"),
+            How::Asks => format!("{who} asks something: its question stays open"),
+            How::Step => format!("{who} finishes its step, then the factory run waits"),
+            How::Works(why) => format!("{who} still works. {why}").trim_end().into(),
+        }
+    }
+}
+
 /// Under the lock that words are typed under, and looked at again there: it can ask by now, or a person have written to it.
 fn tell_to_stop(p: &mux::Pane) -> Result<(), String> {
     let input = mux::queued_input(&p.id)?;

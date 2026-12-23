@@ -15,6 +15,8 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee web [<thread>] [--no-open]` | Open mallee [in the browser](browser.md) on this computer; `--no-open` only prints the address |
 | `mallee web stop` | Close it there; agents go on |
 | `mallee stop` | End every agent mallee runs here |
+| `mallee stop --work` | Stop the work of all agents of this project, in all its worktrees. They stay open, and mallee starts and sends nothing by itself there until you lift it, also after a restart. Questions stay open; servers and tests go on. With `--everywhere`: of all projects on this computer |
+| `mallee lift` | Lift that: what waited goes. The agents that were stopped rest until you write to them. With `--everywhere`: the stop of all projects. An agent can't lift it |
 | `mallee version` | Which mallee is running, and any others on your PATH |
 | `mallee update [--check]` | Look for, or install, a new release |
 | `mallee hooks [status \| on \| off] [--dry-run]` | Mallee's hooks in your agents' settings |
