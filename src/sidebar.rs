@@ -1441,8 +1441,11 @@ impl App {
         std::env::var_os("TMUX")?;
         let pid = mux::tagged(agent, "follower");
         if pid.is_empty() || pid == std::process::id().to_string() { return None; }
-        let out = Command::new("tmux").args(["list-panes", "-s", "-F", "#{pane_pid} #{pane_id}"]).output().ok()?;
-        String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.split_once(' ').filter(|(p, _)| *p == pid).map(|(_, id)| id.into()))
+        // by its terminal: started from a shell, it is not the pane's own process
+        let said = |cmd: &str, args: &[&str]| Some(String::from_utf8_lossy(&Command::new(cmd).args(args).output().ok()?.stdout).trim().to_string());
+        let tty = said("ps", &["-o", "tty=", "-p", &pid]).filter(|t| !t.is_empty())?;
+        said("tmux", &["list-panes", "-s", "-F", "#{pane_tty} #{pane_id}"])?.lines()
+            .find_map(|l| l.strip_prefix("/dev/")?.split_once(' ').filter(|(t, _)| *t == tty).map(|(_, id)| id.into()))
     }
 
     fn left_do(&mut self, row: Row) {
@@ -1943,10 +1946,17 @@ mod tests {
         crate::plan_comments::alone("the_row_of_a_new_thread_in_another_tab_goes_to_that_tab", || {
             let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
             let here = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "tabs", "sleep 60"]);
-            let other = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id} #{pane_pid}", "-t", "tabs:", "sleep 60"]);
-            let (tab, pid) = other.split_once(' ').unwrap();
+            let other = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "tabs:", "sleep 60 & echo $! > pid; wait"]);
+            // its mallee was started from a shell there
+            let at = std::env::current_dir().unwrap().join("pid");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let pid = loop {
+                let pid = std::fs::read_to_string(&at).unwrap_or_default().trim().to_string();
+                if !pid.is_empty() || std::time::Instant::now() > until { break pid; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
             let agent = tmux(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "agents", "sleep 60"]);
-            tmux(&["set-option", "-p", "-t", &agent, "@mallee_follower", pid]);
+            tmux(&["set-option", "-p", "-t", &agent, "@mallee_follower", &pid]);
             // mallee is in the first tab (this process is the test's own, with no other thread at work yet)
             unsafe {
                 std::env::set_var("TMUX", tmux(&["display-message", "-p", "-t", &here, "#{socket_path},#{pid},0"]));
@@ -1959,7 +1969,7 @@ mod tests {
             let shown = tmux(&["display-message", "-p", "-t", "tabs:", "#{pane_id}"]);
             let bare = app.foreground.is_some();
             tmux(&["kill-server"]);
-            assert_eq!((shown.as_str(), bare), (tab, false), "{}", app.session.note);
+            assert_eq!((shown, bare), (other, false), "{}", app.session.note);
         });
     }
 
