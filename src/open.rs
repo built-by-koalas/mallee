@@ -260,12 +260,12 @@ pub(crate) struct Phone {
     pub work: crate::start::Work,
     /// the threads begun from here: in the list soon, if they aren't yet
     begun: Vec<String>,
-    /// it was told that two agents have the open thread's conversation
+    /// it was told that a switch left the open thread two agents
     two: bool,
 }
 
 /// To whoever has no such choice: a phone, and the browser for a thread on another machine.
-const CHOOSE_THERE: &str = "Two agents have this conversation. Choose in the terminal which one stays.";
+const CHOOSE_THERE: &str = "A switch was cut off and left two agents. Choose in the terminal which one stays.";
 
 impl Phone {
     pub fn asks(&self, id: &str) -> bool { self.asked.iter().any(|a| a.id == json!(id)) }
