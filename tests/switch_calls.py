@@ -610,16 +610,16 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
             for each in both: each.start()
             for each in both: each.join(130)
             if second == "two" and on: assert own and own[0]["model"] == on, f"round {n}: it runs on {on}, and the second window is told {own}"
-            until(f"round {n}: nobody switched: {answers}, window two's open {takes}, the terminal {said}", lambda: len(launched(m)) > before, 40)
+            until(f"round {n}: nobody switched: {answers}, window two's open {takes}, asked from {own}, the terminal {said}", lambda: len(launched(m)) > before, 40)
             until(f"round {n}: not one agent on it", lambda: len(alive(m, cid)) == 1, 40)
             time.sleep(3)   # (a second one would come by then)
             assert len(alive(m, cid)) == 1, f"round {n}: alive {alive(m, cid)}"
             try: winner = one_went([row[2] for row in launched(m)[before:]], chose, answers, said)
-            except AssertionError as e: raise AssertionError(f"round {n}: {e}; chose {chose}, answers {answers}, window two's open {takes}, the terminal said {said}") from None
+            except AssertionError as e: raise AssertionError(f"round {n}: {e}; chose {chose}, answers {answers}, window two's open {takes}, asked from {own}, the terminal said {said}") from None
             loser = second if winner == "one" else "one"
             no = answers[loser] if loser in answers else terminals_own(chose[loser], said)
             won.append((second, winner, no.get("error", "") if isinstance(no, dict) else ""))
-            print(f"      round {n}, one and {second}, {ahead} s ahead: {winner} won, {loser} was told {no}" + (f", two's open {takes}" if takes else ""), flush=True)
+            print(f"      round {n}, one and {second}, {ahead} s ahead: {winner} won, {loser} was told {no}" + (f", two's open {takes}, asked from {own}" if takes else ""), flush=True)
             if second == "terminal":
                 t.keys("C-u")   # (what was refused can stand in its box still)
         first, rounds = len(launched(m)) - len(won), len(won)
