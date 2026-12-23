@@ -1310,12 +1310,28 @@ const rules = {
     await p.locator(".person", { hasText: "Count the bags" }).waitFor();
     await p.goBack();
     await p.waitForURL(/\/t\/till/);
+    await p.locator("[data-switch]").waitFor();
     assert.equal(await box(p).inputValue(), "", "the helper has them");
     await p.keyboard.press("Control+p");
     await row("New conversation").click();
     await p.waitForURL(/\/new\/shop/);
     await p.getByText("The old thread stays in the list, with claude in it. The new one knows nothing of it.").waitFor();
     assert.deepEqual([await p.getByLabel("Agent", { exact: true }).inputValue(), await p.getByLabel("Where it works").inputValue()], ["claude", "copy"]);
+  },
+  async "the agent chosen for a message is still chosen after the page is loaded again"() {
+    const p = await open("/t/paths?sample=listed");
+    await p.locator("[data-switch]").click();
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    await panel.getByRole("radio", { name: "agy" }).check();
+    await panel.getByRole("button", { name: "Choose agy" }).click();
+    await p.locator(".sw-chosen").getByText("agy takes over with this message").waitFor();
+    await p.reload();
+    await p.locator(".sw-chosen").getByText("agy takes over with this message").waitFor();
+    await p.getByRole("button", { name: "Stay with claude" }).click();
+    await p.locator(".sw-chosen").waitFor({ state: "detached" });
+    await p.reload();
+    await p.locator("[data-switch]").waitFor();
+    assert.equal(await p.locator(".sw-chosen").count(), 0);
   },
   async "in a narrow window all buttons under the message stand together at the right"() {
     const p = await open("/t/till?sample=shop");
