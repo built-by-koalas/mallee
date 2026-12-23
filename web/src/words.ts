@@ -230,6 +230,12 @@ export function plainWords(text: string): string {
   return normWords(out.join(" "));
 }
 
+/** Letters and digits only, lower-cased, so marks like *italic*, ~~struck~~, quotes and box borders compare equal. */
+const lettersAndDigits = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+const saidMatches = (turnText: string, head: string): boolean =>
+  lettersAndDigits(plainWords(turnText)).startsWith(head) || lettersAndDigits(turnText).startsWith(head);
+
 /** Strip leading lines of `writing` that only echo what was just sent (`src/view.rs` `not_echo`). */
 function notEcho(writing: string, sent: string): string {
   const lines = writing.split(/\r?\n/);
@@ -243,20 +249,18 @@ function notEcho(writing: string, sent: string): string {
 }
 
 /** What to show as the live reply being written:
- *  kept until the current turn's `said` turn already holds those plain words (even when `busy: false` comes first,
- *  or after an interruption with no `said` turn), never shown when empty, while signing in, or when it only echoes
- *  what was just sent, and never compared against an earlier turn's reply before the latest `asked` turn. */
+ *  kept until one of the last three `said` turns starts with its first 60 letters and digits
+ *  (checked with and without Markdown stripping so links drawn with their address match too,
+ *  even when `busy: false` arrives first, after an interruption with no `said` turn, or after a new `asked` turn),
+ *  or hidden once the agent is at rest on a `said` turn. */
 export function writingOf(state: OpenState, entries: readonly Entry[], extraSent = ""): string | undefined {
   if (state.sign_in || !state.writing) return undefined;
-  const current = entries.filter((e) => !e.before);
-  const lastAskedIdx = current.findLastIndex((e) => e.turn.kind === "asked" && e.turn.text.trim() !== "");
-  const lastAsked = lastAskedIdx >= 0 ? (current[lastAskedIdx]?.turn.text ?? "") : "";
+  const lastAsked = entries.findLast((e) => !e.before && e.turn.kind === "asked")?.turn.text ?? "";
   const sent = normWords(`${state.pending ?? ""} ${extraSent} ${lastAsked}`);
   const text = notEcho(state.writing, sent);
   if (text === "") return undefined;
-  const writeWords = plainWords(text);
-  if (writeWords === "") return undefined;
-  const lastSaid = current.slice(lastAskedIdx + 1).findLast((e) => e.turn.kind === "said");
-  if (lastSaid && plainWords(lastSaid.turn.text).startsWith(writeWords)) return undefined;
+  if (!state.busy && !state.starting && entries.at(-1)?.turn.kind === "said") return undefined;
+  const head = lettersAndDigits(plainWords(text)).slice(0, 60);
+  if (head !== "" && entries.filter((e) => e.turn.kind === "said").slice(-3).some((e) => saidMatches(e.turn.text, head))) return undefined;
   return text;
 }

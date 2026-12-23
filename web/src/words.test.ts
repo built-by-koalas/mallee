@@ -58,7 +58,7 @@ test("plainWords strips Markdown marks and collapses wrapped lines", () => {
   assert.equal(plainWords("| A | B |\n|---|---|\n| 1 | 2 |"), "A B 1 2");
 });
 
-test("writingOf keeps a reply until its turn arrives, matches plain words, and avoids stale hiding", () => {
+test("writingOf keeps a reply until its turn arrives and matches letters and digits across marks and turns", () => {
   const emptyEntries: Entry[] = [];
 
   // empty / whitespace / signing in
@@ -69,7 +69,7 @@ test("writingOf keeps a reply until its turn arrives, matches plain words, and a
   // still writing
   assert.equal(writingOf(liveState({ writing: "Three left." }), emptyEntries), "Three left.");
 
-  // not busy arrived BEFORE the turn: keep writing so the reply never vanishes
+  // not busy arrived BEFORE the turn: last turn is asked, so keep writing so the reply never vanishes
   assert.equal(writingOf(liveState({ busy: false, writing: "Three left." }), [entry(1, "asked", "How many?")]), "Three left.");
 
   // turn arrived BEFORE not busy: hide writing in the same frame even while still busy
@@ -84,29 +84,46 @@ test("writingOf keeps a reply until its turn arrives, matches plain words, and a
     undefined,
   );
 
-  // Markdown in the turn and line wrapping on the screen still match
+  // Markdown in the turn (bold, inline code, italic, struck, escaped mark, table, quote) and wrapped/box-drawn screen text
   const mdSaid = [entry(1, "asked", "Status?"), entry(2, "said", "**Done.** See `till.ts`\n\nAll tests pass.")];
-  assert.equal(writingOf(liveState({ busy: false, writing: "Done. See\ntill.ts" }), mdSaid), undefined);
-  assert.equal(writingOf(liveState({ busy: false, writing: "Done. See\ntill.ts\nAll tests pass." }), mdSaid), undefined);
-  assert.equal(writingOf(liveState({ busy: false, writing: "Different start." }), mdSaid), "Different start.");
+  assert.equal(writingOf(liveState({ busy: true, writing: "Done. See\ntill.ts" }), mdSaid), undefined);
+  assert.equal(writingOf(liveState({ busy: true, writing: "Different start." }), mdSaid), "Different start.");
+  assert.equal(writingOf(liveState({ busy: true, writing: "italic and both and struck and *" }), [entry(1, "said", "*italic* and ***both*** and ~~struck~~ and \\*")]), undefined);
+  assert.equal(writingOf(liveState({ busy: true, writing: "plain italic" }), [entry(1, "said", "plain _italic_")]), undefined);
+  assert.equal(writingOf(liveState({ busy: true, writing: "┌───┬───┐\n│ A │ B │\n├───┼───┤\n│ 1 │ 2 │\n└───┴───┘" }), [entry(1, "said", "| A | B |\n|---|---|\n| 1 | 2 |")]), undefined);
+  assert.equal(writingOf(liveState({ busy: true, writing: "▎ Quoted line" }), [entry(1, "said", "> Quoted line")]), undefined);
 
-  // new reply that starts like the previous turn's reply is NOT hidden
-  const prevTurn = [entry(1, "asked", "First"), entry(2, "said", "Done."), entry(3, "asked", "Second")];
-  assert.equal(writingOf(liveState({ busy: true, writing: "Done." }), prevTurn), "Done.");
+  // link drawn with its address: hidden both at rest and if still on screen when a new turn begins
+  const linkSaid = [entry(1, "asked", "Docs?"), entry(2, "said", "See [the handbook](https://shop.example/handbook).")];
+  assert.equal(writingOf(liveState({ busy: false, writing: "See the handbook (https://shop.example/handbook)." }), linkSaid), undefined);
+  assert.equal(writingOf(liveState({ busy: true, writing: "See the handbook (https://shop.example/handbook)." }), [...linkSaid, entry(3, "asked", "Next")]), undefined);
 
-  // earlier before:true turns do not hide the current reply
-  const withBefore = [entry(1, "said", "Done.", true), entry(2, "asked", "Now?")];
-  assert.equal(writingOf(liveState({ busy: true, writing: "Done." }), withBefore), "Done.");
+  // only the first 60 letters and digits of the screen are compared
+  const sixty = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwx";
+  assert.equal(
+    writingOf(liveState({ busy: true, writing: `${sixty}extra-screen-tail` }), [entry(1, "said", `${sixty}different-turn-tail`)]),
+    undefined,
+  );
 
-  // interrupted reply with no said turn after the last asked is kept (never vanishes unseen)
+  // old reply still in writing after a new asked turn, or among the last three said turns (including before:true)
+  assert.equal(writingOf(liveState({ busy: true, writing: "Done." }), [entry(1, "asked", "First"), entry(2, "said", "Done."), entry(3, "asked", "Second")]), undefined);
+  assert.equal(writingOf(liveState({ busy: true, writing: "Done." }), [entry(1, "said", "Done.", true), entry(2, "asked", "Now?")]), undefined);
+
+  // two said turns in one turn, screen still holds the first one
+  assert.equal(
+    writingOf(liveState({ busy: true, writing: "First note." }), [entry(1, "asked", "Check"), entry(2, "said", "First note."), entry(3, "said", "Second note.")]),
+    undefined,
+  );
+
+  // older than the last three said turns does not hide while busy
+  const fourSaid = [entry(1, "said", "Oldest one."), entry(2, "said", "Two."), entry(3, "said", "Three."), entry(4, "said", "Four."), entry(5, "asked", "Again")];
+  assert.equal(writingOf(liveState({ busy: true, writing: "Oldest one." }), fourSaid), "Oldest one.");
+
+  // interrupted reply with no said turn is kept (never vanishes unseen)
   assert.equal(
     writingOf(liveState({ busy: false, interrupted: true, writing: "Halfway through the" }), [entry(1, "asked", "Explain")]),
     "Halfway through the",
   );
-
-  // same turn: earlier said before a tool does not hide a longer new reply starting the same way
-  const afterTool = [entry(1, "asked", "Check"), entry(2, "said", "Done."), entry(3, "tool", "Read b.ts")];
-  assert.equal(writingOf(liveState({ busy: true, writing: "Done. One more thing." }), afterTool), "Done. One more thing.");
 
   // echo of what was just sent (last asked, pending, or extraSent)
   const asked = [entry(1, "asked", "Please check the stock count now")];

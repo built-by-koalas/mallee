@@ -870,6 +870,45 @@ const rules = {
     const end = await walk(0, 1);
     assert.ok(end.end <= 1 && end.rest && end.most <= 130, JSON.stringify(end));
   },
+  async "a stale reply stays hidden across marks, links, a new asked turn, and two said turns in one turn"() {
+    const p = await open("/t/window?sample=echoReplyMore");
+    await box(p).fill("First");
+    await box(p).press("Enter");
+    await p.locator("[data-writing]").waitFor();
+    await stop(p).waitFor({ state: "detached" });
+    await p.locator(".prose:not([data-writing] .prose)").filter({ hasText: "Status:" }).filter({ hasText: "the docs" }).waitFor();
+    await p.waitForTimeout(200);
+    assert.equal(await p.locator("[data-writing]").count(), 0, "italic, table, and link with address");
+    assert.equal(await p.locator(".prose:not([data-writing] .prose)").filter({ hasText: "Status:" }).count(), 1);
+
+    // Send a second question while `writing` still holds the first reply.
+    await p.evaluate(() => {
+      window.__staleSeen = { sawOld: false, sawFirstNote: false, badFirstNote: false };
+      const watch = new MutationObserver(() => {
+        const w = document.querySelector("[data-writing]");
+        const text = w?.textContent ?? "";
+        if (text.includes("Status:")) window.__staleSeen.sawOld = true;
+        if (text.includes("First note here.")) window.__staleSeen.sawFirstNote = true;
+        const firstSaid = [...document.querySelectorAll(".prose:not([data-writing] .prose)")].some((e) => (e.textContent ?? "").includes("First note here."));
+        if (firstSaid && text.includes("First note here.")) window.__staleSeen.badFirstNote = true;
+      });
+      watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+      window.__staleStop = () => watch.disconnect();
+    });
+    await box(p).fill("Second");
+    await box(p).press("Enter");
+    await p.locator(".prose:not([data-writing] .prose)").filter({ hasText: "Second note here." }).waitFor();
+    await stop(p).waitFor({ state: "detached" });
+    await p.waitForTimeout(200);
+    const seen = await p.evaluate(() => { window.__staleStop(); return window.__staleSeen; });
+    assert.equal(seen.sawOld, false, "old reply reappeared after new asked turn");
+    assert.equal(seen.sawFirstNote, true, "first note was never shown while writing");
+    assert.equal(seen.badFirstNote, false, "first note reappeared or stayed twice after its turn arrived");
+    assert.equal(await p.locator("[data-writing]").count(), 0, "first note still shown after second said");
+    assert.equal(await p.locator(".prose:not([data-writing] .prose)").filter({ hasText: "First note here." }).count(), 1);
+    assert.equal(await p.locator(".prose:not([data-writing] .prose)").filter({ hasText: "Second note here." }).count(), 1);
+    await p.close();
+  },
   async "a finished reply stands once in every frame, in either order, with Markdown and writing still sent"() {
     for (const kind of ["echoReplyIdleFirst", "echoReplyTurnFirst"]) {
       const p = await open(`/t/window?sample=${kind}`);

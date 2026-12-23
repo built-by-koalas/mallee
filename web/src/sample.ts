@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -405,6 +405,30 @@ class Host {
         else be({ state: "idle", doing: "" });
       });
       this.after(1800, () => this.state());
+      return { through };
+    }
+    if (this.kind === "echoReplyMore") {
+      // W1 & W2: italic/table/link-with-address, old reply still on screen after a new asked turn,
+      // and two said turns in one turn with the first still on the screen.
+      if (text === "First") {
+        this.after(400, () => {
+          this.writing = "Status: italic.\n┌───┬───┐\n│ A │ B │\n├───┼───┤\n│ 1 │ 2 │\n└───┴───┘\nSee the docs (https://shop.example/docs).";
+          this.state();
+        });
+        this.after(800, () => {
+          add(turn(n + 1, "said", "Status: *italic*.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nSee [the docs](https://shop.example/docs)."));
+        });
+        this.after(1100, () => be({ state: "idle", doing: "" }));
+      } else {
+        // Turn 2 starts while `this.writing` still holds Turn 1's screen text.
+        this.after(700, () => {
+          this.writing = "First note here.";
+          this.state();
+        });
+        this.after(1000, () => add(turn(n + 1, "said", "First note here.")));
+        this.after(1300, () => add(turn(n + 2, "said", "Second note here.")));
+        this.after(1600, () => be({ state: "idle", doing: "" }));
+      }
       return { through };
     }
     this.after(3000, () => {
