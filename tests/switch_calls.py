@@ -587,8 +587,11 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
             one.open(thread, take=True)
             state = settled(one, lambda e: (e.get("target") or {}).get("pane") in alive(m, cid) and not e["busy"])
             now, second = runs(state), "two" if n % 2 else "terminal"
+            # (started again by the round before: a window that opens the thread after that is told the model it runs on)
+            on = next((model for model in LISTED if model in launched(m)[-1][2]), "")
+            if on: assert now["model"] == on, f"round {n}: it runs on {on}, and the first window is told {now}"
             chose = dict(zip(("one", second), (model for model in LISTED[:3] if model != now["model"])))
-            at_once, answers, said, takes = threading.Barrier(2), {}, [], []
+            at_once, answers, said, takes, own = threading.Barrier(2), {}, [], [], []
             ahead = AHEAD[n // 2 % len(AHEAD)]
             def asks(who: str, w: Tab) -> None:
                 at_once.wait()
@@ -596,6 +599,7 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
                 if who == "two": takes.append(w.ask("open", {"thread": thread, "take": True}))
                 # (each by its own window's state, as a page does. One that is late has the old agent on its screen still, never the new one)
                 shown = state if who == "one" else old_one_in(w, state)
+                if who == "two": own.append(runs(shown))
                 answers[who] = w.ask(SWITCH, {"thread": thread, "target": shown["target"], **to_switch(runs(shown), chosen("agy", chose[who]))})
             if second == "terminal": writes(t, f"/model {chose[second]}")
             def types() -> None:
@@ -605,6 +609,7 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
             both = [threading.Thread(target=asks, args=("one", one)), threading.Thread(target=asks, args=("two", two)) if second == "two" else threading.Thread(target=types)]
             for each in both: each.start()
             for each in both: each.join(130)
+            if second == "two" and on: assert own and own[0]["model"] == on, f"round {n}: it runs on {on}, and the second window is told {own}"
             until(f"round {n}: nobody switched: {answers}, window two's open {takes}, the terminal {said}", lambda: len(launched(m)) > before, 40)
             until(f"round {n}: not one agent on it", lambda: len(alive(m, cid)) == 1, 40)
             time.sleep(3)   # (a second one would come by then)
