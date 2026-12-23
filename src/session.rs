@@ -5286,6 +5286,8 @@ mod tests {
         assert!(s.plan_starting.is_none() && s.rx.try_recv().is_err(), "nothing on its way");
         write("# Beds\n", 1_700_000_000);
         assert_eq!(s.start_plan(&drawn), Ok(()), "the file ends in a line break, the call's words don't");
+        // (what came of it is heard before the file changes again, or it is taken below for what came of another)
+        while !matches!(s.rx.recv_timeout(Duration::from_secs(20)).unwrap(), Msg::PlanReplied) {}
         // claude has ended, its call still open: the plan as it was seen may start, though it is another than it asked about, and
         // one changed since it was seen may not (koala). (Not started here: that would start a claude)
         (target.lock().unwrap().pane, s.plan_starting) = (String::new(), None);
@@ -5301,15 +5303,17 @@ mod tests {
         // held while a claude comes up, it is looked at once more as it goes: changed by then, it isn't sent, nor kept to be tried again
         target.lock().unwrap().pane = "no such pane".into();
         let words = seen.0.words(&crate::plan::Reply::Start);
-        for (secs, changed) in [(1_700_000_005, false), (1_700_000_010, true)] {
-            write("# Beds and the table", secs);
+        // (one written anew counts as changed, in the same words too)
+        for (text, secs, changed) in [("# Beds and the table", 1_700_000_005, false), ("# Beds and the table", 1_700_000_010, true), ("# Beds, no table", 1_700_000_015, true)] {
+            write(text, secs);
             s.start_held = Some(seen.0.clone());
             s.send_held(&words, Some(Held::First(words.clone())));
             let came = loop {
                 let msg = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
                 if matches!(msg, Msg::SendFailed(..) | Msg::Unsent(..)) { break msg; }
             };
-            assert_eq!(matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED), changed);
+            let why = match &came { Msg::SendFailed(_, why) => format!("failed: {why}"), Msg::Unsent(_, _, _, why) => format!("unsent: {why}"), _ => String::new() };
+            assert_eq!(matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED), changed, "{text} {secs}: {why}");
         }
         // a comment said meanwhile goes with it, and it is looked at still
         s.starting = Some(Starting { agent: "claude".into(), model: String::new(), effort: String::new(), words: Some(words.clone()), replaces: None, conv: None });
