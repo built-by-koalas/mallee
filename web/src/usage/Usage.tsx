@@ -11,6 +11,7 @@ import {
   cachedOf,
   DAY_OPTIONS,
   dayLabel,
+  fitsChoice,
   fmtPricesDate,
   fmtTokens,
   fmtUsd,
@@ -178,19 +179,21 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const [askPressed, setAskPressed] = useState(false);
   const [error, setError] = useState<string>();
   const [openAgent, setOpenAgent] = useState<AgentName>();
-  const [threads, setThreads] = useState<UsageUsed[]>();
+  /** the threads of one agent in so many days, or why they couldn't be read: shown under no other */
+  const [threads, setThreads] = useState<{ agent: AgentName; days: UsageDays; rows: UsageUsed[]; error?: string }>();
   const seq = useRef(0);
   const threadSeq = useRef(0);
 
   const load = (wantDays: UsageDays, wantBy: UsageBy): void => {
     const id = ++seq.current;
+    setError(undefined);
     void ask("usage", { days: wantDays, by: [wantBy] }).then((told) => {
       if (id !== seq.current) return;
       if ("error" in told) {
         setError(told.error);
+        setAskPressed(false);
         return;
       }
-      setError(undefined);
       setData(told.result);
       setCounted30((prev) => nextCounted30(prev, wantDays, told.result.counted));
       if (!told.result.asking) setAskPressed(false);
@@ -220,7 +223,8 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   }, [up, days, by]);
 
   const counting = isCounting(counted30);
-  const currentIncomplete = data !== undefined && data.counted !== undefined;
+  const fits = fitsChoice(data, days, by);
+  const currentIncomplete = fits.sum && data?.counted !== undefined;
   // While counting, switch off windows that aren't whole yet (keep 30 only when nothing is ready).
   useEffect(() => {
     if (!isCounting(counted30) || days <= counted30) return;
@@ -301,12 +305,14 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
     }
     const id = ++threadSeq.current;
     void ask("usage", { days, by: ["agent", "thread"] }).then((told) => {
-      if (id !== threadSeq.current || "error" in told) return;
-      setThreads(told.result.used.filter((r) => r.agent === openAgent));
+      if (id !== threadSeq.current) return;
+      const of = { agent: openAgent, days };
+      setThreads("error" in told ? { ...of, rows: [], error: told.error } : { ...of, rows: told.result.used.filter((r) => r.agent === openAgent) });
     });
   }, [up, by, days, openAgent, currentIncomplete]);
 
   const rows = data?.used ?? [];
+  const under = threads?.agent === openAgent && threads?.days === days ? threads : undefined;
   const totals = totalTokens(rows);
   const pricesDate = fmtPricesDate(data?.prices_of);
   const without = data?.without;
@@ -351,7 +357,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                   <p class="us-foot">Counting the last 30 days. Numbers appear as each day is ready.</p>
                 ) : (
                   <>
-                    <div class="us-api">
+                    {fits.sum && <div class="us-api">
                       <div class="us-sum">
                         {data.at_api_rates === undefined ? (
                           "No price known"
@@ -366,7 +372,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                         What the same tokens would cost at the makers’ public API prices{pricesDate ? ` of ${pricesDate}` : ""}. Not a bill.
                       </p>
                       {without && <p class="us-wo">{without}</p>}
-                    </div>
+                    </div>}
                     <div class="us-seg" role="group" aria-label="Group by">
                       {BY_OPTIONS.map((opt) => (
                         <button
@@ -382,7 +388,8 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                         </button>
                       ))}
                     </div>
-                    <table class="us-table">
+                    {!fits.rows && error === undefined && <Rows count={6} label="Reading usage" />}
+                    {fits.rows && <table class="us-table">
                       <thead>
                         <tr>
                           <th scope="col">{byTitle}</th>
@@ -422,7 +429,8 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                                 </td>
                                 <TokenCells row={row} />
                               </tr>
-                              {expanded && threads?.map((sub, si) => {
+                              {expanded && under?.error !== undefined && <tr class="us-in"><td colSpan={5} role="alert">{under.error}</td></tr>}
+                              {expanded && under?.rows.map((sub, si) => {
                                 const detail = rowDetail(sub);
                                 return (
                                   <tr key={`${key}-t-${sub.thread ?? si}`} class="us-in">
@@ -447,8 +455,8 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                           <td>{data.at_api_rates === undefined ? <span class="us-no">no price known</span> : fmtUsd(data.at_api_rates)}</td>
                         </tr>
                       </tfoot>
-                    </table>
-                    {own && <p class="us-foot">Cost the agents give themselves: {own}</p>}
+                    </table>}
+                    {fits.sum && own && <p class="us-foot">Cost the agents give themselves: {own}</p>}
                   </>
                 )}
                 {data.not_counted?.map((item) => (

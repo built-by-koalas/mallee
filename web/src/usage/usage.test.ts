@@ -4,6 +4,7 @@ import type { UsageLimit } from "../wire.ts";
 import {
   agentSubtitle,
   asOfText,
+  fitsChoice,
   fmtDayLabel,
   fmtPricesDate,
   fmtTokens,
@@ -58,6 +59,24 @@ test("limitTimeText matches approved wording for resets, goes on and unknown end
     limitTimeText({ name: "week", reached: false, from: "grok's own answer", as_of: askedAt }, now),
     "as of 12:04",
   );
+});
+
+test("a day further off than the next five is said by its date, and so is one that is over", () => {
+  const now = new Date(2026, 11, 23, 12, 0);
+  const says = (at: Date, as_of = now): string =>
+    limitTimeText({ name: "month", reached: false, resets_at: at.toISOString(), from: "grok's own answer", as_of: as_of.toISOString() }, now);
+  assert.equal(says(new Date(2026, 11, 28, 1, 0)), "resets Mon 01:00, as of 12:00");
+  assert.equal(says(new Date(2026, 11, 29, 1, 0)), "resets 29 Dec, as of 12:00");
+  assert.equal(says(new Date(2027, 0, 20, 1, 0)), "resets 20 Jan, as of 12:00");
+  assert.equal(says(new Date(2027, 0, 20, 1, 0), new Date(2026, 11, 22, 10, 40)), "resets 20 Jan, as of 22 Dec 10:40");
+});
+
+test("an answer stands only under the days and the grouping it is of", () => {
+  const answer = { days: 30, by: ["agent" as const] };
+  assert.deepEqual(fitsChoice(answer, 30, "agent"), { sum: true, rows: true });
+  assert.deepEqual(fitsChoice(answer, 30, "project"), { sum: true, rows: false });
+  assert.deepEqual(fitsChoice(answer, 1, "agent"), { sum: false, rows: false });
+  assert.deepEqual(fitsChoice(undefined, 30, "agent"), { sum: false, rows: false });
 });
 
 test("agentSubtitle formats account and plan name cleanly", () => {

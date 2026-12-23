@@ -1,5 +1,5 @@
 // Pure formatting and ordering helpers for the /usage page.
-import type { UsageAgent, UsageBy, UsageCost, UsageLimit, UsageUsed } from "../wire.ts";
+import type { UsageAgent, UsageAnswer, UsageBy, UsageCost, UsageLimit, UsageUsed } from "../wire.ts";
 
 export const DAY_OPTIONS = [1, 7, 30] as const;
 export type UsageDays = (typeof DAY_OPTIONS)[number];
@@ -26,16 +26,25 @@ export const fmtUsd = (usd: number): string => `$${usd.toFixed(2)}`;
 
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 
-/** 24-hour local clock: `HH:MM` when same local calendar day, else `Wed 01:00`. */
+/** By the clock here: `01:00` today, `Wed 01:00` in the next days, `20 Jan` from six days on, `22 Dec 01:00` for a day that is over. */
 export function fmtClock(iso: string, now: Date): string {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return "";
   const hhmm = `${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
-  const sameDay =
-    at.getFullYear() === now.getFullYear() &&
-    at.getMonth() === now.getMonth() &&
-    at.getDate() === now.getDate();
-  return sameDay ? hhmm : `${DAYS[at.getDay()] ?? ""} ${hhmm}`.trim();
+  const midnight = (d: Date): number => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  // (rounded: a day on which the clocks change is an hour longer or shorter)
+  const off = Math.round((midnight(at) - midnight(now)) / 86_400_000);
+  if (off === 0) return hhmm;
+  if (off > 0 && off < 6) return `${DAYS[at.getDay()] ?? ""} ${hhmm}`;
+  const date = `${at.getDate()} ${MONTHS[at.getMonth()] ?? ""}`;
+  return off > 0 ? date : `${date} ${hhmm}`;
+}
+
+/** What of an answer may stand under the buttons as they are pressed now: its sum is of its own days, its rows are of its own
+ *  days and grouping. */
+export function fitsChoice(answer: Pick<UsageAnswer, "days" | "by"> | undefined, days: UsageDays, by: UsageBy): { sum: boolean; rows: boolean } {
+  const sum = answer?.days === days;
+  return { sum, rows: sum && answer.by.length === 1 && answer.by[0] === by };
 }
 
 /** Local YYYY-MM-DD day label: `Today` for today, else `Tue 22 Dec`. */

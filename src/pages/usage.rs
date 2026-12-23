@@ -190,8 +190,15 @@ impl UsagePage {
         });
     }
 
+    /// What of the answer may stand under the choice as it is now: its sum is of its own days, its rows of its own days and grouping.
+    fn fits(&self) -> (bool, bool) {
+        let sum = self.answer.as_ref().is_some_and(|a| a.days == self.days);
+        (sum, sum && self.answer.as_ref().is_some_and(|a| a.by == [self.by]))
+    }
+
     fn set_days(&mut self, days: u32) {
         if self.days == days && self.picked_days { return; }
+        self.error = None;
         self.days = days;
         self.picked_days = true;
         self.selected = 0;
@@ -203,6 +210,7 @@ impl UsagePage {
 
     fn set_by(&mut self, by: By) {
         if self.by == by { return; }
+        self.error = None;
         self.by = by;
         self.selected = 0;
         self.scroll = 0;
@@ -218,7 +226,7 @@ impl UsagePage {
     }
 
     fn visible_rows(&self) -> Vec<DisplayRow<'_>> {
-        let Some(ans) = &self.answer else { return Vec::new() };
+        let Some(ans) = self.answer.as_ref().filter(|_| self.fits().1) else { return Vec::new() };
         let mut out = Vec::new();
         for u in &ans.used {
             let key = row_key(u, self.by);
@@ -231,6 +239,8 @@ impl UsagePage {
                             out.push(DisplayRow::Child { thread: child });
                         }
                     }
+                    // (one that failed is said under the sum)
+                    _ if self.error.is_some() => {}
                     _ => out.push(DisplayRow::Loading),
                 }
             }
@@ -552,7 +562,10 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     if y < bottom { y += 1; }
 
     // Total at API rates
-    let total_line = if let Some(usd) = ans.at_api_rates {
+    let (sum_fits, rows_fit) = page.fits();
+    let total_line = if !sum_fits {
+        vec![Span::styled(if page.error.is_some() { "" } else { "counting…" }, HOME_META)]
+    } else if let Some(usd) = ans.at_api_rates {
         vec![
             Span::styled(fmt_usd(usd), HOME_TEXT.bold()),
             Span::styled(" at API rates   ", HOME_TEXT),
@@ -571,7 +584,11 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         put(frame, x, y, w, Line::from(total_line));
         y += 1;
     }
-    if let Some(without) = &ans.without && y < bottom {
+    if let Some(err) = &page.error && y < bottom {
+        put(frame, x, y, w, Line::styled(cut(err, w as usize), AMBER));
+        y += 1;
+    }
+    if sum_fits && let Some(without) = &ans.without && y < bottom {
         put(frame, x, y, w, Line::styled(cut(without, w as usize), AMBER));
         y += 1;
     }
@@ -579,7 +596,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
 
     // Footnotes reserved at bottom
     let mut notes: Vec<String> = Vec::new();
-    if let Some(own) = own_cost_line(&ans.own_cost) { notes.push(own); }
+    if sum_fits && let Some(own) = own_cost_line(&ans.own_cost) { notes.push(own); }
     notes.extend(not_counted_lines(&ans.not_counted));
     let notes_h = notes.len() as u16;
     let notes_gap = u16::from(!notes.is_empty() && area.height > 22);
@@ -707,8 +724,13 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         }
     }
 
+    if sum_fits && !rows_fit && page.error.is_none() && body_room > 0 {
+        put(frame, x, y, w, Line::styled("    counting…", HOME_META));
+        y += 1;
+    }
+
     // `all` summary row
-    if y < bottom {
+    if sum_fits && y < bottom {
         put(frame, x, y, w, Line::from(vec![Span::styled("    all", HOME_META)]));
         if cols_w <= w {
             let all_spans = vec![
@@ -893,11 +915,12 @@ impl Page for UsagePage {
                     dirty = true;
                 }
                 Msg::Children { seq, days, by, answer } if seq == self.child_seq && days == self.days && by == self.by => {
-                    if let Ok(ans) = answer {
-                        self.children = Some((days, by, ans.used));
-                        self.clamp_selected();
-                        dirty = true;
+                    match answer {
+                        Ok(ans) => self.children = Some((days, by, ans.used)),
+                        Err(e) => self.error = Some(e),
                     }
+                    self.clamp_selected();
+                    dirty = true;
                 }
                 Msg::Counted(res) => {
                     self.count_running = false;
@@ -1141,6 +1164,29 @@ mod tests {
             no_model.by = vec![By::Model];
             let s = draw_text(&mut no_model, 120, 30);
             assert!(s.contains(usage::NO_MODEL) && s.contains("no price known"));
+        });
+    }
+
+    #[test]
+    fn numbers_stand_under_no_choice_they_are_not_of() {
+        crate::plan_comments::alone("pages::usage::tests::numbers_stand_under_no_choice_they_are_not_of", || {
+            let mut page = blank_page(sample_answer(30, None, false, false, false));
+            page.by = By::Project;
+            let s = draw_text(&mut page, 120, 30);
+            assert!(s.contains("$217.44") && s.contains("counting…") && !s.contains("$150.48") && !s.contains("no project"), "{s}");
+            page.days = 7;
+            let s = draw_text(&mut page, 120, 30);
+            assert!(s.contains("counting…") && !s.contains("$217.44") && !s.contains("Without glm-6") && !s.contains("$6.62") && s.contains("34%"), "{s}");
+            page.error = Some("no such file".into());
+            let s = draw_text(&mut page, 120, 30);
+            assert!(s.contains("no such file") && !s.contains("counting…") && !s.contains("$217.44"), "{s}");
+            // an agent's threads that couldn't be read
+            let mut page = blank_page(sample_answer(30, None, false, false, false));
+            page.expanded.insert("claude".into());
+            assert!(draw_text(&mut page, 120, 30).contains("counting…"));
+            page.error = Some("no such file".into());
+            let s = draw_text(&mut page, 120, 30);
+            assert!(s.contains("no such file") && !s.contains("counting…") && s.contains("$150.48"), "{s}");
         });
     }
 
