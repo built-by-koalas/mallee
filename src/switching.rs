@@ -248,6 +248,8 @@ pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> 
             said => said.map_err(|no| no.to_string())?,
         }
         sub::not_replaced(&old, &new)?;
+        // (whoever has the other one in hand goes along to this one, as after any switch: `follows`)
+        if let Some(pid) = mux::pid(&new) { mux::tag(&old, "replaced", &format!("{new} {pid} {}", s.conv)); }
         mux::close(&new);
     }
     held.put(Some(&Switch { at: At::Failed, why: Some(Why::NotStarted), ..s }))
@@ -256,7 +258,11 @@ pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> 
 /// Whether the agent can be switched now. No lock is needed to ask.
 fn look(pane: &str, agent: &str, s: &Switch) -> Result<(), NotSwitched> {
     if !mux::tagged(pane, "stream").is_empty() { return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} takes its model only as it starts."))); }
-    if agents::typed_switch(agent, &s.model, &s.effort).is_some() { sub::takes_switch(pane, Some(&s.conv)) } else { sub::closable_now(pane, Some(&s.conv)) }
+    let typed = agents::typed_switch(agent, &s.model, &s.effort).is_some();
+    if !typed && !mux::tagged(pane, "machine").is_empty() {
+        return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} runs on another machine, and can't be started again from here.")));
+    }
+    if typed { sub::takes_switch(pane, Some(&s.conv)) } else { sub::closable_now(pane, Some(&s.conv)) }
 }
 
 /// On the pane of an agent started for a switch, that one's id.

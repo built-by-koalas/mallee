@@ -36,9 +36,15 @@ fn active(s: &Side) -> String {
 }
 
 impl App {
-    /// The two, where they are shown: a question of the one in hand comes first.
+    /// The two, one of them the one in hand: a question of that one comes first, and once it has ended there is no choice.
     pub(super) fn cut(&self) -> Option<&(String, [Side; 2])> {
-        self.session.cut.as_ref().filter(|_| self.overlay == Overlay::None && self.session.state.asks.is_none())
+        self.session.cut.as_ref().filter(|(_, sides)| self.overlay == Overlay::None && self.session.state.asks.is_none() && sides.iter().any(|s| s.pane == self.session.pane()))
+    }
+
+    /// Both stood in the last frame: scrolled up, or in a low window, they don't.
+    fn cut_seen(&self) -> bool {
+        let hits = self.hits.borrow();
+        [0, 1].iter().all(|&i| hits.iter().any(|(_, h)| *h == Hit::Stays(Some(i))))
     }
 
     fn cut_pick(&self) -> Option<usize> {
@@ -92,9 +98,17 @@ impl App {
     /// Whether the key was the choice's. All others are the message line's, and so is a command's Enter.
     pub(super) fn cut_key(&mut self, key: KeyEvent) -> bool {
         let card = self.sub_card.as_ref().is_some_and(|on| *on != (String::new(), 1));
-        if !key.modifiers.is_empty() || card || self.input.text.starts_with('/') || self.cut().is_none() { return false; }
+        if !key.modifiers.is_empty() || card || self.input.text.starts_with('/') || self.cut().is_none() || !self.menu().is_empty() { return false; }
+        let ours = matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter);
+        if !self.cut_seen() {
+            // (none is chosen or closed that isn't seen: the first key only brings them into view)
+            self.cut.pick = None;
+            if ours && self.scroll == 0 { self.session.note = "Two agents have this conversation. Make this window taller to choose which one stays.".into(); }
+            if ours { (self.scroll, self.session.dirty) = (0, true); }
+            return ours;
+        }
         match key.code {
-            _ if self.cut.keeps.is_some() => return matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter),
+            _ if self.cut.keeps.is_some() => return ours,
             KeyCode::Up => self.cut_choose(0),
             KeyCode::Down => self.cut_choose(self.cut_pick().map_or(0, |_| 1)),
             KeyCode::Enter => self.cut_keep(),
@@ -113,10 +127,12 @@ impl App {
         }
         let tx = self.session.tx.clone();
         std::thread::spawn(move || {
-            if mux::pid(&side.pane) != Some(side.pid) { return; }
-            mallee::acts::hold(&side.pane);
-            let there = mux::all_panes().into_iter().find(|p| p.id == side.pane);
-            if let Some(Err(e)) = there.map(|p| sub::interrupt(&p)) { let _ = tx.send(mallee::Msg::Failed(e)); }
+            let there = mux::all_panes().into_iter().find(|p| p.id == side.pane && mux::pid(&p.id) == Some(side.pid));
+            let stopped = there.ok_or("That agent isn't there any more.".to_string()).and_then(|p| {
+                mallee::acts::hold(&p.id);
+                sub::interrupt(&p)
+            });
+            if let Err(e) = stopped { let _ = tx.send(mallee::Msg::Failed(e)); }
         });
         true
     }

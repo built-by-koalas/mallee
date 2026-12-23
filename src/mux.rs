@@ -1192,6 +1192,8 @@ mod tests {
     fn resting(name: &str, draft: &str) -> Pane {
         let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
         let rule = "─".repeat(40);
+        // (its shell can be late to make it, and nothing typed is an empty file)
+        std::fs::write(dir.join(format!("typed-{name}")), "").unwrap();
         std::fs::write(dir.join(name), format!("\x1b[2J\x1b[H⏺ Done.\r\n{rule}\r\n❯ {draft}\r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
         let agent = format!("cd \"$MALLEE_NO\"; stty raw -echo; exec 3<&0; cat <&3 >typed-{name} & cat {name}; wait");
         let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &agent]).unwrap().trim().to_string();
@@ -1296,6 +1298,60 @@ mod tests {
             assert!(late.is_ok() && once.contains("WORDS"), "{late:?} {once}");
             assert_eq!(again, (true, String::new()));
             assert_eq!(said, [false, true]);
+        });
+    }
+
+    #[test]
+    fn a_report_is_not_spent_on_a_lead_that_only_its_file_says_is_at_its_limit() {
+        apart("a_report_is_not_spent_on_a_lead_that_only_its_file_says_is_at_its_limit", || {
+            let now = crate::session::now();
+            let (_, home) = crate::readers::homes("codex").remove(0);
+            assert!(home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
+            let dir = home.join("sessions/2026/12/23");
+            std::fs::create_dir_all(&dir).unwrap();
+            let entry = |ago: i64, kind: &str, more: serde_json::Value| {
+                let mut e = serde_json::json!({"timestamp": crate::types::rfc3339(now - ago), "type": "event_msg", "payload": more});
+                e["payload"]["type"] = kind.into();
+                format!("{e}\n")
+            };
+            let ended = |ago| entry(ago, "task_complete", serde_json::json!({"error": {"codex_error_info": "usage_limit_exceeded"}}));
+            let told = |ago, resets_at: i64| entry(ago, "token_count", serde_json::json!({"rate_limits": {"limit_id": "codex", "primary": {"used_percent": 100.0, "window_minutes": 10080, "resets_at": resets_at}}}));
+            let file = |name: &str, said: String| std::fs::write(dir.join(format!("rollout-2026-12-23T03-04-05-{name}.jsonl")), said).unwrap();
+            // its last turn failed, on the screen in words nobody knows; the thread is new at the limit another was told of
+            let lead = |name: &'static str| {
+                let p = resting(name, "");
+                for (k, v) in [("agent", "codex"), ("state", "failed"), ("conv", name)] { tag(&p.id, k, v); }
+                p
+            };
+            file("other", told(60, now + 9000) + &ended(59));
+            file("own", ended(30));
+            let p = lead("own");
+            let report = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_report);
+            let (own, waits) = (typed("own"), crate::acts::why_held(&p.id));
+            // words with no more than a weekday: its file says that it is over
+            let (_, home) = crate::readers::homes("claude").remove(0);
+            assert!(home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
+            std::fs::create_dir_all(home.join("projects/-shop")).unwrap();
+            std::fs::write(home.join("projects/-shop/late.jsonl"), format!("{}\n", serde_json::json!({"timestamp": crate::types::rfc3339(now - 200), "type": "assistant",
+                "isApiErrorMessage": true, "apiError": "usage_limit_reached", "message": {"model": "<synthetic>", "content": []},
+                "apiErrorParams": {"rate_limit_info": {"rateLimitType": "seven_day", "resetsAt": now - 90}}}))).unwrap();
+            let p = resting("late", "");
+            let (rule, tty) = ("─".repeat(40), tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap());
+            std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H⏺ You've hit your limit · resets Mon 3pm\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
+            for _ in 0..100 {
+                if capture(&p.id).contains("resets Mon") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            for (k, v) in [("state", "failed"), ("conv", "late")] { tag(&p.id, k, v); }
+            let held = crate::acts::why_held(&p.id);
+            draws_words(&p, "late", 3);
+            let late = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
+            let _ = tmux::run(&["kill-server"]);
+            assert!(held.is_some_and(|w| w.contains("resets Mon 3pm")));
+            assert!(late.is_ok(), "{late:?}");
+            assert!(report.as_ref().is_err_and(|e| e.contains("At its limit. It goes on ")), "{report:?}");
+            assert_eq!(own, "");
+            assert!(waits.is_some_and(|w| w.contains("At its limit: ")));
         });
     }
 
@@ -2093,6 +2149,10 @@ while True:
             tag(&old, "stream", "/tmp/none");
             let streamed = switching::choose(&old, switching::read(&{ put(&old, "s0", At::Waits); old.clone() }).unwrap().unwrap()).err();
             untag(&old, "stream");
+            // nor one on another machine, which can't be started again from here: said as it is chosen
+            tag(&old, "machine", "box");
+            let far = switching::choose(&old, switching::read(&old).unwrap().unwrap()).err();
+            untag(&old, "machine");
             put(&old, "s1", At::Waits);
             // in the middle of its turn, then with a question: it waits on, and says for what
             tag(&old, "state", "busy");
@@ -2193,7 +2253,20 @@ while True:
             let at_work = keep(&left, "c1", [&left, &half]).is_err() && keep(&left, "c0", [&left, &half]).is_err() && alive(&half);
             tag(&half, "state", "done");
             let others = keep(&left, "c1", [&left, &old]).is_err() && alive(&half);
+            // a terminal has the new one in hand as the old one is kept
+            let mut window = shows(&half);
+            window.model = "two".into();
+            window.queue.push("later".to_string().into());
+            window.watch(false);
             keep(&left, "c1", [&left, &half]).unwrap();
+            let mut ended = false;
+            for _ in 0..100 {
+                if window.pane() == left { break; }
+                if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
+            }
+            // (nobody knows here what the old one runs on: not the new one's name)
+            let goes_back = (window.pane() == left, ended, window.model.clone(), window.queue.len());
+            window.target.lock().unwrap().pane.clear();
             let kept_old = (alive(&left), alive(&half), is(&left), switching::choice(&left).unwrap().is_none(), refuses(&left));
             // the new one, a helper whose lead and own helper go with it, left right before the old one was closed
             let (left, half) = cut(2);
@@ -2267,6 +2340,8 @@ while True:
             assert_eq!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
             assert_eq!(ends, 1, "nothing was started for any of it");
             assert_eq!(free, 50);
+            assert_eq!(goes_back, (true, false, String::new(), 1));
+            assert!(matches!(far, Some(crate::session::NotSwitched::Unsupported(_))), "{far:?}");
             assert!(matches!(streamed, Some(crate::session::NotSwitched::Unsupported(_))), "{streamed:?}");
             assert_eq!(typed, Some((At::Failed, Some(Why::Maybe))));
         });
