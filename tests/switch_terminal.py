@@ -11,6 +11,7 @@ from typing import Callable
 from playwright.sync_api import Browser
 
 from phone_home import mux
+import tui_terminal
 from tui_terminal import Terminal, ends_cleanly
 import web_beside
 from web_harness import Mallee, Window, main, window
@@ -59,7 +60,7 @@ def drawn():'''),
     ('" Grok 4.7 (high) ─╯"', '" Grok 4.7 (high)" + (" · " + mode) * (mode != "default") + " ─╯"'),
     # (in Plan mallee puts a paragraph under a message; the real box shows each line with its edge)
     ('def draw():\n    global last\n', 'def draw():\n    global last\n    wide = [row for line in box.split("\\r") for row in textwrap.wrap(line, 55 if agent == "grok" else 75, drop_whitespace=False) or [""]]\n    lines = lambda mark: [(" " * len(mark) if i and "┃" not in mark else mark) + row for i, row in enumerate(wide)]\n'),
-    ('[rule, "❯ " + box, rule,', '[rule, *lines("❯ "), rule,'), ('[rule, "› " + box, rule,', '[rule, *lines("› "), rule,'), ('[rule, "> " + box, rule,', '[rule, *lines("> "), rule,'),
+    ('[rule, "❯ " + box, rule,', '[rule, *lines("❯ "), rule,'), ('[rule, "› " + box, rule,', '[rule, *lines("› "), rule,'), ('[rule, "> " + box, rule,', '[rule, *lines("> "), rule,'), ('[rule, box, rule, "0.0%', '[rule, *lines(""), rule, "0.0%'),
     ('"  │ ❯ " + box.ljust(57) + "│",', '*("  │ " + row.ljust(59) + "│" for row in lines("❯ ")),'),
     ('"opencode": ([], ["  ┃  " + box,', '"opencode": ([], [*lines("  ┃  "),'),
     ('asking = "ask" in now and', 'asking = "ask" in now.split("\\r")[0] and'),
@@ -631,6 +632,55 @@ def helper_from_the_panel(browser: Browser, m: Mallee) -> None:
     assert label(own, "parent") == new, f"its own helper is left with {label(own, 'parent')}, not {new}"
 
 
+def helper_handed(browser: Browser, m: Mallee, agent: str, to: str) -> None:
+    """A helper is handed to another agent in the panel, with words going along: they arrive once, the one before is closed, and the new one
+    is the same helper: its name, its task, its lead. The lead hears nothing of it."""
+    lead = m.agent("Count the pears")
+    switching(m, agent)
+    switching(m, to)
+    (m.home / "hooked").touch()   # (claude's conversation is known by its hooks alone)
+    old = m.agent("Paint the gate, quick", program=agent, parent=lead, name="gate", task="Paint the gate")
+    t = Terminal(m.home, cwd=m.repo)
+    t.expect("PROJECTS")
+    time.sleep(3)
+    if "Count the pears" not in whole(t): t.click("main checkout")
+    t.click("Count the pears")
+    t.expect(f"gate {agent}")
+    t.keys("C-Right")   # (its row is the first under its lead)
+    t.expect(f"gate \u00b7 {agent}")
+    rests(m, agent, old)
+    time.sleep(3)
+    for _ in range(2 if to == "pi" else 1):   # (pi never asks first: it wants to be picked twice)
+        t.keys("C-p")
+        web_beside.until(lambda: "Esc back" in whole(t), lambda: f"no panel:\n{whole(t)}")
+        t.keys("-l", to)
+        web_beside.until(lambda: f"{to} takes over" in whole(t) or f"{to} never asks first" in whole(t), lambda: f"{to} isn't offered:\n{whole(t)}")
+        t.keys("Enter")
+        time.sleep(1.5)
+    words = "And the fence, quick"
+    t.keys("-l", words)   # (`sends` reads the box, and the helpers' panel stands beside it here)
+    time.sleep(1)
+    t.keys("Enter")
+    told = lambda: [one for said in got(m, to).values() for one in said if words in one]
+    web_beside.until(lambda: len(told()) == 1, lambda: f"never told: {got(m, to)}, started {launched(m)}, open {panes(m)}\n{whole(t)}")
+    web_beside.until(lambda: old not in panes(m), lambda: f"{agent} was never closed: {launched(m)}\n{whole(t)}")
+    time.sleep(4)
+    new = launched(m)[-1][0]
+    assert len(launched(m)) == 2 and {new, lead} <= set(panes(m)), f"started {launched(m)}, open {panes(m)}\n{whole(t)}"
+    assert len(told()) == 1, f"not once: {got(m, to)}"
+    is_now = [str(mux(m.home, "display", "-pt", new, f"#{{@mallee_{key}}}")).strip() for key in ("agent", "name", "task", "parent")]
+    assert is_now == [to, "gate", "Paint the gate", lead], f"not the same helper: {is_now}"
+    listed = json.loads(subprocess.run([tui_terminal.BIN, "sub", "list", "--all", "--json"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout)
+    assert [(row["name"], row["agent"], row["task"]) for row in listed] == [("gate", to, "Paint the gate")], f"listed: {listed}"
+    t.expect(f"gate {to}")
+    assert words in whole(t), f"the person's own words don't stand in the thread:\n{whole(t)}"
+    t.keys("C-Left")   # (and still when it is opened again)
+    t.expect("Count the pears", absent=words)
+    t.keys("C-Right")
+    t.expect(words)
+    assert words not in screen(m, lead), f"the lead was told it:\n{screen(m, lead)}"
+
+
 def hand_refused(browser: Browser, m: Mallee) -> None:
     """codex is picked while claude rests; then claude is spoken to in its own terminal and works, and a tool of its prints that a limit
     is reached. The message to codex: refused at the last look. claude works on, nothing is started, the words stand in the box."""
@@ -772,6 +822,8 @@ if __name__ == "__main__":
               | each(half_written, RESTARTED + ("claude",)) | each(own_shell, RESTARTED + ("claude",)) | each(helper_forked, ("claude", "opencode"))
               | each(quiet_turn, RESTARTED + TYPED) | {"quiet_turn_hooked_pi": with_mallee(lambda browser, m: quiet_turn(browser, m, "pi", True))}
               | {f"marked_{how}": with_mallee(lambda browser, m, how=how: marked(browser, m, how == "page")) for how in ("window", "page")}
+              | {f"helper_handed_{a}_to_{to}": with_mallee(lambda browser, m, a=a, to=to: helper_handed(browser, m, a, to))
+                 for a, to in (("agy", "claude"), ("agy", "codex"), ("agy", "pi"), ("agy", "opencode"), ("agy", "grok"))}   # (claude to agy: helper_from_the_panel)
               | {"hand_refused": with_mallee(hand_refused), "helper_from_the_panel": with_mallee(helper_from_the_panel), "left_at_its_limit": with_mallee(left_at_its_limit),
                  "left_with_a_number": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick")),
                  "left_from_the_list": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick", listed=True)),
