@@ -1150,6 +1150,8 @@ mod tests {
         run.args(["--exact", &format!("mux::tests::{name}"), "--nocapture"]);
         for var in ["MALLEE_NO", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
         for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+        // (programs a test puts there stand in for the real ones)
+        run.env("PATH", format!("{}:{}", home.path().join("bin").display(), std::env::var("PATH").unwrap()));
         let out = run.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
@@ -1676,11 +1678,7 @@ esac
     fn a_switched_agent_leaves_no_moment_for_another_on_its_conversation() {
         apart("a_switched_agent_leaves_no_moment_for_another_on_its_conversation", || {
             let here = std::env::var("HOME").unwrap();
-            let [old, new, third] = ["old", "new", "third"].map(|name| {
-                let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "sleep 60"]).unwrap().trim().to_string();
-                for (k, v) in [("agent", "codex"), ("started", "1")] { tag(&pane, k, v); }
-                pane
-            });
+            let [old, new, third] = ["old", "new", "third"].map(|name| shown(name, "codex", "────────\n› \n────────"));
             tag(&old, "conv", "x1");
             let conv = Conversation { agent: "codex", id: "x1".into(), cwd: here.clone(), ..Default::default() };
             let (tx, rx) = std::sync::mpsc::channel();
@@ -1732,19 +1730,43 @@ esac
     fn an_agent_is_closed_for_another_only_with_nothing_to_lose() {
         apart("an_agent_is_closed_for_another_only_with_nothing_to_lose", || {
             let look = |pane: &str| crate::sub::closable_now(pane, None);
+            let rule = "─".repeat(40);
+            let claude = |said: &str, words: &str| format!("⏺ {said}\n\n{rule}\n❯ {words}\n{rule}\n  ? for shortcuts");
             let grok = |words: &str| format!("Done.\n╭──────╮\n│ ❯ {words} │\n╰── Grok 4.7 ─╯\nShift+Tab:mode");
             let opencode = |words: &str| format!("Done.\n  ┃ {words}\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀");
             let boxes: Vec<_> = [
+                ("claude", claude("Done.", ""), claude("Done.", "And the plums")),
+                ("codex", claude("Done.", "").replace('❯', "›"), claude("Done.", "And the plums").replace('❯', "›")),
                 ("agy", AGY.to_string(), AGY.replace('>', "> And the plums")),
                 ("grok", grok(""), grok("And the plums")),
                 ("opencode", opencode(""), opencode("And the plums")),
             ].into_iter().map(|(agent, empty, written)| (agent, look(&shown(&format!("{agent}-empty"), agent, &empty)), look(&shown(&format!("{agent}-written"), agent, &written)))).collect();
             // claude at its limit: its words alone, and the menu it shows under them. The same menu for anything else is a question
+            let unread = look(&shown("unread", "claude", "Done."));
             let menu = "❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan\n\nEnter to confirm · Esc to cancel";
-            let rule = "─".repeat(40);
-            let limit = "⏺ You've hit your limit · resets 4:59pm";
-            let [said, asked, other] = [("said", format!("{limit}\n\n{rule}\n❯ \n{rule}\n  ? for shortcuts")), ("asked", format!("{limit}\n\n{menu}")), ("other", format!("⏺ Two ways to go on\n\n{menu}"))]
-                .map(|(name, screen)| { let pane = shown(name, "claude", &screen); tag(&pane, "state", if name == "said" { "failed" } else { "asks" }); look(&pane) });
+            let words = "You've hit your limit · resets 4:59pm";
+            let box_of = |said: &str| claude(said, "");
+            let looks = [
+                // its hook says the turn failed
+                ("said", box_of(words), "failed", ""),
+                ("menu", format!("⏺ {words}\n\n{menu}"), "asks", ""),
+                // everything below can lose something
+                ("other", format!("⏺ Two ways to go on\n\n{menu}"), "asks", ""),
+                ("writes", format!("⏺ {words}\n\nDo you want to make this edit to plums.js?\n❯ 1. Yes\n  2. No\n\nEsc to cancel · Tab to amend"), "asks", ""),
+                ("permission", format!("⏺ {words}\n\n{menu}"), "asks", "one"),
+                ("tool", format!("⏺ Bash(curl shop)\n  ⎿  Error: rate limit reached\n\n✻ Working… (3s · esc to interrupt)\n\n{rule}\n❯ \n{rule}\n  ? for shortcuts"), "busy", ""),
+                ("busy", format!("⏺ {words}\n\n{menu}"), "busy", ""),
+            ].map(|(name, screen, state, permission)| {
+                let pane = shown(name, "claude", &screen);
+                tag(&pane, "state", state);
+                if !permission.is_empty() { tag(&pane, "permission", permission); }
+                (name, look(&pane))
+            });
+            // another process has just sent something there, its words not drawn yet
+            let pane = shown("sent", "claude", &format!("⏺ {words}\n\n{menu}"));
+            tag(&pane, "state", "asks");
+            tag(&pane, "acted", &anothers_message());
+            let sent = look(&pane);
             // in the person's own tmux: a window beside mallee's, which is in front; then that agent's in front
             tmux::run(&["new-session", "-d", "-s", "mine", "-x", "100", "-y", "20", "sleep 60"]).unwrap();
             let agent = shown("moved", "agy", AGY);
@@ -1762,10 +1784,59 @@ esac
                 assert_eq!(empty, Ok(()), "{agent}");
                 assert_eq!(written, Err(format!("Not switched: words may stand in {agent}'s own box. Finish or clear them there first.")));
             }
-            assert_eq!((said, asked), (Ok(()), Ok(())), "a hand-over away from a limit");
-            assert_eq!(other, Err("Not switched: The agent is at work.".into()));
+            assert!(unread.is_err(), "a box that can't be read counts as full");
+            for (name, look) in looks {
+                assert_eq!(look.is_ok(), matches!(name, "said" | "menu"), "at a limit, {name}: {look:?}");
+            }
+            assert_eq!(sent, Err(format!("Not switched: {}", crate::acts::JUST)));
             assert_eq!(behind, Ok(()));
             assert_eq!(in_front, Err(format!("Not switched: {}", tmux::OWN_SCREEN)));
+        });
+    }
+
+    /// The whole way: an agent in auto, handed over to opencode, that one started again for another model by the next mallee.
+    #[test]
+    fn opencode_after_an_agent_in_auto_asks_and_still_does_on_another_model() {
+        apart("opencode_after_an_agent_in_auto_asks_and_still_does_on_another_model", || {
+            use crate::session::{Msg, Session, Target};
+            let here = std::env::var("HOME").unwrap();
+            let bin = std::path::Path::new(&here).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let program = bin.join("opencode");
+            std::fs::write(&program, format!("#!/bin/sh\necho \"$OPENCODE_CONFIG_CONTENT $*\" >> '{here}/started'\nprintf 'Done.\\n  ┃\\n  ┃\\n  ┃  Build · model\\n  ╹▀▀▀▀'\nexec sleep 60\n")).unwrap();
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let rule = "─".repeat(40);
+            let claude = shown("claude", "claude", &format!("⏺ Done.\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on"));
+            let session = |pane: &str, agent: &str| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = Target { pane: pane.into(), agent: agent.into(), ..Default::default() };
+                Session::new(here.clone().into(), agent.into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx)
+            };
+            let comes_up = |s: &mut Session| {
+                let was = s.pane();
+                while let Ok(msg) = s.rx.recv_timeout(std::time::Duration::from_secs(40)) {
+                    let up = matches!(msg, Msg::Started(_));
+                    s.take(msg);
+                    if up { break; }
+                }
+                assert_ne!(s.pane(), was, "{}", s.note);
+                (s.pane(), tagged(&s.pane(), "mode"))
+            };
+            let mut s = session(&claude, "claude");
+            s.hand("opencode", Some("one"), None);
+            s.say("go on");
+            let (pane, label) = comes_up(&mut s);
+            let mut s = session(&pane, "opencode");
+            s.conv = Some(Conversation { agent: "opencode", id: "ses_1".into(), cwd: here.clone(), ..Default::default() });
+            s.switch_model("two", None);
+            let (_, then) = comes_up(&mut s);
+            let _ = tmux::run(&["kill-server"]);
+            let started = std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap();
+            let lines: Vec<_> = started.lines().collect();
+            assert_eq!((lines.len(), label.as_str(), then.as_str()), (2, "ask", "ask"), "{started}");
+            for (line, model) in lines.iter().zip(["one", "two"]) {
+                assert!(line.contains(model) && line.contains(r#""resource":"shell:*""#) && !line.contains("--auto"), "{line}");
+            }
         });
     }
 

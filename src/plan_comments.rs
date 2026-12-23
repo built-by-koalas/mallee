@@ -1749,8 +1749,14 @@ fn words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box() {
         app.session.clear_turns();
         app.session.model = "gpt-6.2-sol".into();
         let pane = |name: &str, agent: &str| {
-            let pane = tmux(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "sleep 60"]);
+            // (its box, empty: one that can't be read counts as full)
+            std::fs::write(name, "────────\n› \n────────\n").unwrap();
+            let pane = tmux(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &format!("cat {name}; exec sleep 60")]);
             for (k, v) in [("agent", agent), ("started", "1")] { mallee::mux::tag(&pane, k, v); }
+            for _ in 0..250 {
+                if mallee::mux::capture(&pane).contains('›') { break; }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             pane
         };
         let (old, new) = (pane("old", "codex"), pane("new", "claude"));

@@ -244,19 +244,21 @@ pub fn may(agent: &str, shown: &str, started: &str) -> &'static str {
 }
 
 /// An agent's command where it may do no more than `may` says. One without that mode asks. pi can't be held: who starts it
-/// so asks the person first.
-pub fn held_to(agent: &str, may: &str, model: &str, argv: Vec<String>) -> Vec<String> {
-    match (agent, may) {
-        (_, "") | ("pi", _) => argv,
-        ("opencode", "plan") => in_shown_mode(agent, "plan", "", model, argv),
-        ("opencode", _) => opencode_asking(argv),
-        ("grok", "auto") => in_shown_mode(agent, "auto-review", "", model, argv),
-        ("agy", "auto") => in_shown_mode(agent, "auto", "", model, argv),
-        ("agy", "edits") => in_shown_mode(agent, "accept edits", "", model, argv),
-        ("claude", _) | (_, "plan") if agent != "codex" => with_mode(agent, may, argv.clone()).unwrap_or(argv),
-        ("codex", "auto") => with_mode(agent, "auto", argv.clone()).unwrap_or(argv),
-        _ => with_mode(agent, "ask", argv.clone()).unwrap_or(argv),
-    }
+/// so asks the person first. And what it was started in by that, for its pane: another start reads it there.
+pub fn held_to(agent: &str, may: &'static str, model: &str, argv: Vec<String>) -> (Vec<String>, &'static str) {
+    let shown = match (agent, may) {
+        (_, "") | ("pi", _) => return (argv, ""),
+        // it asks in Plan too, for Build is one key away
+        ("opencode", "plan") => return (in_shown_mode(agent, "plan", "ask", model, argv), "ask"),
+        ("grok", "auto") => "auto-review",
+        ("agy", "auto") => "auto",
+        ("agy", "edits") => "accept edits",
+        _ => {
+            let held = if agent == "claude" || (agent, may) == ("codex", "auto") || may == "plan" && matches!(agent, "agy" | "grok") { may } else { "ask" };
+            return (with_mode(agent, held, argv.clone()).unwrap_or(argv), held);
+        }
+    };
+    (in_shown_mode(agent, shown, "", model, argv), may)
 }
 
 /// The same for a helper of that agent, as `mallee sub start --mode` takes it; "" for none said.

@@ -2276,7 +2276,7 @@ impl App {
             let (a, m) = (self.session.agent.clone(), self.session.model.clone());
             self.session.used(&a, &m);
         } else if agent == self.session.agent {
-            if let Some(m) = model.filter(|m| *m != self.session.model) {
+            if let Some(m) = model.filter(|m| m != self.session.model_to_be()) {
                 self.session.switch_model(&m, None);
             }
         } else {
@@ -3040,10 +3040,10 @@ impl App {
                 ["fork", rest @ ..] => return self.session.fork(rest.first().copied(), rest.get(1).copied(), rest.get(2).copied(), None),
                 ["model", model, rest @ ..] => return self.session.switch_model(model, rest.first().copied()),
                 ["effort", effort] => {
-                    let model = if self.session.model.is_empty() {
+                    let model = if self.session.model_to_be().is_empty() {
                         self.session.agents.iter().find(|a| a.name == self.session.agent).map(|a| a.model.clone()).unwrap_or_default()
                     } else {
-                        self.session.model.clone()
+                        self.session.model_to_be().to_string()
                     };
                     if model.is_empty() {
                         return self.session.note = "say a model first: /model <model> <effort>".into();
