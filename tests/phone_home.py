@@ -147,7 +147,8 @@ while words := todo.pop() if todo else sys.stdin.readline():
         if what != "clip": write("assistant", [dict(type="tool_use", id="t2", **call)])
         previous = termios.tcgetattr(0)
         tty.setcbreak(0)
-        shown = " Edit file\n src/a.rs\n\n Do you want to make this edit to a.rs?" + OPTIONS if what == "edit" else box(command + ("…" if what == "clip" else ""))
+        # (without the edge above it, it would be a box taller than its window)
+        shown = "─" * 120 + "\n Edit file\n src/a.rs\n\n Do you want to make this edit to a.rs?" + OPTIONS if what == "edit" else box(command + ("…" if what == "clip" else ""))
         for turn in range(2 if what == "again" else 1):
             tag("permission", words + str(turn))
             tag("state", "asks")
