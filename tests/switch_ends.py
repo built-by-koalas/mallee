@@ -112,7 +112,8 @@ class Tab:
         """`runs`: its agent does, else nobody has the thread."""
         said = self.ask("open", {"thread": thread, **({"take": True} if take else {})})
         assert said.get("result") is True, said
-        return self.told("state", lambda e: bool(e.get("target")) == runs)
+        # (of this thread: the one before it was told last)
+        return self.told("state", lambda e: bool(e.get("target")) == runs and thread in (e.get("thread"), e.get("was")))
 
     def close(self) -> None:
         """As when its window is closed: the server sees the end of the line."""
@@ -604,8 +605,8 @@ def slow_but_up(browser: Browser, m: Mallee, how: str) -> None:
 
 def helper_found(browser: Browser, m: Mallee, how: str) -> None:
     """A helper is switched, and mallee killed, or left by /quit, as the new one comes up. Both live, neither is closed or told anything
-    by itself. The old one is the lead's helper as before. The new one is among the threads: its row says what it is, it can be opened, and
-    its menu's Stop closes it, and only it."""
+    by itself. The old one is the lead's helper as before, and the new one stands beside it, where a person finds it: it can be opened, and a
+    Stop closes it, and only it. (which one stays, by the choice: switch_calls.py, helper_kept)"""
     way, end = how.rsplit("_", 1)
     lead = m.agent("Count the pears")
     shop(m, "agy", "codex")
@@ -626,34 +627,20 @@ def helper_found(browser: Browser, m: Mallee, how: str) -> None:
     t = opened(m, "Count the pears")
     said = subprocess.run([tui_terminal.BIN, "sub", "list", "--all", "--json"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout
     assert {old, new} <= set(panes(m)), f"one was closed: open {panes(m)}, old {old}, new {new}"
-    assert [(row["id"], row["name"]) for row in json.loads(said)][:1] == [(f"s{old[1:]}", "gate")], f"the old one isn't the helper any more: {said}"
+    listed = {row["id"]: row["name"] for row in json.loads(said)}
+    assert listed.get(f"s{old[1:]}") == "gate" and f"s{new[1:]}" in listed, f"not both are the lead's: {said}"
     with tab(m) as w:
         has = lambda e: e.get("event") == "home" and any((row.get("at") or "").endswith("#" + new) for row in e["threads"])
         try: home = next((e for e in reversed(w.events) if has(e)), None) or w.until(has, 15)
         except AssertionError as e: raise AssertionError(f"{new} runs, and stands in no list; its parent is {label(m, new, 'parent')!r}") from e
         thread = next(row["thread"] for row in home["threads"] if (row.get("at") or "").endswith("#" + new))
         assert w.open(thread)["target"]["pane"] == new
-    row = ("agy" if way == "model" else "codex") + ", from a switch"   # (the list is too narrow for "that was cut off")
-    def listed_there() -> None:
-        time.sleep(1)
-        if "PROJECTS" not in whole(t): t.keys("C-z", "e")   # (beside a lead's helpers the list is hidden at this width)
-        t.expect("PROJECTS")
-        t.expect(row)
-
-    listed_there()
-    t.click(row)
-    # (told nothing yet, it has no thread to show: its own screen comes up. The old one's has what it was told)
-    shown = t.expect("Back to Mallee")
-    assert "Welcome" in shown and "Paint the gate" not in shown, f"its row opened another one:\n{shown}"
-    t.keys("F12")
-    listed_there()
-    assert label(m, new, "task").endswith(", from a switch that was cut off"), label(m, new, "task")
-    y, x = next((y, line.index(row) + 3) for y, line in enumerate(whole(t).splitlines(), 1) if row in line and y > 3)
-    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<2;{x};{y}M\033[<2;{x};{y}m".encode()))
-    t.expect("Delete\u2026")
-    time.sleep(1)   # (as a person: with tmux 3.4 a press 0.14 s after the other button never reached mallee, one after 1 s did)
-    t.click("Stop")
-    until("its Stop never closed it", lambda: new not in panes(m), 15)
+    program = "agy" if way == "model" else "codex"
+    row = f"{program}-{new[1:]} {program}"
+    t.expect("gate agy")
+    t.expect(row)
+    stopped = subprocess.run([tui_terminal.BIN, "sub", "stop", f"s{new[1:]}"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    until(f"its Stop never closed it: {stopped.returncode} {stopped.stdout}", lambda: new not in panes(m), 15)
     until("its row is still there", lambda: row not in whole(t), 15)
     assert old in panes(m) and lead in panes(m), f"another one was closed too: {panes(m)}"
     assert not any(WORDS in said for agent in ("agy", "codex") for rows in got(m, agent).values() for said in rows), f"told by itself: {got(m, 'agy')} {got(m, 'codex')}"

@@ -607,7 +607,7 @@ def hand_refused(browser: Browser, m: Mallee) -> None:
 
 def left_at_its_limit(browser: Browser, m: Mallee, words: str = "Mow the lawn, quick", listed: bool = False, arrow: bool = False) -> None:
     """claude is at its limit and asks what to do about it: that is when it is left for another, and it goes. Words that begin with a
-    number are no answer to its menu. The other is named, or picked from the list (`listed`), with nothing in the box."""
+    number are no answer to its menu. The other is named, or picked in the panel (`listed`), with nothing in the box."""
     m.agent("Count the pears")
     switching(m, "claude")
     switching(m, "codex")
@@ -628,9 +628,9 @@ def left_at_its_limit(browser: Browser, m: Mallee, words: str = "Mow the lawn, q
         t.keys("C-z")   # (nothing typed in the box: that alone would give it the keys)
         time.sleep(.5)
         t.keys("m")
-        web_beside.until(lambda: "Search models across agents" in whole(t), lambda: whole(t))
+        web_beside.until(lambda: "Find a model, a command" in whole(t), lambda: whole(t))
         t.keys("-l", "codex")
-        web_beside.until(lambda: "Hand off to codex" in whole(t), lambda: whole(t))
+        web_beside.until(lambda: "codex takes over" in whole(t), lambda: whole(t))
     else: t.keys("-l", "/harness codex")
     time.sleep(1)
     t.keys("Enter")
