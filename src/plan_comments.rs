@@ -1741,6 +1741,150 @@ fn an_agent_picked_once_the_other_ended_has_the_next_message() {
     });
 }
 
+/// The new agent came up, and the old one had gone to work meanwhile: that one stays, and so do the words.
+#[test]
+fn words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box() {
+    alone("words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        app.session.model = "gpt-6.2-sol".into();
+        let pane = |name: &str, agent: &str| {
+            // (its box, empty: one that can't be read counts as full)
+            std::fs::write(name, "────────\n› \n────────\n").unwrap();
+            let pane = tmux(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &format!("cat {name}; exec sleep 60")]);
+            for (k, v) in [("agent", agent), ("started", "1")] { mallee::mux::tag(&pane, k, v); }
+            for _ in 0..250 {
+                if mallee::mux::capture(&pane).contains('›') { break; }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            pane
+        };
+        let (old, new) = (pane("old", "codex"), pane("new", "claude"));
+        app.session.target.lock().unwrap().pane = old.clone();
+        // (nothing can be started there)
+        app.session.root = std::env::current_dir().unwrap().join("gone");
+        app.session.hand("claude", None, None);
+        app.input.set("go on");
+        app.submit();
+        let starts = app.session.starting.is_some();
+        mallee::mux::tag(&old, "state", "busy");
+        hear(&mut app, &tx, Msg::Started(Ok(new.clone())));
+        let alive = (mallee::mux::alive(&old), mallee::mux::alive(&new));
+        tmux(&["kill-server"]);
+        assert!(starts, "{}", app.session.note);
+        assert_eq!(app.input.text, "go on", "{}", app.session.note);
+        assert_eq!((app.session.agent.as_str(), app.session.model.as_str(), app.session.note.as_str()), ("codex", "gpt-6.2-sol", "Not switched: The agent is at work."));
+        assert_eq!(alive, (true, false));
+    });
+}
+
+/// claude is at its limit and asks what to do about it, codex is to take over: the words go with that. Nothing is typed into
+/// claude's menu, and it is claude that asks, and is named, until codex runs. Any other question holds the words.
+#[test]
+fn words_for_another_agent_go_past_the_menu_at_a_limit() {
+    alone("words_for_another_agent_go_past_the_menu_at_a_limit", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        (app.session.agent, app.session.root) = ("claude".into(), std::env::current_dir().unwrap().join("gone"));
+        let menu = "⏺ You've hit your limit · resets 4:59pm\n\nWhat do you want to do?\n❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan\n\nEnter to confirm · Esc to cancel\n";
+        std::fs::write("menu", menu).unwrap();
+        let pane = tmux(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", "limit", "stty -echo; cat menu; exec cat > typed"]);
+        for (k, v) in [("agent", "claude"), ("started", "1"), ("state", "failed")] { mallee::mux::tag(&pane, k, v); }
+        for _ in 0..250 {
+            if mallee::mux::capture(&pane).contains("Esc to cancel") { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        *app.session.target.lock().unwrap() = Target { pane: pane.clone(), agent: "claude".into(), ..Default::default() };
+        let asks = |options: [&str; 2]| Some(Asks { text: "What do you want to do?".into(), options: options.map(String::from).into(), ..Default::default() });
+        // (an arrow gave claude's card the keys before)
+        app.question.given = true;
+        app.hand("codex", None, None);
+        app.input.set("go on");
+        // a question that is none of a limit
+        app.session.state.asks = asks(["Yes", "No"]);
+        let other = screen(&mut app);
+        app.submit();
+        let held = (app.input.text.clone(), app.session.starting.is_none(), app.question.error.take().is_some());
+        // picked in a list, with nothing in the box: the card would have the keys, and a 2 would be its second choice
+        let words = std::mem::take(&mut app.input);
+        app.question.typing = false;
+        let card = app.box_has_keys();
+        app.session.state.asks = asks(["Stop and wait for limit to reset", "Upgrade your plan"]);
+        let boxed = app.box_has_keys();
+        app.input = words;
+        app.submit();
+        let words = app.session.starting.as_ref().map(|s| (s.agent.clone(), s.words.clone(), s.replaces.clone().map(|r| r.0)));
+        let note = app.session.note.clone();
+        let starts = screen(&mut app);
+        let typed = std::fs::read_to_string("typed").unwrap();
+        // a refusal is seen over the question too, not only once that is gone
+        hear(&mut app, &tx, Msg::Failed("Another input is being delivered.".into()));
+        app.session.state.asks = asks(["Yes", "No"]);
+        let refused = screen(&mut app);
+        tmux(&["kill-server"]);
+        assert_eq!(held, ("go on".into(), true, true));
+        assert_eq!((card, boxed), (false, true));
+        assert_eq!(words, Some(("codex".into(), Some("go on".into()), Some(pane))), "{note}");
+        assert_eq!(typed, "");
+        for rows in [&other, &starts] {
+            assert!(rows.iter().any(|r| r.contains("claude asks you")) && !rows.iter().any(|r| r.contains("codex asks you") || r.contains("Send to codex")), "{rows:#?}");
+        }
+        assert!(refused.iter().any(|r| r.contains("Another input is being delivered.")), "{refused:#?}");
+    });
+}
+
+/// What could not be done is said while the agent works, not only once its turn is over; and a turn that goes on after another
+/// agent was picked is still headed by the one that does it.
+#[test]
+fn a_refusal_and_whose_turn_it_is_are_seen_while_the_agent_works() {
+    alone("a_refusal_and_whose_turn_it_is_are_seen_while_the_agent_works", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "asked".into(), text: "Count the pears".into(), ..Default::default() }));
+        app.session.hand("claude", None, None);
+        assert!(app.session.hand_next.is_some(), "{}", app.session.note);
+        app.session.live.insert(2, Box::new(Turn { n: 2, kind: "said".into(), text: "Counting them".into(), ..Default::default() }));
+        app.session.busy = true;
+        assert_eq!(app.session.runs(), "codex");
+        // a model named now is the one claude starts on, also while codex works: codex isn't told it
+        app.session.switch_model("sonnet", Some("high"));
+        assert_eq!((app.session.model.as_str(), app.session.effort.as_str(), app.session.model_to_be()), ("sonnet", "high", "sonnet"));
+        hear(&mut app, &tx, Msg::SendFailed(0, "Not switched: The agent is at work.".into()));
+        // (as wide as it was drawn once, which the loop does before it lays the thread out)
+        screen(&mut app);
+        app.layout_thread();
+        let rows = screen(&mut app);
+        assert!(rows.iter().any(|r| r.contains("Not switched: The agent is at work.")), "{rows:#?}");
+        let said = rows.iter().position(|r| r.contains("Counting them")).unwrap();
+        let head = rows[..said].iter().rev().find(|r| r.contains("codex") || r.contains("claude")).unwrap();
+        assert!(head.contains("codex") && !head.contains("claude"), "{rows:#?}");
+    });
+}
+
+/// claude is picked with sonnet while /model luna is on its way to codex: what codex says of itself is codex's, and there
+/// again on the way back. claude starts on the one picked.
+#[test]
+fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
+    alone("news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        app.session.hand("claude", Some("sonnet"), Some("high"));
+        assert!(app.session.hand_next.is_some(), "{}", app.session.note);
+        let now = |app: &App| (app.session.model.clone(), app.session.effort.clone(), app.session.model_to_be().to_string());
+        let picked = ("sonnet".to_string(), "high".to_string(), "sonnet".to_string());
+        hear(&mut app, &tx, Msg::Switched(0, "luna".into(), Some("low".into())));
+        assert_eq!(now(&app), picked);
+        let mut reply = Turn { n: 9, kind: "said".into(), text: "Done.".into(), ..Default::default() };
+        reply.usage = Some(Box::new(crate::types::Usage { model: "terra".into(), ..Default::default() }));
+        hear(&mut app, &tx, Msg::Turns(0, vec![reply]));
+        assert_eq!(now(&app), picked);
+        hear(&mut app, &tx, Msg::Model(0, "luna".into()));
+        assert_eq!(now(&app), picked);
+        app.session.hand("codex", None, None);
+        assert_eq!((app.session.agent.as_str(), now(&app)), ("codex", ("luna".into(), "low".into(), "luna".into())));
+    });
+}
+
 /// grok's turns have no time. The same words sent again: the old turn, read again as the thread is taken up, is not them.
 #[test]
 fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {

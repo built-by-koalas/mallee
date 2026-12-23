@@ -508,7 +508,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         else if !a.tabs.is_empty() && a.options.get(pick as usize - 1).is_some_and(|s| s == "Submit answers") { "Submit answers".into() }
         // (not on which machine, nor a sub's name: those are known a moment later, and the button would grow under a click meant for
         // the one beside it. The card's first row says them)
-        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "⏎ " }, if app.is_koala() { "koala" } else { &app.session.agent }) };
+        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "⏎ " }, if app.is_koala() { "koala" } else { app.session.runs() }) };
     let terminal = if w >= 42 { app.keys.button("Answer in Terminal", "ctrl-\\") } else { "Terminal".into() };
     let mut items = vec![(choose.as_str(), Hit::Submit)];
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
@@ -1622,7 +1622,7 @@ pub(crate) fn agent_mark(who: &str) -> Span<'static> {
 /// `here`: of the agent the thread is with now, not one it was handed over from. `at`: "" for now.
 fn header(app: &App, who: &str, here: bool, at: &str) -> Line<'static> {
     let m = agent_mark(if app.is_koala() && here { "mallee" } else { who });
-    let name = if here { app.agent_name() } else { who };
+    let name = if !here { who } else if who == app.session.agent { app.agent_name() } else { app.running_name() };
     let began = crate::types::seconds(at);
     // its machine, where the turn is known to be this pane's: begun since it runs, or since mallee follows it
     let place = app.thread_pane().filter(|p| here && (at.is_empty() || began.is_some_and(|t| t + 5 >= p.since.map_or(app.followed.1, |s| s as i64))));
@@ -1728,6 +1728,9 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let fresh = |t: &&Turn| app.session.live_from.is_none_or(|from| crate::types::seconds(&t.at).is_none_or(|at| at >= from));
     let mut turns: Vec<&Turn> = app.session.before.iter().chain(app.session.live.values().map(|t| &**t).filter(fresh)).collect();
     let mut who = turns.iter().find(|t| t.kind == "switch").map_or(app.session.agent.clone(), |t| t.from.clone());
+    // (after the last switch it is the one that runs: the other one takes over only with what is said next)
+    let taken = app.session.before.iter().rev().find(|t| t.kind == "switch").filter(|_| app.session.runs() != app.session.agent);
+    let after = |t: &Turn| if taken.is_some_and(|l| std::ptr::eq(l, t)) { app.session.runs().to_string() } else { t.to.clone() };
     let width = (app.reading as usize).saturating_sub(GUTTER);
     // blocks and cards take the page; words stop where a line still reads well
     let prose = width.min(READING as usize);
@@ -1762,7 +1765,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let earlier = unlaid + if unlaid > 0 { app.session.frozen() } else { 0 };
     app.earlier.set(earlier);
     if unlaid > 0 {
-        if let Some(s) = turns[..unlaid].iter().rev().find(|t| t.kind == "switch") { who = s.to.clone(); }
+        if let Some(s) = turns[..unlaid].iter().rev().find(|t| t.kind == "switch") { who = after(s); }
         turns.drain(..unlaid);
         out.push(Line::styled(format!("↑ {earlier} earlier turns · scroll up to read them"), dim()));
         out.push(Line::default());
@@ -1941,7 +1944,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             if head.is_none() && matches!(t.kind.as_str(), "said" | "tool" | "did" | "thought" | "question") {
                 out.push(Line::default());
                 head = Some(out.len());
-                here.set(who == app.session.agent && handed_at.is_none_or(|i| at > i));
+                here.set(who == app.session.runs() && handed_at.is_none_or(|i| at > i));
                 began.clone_from(&t.at);
                 out.push(Line::default());
             }
@@ -2108,7 +2111,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 spans.extend(mid);
                 spans.push(Span::styled(format!(" {}", "─".repeat(width.saturating_sub(w + side))), branch()));
                 out.push(Line::from(spans));
-                who = t.to.clone();
+                who = after(t);
             }
             kind => {
                 if let Some(format) = thread.event_format(&who, kind) {
@@ -2170,7 +2173,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if app.session.state.asks.is_none() && !streaming && ((app.session.working() && (head.is_none() || app.session.pending.is_some())) || (app.session.hand_started.is_some() && head.is_none())) {
         out.push(Line::default());
         // not a mark alone: koala shows its mini thinking mark, other agents keep the spinner
-        out.push(header(app, &app.session.agent, true, ""));
+        out.push(header(app, if app.session.starting.is_some() { &app.session.agent } else { app.session.runs() }, true, ""));
         if app.is_koala() && let Some(size) = LOGO.by_name("mini") {
             for r in 0..size.height {
                 out.push(Line::from(Span::raw(format!("{MINI}{r}"))));
@@ -2901,8 +2904,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         hints.extend([word("   "), key("esc")]);
         (hints, vec![])
     } else if app.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
-        if let Some(error) = &app.question.error {
-            return put(frame, x, y, w, Line::styled(error.clone(), Style::new().fg(Color::Yellow)));
+        if let Some(error) = app.question.error.as_deref().or(app.session.refusal()) {
+            return put(frame, x, y, w, Line::styled(error.to_owned(), Style::new().fg(Color::Yellow)));
         }
         use ratatui::crossterm::event::KeyCode;
         let hint = |k, what| app.keys.questions.hint(&app.keys, k, what);
@@ -2941,7 +2944,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         }
         (vec![word(&help)], vec![])
     } else if app.session.stopping.is_some() {
-        (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.agent), Style::new().fg(Color::Yellow))], vec![])
+        (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.runs()), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.state.sign_in {
         (vec![Span::styled("Sign in from the agent's terminal", Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.session.note == mallee::acts::STILL || app.refused_card() {
@@ -2953,7 +2956,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     } else if loading(app) && !app.session.note.starts_with("Draft ") {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)
         let (_, says, c) = mood(app);
-        let (says, c) = if app.session.refused_at_work() { (app.session.note.clone(), Color::Yellow) } else { (format!("{}  {says}", spin()), c) };
+        let (says, c) = if app.session.refused_at_work() || app.session.refusal().is_some() { (app.session.note.clone(), Color::Yellow) } else { (format!("{}  {says}", spin()), c) };
         let left = vec![Span::styled(says, Style::new().fg(c))];
         let right = if app.session.working() && !card_has_keys(app) { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
@@ -4114,7 +4117,7 @@ fn mood(app: &App) -> (String, String, Color) {
         // left waiting a minute, it bounces
         let waited = app.session.asked_at.map_or(0, |a| a.elapsed().as_secs());
         let face = if waited >= 60 { ["ʕ°ᴥ°ʔ?!", " ʕ°ᴥ°ʔ?"][(ms / 400 % 2) as usize] } else { "ʕ°ᴥ°ʔ?" };
-        return (face.into(), format!("{} asks you", app.agent_name()), Color::Yellow);
+        return (face.into(), format!("{} asks you", app.running_name()), Color::Yellow);
     }
     if app.session.working() {
         let quiet = app.session.changed.max(app.session.screen_moved).elapsed().as_secs().min(secs);
@@ -4122,7 +4125,7 @@ fn mood(app: &App) -> (String, String, Color) {
             return ("ʕ•ᴥ•ʔ".into(), format!("No new output for {} · check Terminal", took(quiet as i64)), Color::Yellow);
         }
         if app.session.pending.is_some() && !app.session.state.working && app.session.hook != "busy" {
-            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.agent_name()), Color::Blue);
+            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.running_name()), Color::Blue);
         }
         if let Some(t) = tool.filter(|t| app.session.pending.is_none() || t.n > app.session.sent_after) {
             return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), Color::Blue);
@@ -4135,7 +4138,7 @@ fn mood(app: &App) -> (String, String, Color) {
             return ("ʕ•ᴗ•ʔ".into(), format!("Writing reply{long}"), Color::Green);
         }
         if let Some(t) = last_tool.filter(|t| matches!(t.status.as_str(), "rejected" | "interrupted" | "error") && app.session.pending.is_none()) {
-            return ("!".into(), format!("Last tool {} · {} active{long}", t.status, app.session.agent), Color::Yellow);
+            return ("!".into(), format!("Last tool {} · {} active{long}", t.status, app.session.runs()), Color::Yellow);
         }
         // the agent's own word for it where its screen says one (Synthesizing…), as it says it
         let what = if live.doing.is_empty() { "Working".to_string() } else { format!("{}…", live.doing) };
@@ -4366,8 +4369,8 @@ fn subs_panel(app: &App, frame: &mut Frame) {
     let mut y = 2u16;
     // no subs of mallee's: the agent shown heads its subagents
     if app.session.tabs.is_empty() {
-        let mut l = logo(&app.session.agent);
-        l.extend([Span::styled(app.agent_name().to_string(), Style::new().fg(color(&app.session.agent)).bold()), Span::styled(if app.session.working() { "   working" } else { "   at rest" }, dim())]);
+        let mut l = logo(app.session.runs());
+        l.extend([Span::styled(app.running_name().to_string(), Style::new().fg(color(app.session.runs())).bold()), Span::styled(if app.session.working() { "   working" } else { "   at rest" }, dim())]);
         put(frame, x, y, w, Line::from(l));
         y += 1;
     }
@@ -5138,8 +5141,10 @@ fn sidebar(app: &App, frame: &mut Frame) {
     // no subs yet: the agent alone, and how it gets some
     if app.session.tabs.is_empty() {
         let mut row = vec![Span::styled("▌ ", Style::new().fg(accent()).bold())];
-        row.extend(logo(&app.session.agent));
-        row.extend([Span::styled(app.agent_name().to_string(), Style::new().bold()), Span::styled(format!(" {}", model_name(&app.session.model)), dim())]);
+        // (the model is the one of the agent picked)
+        let model = if app.session.runs() == app.session.agent { model_name(&app.session.model).to_string() } else { String::new() };
+        row.extend(logo(app.session.runs()));
+        row.extend([Span::styled(app.running_name().to_string(), Style::new().bold()), Span::styled(format!(" {model}"), dim())]);
         put(frame, x, y, w as u16, Line::from(row));
         put(frame, x, y + 1, w as u16, Line::styled("  no subs: it starts them with mallee sub", dim()));
         y += 3;
@@ -5805,7 +5810,7 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
             let amber = Style::new().fg(Color::Yellow);
             frame.render_widget(Block::default().style(Style::new().bg(ASKS)), Rect::new(x, top, w, height).intersection(frame.area()));
             for y in top..top + height { put(frame, x, y, 1, Line::styled("▌", amber)); }
-            let mut head = vec![Span::styled(format!("◆{CLEAR}"), amber), Span::styled(format!("{} asks you", app.agent_name()), amber.bold())];
+            let mut head = vec![Span::styled(format!("◆{CLEAR}"), amber), Span::styled(format!("{} asks you", app.running_name()), amber.bold())];
             let mut more = Vec::new();
             if let Some(parent) = app.parent_name() { more.push(format!("sub of {parent}")); }
             if let Some(p) = app.thread_pane() { more.push(mallee::places::host_label(&p.machine)); }

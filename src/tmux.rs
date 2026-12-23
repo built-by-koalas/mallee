@@ -105,7 +105,7 @@ pub(crate) fn unread(pane: &str) -> Option<u64> {
 
 /// A draft can survive detaching the terminal. Dim suggestions need the styled capture.
 pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result<(), String> {
-    if matches!(agent, "claude" | "codex") {
+    if matches!(agent, "claude" | "codex") && crate::mux::under() == mallee_mux::Mux::Tmux {
         check_phone_prompt(agent, &run(&["capture-pane", "-p", "-e", "-t", pane])?)
     } else {
         check_phone_prompt(agent, screen)

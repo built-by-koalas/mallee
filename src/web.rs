@@ -337,7 +337,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         "home" | "places" => json!({}),
         "say" => {
             let mut say = json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true});
-            if let Some(at) = p.get("goes_on") { say["goes_on"] = at.clone(); }
+            for k in ["goes_on", "again"] { if let Some(v) = p.get(k) { say[k] = v.clone(); } }
             say
         }
         "interrupt" => json!({"thread": p["thread"], "target": target()}),
@@ -1447,6 +1447,7 @@ mod tests {
         let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "box"});
         assert_eq!(passed("say", &all).unwrap(), json!({"thread": "claude:c1", "target": target, "text": "Hello", "steer": false}));
         assert_eq!(passed("say", &json!({"goes_on": "t3"})).unwrap()["goes_on"], "t3");
+        assert_eq!(passed("say", &json!({"again": 5})).unwrap()["again"], 5);
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
         for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }

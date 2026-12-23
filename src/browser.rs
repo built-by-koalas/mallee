@@ -184,6 +184,69 @@ mod tests {
         });
     }
 
+    /// Suspended or hung, this window shows what was asked before: a key that comes as it goes on answers nothing.
+    #[test]
+    fn a_window_that_stood_still_answers_nothing_until_it_has_looked_again() {
+        alone("browser::tests::a_window_that_stood_still_answers_nothing_until_it_has_looked_again", || {
+            use std::time::{Duration, Instant, SystemTime};
+            let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
+            let goes_on = |app: &mut App, ms| { app.step = (ago(ms), SystemTime::now()); app.goes_on(); };
+            for key in [KeyCode::Enter, KeyCode::Char('1')] {
+                let new = || { let (mut app, tx) = app(); drawn(&mut app, runs("npm test")); app.question.met = false; (app, tx) };
+                // slow at every step, as on a computer at work, and longer in all than a standstill: the answer goes
+                let (mut slow, _tx) = new();
+                for _ in 0..4 { goes_on(&mut slow, 500); }
+                slow.key(key.into());
+                assert!(slow.question.sending, "{key:?} {:?}", slow.question.error);
+                // over a slow line every step takes longer than a second: stopped once, and the next choice goes. Hung, it doesn't
+                for (then, goes) in [(1200, true), (5000, false)] {
+                    let (mut line, _tx) = new();
+                    goes_on(&mut line, 1200);
+                    line.key(key.into());
+                    assert!(!line.question.sending, "{key:?}");
+                    line.stood = Some(ago(1600));
+                    goes_on(&mut line, then);
+                    line.key(KeyCode::Char('1').into());
+                    assert_eq!(line.question.sending, goes, "{key:?} {then} {:?}", line.question.error);
+                }
+                // the computer slept: its one clock stood, the other didn't
+                let (mut slept, _tx) = new();
+                slept.step = (Instant::now(), SystemTime::now() - Duration::from_secs(60));
+                slept.goes_on();
+                slept.key(key.into());
+                assert!(!slept.question.sending, "{key:?}");
+                // it stood still: twice pressed as well, and a choice made before is made anew
+                let (mut app, _tx) = new();
+                app.question.pick = Some(0);
+                goes_on(&mut app, 5000);
+                assert!(app.question.pick.is_none());
+                for _ in 0..2 { app.key(key.into()); }
+                assert!(!app.question.sending && app.question.error.as_deref() == Some(crate::STOOD), "{key:?} {:?}", app.question.error);
+                // looked at since: Enter alone takes nothing for chosen, a choice goes
+                app.stood = Some(ago(1600));
+                app.key(KeyCode::Enter.into());
+                assert!(!app.question.sending && app.question.error.as_deref() == Some(crate::STOOD), "{key:?} {:?}", app.question.error);
+                app.key(KeyCode::Char('1').into());
+                assert!(app.question.sending, "{key:?} {:?}", app.question.error);
+                // the same words asked again in the same conversation, under the same id (tmux 3.4, no hooks): nothing but the
+                // standstill tells the two apart, whether the new one is taken in before the key or not
+                let asks = Asks { prompt: Some("one".into()), conv: "c1".into(), text: "Which fruit?".into(), options: vec!["Apple".into(), "Pear".into()],
+                    selected: 1, numbered: true, ..Default::default() };
+                for (agent, came) in ["claude", "codex", "grok"].into_iter().flat_map(|a| [(a, false), (a, true)]) {
+                    for (stood, goes) in [(500, true), (1000, false), (3000, false)] {
+                        let (mut app, tx) = new();
+                        app.session.agent = agent.into();
+                        drawn(&mut app, asks.clone());
+                        goes_on(&mut app, stood);
+                        if came { hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asks.clone()), ..Default::default() })); }
+                        app.key(key.into());
+                        assert_eq!(app.question.sending, goes, "{agent} {came} {stood} {key:?} {:?}", app.question.error);
+                    }
+                }
+            }
+        });
+    }
+
     #[test]
     fn a_key_meant_for_a_question_answered_in_the_browser_answers_not_the_next() {
         alone("browser::tests::a_key_meant_for_a_question_answered_in_the_browser_answers_not_the_next", || {

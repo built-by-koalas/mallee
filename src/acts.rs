@@ -1,7 +1,7 @@
 //! What was last done to an agent, on its pane, where every mallee that types there sees it: the terminal and the browser
 //! follow one thread at once, and an agent takes a moment to show what was typed. All of this is looked at and written with
 //! the pane's input lock held, but for `hold`.
-use crate::{mux, sub};
+use crate::{mux, readers::usage, sub};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -29,7 +29,8 @@ pub(crate) enum Act { Began, Steered, Stopped }
 #[derive(Clone, Debug, PartialEq)]
 struct Mark { at: u128, by: u32, act: Act }
 
-fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
+/// In milliseconds.
+pub fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
 
 impl Mark {
     fn read(said: &str) -> Option<Self> {
@@ -47,21 +48,68 @@ pub(crate) fn mark(pane: &str, act: Act) {
     mux::tag(pane, "acted", &format!("{} {} {act}", now(), std::process::id()));
 }
 
+fn known(words: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    words.split_whitespace().for_each(|w| w.hash(&mut h));
+    format!("{:016x}", h.finish())
+}
+
+/// These words went to the agent from the terminal. It can hold them back until its turn is over, and no turn has them till
+/// then: so they are noted on its pane, by a number and not as they read. The last five.
+pub(crate) fn went(pane: &str, words: &str) {
+    let Some(pid) = mux::pid(pane) else { return };
+    let (new, before) = (format!("{} {pid} {}", now(), known(words)), mux::tagged(pane, "went"));
+    let all: Vec<_> = std::iter::once(new.as_str()).chain(before.split(',').filter(|w| !w.is_empty())).take(5).collect();
+    mux::tag(pane, "went", &all.join(","));
+}
+
+/// `ms` before now, by this computer's clock; None: before all time.
+pub(crate) fn before_now(ms: u64) -> Option<u64> { u64::try_from(now()).ok()?.checked_sub(ms) }
+
+/// Whether they went to the agent that is there now, in the last `age` ms. In doubt they didn't: words told twice are seen,
+/// those that never went are not.
+// ponytail: not noted: a send that ended unsure, and one to a helper without a screen. Without hooks a /new in between isn't
+// seen: the page says then that they may have arrived, and "Send it again" types them
+pub(crate) fn went_since(pane: &str, words: &str, age: u64) -> bool {
+    let Some(since) = before_now(age).filter(|_| !pane.is_empty()) else { return false };
+    let (all, pid, words) = (mux::tagged(pane, "went"), mux::pid(pane).map(|p| p.to_string()), known(words));
+    all.split(',').any(|w| match w.split(' ').collect::<Vec<_>>()[..] {
+        [at, by, said] => at.parse().is_ok_and(|at: u64| at >= since) && Some(by) == pid.as_deref() && said == words,
+        _ => false,
+    })
+}
+
 fn last(pane: &str) -> Option<Mark> { Mark::read(&mux::tagged(pane, "acted")) }
+
+/// When mallee last did something to it, in seconds since 1970.
+pub(crate) fn last_at(pane: &str) -> Option<i64> { last(pane).map(|m| (m.at / 1000) as i64) }
 
 /// A person pressed Stop, whatever comes of it: nothing goes by itself to this agent until one sends something. Written
 /// before the wait for the lock, for a turn that ends meanwhile would let the next message go.
 pub fn hold(pane: &str) {
     // (tmux takes no name for the pane it is asked from)
     if pane.is_empty() { return; }
-    if let Some(pid) = mux::pid(pane) { mux::tag(pane, "held", &pid.to_string()); }
+    if let Some(pid) = mux::pid(pane) {
+        // (a label of its own: a mallee from before it compares all of "held". First, or the mark would have the time of an older one)
+        mux::tag(pane, "held_at", &now().to_string());
+        mux::tag(pane, "held", &pid.to_string());
+    }
 }
+
+fn held_at(pane: &str) -> u128 { mux::tagged(pane, "held_at").parse().unwrap_or(0) }
+
+/// Stopped by a person at this time or later (`now`), and sent nothing since. A mark without a time is an older one.
+pub(crate) fn stopped_since(pane: &str, since: u128) -> bool { stopped(pane) && held_at(pane) >= since }
 
 /// Whether a person stopped the agent that is there now, and sent it nothing since.
 fn stopped(pane: &str) -> bool {
     let by = mux::tagged(pane, "held");
     !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
 }
+
+/// The agent started again in place of a stopped one is as stopped: what waits still waits for a person.
+pub(crate) fn carry_hold(old: &str, new: &str) { if stopped(old) { hold(new); } }
 
 /// Why nothing goes by itself to an agent.
 enum Hold { Stopped, Limit(String), Failed }
@@ -73,7 +121,12 @@ fn hold_of(pane: &str) -> Option<Hold> {
     if stopped(pane) { return Some(Hold::Stopped); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
-    failed.then_some(Hold::Failed)
+    if !failed { return None; }
+    // in other words than those known, or none: its file says it
+    Some(match usage::refused(&agent, &mux::tagged(pane, "conv")) {
+        Some(usage::Refused::Until(l)) => Hold::Limit(l.resets_at.map_or("It doesn't say until when.".into(), |at| format!("It goes on {}.", crate::readers::clock(at, crate::session::now(), crate::readers::offset)))),
+        _ => Hold::Failed,
+    })
 }
 
 /// Why nothing goes by itself to it, said to a person. Every queue asks here, the terminal's and the browser's.
@@ -87,8 +140,14 @@ pub fn why_held(pane: &str) -> Option<String> {
 
 pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 
-/// A person's message was sent, not only tried.
-pub fn goes_on(pane: &str) { if !pane.is_empty() { mux::untag(pane, "held"); } }
+/// A person's message was sent, not only tried; they sent it at `since` (`now`). A Stop pressed after that, while it was typed,
+/// is of this turn, and holds on.
+pub fn goes_on(pane: &str, since: u128) {
+    if pane.is_empty() || stopped_since(pane, since) { return; }
+    mux::untag(pane, "held");
+    // (pressed between that look and this: its time is written before its mark)
+    if held_at(pane) >= since { hold(pane); }
+}
 
 /// Refused for what passes by itself soon.
 pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
@@ -96,7 +155,7 @@ pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
 /// At work by its hook or by its screen. `p` as it was listed just now.
 pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
 
-fn draws_work(p: &mux::Pane) -> bool {
+pub(crate) fn draws_work(p: &mux::Pane) -> bool {
     let screen = mux::capture(&p.id);
     // (stopped, the call it stopped at still stands above, as if it did that)
     !crate::session::stopped_short(&p.agent, &screen) && crate::session::detail_of(&p.agent, &screen).working
@@ -109,6 +168,11 @@ pub(crate) fn said_to(p: &mux::Pane) -> Act { if works(p) { Act::Steered } else 
 
 fn rests(p: &mux::Pane, own: bool) -> Result<(), String> {
     if sub::state(p) == sub::State::Waiting || works(p) { return Err(BUSY.into()); }
+    no_news(p, own)
+}
+
+/// Nothing was sent to it a moment ago (`own`: by this process neither).
+pub(crate) fn no_news(p: &mux::Pane, own: bool) -> Result<(), String> {
     let news = |m: Mark| (own || m.by != std::process::id()) && m.act != Act::Stopped && m.within(FRESH, now());
     if last(&p.id).is_some_and(news) { Err(JUST.into()) } else { Ok(()) }
 }
@@ -130,7 +194,7 @@ pub(crate) fn why_no_report(pane: &str) -> Option<String> {
 pub(crate) fn may_report(p: &mux::Pane) -> Result<(), String> { why_no_report(&p.id).map_or_else(|| at_rest(p), Err) }
 
 /// Whether the time has come that it named, counted from the turn that was refused: "4:59 PM" said at 2 PM is today's,
-/// whenever that is looked at. One that names no time is over once a person sends something.
+/// whenever that is looked at. Where the words name none, its file does; else it is over once a person sends something.
 // ponytail: typed straight into its window and refused in the very same words, it counts from the refusal before
 fn limit_over(pane: &str, words: &str) -> bool {
     let now = crate::session::now();
@@ -143,7 +207,8 @@ fn limit_over(pane: &str, words: &str) -> bool {
     if kept != seen { mux::tag(pane, "limit_seen", &seen); }
     // (how far this machine is from UTC, which std doesn't say)
     let zone = std::process::Command::new("date").arg("+%z").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    resets(words, &zone, from).is_some_and(|at| now >= at)
+    // ("resets Mon 3pm", or no time at all: its file has it to the second)
+    resets(words, &zone, from).map_or_else(|| usage::refused(&mux::tagged(pane, "agent"), &mux::tagged(pane, "conv")) == Some(usage::Refused::Over), |at| now >= at)
 }
 
 /// When a limit is over by its agent's words ("try again at Dec 26th, 2026 4:59 PM", "resets 4:59pm", "resets Dec 26 at
@@ -363,6 +428,11 @@ pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
         assert_eq!(mux::tagged(pane, "turn"), sign, "{parent}");
     }
     mux::untag(pane, "parent");
+    // the same words are known again, those before the last too, and only from then on
+    for words in ["Paint the  gate", "And the fence"] { went(pane, words); }
+    assert!(went_since(pane, "Paint the gate\n", 60_000) && went_since(pane, "And the fence", 60_000));
+    waits();
+    assert!(!went_since(pane, "And the shed", 60_000) && !went_since(pane, "And the fence", 1) && !went_since(pane, "And the fence", u64::MAX));
     // no hooks: by its screen, for who looks at that
     use sub::State::{Idle, Waiting, Working};
     mux::untag(pane, "state");

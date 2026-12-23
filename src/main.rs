@@ -487,6 +487,18 @@ pub struct DashRow {
 /// How long after a question answered elsewhere (in the browser, on a phone) is gone a key or a click can still be meant for it.
 const CLOSED: Duration = Duration::from_millis(700);
 
+/// This long or longer from one step of its loop to the next, where a quarter second is usual: this window stood still
+/// (suspended, hung, or the computer slept). What it shows is from before, and another question can stand there by now, in the
+/// same words. A slow computer is slow at each step, and adds up to more without that.
+const PAUSE: Duration = Duration::from_secs(1);
+/// A step as long as this always counts. A shorter one doesn't within `AGAIN` of the last that did: over a slow line each drawing
+/// can take a second, and nothing could ever be answered.
+const HUNG: Duration = Duration::from_secs(4);
+const AGAIN: Duration = Duration::from_secs(10);
+/// How long after that its keys can still be meant for the old one, and a new look at the screen may be on its way.
+const AWAKE: Duration = Duration::from_millis(1500);
+pub(crate) const STOOD: &str = "This window stood still for a while. Look, then choose again.";
+
 fn inbox_key(machine: &str, path: &str, pane: &str) -> String {
     format!("{machine}:{path}#{pane}")
 }
@@ -718,6 +730,8 @@ struct Question {
     given: bool,
     /// something was chosen, and then the question changed: nothing goes till something is chosen in this one
     stale: bool,
+    /// it was this window that stood still: the question needn't have changed
+    stood: bool,
     /// an answer to the question before is still on its way: refused, it leaves this one stale
     pending: bool,
     /// its answer came back: a key may have gone all the same, and be read late. None goes till something is chosen, or written, anew
@@ -993,6 +1007,10 @@ struct App {
     address: Option<browser::Address>,
     /// when the question in front went by another's answer
     closed: Option<Instant>,
+    /// when this window went on after it had stood still (`PAUSE`)
+    stood: Option<Instant>,
+    /// its loop's last step (`clocks`)
+    step: (Instant, SystemTime),
     /// when it went, by whoever's answer
     gone: Option<Instant>,
     /// a number was dropped as it came too soon: the Enter behind it is no choice
@@ -1204,6 +1222,8 @@ impl App {
             browser_jobs: Default::default(),
             address: None,
             closed: None,
+            stood: None,
+            step: clocks(),
             gone: None,
             early: false,
             marks: Default::default(),
@@ -1777,6 +1797,7 @@ impl App {
 
     /// A question's option taken for a worktree's agent: here by its pane, on a machine over ssh.
     fn answer_row(&mut self, target: &str, n: u64) -> Result<(), String> {
+        if self.stood_still() { return Err(STOOD.into()); }
         let d = self.details.get(target).ok_or("nothing asks there")?;
         let a = d.asks.as_ref().ok_or("nothing asks there")?;
         let row = self.dash_rows().into_iter().find(|r| r.key == target).ok_or("it is gone")?;
@@ -2276,11 +2297,11 @@ impl App {
             let (a, m) = (self.session.agent.clone(), self.session.model.clone());
             self.session.used(&a, &m);
         } else if agent == self.session.agent {
-            if let Some(m) = model.filter(|m| *m != self.session.model) {
+            if let Some(m) = model.filter(|m| m != self.session.model_to_be()) {
                 self.session.switch_model(&m, None);
             }
         } else {
-            self.session.hand(&agent, model.as_deref(), None);
+            self.hand(&agent, model.as_deref(), None);
         }
     }
 
@@ -2558,11 +2579,14 @@ impl App {
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
             }
+            // (up, but not put in the old one's place: that was spoken to meanwhile)
+            let began = matches!(msg, Msg::Started(Ok(_)));
             let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             // (refused after its question had gone: there is nothing left to finish)
             let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
             let msg = self.session.take(msg);
+            if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
@@ -2808,7 +2832,7 @@ impl App {
         if self.queue_waits_for_you() && !self.unqueue(0) { return; }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
-        if !command && self.session.state.asks.is_some() {
+        if !command && self.session.state.asks.is_some() && !self.session.leaves_limit() {
             // said where the note's place is the question's keys
             return self.question.error = Some("Answer the question before sending another message".into());
         }
@@ -2990,7 +3014,7 @@ impl App {
                     ["help" | "h"] => return self.help = Some(Help::default()),
                     // it ended here: its conversation goes to that one
                     ["agent" | "harness" | "switch", agent, rest @ ..] if self.session.disconnected() => {
-                        return self.session.hand(agent, rest.first().copied(), rest.get(1).copied());
+                        return self.hand(agent, rest.first().copied(), rest.get(1).copied());
                     }
                     ["agent" | "harness" | "switch", agent, rest @ ..] => {
                         self.session.agent = agent.to_string();
@@ -3032,15 +3056,15 @@ impl App {
                 ["own"] => return self.own_screen(),
                 ["help" | "h"] => return self.help = Some(Help::default()),
                 ["agent" | "harness" | "switch", agent, rest @ ..] => {
-                    return self.session.hand(agent, rest.first().copied(), rest.get(1).copied());
+                    return self.hand(agent, rest.first().copied(), rest.get(1).copied());
                 }
                 ["fork", rest @ ..] => return self.session.fork(rest.first().copied(), rest.get(1).copied(), rest.get(2).copied(), None),
                 ["model", model, rest @ ..] => return self.session.switch_model(model, rest.first().copied()),
                 ["effort", effort] => {
-                    let model = if self.session.model.is_empty() {
+                    let model = if self.session.model_to_be().is_empty() {
                         self.session.agents.iter().find(|a| a.name == self.session.agent).map(|a| a.model.clone()).unwrap_or_default()
                     } else {
-                        self.session.model.clone()
+                        self.session.model_to_be().to_string()
                     };
                     if model.is_empty() {
                         return self.session.note = "say a model first: /model <model> <effort>".into();
@@ -3100,6 +3124,9 @@ impl App {
         else if self.is_koala() { "koala" }
         else { &self.session.agent }
     }
+
+    /// Who works or asks in this thread now, by name (`Session::runs`).
+    fn running_name(&self) -> &str { if self.current_sub().is_none() && !self.is_koala() { self.session.runs() } else { self.agent_name() } }
 
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
@@ -3311,22 +3338,46 @@ impl App {
         self.session.dirty = true;
     }
 
-    fn step_tab(&mut self, by: isize) {
+    pub(crate) fn step_tab(&mut self, by: isize) {
         let n = self.session.tabs.len() as isize;
         if n < 2 { return; }
-        let at = self.session.tabs.iter().position(|t| t.pane == self.session.pane()).unwrap_or(0) as isize;
-        self.to_tab((at + by).rem_euclid(n) as usize);
+        // (a sub that ended is no tab any more: from there it goes back to the main agent, never round to another sub)
+        let Some(at) = self.session.tabs.iter().position(|t| t.pane == self.session.in_hand()) else { return self.to_tab(0) };
+        self.to_tab((at as isize + by).rem_euclid(n) as usize);
     }
 
     /// Whether the question in hand takes no yes from here, and then the choice that is its no, where one can be sent. Its
     /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
     pub(crate) fn there(&self) -> Option<Option<u64>> {
         let a = self.session.state.asks.as_ref()?;
-        asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
+        asks::unread(self.session.runs(), a).then(|| asks::no(self.session.runs(), a).filter(|_| a.prompt.is_some()))
     }
+
+    /// At each step of the loop, and before each key. A choice made before it stood still is made anew; words of yours stay.
+    fn goes_on(&mut self) {
+        let (at, clock) = std::mem::replace(&mut self.step, clocks());
+        // (a clock set back says nothing)
+        let still = at.elapsed().max(clock.elapsed().unwrap_or_default());
+        if still < PAUSE || still < HUNG && self.stood.is_some_and(|t| t.elapsed() < AGAIN) { return; }
+        self.stood = Some(Instant::now());
+        self.inbox_pick = None;
+        if self.question.pick.is_some() || self.question.ticks.is_some() { self.choose_anew(); }
+    }
+
+    fn choose_anew(&mut self) {
+        (self.question.pick, self.question.ticks, self.question.stale, self.question.stood) = (None, None, true, true);
+        self.question.error = Some(STOOD.into());
+    }
+
+    /// Whether it stood still till just now: then no answer goes.
+    pub(crate) fn stood_still(&self) -> bool { self.stood.is_some_and(|t| t.elapsed() < AWAKE) }
 
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
+        if self.stood_still() {
+            self.answer_words = None;
+            return self.choose_anew();
+        }
         if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
@@ -3354,7 +3405,7 @@ impl App {
         let (now, mark) = (self.session.state.asks.as_ref(), &self.session.state.moved_on);
         // the same one, drawn anew under another id: it is not gone. (An agy's id is its call's: another is another question,
         // and there the hold on the pane lets a second answer go)
-        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.agent != "agy" || was.prompt == now.prompt));
+        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.runs() != "agy" || was.prompt == now.prompt));
         if anew { return; }
         if let Some(was) = was && asks::by_another(mark) && *mark != self.marks.1 && (*mark != self.marks.0 || asks::marks(mark, was)) {
             self.closed = Some(Instant::now());
@@ -3405,7 +3456,7 @@ impl App {
         }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
-            return self.question.error = Some(CHOOSE_AGAIN.into());
+            return self.question.error = Some(if self.question.stood { STOOD } else { CHOOSE_AGAIN }.into());
         }
         if self.question.met && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_ONE.into());
@@ -3436,7 +3487,7 @@ impl App {
             if self.question.on_plan && self.plan_pick().is_none() {
                 return self.question.error = Some("The plan changed. Pick its line again".into());
             }
-            if self.question.on_plan && mallee::plan::approval(&self.session.agent, a) {
+            if self.question.on_plan && mallee::plan::approval(self.session.runs(), a) {
                 let text = words.text.clone();
                 if let Some(reply) = self.plan_commented(&text) {
                     let sent = self.session.reply_plan(reply);
@@ -3481,10 +3532,17 @@ impl App {
         self.question.error = self.session.question_tab(i).err();
     }
 
-    /// The message box keeps the keys it had as a question came, until the card is given them.
+    /// Another agent picked. The keys an arrow gave the card before are the message box's again (`box_has_keys`).
+    fn hand(&mut self, agent: &str, model: Option<&str>, effort: Option<&str>) {
+        self.question.given = false;
+        self.session.hand(agent, model, effort);
+    }
+
+    /// The message box keeps the keys it had as a question came, until the card is given them. So it does where another agent
+    /// takes over from one at its limit: a message that begins with a number is no choice in that one's menu.
     fn box_has_keys(&self) -> bool {
         let q = &self.question;
-        self.session.state.asks.is_some() && !q.given && !q.sending && q.words.is_none() && (q.typing || !self.input.text.is_empty())
+        self.session.state.asks.is_some() && !q.given && !q.sending && q.words.is_none() && (q.typing || !self.input.text.is_empty() || self.session.leaves_limit())
     }
 
     /// Whether the question answered is the one on the screen; else nothing is sent, and its card says so.
@@ -3621,7 +3679,7 @@ impl App {
             self.session.note = BEHIND.into();
             return false;
         }
-        if self.session.state.asks.is_some() {
+        if self.session.state.asks.is_some() && !self.session.leaves_limit() {
             self.session.note = "Answer the question before sending another message".into();
             return false;
         }
@@ -5045,6 +5103,7 @@ impl App {
 
     /// An option of the question a sub asks (`asked`, its key), sent to the sub itself as `mallee sub answer` does.
     fn answer_sub(&mut self, pane: &str, asked: u64, n: u64) {
+        if self.stood_still() { return self.session.note = STOOD.into(); }
         let now = self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(p, t)| Some((p, t?.question?)));
         self.sub_changed.insert(pane.into(), asked);
         let Some((p, question)) = now.filter(|(_, q)| q.key() == asked) else {
@@ -6536,7 +6595,7 @@ impl App {
             Some(Hit::PlanLine(i)) => {
                 let line = self.plan_lines.borrow().get(i).cloned();
                 self.plan_line = if self.plan_pick() == line.as_deref() { None } else { self.session.plan().map(|p| p.key()).zip(line) };
-                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(&self.session.agent, a)) {
+                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(self.session.runs(), a)) {
                     if self.plan_line.is_some() { self.question.type_words(""); } else { self.question.back(); }
                     self.question.on_plan = self.plan_line.is_some();
                 }
@@ -8400,6 +8459,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let in_tmux = std::env::var_os("TMUX").is_some(); // tmux would take the title for its window's name
     let in_herdr = mux::through_hc();
     let mut looks = mallee::attention::looks();
+    app.step = clocks();
     while !app.quit {
         app.gives_way();
         app.pace();
@@ -8447,7 +8507,10 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
             app.session.dirty = true;
         }
+        // (also where the last round ended before its keys)
+        app.goes_on();
         app.drain();
+        app.goes_on();
         app.page_tick();
         if pages::factory::turn(app) { app.session.dirty = true; }
         if app.picking {
@@ -8617,6 +8680,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             let size = terminal.size().map_err(|e| e.to_string())?;
             terminal.resize(size.into()).map_err(|e| e.to_string())?;
         }
+        app.goes_on();
         if due { terminal.draw(|f| {
             if let Some(t) = &mut app.tabs.typing { t.cursor = None; }
             view::draw(app, f);
@@ -8645,6 +8709,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
             }
         }).map_err(|e| e.to_string())?; }
+        app.goes_on();
         if let Some(text) = copy && let Some(sel) = &mut app.selection {
             if !text.is_empty() {
                 app.session.note = match nav::copy(&text) {
@@ -8742,6 +8807,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         while waiting && taken < 256 && app.switch_to.is_none() && app.pending_projects.is_none() && app.foreground.is_none() {
             taken += 1;
             let mut ev = event::read().map_err(|e| e.to_string())?;
+            app.goes_on();
             if let Term::Paste(text) = &mut ev && text.contains('\r') {
                 *text = text.replace("\r\n", "\n").replace('\r', "\n");
             }
@@ -8873,6 +8939,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     Ok(())
 }
 
+
+/// Now, by the clock that stops while the computer sleeps, and by the one that doesn't.
+fn clocks() -> (Instant, SystemTime) { (Instant::now(), SystemTime::now()) }
 
 /// Whether a sent draft has its turn among these. One with no time is it only where it is known to have come `since`:
 /// with a higher number than that. Else it can't be known, and you choose.
