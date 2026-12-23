@@ -1983,6 +1983,60 @@ mod tests {
         });
     }
 
+    /// Each is told by its own screen. What a key does there is played: only those at work and willing rest after one.
+    #[test]
+    fn the_keys_of_a_stop_go_only_to_agents_at_work_and_who_goes_on_is_named() {
+        apart("the_keys_of_a_stop_go_only_to_agents_at_work_and_who_goes_on_is_named", || {
+            use crate::halt::How;
+            let rule = "─".repeat(40);
+            let working = format!("⏺ Sleeping\r\n✻ Coalescing… (3s)\r\n{rule}\r\n❯ \r\n{rule}\r\n  esc to interrupt\r\n");
+            let resting_now = format!("⏺ Done.\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ manual mode on\r\n");
+            let question = " Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n".to_string();
+            let menu = format!("{rule}\r\n>\r\n{rule}\r\nQuota limit reached  (Google AI Pro)\r\n\r\n> Upgrade your plan\r\n  Wait until quota resets soon\r\n\r\nKeyboard: ↑/↓ Navigate\r\n");
+            const NAMES: [&str; 8] = ["works", "rests", "asks", "deaf", "late", "own", "run", "menu"];
+            let all = NAMES.map(|name| { let p = resting(name, ""); tag(&p.id, "name", name); p });
+            let [works, _, asks, deaf, late, own, run, menu_there] = &all;
+            let draw = |p: &Pane, state: &str, screen: &str| {
+                let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+                std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}")).unwrap();
+                tag(&p.id, "state", state);
+            };
+            for p in [works, deaf, own, run] { draw(p, "busy", &working); }
+            draw(asks, "asks", &question);
+            tag(&run.id, "factory", "r1");
+            tag(&menu_there.id, "agent", "agy");
+            draw(menu_there, "busy", &menu);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let halt = crate::halt::begin(crate::halt::EVERYWHERE).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            // the person writes to this one after the stop
+            crate::acts::goes_on(&own.id, crate::acts::now());
+            let over = std::sync::atomic::AtomicBool::new(false);
+            let stood = std::thread::scope(|s| {
+                // one whose turn begins a second after the stop
+                s.spawn(|| { std::thread::sleep(std::time::Duration::from_secs(1)); draw(late, "busy", &working); });
+                for (p, name) in [(works, "works"), (late, "late")] {
+                    let (draw, over, resting_now) = (&draw, &over, &resting_now);
+                    s.spawn(move || while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                        if !typed(name).is_empty() { return draw(p, "done", resting_now); }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    });
+                }
+                let stood = crate::halt::stop_work(&halt);
+                over.store(true, std::sync::atomic::Ordering::Relaxed);
+                stood
+            });
+            let how = |name: &str| stood.as_ref().unwrap().iter().find(|s| s.name == name).map(|s| s.how.clone());
+            let says = NAMES.map(how);
+            let keys = NAMES.map(|name| typed(name).len());
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(says, [Some(How::Rests), None, Some(How::Asks), Some(How::Works(String::new())), Some(How::Rests), None, Some(How::Step), Some(How::Asks)]);
+            // (works, rests, asks, deaf, late, own, run, menu)
+            assert_eq!((keys[0], keys[4], [keys[1], keys[2], keys[5], keys[6], keys[7]]), (1, 1, [0; 5]), "{keys:?}");
+            assert!((1..=4).contains(&keys[3]), "told more than once, and not at every look: {keys:?}");
+        });
+    }
+
     /// Its box: it shows the words typed there until their Enter.
     fn takes_them(p: &Pane, name: &'static str) {
         let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();

@@ -2,11 +2,12 @@
 //! One file that every mallee reads each time, so that it holds for those that are open, those opened later, and after a
 //! restart. Written before anything is interrupted. What begins something asks `of` (an agent) or `over` (a folder); the
 //! queues and reports ask by `acts::why_held`.
-use crate::{acts, mux};
+use crate::{acts, mux, sub};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// The end of what is said of what waits: `acts::WAITS`, for a person's own words let that one agent go on.
 pub const HELD: &str = "All agents are stopped. Until the stop is lifted, it waits until you send something.";
@@ -122,12 +123,17 @@ pub(crate) fn let_go(pane: &str, since: u128) {
     if all.iter().all(|h| u128::from(h.at) < since) { unmark(pane, &all); }
 }
 
+/// The agents a stop is over, those of a factory run too.
+fn members(halt: &Halt, panes: Vec<mux::Pane>) -> Vec<mux::Pane> {
+    let there = |p: &mux::Pane| halt.place == EVERYWHERE || place(&folder(&p.id)).is_none_or(|of| of == halt.place);
+    panes.into_iter().filter(|p| !p.agent.is_empty() && there(p)).collect()
+}
+
 /// The mark of a Stop on each agent there: a mallee from before this one, still open, holds its queues by that alone.
 /// One that a person stopped for itself keeps its own, for it stays stopped once this is lifted.
 // ponytail: an agent such a mallee starts later has none
 fn mark(halt: &Halt, before: &[Halt]) {
-    for p in mux::all_panes().iter().filter(|p| !p.agent.is_empty() && p.factory.is_empty()) {
-        if halt.place != EVERYWHERE && place(&folder(&p.id)).is_some_and(|of| of != halt.place) { continue; }
+    for p in members(halt, mux::all_panes()).iter().filter(|p| p.factory.is_empty()) {
         if !acts::stopped(&p.id) || ours(&p.id, before) { acts::mark_held(&p.id, halt.at.into()); }
     }
 }
@@ -181,6 +187,89 @@ pub fn lift(place: &str) -> Result<(), String> {
     lifted.retain(|h| h.place == place);
     // (killed before this, an agent stays stopped as by its own Stop: a person's words end that)
     if !lifted.is_empty() { for p in mux::all_panes() { unmark(&p.id, &lifted); } }
+    Ok(())
+}
+
+/// How an agent that was at work, or asked, stands after the stop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Rests,
+    /// a question stands there, which no key of ours may answer: it stays open
+    Asks,
+    /// a factory run's agent, at work on its step: the run waits before the next
+    Step,
+    /// it didn't stop, and why where that is known, else ""
+    Works(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stood {
+    pub pane: String,
+    pub name: String,
+    pub agent: String,
+    pub how: How,
+}
+
+/// How long agents are told to stop, one that starts meanwhile too. Who works on after that is named.
+const WITHIN: Duration = Duration::from_secs(10);
+/// For how long nobody may be at work before it counts as done: one can go on at once with words it was given before.
+const QUIET: Duration = Duration::from_secs(2);
+
+/// Stops the turns of all agents that a stop is over, once it is written down (`begin`). Off the screen's thread.
+// ponytail: an agent that goes on by itself after this, as claude does when a command it left running ends, isn't stopped again:
+// nobody can tell that from words a person typed into its own window. The lists show it at work
+pub fn stop_work(halt: &Halt) -> Result<Vec<Stood>, String> {
+    let began = Instant::now();
+    let (mut worked, mut stood) = (began, BTreeMap::<String, Stood>::new());
+    loop {
+        let over = began.elapsed() >= WITHIN;
+        let panes = members(halt, mux::try_all_panes()?);
+        // (side by side, for one that starts this second is to be seen at once)
+        let looks: Vec<Option<How>> = std::thread::scope(|s| {
+            let looks: Vec<_> = panes.iter().map(|p| s.spawn(move || stands(p, !over))).collect();
+            looks.into_iter().map(|l| l.join().unwrap_or_else(|_| Some(How::Works(String::new())))).collect()
+        });
+        for s in stood.values_mut() { s.how = How::Rests; }
+        for (p, how) in panes.iter().zip(looks) {
+            let Some(how) = how else { continue };
+            if matches!(how, How::Works(_)) { worked = Instant::now(); }
+            stood.insert(p.id.clone(), Stood { pane: p.id.clone(), name: p.actor().into(), agent: p.agent.clone(), how });
+        }
+        if over || worked.elapsed() >= QUIET { return Ok(stood.into_values().collect()); }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// How it stands now, None at rest. At work it is told to stop, if keys may still go (`press`), and looked at again.
+fn stands(p: &mux::Pane, press: bool) -> Option<How> {
+    let state = sub::state(p);
+    if state == sub::State::Waiting { return Some(How::Asks); }
+    let works = state == sub::State::Working || acts::works(p);
+    if !p.factory.is_empty() { return works.then_some(How::Step); }
+    // (a person wrote to it since: it goes on)
+    if !(works || acts::just_sent(&p.id)) || of(&p.id).is_none() { return None; }
+    // agy's menu at its limit
+    if p.stream.is_empty() && mux::may_key(&p.id, &p.agent).is_err() { return Some(How::Asks); }
+    if let Err(why) = mux::reach(&p.id) { return Some(How::Works(why)); }
+    let refused = if press { tell_to_stop(p).err() } else { None };
+    // (refused for what passes, or for a turn that has ended: the next look says)
+    Some(How::Works(refused.filter(|why| why == UNREAD).unwrap_or_default()))
+}
+
+const UNREAD: &str = "Its screen can't be read.";
+
+/// Under the lock that words are typed under, and looked at again there: it can ask by now, or a person have written to it.
+fn tell_to_stop(p: &mux::Pane) -> Result<(), String> {
+    let input = mux::queued_input(&p.id)?;
+    let panes = mux::try_all_panes()?;
+    let live = p.current(&panes)?;
+    if sub::state(live) == sub::State::Waiting || of(&live.id).is_none() { return Ok(()); }
+    if !live.stream.is_empty() { return sub::interrupt(live); }
+    if mux::capture(&live.id).trim().is_empty() { return Err(UNREAD.into()); }
+    acts::stop(&live.id, &live.agent)?;
+    drop(input);
+    if live.agent == "claude" { let live = live.clone(); std::thread::spawn(move || acts::rests_after_stop(&live)); }
     Ok(())
 }
 
