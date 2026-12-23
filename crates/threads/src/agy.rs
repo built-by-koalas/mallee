@@ -295,9 +295,9 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
             continue;
         }
         let Some(file) = transcript(&id) else { continue };
-        let Some((asked, said, turns, model)) = file_head(&file, line) else { continue };
+        let Some((asked, said, turns, model, model_at)) = file_head(&file, line) else { continue };
         let asked = super::named(&title, asked);
-        out.push(Conversation { agent: "agy", id, active: mtime(&file), file, cwd, asked, said, turns, model, ..Default::default() });
+        out.push(Conversation { agent: "agy", id, active: mtime(&file), file, cwd, asked, said, turns, model, model_at, ..Default::default() });
     }
     super::save_kept();
     out
@@ -307,8 +307,8 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
 pub fn pending(id: &str) -> Option<Conversation> {
     if id.is_empty() || id.contains(['/', '.']) || folders().contains_key(id) { return None; }
     let file = transcript(id)?;
-    let (asked, said, turns, model) = file_head(&file, line).unwrap_or_default();
-    Some(Conversation { agent: "agy", id: id.into(), active: mtime(&file), file, asked, said, turns, model, ..Default::default() })
+    let (asked, said, turns, model, model_at) = file_head(&file, line).unwrap_or_default();
+    Some(Conversation { agent: "agy", id: id.into(), active: mtime(&file), file, asked, said, turns, model, model_at, ..Default::default() })
 }
 
 /// The call a conversation waits on, and its place in it: the only one of the last step written, with no word

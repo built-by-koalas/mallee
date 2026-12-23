@@ -519,7 +519,7 @@ pub fn refresh(c: &mut Conversation) {
     let len = meta.len();
     if let Some(head) = super::kept(&c.file.to_string_lossy(), c.active, len)
         .unwrap_or_else(|| fresh_head(&c.file, c.active, len)) {
-        (c.asked, c.said, c.turns, c.model) = head;
+        (c.asked, c.said, c.turns, c.model, c.model_at) = head;
     }
 }
 
@@ -539,7 +539,7 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
     // each transcript: as it was read while unchanged (this run or one before), else read again, those side by side
     let mut todo = Vec::new();
     let mut out = Vec::new();
-    let conv = |path: &std::path::Path, name: String, cwd: String, at: i64, (asked, said, turns, model): super::Head| Conversation { agent: "claude", id: name, active: at, file: path.to_path_buf(), cwd, asked, said, turns, model, ..Default::default() };
+    let conv = |path: &std::path::Path, name: String, cwd: String, at: i64, (asked, said, turns, model, model_at): super::Head| Conversation { agent: "claude", id: name, active: at, file: path.to_path_buf(), cwd, asked, said, turns, model, model_at, ..Default::default() };
     for cwd in cwds {
         for f in dirs_of(cwd).iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()) {
             let path = f.path();

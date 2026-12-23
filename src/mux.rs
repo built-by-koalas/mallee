@@ -45,6 +45,8 @@ pub struct Pane {
     /// the ssh target it was opened on: its machine's name may be another host's since
     pub ssh: String,
     pub since: Option<u64>,
+    /// when `model` was set, in seconds since 1970, where that was after its start
+    pub model_at: i64,
     pub cwd: String,
     pub alive: Option<bool>,
     pub stream: String,
@@ -528,7 +530,7 @@ pub fn try_all_panes() -> Result<Vec<Pane>, String> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "turn", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "turn", "model_at", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -578,7 +580,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 own: l(19),
                 turn: l(20),
                 limit: String::new(),
-                task: l(21),
+                model_at: l(21).parse().unwrap_or(0),
+                task: l(22),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
@@ -595,6 +598,15 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
             Some(pane)
         })
         .collect())
+}
+
+impl Pane {
+    /// When its mark of the model was set: with a switch, else as it started.
+    pub(crate) fn marked_at(&self) -> i64 { self.model_at.max(self.since.map_or(0, |at| at as i64)) }
+
+    /// Whether its mark of the model is newer than the last reply, of this time: what was seen last is true. Of a reply
+    /// whose time isn't known (0) nothing is said.
+    pub(crate) fn marks_after(&self, replied: i64) -> bool { !self.model.is_empty() && replied != 0 && replied <= self.marked_at() }
 }
 
 /// Labels a terminal: its `key` is `value`.
@@ -2654,6 +2666,23 @@ while True:
             assert!(matches!(far, Some(crate::session::NotSwitched::Unsupported(_))), "{far:?}");
             assert!(matches!(streamed, Some(crate::session::NotSwitched::Unsupported(_))), "{streamed:?}");
             assert_eq!(typed, Some((At::Failed, Some(Why::Maybe))));
+        });
+    }
+
+    /// Nothing is marked from a screen that can't be read.
+    #[test]
+    fn an_unread_screen_marks_no_model() {
+        apart("an_unread_screen_marks_no_model", || {
+            let pane = shown("blank", "claude", " ");
+            let t = crate::session::Target { pane: pane.clone(), agent: "claude".into(), ..Default::default() };
+            crate::session::mark_switched(&t, "opus", "");
+            let blank = tagged(&pane, "model");
+            trun(&["respawn-pane", "-k", "-t", &pane, "echo Done.; exec sleep 60"]).unwrap();
+            for _ in 0..250 { if capture(&pane).contains("Done.") { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+            crate::session::mark_switched(&t, "opus", "");
+            let read = tagged(&pane, "model");
+            let _ = trun(&["kill-server"]);
+            assert_eq!((blank.as_str(), read.as_str()), ("", "opus"));
         });
     }
 

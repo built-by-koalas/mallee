@@ -178,7 +178,7 @@ impl Sources {
             {
                 h.asked.clone_from(name);
             }
-            if h.model.is_empty() {
+            if h.model.is_empty() || p.marks_after(h.conv.model_at) {
                 h.model.clone_from(&p.model);
             }
         }

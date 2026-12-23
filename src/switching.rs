@@ -187,6 +187,7 @@ fn takes_place(old: &str, new: &str, s: &Switch, held: bool) -> Result<(), Strin
 /// What an agent runs on, on its pane; and, where it takes another's place, whether the browser did that.
 pub(crate) fn names(new: &str, model: &str, effort: &str, browser: Option<bool>) {
     for (k, v) in [("model", model), ("effort", effort)] { if !v.is_empty() { mux::tag(new, k, v); } }
+    if !model.is_empty() { mux::tag(new, "model_at", &crate::session::now().to_string()); }
     if let Some(browser) = browser { mux::tag(new, "handed", if browser { "browser" } else { "1" }); }
 }
 

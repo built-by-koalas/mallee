@@ -344,7 +344,9 @@ fn attach(s: &mut Session, lease: std::fs::File, p: mux::Pane, t: &Thread) {
     if conv.is_empty() && p.terminal.is_some() { conv.clone_from(&t.head.conv.id); }
     let known = !t.head.conv.file.as_os_str().is_empty() && conv == t.head.conv.id;
     s.agent.clone_from(&p.agent);
+    // (`found` and the turns to come put a later reply's in its place)
     s.model = if p.model.is_empty() { t.head.model.clone() } else { p.model.clone() };
+    s.marked(&p);
     s.effort.clone_from(&p.effort);
     s.phone_lease = Some(lease);
     // its shell as it was compared: read again, a /new since would go unseen
