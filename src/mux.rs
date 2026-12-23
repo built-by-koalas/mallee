@@ -828,12 +828,32 @@ fn stop_by(stop: &[&str], key: impl Fn(&str) -> Result<(), String>, works: impl 
 }
 
 /// The agent's next mode, by shift+tab: the mode its screen says once it has changed. A second press before
-/// a slow screen catches up would go past it.
+/// a slow screen catches up would go past it. `NO_MODE`: no key went.
+// ponytail: a question drawn between this look and the key, some ms, still gets it
 pub(crate) fn next_mode(pane: &str, agent: &str) -> Result<Option<String>, String> {
     let mode = || crate::live::mode(agent, &capture(pane));
-    let was = mode();
+    let was = Some(mode_said(agent, &capture(pane)).ok_or(NO_MODE)?);
     keys(pane, &["BTab"])?;
     Ok(moved(&was, mode, || std::thread::sleep(std::time::Duration::from_millis(100))))
+}
+
+pub(crate) const NO_MODE: &str = "The agent asks something, or its screen shows no mode. No key was pressed.";
+
+/// The mode a screen says, where shift+tab only changes that: on claude's question about an edit, and on its plan, it says yes to
+/// all edits. A question stands in place of the mode, so one that mallee doesn't know gets no key either.
+fn mode_said(agent: &str, screen: &str) -> Option<String> {
+    crate::live::mode(agent, screen).filter(|_| !crate::asks::may_ask(agent, screen))
+}
+
+#[test]
+fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
+    let rule = "─".repeat(80);
+    let rests = |foot: &str| format!("⏺ Done.\n{rule}\n❯ \n{rule}\n  {foot}\n");
+    assert_eq!(mode_said("claude", &rests("⏸ plan mode on (shift+tab to cycle)")).as_deref(), Some("plan"));
+    let asks = format!("{rule}\n Edit file\n\n   till.ts\n\n Do you want to make this edit to till.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No\n\n Esc to cancel\n");
+    for screen in ["", &rests("? for shortcuts"), &asks, " Some new question of claude's\n   Yes, to everything (shift+tab)\n"] {
+        assert_eq!(mode_said("claude", screen), None, "{screen}");
+    }
 }
 
 /// What `now` says once it is something else than `was`; what it says after 3 s if it never is.
