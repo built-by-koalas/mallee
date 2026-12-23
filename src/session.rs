@@ -3079,9 +3079,9 @@ impl Session {
         let had = !self.target().conversation.is_empty() && self.cleared_from.is_none();
         self.cleared_from = None;
         if !head.model.is_empty() {
-            self.model = head.model.clone();
+            self.runs_on().0.clone_from(&head.model);
         }
-        let (agent, model) = (self.agent.clone(), self.model.clone());
+        let (agent, model) = (self.runs().to_string(), self.runs_on().0.clone());
         self.used(&agent, &model);
         if had {
             self.band(self.agent.clone(), "a new conversation");
@@ -3096,7 +3096,7 @@ impl Session {
         // (its pane is labelled with it already, by poll that found it)
         // taken up afresh (mallee started again, or joined it): what came before a handoff it began with is
         // read back by the follower, after its own turns, each agent's with the band it changed hands on
-        let earlier_of = self.before.is_empty().then(|| (self.agent.clone(), self.root.to_string_lossy().into_owned()));
+        let earlier_of = self.before.is_empty().then(|| (self.runs().to_string(), self.root.to_string_lossy().into_owned()));
         self.named.clear();
         self.follower = Some(follow(epoch, head.conv.clone(), earlier_of, self.tx.clone(), self.preview));
         self.conv = Some(head.conv);
