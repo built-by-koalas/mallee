@@ -29,7 +29,8 @@ impl Lab {
 #[test]
 fn a_key_in_the_persons_status_line_is_in_no_command_line() {
     let temp = tempfile::Builder::new().prefix("mallee-line-").tempdir_in("/tmp").unwrap();
-    let lab = Lab { home: temp.path().canonicalize().unwrap(), _temp: temp };
+    // (a home can have such a name too)
+    let lab = Lab { home: temp.path().canonicalize().unwrap().join("it's home"), _temp: temp };
     for d in ["bin", "shop", ".claude", ".config/mallee"] { std::fs::create_dir_all(lab.home.join(d)).unwrap(); }
     std::fs::write(lab.home.join(".config/mallee/hooks-off"), "").unwrap();
     let claude = lab.home.join("bin/claude");
@@ -50,7 +51,8 @@ fn a_key_in_the_persons_status_line_is_in_no_command_line() {
     let file = PathBuf::from(args.lines().skip_while(|a| *a != "--settings").nth(1).expect(&args));
     let seen = [ps.stdout, panes.stdout].map(|o| String::from_utf8_lossy(&o).into_owned());
     // (not looked past: the file's name is there, the key isn't)
-    for s in &seen { assert!(s.contains(file.to_str().unwrap()), "{s}"); }
+    let name = file.file_name().unwrap().to_str().unwrap();
+    for s in &seen { assert!(s.contains(name), "{s}"); }
     assert!(!args.contains(KEY) && seen.iter().all(|s| !s.contains(KEY)));
     // it is in the file, which is the person's alone; and their own is as it was
     let line: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 const LIST: &str = "status-line";
 const DIR: &str = "claude-line";
-/// Longer than a claude is left running.
+/// Not started in that folder for so long: its file goes.
 const OLD: Duration = Duration::from_secs(30 * 86_400);
 
 /// On unless turned off.
@@ -23,7 +23,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         [] => {
             let mut given = vec![];
             let _ = std::io::stdin().lock().read_to_end(&mut given);
-            // the person's own first: it waits for nothing of ours. (It may read nothing: that is no fault)
+            // the person's own first, though one that reads to the end waits for the small file kept below. (It may read
+            // nothing: that is no fault)
             let _ = std::io::stdout().lock().write_all(&given);
             if on() { let _ = mallee_threads::usage::keep_line(&given); }
         }
@@ -52,7 +53,11 @@ fn keep(dir: &Path, whose: &str, settings: &str) -> std::io::Result<PathBuf> {
     // (named by a hash, below: nothing else that lies there is ours. And not by what is in it: a name is seen by all)
     let ours = |f: &std::fs::DirEntry| f.file_name().to_str().is_some_and(|n| n.starts_with(".line-") || n.strip_suffix(".json").is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit())));
     let old = |f: &std::fs::DirEntry| f.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|t| t > OLD);
-    for f in std::fs::read_dir(dir)?.flatten().filter(|f| ours(f) && old(f)) { let _ = std::fs::remove_file(f.path()); }
+    let done: Vec<_> = std::fs::read_dir(dir)?.flatten().filter(|f| ours(f) && old(f)).collect();
+    // a claude can run for longer still: its file stands in its arguments. Those that can't be read clear nothing away
+    if !done.is_empty() && let Some(running) = running() {
+        for f in done.iter().filter(|f| !running.contains(&*f.file_name().to_string_lossy())) { let _ = std::fs::remove_file(f.path()); }
+    }
     let name = crate::hex(&Sha256::digest(whose));
     // whole, then in its place. (0600: tempfile's own)
     let mut tmp = tempfile::Builder::new().prefix(".line-").tempfile_in(dir)?;
@@ -60,6 +65,12 @@ fn keep(dir: &Path, whose: &str, settings: &str) -> std::io::Result<PathBuf> {
     let file = dir.join(name + ".json");
     tmp.persist(&file).map_err(|e| e.error)?;
     Ok(file)
+}
+
+/// The arguments of all that runs here.
+fn running() -> Option<String> {
+    let out = std::process::Command::new("ps").args(["-A", "-ww", "-o", "args="]).stdin(std::process::Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>, keep: impl FnOnce(&str) -> std::io::Result<PathBuf>) -> Vec<String> {
@@ -74,7 +85,9 @@ fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>, keep: impl FnOnc
 }
 
 /// The person's own status line, where claude would take it from: the folder's local settings, the folder's, then theirs.
-/// Nothing else is taken from these files.
+/// Nothing else is taken from these files. A folder's own runs no sooner than without mallee: "Until you accept the workspace
+/// trust dialog, the status line stays blank", wherever it comes from.
+/// https://code.claude.com/docs/en/statusline#workspace-trust-required
 // ponytail: read as claude starts; one changed after that shows at the next start
 fn own(cwd: &Path, user: Option<&Path>) -> Option<Value> {
     let project = cwd.join(".claude");
@@ -121,7 +134,12 @@ mod tests {
         std::fs::write(dir.path().join("mine.json"), "").unwrap();
         let long_ago = std::time::SystemTime::now() - OLD - Duration::from_secs(60);
         for f in [first.clone(), dir.path().join("mine.json")] { std::fs::File::options().write(true).open(f).unwrap().set_modified(long_ago).unwrap(); }
+        // (but not while a program that was given it runs)
+        let mut runs = std::process::Command::new("sh").args(["-c", "sleep 60; :"]).arg(&first).spawn().unwrap();
         let second = keep(dir.path(), "/src/bakery", "three").unwrap();
+        let stays = first.exists();
+        let _ = (runs.kill(), runs.wait());
+        assert!(stays && second == keep(dir.path(), "/src/bakery", "three").unwrap());
         assert!(!first.exists() && second.exists());
         assert_eq!(there(), { let mut n = vec!["mine.json".to_string(), second.file_name().unwrap().to_str().unwrap().into()]; n.sort(); n });
     }
