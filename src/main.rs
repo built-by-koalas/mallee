@@ -2893,6 +2893,8 @@ impl App {
                         }
                     }
                     Msg::SendFailed(e, _) if *e == epoch => self.return_draft(),
+                    // the one it is handed over from goes as its place is taken: `HandedOn` tells what came of these words
+                    Msg::Ended(e, _) if *e == epoch && self.session.starting.as_ref().is_some_and(|s| s.replaces.is_some() && s.words.is_some()) => {}
                     // held for an agent that was starting, it was never said to it
                     Msg::Ended(e, _) if *e == epoch && self.session.first.is_some() => self.return_draft(),
                     // typed to one that is gone: it has it or not, and you choose
