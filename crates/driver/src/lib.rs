@@ -1,5 +1,5 @@
 //! mallee-driver: starts and drives coding agents (claude, codex, pi, opencode, agy, grok), for
-//! mallee, mallee, and anything else that runs them. Nothing here knows where an agent's screen is
+//! mallee and anything else that runs them. Nothing here knows where an agent's screen is
 //! (tmux, Herdr, a pane of its own): what runs it gives this the screen and types what this says.
 //!
 //!   agents    each agent's command line: model, effort, a conversation taken up, its models

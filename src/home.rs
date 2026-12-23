@@ -902,7 +902,7 @@ mod tests {
     fn a_thread_too_old_for_the_list_is_there_to_open_and_counted() {
         let s = sources(vec![]);
         let all = || (0..130).map(|n| saved(&format!("c{n}"), if n < 70 { "/src/shop" } else { "/src/shop.cart" }, 1000 - n)).collect::<Vec<_>>();
-        assert_eq!(s.heads(all(), 0).len(), 120, "the terminal's and the desktop's");
+        assert_eq!(s.heads(all(), 0).len(), 120);
         let mut home = Home::new("/x".into());
         (home.watched, home.read) = (true, true);
         home.threads = threads(&s, s.every_head(all(), 0), "MacBook", None, 2000, &mut Seen::default(), |_, _| Default::default());
