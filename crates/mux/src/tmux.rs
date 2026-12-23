@@ -836,19 +836,6 @@ pub fn paste(pane: &str, text: &str) -> Result<(), String> {
     run(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane]).map(|_| ()).map_err(|e| format!("paste to {pane}: {e}"))
 }
 
-/// Types text into a pane of the session, Enter after it when `enter`; a pane no longer the
-/// session's is refused, its id may have gone to something else.
-pub fn answer(session: &str, pane: &str, text: &str, enter: bool) -> Result<(), String> {
-    if run(&["display-message", "-p", "-t", pane, "#{session_name}"]).map(|o| o.trim().to_string()).as_deref() != Ok(session) {
-        return Err(format!("{session}: the pane that signalled is gone"));
-    }
-    press(pane, text)?;
-    if enter {
-        keys(pane, &["Enter"])?;
-    }
-    Ok(())
-}
-
 /// Starts this Mac's tmux server through launchd when none runs, before a session is started in
 /// it: macOS ends what an app started when the app quits, so a server started under mallee.app would
 /// take every session with it. One launchd started is no app's; the job is removed once the server

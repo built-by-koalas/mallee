@@ -698,16 +698,6 @@ impl Mux {
         }
     }
 
-    /// Types text into a pane of the session, Enter after when `enter`; a pane no longer the
-    /// session's is refused (its id may have gone to something else).
-    pub fn answer(self, session: &str, pane: &str, text: &str, enter: bool) -> Result<(), String> {
-        match self {
-            Mux::Tmux => tmux::answer(session, pane, text, enter),
-            Mux::Hc => Herdr::here().answer(session, pane, text, enter),
-            Mux::Kitty | Mux::Ghostty | Mux::Rex => Err(self.cannot("answer")),
-        }
-    }
-
     /// mallee's look on the session and its windows, `right` its status line's right (see
     /// `tmux::quiet_status`); Herdr's app draws its own.
     pub fn style(self, session: &str, right: &str) -> Result<(), String> {
