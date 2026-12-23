@@ -18,7 +18,7 @@ async function open(path) {
   return page;
 }
 const box = (p) => p.getByRole("textbox");
-const stop = (p) => p.getByRole("button", { name: /^Stop/ });
+const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
 const project = (p) => p.getByLabel("Project").evaluate((e) => e.selectedOptions[0].textContent);
@@ -528,7 +528,7 @@ const rules = {
   },
   async "a new thread begins at a quick Enter, and no project that isn't there is taken for another"() {
     let p = await open("/new/shop?sample=shop");
-    await p.getByLabel("Agent").waitFor();
+    await p.getByLabel("Agent", { exact: true }).waitFor();
     await box(p).fill("Paint the door");
     await p.keyboard.press("Enter");
     await p.waitForURL(/\/t\/new/);
@@ -542,7 +542,7 @@ const rules = {
   },
   async "a start nobody knows of stays in its own project"() {
     const p = await open("/new/garden?sample=lostStart");
-    await p.getByLabel("Agent").waitFor();
+    await p.getByLabel("Agent", { exact: true }).waitFor();
     await box(p).fill("Weed it");
     await p.keyboard.press("Enter");
     await p.getByText(/Nobody knows yet/).waitFor();
