@@ -256,7 +256,7 @@ const rules = {
       const p = await open(`/t/window?sample=${kind}`);
       await box(p).fill("And put it at the top right.");
       await p.getByRole("heading", { name: title }).waitFor();
-      await p.getByRole("region", { name: "Not sent" }).getByText("And put it at the top right.").waitFor();
+      await p.getByRole("region", { name: "Not sent from this window" }).getByText("And put it at the top right.").waitFor();
       await p.getByRole("button", { name: "Copy the words" }).waitFor();
       assert.equal(await p.evaluate(() => document.activeElement.textContent), title, "the keyboard goes on at what came");
       assert.ok(await p.locator(".sheet, .gone").getByText(way, { exact: true }).isVisible());

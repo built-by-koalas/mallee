@@ -298,6 +298,8 @@ export interface Sent {
   through?: number;
   /** surely not sent, and why. The same key tries it again */
   failed?: string;
+  /** a "Go on", with the `goes_on` it was sent with: nobody wrote these words. Missing too on one that mallee kept before it noted this */
+  from?: string;
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
@@ -318,17 +320,22 @@ export interface Calls {
    * `through`: turns up to this number were there before.
    *  With `text`, before any of it is typed and in one write: `draft` is what is left in the box, `done` leave `sent`, and
    *  these words are in it under their key, with `seen`. `n` counts say, queue, draft and start of this stream, from 1:
-   *  overtaken by a later one to the same thread, it leaves the draft as it is. Its key again: tried again only where `sent` has it as `failed`.
+   *  overtaken by a later one to the same thread, it leaves the draft as it is.
+   *  `over` as in `draft`, with the texts that still had these words in them: another window's words stay in the box.
+   *  Its key again: tried again only where `sent` has it as `failed`.
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
    *  One goes from each, whichever window says it, and none once something newer was said: else `went_on` */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; seen?: number; done?: string[]; n?: number; goes_on?: string } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
    *  is answered. `mine`: keys of say, queue or start (with "new") from a window that is gone and never heard an answer.
-   *  `never`: those of them that were not used, and never will be: surely not sent */
-  kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[] } };
+   *  `never`: those of them that were not used, and never will be: surely not sent. `doubt`: those of which nobody can know,
+   *  as the file with them could not be read, and whose words mallee doesn't have: the page shows its own as "may have been sent".
+   *  `lost`: a mark, another one each time the thread's file could not be read and was begun anew. Is it another than this window
+   *  was told before (none counts too), what it had saved is gone from mallee: it keeps its box and saves it */
+  kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[]; doubt?: string[]; lost?: string } };
   /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough. In the same write `done` leave
    *  `sent` and `unqueue` leave the queue. Refused as `changed`, with nothing written: overtaken by a later one (`n`), another
    *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`. With `over` one that is gone or
@@ -337,13 +344,13 @@ export interface Calls {
    *  with no answer. Is it none of these by now, another window wrote, and the two are joined: then `draft` is what is kept.
    *  Without `over` it is written over.
    *  `left`: only in the last save of a window that closes: the words of each say, queue or start to this thread that has no
-   *  answer yet, in their order. Those that didn't arrive are put before `text`, and never go: a later `kept` has their keys as
-   *  `never`, and their words in `draft`. One to `unqueue` with no answer is named by its id: it still waits, or was
+   *  answer yet, in their order. Those that didn't arrive are put before `text`, and so are
+   *  those another window put back into the box since. The first never go: a later `kept` has their keys as `never`, and their words in `draft`. One to `unqueue` with no answer is named by its id: it still waits, or was
    *  taken back and its words are in `sent`, as doubtful. Not a `say` with `queued`, whose words still wait, nor one whose `done` names the same words */
   draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; anyway?: true; over?: string[]; n?: number }; result: true | { draft: string } };
   /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
-   *  Its `key` is its id. `draft`: what is left in the box, in the same write; `n` as in `say` */
-  queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; n?: number }; result: { id: string } };
+   *  Its `key` is its id. `draft`: what is left in the box, in the same write; `over` and `n` as in `say` */
+  queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; over?: string[]; n?: number }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. */
