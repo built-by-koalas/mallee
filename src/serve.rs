@@ -508,7 +508,8 @@ pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String,
     let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
     if !model.is_empty() && !agent.models.iter().any(|m| m.id == model) { return Err("Choose a listed model.".into()); }
     if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
-    let started = crate::models::may_start(&name, &model, false)?;
+    let last = crate::session::last_chosen().filter(|(a, m)| a == &name && !m.is_empty()).map(|(_, m)| m);
+    let started = crate::models::may_start_person(&name, &model, last.as_deref())?;
     Ok((name.into(), started.model, effort.into()))
 }
 

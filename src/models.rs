@@ -281,6 +281,87 @@ pub fn may_start_in(
     Ok(Started { model: resolved, rule, checked })
 }
 
+/// Whether starting `agent` with no model named (or `grok:default` when no single default model
+/// is known) is blocked by a `"never"` rule (Rule 10).
+/// - `None`: allowed (no `"never"` hits any model in `list`, or a known default is allowed, or
+///   `list` is empty and no `"never"` rule specifically targets `agent`).
+/// - `Some(usable)`: refused, returning usable non-`"never"` model ids from `list`.
+pub fn unnamed_blocked(rules: &[Rule], agent: &str, list: &[crate::agents::Model]) -> Option<Vec<String>> {
+    if list.is_empty() {
+        let targeted = rules.iter().any(|r| r.is_never() && r.agent != "*" && glob_match(&r.agent, agent));
+        return targeted.then(Vec::new);
+    }
+    if let Some(def) = list.iter().find(|m| m.default && m.id != "default")
+        && allow_model_with(rules, agent, &def.id, &def.label).is_ok()
+    {
+        return None;
+    }
+    let any_never = list.iter().any(|m| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &m.id, &m.label)));
+    if !any_never {
+        return None;
+    }
+    let usable: Vec<String> = list
+        .iter()
+        .filter(|m| m.id != "default" && !rules.iter().any(|r| r.is_never() && r.matches_model(agent, &m.id, &m.label)))
+        .map(|m| m.id.clone())
+        .collect();
+    Some(usable)
+}
+
+/// Formats the Rule 10 refusal listing usable models (at most `SHORT_LIMIT`).
+pub fn name_model_err(agent: &str, usable: &[String]) -> String {
+    if usable.is_empty() {
+        return format!("Name a model for {agent} (mallee agents {agent}).");
+    }
+    let shown: Vec<&str> = usable.iter().take(SHORT_LIMIT).map(String::as_str).collect();
+    if usable.len() > SHORT_LIMIT {
+        format!("Name a model for {agent}: one of {} (more: mallee agents {agent}).", shown.join(", "))
+    } else {
+        format!("Name a model for {agent}: one of {}.", shown.join(", "))
+    }
+}
+
+/// Checks a PERSON's start/switch with no model named (Rule 10): uses `last_used` if allowed,
+/// otherwise refuses with `"Name a model for <agent>..."`.
+pub fn may_start_unnamed_person_in(
+    rules: &[Rule],
+    agent: &str,
+    list: &[crate::agents::Model],
+    last_used: Option<&str>,
+) -> Result<Started, String> {
+    let Some(usable) = unnamed_blocked(rules, agent, list) else {
+        return Ok(Started { model: String::new(), rule: None, checked: true });
+    };
+    if let Some(prev) = last_used.filter(|m| !m.is_empty())
+        && let Ok(started) = may_start_in(rules, agent, prev, list, false)
+    {
+        return Ok(started);
+    }
+    Err(name_model_err(agent, &usable))
+}
+
+/// Checks a PERSON's start/switch (home, New thread, hand-over, koala, fork to another agent).
+pub fn may_start_person(agent: &str, model: &str, last_used: Option<&str>) -> Result<Started, String> {
+    let rules = load()?;
+    let list = crate::agents::models_for(agent);
+    if model.is_empty() || (agent == "grok" && model == "default") {
+        may_start_unnamed_person_in(&rules, agent, &list, last_used)
+    } else {
+        may_start_in(&rules, agent, model, &list, false)
+    }
+}
+
+/// Checks an AGENT's or FILE's start (`sub start`, review pass, factory) with Rule 10.
+pub fn may_start_agent_in(rules: &[Rule], agent: &str, model: &str, list: &[crate::agents::Model]) -> Result<Started, String> {
+    if model.is_empty() || (agent == "grok" && model == "default") {
+        if let Some(usable) = unnamed_blocked(rules, agent, list) {
+            return Err(name_model_err(agent, &usable));
+        }
+        return Ok(Started { model: String::new(), rule: None, checked: true });
+    }
+    may_start_in(rules, agent, model, list, false)
+}
+
 /// THE question before any start or switch: resolves the model name against the agent's own list
 /// and enforces `"never"` rules from `~/.config/mallee/models.toml`.
 pub fn may_start(agent: &str, model: &str, anyway: bool) -> Result<Started, String> {
@@ -684,6 +765,65 @@ mod tests {
         assert!(check_slash_model("claude", "look at /model fable").is_ok());
         // recap respects haiku never rule without running claude.
         assert!(crate::recap::write_text(crate::recap::Kind::Whole, "shop text".into()).is_none());
+        // Rule 10: unnamed start on claude with no remembered model refuses with "Name a model" and sends SendFailed.
+        let (mut s, rx) = make("claude", "");
+        s.start(Some("shop words"));
+        assert!(s.note.starts_with("Name a model for claude"), "{}", s.note);
+        assert!(matches!(rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.starts_with("Name a model for claude")));
+        // Rule 10: fork with same agent keeps the thread's own model (sonnet).
+        let (mut s, _) = make("claude", "sonnet");
+        s.fork(None, None, None, None);
+        assert!(s.hand_next.is_some() && !s.note.contains("Name a model"), "{}", s.note);
+    }
+
+    #[test]
+    fn rule_10_unnamed_starts_and_agent_defaults() {
+        use crate::agents::Model;
+        let claude = [
+            Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+            Model { id: "sonnet".into(), label: "Sonnet".into(), ..Model::default() },
+            Model { id: "haiku".into(), label: "Haiku".into(), ..Model::default() },
+            Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+        ];
+        let codex = [
+            Model { id: "gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() },
+            Model { id: "gpt-6.2-sol".into(), label: "GPT-6.2 Sol".into(), ..Model::default() },
+        ];
+        let grok_def = [
+            Model { id: "grok-4.7".into(), label: "Grok 4.7".into(), default: true, ..Model::default() },
+            Model { id: "grok-fable".into(), label: "Grok Fable".into(), ..Model::default() },
+        ];
+        let grok_plain = [
+            Model { id: "default".into(), label: "default".into(), ..Model::default() },
+            Model { id: "grok-x".into(), label: "Grok X".into(), ..Model::default() },
+            Model { id: "grok-y".into(), label: "Grok Y".into(), ..Model::default() },
+        ];
+        let fable_star = parse_rules(r#""*:*fable*" = "never""#).unwrap();
+        let grok_rule = parse_rules(r#""grok:grok-x" = "never""#).unwrap();
+        // 1. Refused only when a never fits a model in the agent's list, or list is unknown and rule targets that agent.
+        assert_eq!(unnamed_blocked(&fable_star, "codex", &codex), None);
+        assert_eq!(unnamed_blocked(&fable_star, "claude", &claude), Some(vec!["opus".into(), "sonnet".into(), "haiku".into()]));
+        assert_eq!(unnamed_blocked(&fable_star, "codex", &[]), None);
+        assert_eq!(unnamed_blocked(&grok_rule, "grok", &[]), Some(vec![]));
+        // Known allowed default (grok's `*`) counts as named.
+        assert_eq!(unnamed_blocked(&fable_star, "grok", &grok_def), None);
+        // 2. Person start uses last used model if allowed, else refuses with usable names.
+        assert_eq!(may_start_unnamed_person_in(&fable_star, "claude", &claude, Some("opus")).unwrap().model, "opus");
+        assert!(may_start_unnamed_person_in(&fable_star, "claude", &claude, Some("fable")).is_err());
+        assert_eq!(
+            may_start_unnamed_person_in(&fable_star, "claude", &claude, None),
+            Err("Name a model for claude: one of opus, sonnet, haiku.".into())
+        );
+        // 3. Agent/file start refuses with usable names; grok:default treated as unnamed.
+        assert_eq!(
+            may_start_agent_in(&fable_star, "claude", "", &claude),
+            Err("Name a model for claude: one of opus, sonnet, haiku.".into())
+        );
+        assert!(may_start_agent_in(&fable_star, "codex", "", &codex).is_ok());
+        assert_eq!(
+            may_start_agent_in(&grok_rule, "grok", "default", &grok_plain),
+            Err("Name a model for grok: one of grok-y.".into())
+        );
     }
 
     #[test]

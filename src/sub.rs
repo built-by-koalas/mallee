@@ -976,15 +976,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                         let rules = &rules;
                         sc.spawn(move || {
                             let (a, m) = n.split_once(':').unwrap_or((n, ""));
-                            if m.is_empty() {
-                                if crate::models::agent_has_never(rules, a) {
-                                    return Err(format!("mallee sub start: {a} has a \"never\" rule in models.toml; name a model with {a}:<model> (mallee agents {a})"));
-                                }
-                                Ok(())
-                            } else {
-                                let list = crate::agents::models_for(a);
-                                crate::models::may_start_in(rules, a, m, &list, false).map(|_| ()).map_err(|e| format!("mallee sub start: {e}"))
-                            }
+                            let list = crate::agents::models_for(a);
+                            crate::models::may_start_agent_in(rules, a, m, &list).map(|_| ()).map_err(|e| format!("mallee sub start: {e}"))
                         })
                     })
                     .collect();
@@ -1099,15 +1092,11 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     crate::trace("sub args");
     let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
-    if model.is_empty() {
-        if crate::models::agent_has_never(&rules, agent) {
-            return Err(format!("mallee sub start: {agent} has a \"never\" rule in models.toml; name a model with --model (mallee agents {agent})"));
-        }
-    } else {
-        let named = model.clone();
-        let list = crate::agents::models_for(agent);
-        let started = crate::models::may_start_in(&rules, agent, &model, &list, false).map_err(|e| format!("mallee sub start: {e}"))?;
-        model = started.model;
+    let named = model.clone();
+    let list = crate::agents::models_for(agent);
+    let started = crate::models::may_start_agent_in(&rules, agent, &model, &list).map_err(|e| format!("mallee sub start: {e}"))?;
+    model = started.model;
+    if !model.is_empty() {
         if !started.checked {
             let _ = writeln!(out, "{agent}: {model} (not checked)");
         } else if model != named {

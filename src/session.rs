@@ -2751,12 +2751,29 @@ impl Session {
     pub fn target(&self) -> Target {
         self.target.lock().unwrap().clone()
     }
+    fn last_model_for(&self, agent: &str) -> Option<String> {
+        self.recent
+            .iter()
+            .rev()
+            .find(|(a, m)| a == agent && !m.is_empty())
+            .map(|(_, m)| m.clone())
+            .or_else(|| last_chosen().filter(|(a, m)| a == agent && !m.is_empty()).map(|(_, m)| m))
+    }
+
     /// A replacement helper starts in the old helper's checkout, even from koala's tab.
-    fn launch_next(&mut self, start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
-        if let Err(e) = crate::models::may_start(&start.agent, &start.model, false) {
-            self.note = e.clone();
-            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
-            return;
+    fn launch_next(&mut self, mut start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
+        let last = self.last_model_for(&start.agent);
+        match crate::models::may_start_person(&start.agent, &start.model, last.as_deref()) {
+            Ok(started) => {
+                if !started.model.is_empty() {
+                    start.model = started.model;
+                }
+            }
+            Err(e) => {
+                self.note = e.clone();
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+                return;
+            }
         }
         let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
         let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
@@ -2831,7 +2848,8 @@ impl Session {
         let same = to == was_agent;
         let model = model.map(String::from).unwrap_or_else(|| if same { was_model.clone() } else { String::new() });
         let effort = effort.map(String::from).unwrap_or_else(|| if same { was_effort.clone() } else { String::new() });
-        let model = match crate::models::may_start(&to, &model, false) {
+        let last = self.last_model_for(&to);
+        let model = match crate::models::may_start_person(&to, &model, last.as_deref()) {
             Ok(started) => started.model,
             Err(e) => return self.note = e,
         };
@@ -2941,7 +2959,8 @@ impl Session {
             return self.note = format!("{} is at work: esc stops it, then switch", self.agent);
         }
         if let Some(s) = &self.starting { return self.note = format!("{} is starting: switch once it runs", s.agent); }
-        let model = match crate::models::may_start(agent, model.unwrap_or(""), false) {
+        let last = self.last_model_for(agent);
+        let model = match crate::models::may_start_person(agent, model.unwrap_or(""), last.as_deref()) {
             Ok(started) => (!started.model.is_empty()).then_some(started.model),
             Err(e) => return self.note = e,
         };
@@ -3243,7 +3262,8 @@ impl Session {
     /// The first thing said on the home starts the agent, told it once it
     /// is ready; what you said is on screen at once.
     pub fn start(&mut self, text: Option<&str>) {
-        match crate::models::may_start(&self.agent, &self.model, false) {
+        let last = self.last_model_for(&self.agent);
+        match crate::models::may_start_person(&self.agent, &self.model, last.as_deref()) {
             Ok(started) => {
                 if !started.model.is_empty() {
                     self.model = started.model;
@@ -3442,7 +3462,8 @@ impl Session {
 
     /// On the home as mallee opens: the agent started at once, the first message then needs not wait for it.
     pub fn warm_up(&mut self) {
-        if !self.home() || self.agent.is_empty() || self.starting.is_some() || crate::models::may_start(&self.agent, &self.model, false).is_err() {
+        let last = self.last_model_for(&self.agent);
+        if !self.home() || self.agent.is_empty() || self.starting.is_some() || crate::models::may_start_person(&self.agent, &self.model, last.as_deref()).is_err() {
             return;
         }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
@@ -3818,11 +3839,19 @@ impl Session {
     /// What was said after a switch: the conversation written out, the agent
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
-        if let Err(e) = crate::models::may_start(&self.agent, &self.model, false) {
-            self.hand_next = Some(h);
-            self.note = e.clone();
-            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
-            return;
+        let last = self.last_model_for(&self.agent);
+        match crate::models::may_start_person(&self.agent, &self.model, last.as_deref()) {
+            Ok(started) => {
+                if !started.model.is_empty() {
+                    self.model = started.model;
+                }
+            }
+            Err(e) => {
+                self.hand_next = Some(h);
+                self.note = e.clone();
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+                return;
+            }
         }
         let root = self.root.to_string_lossy().to_string();
         let said = h.turns.iter().any(|t| t.kind == "asked" || t.kind == "said");
