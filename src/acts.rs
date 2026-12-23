@@ -98,7 +98,8 @@ enum Stop { Now, Look, Already, Another, Ended }
 
 fn stops(last: Option<&Mark>, works: bool, me: u32, seen: Option<&Mark>, now: u128) -> Stop {
     match last {
-        Some(m) if m.act == Act::Stopped && m.within(FRESH, now) => Stop::Already,
+        // (at work still: slow to stop, or on a turn begun since that no mallee sent. Which, its rest says, or that it works on)
+        Some(m) if m.act == Act::Stopped && m.within(FRESH, now) => if works { Stop::Look } else { Stop::Already },
         Some(m) if m.act == Act::Began && m.by != me && m.within(NEWS, now) && seen != Some(m) => Stop::Another,
         Some(m) if !works && m.act != Act::Stopped && m.within(FRESH, now) => Stop::Look,
         _ if works => Stop::Now,
@@ -164,7 +165,8 @@ mod tests {
         assert_eq!((stop(&mine, false, None, 1500), stop(&mine, true, None, 1500), stop(&mine, false, None, 4000)), (Stop::Look, Stop::Now, Stop::Ended));
         // two stops are one key, unless it works on
         let stopped = mark(1000, 8, Act::Stopped);
-        assert_eq!((stop(&stopped, true, None, 1500), stop(&stopped, true, None, 4000), stop(&stopped, false, None, 4000)), (Stop::Already, Stop::Now, Stop::Ended));
+        assert_eq!((stop(&stopped, true, None, 1500), stop(&stopped, false, None, 1500)), (Stop::Look, Stop::Already));
+        assert_eq!((stop(&stopped, true, None, 4000), stop(&stopped, false, None, 4000)), (Stop::Now, Stop::Ended));
         assert_eq!((stops(None, true, 7, None, 0), stops(None, false, 7, None, 0)), (Stop::Now, Stop::Ended));
     }
 
