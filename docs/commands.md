@@ -23,7 +23,7 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee usage [--days <n>] [--by agent,project,model,day,thread] [--ask] [--json]` | Your plans' limits, and the tokens your agents used here in the last 30 days, or in `--days` (1 to 31), with what they would cost at the makers' public API prices. That is no bill. `--ask` first asks agy, grok and opencode for their limits, which uses your sign-in there |
 | `mallee status-line [on \| off]` | Whether mallee reads claude's limits from its status line, before one is reached. Before you say, only where you have a status line of your own, which shows as it did. A line you change while claude runs shows after its next start |
 
-After a restart of your computer or of tmux, `mallee` asks once in your terminal, before it opens: **These were working. Go on?** It lists the agents that were at work or asking something, and their leads. Only **y** starts them again, on their conversations, asking for leave as before, and nothing is sent to them. Anything else starts nothing, and `mallee sub resume` lists them (for one with no name, give the conversation’s id at the end of its row). An agent that you ended yourself isn’t offered, and neither are agy and grok.
+After a restart of your computer or of tmux, `mallee` asks once in your terminal, before it opens: **These were working. Go on?** It lists the agents that were at work or asking something, and their leads. Only **y** starts them again, on their conversations, in plan mode if they were in it and else asking for leave, also where they didn’t before. Nothing is sent to them. Anything else starts nothing, and `mallee sub resume` lists them (for one with no name, give the conversation’s id at the end of its row). Not offered: an agent that you ended through mallee, one on another machine, a headless one, and agy and grok.
 
 ### Your own prices, and what your plans cost
 
@@ -175,7 +175,7 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
-| `mallee sub close <name> [--with-helpers]` | End a sub but keep its worktree and conversation. It must be at rest, and have no helpers of its own unless you add `--with-helpers`, which closes those too, once all of them are at rest. A sub on another machine, or a headless one, can’t be closed yet |
+| `mallee sub close <name> [--with-helpers]` | End a sub but keep its worktree and conversation. It must be at rest, and have no helpers of its own unless you add `--with-helpers`, which closes those too. All of them must be at rest, or nothing is closed. A sub on another machine, or a headless one, can’t be closed yet |
 | `mallee sub resume [<name>] [--with-helpers]` | Take a closed sub up again on its conversation; without a name, list them. With `--with-helpers`, those closed under it come back too. Nothing is sent to it. An agent sees and resumes only its own |
 | `mallee sub model <agent:model> <name>… \| --all \| --from <agent:model>` | Switch subs of that kind to the model; each keeps its conversation. Where claude then asks "Switch model?", mallee answers yes for you; not while all agents are stopped |
 | `mallee sub pass <from> <to> "<note>"` | Hand one's reply to another |
