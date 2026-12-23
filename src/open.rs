@@ -68,6 +68,15 @@ impl Opened {
         kept
     }
 
+    /// The modes the browser may choose from: where the agent's own screen says which one it is in. codex's doesn't, and what pi
+    /// steps through is how long it thinks.
+    fn modes(&self, s: &Session) -> &'static [(&'static str, &'static str)] {
+        let there = s.target();
+        let own_screen = !there.pane.is_empty() && there.terminal.is_none() && there.opened.as_ref().is_none_or(|p| p.stream.is_empty());
+        if self.t.row.parent.is_some() || self.elsewhere().is_some() || !own_screen || matches!(s.agent.as_str(), "codex" | "pi") { return &[]; }
+        crate::live::modes(&s.agent)
+    }
+
     /// What the session's state says more of a thread off the list.
     pub(crate) fn tell(&self, s: &Session, state: &mut Value) {
         let row = &self.t.row;
@@ -81,6 +90,12 @@ impl Opened {
         }
         state["cwd"] = json!(tilde(folder));
         state["helpers"] = json!(self.helpers);
+        let modes = self.modes(s);
+        if !modes.is_empty() {
+            state["modes"] = modes.iter().map(|(id, does)| json!({"id": id, "does": does, "free": crate::live::free(id)})).collect();
+            let why = if s.state.asks.is_some() { "asks something. Answer that first." } else { "is at work. Its mode can be changed once it rests." };
+            if s.busy || s.state.asks.is_some() { state["mode_why"] = json!(format!("{} {why}", s.agent)); }
+        }
         // (its hook's word comes in the same line as that it no longer works: the list is up to 2 s behind it, and doesn't
         // have every thread. With no hook to go by, at rest or its agent gone, what was last seen of it)
         state["failed"] = json!(if s.hook.is_empty() { row.state == State::Failed } else { sub::State::word(&s.hook) == Some(sub::State::Failed) });
@@ -227,6 +242,34 @@ pub(crate) fn plan_as_read(s: &Session, question: &Value, shown: &Value) -> bool
     read.is_string() && *read == json!(plan_asked(s)) && s.phone_plan().is_some_and(|(plan, ..)| plan.current())
 }
 
+/// So many comments go with one message.
+pub(crate) const COMMENTS: usize = 20;
+
+/// Comments on lines of the plan as one reply: the first is the reply's own, the others follow in its words. All or none.
+fn comments(all: &Value, plan: &str) -> Result<crate::plan::Reply, Refusal> {
+    use crate::plan::{Reply, quote_line, steps};
+    let all = all.as_array().filter(|all| (1..=COMMENTS).contains(&all.len())).ok_or_else(|| format!("Send 1 to {COMMENTS} comments. Nothing was sent."))?;
+    let steps = steps(plan);
+    let read = |c: &Value| -> Result<(String, String), Refusal> {
+        let line = c["line"].as_str().filter(|l| !l.trim().is_empty() && plan.lines().any(|t| t == *l)).ok_or("Choose a line of the plan. Nothing was sent.")?;
+        let step = c["n"].as_u64().map(|n| n as usize);
+        if step.is_some_and(|n| n.checked_sub(1).and_then(|n| steps.get(n)).is_none_or(|(of, _)| *of != line)) { return Err("Choose a line of the plan. Nothing was sent.".into()); }
+        let words = crate::start::words(&json!({"text": c["words"]})).map_err(|e| format!("{} Nothing was sent.", e.said()))?;
+        // (a plan can have the same line twice)
+        let twice = plan.lines().filter(|t| *t == line).count() > 1;
+        Ok((quote_line(line), match step { Some(n) if twice => format!("(step {n}) {words}"), _ => words }))
+    };
+    let mut read = all.iter().map(read).collect::<Result<Vec<_>, _>>()?.into_iter();
+    let (line, mut words) = read.next().ok_or("There is no comment. Nothing was sent.")?;
+    for (line, more) in read { words += &format!("\n\nOn the line {}: {more}", json!(line)); }
+    Ok(Reply::Comment { line, words })
+}
+
+/// Words of several lines as one, for a field that may take only that.
+fn one_line(words: &str) -> String {
+    words.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
 /// The plan of the open thread, as the phone shows it.
 pub(crate) fn plan(s: &Session) -> Result<Value, Refusal> {
     let (plan, text, version) = s.phone_plan().ok_or("This thread has no plan.")?;
@@ -268,6 +311,8 @@ pub(crate) struct Phone {
     begun: Vec<String>,
     /// it was told that a switch left the open thread two agents
     two: bool,
+    /// the open thread is shown in the inbox: its question, not the thread. It isn't read by that
+    glance: bool,
 }
 
 /// To whoever has no such choice: a phone, and the browser for a thread on another machine.
@@ -410,6 +455,7 @@ impl Home {
             "open" => {
                 let Some(thread) = thread.filter(|_| self.watched) else { return Some(Err("Ask for the list of threads first.".into())) };
                 self.drop_opens();
+                self.phone.glance = p["glance"] == true;
                 self.phone.waiting = Some(Waiting { id: id.clone(), thread: thread.into(), until: Instant::now() + WAIT, reads: self.reads });
                 return None; // `tick` answers, before anything of the thread
             }
@@ -433,6 +479,8 @@ impl Home {
             // (from anywhere else it is the session's own, as `hand` is)
             "fork" if self.web => self.may_fork(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
+            // (the terminal's own stream has no thread open)
+            "mode" if thread.is_some() => return self.change_mode(s, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             "commands" | "names" | "here" if self.web => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
@@ -482,9 +530,36 @@ impl Home {
         Ok(())
     }
 
+    /// The mode the browser chose for the open thread's agent. Done beside, and answered then: it can take seconds.
+    fn change_mode(&self, s: &Session, p: &Value, id: &Value) -> Result<(), Refusal> {
+        let to = self.may_mode(s, p)?;
+        let (target, from, tx, id) = (s.target(), p["from"].as_str().unwrap_or("").to_owned(), s.tx.clone(), id.clone());
+        self.phone.work.go(move || {
+            let told = crate::session::change_mode(&target, &from, &to).map_or_else(|no| no.reply(id.clone()), |mode| json!({"id": id, "result": {"mode": mode}}));
+            let _ = tx.send(Msg::Home(News::Answered(told)));
+        });
+        Ok(())
+    }
+
+    fn may_mode(&self, s: &Session, p: &Value) -> Result<String, Refusal> {
+        self.shown_here(s, p, "Change its mode in the terminal.", "A helper's mode is its lead's choice. Change it in the terminal.")?;
+        let modes = s.opened.as_ref().map_or(&[][..], |o| o.modes(s));
+        // (from any it says it is in, also one that can't be chosen here: held to its screen right before the key)
+        let to = modes.iter().find(|(m, _)| p["to"] == **m).map(|(m, _)| (*m).to_owned());
+        let (true, Some(to)) = (p["from"].as_str().is_some_and(|from| !from.is_empty()), to) else { return Err(Refusal::Unsupported("Change its mode in its own terminal.".into())) };
+        if crate::live::free(&to) && p["never_asks"] != true { return Err(Refusal::NotSwitched("never_asks", format!("In {to} {} doesn't ask before all it does.", s.agent))); }
+        Ok(to)
+    }
+
     /// The open thread's agent, where the browser asks for something of it and names it as its window was shown it. Not a helper:
     /// that one is its lead's.
     fn as_shown(&self, s: &Session, p: &Value, elsewhere: &str, helper: &str) -> Result<koala::Target, Refusal> {
+        let target = self.shown_here(s, p, elsewhere, helper)?;
+        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return Err(Refusal::NotSwitched("changed", "It runs on something else by now. Look again.".into())); }
+        Ok(target)
+    }
+
+    fn shown_here(&self, s: &Session, p: &Value, elsewhere: &str, helper: &str) -> Result<koala::Target, Refusal> {
         let no = |why: &str| Err(Refusal::Unsupported(why.into()));
         if !self.web { return no(elsewhere); }
         if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it."); }
@@ -493,7 +568,6 @@ impl Home {
         if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
         if o.starting.is_some() { return Err(Refusal::Busy("Its agent is starting.".into())); }
         if o.t.row.parent.is_some() { return no(helper); }
-        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return Err(Refusal::NotSwitched("changed", "It runs on something else by now. Look again.".into())); }
         Ok(target)
     }
 
@@ -664,7 +738,13 @@ impl Home {
             let Some(last) = last else { return Some(Err(Refusal::Busy("Its conversation isn't read yet. Nothing was sent. Try again in a moment.".into()))) };
             if at.is_empty() || at != last.at { return Some(Err(Refusal::WentOn)); }
         }
-        if method.starts_with("plan-") { return Some(self.reply_plan(s, method, p)); }
+        if method.starts_with("plan-") {
+            return Some(self.may_reply_plan(s, method, p).and_then(|()| self.reply_plan(s, method, p)).map_err(|e| match e {
+                // (a page takes an error without a code for something that may have gone)
+                Refusal::Message(why) if self.web && why.contains("Nothing was sent.") => Refusal::NotSwitched("failed", why),
+                e => e,
+            }));
+        }
         if method == "fix" {
             let through = s.live.keys().next_back().copied().unwrap_or(0);
             return Some(crate::phone_review::fix(o.folder(), p).and_then(|words| {
@@ -693,17 +773,34 @@ impl Home {
         }))
     }
 
+    /// Whether the plan's reply is for the agent that was shown. A phone may name none; the browser has to.
+    fn may_reply_plan(&self, s: &Session, method: &str, p: &Value) -> Result<(), Refusal> {
+        let no = |code, why: &str| Err(Refusal::NotSwitched(code, why.into()));
+        // ponytail: a thread at rest isn't taken up by it: `say` looks at model, limit and a press tried again, `resume` from here doesn't
+        if self.web && s.home() { return no("gone", "Its agent has ended. Write to it first. Nothing was sent."); }
+        if self.web || !p["target"].is_null() {
+            let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
+            if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
+        }
+        if !self.web { return Ok(()); }
+        if s.switch.as_ref().is_some_and(|w| w.at == crate::switching::At::Going) { return Err(Refusal::Busy(crate::switching::GOING.into())); }
+        // its own choices say which mode it goes on in: one of those is picked, by `answer`
+        if method == "plan-start" && s.state.asks.is_some() { return no("asks", "Pick one of its own answers. Nothing was sent."); }
+        Ok(())
+    }
+
     /// Start, or a comment on a line, for the version of the plan the phone was shown and no other.
     fn reply_plan(&mut self, s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
-        use crate::plan::{CHANGED, Reply, quote_line};
+        use crate::plan::{CHANGED, Reply};
         let (plan, text, version) = s.phone_plan().ok_or(Refusal::PlanChanged)?;
         if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
         let refused = |e: String| if e == CHANGED { Refusal::PlanChanged } else { e.into() };
-        let reply = if method == "plan-start" { plan.may_start(&text).map_err(refused)?; Reply::Start } else {
-            let line = p["line"].as_str().filter(|l| !l.trim().is_empty() && text.lines().any(|t| t == *l)).ok_or("Choose a line of the plan.")?;
-            Reply::Comment { line: quote_line(line), words: crate::start::words(p)? }
-        };
+        let mut reply = if method == "plan-start" { plan.may_start(&text).map_err(refused)?; Reply::Start }
+            else if p["comments"].is_null() { comments(&json!([{"line": p["line"], "words": p["text"]}]), &text)? }
+            else { comments(&p["comments"], &text)? };
+        // (whether claude's own field takes a line break isn't known: it could send the first line alone)
+        if self.web && s.agent == "claude" && s.state.asks.is_some() && let Reply::Comment { words, .. } = &mut reply { *words = one_line(words); }
         if s.home() {
             if !plan.current() { return Err(Refusal::PlanChanged); }
             self.resume(s, plan.words(&reply), Some((plan, reply)), None)?;
@@ -925,7 +1022,7 @@ impl Home {
 
     /// Answers an `open` that can be by now. What it gives goes to the phone before anything of its session.
     pub(crate) fn tick(&mut self, s: &mut Session) -> (Vec<Value>, bool) {
-        *self.front.lock().unwrap() = self.in_sight(s.pane(), crate::attention::on());
+        *self.front.lock().unwrap() = self.in_sight(s.pane(), crate::attention::on() && !self.phone.glance);
         if let Some(w) = self.phone.waiting.take() {
             match self.try_open(s, &w) {
                 None => self.phone.waiting = Some(w),
@@ -1341,6 +1438,32 @@ mod tests {
             (but("to", choice("codex", "two", "high")), "unsupported"), (but("to", choice("opencode", "--auto", "")), "not_offered"), (but("to", choice("opencode", "", "")), "not_offered"),
             (but("to", choice("opencode", "two", "most")), "not_offered"),
         ] { assert_eq!(code(&home, &s, &p), why, "{p}"); }
+        // its mode: one of its own, from one of its own, and one that does things unasked only if that was said
+        let mode = |home: &Home, s: &Session, p: &Value| home.may_mode(s, p).map_or_else(|e| e.reply(json!(1))["code"].clone(), Value::from);
+        let turns = |from: &str, to: &str| { let mut p = good.clone(); (p["from"], p["to"]) = (json!(from), json!(to)); p };
+        let mut yes = turns("plan", "build");
+        assert_eq!(mode(&home, &s, &yes), "never_asks");
+        yes["never_asks"] = json!(true);
+        assert_eq!((mode(&home, &s, &yes), mode(&home, &s, &turns("build", "plan"))), (json!("build"), json!("plan")));
+        assert_eq!((mode(&home, &s, &turns("build", "auto")), mode(&home, &s, &turns("", "plan"))), (json!("unsupported"), json!("unsupported")));
+        // a plan's reply: to the agent that was shown, and no start over its own question
+        let reply = |home: &Home, s: &Session, method: &str, p: &Value| home.may_reply_plan(s, method, p).err().map(|e| e.reply(json!(1))["code"].clone());
+        let other_pid = but("target", json!({"pane": "%1", "pid": 8, "agent": "opencode", "conv": "a"}));
+        assert_eq!([reply(&home, &s, "plan-start", &good), reply(&home, &s, "plan-start", &other_pid), reply(&home, &s, "plan-comment", &but("target", Value::Null))],
+            [None, Some(json!("gone")), Some(json!("gone"))]);
+        s.state.asks = Some(types::Asks { text: "Would you like to proceed?".into(), ..Default::default() });
+        assert_eq!([reply(&home, &s, "plan-start", &good), reply(&home, &s, "plan-comment", &good)], [Some(json!("asks")), None]);
+        home.web = false;
+        assert_eq!([reply(&home, &s, "plan-start", &but("target", Value::Null)), reply(&home, &s, "plan-start", &other_pid)], [None, Some(json!("gone"))], "a phone may name none");
+        (home.web, s.state.asks) = (true, None);
+        let mut other = turns("build", "plan");
+        other["target"]["pid"] = json!(8);
+        assert_eq!(mode(&home, &s, &other), "gone");
+        for agent in ["codex", "pi"] {
+            s.agent = agent.into();
+            assert!(s.opened.as_ref().unwrap().modes(&s).is_empty(), "{agent}'s screen doesn't say its mode");
+        }
+        s.agent = "opencode".into();
         // a fork: the agent stays as it is, and the new one is told what this process found
         let fork = |home: &Home, s: &Session, p: &Value| home.may_fork(s, p).map_or_else(|e| e.reply(json!(1))["code"].clone(), |v| v);
         let mut forks = good.clone();
@@ -1683,6 +1806,28 @@ mod tests {
         let ask = grok("AskQuestion", json!({"questions": questions}));
         assert!(is("grok", &[&ask], true));
         assert!(!is("grok", &[&grok("CreatePlan", json!({"plan": "# Beds"}))], true) && !is("grok", &[&grok("CreatePlan", json!({"plan": "# Beds"})), &ask], true));
+    }
+
+    #[test]
+    fn comments_on_a_plan_go_as_one_message_or_not_at_all() {
+        use crate::plan::Reply;
+        let plan = "# Beds\n\n1. Dig\n2. Water\n3. Run the tests\n2. Water\n";
+        let steps: Vec<_> = crate::plan::steps(plan).into_iter().map(|(line, _)| line).collect();
+        assert_eq!(steps, ["1. Dig", "2. Water", "3. Run the tests", "2. Water"]);
+        let of = |all: Value| match comments(&all, plan) { Ok(Reply::Comment { line, words }) => Ok((line, words)), Ok(Reply::Start) => panic!(), Err(e) => Err(e.said()) };
+        let one = |line: &str, words: &str| json!({"line": line, "words": words});
+        let quoted = |line: &str| crate::plan::quote_line(line);
+        assert_eq!(of(json!([one("1. Dig", "Deeper")])), Ok((quoted("1. Dig"), "Deeper".into())));
+        let two = format!("Deeper\n\nOn the line {}: By hand", json!(quoted("3. Run the tests")));
+        assert_eq!(of(json!([one("1. Dig", "Deeper"), one("3. Run the tests", "By hand")])), Ok((quoted("1. Dig"), two)));
+        let (_, all) = of(json!([one("1. Dig", "Deeper\nand wider"), one("3. Run the tests", "By hand")])).unwrap();
+        assert_eq!(one_line(&all), format!("Deeper · and wider · On the line {}: By hand", json!(quoted("3. Run the tests"))), "as claude is told while it asks");
+        // the same line twice: its number says which
+        assert_eq!(of(json!([{"n": 4, "line": "2. Water", "words": "Less"}])), Ok((quoted("2. Water"), "(step 4) Less".into())));
+        for bad in [json!([]), json!(null), json!([one("1. Dig", "Deeper"), one("9. Sow", "Now")]), json!([one("1. Dig", " ")]), json!([one("1. Dig", "\u{1b}[31m")]),
+            json!([{"n": 1, "line": "2. Water", "words": "Less"}]), json!([{"n": 0, "line": "1. Dig", "words": "Less"}]), json!(vec![one("1. Dig", "Deeper"); COMMENTS + 1])] {
+            assert!(of(bad.clone()).is_err_and(|why| why.contains("Nothing was sent.")), "{bad}");
+        }
     }
 
     #[test]

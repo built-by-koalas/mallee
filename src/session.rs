@@ -817,7 +817,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
             // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
             draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
@@ -1716,6 +1716,21 @@ fn press_mode(t: &Target) -> Option<Option<String>> {
         // (a key that failed may have gone)
         said => Some(said.unwrap_or(None)),
     }
+}
+
+/// The mode a person chose in the browser, for an agent at rest that is still in the one they saw: gives the mode it says it is in
+/// after. A refusal other than `maybe` comes before any key. At work it isn't done, for on the way it can be in a mode that asks nothing.
+pub(crate) fn change_mode(t: &Target, from: &str, to: &str) -> Result<String, crate::serve::Refusal> {
+    use crate::serve::{Refusal, not_switched};
+    let _input = mux::queued_input(&t.pane).map_err(|e| not_switched(NotSwitched::Failed(e)))?;
+    sub::takes_switch(&t.pane, Some(&t.conversation)).map_err(not_switched)?;
+    let was = mux::mode_there(&t.pane, &t.agent);
+    if was.as_deref() != Some(from) { return Err(Refusal::NotSwitched("changed", format!("{} is in another mode by now. Nothing was changed.", t.agent))); }
+    let (now, pressed) = steps_mode(to, was, live::modes(&t.agent).len(), || press_mode(t));
+    if !pressed && from != to { return Err(not_switched(NotSwitched::Asks(format!("{} asks something. Answer that first. Nothing was changed.", t.agent)))); }
+    // (nobody chose this one: nothing that waits goes there by itself, until a person sends something)
+    if pressed && now.as_deref().is_none_or(|now| now != from && now != to && live::free(now)) { crate::acts::hold(&t.pane); }
+    now.ok_or_else(|| Refusal::Maybe(format!("Nobody knows which mode {} is in now. Look in its own terminal.", t.agent)))
 }
 
 /// An agent being started, and what to do once it is ready.

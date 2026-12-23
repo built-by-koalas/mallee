@@ -1701,8 +1701,7 @@ def mute(g):
     print("PASS  a turn that ended without a word is over after 12 s: the browser's next message goes")
 
 
-def no_yes(g, words):
-    """Plans are off: whatever its approval says, no choice given in the browser reaches the agent."""
+def plan_shown(g, words):
     g.say(words)
 
     def shown():
@@ -1711,24 +1710,38 @@ def no_yes(g, words):
 
     until(shown, "the plan's question in the browser")
     time.sleep(2)
-    asked, before = shown(), g.keys()
+    return shown(), g.keys()
+
+
+def no_yes(g, asked, before, code):
+    """No Yes to `asked` is taken, and none reaches the agent."""
     for n in (1, 2):
         told = g.window.answer(asked, n)
-        assert told.get("code") == "unsupported" and told.get("error"), f"a Yes to a plan, taken: {told}, for {asked}"
+        assert told.get("code") == code and told.get("error"), f"a Yes to a plan, not refused as {code}: {told}, for {asked}"
     time.sleep(1)
     assert g.keys() == before, f"a Yes to a plan reached the agent: {g.keys()[len(before):]}"
-    return asked, told
+    return told
 
 
 def plan_marked(g):
-    asked, told = no_yes(g, "plan the shop")
-    assert asked.get("plan") is True, f"a plan, told as any question: {asked}"
-    print("PASS  a plan is marked as one, so its card offers no Yes, and the server takes none:", told)
+    """Its Yes goes once, for the version that was shown and no other."""
+    asked, before = plan_shown(g, "plan the shop")
+    assert asked.get("plan") is True and isinstance(asked.get("plan_version"), str), f"a plan, told as any question: {asked}"
+    for other in (dict(asked, plan_version="another"), {k: v for k, v in asked.items() if k != "plan_version"}):
+        no_yes(g, other, before, "changed")
+    told = g.window.answer(asked, 2)
+    assert "result" in told, told
+    until(lambda: g.keys() != before, "the Yes to the plan")
+    again = g.window.answer(asked, 2)
+    time.sleep(2)
+    assert g.keys() == before + b"2", f"not one Yes: {g.keys()[len(before):]}, the second: {again}"
+    print("PASS  a plan is marked as one, and its Yes goes once, for the version shown and no other; again:", again)
 
 
 def plan_older(g):
     """In the words of another claude."""
-    asked, told = no_yes(g, "plan older shop")
+    asked, before = plan_shown(g, "plan older shop")
+    told = no_yes(g, asked, before, "unsupported")
     print("PASS  a plan in other words: the server takes no Yes either:", told, "marked:", asked.get("plan"))
 
 
