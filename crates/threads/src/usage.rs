@@ -85,21 +85,27 @@ fn known(agent: &str, since: i64, age: i64) -> Vec<Limit> {
     // (locked while reading, so that those who ask at once wait for one reading)
     let mut read = READ.lock().unwrap();
     let now = now();
-    let fresh = |at: i64| (0..age).contains(&(now - at)) && at > since;
-    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && fresh(*at)) { return l.clone(); }
+    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && fresh(*at, now, since, age)) { return l.clone(); }
     if folder(agent).is_none() { return vec![]; }
     let homes = homes(agent);
     // (what another mallee found: a command is a new one each time)
     let file = count::kept().join(format!("limits-{agent}.json"));
-    let (at, found) = kept_limits(&file, agent, &homes).filter(|k| fresh(k.0)).unwrap_or_else(|| {
-        let found = limits_in(agent, &homes, now);
-        // can't be kept: looked for again the next time
-        let _ = keep_limits(&file, now, &found, &homes);
-        (now, found)
-    });
+    let (at, found) = kept_or_looked(&file, agent, &homes, now, since, age);
     read.retain(|(a, ..)| a != agent);
     read.push((agent.to_string(), at, found.clone()));
     found
+}
+
+/// Whether a look at `at` still does: `age` seconds old at most, and after `since`.
+fn fresh(at: i64, now: i64, since: i64, age: i64) -> bool { (0..age).contains(&(now - at)) && at > since }
+
+fn kept_or_looked(file: &Path, agent: &str, homes: &[(String, PathBuf)], now: i64, since: i64, age: i64) -> (i64, Vec<Limit>) {
+    kept_limits(file, agent, homes).filter(|k| fresh(k.0, now, since, age)).unwrap_or_else(|| {
+        let found = limits_in(agent, homes, now);
+        // can't be kept: looked for again the next time
+        let _ = keep_limits(file, now, &found, homes);
+        (now, found)
+    })
 }
 
 /// A limit as it is kept for the next mallee: its account hashed, its window, percent, end, whether reached, models, and when
@@ -661,6 +667,25 @@ mod tests {
         let last = Refusal { at: now - 49, window: Window { minutes: 0, used: None, resets_at: None }, models: vec![] };
         assert_eq!(still(&last, all.iter().filter(|l| l.account == "work").cloned()), Refused::Until(all[1].clone()));
         assert_eq!(still(&last, later.into_iter()), Refused::Over);
+    }
+
+    #[test]
+    fn a_look_from_before_a_refusal_is_not_used_after_it() {
+        let dir = std::env::temp_dir().join(format!("mallee-look-{}", std::process::id()));
+        let (file, homes, now) = (dir.join("limits-codex.json"), [(String::new(), dir.join("usual"))], now());
+        std::fs::create_dir_all(homes[0].1.join("sessions")).unwrap();
+        // looked a minute ago: nothing was reached. Then a thread was refused
+        keep_limits(&file, now - 60, &[], &homes).unwrap();
+        let said: String = [counted(now - 50, 100.0, now + 9000), refused(now - 49)[1].clone()].iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(homes[0].1.join("sessions/rollout-c1.jsonl"), said).unwrap();
+        let look = |since| kept_or_looked(&file, "codex", &homes, now, since, 300);
+        let before = look(0);
+        let after = look(now - 49);
+        let again = look(now - 49);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(before, (now - 60, vec![]), "whoever knows of no refusal takes the kept look");
+        assert!(after.0 == now && after.1.iter().any(|l| l.reached), "{after:?}");
+        assert_eq!(again, after, "and that one is kept in its place");
     }
 
     #[test]
