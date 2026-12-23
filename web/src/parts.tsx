@@ -28,7 +28,7 @@ const SCREENS: [string, [string, string][]][] = [
 ];
 
 /** What is pressed in a frame once it is there: an element by selector and, of those, the one with these words; `type` goes into it. */
-type Step = { on: string; says?: string; type?: string };
+type Step = { on: string; says?: string; type?: string; /** ms first: a card takes no press as it appears */ after?: number };
 const BOX: Step = { on: ".box textarea" };
 const dots: Step = { on: '[data-menu="till"]' };
 const PRESSED: [string, string, Step[]][] = [
@@ -39,14 +39,18 @@ const PRESSED: [string, string, Step[]][] = [
   ["model picker", "/t/shed?sample=shop", [{ on: '.box [aria-haspopup]:not(.mode)' }]],
   ["modes", "/t/till?sample=modes", [{ on: ".box .mode" }]],
   ["menu …", "/?sample=shop", [dots]],
-  ["delete", "/?sample=shop", [dots, { on: '[role^="menuitem"]', says: "Delete" }]],
+  ["delete", "/?sample=shop", [{ on: '[data-menu="paths"]' }, { on: '[role^="menuitem"]', says: "Delete" }]],
   ["Stop all", "/?sample=stops", [{ on: "button", says: "Stop all" }]],
   ["Find", "/?sample=shop", [{ on: ".side button", says: "Find" }]],
-  ["comment on a plan", "/t/ask-plan?sample=cards", [{ on: ".ln-line, .ln button, [data-line]" }]],
+  ["comment on a plan", "/t/ask-plan?sample=cards", [{ on: ".q-plan .pl-takes", after: 1500 }]],
 ];
 
 function press(frame: HTMLIFrameElement, [step, ...rest]: Step[], tries = 40): void {
   if (!step) return;
+  if (step.after) {
+    setTimeout(() => press(frame, [{ ...step, after: 0 }, ...rest], tries), step.after);
+    return;
+  }
   const all = [...(frame.contentDocument?.querySelectorAll<HTMLElement>(step.on) ?? [])];
   const found = all.find((e) => step.says === undefined || e.textContent?.includes(step.says));
   if (!found) {
