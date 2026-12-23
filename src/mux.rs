@@ -909,14 +909,18 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     };
     let waited = || again.get().is_some_and(|left| left < AGAIN);
     if asked.1 { ready()?; std::thread::sleep(undrawn(&asked.0)); }
-    // after that wait: a person can have begun to type there meanwhile
-    while let Err(e) = tmux::check_draft(pane, agent) {
-        if !crate::acts::just_sent(pane) { return Err(e); }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    crate::sub::at_prompt(owner)?;
     // a terminal that takes whole lines echoes them, and has no editor to look in
     let lines = !matches!(tmux::line_input(pane), Ok(false));
+    // after that wait: a person can have begun to type there meanwhile. Looked at for half a second: an agent draws in pieces
+    let mut looks = 0;
+    while let Err(e) = if lines { tmux::check_draft(pane, agent) } else { tmux::box_screen(pane, agent).and_then(|screen| tmux::check_box(agent, &screen, true)) } {
+        if !crate::acts::just_sent(pane) {
+            if looks == 5 { return Err(e); }
+            looks += 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    crate::sub::at_prompt(owner)?;
     let act = crate::acts::said_to(owner.current(&all_panes())?);
     crate::acts::mark(pane, act);
     let said = mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
@@ -945,6 +949,8 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
 /// Whether the words typed stand in the agent's message box, as far as that can be read. Seen there, a question answered
 /// before them is gone, however short a while ago: its key was read before they were, and where a message is written none
 /// stands. Its hold goes now, under the lock and before the Enter: the next question can be in the same words.
+/// Not to be read is no hindrance here, for the box was read before anything was typed, and was empty: a command or a word that
+/// opens a menu, words without a letter, a paste that the agent folds its own way, one taller than the box, codex's box without edges.
 fn stands(pane: &str, agent: &str, screen: &str, words: &str) -> bool {
     let seen = tmux::pasted(agent, screen, words);
     if seen == Some(true) { untag(pane, "tried"); }
@@ -1034,6 +1040,8 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
         None if !tagged(pane, "machine").is_empty() => return Err(NO_PROMPT.into()),
         None => {}
     }
+    // (no colours here)
+    tmux::check_box(agent, &crate::session::settled(|| capture(pane), |screen| tmux::check_box(agent, screen, false).is_ok()), false)?;
     // what fails from here on can have done its work first
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
     if mux == Mux::Hc { return mux.say(pane, agent, text).map_err(partial); }
@@ -1201,6 +1209,38 @@ mod tests {
     }
 
     fn typed(name: &str) -> String { std::fs::read_to_string(std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join(format!("typed-{name}"))).unwrap() }
+
+    #[test]
+    fn nothing_is_typed_where_the_box_is_not_surely_empty() {
+        apart("nothing_is_typed_where_the_box_is_not_surely_empty", || {
+            let rule = "─".repeat(40);
+            let mut said = vec![];
+            for agent in AGENTS {
+                let known = |typed: &str| match *agent {
+                    "opencode" => format!("  ┃  {typed}\r\n  ┃\r\n  ┃  Build · Kimi\r\n  ╹▀▀▀▀▀▀▀▀\r\n"),
+                    "grok" => format!("  ╭{rule}╮\r\n  │ ❯ {typed}  │\r\n  ╰{rule} Grok 4.7 ─╯\r\n"),
+                    _ => format!("{rule}\r\n{} {typed}\r\n{rule}\r\n", match *agent { "claude" => "❯", "codex" => "›", "agy" => ">", _ => "" }),
+                };
+                for (what, screen) in [("unknown", "┏━━━┓\r\n  And the f\r\n┗━━━┛\r\n".into()), ("draft", known("And the f")), ("empty", known(""))] {
+                    let name = format!("{agent}-{what}");
+                    let p = resting(&name, "");
+                    tag(&p.id, "agent", agent);
+                    let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+                    std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}drawn")).unwrap();
+                    for _ in 0..100 {
+                        if capture(&p.id).contains("drawn") { break; }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    let p = all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+                    // (nobody draws the words here, so no Enter follows them)
+                    let told = say_to(&p, "WORDS");
+                    said.push((name.clone(), typed(&name).contains("WORDS"), what == "empty", told));
+                }
+            }
+            let _ = tmux::run(&["kill-server"]);
+            for (name, went, may, told) in said { assert_eq!(went, may, "{name}: {told:?}"); }
+        });
+    }
 
     /// As another process marks it that sent a message this moment.
     fn anothers_message() -> String {

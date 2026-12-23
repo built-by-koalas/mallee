@@ -156,9 +156,14 @@ pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
 pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
 
 pub(crate) fn draws_work(p: &mux::Pane) -> bool {
-    let screen = mux::capture(&p.id);
+    let looks = || shows_work(&p.agent, &crate::tmux::screen(&p.id, &p.agent));
+    // (inside a turn, before it tries again or goes on compacted, pi has no spinner for a moment)
+    looks() || p.agent == "pi" && { std::thread::sleep(Duration::from_millis(150)); looks() }
+}
+
+fn shows_work(agent: &str, screen: &str) -> bool {
     // (stopped, the call it stopped at still stands above, as if it did that)
-    !crate::session::stopped_short(&p.agent, &screen) && crate::session::detail_of(&p.agent, &screen).working
+    !crate::session::stopped_short(agent, screen) && (crate::session::detail_of(agent, screen).working || agent == "pi" && crate::koala::pi_works(screen))
 }
 
 /// Words in the agent's box can be a message that was sent this moment, not drawn away yet.

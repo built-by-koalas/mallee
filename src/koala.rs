@@ -29,14 +29,18 @@ pub(crate) fn there_unsaid(t: &session::Target) -> Option<bool> {
         .then(|| crate::sub::state(&p) == crate::sub::State::Working || t.agent == "pi" && pi_works(&crate::tmux::screen(&t.pane, "pi")))
 }
 
-/// pi's spinner over its box: "⠹ Working ~s".
-// ponytail: read for that sentence alone. In `live::working` it would tell the list and the Inbox too that a pi without hooks
+/// pi's spinner over its box, "⠹ Working ~s", or since 0.85 in the box's upper edge, "── ⠹ Working ────": there also while it
+/// compacts or tries again.
+// ponytail: read for that sentence, and before anything is typed or closed there (`acts::draws_work`). In `live::working` it would tell the list and the Inbox too that a pi without hooks
 // works and is done: more than a sentence, and the notes say that they don't
-fn pi_works(screen: &str) -> bool {
+pub(crate) fn pi_works(screen: &str) -> bool {
+    let turns = |l: &str| l.starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     let lines: Vec<_> = screen.lines().collect();
+    let mut edges = lines.iter().rev().map(|l| l.trim()).filter(|l| l.starts_with('─') && l.ends_with('─'));
+    if edges.nth(1).is_some_and(crate::tmux::pi_edge) { return true; }
     let over = crate::tmux::editor("pi", &lines).map_or(0, |r| r.start.saturating_sub(1));
     lines[..over].iter().rev().map(|l| l.trim()).find(|l| !l.is_empty())
-        .is_some_and(|l| l.starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c)) && l.contains("Working"))
+        .is_some_and(|l| turns(l) && l.contains("Working"))
 }
 
 fn other_owns(panes: &[mux::Pane], t: &session::Target, id: &str) -> bool {
@@ -222,6 +226,14 @@ fn pi_works_while_its_spinner_stands_over_its_box() {
     for works in ["⠹ Working ~s", "⣻ Working...\n"] { assert!(pi_works(&screen(works)), "{works}"); }
     for rests in ["Done.", "Working on it, I wrote.", "⠹ Working ~s\n\nDone."] { assert!(!pi_works(&screen(rests)), "{rests}"); }
     assert!(!pi_works("⠹ Working ~s"), "no box of its own there");
+    let edged = |top: &str, draft: &str, foot: &str| format!("> Fix it\n\nDone.\n\n{top}\n{draft}\n{foot}\n0.0%/1.0M (auto)   gemini-4-neon • xhigh");
+    let (rule, more) = ("─".repeat(40), format!("─── ↓ 3 more {}", "─".repeat(27)));
+    for top in ["── ⠹ Working ───────────────────────────", "── ⠧ Auto-compacting... (esc to cancel) ─", "── ⠹ ───────── ↑ 2 more ────────────────", "───⠹────"] {
+        for foot in [&rule, &more] { assert!(pi_works(&edged(top, "and the fence", foot)), "{top}"); }
+    }
+    for top in [rule.as_str(), "─── ↑ 2 more ───────────────────────────"] { assert!(!pi_works(&edged(top, "⠹ Working", &rule)), "{top}"); }
+    // one that a reply quotes stands above both edges
+    assert!(!pi_works(&format!("── ⠹ Working ────\n{}", edged(&rule, "", &rule))));
 }
 
 #[test]
