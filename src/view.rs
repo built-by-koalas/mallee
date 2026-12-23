@@ -5167,8 +5167,10 @@ pub(super) fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
 
 /// The agent's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
 fn plan_side(app: &App, frame: &mut Frame, plan: &mallee::plan::Plan) {
+    let drawn = app.session.plan_and_text();
     // ponytail: laid out at each draw (a plan is a page or two); kept if one grows long
-    doc_side(app, frame, logo(&plan.agent), &format!("{}'s plan", plan.agent), "for review", &app.session.plan_and_text().map(|(_, t)| t).unwrap_or_default(), Some(("[ Start ]", Hit::PlanStart, "click a line to comment on it")));
+    doc_side(app, frame, logo(&plan.agent), &format!("{}'s plan", plan.agent), "for review", drawn.as_ref().map_or("", |(_, t)| t.as_str()), Some(("[ Start ]", Hit::PlanStart, "click a line to comment on it")));
+    *app.plan_drawn.borrow_mut() = drawn;
 }
 
 /// The right panel's edges: its rule from the top, dragged from anywhere on it, and the tab line's rule carried over it.
