@@ -1711,11 +1711,12 @@ esac
 
     const AGY: &str = "Done.\n────────\n>\n────────\n? for shortcuts";
 
-    /// An agent mallee started, with this on its screen, in a session of its own.
+    /// An agent mallee started at home, with this on its screen, in a session of its own.
     fn shown(name: &str, agent: &str, screen: &str) -> String {
-        let file = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(name);
+        let here = std::env::var("HOME").unwrap();
+        let file = std::path::Path::new(&here).join(name);
         std::fs::write(&file, screen).unwrap();
-        let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &format!("cat '{}'; exec sleep 60", file.display())]).unwrap().trim().to_string();
+        let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, &format!("cat '{}'; exec sleep 60", file.display())]).unwrap().trim().to_string();
         for (k, v) in [("agent", agent), ("started", "1")] { tag(&pane, k, v); }
         let last = screen.lines().last().unwrap();
         for _ in 0..250 {
@@ -1828,8 +1829,9 @@ esac
             let here = std::env::var("HOME").unwrap();
             let bin = std::path::Path::new(&here).join("bin");
             std::fs::create_dir_all(&bin).unwrap();
+            // (mallee's own looks into its conversations are no start)
             let program = bin.join("opencode");
-            std::fs::write(&program, format!("#!/bin/sh\necho \"$OPENCODE_CONFIG_CONTENT $*\" >> '{here}/started'\nprintf 'Done.\\n  ┃\\n  ┃\\n  ┃  Build · model\\n  ╹▀▀▀▀'\nexec sleep 60\n")).unwrap();
+            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"$OPENCODE_CONFIG_CONTENT $*\" >> '{here}/started'\nprintf 'Done.\\n  ┃\\n  ┃\\n  ┃  Build · model\\n  ╹▀▀▀▀'\nexec sleep 60\n")).unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let rule = "─".repeat(40);
             let claude = shown("claude", "claude", &format!("⏺ Done.\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on"));
