@@ -998,6 +998,28 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     the_look_after_an_answer_keeps_nobody_waiting(dir, asked);
     a_box_drawn_again_after_a_blank_screen_still_asks(dir, asked);
     a_question_gone_before_any_key_says_that_nothing_was_sent(dir, asked);
+    an_agent_stopped_in_its_own_screen_is_said_to_rest(dir);
+}
+
+/// No hook tells of the Stop: its pane says busy until somebody who looks says otherwise.
+#[cfg(test)]
+fn an_agent_stopped_in_its_own_screen_is_said_to_rest(dir: &std::path::Path) {
+    let screen = |last: &str| format!("› Count the till\n\n{last}\n\n› Ask Codex to do anything\n");
+    let stopped = screen("■ Conversation interrupted - tell the model what to do differently.");
+    let agent = Late::new(dir, "codex", json!({"asked": [stopped], "works": [screen("• Working (3s • esc to interrupt)")]}));
+    for _ in 0..100 { if crate::session::stopped_short("codex", &crate::mux::capture(&agent.pane)) { break; } std::thread::sleep(Duration::from_millis(50)); }
+    let after = |state: &str, stood: bool| {
+        crate::mux::tag(&agent.pane, "state", state);
+        crate::session::rests_stopped(&agent.pane, "codex", &stopped, stood);
+        crate::mux::tagged(&agent.pane, "state")
+    };
+    assert_eq!((after("busy", true), after("asks", true)), ("done".into(), "asks".into()), "a request may not be drawn yet");
+    // a message has just gone, and the words may be of the stop before it; not where the screen was without them since
+    crate::acts::mark(&agent.pane, crate::acts::Act::Began);
+    assert_eq!((after("busy", true), after("busy", false)), ("busy".into(), "done".into()));
+    // at work again by the second look
+    agent.put("mode", "works");
+    assert_eq!(after("busy", false), "busy");
 }
 
 /// Another stands there as the answer comes, and what names it is still the first one's: its words are looked for, and not found.

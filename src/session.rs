@@ -656,6 +656,16 @@ pub(crate) fn stopped_short(agent: &str, screen: &str) -> bool {
         && !asks::may_ask(agent, screen)
 }
 
+/// Says on its pane, as a hook would, that an agent stopped short rests: whoever looks later, when its words have left the
+/// screen, would else find it at work for ever, and nothing would go to it. Looked at twice, the hook's word last: a turn that
+/// began meanwhile, or a request, isn't drawn yet. `stood`: its words may be of a stop before a message that has only just gone.
+pub(crate) fn rests_stopped(pane: &str, agent: &str, seen: &str, stood: bool) {
+    let busy = || mux::tagged(pane, "state") == "busy";
+    if !stopped_short(agent, seen) || !busy() || (stood && crate::acts::just_sent(pane)) { return; }
+    thread::sleep(Duration::from_millis(500));
+    if stopped_short(agent, &mux::capture(pane)) && busy() { mux::tag(pane, "state", "done"); }
+}
+
 /// What an agent says last, above its prompt, where that is that its limit is reached: its own words, with the time it goes
 /// on where it says one. No hook of codex's says so ("busy" stays); claude's says that the turn failed, not why.
 pub(crate) fn at_limit(agent: &str, screen: &str) -> Option<String> {
@@ -692,7 +702,7 @@ fn background_jobs(screen: &str) -> usize {
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
 /// each change (and again each second, for what waits on time), so an answer comes in as it is written.
 fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
-    let (mut epoch, mut stream, mut screen, mut asked, mut moved_on) = (None, None, None, false, String::new());
+    let (mut epoch, mut stream, mut screen, mut stood, mut asked, mut moved_on) = (None, None, None, true, false, String::new());
     loop {
         let t = target.lock().unwrap().clone();
         if epoch != Some(t.epoch) {
@@ -701,7 +711,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
                 let current = target.clone();
                 mux::under().watch_while(&t.pane, Duration::from_millis(120), move || current.lock().unwrap().epoch == t.epoch)
             });
-            screen = None;
+            (screen, stood) = (None, true);
         }
         let Some(rx) = &stream else {
             thread::sleep(Duration::from_millis(200));
@@ -756,6 +766,9 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
+        // (once it is told: it looks twice)
+        if interrupted { rests_stopped(&t.pane, &t.agent, &seen, stood); }
+        stood = interrupted;
     }
 }
 
