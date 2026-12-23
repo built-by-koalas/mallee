@@ -1001,6 +1001,22 @@ fn screen(app: &mut App) -> Vec<String> {
 }
 
 #[test]
+fn a_second_stop_of_another_agent_leaves_the_front_ones_own_line() {
+    alone("a_second_stop_of_another_agent_leaves_the_front_ones_own_line", || {
+        let (mut app, _tx) = app();
+        app.session.busy = true;
+        let stops = app.keys.hint("esc", "stop");
+        // from the list, of another one; and of the one in front
+        for (of, own) in [("relay-tests: ", true), ("", false)] {
+            app.session.note = format!("{of}{}", mallee::acts::STILL);
+            let rows = screen(&mut app);
+            assert_eq!(rows.iter().any(|r| r.contains(&stops)), own, "{of}{rows:#?}");
+            assert_eq!(rows.iter().any(|r| r.contains("Stop was pressed there")), !own, "{of}{rows:#?}");
+        }
+    });
+}
+
+#[test]
 fn a_long_question_stays_under_the_tabs() {
     alone("a_long_question_stays_under_the_tabs", || {
         for h in [12, 16, 24, 30, 48] {

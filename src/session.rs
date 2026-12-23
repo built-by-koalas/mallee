@@ -2937,7 +2937,7 @@ impl Session {
         self.stopping = None;
         self.stopped = Some(Instant::now());
         // why the last message did not go says more
-        if self.note.is_empty() { self.note = "Interrupted".into(); }
+        if self.note.is_empty() || self.note == crate::acts::STILL { self.note = "Interrupted".into(); }
         self.awaiting = false;
         self.busy = false;
         self.pending = None;
@@ -4239,6 +4239,9 @@ mod tests {
             s.take(Msg::InterruptFailed(0, sent, why.into()));
             assert!(s.stopping.is_none());
             assert_eq!(s.note, note);
+            // it has stopped: that it may still be at work is over, a reason stays
+            s.confirm_stop();
+            assert_eq!(s.note, if why == crate::acts::STILL { "Interrupted" } else { note });
         }
     }
 
