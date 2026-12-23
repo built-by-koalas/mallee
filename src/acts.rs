@@ -213,6 +213,12 @@ fn said(refused: Option<&usage::Refused>) -> String {
     at.map_or_else(|| format!("{}, end not known", sub::LIMIT), |at| format!("{}: goes on {at}", sub::LIMIT))
 }
 
+/// Why nothing should be started on this model now ("" the agent as a whole), in the same words: only a limit that is known to be
+/// reached, with its end. Reads the agent's files: off the screen's thread.
+pub fn at_limit(agent: &str, model: &str) -> Option<String> {
+    usage::at_limit(agent, "", model).map(|l| said(Some(&usage::Refused::Until(l))))
+}
+
 /// How an agent stands whose last turn was refused at its limit, in words: until when, or that it is over.
 pub(crate) fn until(agent: &str, conversation: &str) -> String { said(usage::refused(agent, conversation, 60).as_ref()) }
 

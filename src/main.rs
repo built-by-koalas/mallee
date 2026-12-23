@@ -944,6 +944,8 @@ struct App {
     /// the models with their words and the person's rules, and what each agent starts on with none named, as the panel opened
     catalog: Vec<models::CatalogAgent>,
     unnamed: Vec<(String, Result<String, String>)>,
+    /// what is at its limit, by agent and model ("" the agent as a whole)
+    at_limit: HashMap<(String, String), String>,
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
     mode_pick: usize,
@@ -1208,6 +1210,7 @@ impl App {
             limits: Default::default(),
             catalog: vec![],
             unnamed: vec![],
+            at_limit: HashMap::new(),
             ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
@@ -1569,6 +1572,12 @@ impl App {
     fn read_catalog(&mut self) {
         self.catalog = models::catalog_now(&self.session.agents, &self.session.recent);
         self.unnamed = self.ribbon_agents().into_iter().map(|a| { let on = self.session.unnamed(&a); (a, on) }).collect();
+        // (read from the agents' files: not on the screen's thread)
+        let models: Vec<_> = self.ribbon_agents().into_iter().flat_map(|a| self.session.models_of(&a).into_iter().map(move |m| (a.clone(), m))).collect();
+        let tx = self.session.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Msg::AtLimit(models.into_iter().filter_map(|(a, m)| mallee::acts::at_limit(&a, &m).map(|says| ((a, m), says))).collect()));
+        });
     }
 
     /// The model in the catalog, with its place there. agy's stands there once for all its efforts.
@@ -1582,6 +1591,13 @@ impl App {
 
     /// Why this model can't be chosen; "" is the agent with none named.
     pub fn model_why(&self, agent: &str, model: &str) -> Option<String> {
+        // (a rule comes before a limit: that one passes)
+        self.ruled_out(agent, model).or_else(|| self.limit_of(agent, model).cloned())
+    }
+
+    pub fn limit_of(&self, agent: &str, model: &str) -> Option<&String> { self.at_limit.get(&(agent.to_string(), model.to_string())) }
+
+    fn ruled_out(&self, agent: &str, model: &str) -> Option<String> {
         if model.is_empty() { return self.starts_on(agent)?.as_ref().err().cloned(); }
         let (_, m) = self.listed(agent, model)?;
         if !m.usable { return Some(m.why.clone()); }
@@ -2523,7 +2539,9 @@ impl App {
         let agents = self.ribbon_agents();
         let ai = agents.iter().position(|a| *a == self.session.agent).unwrap_or(0);
         let mi = view::current_model(&self.session.models_of(&agents[ai]), &self.session.model).unwrap_or(0);
-        (self.ribbon, self.ribbon_row, self.ribbon_effort) = ((ai, mi), Row::Model, None);
+        // (at its limit another agent is what is looked for)
+        let limited = self.session.at_limit().is_some_and(|says| says != mallee::acts::OVER) || self.session.asks_of_limit();
+        (self.ribbon, self.ribbon_row, self.ribbon_effort) = ((ai, mi), if limited { Row::Agent } else { Row::Model }, None);
         self.open_filter(Overlay::Ribbon);
     }
 
@@ -2588,7 +2606,8 @@ impl App {
         let on = if same && !other { s.model_to_be() } else { &model };
         let back = s.hand_next.as_ref().is_some_and(|h| h.from == agent);
         if (other || !same || effort.is_some() && !on.is_empty()) && !back && let Some(why) = self.model_why(&agent, on) {
-            return Some(Err(if on.is_empty() { why } else { format!("{agent} · {on}: {why}") }));
+            // (what is to be named says of which agent)
+            return Some(Err(match on { "" if self.limit_of(&agent, "") != Some(&why) => why, "" => format!("{agent}: {why}"), on => format!("{agent} · {on}: {why}") }));
         }
         if s.home() && !(s.disconnected() && other) || !other && same && effort.is_none() { return None; }
         let named = [if same { s.model_to_be() } else { &model }].into_iter().chain(effort.map(|e| e.as_str())).collect::<Vec<_>>().join(" · ");
@@ -3094,6 +3113,7 @@ impl App {
                 Msg::Said(..) => {}
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
+                Msg::AtLimit(all) => (self.at_limit, self.session.dirty) = (all, true),
                 Msg::Limits(agent, said) => (self.limits, self.session.dirty) = ((agent, said), true),
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Browser(said, address) => self.browser_said(said, address),

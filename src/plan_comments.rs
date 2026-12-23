@@ -2017,7 +2017,7 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         let rules = mallee::session::config_file("models.toml");
         std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
         std::fs::write(&rules, "\"claude:opus\" = \"first choice for the shop\"\n\"claude:fable\" = \"never\"\n\"agy:neon-high\" = \"never\"\n").unwrap();
-        let (mut app, _tx) = app();
+        let (mut app, tx) = app();
         let agent = |name: &str, models: &[(&str, &str)]| mallee::agents::AgentInfo {
             name: name.into(), installed: true,
             models: models.iter().map(|(m, about)| mallee::agents::Model { id: m.to_string(), label: m.to_string(), about: about.to_string(), ..Default::default() }).collect(),
@@ -2048,6 +2048,17 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         assert_eq!(app.switch_line(), Some(Err("agy · neon-high: your rule: never with high".into())));
         app.ribbon_to("agy", "neon-low");
         assert!(app.switch_line().is_some_and(|l| l.is_ok()));
+        // at its limit it can't be chosen until then, and an agent whose every model is can't be either; a rule is said first
+        let says = "limit reached: goes on 16:59";
+        let limits = |all: &[(&str, &str)]| Msg::AtLimit(all.iter().map(|(a, m)| ((a.to_string(), m.to_string()), says.to_string())).collect());
+        hear(&mut app, &tx, limits(&[("claude", ""), ("claude", "fable"), ("claude", "sonnet")]));
+        for (model, why) in [("sonnet", "claude · sonnet: limit reached: goes on 16:59"), ("fable", "claude · fable: your rule: never"), ("", "claude: limit reached: goes on 16:59")] {
+            app.ribbon_to("claude", model);
+            assert_eq!(app.switch_line(), Some(Err(why.into())));
+        }
+        app.ribbon_to("claude", "opus");
+        assert!(app.switch_line().is_some_and(|l| l.is_ok()));
+        hear(&mut app, &tx, limits(&[]));
         // found by typing: grey, after the others, with the reason
         for c in "claude".chars() { app.key(KeyCode::Char(c).into()); }
         let models: Vec<_> = app.panel_found().into_iter().filter_map(|g| if let Go::Model(_, m) = g { Some(m) } else { None }).collect();
@@ -2060,6 +2071,13 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         app.open_ribbon();
         app.ribbon_to("claude", "opus");
         assert!(app.switch_line().is_some_and(|l| l.is_err_and(|l| l.contains("models.toml"))));
+        // the agent that runs is at its limit: the panel opens on Agent, until that is over
+        std::fs::write(&rules, "").unwrap();
+        for (said, row) in [("limit reached: goes on 16:59", crate::Row::Agent), (mallee::acts::OVER, crate::Row::Model)] {
+            hear(&mut app, &tx, Msg::Refused(0, Some((7, said.into()))));
+            app.open_ribbon();
+            assert!(app.ribbon_row == row, "{said}");
+        }
     });
 }
 

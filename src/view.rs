@@ -3288,7 +3288,7 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
         (if name.is_empty() { "default".into() } else { name.clone() }, es.iter().any(|(_, i)| Some(*i) == runs), es.iter().all(|(_, i)| off(*i)), Hit::Model(at))
     }).collect();
     let mut rows = vec![
-        (crate::Row::Agent, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), a == session.runs(), false, Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
+        (crate::Row::Agent, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), a == session.runs(), app.limit_of(a, "").is_some(), Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
         (crate::Row::Model, "Model", models, Some(held)),
     ];
     let efforts: Vec<_> = app.ribbon_efforts().into_iter().enumerate()
