@@ -834,19 +834,29 @@ pub(crate) fn next_mode(pane: &str, agent: &str) -> Result<Option<String>, Strin
     let mode = || mode_now(agent, &capture(pane));
     let was = Some(mode_said(agent, &capture(pane)).ok_or(NO_MODE)?);
     keys(pane, &["BTab"])?;
-    Ok(moved(&was, mode, || std::thread::sleep(std::time::Duration::from_millis(100))))
+    let now = moved(&was, mode, || std::thread::sleep(std::time::Duration::from_millis(100)));
+    if now.as_deref() != Some("manual") { return Ok(now); }
+    // (a screen half drawn shows no mode's name either)
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    Ok(mode())
 }
 
 pub(crate) const NO_MODE: &str = "The agent asks something, or its screen shows no mode. No key was pressed.";
 
-/// The mode a screen says. claude's normal one often has no name there.
+/// The mode a screen says. claude's normal one often has no name there, and two more are never chosen here, only gone on from.
 pub(crate) fn mode_now(agent: &str, screen: &str) -> Option<String> {
-    crate::live::mode(agent, screen).or_else(|| (agent == "claude" && tmux::claude_normal(screen)).then(|| "manual".into()))
+    crate::live::mode(agent, screen).or_else(|| {
+        if agent != "claude" { return None; }
+        let foot: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).rev().take(4).collect();
+        let named = [("⏵⏵ bypass permissions on", "bypass permissions"), ("⏵⏵ don't ask on", "don't ask")].into_iter()
+            .find(|(says, _)| foot.iter().any(|l| l.contains(says))).map(|(_, mode)| mode);
+        named.or_else(|| tmux::claude_normal(screen).then_some("manual")).map(String::from)
+    })
 }
 
 /// The mode a screen says, where shift+tab only changes that: on claude's question about an edit, and on its plan, it says yes to
 /// all edits. A question stands in place of the mode, so one that mallee doesn't know gets no key either.
-fn mode_said(agent: &str, screen: &str) -> Option<String> {
+pub(crate) fn mode_said(agent: &str, screen: &str) -> Option<String> {
     mode_now(agent, screen).filter(|_| !crate::asks::may_ask(agent, screen))
 }
 
@@ -856,8 +866,11 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
     let rests = |foot: &str| format!("⏺ Done.\n{rule}\n❯ \n{rule}\n  {foot}\n");
     assert_eq!(mode_said("claude", &rests("⏸ plan mode on (shift+tab to cycle)")).as_deref(), Some("plan"));
     let asks = format!("{rule}\n Edit file\n\n   till.ts\n\n Do you want to make this edit to till.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No\n\n Esc to cancel\n");
-    // its normal mode, by the feet it was seen with
-    for foot in ["? for shortcuts", "-- INSERT --", "-- INSERT -- ? for shortcuts", "esc to interrupt", "⏸ manual mode on", "-- INSERT -- ⏸ manual mode on"] {
+    assert_eq!(mode_said("claude", &rests("-- INSERT -- ⏵⏵ bypass permissions on (shift+tab to cycle)")).as_deref(), Some("bypass permissions"));
+    assert_eq!(mode_said("claude", &rests("⏵⏵ don't ask on (shift+tab to cycle)")).as_deref(), Some("don't ask"));
+    // its normal mode, by the feet it was seen with and by the person's own status lines
+    for foot in ["? for shortcuts", "-- INSERT --", "-- INSERT -- ? for shortcuts", "esc to interrupt", "⏸ manual mode on", "-- INSERT -- ⏸ manual mode on",
+        "", "garden main", "❯ garden main", "plan: 3 left? · opus", "garden main · 12%\n  plan? 2 of 5", "garden main\n  -- INSERT --"] {
         assert_eq!(mode_said("claude", &rests(foot)).as_deref(), Some("manual"), "{foot}");
         // (a foot without the box over it says nothing)
         if !foot.contains("mode") { assert_eq!(mode_said("claude", &format!("{asks}\n  {foot}\n")), None, "{foot}"); }
@@ -871,7 +884,13 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
             assert_eq!(mode_said("claude", &format!("{above}{question}")), None, "{above}{question}");
         }
     }
-    for screen in ["", &asks, unknown, &rests(""), &rests("garden main"), &rests("-- INSERT -- ⏵⏵ au"), &rests("? for shortcuts").replace("❯ ", "❯ And the f"), "? for shortcuts\n❯ \n"] {
+    let whole = rests("garden main");
+    // a box half drawn, a list or a question's keys under it, a mode cut off or not known
+    for screen in [whole.replacen(&format!("{rule}\n"), "", 1), whole.replace(&format!("{rule}\n  garden"), "  garden"), whole.replace("❯ \n", "\n"),
+        rests("Go on?\n  ❯ Yes\n    No"), rests("1. Yes\n  2. No"), rests("Go on? · Esc to cancel"), rests("garden main\n  ⏵⏵ au"), rests("⏵⏵ some new mode on")] {
+        assert_eq!(mode_said("claude", &screen), None, "{screen}");
+    }
+    for screen in ["", &asks, unknown, &rests("-- INSERT -- ⏵⏵ au"), &rests("? for shortcuts").replace("❯ ", "❯ And the f"), "? for shortcuts\n❯ \n"] {
         assert_eq!(mode_said("claude", screen), None, "{screen}");
     }
 }

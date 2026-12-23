@@ -3993,20 +3993,29 @@ impl Session {
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
             let was = mux::mode_now(&agent, &mux::capture(&pane));
-            let (now, _) = steps_mode(&mode, was, live::modes(&agent).len(), || press_mode(&target));
+            let (now, pressed) = steps_mode(&mode, was, live::modes(&agent).len(), || press_mode(&target));
             if now.as_deref() == Some(mode.as_str()) {
                 let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
                 let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
                 return;
             }
-            if target.check_input().is_err() { return; }
-            let _ = tx.send(Msg::Failed(if asks::may_ask(&agent, &mux::capture(&pane)) {
+            let screen = mux::capture(&pane);
+            // the way not gone to its end: it can stand in a mode that nobody chose
+            let left = if !pressed { String::new() } else {
+                mux::mode_now(&agent, &screen).or(now).map_or(format!(" · look which mode {agent} is in"), |now| format!(" · {agent} is in {now} now"))
+            };
+            let _ = tx.send(Msg::Failed(if let Err(e) = target.check_input() {
+                e
+            } else if asks::may_ask(&agent, &screen) {
                 "Answer the question first".into()
+            } else if mux::mode_said(&agent, &screen).is_none() {
+                let what = if agent == "claude" { "message box isn't empty, or can't be read" } else { "mode can't be read" };
+                format!("{agent}'s {what}: no {}key pressed · ⌃\\ shows its screen", if pressed { "further " } else { "" })
             } else if agent == "claude" && mode == "plan" {
                 "claude's plan mode cannot be set from here: ask it for a plan in words".into()
             } else {
                 format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")
-            }));
+            } + &left));
         });
     }
 
@@ -5322,6 +5331,9 @@ mod tests {
         assert_eq!(steps("manual", 9), ("manual".into(), false, 0), "it is there");
         assert_eq!(steps("plan", 0), ("manual".into(), false, 0), "it asks: no key");
         assert_eq!(steps("plan", 1), ("accept edits".into(), true, 1), "it asks on the way: it stays where it is, and that is said");
+        // by way of one that nobody chooses here
+        let mut round = ["bypass permissions", "auto", "manual"].into_iter();
+        assert_eq!(steps_mode("manual", Some("plan".into()), 4, || round.next().map(|m| Some(m.into()))), (Some("manual".into()), true));
         assert_eq!(steps("no such mode", 9), ("manual".into(), true, 4), "once round, and no further");
     }
 

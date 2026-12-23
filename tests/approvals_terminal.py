@@ -61,7 +61,8 @@ while True:
 
 # claude with its modes: Shift+Tab goes to the next one, and on its question about an edit says yes to all edits. It asks once "now"
 # is there, or in place of the next mode after the Shift+Tab that finds "between" there. No hook says so: its screen alone does.
-# Its normal mode has "foot", where that is there: claude often gives it no name.
+# Its normal mode has "foot", where that is there: claude often gives it no name. "line" is the person's own status line, in every
+# mode, and with "bypass" there it can also allow everything, after plan.
 MODES = r'''#!/usr/bin/env python3
 import os, select, tty
 from pathlib import Path
@@ -71,11 +72,13 @@ input()
 tty.setraw(0)
 foot = box.parent / "foot"
 modes = [foot.read_text() if foot.exists() else "⏸ manual mode on (shift+tab to cycle)"] + [f"{m} on (shift+tab to cycle)" for m in ("⏵⏵ accept edits", "⏸ plan mode", "⏵⏵ auto mode")]
+if (box.parent / "bypass").exists(): modes.insert(3, "⏵⏵ bypass permissions on (shift+tab to cycle)")
+line = (box.parent / "line").read_text().splitlines() if (box.parent / "line").exists() else []
 at, asks, rule = 0, False, "─" * 80
 def draw():
     text = (f"{rule}\n Edit file\n\n   till.ts\n\n Do you want to make this edit to till.ts?\n ❯ 1. Yes\n"
             "   2. Yes, allow all edits during this session (shift+tab)\n   3. No\n\n Esc to cancel" if asks
-            else f"⏺ Done.\n{rule}\n❯ \n{rule}\n  {modes[at]}")
+            else f"⏺ Done.\n{rule}\n❯ \n{rule}" + "".join(f"\n  {row}" for row in [*line, modes[at]] if row))
     os.write(1, ("\033[2J\033[H" + text.replace("\n", "\r\n")).encode())
 draw()
 (box / "up").touch()
@@ -346,12 +349,14 @@ def codex_refused(root: Path) -> None:
     print("PASS  a codex approval sends nothing on a digit, and Escape alone for its no; a plain question takes 2")
 
 
-def claude_with_modes(root: Path, foot: str) -> tuple[Terminal, Agent]:
+def claude_with_modes(root: Path, foot: str, line: str = "", bypass: bool = False) -> tuple[Terminal, Agent]:
     home, repo, _, program = prepare(root, "claude")
     program.write_text(MODES)
     program.chmod(0o700)
     agent = Agent(home, "thread")
-    if foot: (home / "asks/foot").write_text(foot)
+    (home / "asks/foot").write_text(foot)
+    if line: (home / "asks/line").write_text(line)
+    if bypass: (home / "asks/bypass").touch()
     t = Terminal(home, cwd=repo)
     t.expect(READY)
     t.keys("/agent claude", "Enter", "ask me", "Enter")
@@ -371,9 +376,9 @@ def choose(t: Terminal, mode: str) -> None:
 TAB = b"\033[Z"
 
 
-def from_normal(foot: str, mode: str, root: Path) -> None:
+def from_normal(foot: str, line: str, mode: str, root: Path) -> None:
     """Green on 0.4.6 as well."""
-    t, agent = claude_with_modes(root, foot)
+    t, agent = claude_with_modes(root, foot, line)
     choose(t, mode)
     t.keys("Enter")
     want = TAB * {"accept edits": 1, "plan": 2}[mode]
@@ -381,12 +386,36 @@ def from_normal(foot: str, mode: str, root: Path) -> None:
     t.expect(f"claude in {mode}")
     time.sleep(4)  # longer than mallee waits for a mode to change
     agent.gets(want)
-    print(f"PASS  claude goes from its normal mode, '{foot}' at its foot, to {mode}")
+    print(f"PASS  claude goes from its normal mode, {foot + line!r} at its foot, to {mode}")
+
+
+def over_bypass(root: Path) -> None:
+    """Green on 0.4.6 as well: a claude that may be allowed everything never stops there on the way from plan."""
+    t, agent = claude_with_modes(root, "⏸ manual mode on (shift+tab to cycle)", bypass=True)
+    for mode, keys in (("plan", 2), ("manual", 5)):
+        choose(t, mode)
+        t.keys("Enter")
+        agent.gets(TAB * keys)
+        t.expect(f"claude in {mode}")
+        time.sleep(4)
+        agent.gets(TAB * keys)
+    print("PASS  from plan to manual, past the mode that allows everything")
+
+
+def says_why(root: Path) -> None:
+    """Words stand in claude's own box: no key, and the terminal says so. (0.4.6 pressed.)"""
+    t, agent = claude_with_modes(root, "? for shortcuts\n" + "─" * 80 + "\n❯ And the fence\n" + "─" * 80)
+    choose(t, "plan")
+    t.keys("Enter")
+    t.expect("no key pressed")
+    assert agent.got() == b"", agent.got()
+    print("PASS  where no key goes, the terminal says why")
 
 
 def modes(when: str, root: Path) -> None:
     """The mode is changed as claude asks about an edit, `when` says at what moment: no Shift+Tab goes into its question, which would allow all edits."""
-    t, agent = claude_with_modes(root, "? for shortcuts")
+    # (between two keys 0.4.6 pressed on only from a mode with a name: without one it took "no mode" twice for once round)
+    t, agent = claude_with_modes(root, "⏸ manual mode on (shift+tab to cycle)" if when == "between two keys" else "? for shortcuts")
 
     def asks_now() -> None:
         (agent.box / "now").touch()
@@ -592,7 +621,10 @@ if __name__ == "__main__":
     for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
     if not run_all(partial(isolated, scene) for scene in (
             card, codex_refused,
-            *(partial(from_normal, foot, mode) for foot in ("? for shortcuts", "-- INSERT --", "⏸ manual mode on") for mode in ("accept edits", "plan")),
+            *(partial(from_normal, foot, line, mode) for foot, line in (
+                ("? for shortcuts", ""), ("-- INSERT --", ""), ("⏸ manual mode on", ""), ("", "garden main · opus"), ("", "garden main · 12%\nplan? 2 of 5"),
+            ) for mode in ("accept edits", "plan")),
+            over_bypass, says_why,
             *(partial(modes, when) for when in ("just before the first key", "between two keys", "before the modes were opened")),
             inbox, confirm)):
         sys.exit(1)
