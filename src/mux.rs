@@ -1377,21 +1377,55 @@ mod tests {
         });
     }
 
+    /// A claude refused at its limit by its own file, for two hours and more; its hooks say `state`.
+    fn refused_claude(name: &str, state: &str) -> Pane {
+        let now = crate::session::now();
+        let (_, home) = crate::readers::homes("claude").remove(0);
+        assert!(home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
+        std::fs::create_dir_all(home.join("projects/-shop")).unwrap();
+        std::fs::write(home.join(format!("projects/-shop/{name}.jsonl")), format!("{}\n", serde_json::json!({"timestamp": crate::types::rfc3339(now - 20), "type": "assistant",
+            "isApiErrorMessage": true, "apiError": "usage_limit_reached", "message": {"model": "<synthetic>", "content": []},
+            "apiErrorParams": {"rate_limit_info": {"rateLimitType": "five_hour", "resetsAt": now + 9000}}}))).unwrap();
+        let p = resting(name, "");
+        for (k, v) in [("state", state), ("session", name)] { tag(&p.id, k, v); }
+        all_panes().into_iter().find(|q| q.id == p.id).unwrap()
+    }
+
+    #[test]
+    fn a_task_goes_to_a_helper_that_is_not_at_its_limit() {
+        apart("a_task_goes_to_a_helper_that_is_not_at_its_limit", || {
+            let shop = std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join("shop");
+            std::fs::create_dir_all(&shop).unwrap();
+            std::env::set_current_dir(&shop).unwrap();
+            let root = crate::sub::root().unwrap();
+            let helpers = [refused_claude("gate", "failed"), resting("fence", "")];
+            let space = tmux::session(&root);
+            for (p, name) in helpers.iter().zip(["gate", "fence"]) {
+                for (k, v) in [("name", name), ("space", space.as_str()), ("parent", "-")] { tag(&p.id, k, v); }
+            }
+            let board = |words: &[&str]| crate::sub::run(&[&["board"][..], words].concat().iter().map(|w| w.to_string()).collect::<Vec<_>>());
+            let added = board(&["add", "Paint the gate"]);
+            let given = board(&["give", "1", "gate"]);
+            let tasks = crate::board::read(&crate::board::file(&root));
+            let takes = || crate::sub::free(&root, "claude", "").unwrap().map(|(p, _)| p.id);
+            let first = takes();
+            let _ = tmux::run(&["kill-pane", "-t", &helpers[1].id]);
+            let (alone, nothing) = (takes(), typed("gate"));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(added.is_ok(), "{added:?}");
+            assert!(given.as_ref().is_err_and(|e| e.starts_with("At its limit. It goes on ")), "{given:?}");
+            assert!(tasks.len() == 1 && tasks[0].by.is_empty() && !tasks[0].done, "the task waits still, for another");
+            assert_eq!((first, alone), (Some(helpers[1].id.clone()), None), "a start takes the other, or none");
+            assert_eq!(nothing, "");
+        });
+    }
+
     #[test]
     fn a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does() {
         apart("a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does", || {
-            let now = crate::session::now();
-            let (_, home) = crate::readers::homes("claude").remove(0);
-            assert!(home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
-            std::fs::create_dir_all(home.join("projects/-shop")).unwrap();
             let mut said = vec![];
-            for (name, state) in [("queue", "failed"), ("ask", "busy")] {
-                std::fs::write(home.join(format!("projects/-shop/{name}.jsonl")), format!("{}\n", serde_json::json!({"timestamp": crate::types::rfc3339(now - 20), "type": "assistant",
-                    "isApiErrorMessage": true, "apiError": "usage_limit_reached", "message": {"model": "<synthetic>", "content": []},
-                    "apiErrorParams": {"rate_limit_info": {"rateLimitType": "five_hour", "resetsAt": now + 9000}}}))).unwrap();
-                let p = resting(name, "");
-                for (k, v) in [("state", state), ("session", name)] { tag(&p.id, k, v); }
-                let p = all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+            // (both files there before one is looked for: the folders are looked through once in a while)
+            for (name, state, p) in [("queue", "failed"), ("ask", "busy")].map(|(name, state)| (name, state, refused_claude(name, state))) {
                 // one of the person's that waits, and what another agent sends
                 let waits = say_in(&p.id, "claude", name, "WORDS", true);
                 let asked = crate::sub::tell(&p, "WORDS");

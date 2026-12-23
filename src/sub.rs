@@ -1121,9 +1121,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
-    if !new && !compare && mode != "plan" && let Some((p, _taken)) = subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| p.agent == *agent && (model.is_empty() || tag(&p.id, "model") == model))
-        // (by one start at a time, held until it is told: another at once would find it idle too)
-        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p) && crate::acts::may_ask(&p).is_ok()).map(|lock| (p, lock))) {
+    if !new && !compare && mode != "plan" && let Some((p, _taken)) = free(root, agent, &model)? {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
         tell(&p, &task)?;
@@ -1477,6 +1475,13 @@ fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 fn idle(p: &mux::Pane) -> bool {
     let (sent, reported) = (tag(&p.id, "sent"), tag(&p.id, "reported"));
     !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting | Phase::Limit(_)) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
+}
+
+/// A sub of yours of this agent, and model where one is named, that can take a task: idle, and not at its limit. By one start
+/// at a time, held until it is told: another at once would find it idle too.
+pub(crate) fn free(root: &str, agent: &str, model: &str) -> Result<Option<(mux::Pane, std::fs::File)>, String> {
+    Ok(subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| p.agent == agent && (model.is_empty() || tag(&p.id, "model") == model))
+        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p) && crate::acts::may_ask(&p).is_ok()).map(|lock| (p, lock))))
 }
 
 /// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
