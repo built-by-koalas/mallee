@@ -42,7 +42,7 @@ Run `mallee web`, or press **Ctrl+Z** then **K** in a thread. `mallee web stop` 
 - **Answers.** A number and **Enter** send that choice, not words you had begun before. The number that opens the field for your own words no longer stands in front of them.
 - **Reviews.** A comment can begin with a number. A reply stays a reply when you press **Ctrl+E**. The arrow keys work in the file filter. A finding on a line with wide letters, such as Chinese, stays in sight.
 - **Keys.** Vim's normal mode leaves **Ctrl+X** and **Shift+Enter** alone. **Ctrl+C** after **Ctrl+Z** changes nothing. Searching while you read no longer opens a folded step.
-- **Helpers.** A helper that asks something just as it gets its task is given the task once you have answered. Two helpers started at once no longer give their tasks to the same agent. A codex at its limit is no longer shown as at work.
+- **Helpers.** A message to a helper no longer stays unsent in its box because mallee lost sight of the helper for a moment. A helper that asks something just as it gets its task is given the task once you have answered. Two helpers started at once no longer give their tasks to the same agent. A codex at its limit is no longer shown as at work.
 - **Threads.** If the row you chose in the sidebar goes away, the next key no longer archives the open thread. If you delete two copies of a thread, mallee keeps the files of both, no longer only the last.
 - **Memory.** If you start plain `mallee` in a project, `/memory` shows that project's facts and keeps new ones there.
 - **Notes.** A note that begins with `---` keeps its first part. `mallee notes sync` finds the folder you mapped on the other machine.
@@ -63,6 +63,7 @@ Run `mallee web`, or press **Ctrl+Z** then **K** in a thread. `mallee web stop` 
 
 - **After a Stop, waiting messages wait for you.** Press **Send now** beside one in the browser, or Enter in the terminal. They also follow the next message you send. If you don't want one any more, take it back first.
 - **Two messages at almost the same time:** if another mallee wrote to the same agent less than 3 seconds ago, yours isn't sent. Mallee says "Another message has just gone there. Send it again in a moment." This holds on the phone too.
+- **Once an agy has used a subagent of its own**, its questions can't be answered in the browser or on the phone. Answer them in the terminal.
 - **A very long edit** can be allowed only in the agent's own terminal. In the browser and on the phone you can say no.
 - **Deleted notes come back when you sync.** If the other machine still has the note, `mallee notes sync` brings it back. Delete it there too before you sync.
 - [Docs](https://github.com/built-by-koalas/mallee/blob/main/docs/index.md) · [Troubleshooting](https://github.com/built-by-koalas/mallee/blob/main/docs/troubleshooting.md) · [MIT license](https://github.com/built-by-koalas/mallee/blob/main/LICENSE)

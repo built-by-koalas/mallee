@@ -60,6 +60,7 @@ Some questions can't be answered in the browser. The card says so, and nothing i
 - **Plans.** You can read a plan in its thread, but you approve it in the terminal.
 - **A very long edit.** If it doesn't fit in the agent's own window, you can only say no in the browser. To allow it, use the agent's own terminal.
 - **A command mallee can't show whole.** Here too you can only say no.
+- **An agy that has used a subagent of its own.** From then on, its questions can't be answered in the browser or on the phone. Answer them in the terminal.
 - **Two questions at once, or the same one again.** Mallee may not know which one your answer would reach. If two helpers ask at the same time, the card can say after 5 seconds: "Answer this one in claude's own terminal. It can't be answered here." If the same question comes again right after your answer, the card opens once the agent has taken that answer.
 
 To get there, open a terminal and run `mallee`. Choose the thread in the list, then **Answer in Terminal**.
