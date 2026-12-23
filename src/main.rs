@@ -8582,6 +8582,9 @@ fn run() -> Result<(), String> {
     if all.first().is_some_and(|a| a == "lift") {
         return mallee::halt::lift_command(&all[1..]);
     }
+    if all.first().is_some_and(|a| a == "halt") {
+        return mallee::halt::there_command(&all[1..]);
+    }
     if all.first().is_some_and(|a| a == "projects") {
         // the folders mallee has been opened in, alone, the last opened first (mallee keeps them)
         let list = alone::projects(&config_file("projects"));

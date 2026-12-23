@@ -2,7 +2,7 @@
 //! One file that every mallee reads each time, so that it holds for those that are open, those opened later, and after a
 //! restart. Written before anything is interrupted. What begins something asks `of` (an agent) or `over` (a folder); the
 //! queues and reports ask by `acts::why_held`.
-use crate::{acts, mux, sub};
+use crate::{acts, alone, mux, remote::machine as hosts, sub};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -285,6 +285,84 @@ fn stands(p: &mux::Pane, press: bool) -> Option<How> {
 
 const UNREAD: &str = "Its screen can't be read.";
 
+/// What another machine's mallee did when asked, or its exit code and why not.
+type Did<T> = Result<T, (i32, String)>;
+const OLDER: &str = "Its mallee is older and doesn't know the stop.";
+
+/// The same asked of every other machine at once: of its whole mallee, or of the project whose folder here is `root`. Each that
+/// has mallee, and that project, by its name. The word is one that an older mallee refuses: its `stop` would end every agent.
+fn elsewhere<T: Send>(root: Option<&str>, ask: impl Fn(&dyn Fn(&[&str]) -> Did<String>) -> Did<T> + Sync) -> Result<Vec<(String, Result<T, String>)>, String> {
+    let machines: Vec<_> = hosts::list()?.into_iter().filter(|m| m.name != mallee_machines::LOCAL).collect();
+    if machines.is_empty() { return Ok(vec![]); }
+    let project = root.map(|root| hosts::project_guard(root).map(|guard| (root, guard))).transpose()?;
+    let one = &|m: &mallee_machines::machines::Machine| {
+        let there = match &project {
+            None => Ok(String::new()),
+            Some((root, guard)) => hosts::folder(root, &m.name).and_then(|dir| hosts::cd(&dir)).map(|cd| format!("{}; {cd}; {guard}; ", hosts::PATH)),
+        };
+        let did = there.map_err(|e| (1, e)).and_then(|there| ask(&|words| alone::line_on(m, &format!("{there}{}", alone::mallee_line(words)))));
+        match did {
+            Ok(did) => Some(Ok(did)),
+            // no mallee there, or this project isn't (`hosts::cd`)
+            Err((127 | 2 | 3, _)) => None,
+            Err((_, why)) => Some(Err(if why.contains("unknown argument") { OLDER.into() } else { why })),
+        }
+    };
+    Ok(std::thread::scope(|s| {
+        let asked: Vec<_> = machines.iter().map(|m| (m, s.spawn(move || one(m)))).collect();
+        asked.into_iter().filter_map(|(m, did)| Some((m.name.clone(), did.join().unwrap_or_else(|_| Some(Err("It didn't answer.".into())))?))).collect()
+    }))
+}
+
+/// How the agents stand on one other machine that is stopped, or why nobody knows.
+pub type Looked = Result<Vec<Stood>, String>;
+
+/// Stops the other machines too. Written down there first, in a call of its own that doesn't take long: an error says that this
+/// may not have happened.
+pub fn stop_elsewhere(root: Option<&str>) -> Result<Vec<(String, Result<Looked, String>)>, String> {
+    elsewhere(root, |mallee| {
+        let halt = mallee(if root.is_some() { &["halt", "begin"] } else { &["halt", "begin", "--everywhere"] })?;
+        let looked = mallee(&["halt", "look", halt.trim()]).map_err(|(_, why)| why);
+        Ok(looked.and_then(|said| serde_json::from_str(said.trim()).map_err(|_| "Its answer can't be read.".into())))
+    })
+}
+
+/// Lifts the stop on the other machines: whether there was one. One whose mallee is older had none.
+pub fn lift_elsewhere(root: Option<&str>) -> Result<Vec<(String, Result<bool, String>)>, String> {
+    let mut did = elsewhere(root, |mallee| mallee(if root.is_some() { &["halt", "lift"] } else { &["halt", "lift", "--everywhere"] }).map(|said| said.trim() == "true"))?;
+    did.retain(|(_, did)| !matches!(did, Err(why) if why == OLDER));
+    Ok(did)
+}
+
+/// `mallee halt <begin|look|lift>`, mallee to mallee: what the two above ask for on this machine.
+pub fn there_command(args: &[String]) -> Result<(), String> {
+    const USE: &str = "Stop all agents with mallee stop --work, and lift that with mallee lift. Nothing was changed.";
+    let say = |what: Result<String, serde_json::Error>| what.map(|what| println!("{what}")).map_err(|e| e.to_string());
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["begin", ref which @ ..] => say(serde_json::to_string(&begin(&meant(which, USE)?)?)),
+        ["look", halt] => say(serde_json::to_string(&stop_work(&serde_json::from_str(halt).map_err(|_| USE)?)?)),
+        ["lift", ref which @ ..] => {
+            by_a_person()?;
+            let place = meant(which, USE)?;
+            let was = all().iter().any(|h| h.place == place);
+            if was { lift(&place)?; }
+            say(serde_json::to_string(&was))
+        }
+        _ => Err(USE.into()),
+    }
+}
+
+/// An agent lifts no stop.
+fn by_a_person() -> Result<(), String> {
+    // (a terminal that doesn't answer is no person)
+    let here = mux::here();
+    if !here.is_empty() { mux::try_tagged(&here, "agent")?; }
+    if by_agent() { Err("Only the person lifts the stop. Nothing was changed.".into()) } else { Ok(()) }
+}
+
+/// The project's folder a command goes by on other machines, none for everything.
+fn root_of(place: &str) -> Result<Option<String>, String> { if place == EVERYWHERE { Ok(None) } else { sub::root().map(Some) } }
+
 /// A project as a person knows it: its main checkout's folder.
 pub fn named(place: &str) -> String {
     let path = Path::new(place);
@@ -312,27 +390,54 @@ pub fn stop_command(args: &[String]) -> Result<(), String> {
     let halt = begin(&place)?;
     let (what, lift) = if place == EVERYWHERE { ("Everything on this computer".into(), "mallee lift --everywhere") } else { (named(&place), "mallee lift") };
     println!("{what} is stopped. mallee starts and sends nothing there by itself until you run: {lift}");
-    for s in stop_work(&halt)? { println!("  {}", s.said()); }
-    Ok(())
+    let root = root_of(&place)?;
+    let (stood, there) = std::thread::scope(|s| {
+        let there = s.spawn(|| stop_elsewhere(root.as_deref()));
+        (stop_work(&halt), there.join().unwrap_or_else(|_| Err("They didn't answer.".into())))
+    });
+    if let Ok(stood) = &stood { for s in stood { println!("  {}", s.said()); } }
+    match there {
+        Err(why) => println!("Other machines were not stopped: {why}"),
+        Ok(there) => for (machine, did) in there {
+            match did {
+                Err(why) => println!("{machine} was not stopped: {why}"),
+                Ok(Err(why)) => println!("{machine} is stopped too. Nobody can say who still works there: {why}"),
+                Ok(Ok(stood)) => {
+                    println!("{machine} is stopped too.");
+                    for s in stood { println!("  {}", s.said()); }
+                }
+            }
+        },
+    }
+    stood.map(|_| ())
 }
 
 /// `mallee lift`, a person's alone.
 pub fn lift_command(args: &[String]) -> Result<(), String> {
-    // (a terminal that doesn't answer is no person)
-    let here = mux::here();
-    if !here.is_empty() { mux::try_tagged(&here, "agent")?; }
-    if by_agent() { return Err("Only the person lifts the stop. Nothing was changed.".into()); }
+    by_a_person()?;
     let place = meant(&args.iter().map(String::as_str).collect::<Vec<_>>(), "mallee lift [--everywhere]")?;
     let all = all();
     let everything = "Everything on this computer is stopped. To lift that: mallee lift --everywhere";
-    if !all.iter().any(|h| h.place == place) {
-        return Err(if all.iter().any(|h| h.place == EVERYWHERE) { everything } else { "Nothing is stopped here." }.into());
+    let (here, under) = (all.iter().any(|h| h.place == place), place != EVERYWHERE && all.iter().any(|h| h.place == EVERYWHERE));
+    if here {
+        lift(&place)?;
+        if under { println!("{} was lifted. {everything}", named(&place)); } else {
+            println!("Lifted. What waited goes now. The agents that were stopped rest until you write to them.");
+            for h in all.iter().filter(|h| h.place != place) { println!("{} is still stopped.", named(&h.place)); }
+        }
     }
-    lift(&place)?;
-    if place != EVERYWHERE && all.iter().any(|h| h.place == EVERYWHERE) { println!("{} was lifted. {everything}", named(&place)); return Ok(()); }
-    println!("Lifted. What waited goes now. The agents that were stopped rest until you write to them.");
-    for h in all.iter().filter(|h| h.place != place) { println!("{} is still stopped.", named(&h.place)); }
-    Ok(())
+    // (one that wasn't reached then is lifted by the same words again, with nothing stopped here any more)
+    let mut there = false;
+    match lift_elsewhere(root_of(&place)?.as_deref()) {
+        Err(why) => println!("Other machines were not asked: {why}"),
+        Ok(asked) => for (machine, did) in asked {
+            match did {
+                Ok(was) => if was { there = true; println!("{machine} was lifted too."); },
+                Err(why) => println!("If {machine} is stopped, it still is: {why} Run this again to lift it."),
+            }
+        },
+    }
+    if here || there { Ok(()) } else { Err(if under { everything } else { "Nothing is stopped here." }.into()) }
 }
 
 impl Stood {

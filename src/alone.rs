@@ -731,9 +731,12 @@ pub(crate) fn mallee_line(words: &[&str]) -> String {
 }
 
 /// mallee run on a machine with these words: what it said, or its exit code and why not.
-fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> {
+fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> { line_on(m, &mallee_line(words)) }
+
+/// The same for a whole shell line.
+pub(crate) fn line_on(m: &mallee_machines::machines::Machine, line: &str) -> Result<String, (i32, String)> {
     if m.ssh.is_empty() || m.ssh.starts_with('-') { return Err((1, "invalid SSH target".into())); }
-    hosts::request_checked(m, &mallee_line(words)).map_err(|(e, started)| {
+    hosts::request_checked(m, line).map_err(|(e, started)| {
         // only an exit code of the line's own says how it ended: cut off (255 is ssh's), it may have done it, offline or not
         let ended = matches!(&e, mallee_machines::Error::Failed(mallee_machines::Failure { code: Some(c), .. }) if *c != 255);
         let why = hosts::why_offline(m, &e).unwrap_or_else(|| match &e {
