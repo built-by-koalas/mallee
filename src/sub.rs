@@ -1683,7 +1683,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         crate::trace("sub opening");
         // A sub started from a shell still has a parent marker.
         let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
-        let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), who)?;
+        let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), "", who)?;
         // whoever tells it something meanwhile waits for `ready` below
         if given {
             mux::tag(&pane, "sent", &now().to_string());

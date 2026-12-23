@@ -166,7 +166,7 @@ pub(super) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
         let mut argv = super::interactive_argv(argv, None, "", &c.cwd, "");
         if !c.koala.is_empty() { argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", c.koala)]); }
         let parent = (!c.name.is_empty()).then(|| (lead.map_or("-", |l| &l.id), c.name.as_str()));
-        let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, parent, who)?;
+        let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, parent, "", who)?;
         mux::starts_up(&pane);
         for (k, v) in [("conv", &c.conv), ("task", &c.task), ("model", &c.model), ("effort", &c.effort), ("worktree", &c.worktree), ("base", &c.base), ("branch", &c.branch), ("koala_project", &c.koala)] {
             if !v.is_empty() { mux::tag(&pane, k, v); }
