@@ -4236,7 +4236,8 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 list.extend(r.path.iter().enumerate().filter(|(_, s)| s.file == e.path).map(|(i, _)| (k, Some(i))));
             }
         }
-        let held_line = list.iter().position(|&(k, s)| k == held && s.is_some() && s == r.stop)
+        // the stop's row is kept in sight only while the keys are elsewhere: in the list it is the file under them
+        let held_line = list.iter().position(|&(k, s)| k == held && s.is_some() && s == r.stop && r.side != Side::Files)
             .unwrap_or_else(|| list.iter().position(|&(k, _)| k == held).unwrap_or(0));
         let ttop = held_line.saturating_sub(tb / 2).min(list.len().saturating_sub(tb));
         for (n, &(k, stop)) in list.iter().enumerate().skip(ttop).take(tb) {
@@ -4922,6 +4923,20 @@ mod tests {
         r.tree_over = true;
         r.click(tx + 8, at("counted twice") as u16);
         assert_eq!((r.stop, r.tree_over), (Some(2), false));
+    }
+
+    #[test]
+    fn the_file_under_the_keys_stays_in_sight_at_a_late_stop() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.files = vec![File { path: "till.rs".into(), ..Default::default() }];
+        r.path = (1..=40).map(|i| Stop { file: "till.rs".into(), line: i, why: format!("why {i}"), ..Default::default() }).collect();
+        (r.stop, r.side) = (Some(38), Side::Files);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        term.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let tx = r.rule.get();
+        let side: Vec<String> = (0..30).map(|y| (tx..120).map(|x| buf[(x, y)].symbol()).collect()).collect();
+        assert!(side.iter().any(|l| l.contains('▌') && l.contains("till.rs")), "{side:#?}");
     }
 
     #[test]
