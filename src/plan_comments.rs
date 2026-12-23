@@ -2007,6 +2007,22 @@ fn a_refusal_is_said_over_an_unconfirmed_message() {
     });
 }
 
+/// What Enter does with words typed after a message that never arrived is said whole: the picker makes room for it.
+#[test]
+fn what_enter_does_after_an_unconfirmed_message_is_said_whole() {
+    alone("what_enter_does_after_an_unconfirmed_message_is_said_whole", || {
+        let (mut app, _tx) = app();
+        app.session.pending = Some("Water the beds".into());
+        (app.session.mode, app.session.model) = ("accept edits".into(), "opus".into());
+        let foot = |app: &mut App| screen(app).pop().unwrap();
+        let rows = foot(&mut app);
+        assert!(rows.contains("Delivery unconfirmed") && rows.contains("accept edits"), "{rows}");
+        app.input.set("Then the paths");
+        let rows = foot(&mut app);
+        assert!(rows.contains("Delivery unconfirmed · check Terminal · Enter sends what you typed"), "{rows}");
+    });
+}
+
 /// The person's own rule stands first and "never" last; each says what it is for, and one that can't be chosen says why, before
 /// Enter does nothing.
 #[test]
