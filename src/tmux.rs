@@ -141,14 +141,18 @@ fn empty_box(agent: &str, screen: &str, menus: bool) -> Option<bool> {
 
 /// codex's dim hint says that its box is empty, also where the box itself can't be read. Not for the page and the phone: they
 /// press Enter only on words they see there.
-fn codex_hints(screen: &str) -> bool { screen.lines().rev().find(|l| plain_start(l).starts_with('›')).is_some_and(codex_hint) }
+/// Its sign is another at effort "ultra".
+fn codex_hints(screen: &str) -> bool { screen.lines().rev().find(|l| plain_start(l).starts_with(['›', '»'])).is_some_and(codex_hint) }
 
 fn codex_hint(line: &str) -> bool {
-    let mut parts = plain_start(line).trim_start_matches('›').split("\x1b[");
+    let line = &plain_start(line).replacen('»', "›", 1);
+    let mut parts = line.trim_start_matches('›').split("\x1b[");
     let first = parts.next().unwrap_or("").to_owned();
     let text = parts.fold(first, |text, part| text + part.split_once('m').map_or("", |(_, words)| words));
+    // (the hint begins right behind the sign: a dim arrow at the far edge says that a draft is scrolled up)
+    if text.trim().is_empty() || text.starts_with("  ") { return false; }
     // (a screen without its colours has only the words)
-    !text.trim().is_empty() && (occupied(&[line]) == Some(false) || text.trim() == "Ask Codex to do anything")
+    (occupied(&[line]) == Some(false) || text.trim() == "Ask Codex to do anything")
 }
 
 /// The screen as `check_box` takes it: with its colours where a hint is told from a draft by them.
@@ -776,6 +780,19 @@ mod tests {
             ("opencode", open("And the f", "Shopkeeper")), ("opencode", open("And the f", "Build")), ("opencode", open("Build it · now", "Shopkeeper")),
         ];
         for (agent, screen) in &draft { assert!(check_box(agent, screen, true).is_err(), "{agent}:\n{screen}"); }
+        // codex at effort "ultra" has another sign, in both forms of its box
+        for (typed, may) in [(hint, true), ("And the f", false), ("", false)] {
+            for screen in [codex(typed), format!("{wide}\n\x1b[1m›\x1b[0m {typed}\n{wide}\n  gpt-6")] {
+                let at = screen.rfind('›').unwrap();
+                let ultra = format!("{}»{}", &screen[..at], &screen[at + '›'.len_utf8()..]);
+                assert_eq!(check_box("codex", &ultra, true).is_ok(), may, "{ultra}");
+            }
+        }
+        // a long draft scrolled to an empty row of it: the arrow at its edge is dim, and no hint
+        for sign in ["›", "»"] {
+            let scrolled = codex(&format!("{}\x1b[2m↑\x1b[0m\x1b[48;5;236m\n  And the f", " ".repeat(90))).replace("\x1b[1m›\x1b[0m\x1b[48", &format!("\x1b[1m{sign}\x1b[0m\x1b[48"));
+            assert!(check_box("codex", &scrolled, true).is_err(), "{scrolled}");
+        }
         // a status line of the person's own is no menu
         assert_eq!(check_box("claude", &format!("{wide}\n❯ \n{wide}\n  ❯ garden main"), true), Ok(()));
         // an opencode whose mode can't be told
