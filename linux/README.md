@@ -1,6 +1,6 @@
 # Linux builds
 
-For regular use, [install a release](../README.md#release-downloads). The [release workflow](../.github/workflows/check.yml) builds on each target architecture with Rust, the matching musl standard library and `musl-gcc`.
+For regular use, [install a release](../README.md#release-downloads). The [release workflow](../.github/workflows/package.yml) builds on each target architecture with Rust, the matching musl standard library and `musl-gcc`.
 
 ## Build and package locally
 
