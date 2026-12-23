@@ -227,8 +227,8 @@ fn last_chosen(panes: &[mux::Pane], conv: &readers::Conversation, said: impl Fn(
     (c.agent == conv.agent && c.conv == conv.id).then(|| (p.id.clone(), c))
 }
 
-/// What of it holds, by what the conversation says since: another model's reply takes all of it back. An effort stands in no reply;
-/// claude alone writes down what was typed into it, so with another agent it holds only until the next reply.
+/// What of it holds, by what the conversation says since: another model's reply takes all of it back, and so does what was typed into
+/// claude itself, which writes that down. An effort stands in no reply: it holds only until the next one, then the model alone does.
 fn holds(c: &Chosen, turns: &[readers::Turn]) -> Option<(String, String)> {
     let at = |t: &readers::Turn| crate::types::seconds(&t.at);
     let (last, model) = turns.iter().rev().find_map(|t| t.usage.as_ref().filter(|u| !u.model.is_empty() && !u.model.starts_with('<')).map(|u| (t, &u.model)))?;
@@ -236,9 +236,7 @@ fn holds(c: &Chosen, turns: &[readers::Turn]) -> Option<(String, String)> {
     if typed { return None; }
     if at(last)? <= c.at { return Some((c.model.clone(), c.effort.clone())); }
     if !sub::same_model(&c.agent, &c.model, model) { return None; }
-    // (read back to before it was chosen, or a command can stand further up)
-    let seen = c.agent == "claude" && turns.iter().find_map(at).is_some_and(|first| first <= c.at);
-    Some((c.model.clone(), if seen { c.effort.clone() } else { String::new() }))
+    Some((c.model.clone(), String::new()))
 }
 
 fn offered(agents: &[agents::AgentInfo], agent: &str, model: &str, effort: &str, started: Result<crate::models::Started, crate::models::No>) -> Result<(String, String), String> {
@@ -889,13 +887,16 @@ mod tests {
         let on = |effort: &str| Some(("opus".to_string(), effort.to_string()));
         let before = || reply(90, "claude-sonnet-5-6");
         assert_eq!(holds(&opus("high"), &[before()]), on("high"));
-        // mallee's own lines, and replies of the model chosen by its whole name
-        assert_eq!(holds(&opus("high"), &[before(), typed(99, "/model opus"), typed(100, "/effort high"), reply(120, "claude-opus-5-6")]), on("high"));
+        // mallee's own lines; and after a reply of the model chosen, by its whole name, the effort can't be told any more
+        let own = || vec![before(), typed(99, "/model opus"), typed(100, "/effort high")];
+        assert_eq!(holds(&opus("high"), &own()), on("high"));
+        assert_eq!(holds(&opus("high"), &[own(), vec![reply(120, "claude-opus-5-6")]].concat()), on(""));
         // changed in claude itself: seen by a reply, or by what was typed there
         assert_eq!(holds(&opus("high"), &[before(), reply(120, "claude-sonnet-5-6")]), None);
-        for line in ["/model", "/effort low", "/config"] { assert_eq!(holds(&opus("high"), &[before(), typed(110, line), reply(120, "claude-opus-5-6")]), None, "{line}"); }
-        // not read back far enough, or an agent that doesn't write down what was typed: the effort can't be told
-        assert_eq!(holds(&opus("high"), &[reply(120, "claude-opus-5-6")]), on(""));
+        for line in ["/model", "/effort low", "/config"] {
+            assert_eq!(holds(&opus("high"), &[before(), typed(110, line)]), None, "{line}");
+            assert_eq!(holds(&opus("high"), &[before(), typed(110, line), reply(120, "claude-opus-5-6")]), None, "{line}");
+        }
         let codex = Chosen { agent: "codex".into(), model: "gpt-6-luna".into(), ..opus("high") };
         assert_eq!(holds(&codex, &[reply(90, "gpt-6-luna"), reply(120, "gpt-6-luna")]), Some(("gpt-6-luna".into(), String::new())));
         // no reply says a model, or not when

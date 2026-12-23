@@ -446,8 +446,8 @@ def runs_on(m: Mallee, pane: str) -> tuple[str, str]: return label(m, pane, "mod
 
 def same_again(browser: Browser, m: Mallee, how: str) -> None:
     """The model alone, then the effort alone: its pane says both ("marked"). Ended, and written to ("started"): it is started once more,
-    on its conversation, with both; also after a reply on them ("replied"). One by another model, changed in claude itself: with neither
-    ("changed")."""
+    on its conversation, with both. After a reply on them ("replied") with the model alone: no reply says its effort, and the person may
+    have set another in claude itself. After one by another model ("changed") with neither."""
     (m.home / "says").write_text("claude-sonnet-5-6")
     t, pane, thread = begins(m, "claude")
     sends(t, "/model opus")
@@ -472,7 +472,9 @@ def same_again(browser: Browser, m: Mallee, how: str) -> None:
     now = launched(m)
     assert len(now) == len(before) + 1 and f"claude:{now[-1][1]}" == thread, f"not once more on its conversation: {now}"
     if how == "changed": assert "--model" not in now[-1][2] and "--effort" not in now[-1][2], f"started on what isn't sure: {now[-1][2]}"
-    else: assert "--model opus" in now[-1][2] and "--effort high" in now[-1][2], f"started again without what it was on: {now[-1][2]}"
+    else:
+        assert "--model opus" in now[-1][2], f"started again without the model it was on: {now[-1][2]}"
+        assert ("--effort high" in now[-1][2]) == (how == "started") and now[-1][2].count("--effort") == (how == "started"), f"{how}: another effort than is sure: {now[-1][2]}"
 
 
 def own_effort_kept(browser: Browser, m: Mallee) -> None:
