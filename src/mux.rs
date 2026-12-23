@@ -3208,7 +3208,7 @@ while True:
             let chosen = |id: &str| {
                 let mut s = shows("");
                 let conv = Conversation { agent: "opencode", id: id.into(), cwd: here.clone(), file: std::path::Path::new(&here).join(id), ..Default::default() };
-                s.wakes_on = Some(("three".into(), String::new()));
+                s.wakes_on = Some(("three".into(), String::new(), false));
                 s.take_up(crate::session::head(conv, &[]), false);
                 s
             };
@@ -3547,6 +3547,90 @@ while True:
         });
     }
 
+    /// What a new thread was begun on is noted on its pane, and goes to its conversation once that is written: to no older one, for
+    /// no other agent in that pane, and not over what was chosen later.
+    #[test]
+    fn a_new_thread_keeps_the_model_it_was_begun_on() {
+        apart("a_new_thread_keeps_the_model_it_was_begun_on", || {
+            use crate::switching::{begins, chosen};
+            let here = std::env::var("HOME").unwrap();
+            let home = std::path::Path::new(&here);
+            let says = home.join(".claude/sessions");
+            std::fs::create_dir_all(&says).unwrap();
+            let ids = ["new", "old", "bare", "later", "other", "switched"];
+            let (year, soon) = ("2020-01-01T10:00:00.000Z", "2099-01-01T10:00:00.000Z");
+            let mut threads = vec![];
+            for id in ids {
+                let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", id, "-c", &here, "exec sleep 60"]).unwrap().trim().to_string();
+                for (k, v) in [("agent", "claude"), ("started", "1")] { tag(&pane, k, v); }
+                begins(&pane, "claude", "opus", "high");
+                if id == "other" { tmux::run(&["respawn-pane", "-k", "-t", &pane, "exec sleep 60"]).unwrap(); }
+                // (chosen before anyone knows the conversation; and with it known, while the note is still there)
+                if id == "switched" { chosen(&pane, "claude", "", "sonnet", "", false); }
+                if id == "later" { chosen(&pane, "claude", id, "haiku", "", false); }
+                std::fs::write(says.join(format!("{}.json", pid(&pane).unwrap())), serde_json::json!({"sessionId": id}).to_string()).unwrap();
+                let file = home.join(format!("{id}.jsonl"));
+                let line = |kind: &str, at: &str| serde_json::json!({"type": kind, "sessionId": id, "uuid": format!("{kind}{at}"), "timestamp": at, "cwd": here,
+                    "message": {"role": kind, "id": format!("m{at}"), "model": "claude-opus-5-6", "content": [{"type": "text", "text": "Count the plums"}], "usage": {"input_tokens": 1, "output_tokens": 1}}}).to_string();
+                let first = if id == "old" { year } else { soon };
+                // (one is listed before its first message is in)
+                std::fs::write(&file, if id == "bare" { String::new() } else { [line("user", first), line("assistant", first), line("user", soon)].map(|l| l + "\n").concat() }).unwrap();
+                threads.push((pane, Conversation { agent: "claude", id: id.into(), file, cwd: here.clone(), asked: id.into(), active: 200, ..Default::default() }));
+            }
+            let (panes, mut all): (Vec<_>, Vec<_>) = threads.into_iter().unzip();
+            let notes = || panes.iter().filter(|p| !tagged(p, "begun_on").is_empty()).count();
+            let mut sources = crate::catalog::Sources::default();
+            sources.look();
+            sources.name_begun(&[]);
+            // (all but the one with another agent in its pane wait for their conversation)
+            let waits = notes();
+            sources.name_begun(&all);
+            let left = (notes(), crate::kept::values("chosen").iter().any(|(id, _)| id == "bare"));
+            // its first message comes
+            std::fs::copy(&all[0].file, &all[2].file).unwrap();
+            all[2].active += 1;
+            sources.name_begun(&all);
+            let then = notes();
+            let kept = crate::kept::values("chosen");
+            let _ = tmux::run(&["kill-server"]);
+            let on = |id: &str| kept.iter().find(|(of, _)| of == id).map(|(_, said)| {
+                let v: serde_json::Value = serde_json::from_str(said).unwrap();
+                ["model", "effort"].map(|k| v[k].as_str().unwrap().to_string())
+            });
+            let to = |model: &str, effort: &str| Some([model.to_string(), effort.to_string()]);
+            assert_eq!((waits, left, then), (5, (1, false), 0));
+            assert_eq!(ids.map(on), [to("opus", "high"), None, to("opus", "high"), to("haiku", ""), None, to("sonnet", "")]);
+        });
+    }
+
+    /// Only a model that was named as the thread was begun is noted.
+    #[test]
+    fn a_new_thread_without_a_model_gets_no_note() {
+        apart("a_new_thread_without_a_model_gets_no_note", || {
+            use crate::session::Session;
+            let here = std::env::var("HOME").unwrap();
+            let bin = std::path::Path::new(&here).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let program = bin.join("opencode");
+            std::fs::write(&program, "#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\nprintf 'Done.\\n  ┃\\n  ┃\\n  ┃  Build · model\\n  ╹▀▀▀▀'\nexec sleep 60\n").unwrap();
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let note_of = |model: &str| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = Session::new(here.clone().into(), "opencode".into(), Default::default(), tx, rx);
+                s.model = model.into();
+                s.start(None);
+                let msg = s.rx.recv_timeout(std::time::Duration::from_secs(40)).unwrap();
+                s.take(msg);
+                assert!(!s.home(), "{model}: {}", s.note);
+                tagged(&s.pane(), "begun_on")
+            };
+            let (named, none) = (note_of("shop/one"), note_of(""));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(named.contains(r#""model":"shop/one""#), "{named}");
+            assert_eq!(none, "");
+        });
+    }
+
     /// grok is started again for an effort, and named the model it is on: that one is kept only where the person chose it.
     #[test]
     fn an_effort_chosen_alone_for_grok_keeps_no_model() {
@@ -3560,14 +3644,20 @@ while True:
             let program = bin.join("grok");
             std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *--reasoning-effort*) ;; *) exit 1;; esac\ncat '{here}/screen'\nexec sleep 60\n")).unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-            // the effort alone, for an agent that runs or for one that ended; what is kept of it then
-            let kept_after = |id: &str, pane: String| {
+            // the effort alone, for an agent that runs or for one that ended; what is kept of it then. `wakes`: chosen with the
+            // words that wake it, and whether the effort alone was
+            let kept_after = |id: &str, pane: String, wakes: Option<bool>| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let target = Target { pane, agent: "grok".into(), ..Default::default() };
                 let mut s = Session::new(here.clone().into(), "grok".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
-                s.conv = Some(Conversation { agent: "grok", id: id.into(), cwd: here.clone(), ..Default::default() });
-                s.model = "grok-4.7".into();
-                s.switch_effort("grok-4.7", "high");
+                let conv = Conversation { agent: "grok", id: id.into(), cwd: here.clone(), ..Default::default() };
+                if let Some(alone) = wakes {
+                    s.wakes_on = Some(("grok-4.7".into(), "high".into(), alone));
+                    s.take_up(crate::session::head(conv, &[]), false);
+                } else {
+                    (s.conv, s.model) = (Some(conv), "grok-4.7".into());
+                    s.switch_effort("grok-4.7", "high");
+                }
                 while let Ok(msg) = s.rx.recv_timeout(std::time::Duration::from_secs(40)) {
                     let up = matches!(msg, Msg::Started(_) | Msg::HandedOn(..));
                     s.take(msg);
@@ -3578,11 +3668,11 @@ while True:
                 crate::kept::values("chosen").into_iter().find(|(of, _)| of == id).map(|(_, said)| said)
             };
             let runs = |name: &str| shown(name, "grok", box_);
-            let nobodys = [kept_after("g1", runs("one")), kept_after("g2", String::new())];
-            for id in ["g3", "g4"] { crate::switching::chosen(&runs(id), "grok", id, "grok-4.7", "low", false); }
-            let chosen = [kept_after("g3", runs("three")), kept_after("g4", String::new())];
+            let nobodys = [kept_after("g1", runs("one"), None), kept_after("g2", String::new(), None), kept_after("g5", String::new(), Some(true))];
+            for id in ["g3", "g4", "g6"] { crate::switching::chosen(&runs(id), "grok", id, "grok-4.7", "low", false); }
+            let chosen = [kept_after("g3", runs("three"), None), kept_after("g4", String::new(), None), kept_after("g6", String::new(), Some(true)), kept_after("g7", String::new(), Some(false))];
             let _ = tmux::run(&["kill-server"]);
-            assert_eq!(nobodys, [None, None]);
+            assert_eq!(nobodys, [None, None, None]);
             for said in chosen {
                 let said = said.unwrap_or_default();
                 assert!(said.contains(r#""model":"grok-4.7""#) && said.contains(r#""effort":"high""#), "{said}");

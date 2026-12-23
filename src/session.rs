@@ -1801,11 +1801,14 @@ pub struct Session {
     pub(crate) made_for: String,
     /// a conversation goes over to another agent with a message, on a thread of its own: only that one knows whether the words went
     pub(crate) passing: bool,
-    /// model and effort for the agent of the conversation taken up next, and for no agent that runs already
-    pub(crate) wakes_on: Option<(String, String)>,
+    /// model and effort for the agent of the conversation taken up next, and for no agent that runs already; and whether of the two
+    /// only the effort was chosen
+    pub(crate) wakes_on: Option<(String, String, bool)>,
     /// what the one being started again on its conversation is started on: that conversation, and the model and effort, or why
     /// they aren't sent; and whether of the two only the effort was chosen. Set anew at each such start
     woken: Option<(String, Result<(String, String), String>, bool)>,
+    /// the model and effort a new thread is started on, where the page named a model: noted on its pane once it is up
+    begins_on: Option<(String, String)>,
     /// the model and effort shown as the agent ended: others by now were picked since
     ended_on: (String, String),
     /// the switch that waits, goes on or failed there, by whichever mallee it was chosen
@@ -2085,7 +2088,7 @@ impl Session {
         // (what was picked since it ended isn't known to fit: the choice from before is not put in its place)
         let picked = self.ended.is_some() && self.conv.as_ref().is_some_and(|c| c.id == h.conv.id) && (&self.model, &self.effort) != (&self.ended_on.0, &self.ended_on.1);
         self.woken = match wakes_on {
-            Some(to) => Some((String::new(), Ok(to), false)),
+            Some((model, effort, alone)) => Some((String::new(), Ok((model, effort)), alone)),
             None if picked => None,
             None => crate::switching::again_on(&h.conv).map(|(conv, to)| (conv, to, false)),
         };
@@ -2783,6 +2786,7 @@ impl Session {
             passing: false,
             wakes_on: None,
             woken: None,
+            begins_on: None,
             ended_on: Default::default(),
             switch: None,
             switch_chosen: String::new(),
@@ -3876,6 +3880,8 @@ impl Session {
     /// The first thing said on the home starts the agent, told it once it
     /// is ready; what you said is on screen at once.
     pub fn start(&mut self, text: Option<&str>) {
+        // (one that is filled in below was shown to nobody)
+        let named = !self.model.is_empty() && !(self.agent == "grok" && self.model == "default");
         let last = self.last_model_for(&self.agent);
         let current = last.as_deref().filter(|m| !self.model.is_empty() && *m == self.model);
         match crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) {
@@ -3892,6 +3898,9 @@ impl Session {
             }
         }
         self.hand_started = text.map(|_| Instant::now());
+        // (not koala, and not one that takes over what another said)
+        let new = named && !self.sessions && self.koala_project.is_none() && self.before.is_empty() && self.root != config_file("agent");
+        self.begins_on = new.then(|| (self.model.clone(), self.effort.clone()));
         self.starting = Some(Starting { agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(), words: text.map(str::to_owned), replaces: None, conv: None });
         let now = (self.agent.clone(), self.model.clone(), self.effort.clone());
         match self.warm.take() {
@@ -4494,6 +4503,7 @@ impl Session {
         let Some(s) = self.starting.take() else { return };
         let (mode, was) = (std::mem::take(&mut self.mode_next), self.hand_was.take());
         let woken = self.woken.take().filter(|_| s.conv.is_some() && s.replaces.is_none());
+        let begins_on = self.begins_on.take().filter(|_| s.conv.is_none() && s.replaces.is_none());
         log(format!("started {} -> {result:?}", s.agent));
         if let Some(Warm::Ready(.., pane)) = self.warm.take() {
             mux::close(&pane);
@@ -4531,6 +4541,7 @@ impl Session {
             }
         };
         if !mode.is_empty() { mux::tag(&pane, "mode", &mode); }
+        if let Some((model, effort)) = &begins_on { crate::switching::begins(&pane, &s.agent, model, effort); }
         if let Some(project) = &self.koala_project {
             mux::tag(&pane, "koala_project", &project.to_string_lossy());
             crate::switching::names(&pane, &s.model, &s.effort, None);

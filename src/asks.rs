@@ -1582,14 +1582,7 @@ fn replies_follow_the_question_and_the_final_selection() {
     for ns in [vec![], vec![0], vec![4], vec![2, 2]] { assert!(changes(&a, &ns).is_err()); }
 }
 
-/// One click from the CLI toggles a checkbox rather than submitting the whole checklist.
-pub fn answer(pane: &str, agent: &str, n: u64) -> Result<(), String> {
-    let a = on_pane(pane, agent, &crate::mux::capture(pane)).ok_or("The agent is no longer asking")?;
-    // nothing here says which question was seen
-    if crate::sub::leave(&a) { return Err("Nothing was sent: this may be an approval, and this command can't tell which one you read. Open the worktree's conversation in mallee and answer it there.".into()); }
-    pick(pane, agent, &a, n)
-}
-
+/// One click toggles a checkbox rather than submitting the whole checklist.
 pub(crate) fn pick(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
     if !a.ticked.is_empty() {
         let _input = crate::mux::input(pane)?;

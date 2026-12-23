@@ -84,6 +84,7 @@ that if you must) from the first call.
 - **When a sub asks.** mallee says whether it is about its task or a permission. About its task: answer it
   yourself (`mallee sub answer <name> --ask <id> …`, the id printed with the question) when what the person asked settles it, and say so; else ask them. A
   permission (run a command, trust a folder, an edit): the person's to give, unless they said to allow it.
+  A yes to its plan, and anything an agent of a factory run asks: the person's alone, in mallee's Inbox. The command refuses it.
 - **Threads are the memory of this repository:** every agent's past conversations here. Before redoing
   work or asking the person what was decided, `mallee thread search <words>` and `mallee thread show <id>
   --last 20`. To carry one on, in any agent, `mallee thread fork <id>` (it stays as it was).

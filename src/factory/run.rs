@@ -228,7 +228,31 @@ pub struct Ask {
     pub bound: Vec<String>,
     /// the change to look at, for `Checks`
     pub diff: Option<String>,
+    /// `diff` is not the whole of it: no yes is offered
+    #[serde(default)]
+    pub cut: bool,
+    /// what the answer is about, in the words of those who wrote it
+    #[serde(default)]
+    pub pieces: Vec<Piece>,
     pub options: Vec<Choose>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Piece { pub what: PieceKind, pub text: String }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PieceKind { Plan, Fixed, Warnings }
+
+impl PieceKind {
+    /// Mallee's own line over it: whose words these are.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Plan => "The plan, in the agent's words",
+            Self::Fixed => "What a review found and a yes calls fixed, the first line of each, in the reviewer's words",
+            Self::Warnings => "What the review left open, in the reviewer's words",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,10 +300,18 @@ pub struct Answered {
     pub pick: Pick,
     pub reason: String,
     pub at: i64,
+    /// where mallee was told so: a note, not a proof of who it was. None in runs from before 0.6.0
+    #[serde(default)]
+    pub from: Option<Screen>,
     /// what the question was about: its `Ask::bound`
     #[serde(default)]
     pub bound: Vec<String>,
 }
+
+/// The person's own screen an answer was given on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Screen { Terminal }
 
 /// Why an answer was not taken. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,7 +374,7 @@ fn scrub(run: &mut Run) {
     for f in &mut run.fixed { clean(&mut f.what); clean(&mut f.file); }
     for a in &mut run.answered { std::iter::once(&mut a.reason).chain(&mut a.bound).for_each(clean); }
     if let Some(a) = &mut run.ask {
-        for s in [&mut a.title, &mut a.question, &mut a.why].into_iter().chain(&mut a.diff).chain(&mut a.bound) { clean(s); }
+        for s in [&mut a.title, &mut a.question, &mut a.why].into_iter().chain(&mut a.diff).chain(&mut a.bound).chain(a.pieces.iter_mut().map(|p| &mut p.text)) { clean(s); }
     }
 }
 
@@ -529,6 +561,28 @@ pub fn runs(dir: &Path) -> Result<Vec<Run>, String> {
     Ok(all)
 }
 
+/// Whether the run's own record has this pane as one of its agents', whatever the pane says of itself.
+pub fn names(run: &Run, pane: &str) -> bool {
+    !run.state.over() && run.steps.iter().flat_map(|s| &s.attempts).any(|a| a.sub.as_ref().is_some_and(|s| s.pane.as_deref() == Some(pane)))
+}
+
+/// Whether a run of this folder's names that pane. Err where a run is there and can't be read: then it isn't known.
+pub fn has_agent(dir: &Path, pane: &str) -> Result<bool, String> {
+    let Ok(home) = home(dir) else { return Ok(false) };
+    let entries = match std::fs::read_dir(home) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        entries => entries.map_err(|e| e.to_string())?,
+    };
+    for entry in entries {
+        let store = Store { dir: entry.map_err(|e| e.to_string())?.path() };
+        // (one that is being made has no record yet, and no agent)
+        if !store.dir.join("run.json").exists() { continue; }
+        let run = store.read().map_err(|e| format!("run {}: {e}", store.dir.file_name().unwrap_or_default().to_string_lossy()))?;
+        if names(&run, pane) { return Ok(true); }
+    }
+    Ok(false)
+}
+
 /// A run as it is now. Reads files only.
 pub fn show(dir: &Path, id: &str) -> Result<Run, String> {
     let store = Store::at(dir, id)?;
@@ -544,8 +598,8 @@ pub fn open(dir: &Path, id: &str) -> Result<Run, String> {
     show(dir, id)
 }
 
-/// Answer the question `key` names, if it is still the one asked.
-pub fn answer(dir: &Path, key: &AskKey, pick: Pick, reason: &str) -> Result<Run, AnswerError> {
+/// Answer the question `key` names, if it is still the one asked. For a screen of the person's own: no command calls it.
+pub fn answer(dir: &Path, key: &AskKey, pick: Pick, reason: &str, from: Screen) -> Result<Run, AnswerError> {
     if crate::mux::factory_run().is_some() { return Err(AnswerError::Other("An agent of a run cannot answer for the person. Nothing was sent".into())); }
     let store = Store::at(dir, &key.run).map_err(AnswerError::Other)?;
     let run = store.read().map_err(AnswerError::Other)?;
@@ -559,7 +613,7 @@ pub fn answer(dir: &Path, key: &AskKey, pick: Pick, reason: &str) -> Result<Run,
         let option = ask.options.iter().find(|o| o.pick == pick).ok_or_else(|| AnswerError::Other("This question has no such option. Nothing was sent".into()))?;
         let reason = super::proof::redact(reason.trim());
         if option.needs_reason && reason.is_empty() { return Err(AnswerError::Other(format!("Say why, to {}. Nothing was sent", option.label.to_lowercase()))); }
-        super::carry::answered(r, &ask, pick, reason);
+        super::carry::answered(r, &ask, pick, reason, from);
         Ok(())
     })
 }

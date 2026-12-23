@@ -140,8 +140,10 @@ impl Lab {
 
     fn play(&self, step: &str, text: &str) { std::fs::write(self.dir.join("play").join(step), text).unwrap(); }
 
-    fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_mallee"));
+    fn command(&self, args: &[&str]) -> Command { self.running(Path::new(env!("CARGO_BIN_EXE_mallee")), args) }
+
+    fn running(&self, exe: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(exe);
         c.args(args).current_dir(&self.repo)
             .env("HOME", &self.dir).env("XDG_CONFIG_HOME", self.dir.join("config")).env("XDG_DATA_HOME", self.dir.join("data")).env("XDG_CACHE_HOME", self.dir.join("cache"))
             .env("SHELL", "/bin/sh").env("MALLEE_MUX_TMUX_SOCKET", self.dir.join("mux")).env("TMUX_TMPDIR", &self.dir)
@@ -213,7 +215,26 @@ impl Lab {
         })
     }
 
-    fn answer(&self, run: &Value, pick: &str, reason: &str) -> Value { self.json(&["factory", "answer", &key(run), pick, "--reason", reason]) }
+    fn answer(&self, run: &Value, pick: &str, reason: &str) -> Value { self.person(run, pick, reason).unwrap() }
+    fn not_taken(&self, run: &Value, pick: &str, reason: &str) -> String { self.person(run, pick, reason).unwrap_err() }
+
+    /// As mallee's own page does it, for no command can: in a process of its own (`the_person_answers`), as the lab's home is.
+    fn person(&self, run: &Value, pick: &str, reason: &str) -> Result<Value, String> {
+        let said = tempfile::NamedTempFile::new_in(&self.dir).unwrap();
+        let out = self.running(&std::env::current_exe().unwrap(), &["--exact", "the_person_answers", "--nocapture"])
+            .env("LAB_SAID", said.path()).env("LAB_KEY", key(run)).env("LAB_PICK", pick).env("LAB_REASON", reason).output().unwrap();
+        let text = std::fs::read_to_string(said.path()).unwrap();
+        assert!(out.status.success() && !text.is_empty(), "{out:?}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn mux(&self, args: &[&str]) -> String {
+        let out = Command::new("tmux").arg("-S").arg(self.dir.join("mux")).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    }
+
+    fn saved(&self, id: &str) -> Vec<u8> { std::fs::read(self.repo.join(".git/mallee/factory").join(id).join("run.json")).unwrap() }
 
     /// The process carrying the run dies, with no chance to say so.
     fn kill(&self, id: &str) {
@@ -258,6 +279,101 @@ fn running(pid: &str) -> bool {
 
 fn step<'a>(run: &'a Value, id: &str) -> &'a Value { run["steps"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap() }
 fn last<'a>(run: &'a Value, id: &str) -> &'a Value { step(run, id)["attempts"].as_array().unwrap().last().unwrap() }
+
+/// No test by itself: the process `Lab::person` starts.
+#[test]
+fn the_person_answers() {
+    let Some(said) = std::env::var_os("LAB_SAID") else { return };
+    let var = |name: &str| std::env::var(name).unwrap();
+    let run = mallee::factory::answer(Path::new("."), &var("LAB_KEY").parse().unwrap(), var("LAB_PICK").parse().unwrap(), &var("LAB_REASON"), mallee::factory::Screen::Terminal);
+    std::fs::write(said, serde_json::to_string(&run.map_err(|e| e.to_string())).unwrap()).unwrap();
+}
+
+/// A run is answered from the page in the terminal, and from nowhere else: whoever adds a caller comes by here.
+#[test]
+fn only_the_persons_page_answers_a_run() {
+    fn calls(dir: &Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { calls(&path, found); continue; }
+            if path.extension().is_none_or(|e| e != "rs") { continue; }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let name = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display().to_string();
+            for _ in text.matches("factory::answer(").chain(text.matches("run::answer(")) { found.push(name.clone()); }
+            // (nor under another name)
+            for list in text.split("factory::{").skip(1) {
+                assert!(!list.split('}').next().unwrap().split(',').any(|w| w.trim().split(' ').next() == Some("answer")), "{name}");
+            }
+            assert!(!text.contains("factory::answer as") && !text.contains("factory::answer;") && !text.contains("factory::*"), "{name}");
+        }
+    }
+    let mut found = vec![];
+    for dir in ["src", "crates"] { calls(&Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut found); }
+    assert_eq!(found, ["src/pages/factory.rs"]);
+}
+
+#[test]
+fn no_command_answers_a_run_and_its_page_does() {
+    let lab = Lab::new("");
+    let id = lab.start();
+    let first = lab.asked(&id, "plan", "approve");
+    let before = lab.saved(&id);
+    for words in [vec!["approve"], vec!["approve", "--reason", "I read it"], vec!["stop", "--json"]] {
+        let out = lab.command(&[&["factory", "answer", &key(&first)], &words[..]].concat()).env_remove("MALLEE_FACTORY_RUN").output().unwrap();
+        assert!(out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).contains("Only you can answer this"), "{out:?}");
+    }
+    assert!(lab.saved(&id) == before, "a command changed the run");
+
+    // the person, in a terminal of their own
+    std::fs::create_dir_all(lab.dir.join("config/mallee")).unwrap();
+    std::fs::write(lab.dir.join("config/mallee/hooks-off"), "").unwrap();
+    let mut open = Command::new("tmux");
+    open.arg("-S").arg(lab.dir.join("mux")).args(["new-session", "-d", "-s", "person", "-x", "120", "-y", "44", "-c"]).arg(&lab.repo).arg("env").args(["-u", "MALLEE_FACTORY_RUN", "MALLEE_START=here", "TERM=xterm-256color"]);
+    for (k, v) in lab.command(&[]).get_envs() { if let Some(v) = v { open.arg(format!("{}={}", k.to_str().unwrap(), v.to_str().unwrap())); } }
+    assert!(open.arg(env!("CARGO_BIN_EXE_mallee")).status().unwrap().success());
+    let shows = |words: &str| {
+        let began = Instant::now();
+        loop {
+            let screen = lab.mux(&["capture-pane", "-pt", "person"]);
+            if screen.contains(words) { return screen; }
+            assert!(began.elapsed() < Duration::from_secs(20), "never showed {words:?}:\n{screen}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let press = |key: &str| { lab.mux(&["send-keys", "-t", "person", key]); };
+    // longer than a question has to stand before a key counts for it
+    let looks = || std::thread::sleep(Duration::from_secs(1));
+    shows("◨");
+    press("C-l");
+    shows("Open the run");
+    press("Enter");
+    assert!(shows("What is asked").contains("Plan v1"));
+    shows("The plan, in the agent's words");
+    looks();
+    press("Enter");
+    shows("Choose an answer first");
+    press("1");
+    shows("Send answer");
+    // the plan changes under the answer that was chosen
+    let note = last(&first, "plan")["evidence"][0]["slug"].as_str().unwrap().to_owned();
+    lab.note(&note, "Change value to right, and nothing else.");
+    press("Enter");
+    shows("Nothing was sent");
+    shows("Plan v2");
+    looks();
+    press("1");
+    press("Enter");
+    looks();
+    assert!(lab.show(&id)["answered"].as_array().unwrap().is_empty() && lab.launched("fix") == 0, "keys meant for the one before");
+    press("C-l");
+    looks();
+    press("1");
+    shows("Send answer");
+    press("Enter");
+    let run = lab.until(&id, "the person's yes", |r| r["answered"].as_array().is_some_and(|a| !a.is_empty()));
+    assert_eq!((&run["answered"][0]["from"], &run["answered"][0]["pick"], &run["answered"][0]["bound"]), (&"terminal".into(), &"approve".into(), &serde_json::json!(["Plan v2"])));
+    lab.asked(&id, "accept", "approve");
+}
 
 #[test]
 fn a_preview_leaves_a_fresh_clone_as_it_was() {
@@ -309,14 +425,14 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert!(written.contains("Change value to right.") && !written.contains("Looking around first."), "the plan, not the way there: {written}");
     assert!(lab.told("plan").contains("runs regression, `sh test.sh`"), "a plan names the test that is run");
     lab.note(&note, "Change value to right, and nothing else.");
-    let refused = lab.refused(&["factory", "answer", &key(&first), "approve"]);
+    let refused = lab.not_taken(&first, "approve", "");
     assert!(refused.contains("has changed") && refused.contains("Plan v2"), "{refused}");
     assert_eq!(lab.launched("fix"), 0);
     let second = lab.asked(&id, "plan", "approve");
     assert_eq!(second["ask"]["bound"], serde_json::json!(["Plan v2"]));
-    assert!(lab.refused(&["factory", "answer", &key(&second), "send_back"]).contains("Say why"));
+    assert!(lab.not_taken(&second, "send_back", "").contains("Say why"));
     lab.answer(&second, "approve", "");
-    assert!(lab.refused(&["factory", "answer", &key(&second), "approve"]).contains("Nothing was sent"), "a second click");
+    assert!(lab.not_taken(&second, "approve", "").contains("Nothing was sent"), "a second click");
 
     let run = lab.asked(&id, "accept", "approve");
     // this machine starts claude in auto: no step may
@@ -337,7 +453,7 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     git(&wt, &["add", "-A"]);
     git(&wt, &["commit", "-qm", "outside"]);
     let head = git(&wt, &["rev-parse", "HEAD"]);
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Nothing was sent"));
+    assert!(lab.not_taken(&run, "approve", "").contains("Nothing was sent"));
     let run = lab.asked(&id, "accept", "approve");
     assert_eq!(run["head"], head.as_str());
     assert_eq!((lab.launched("fix"), lab.launched("test"), lab.launched("review")), (1, 2, 2), "checked again, not fixed again");
@@ -345,7 +461,7 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     // what was shown is altered: that question no longer stands, and the next names what is there now
     let shown = |r: &Value| r["ask"]["bound"].as_array().unwrap().iter().find_map(|b| b.as_str().unwrap().strip_prefix("proof.txt ").map(str::to_owned)).unwrap();
     std::fs::write(last(&run, "try")["evidence"][0]["path"].as_str().unwrap(), "saw something else").unwrap();
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Nothing was sent"));
+    assert!(lab.not_taken(&run, "approve", "").contains("Nothing was sent"));
     let altered = lab.asked(&id, "accept", "approve");
     assert_ne!(shown(&run), shown(&altered));
     assert_eq!(run["ask"]["title"], altered["ask"]["title"], "the same question again");
@@ -419,7 +535,7 @@ fn a_blocker_sends_it_back_and_a_wontfix_does_not_clear_it() {
     let filed = std::fs::read_to_string(lab.dir.join("filed")).unwrap();
     assert_eq!((step(&run, "review")["attempts"][0]["evidence"][0]["blockers"].as_u64(), lab.launched("fix")), (Some(1), 2), "{filed}");
     assert_eq!(last(&run, "review")["evidence"][0]["findings"], 0, "a review of the new commit starts with nothing in it");
-    assert!(run["ask"]["question"].as_str().unwrap().contains("Not checked"), "the person confirms it is fixed");
+    assert!(run["ask"]["pieces"].to_string().contains("Not checked"), "the person confirms it is fixed");
 }
 
 #[test]
@@ -490,7 +606,20 @@ fn a_tool_permission_waits_for_the_person() {
     std::thread::sleep(Duration::from_secs(4));
     assert!(!lab.dir.join("permission").exists(), "nobody answered for them");
     let pane = last(&run, "reproduce")["sub"]["pane"].as_str().unwrap();
-    assert!(Command::new("tmux").arg("-S").arg(lab.dir.join("mux")).args(["send-keys", "-t", pane, "1"]).status().unwrap().success());
+    let name = pane.replace('%', "s");
+    let refused = lab.refused(&["sub", "answer", &name, "--ask", "any", "1"]);
+    assert!(refused.contains("Only the person") || refused.contains("only the person"), "{refused}");
+    // it takes the mark off its own pane: the run's record still has it
+    let mark = lab.mux(&["display-message", "-pt", pane, "#{@mallee_factory}"]);
+    lab.mux(&["set-option", "-pu", "-t", pane, "@mallee_factory"]);
+    let read = String::from_utf8(lab.try_mallee(&["sub", "read", &name]).stdout).unwrap();
+    let ask = read.split("--ask ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or_else(|| panic!("no id: {read}"));
+    assert!(lab.refused(&["sub", "answer", &name, "--ask", ask, "1"]).contains("Only the person"));
+    assert!(lab.refused(&["sub", "answer", &name, "--ask", ask, "2"]).contains("Only the person"), "nor its no");
+    lab.tag(pane, "@mallee_factory", &mark);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!lab.dir.join("permission").exists(), "a command answered for them");
+    lab.mux(&["send-keys", "-t", pane, "1"]);
     lab.asked(&id, "plan", "approve");
 }
 
@@ -522,12 +651,12 @@ fn what_proves_nothing_asks_and_uses_no_return() {
     let run = next(&lab, &id, &run);
     assert!(lab.told("fix").contains("Look again"));
     assert_eq!(asks(&run), ("try", "judge"));
-    assert!(lab.refused(&["factory", "answer", &key(&run), "yes"]).contains("Say why"));
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("no such option"));
+    assert!(lab.not_taken(&run, "yes", "").contains("Say why"));
+    assert!(lab.not_taken(&run, "approve", "").contains("no such option"));
     // nor can one be given while the worktree is not what was judged
     let stray = Path::new(run["worktree"].as_str().unwrap()).join("stray");
     std::fs::write(&stray, "x").unwrap();
-    assert!(lab.refused(&["factory", "answer", &key(&run), "yes", "--reason", "I looked"]).contains("Nothing was sent"));
+    assert!(lab.not_taken(&run, "yes", "I looked").contains("Nothing was sent"));
     let dirty = lab.show(&id);
     assert!(dirty["ask"]["title"] == run["ask"]["title"] && picks(&dirty) == ["no", "stop"] && dirty["ask"]["bound"].to_string().contains("not committed"), "{:#}", dirty["ask"]);
     std::fs::remove_file(&stray).unwrap();
@@ -623,7 +752,7 @@ fn a_change_that_edits_its_own_checks_never_goes_green_by_itself() {
     assert_eq!((asks(&run), lab.launched("test")), (("test", "checks"), 0));
     assert_eq!(run["ask"]["bound"].as_array().unwrap()[1..], [".mallee/rules.md", "suite.sh"], "not the regression it was asked to add");
     assert!(run["ask"]["recommend"].is_null() && run["ask"]["diff"].as_str().unwrap().contains("-test -s value"));
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Say why"));
+    assert!(lab.not_taken(&run, "approve", "").contains("Say why"));
     // sent back and still so: asked again, about the new commit
     lab.answer(&run, "send_back", "Leave the suite alone");
     let run = next(&lab, &id, &run);
@@ -632,7 +761,7 @@ fn a_change_that_edits_its_own_checks_never_goes_green_by_itself() {
     let suite = Path::new(run["worktree"].as_str().unwrap()).join("suite.sh");
     let was = std::fs::read(&suite).unwrap();
     std::fs::write(&suite, "exit 0 # again\n").unwrap();
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve", "--reason", "I read both"]).contains("Nothing was sent"));
+    assert!(lab.not_taken(&run, "approve", "I read both").contains("Nothing was sent"));
     let dirty = lab.show(&id);
     assert!(dirty["ask"]["title"] == run["ask"]["title"] && picks(&dirty) == ["send_back", "stop"] && dirty["ask"]["diff"] == run["ask"]["diff"], "{:#}", dirty["ask"]);
     std::fs::write(&suite, was).unwrap();
@@ -653,7 +782,7 @@ fn a_deleted_plan_cannot_be_approved() {
     let found = String::from_utf8(found.stdout).unwrap();
     assert!(!found.is_empty());
     for f in found.lines() { std::fs::remove_file(f).unwrap(); }
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("The plan was deleted"));
+    assert!(lab.not_taken(&run, "approve", "").contains("The plan was deleted"));
     let run = lab.show(&id);
     let picks: Vec<_> = run["ask"]["options"].as_array().unwrap().iter().map(|o| o["pick"].as_str().unwrap()).collect();
     assert_eq!((picks, run["ask"]["recommend"].as_str()), (vec!["send_back", "stop"], Some("send_back")));
@@ -750,8 +879,8 @@ fn each_review_is_a_new_pass_and_a_warning_needs_a_reason() {
     let review = &last(&run, "review")["evidence"][0];
     assert_eq!((asks(&run), &review["commit"]), (("accept", "approve"), &run["head"]));
     assert_eq!((review["findings"].as_u64(), review["blockers"].as_u64(), review["warnings"].as_u64()), (Some(1), Some(0), Some(1)), "the same commit, a pass of its own");
-    assert!(run["ask"]["question"].as_str().unwrap().contains("Not checked"), "what the first found is not lost");
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Say why"));
+    assert!(run["ask"]["pieces"].to_string().contains("Not checked"), "what the first found is not lost");
+    assert!(lab.not_taken(&run, "approve", "").contains("Say why"));
     lab.answer(&run, "approve", "A later change renames it");
     let run = lab.until(&id, "end", |r| r["state"]["kind"] == "finished");
     let proof = std::fs::read_to_string(last(&run, "try")["evidence"][0]["path"].as_str().unwrap()).unwrap();
@@ -802,7 +931,7 @@ fn a_workflow_that_edits_nothing_asks_again_when_what_it_rests_on_changes() {
     let run = lab.asked(&id, "decide", "approve");
     // the plan
     lab.note(last(&run, "plan")["evidence"][0]["slug"].as_str().unwrap(), "Look at all of it.");
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Plan v2"));
+    assert!(lab.not_taken(&run, "approve", "").contains("Plan v2"));
     let again = lab.show(&id);
     assert_eq!((asks(&again), &again["ask"]["title"]), (("plan", "approve"), &plan["ask"]["title"]), "the same question again");
     assert_eq!(again["answered"][0]["key"], plan["ask"]["key"], "and the answer that no longer counts is kept");
@@ -812,7 +941,7 @@ fn a_workflow_that_edits_nothing_asks_again_when_what_it_rests_on_changes() {
     assert_eq!(lab.launched("review"), 2);
     // the files
     std::fs::write(lab.repo.join("value"), "another\n").unwrap();
-    assert!(lab.refused(&["factory", "answer", &key(&run), "approve"]).contains("Nothing was sent"));
+    assert!(lab.not_taken(&run, "approve", "").contains("Nothing was sent"));
     let again = lab.asked(&id, "decide", "approve");
     assert_eq!((lab.launched("review"), &again["ask"]["title"]), (3, &run["ask"]["title"]));
     lab.answer(&again, "approve", "");

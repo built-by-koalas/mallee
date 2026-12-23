@@ -714,6 +714,7 @@ def number(root: Path):
     def unsent(): return "Chosen" not in g.t.expect("")
     g.say("ask which suite")
     g.t.expect("Type something")
+    time.sleep(1)  # (a choice counts once the question has stood there for 0.7 s)
     # It could begin words of your own: marked, and sent by Enter.
     g.t.keys("2")
     g.t.expect("❯ 2  Integration")
@@ -726,6 +727,7 @@ def number(root: Path):
     g.t.expect("ask again")
     g.t.keys("Enter")
     g.t.expect("Type something")
+    time.sleep(1)
     # The number of words of your own is none of them.
     g.t.keys("-l", "3ten minutes")
     g.t.expect("› ten minutes")
@@ -738,6 +740,7 @@ def number(root: Path):
     g.t.expect("Message claude")
     g.say("ask a third time")
     g.t.expect("Type something")
+    time.sleep(1)
     # A number typed on at once begins your words; a space is a character too.
     g.t.keys("-l", "2 beds")
     g.t.expect("2 beds")

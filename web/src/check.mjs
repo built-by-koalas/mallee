@@ -1428,13 +1428,13 @@ const rules = {
         const cut = [...side.querySelectorAll(".name, .count, h2, h4, .elsewhere")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" && !(e.matches(".thread .name") && e.title !== "" && e.textContent.startsWith(e.title) && !e.title.endsWith("…"))).map(text);
         /** What is drawn in a row, each with its place: words as far as they are seen, pictures, and the button at the end. */
         const drawn = (row) => {
-          const all = [...row.querySelectorAll("svg, .logo, .koala, .day-dots")].filter((e) => !e.parentElement.closest("svg, .day-dots")).map((e) => ({ what: e.tagName, at: box(e) }));
+          const all = [...row.querySelectorAll("svg, .logo, .koala, .day-dots")].filter((e) => !e.parentElement.closest("svg, .day-dots")).map((e) => ({ of: e, what: e.tagName, at: box(e) }));
           const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
           for (let n = walk.nextNode(); n; n = walk.nextNode()) {
             if (!n.data.trim() || n.parentElement.closest("svg")) continue;
             const range = document.createRange(), ends = n.parentElement.closest(".name");
             range.selectNodeContents(n);
-            for (const r of range.getClientRects()) all.push({ what: n.data.trim(), at: { left: r.left, right: ends ? Math.min(r.right, box(ends).right) : r.right, top: r.top, bottom: r.bottom } });
+            for (const r of range.getClientRects()) all.push({ of: n, what: n.data.trim(), at: { left: r.left, right: ends ? Math.min(r.right, box(ends).right) : r.right, top: r.top, bottom: r.bottom } });
           }
           return all.filter(({ at }) => at.right - at.left > 1);
         };
@@ -1446,7 +1446,8 @@ const rules = {
           end = all.bottom;
           for (const [i, a] of its.entries()) {
             if (a.at.top < all.top - 0.5 || a.at.bottom > all.bottom + 0.5) over.push(a.what);
-            for (const b of its.slice(i + 1)) if (Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 0.5 && Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 2) touch.push(`${a.what} | ${b.what}`);
+            // (a title cut by "…" has two boxes in Chromium, the cut one and the whole)
+            for (const b of its.slice(i + 1)) if (a.of !== b.of && Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 0.5 && Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 2) touch.push(`${a.what} | ${b.what}`);
           }
         }
         const list = side.querySelector(".list");
