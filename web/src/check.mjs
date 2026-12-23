@@ -939,7 +939,6 @@ const rules = {
     await stop(p).waitFor({ state: "detached" });
     await p.close();
   },
-<<<<<<< fda955e5dd325158d07488e27f000aa7329a797e
   async "an @ lists files, and taking one only writes its name into the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("read @READ");
@@ -952,7 +951,8 @@ const rules = {
     await p.getByLabel("Where it works").selectOption({ label: "In the copy “till”" });
     assert.equal(await p.getByLabel("Where it works").inputValue(), "copy:till");
     await p.getByText("Changes show up in till right away.").waitFor();
-=======
+    await p.close();
+  },
   async "Esc twice stops the agent as it is now, not as it was when its work began"() {
     const p = await open("/t/till?sample=retargets");
     await stop(p).waitFor();
@@ -960,7 +960,6 @@ const rules = {
     await box(p).press("Escape");
     await box(p).press("Escape");
     await stop(p).waitFor({ state: "detached" });
->>>>>>> d76c594f
     await p.close();
   },
   async "a slash lists commands, and picking one only fills the box"() {
