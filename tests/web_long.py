@@ -176,6 +176,82 @@ def waits_after_a_stop(browser: Browser, words: str) -> None:
             finally: end_servers(root)
 
 
+def next_goes_too(browser: Browser, stop: str) -> None:
+    """Two wait in the page, the turn is stopped, and the person sends the first. Its turn is too short to be seen, and the
+    second goes after it by itself, once."""
+    with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp", ignore_cleanup_errors=True) as directory:
+        root, g = Path(directory).resolve(), None
+        try:
+            g = web_beside.Both(root)
+            with window(browser, Server(g.web.host, g.web.enter)) as w:
+                w.open("Plant the peas")
+                takes(w)
+                g.works("work on the pond")
+                queue = w.page.get_by_role("list", name="Waiting to be sent")
+                for words in ("then the reeds", "then the ducks"):
+                    w.box.fill(words)
+                    w.button("Send when done").click()
+                    expect(queue).to_contain_text(words)
+                w.wait(2.5)   # (a stop from the other side is refused just after a message)
+                if stop == "terminal": g.t.keys("Escape")
+                else: w.button("Stop claude").click()
+                web_beside.until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the stop")
+                w.wait(4)
+                assert g.told() == ["Plant the peas", "work on the pond"], f"it went right after the stop: {g.told()}"
+                w.button("Send now").click()
+                w.until("the next one never went", lambda: "then the ducks" in g.told(), 15)
+                w.wait(2)
+                assert g.told() == ["Plant the peas", "work on the pond", "then the reeds", "then the ducks"] and not g.steered(), (g.told(), g.steered())
+                expect(queue).to_have_count(0)
+        finally:
+            try:
+                if g: g.web.close()
+            finally: end_servers(root)
+
+
+def next_goes_too_browser(browser: Browser) -> None: next_goes_too(browser, "browser")
+
+
+def next_goes_too_terminal(browser: Browser) -> None: next_goes_too(browser, "terminal")
+
+
+def esc_there(browser: Browser) -> None:
+    """Esc in the agent's own screen while one waits in the page. The message that the page sent gets into the conversation
+    4 s later: what waits stays, and says that the turn was stopped, until the person sends it."""
+    with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp", ignore_cleanup_errors=True) as directory:
+        root, g = Path(directory).resolve(), None
+        try:
+            g = web_beside.Both(root)
+            with window(browser, Server(g.web.host, g.web.enter)) as w:
+                w.open("Plant the peas")
+                takes(w)
+                w.say("work unread")
+                w.until("the work never came", lambda: "work unread" in g.told())
+                w.box.fill("then the reeds")
+                w.button("Send when done").click()
+                queue = w.page.get_by_role("list", name="Waiting to be sent")
+                expect(queue).to_contain_text("then the reeds")
+                w.wait(2.5)
+                g.agent("send-keys", "-t", "%0", "Escape")
+                web_beside.until(lambda: "Interrupted" in g.agent("capture-pane", "-pt", "%0"), "the stop")
+                start, late = time.monotonic(), None
+                def read() -> bool: return any("work unread" in log.read_text() for log in (g.home / ".claude/projects").rglob("*.jsonl"))
+                while time.monotonic() - start < 14:
+                    if late is None and read(): late = time.monotonic() - start
+                    assert g.told() == ["Plant the peas", "work unread"], f"{time.monotonic() - start:.1f} s after the stop it went (read after {late}): {g.told()}"
+                    w.wait(.2)
+                assert late and late > 2, f"it was read after {late} s, so this shows nothing"
+                expect(queue).to_contain_text("Stopped: it waits until you send something")
+                w.button("Send now").click()
+                w.until("Send now did nothing", lambda: "then the reeds" in g.told())
+                w.wait(2)
+                assert g.told() == ["Plant the peas", "work unread", "then the reeds"] and not g.steered(), (g.told(), g.steered())
+        finally:
+            try:
+                if g: g.web.close()
+            finally: end_servers(root)
+
+
 def late_there(browser: Browser) -> None: waits_after_a_stop(browser, "late paint")
 
 
@@ -407,5 +483,5 @@ def taken_back_on_its_way_in(browser: Browser, m: Mallee) -> None:
 
 if __name__ == "__main__":
     ends_cleanly()
-    main({s.__name__: s for s in (long_question, late_there, model_there)}
+    main({s.__name__: s for s in (long_question, late_there, model_there, next_goes_too_browser, next_goes_too_terminal, esc_there)}
          | {s.__name__: with_mallee(s) for s in (line_lost_as_it_is_sent, line_lost_as_it_is_taken_back, taken_back_on_its_way_in)})
