@@ -3215,17 +3215,6 @@ impl Session {
         std::iter::once(String::new()).chain(listed).collect()
     }
 
-    /// F2: the next of the models used with this agent, switched in place.
-    pub fn next_model(&mut self) {
-        let used: Vec<String> = self.recent.iter().filter(|(a, _)| *a == self.agent).map(|(_, m)| m.clone()).collect();
-        if used.len() < 2 {
-            return self.note = format!("F2 steps through the models you have used with {}: /model picks another", self.agent);
-        }
-        let at = used.iter().position(|m| m == self.model_to_be()).map_or(0, |i| (i + 1) % used.len());
-        let next = used[at].clone();
-        self.switch_model(&next, None);
-    }
-
     pub fn pane(&self) -> String {
         self.target().pane
     }
@@ -4534,16 +4523,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "agy".into(), Arc::default(), tx, rx);
         s.model = "one".into();
-        s.recent = vec![("agy".into(), "one".into()), ("agy".into(), "two".into())];
         // (with a conversation to take up again, else it is refused for want of one)
         s.conv = Some(Conversation { agent: "agy", id: "c1".into(), cwd: "/x".into(), ..Default::default() });
         s.busy = true;
         assert!(matches!(s.try_switch("two", None), Err(NotSwitched::Busy(_))));
         s.switch_model("two", None);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: esc stops it, then switch its model", "one", true));
-        s.note.clear();
-        s.next_model();
-        assert_eq!((s.note.as_str(), s.model.as_str()), ("agy is at work: esc stops it, then switch its model", "one"));
         s.busy = false;
         s.state.asks = Some(types::Asks::default());
         s.switch_model("two", None);

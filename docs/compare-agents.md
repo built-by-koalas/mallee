@@ -26,7 +26,7 @@ With an empty prompt, press **Tab**: every agent you have and its models. **←*
 
 ![The model picker](screens/models.png)
 
-**F2** goes back to the last model you used.
+**Ctrl+P** opens agent and model, and says what will happen before you press Enter.
 
 ## A second opinion on a change
 

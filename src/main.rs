@@ -57,7 +57,7 @@ enter sends, and steers it while it works · alt enter waits for its turn to end
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
 ⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
 esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
-⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P the / menu · F2 the next model you used · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
+⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P agent and model · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
 ⌃C clears, stops, or twice quits · PgUp/PgDn scroll";
 
@@ -221,9 +221,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("koala · runs your agents everywhere", ""),
     ("Show the plan", ""),
     ("Read the thread", "ctrl-g"),
-    ("Switch agent and model", "tab"),
+    ("Switch agent and model", "ctrl-p"),
     ("Mode", "shift-tab"),
-    ("Next model", "f2"),
     ("Review changes", "ctrl-r"),
     ("Stack", "/stack"),
     ("Projects and worktrees", "/projects"),
@@ -2260,6 +2259,28 @@ impl App {
         let Some(agent) = self.ribbon_agents().get(i).cloned() else { return };
         self.ribbon = (i, self.session.models_of(&agent).iter().position(|m| *m == self.session.model).unwrap_or(0));
         self.take_ribbon();
+    }
+
+    /// What Enter does with the agent and model in hand on the ribbon, or why it does nothing. None where nothing would
+    /// change, or no conversation goes on: there it is only what the first message starts.
+    // ponytail: at work it is refused; once a switch can wait (switch-state) the line says that it will
+    fn switch_line(&self) -> Option<Result<String, String>> {
+        let s = &self.session;
+        let (ai, model) = if self.input.text.is_empty() { (self.ribbon.0, None) } else { self.ribbon_found().get(self.ribbon.1).cloned().map(|(a, m)| (a, Some(m)))? };
+        let agent = self.ribbon_agents().get(ai).cloned()?;
+        let model = model.or_else(|| s.models_of(&agent).get(self.ribbon.1).cloned()).unwrap_or_default();
+        let (now, other) = (&s.agent, agent != s.agent);
+        if s.home() && !(s.disconnected() && other) || !other && (model.is_empty() || model == s.model_to_be()) { return None; }
+        if s.state.asks.is_some() { return Some(Err("Answer the question first.".into())); }
+        if s.working() { return Some(Err(if other { format!("Stop {now} first.") } else { format!("{now} is at work. Switch its model when it is done.") })); }
+        if s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
+        Some(Ok(if other {
+            format!("{agent} takes over with this message. Thoughts and tool output stay with {now}.")
+        } else if mallee::agents::typed_switch(now, &model, "").is_some() {
+            format!("{now} goes on with {model} from your next message.")
+        } else {
+            format!("Starts {now} again on this conversation, with {model}.")
+        }))
     }
 
     fn take_ribbon(&mut self) {
@@ -5828,7 +5849,6 @@ impl App {
                 "Read the thread" => self.session.note = "nothing to read yet".into(),
                 "Switch agent and model" => self.open_ribbon(),
                 "Mode" => self.open_modes(),
-                "Next model" => self.session.next_model(),
                 "Review changes" => {
                     let r = self.unpark(false);
                     self.show_review(r, true);
@@ -5962,6 +5982,7 @@ impl App {
                 }
             }
             (Overlay::Palette, KeyCode::Char('k')) if key.modifiers.contains(KeyModifiers::CONTROL) => self.close_filter(),
+            (Overlay::Ribbon, KeyCode::Char('p')) if key.modifiers.contains(KeyModifiers::CONTROL) => self.close_filter(),
             (Overlay::Palette | Overlay::Ribbon, k @ (KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End)) if !self.input.text.is_empty() => self.input.field_key(k),
             (Overlay::Palette | Overlay::Ribbon, k @ (KeyCode::Backspace | KeyCode::Delete | KeyCode::Char(_))) => {
                 match k {
@@ -6211,6 +6232,8 @@ impl App {
             }
             (Overlay::Ribbon, KeyCode::Up | KeyCode::Down) => self.ribbon_family(key.code == KeyCode::Down),
             (Overlay::Ribbon, KeyCode::Enter) => {
+                // (the line under the models says why)
+                if matches!(self.switch_line(), Some(Err(_))) { return; }
                 // searching: the agent and model found in hand, for taking it after the picker shuts
                 if !self.input.text.is_empty() {
                     let Some((ai, m)) = self.ribbon_found().get(self.ribbon.1).cloned() else { return };
@@ -7182,15 +7205,7 @@ impl App {
                 self.edited();
             }
             KeyCode::Enter if self.canvas_on() && menu.is_empty() && !alt => self.submit(),
-            KeyCode::Char('p') if ctrl => {
-                if self.input.text.is_empty() && self.input.images.is_empty() {
-                    self.input.set("/");
-                    self.edited();
-                } else {
-                    self.session.note = "Send or clear your message first".into();
-                }
-            }
-            KeyCode::F(2) => self.session.next_model(),
+            KeyCode::Char('p') if ctrl => self.open_ribbon(),
             KeyCode::Char('\\' | '4') if ctrl => self.offered_screen(),
             KeyCode::Char('o') if ctrl => { self.unfold_tools = !self.unfold_tools; self.session.dirty = true; }
             KeyCode::Char('t') if ctrl => { self.unfold_thought = !self.unfold_thought; self.session.dirty = true; }
@@ -9180,37 +9195,35 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_p_refuses_while_the_box_has_a_message() {
-        crate::plan_comments::alone("tests::ctrl_p_refuses_while_the_box_has_a_message", || {
+    fn ctrl_p_opens_the_switch_over_a_message_and_says_what_enter_does() {
+        crate::plan_comments::alone("tests::ctrl_p_opens_the_switch_over_a_message_and_says_what_enter_does", || {
             use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
             let (mut app, _tx) = crate::plan_comments::app();
             let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
-
-            // words in the box: nothing opened, nothing touched, note explains why
-            app.input.set("keep this message");
+            // the words are there again, however it is left
+            for leave in [ctrl_p, KeyCode::Esc.into()] {
+                app.input.set("keep this message");
+                app.key(ctrl_p);
+                assert!(app.overlay == super::Overlay::Ribbon && app.input.text.is_empty());
+                app.key(leave);
+                assert!(app.overlay == super::Overlay::None);
+                assert_eq!(app.input.text, "keep this message");
+            }
+            // on what runs now there is nothing to say
+            app.session.target.lock().unwrap().pane = "no such pane".into();
             app.key(ctrl_p);
+            assert_eq!(app.switch_line(), None);
+            app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+            assert_eq!(app.switch_line(), Some(Ok("claude takes over with this message. Thoughts and tool output stay with codex.".into())));
+            // at work Enter does nothing, and the line says why
+            app.session.busy = true;
+            app.key(KeyCode::Enter.into());
+            assert!(app.overlay == super::Overlay::Ribbon && app.later.is_none() && app.session.agent == "codex");
+            assert_eq!(app.switch_line(), Some(Err("Stop codex first.".into())));
+            app.session.busy = false;
+            app.key(KeyCode::Enter.into());
+            assert!(app.later.is_some());
             assert_eq!(app.input.text, "keep this message");
-            assert!(app.picker_draft.is_none());
-            assert!(app.menu().is_empty());
-            assert_eq!(app.session.note, "Send or clear your message first");
-
-            // an image alone also counts as a message in the box
-            app.session.note.clear();
-            app.input.clear();
-            app.input.images.push("/tmp/a.png".into());
-            app.key(ctrl_p);
-            assert!(app.input.text.is_empty());
-            assert_eq!(app.input.images, vec!["/tmp/a.png"]);
-            assert!(app.picker_draft.is_none());
-            assert_eq!(app.session.note, "Send or clear your message first");
-
-            // empty box: opens / as before
-            app.input.images.clear();
-            app.session.note.clear();
-            app.key(ctrl_p);
-            assert_eq!(app.input.text, "/");
-            assert!(!app.menu().is_empty());
-            assert!(app.picker_draft.is_none());
         });
     }
 

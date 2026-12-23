@@ -3266,8 +3266,8 @@ fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     let tabs = u16::from(y >= 5);
     let gap = u16::from(y >= 14);
     let history = !recent.is_empty() && !searching && y >= 12;
-    let note = carry && y >= 7;
-    let fixed = heading + tabs + gap + u16::from(history) + u16::from(note) + 1;
+    let says = app.switch_line().filter(|_| y >= 7);
+    let fixed = heading + tabs + gap + u16::from(history) + u16::from(says.is_some()) + 1;
     let room = y.saturating_sub(fixed + 3).clamp(1, 10) as usize;
     let visible = count.max(1).min(room);
     let start = at.saturating_sub(visible / 2).min(count.saturating_sub(visible));
@@ -3356,8 +3356,11 @@ fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
         put(frame, x, row, w, line);
         row += 1;
     }
-    if note {
-        put(frame, x, row, w, Line::styled(if w >= 70 { "Handoff includes messages and steps. Thoughts and tool output stay here." } else { "Handoff shares messages and steps only" }, HOME_META));
+    if let Some(says) = says {
+        let (says, style) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow)), |says| (says, HOME_META));
+        // (its first sentence where both don't fit)
+        let first = says.split_inclusive(". ").next().unwrap_or(&says).trim_end();
+        put(frame, x, row, w, Line::styled(if shown(&says) <= w as usize { says.clone() } else { first.to_string() }, style));
     }
     app.input.draw_field(frame, Rect::new(x, y, w, 1));
     if !searching {
@@ -4776,7 +4779,7 @@ fn shortcut_rows(keys: &crate::keys::Keys, vim_keys: bool, query: &str, w: u16) 
         }
     };
     group("Compose", &[
-        ("Keyboard shortcuts", "f1"), ("Palette · empty draft", "ctrl-k"), ("Commands", "ctrl-p"),
+        ("Keyboard shortcuts", "f1"), ("Palette · empty draft", "ctrl-k"), ("Agent and model", "ctrl-p"),
         ("Send or steer", "enter"), ("New line", "shift-enter"), ("New line", "ctrl-j"),
         ("Queue message", "alt-enter"), ("Recover queued message", "alt-up"), ("Mention file", "@"),
         ("Stop agent · empty draft", "esc"), ("Clear, stop or quit twice", "ctrl-c"),
