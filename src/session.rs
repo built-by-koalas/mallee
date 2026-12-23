@@ -1007,6 +1007,8 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
             // no pid once the program ended (tmux 3.8): its last words are told below
             && (mux::pid(&t.pane).map_or(!mux::there(&t.pane), |now| now != *pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
+            // (its label goes along, or the one it left would still be joined there)
+            if mux::pid(&t.pane) == Some(*pid) { label_watched(&t.pane, &t.agent, *pid); }
             let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
@@ -1038,8 +1040,14 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
     }
 }
 
+/// One who only watches a pane labels it with what its agent says, never with what the label said: another may have written
+/// a newer one meanwhile.
+fn label_watched(pane: &str, agent: &str, pid: u32) {
+    if let Some(id) = crate::koala::said(pane, agent, pid) { mux::tag(pane, "conv", &id); }
+}
+
 /// The conversation of `t`'s pane looked for: one found told, or its model when that changed.
-fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
+pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("find");
     let found = find(t, root);
     if found.is_none() && let Some((pid, _)) = &t.observing && t.address().is_empty() {
@@ -1049,15 +1057,17 @@ fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("found");
     match found {
         Some(c) if c.id != t.conversation => {
+            match &t.observing {
+                _ if t.terminal.is_some() => {}
+                Some((pid, _)) => label_watched(&t.pane, &t.agent, *pid),
+                None => mux::tag(&t.pane, "conv", &c.id),
+            }
             if ((t.terminal.is_some() || t.observing.is_some()) && !t.conversation.is_empty())
                 || t.observing.as_ref().is_some_and(|(_, id)| !id.is_empty() && *id != c.id) {
                 let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));
                 return;
             }
             *model = c.model.clone();
-            if t.terminal.is_none() && t.observing.is_none() {
-                mux::tag(&t.pane, "conv", &c.id);
-            }
             let _ = tx.send(Msg::Found(t.epoch, head(c, &[])));
         }
         Some(c) if !c.model.is_empty() && c.model != *model => {
@@ -1741,7 +1751,7 @@ impl Session {
                 Err(why) => return self.note = why,
             }
         }
-        if !runs && let Err(e) = mux::unopened(&h.agent, &h.conv.id, &h.conv.cwd, |p| self.is_warm(p)) { return self.note = e; }
+        if !runs && let Err(e) = mux::unopened(&h.conv, |p| self.is_warm(p)) { return self.note = e; }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
@@ -3297,7 +3307,7 @@ impl Session {
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
                 // (its own one is closed for the new one)
                 let own = self.pane();
-                let turn = match mux::resuming(&self.agent, &conv.id, &conv.cwd, |p| p.id == own || self.is_warm(p)) {
+                let turn = match mux::resuming(&conv, |p| p.id == own || self.is_warm(p)) {
                     Ok(turn) => turn,
                     Err(e) => return self.note = e,
                 };

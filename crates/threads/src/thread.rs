@@ -342,6 +342,12 @@ fn started(pid: &str) -> Option<i64> {
     Some(now - ran)
 }
 
+/// Whether a conversation may be the one this process has open: written to since the process began, or, of one started
+/// `new`, begun since. Yes where nobody can say when the process began.
+pub fn may_have(c: &Conversation, pid: &str, new: bool) -> bool {
+    started(pid).is_none_or(|at| (if new { begun(c) } else { c.active.max(crate::mtime(&c.file)) }) + 2 >= at)
+}
+
 /// ps's elapsed time, [[dd-]hh:]mm:ss, in seconds.
 fn ran_for(t: &str) -> Option<i64> {
     let (days, rest) = t.split_once('-').map_or(Some((0, t)), |(d, r)| d.parse::<i64>().ok().map(|d| (d, r)))?;

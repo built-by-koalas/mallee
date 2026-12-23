@@ -2324,10 +2324,10 @@ impl App {
     fn offers_terminal(&mut self, c: &Conversation) -> bool {
         let mut panes = mux::all_panes();
         panes.retain(|p| !self.session.is_warm(p) && p.agent == c.agent && p.alive != Some(false) && p.in_directory(&c.cwd));
-        let Err(why) = mux::can_resume(c.agent, &c.id, &c.cwd, &panes) else { return false };
+        let Err(why) = mux::can_resume(c, &panes) else { return false };
         self.session.note = why;
         // (one that says it has it is joined by its thread, not by its terminal)
-        if let Some(p) = panes.iter().find(|p| p.conversation().is_empty()) {
+        if let Some(p) = panes.iter().find(|p| p.conversation().is_empty() && mux::can_resume(c, std::slice::from_ref(*p)).is_err()) {
             self.session.note = format!("⌃\\ opens the terminal of the {} that runs here · {}", c.agent, self.session.note);
             (self.offered, self.offered_at) = (Some((p.id.clone(), self.session.note.clone())), None);
         }
