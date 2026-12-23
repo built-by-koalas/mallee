@@ -221,9 +221,11 @@ fn redraws(pane: &str) -> Option<Appearance> {
         return (!request.is_empty() && mux::tagged(pane, "state") == "asks")
             .then(|| Appearance { owner: format!("{pane}:{request}"), generation: None, called: false, still: false });
     }
+    // (not mallee's own label of its conversation: that can come while it asks, and the question is the same one. After /clear
+    // the hook's session and request, an agy's call or the redraws tell the next one from it)
     let stamp = crate::tmux::run(&["display", "-p", "-t", pane, concat!(
         "#{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{@mallee_agent}:#{@mallee_session}:",
-        "#{@mallee_conv}:#{@mallee_parent}:#{@mallee_machine}:#{@mallee_since}:#{@mallee_worktree}:",
+        "#{@mallee_parent}:#{@mallee_machine}:#{@mallee_since}:#{@mallee_worktree}:",
         "#{@mallee_stream}:#{pane_current_path}\t#{@mallee_state}\t#{@mallee_permission}\t#{pane_output_generation}"
     )]).ok()?;
     let mut fields = stamp.trim_end_matches(['\r', '\n']).rsplitn(4, '\t');
@@ -999,6 +1001,34 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     a_box_drawn_again_after_a_blank_screen_still_asks(dir, asked);
     a_question_gone_before_any_key_says_that_nothing_was_sent(dir, asked);
     an_agent_stopped_in_its_own_screen_is_said_to_rest(dir);
+    a_label_that_comes_while_it_asks_makes_no_other_question(dir, asked);
+}
+
+/// Its thread is written and its pane labelled with it while the question stands there: an answer to it still goes, and one
+/// of several keys goes on.
+#[cfg(test)]
+fn a_label_that_comes_while_it_asks_makes_no_other_question(dir: &std::path::Path, asked: &str) {
+    let agent = Late::new(dir, "codex", json!({"asked": [asked], "gone": ["Working"]}));
+    agent.hook("one");
+    let a = agent.asks();
+    let begun = Prompt::new(&agent.pane, agent.agent, &a).unwrap();
+    crate::mux::tag(&agent.pane, "conv", "c1");
+    assert_eq!(begun.check(false), Ok(()));
+    assert_eq!(pane_prompt(&agent.pane, agent.agent, &a), a.prompt);
+    // (its hook's word for another conversation is one)
+    crate::mux::tag(&agent.pane, "session", "c2");
+    assert!(begun.check(false).is_err());
+    crate::mux::untag(&agent.pane, "session");
+    // after /clear it asks in the very same words: the old answer is not for that
+    agent.put("reads", "");
+    crate::mux::tag(&agent.pane, "conv", "c2");
+    agent.hook("two");
+    assert_eq!(agent.answer(&a, 1), Err(crate::sub::CHANGED.to_string()));
+    agent.typed("");
+    agent.hook("one");
+    agent.put("then", "gone");
+    let _ = agent.answer(&a, 1);
+    agent.typed("1");
 }
 
 /// No hook tells of the Stop: its pane says busy until somebody who looks says otherwise.

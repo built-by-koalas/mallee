@@ -338,7 +338,8 @@ fi
         assert phone.request("home").get("result") is True
         a = new("medium", "first koala")
         assert mux("display", "-pt", a["pane"], "#{@mallee_session}") == ""
-        assert not mux("display", "-pt", a["pane"], "#{@mallee_conv}")
+        # no hook says its conversation: labelled with its own, if with any
+        assert mux("display", "-pt", a["pane"], "#{@mallee_conv}") in ("", a["conv"])
         b = new("high", "ask")
         assert a != b and b != live
         assert phone.request("say", text="late", target=a)["code"] == "gone"
