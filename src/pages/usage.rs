@@ -143,7 +143,7 @@ impl UsagePage {
         let (seq, days, by, tx) = (self.seq, self.days, self.by, self.tx.clone());
         let needs_count = check_start_count && !self.count_running && usage::counting().is_none();
         thread::spawn(move || {
-            let res = usage::so_far(days, &[by], &mallee::models::own_prices()).map_err(|e| e.to_string());
+            let res = mallee::used::so_far(days, &[by]).map_err(|e| e.to_string());
             let start = needs_count && res.as_ref().is_ok_and(|a| a.counted.is_some());
             let _ = tx.send(Msg::Loaded { seq, days, by, checked_count: needs_count, started_count: start, answer: res });
             if start {
@@ -163,7 +163,7 @@ impl UsagePage {
         self.child_seq += 1;
         let (seq, days, by, tx) = (self.child_seq, self.days, self.by, self.tx.clone());
         thread::spawn(move || {
-            let res = usage::so_far(days, &[by, By::Project, By::Thread], &mallee::models::own_prices()).map_err(|e| e.to_string());
+            let res = mallee::used::so_far(days, &[by, By::Project, By::Thread]).map_err(|e| e.to_string());
             let _ = tx.send(Msg::Children { seq, days, by, answer: res });
         });
     }
@@ -333,6 +333,16 @@ fn draw_ask_hint(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, asking: b
     lw + 2
 }
 
+/// The width of a limit's bar, whether its plan's name is shown, and the width of its window's. Its time stays whole: the bar
+/// gives way first, then the plan's name, then the window's. `lead`: the widest name of an agent, with its plan's and without.
+fn limit_room(w: usize, bar: usize, lead: (usize, usize), window: usize, value: usize, time: usize) -> (usize, bool, usize) {
+    let rest = |lead: usize| lead + 2 + 2 + value + 2 + time;
+    let left = w.saturating_sub(rest(lead.0) + window + 2);
+    if left >= 4 { return (bar.min(left), true, window); }
+    if w >= rest(lead.0) + window { return (0, true, window); }
+    (0, false, window.min(w.saturating_sub(rest(lead.1)).max(4)))
+}
+
 fn bar_spans(l: &Limit, width: usize) -> Vec<Span<'static>> {
     if l.used_percent.is_none() && !l.reached {
         return vec![Span::raw(" ".repeat(width))];
@@ -385,13 +395,21 @@ fn render_limits(
         }
     }
 
-    let agent_w: usize = 12;
     let win_w: usize = with_limits.iter()
         .flat_map(|a| a.limits.iter())
         .map(|l| window_label(l).chars().count())
         .max()
         .unwrap_or(7)
         .clamp(if narrow { 7 } else { 8 }, 20);
+    let shown = || with_limits.iter().flat_map(|a| a.limits.iter());
+    let time_w = shown().map(|l| limit_time(l, page.now, offset_fn).chars().count()).max().unwrap_or(0);
+    let val_w = if shown().any(|l| l.used_percent.is_none() && !l.reached) { 9 } else { 7 };
+    let lead = |plans: bool| with_limits.iter().flat_map(|a| by_account(&a.limits).into_iter().map(move |(account, _)| (a, account))).map(|(a, account)| {
+        let extra = if account.is_empty() { plan_of(a, account).filter(|_| plans).unwrap_or_default() } else { account.to_string() };
+        a.name.chars().count() + if extra.is_empty() { 0 } else { 1 + extra.chars().count() }
+    }).max().unwrap_or(0).max(12);
+    let (bar_w, plans, win_w) = limit_room(w as usize, bar_w, (lead(true), lead(false)), win_w, val_w, time_w);
+    let agent_w = lead(plans);
 
     for agent in with_limits {
         if y >= max_y { break; }
@@ -426,7 +444,7 @@ fn render_limits(
                     let extra = if !account.is_empty() {
                         Some(account.to_string())
                     } else {
-                        plan_of(agent, account)
+                        plan_of(agent, account).filter(|_| plans)
                     };
                     if let Some(extra) = extra {
                         head.push(Span::styled(format!(" {extra}"), HOME_META));
@@ -439,7 +457,7 @@ fn render_limits(
                 head.push(Span::raw("  "));
                 let wlabel = cut(&window_label(l), win_w);
                 head.push(Span::styled(format!("{wlabel:<win_w$}"), HOME_META));
-                head.push(Span::raw("  "));
+                if bar_w > 0 { head.push(Span::raw("  ")); }
                 head.extend(bar_spans(l, bar_w));
                 head.push(Span::raw("  "));
                 let val = limit_value(l);
@@ -452,7 +470,6 @@ fn render_limits(
                 } else {
                     HOME_TEXT
                 };
-                let val_w = if l.used_percent.is_none() && !l.reached { 9 } else { 7 };
                 head.push(Span::styled(format!("{val:<val_w$}"), val_style));
                 head.push(Span::raw("  "));
                 let time = limit_time(l, page.now, offset_fn);
@@ -1177,6 +1194,40 @@ mod tests {
             no_model.by = vec![By::Model];
             let s = draw_text(&mut no_model, 120, 30);
             assert!(s.contains(usage::NO_MODEL) && s.contains("no price known"));
+        });
+    }
+
+    #[test]
+    fn a_limits_time_is_whole_at_80_columns() {
+        crate::plan_comments::alone("pages::usage::tests::a_limits_time_is_whole_at_80_columns", || {
+            let mut answer = sample_answer(30, None, false, false, true);
+            let agy = answer.agents.iter_mut().find(|a| a.name == "agy").unwrap();
+            let of = |models: &str, reached| Limit { name: "5 hours".into(), used_percent: Some(if reached { 100.0 } else { 23.0 }), resets_at: Some(NOW + 4 * 86_400), reached, models: models.split(' ').map(String::from).collect(), account: String::new(), from: "agy's own answer", as_of: NOW - 86_400 };
+            agy.limits = vec![of("gemini", true), of("claude gpt", false)];
+            let times: Vec<String> = agy.limits.iter().map(|l| limit_time(l, NOW, &utc)).collect();
+            let mut page = blank_page(answer);
+            for w in [80, 100, 140] {
+                let s = draw_text(&mut page, w, 40);
+                for time in &times { assert!(s.contains(time.as_str()), "{w}: {time}\n{s}"); }
+                assert!(s.contains("5 hours (") && s.contains("reached") && s.contains("23%"), "{w}: {s}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_broken_prices_toml_stops_no_agent_and_no_rule() {
+        crate::plan_comments::alone("pages::usage::tests::a_broken_prices_toml_stops_no_agent_and_no_rule", || {
+            let dir = std::path::PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap()).join("mallee");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("models.toml"), "\"claude:*fable*\" = \"never\"\n").unwrap();
+            for broken in ["[prices\n", "[prices.glm-5.1]\n\"claude:*opus*\" = \"never\"\n"] {
+                std::fs::write(dir.join("prices.toml"), broken).unwrap();
+                let rules = mallee::models::load().unwrap();
+                assert!(mallee::models::allow_with(&rules, "claude", "opus").is_ok() && mallee::models::allow_with(&rules, "claude", "fable").is_err(), "{broken}");
+                assert!(mallee::models::may_start("codex", "", false).is_ok(), "{broken}");
+                let says = mallee::used::so_far(30, &[By::Agent]).unwrap().own_wrong.unwrap();
+                assert!(says.starts_with("prices.toml") && says.contains("(line 1)"), "{says}");
+            }
         });
     }
 

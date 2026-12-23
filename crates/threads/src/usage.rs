@@ -11,7 +11,7 @@ pub use ask::{ASKED, ask_all, ask_all_aside, asking};
 pub use asked::{Failed, keep_asked, size_asked};
 pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, PlanTimes, Used, answer, counting, so_far};
 pub use prices::{Own, OwnPrice};
-pub use printed::printed;
+pub use printed::{on_screen, printed};
 pub use line::{holds, keep_line};
 
 use crate::{Value, homes, rfc3339, seconds};

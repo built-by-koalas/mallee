@@ -28,10 +28,7 @@ fn grok(text: &str, now: i64, offset: impl Fn(i64) -> i64) -> Option<Vec<Limit>>
         let month = 1 + ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].iter().position(|m| *m == month)?;
         let (day, hour, minute): (u8, u8, u8) = (day.parse().ok()?, hour.parse().ok()?, minute.parse().ok()?);
         if !(1..=31).contains(&day) || hour > 23 || minute > 59 { return None; }
-        let year: i64 = crate::rfc3339(now + offset(now))[..4].parse().ok()?;
-        let of = |year: i64| crate::seconds(&format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00Z")).map(|here| here - offset(here));
-        // the next such day; one that was just now is over, not a year away
-        of(year).filter(|at| at + 86400 > now).or_else(|| of(year + 1))
+        next(month, day, hour, minute, now, &offset)
     };
     Some(vec![Limit {
         name: name.into(),
@@ -43,6 +40,40 @@ fn grok(text: &str, now: i64, offset: impl Fn(i64) -> i64) -> Option<Vec<Limit>>
         from: "grok's own answer",
         as_of: now,
     }])
+}
+
+/// The next such day and time on the clock here; one that was just now is over, not a year away.
+fn next(month: usize, day: u8, hour: u8, minute: u8, now: i64, offset: &impl Fn(i64) -> i64) -> Option<i64> {
+    let year: i64 = crate::rfc3339(now + offset(now))[..4].parse().ok()?;
+    let of = |year: i64| seconds(&format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00Z")).map(|here| here - offset(here));
+    of(year).filter(|at| at + 86400 > now).or_else(|| of(year + 1))
+}
+
+/// The limit an agent's own window says it is at, now. None: it says none, or one that is over.
+pub fn on_screen(agent: &str, screen: &str) -> Option<Limit> { if agent == "agy" { agy_menu(screen, now(), crate::offset) } else { None } }
+
+/// agy's menu at its limit, in place of its box, seen on 23 December 2026: "Quota limit reached", "Wait until quota resets Dec 27
+/// at 6:40 PM", and in its last line the model. It names no window, and says nothing of agy's other models.
+fn agy_menu(screen: &str, now: i64, offset: impl Fn(i64) -> i64) -> Option<Limit> {
+    // (what it wrote itself stands above the last rule)
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let menu = &lines[lines.iter().rposition(|l| l.starts_with("────"))? + 1..];
+    if !menu.iter().any(|l| l.starts_with("Quota limit reached")) || !menu.iter().any(|l| l.starts_with("Keyboard:")) { return None; }
+    let ends = |said: &str| {
+        let (day, clock) = said.split_once(" at ")?;
+        let ((month, day), (clock, half)) = (day.split_once(' ')?, clock.split_once(' ')?);
+        let (hour, minute) = clock.split_once(':')?;
+        let month = 1 + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().position(|m| *m == month)?;
+        let (day, hour, minute): (u8, u8, u8) = (day.parse().ok()?, hour.parse().ok()?, minute.parse().ok()?);
+        if !(1..=31).contains(&day) || !(1..=12).contains(&hour) || minute > 59 { return None; }
+        let hour = hour % 12 + match half { "AM" => 0, "PM" => 12, _ => return None };
+        next(month, day, hour, minute, now, &offset)
+    };
+    let resets_at = menu.iter().find_map(|l| l.strip_prefix("Wait until quota resets ")).and_then(ends);
+    // (a menu left standing after its day: none of its windows is so long)
+    if resets_at.is_some_and(|at| at <= now || at > now + 40 * 86400) { return None; }
+    let model = menu.iter().rev().find(|l| !l.is_empty()).and_then(|l| l.split(" · ").nth(1));
+    Some(Limit { name: "limit".into(), used_percent: None, resets_at, reached: true, models: model.map(String::from).into_iter().collect(), account: String::new(), from: "agy's own screen", as_of: now })
 }
 
 /// `agy usage --json`, since 1.5.22: what is LEFT of each window, for Gemini's models and for those of other makers.
@@ -95,6 +126,26 @@ mod tests {
         ]));
         assert_eq!((said(serde_json::json!([])), said(serde_json::json!([{"id": "shop-weekly", "window": "weekly"}]))), (None, None));
         for text in ["", "Sign in first.", "{}", r#"{"command":{"data":{"groups":[]}}}"#] { assert_eq!(printed("agy", text), None, "{text}"); }
+    }
+
+    #[test]
+    fn agys_menu_at_its_limit_says_until_when_and_for_which_model() {
+        // 2026-12-23 12:00 in UTC, three hours later here
+        const NOW: i64 = 1798027200;
+        let rule = "─".repeat(60);
+        let menu = |waits: &str| format!("  I told the shop.\n\n{rule}\n>\n{rule}\nAntigravity CLI  quota limit reached\nQuota limit reached  (Google AI Ultra)\n\n> Upgrade your plan\n  Higher rate limits and faster quota refreshes\n  Add AI credits\n  Purchase top-up credits in your browser\n  Switch model\n  Continue with another available model (/model)\n  Not now\n  {waits}\n\nKeyboard: ↑/↓ Navigate  enter Select  esc Close\n\n{}auto · Gemini Neon · high\n", " ".repeat(40));
+        let said = |screen: &str, now| agy_menu(screen, now, |_| 3 * 3600).map(|l| (l.reached, l.used_percent, l.resets_at.map(crate::rfc3339), l.models.join(" ")));
+        let of = |ends: Option<&str>| Some((true, None, ends.map(String::from), "Gemini Neon".to_string()));
+        assert_eq!(said(&menu("Wait until quota resets Dec 27 at 6:40 PM"), NOW), of(Some("2026-12-27T15:40:00Z")));
+        assert_eq!(said(&menu("Wait until quota resets Dec 24 at 12:05 AM"), NOW), of(Some("2026-12-23T21:05:00Z")));
+        assert_eq!(said(&menu("Wait until quota resets Jan 2 at 12:05 PM"), NOW), of(Some("2027-01-02T09:05:00Z")));
+        // no end that can be read: it is at its limit all the same
+        for waits in ["Wait until quota resets soon", ""] { assert_eq!(said(&menu(waits), NOW), of(None), "{waits}"); }
+        // over, an hour or a month ago
+        for now in [1798386000 + 3600, 1798386000 + 30 * 86400] { assert_eq!(said(&menu("Wait until quota resets Dec 27 at 6:40 PM"), now), None); }
+        // its box is there again, and it only wrote of one
+        let wrote = format!("{}\n{rule}\n>\n{rule}\n  auto · Gemini Neon · high\n", menu("Wait until quota resets Dec 27 at 6:40 PM"));
+        for screen in [wrote.as_str(), "Quota limit reached", ""] { assert_eq!(said(screen, NOW), None, "{screen}"); }
     }
 
     #[test]

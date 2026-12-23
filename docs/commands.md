@@ -23,7 +23,7 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 
 ### Your own prices, and what your plans cost
 
-`mallee usage` and the usage page work with the makers' public API prices. For a model that has none, or another price for you, write yours into `~/.config/mallee/models.toml`, in dollars for a million tokens. Without `cached` and `cache_write` those tokens count as `input`. Write what you pay for a plan in a month under `[plans]`, for all your accounts with that agent together, and 30 days are compared with it: "claude about 1.5x its plan". Mallee guesses no plan's price.
+`mallee usage` and the usage page work with the makers' public API prices. For a model that has none, or another price for you, write yours into `~/.config/mallee/prices.toml`, in dollars for a million tokens. Without `cached` and `cache_write` those tokens count as `input`. Write what you pay for a plan in a month under `[plans]`, for all your accounts with that agent together, and 30 days are compared with it: "claude about 1.5x its plan". Mallee guesses no plan's price.
 
 ```toml
 [prices."glm-6"]
@@ -35,7 +35,7 @@ output = 4
 claude = 100
 ```
 
-Rules for models, such as `"claude:opus" = "never"`, stand above these.
+The quotes around a model's name are needed, as many have a dot in them. What can't be read there is named on the usage page with its line, and left out; it stops no agent.
 
 ## Worktrees and stacks
 

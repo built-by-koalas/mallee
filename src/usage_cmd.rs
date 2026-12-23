@@ -70,7 +70,7 @@ pub fn run(raw: &[String]) -> Result<(), String> {
     if args.ask {
         usage::ask_all();
     }
-    let ans = usage::answer(args.days, &args.by, &mallee::models::own_prices()).map_err(|e| format!("mallee usage: {e}"))?;
+    let ans = mallee::used::answer(args.days, &args.by).map_err(|e| format!("mallee usage: {e}"))?;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     if args.json {
         let written = serde_json::to_writer_pretty(&mut out, &ans).map_err(|e| format!("mallee usage: {e}"))
@@ -419,7 +419,7 @@ mod tests {
             no_model: 2,
             without: Some("Without glm-6, requests that name no model: no price known.".into()),
             prices_of: Some("2026-12-23".into()),
-            own_prices: Some("With your own price for glm-6.".into()),
+            own_prices: Some("Your own price for glm-6.".into()),
             own_wrong: None,
             plan_times: vec![PlanTimes { agent: "claude".into(), times: "about 1.5".into() }, PlanTimes { agent: "codex".into(), times: "about 2.6".into() }],
             own_cost: vec![Cost { usd: 6.62, from: "opencode".into(), replies: 4 }],
@@ -441,7 +441,7 @@ mod tests {
         assert!(table.contains("no price known"));
         assert!(table.contains("Without glm-6, requests that name no model: no price known."));
         assert!(table.contains("At API rates: the makers' public prices of 23 Dec, not a bill."));
-        assert!(table.contains("\nclaude about 1.5x its plan, codex about 2.6x.\nWith your own price for glm-6.\n"));
+        assert!(table.contains("\nclaude about 1.5x its plan, codex about 2.6x.\nYour own price for glm-6.\n"));
         assert!(table.contains("Cost the agents give themselves: opencode $6.62"));
         assert!(table.contains("Not counted: box, its mallee is older."));
         assert!(!table.contains("0%"));

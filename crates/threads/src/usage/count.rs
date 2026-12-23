@@ -343,7 +343,7 @@ fn told(days: u32, by: &[By], own: &Own, now: i64, as_of: i64, offset: &impl Fn(
     let at_api_rates = used.iter().filter_map(|u| u.at_api_rates).reduce(|a, b| a + b);
     let no_model = used.iter().map(|u| u.no_model).sum();
     let without = without(&no_price_for, no_model);
-    let own_prices = (!own_priced.is_empty()).then(|| format!("With your own price for {}.", own_priced.into_iter().collect::<Vec<_>>().join(", ")));
+    let own_prices = (!own_priced.is_empty()).then(|| format!("Your own price for {}.", own_priced.into_iter().collect::<Vec<_>>().join(", ")));
     // (a plan's price is a month's)
     let plan_times = if days == 30 && counted.is_none() { plan_times(own, &rates) } else { vec![] };
     Ok(Answer { own_prices, own_wrong: own.wrong.clone(), plan_times, as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, no_model, without, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted })
