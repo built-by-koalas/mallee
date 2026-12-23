@@ -2590,9 +2590,13 @@ while True:
             // from the browser too only what changed is typed
             switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("haiku", "low")) }).unwrap().unwrap().run();
             let both = marks();
+            // (what a person chose, for this conversation: kept apart from the marks, which an agent's start sets as well)
+            let chose = || serde_json::from_str::<serde_json::Value>(&tagged(&pane, "chosen")).map(|c| [&c["agent"], &c["conv"], &c["model"], &c["effort"]].map(|v| v.as_str().unwrap_or("").to_string())).unwrap_or_default();
+            assert_eq!(chose(), ["claude", "t1", "opus", ""], "the effort was the one it had, and not typed");
             later();
             switching::choose(&pane, chosen("q".into(), "claude-shop-asks", "", ("opus", "low"))).unwrap().unwrap().run();
             let asked = (capture(&pane).contains("Switch the model?"), marks());
+            assert_eq!(chose(), ["claude", "t1", "opus", ""], "asked about, it isn't switched yet");
             tmux::run(&["send-keys", "-t", &pane, "Escape"]).unwrap();
             for _ in 0..250 {
                 if capture(&pane).contains("manual mode on") { break; }
@@ -2932,11 +2936,11 @@ while True:
         apart("an_unread_screen_marks_no_model", || {
             let pane = shown("blank", "claude", " ");
             let t = crate::session::Target { pane: pane.clone(), agent: "claude".into(), ..Default::default() };
-            crate::session::mark_switched(&t, "opus", "");
+            crate::session::mark_switched(&t, "opus", "", false);
             let blank = tagged(&pane, "model");
             tmux::run(&["respawn-pane", "-k", "-t", &pane, "echo Done.; exec sleep 60"]).unwrap();
             for _ in 0..250 { if capture(&pane).contains("Done.") { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
-            crate::session::mark_switched(&t, "opus", "");
+            crate::session::mark_switched(&t, "opus", "", false);
             let read = tagged(&pane, "model");
             let _ = tmux::run(&["kill-server"]);
             assert_eq!((blank.as_str(), read.as_str()), ("", "opus"));
