@@ -876,29 +876,40 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         Some("sync") => {
             let machine = args.get(1).cloned().ok_or(HELP)?;
-            let ssh = crate::threads::machines().into_iter().find(|(n, _)| *n == machine).map(|(_, s)| s).ok_or(format!("mallee reaches no machine {machine}"))?;
-            // the same repository there: at the path given, else where it is here
-            let there = take(&mut args, "--in").or_else(|| repo_dir().and_then(|d| d.parent().and_then(Path::parent).map(|p| p.to_string_lossy().into_owned())));
-            let on = |sub: &[&str]| {
+            let ssh = crate::remote::machine::target(&machine)?.ssh;
+            // the same repository there: at the path given, else the mapped or home-relative folder
+            let there = match take(&mut args, "--in") {
+                Some(p) => Some(p),
+                None if !mine => repo_dir()
+                    .and_then(|d| d.parent().and_then(Path::parent).map(|p| p.to_string_lossy().into_owned()))
+                    .map(|root| crate::remote::machine::folder(&root, &machine))
+                    .transpose()?,
+                None => None,
+            };
+            let on = |sub: &[&str]| -> Result<String, String> {
                 let mut argv = vec!["mallee", "notes"];
                 argv.extend(sub);
                 if mine { argv.push("--mine"); }
                 let line = mallee_machines::run::shell_join(&argv);
-                match (&there, mine) { (Some(p), false) => format!("cd {} && {line}", mallee_machines::run::shell_join(&[p.as_str()])), _ => line }
+                let body = match (&there, mine) {
+                    (Some(p), false) => format!("{}; {}; {line}", crate::remote::machine::PATH, crate::remote::machine::cd(p)?),
+                    _ => format!("{}; {line}", crate::remote::machine::PATH),
+                };
+                Ok(mallee_machines::run::shell_join(&["sh", "-c", &body]))
             };
             let run = |line: String, input: Option<String>| -> Result<String, String> {
-                let mut c = std::process::Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", &ssh, &line])
+                let mut c = std::process::Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", &ssh, &line])
                     .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
                 if let Some(i) = input { std::io::Write::write_all(&mut c.stdin.take().ok_or("no stdin")?, i.as_bytes()).map_err(|e| e.to_string())?; }
                 drop(c.stdin.take());
                 let out = c.wait_with_output().map_err(|e| e.to_string())?;
                 if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(format!("{machine}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
             };
-            let theirs: Vec<Carried> = serde_json::from_str(&run(on(&["export"]), None)?).map_err(|e| format!("{machine} said no notes: {e}"))?;
+            let theirs: Vec<Carried> = serde_json::from_str(&run(on(&["export"])?, None)?).map_err(|e| format!("{machine} said no notes: {e}"))?;
             let (send, said_) = notes.merge(theirs, &machine)?;
             if !send.is_empty() {
                 let here = crate::places::host_name().unwrap_or_default();
-                run(on(&["import", "--from", &here]), Some(serde_json::to_string(&send).map_err(|e| e.to_string())?))?;
+                run(on(&["import", "--from", &here])?, Some(serde_json::to_string(&send).map_err(|e| e.to_string())?))?;
             }
             if said_.is_empty() { println!("the notes here and on {machine} are the same"); }
             for s in said_ { println!("{s}"); }
@@ -1302,5 +1313,61 @@ mod tests {
         ]);
         // Identical bodies have no passage changes.
         assert!(diff_passages(old, old).is_empty());
+    }
+
+    #[test]
+    fn sync_uses_mapped_folder_and_path() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("MALLEE_TEST_NOTES_SYNC").is_some() {
+            let log = PathBuf::from(std::env::var_os("MALLEE_TEST_NOTES_SYNC_LOG").unwrap());
+            let sh_body = || {
+                let raw = fs::read_to_string(&log).unwrap_or_default();
+                let line = raw.trim();
+                let inner = line.strip_prefix("'sh' '-c' '").and_then(|s| s.strip_suffix('\''))
+                    .unwrap_or_else(|| panic!("expected sh -c wrapper: {line}"));
+                inner.replace("'\\''", "'")
+            };
+
+            run(&["sync".into(), "box".into()]).unwrap();
+            let mapped = sh_body();
+            assert!(mapped.contains(crate::remote::machine::PATH), "missing PATH: {mapped}");
+            assert!(mapped.contains("'/srv/shop'"), "ignored mapped folder: {mapped}");
+
+            fs::write(&log, "").unwrap();
+            run(&["sync".into(), "box".into(), "--mine".into()]).unwrap();
+            let mine = sh_body();
+            assert!(mine.contains(crate::remote::machine::PATH), "missing PATH for --mine: {mine}");
+            assert!(mine.contains("--mine") && !mine.contains("'/srv/shop'"), "{mine}");
+
+            fs::remove_file(PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("mallee/machine-roots.json")).unwrap();
+            fs::write(&log, "").unwrap();
+            run(&["sync".into(), "box".into()]).unwrap();
+            let home_rel = sh_body();
+            assert!(home_rel.contains("\"$HOME\"/'shop'"), "expected ~/shop expansion: {home_rel}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let (cfg, data, bin, shop, log) = (home.join("cfg"), home.join("data"), home.join("bin"), home.join("shop"), home.join("ssh.log"));
+        for d in [cfg.join("mallee"), data.clone(), bin.clone(), shop.clone()] { fs::create_dir_all(d).unwrap(); }
+        let g = std::process::Command::new("git").current_dir(&shop).args(["init", "-q", "-b", "main"]).output().unwrap();
+        assert!(g.status.success());
+        fs::write(cfg.join("mallee/runtimes.json"), r#"[{"name":"box","ssh":"me@box"}]"#).unwrap();
+        fs::write(cfg.join("mallee/machine-roots.json"), serde_json::json!({ shop.to_string_lossy().as_ref(): { "box": "/srv/shop" } }).to_string()).unwrap();
+        let ssh = bin.join("ssh");
+        fs::write(&ssh, format!("#!/bin/sh\nfor last; do :; done\nprintf '%s\\n' \"$last\" >> '{}'\nprintf '[]\\n'\n", log.display())).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .current_dir(&shop)
+            .env("MALLEE_TEST_NOTES_SYNC", "1")
+            .env("MALLEE_TEST_NOTES_SYNC_LOG", &log)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &cfg)
+            .env("XDG_DATA_HOME", &data)
+            .env("PATH", path)
+            .output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 }
