@@ -426,9 +426,7 @@ impl Job {
         let ended = if self.typed {
             let t = Target { pane: self.held.pane.clone(), agent: self.agent.clone(), conversation: self.switch.conv.clone(), ..Default::default() };
             let Switch { model, effort, was, .. } = &self.switch;
-            // (only what the person changed, wherever they did)
-            let effort = if *effort == was.1 { "" } else { effort };
-            crate::session::type_switch(&t, model, effort, *model == was.0, Some(&self.held)).map(|()| None)
+            crate::session::type_switch(&t, model, effort, (&was.0, &was.1), Some(&self.held)).map(|()| None)
         } else { self.start(find).map(Some) };
         // (another agent is being started at this moment)
         let ended = ended.map_err(|no| match no { NotSwitched::Failed(e) if e.contains(mux::ANOTHER_STARTS) => NotSwitched::Busy(e), no => no });
