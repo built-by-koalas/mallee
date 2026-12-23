@@ -343,8 +343,8 @@ def codex_refused(root: Path) -> None:
     print("PASS  a codex approval sends nothing on a digit, and Escape alone for its no; a plain question takes 2")
 
 
-def modes(root: Path) -> None:
-    """The mode is changed as claude asks about an edit: no Shift+Tab goes into its question, which would allow all edits."""
+def modes(when: str, root: Path) -> None:
+    """The mode is changed as claude asks about an edit, `when` says at what moment: no Shift+Tab goes into its question, which would allow all edits."""
     home, repo, _, program = prepare(root, "claude")
     program.write_text(MODES)
     program.chmod(0o700)
@@ -360,7 +360,7 @@ def modes(root: Path) -> None:
         t.keys(*["Up"] * 4, *["Down"] * ["auto", "manual", "accept edits", "plan"].index(mode))
         time.sleep(.5)
 
-    def nothing_allowed(sent: bytes, when: str) -> None:
+    def nothing_allowed(sent: bytes) -> None:
         time.sleep(5)  # longer than mallee waits for a mode to change
         assert agent.got() == sent and not (agent.box / "allowed").exists(), f"{when}: {agent.got()!r}, not {sent!r}\n{t.tmux('capture-pane', '-pt', t.target)}"
 
@@ -369,40 +369,31 @@ def modes(root: Path) -> None:
         (agent.box / "now").touch()
         until("claude never asked", (agent.box / "drawn").exists)
 
-    def no(sent: bytes) -> bytes:
-        t.expect("make this edit to till.ts")
-        t.keys("3")
-        agent.gets(sent + b"3")
-        t.expect("claude", absent="make this edit to till.ts")
-        return sent + b"3"
-
     menu("plan")
     t.keys("Enter")
     sent = tab * 2
     agent.gets(sent)
     t.expect("claude in plan")
     print("PASS  the mode is changed while claude asks nothing")
-    menu("manual")
-    asks_now()
-    t.keys("Enter")
-    nothing_allowed(sent, "asked just before the first key")
-    sent = no(sent)
-    print("PASS  no Shift+Tab goes into a question that came as the mode was chosen")
-    (agent.box / "between").touch()
-    menu("manual")
-    t.keys("Enter")
-    sent += tab
-    until("the first Shift+Tab never came", lambda: agent.got().startswith(sent))
-    nothing_allowed(sent, "asked between two keys")
-    sent = no(sent)
-    print("PASS  nor into one that came between two of them")
-    t.keys("-l", "And the fence")
-    asks_now()
-    t.expect("make this edit to till.ts")
-    menu("plan")
-    t.keys("Enter")
-    nothing_allowed(sent, "chosen while the question stands there")
-    print("PASS  nor into one that stands there while words are in the message box")
+    if when == "just before the first key":
+        menu("manual")
+        asks_now()
+        t.keys("Enter")
+    elif when == "between two keys":
+        (agent.box / "between").touch()
+        menu("manual")
+        t.keys("Enter")
+        sent += tab
+        until("the first Shift+Tab never came", lambda: agent.got().startswith(sent))
+    else:
+        # with words in the message box it keeps the keys, and Shift+Tab opens the modes
+        t.keys("-l", "And the fence")
+        asks_now()
+        t.expect("make this edit to till.ts")
+        menu("manual")
+        t.keys("Enter")
+    nothing_allowed(sent)
+    print(f"PASS  no Shift+Tab goes into a question that came {when}")
 
 
 def open_inbox(root: Path, settings: str = "") -> tuple[Terminal, Agent, Agent]:
@@ -580,5 +571,5 @@ def confirm(root: Path) -> None:
 if __name__ == "__main__":
     # stopped from outside, it still ends its servers
     for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
-    if not run_all(partial(isolated, scene) for scene in (card, codex_refused, modes, inbox, confirm)):
+    if not run_all(partial(isolated, scene) for scene in (card, codex_refused, *(partial(modes, when) for when in ("just before the first key", "between two keys", "before the modes were opened")), inbox, confirm)):
         sys.exit(1)
