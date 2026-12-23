@@ -11,7 +11,7 @@ const STILL = 800;
 
 /** The pages of the rule that is played: closed after it. */
 const mine = new AsyncLocalStorage();
-/** `clock`: the page's time can be made to stand still, by `p.clock`. */
+/** `clock`: the page's time can be made to stand still, by `p.clock`. "still": it does from before the thread is opened, and only `p.clock.runFor` moves it. */
 async function open(thread, { clock, ...more } = {}, and = "") {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
   page.setDefaultTimeout(6000);
@@ -21,7 +21,9 @@ async function open(thread, { clock, ...more } = {}, and = "") {
   await page.goto(`${AT}/?sample=cards${and}`);
   // The folders without a thread come a moment later and move the rows: a press across that is lost.
   await page.locator(".side h3", { hasText: "garden" }).waitFor();
+  if (clock === "still") await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 10_000);
   await page.locator(".side a", { hasText: thread }).first().click();
+  if (clock === "still") await page.clock.runFor(STILL);
   await page.locator(".q").waitFor();
   return page;
 }
@@ -311,14 +313,19 @@ Object.assign(rules, {
 Object.assign(rules, {
   async "where it is known that a question was answered in the terminal, or somewhere else, the card says so, but not while it still stands"() {
     for (const [name, says] of [["Answered in the terminal", "This was answered in the terminal. Nothing was sent from here."], ["Answered on a phone", "This was answered somewhere else, such as another window or a phone. Nothing was sent from here."]]) {
-      const p = await open(name);
-      await p.waitForTimeout(STILL);
-      await option(p, "No").click();
-      assert.equal(await picked(p), 1, "it can be answered still");
-      assert.equal(await p.locator(".q-over, .q-noted").count(), 0);
-      assert.equal(await send(p).getAttribute("aria-disabled"), "false");
-      await p.locator(".q-over", { hasText: says }).waitFor();
-      assert.equal(await p.locator(".q").count(), 0);
+      // The answer comes 2.5 s after the thread is opened, which was before the click on a busy computer. So time stands still, and both are played.
+      for (const clicks of [true, false]) {
+        const p = await open(name, { clock: "still" });
+        if (clicks) {
+          await option(p, "No").click();
+          assert.equal(await picked(p), 1, "it can be answered still");
+          assert.equal(await send(p).getAttribute("aria-disabled"), "false");
+        }
+        assert.equal(await p.locator(".q-over, .q-noted").count(), 0);
+        await p.clock.runFor(2500);
+        await p.locator(".q-over", { hasText: says }).waitFor();
+        assert.equal(await p.locator(".q").count(), 0);
+      }
     }
   },
 });

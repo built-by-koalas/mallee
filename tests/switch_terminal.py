@@ -163,10 +163,15 @@ def rests(m: Mallee, agent: str, pane: str, t: Terminal | None = None) -> None:
     time.sleep(3)
 
 
-def switches(m: Mallee, agent: str, t: Terminal, model: str) -> str:
-    """At rest, by `/model`: the one pane that has the conversation then."""
+def switches(m: Mallee, agent: str, t: Terminal, model: str, how: Callable[[Terminal, str], None] = lambda t, model: sends(t, f"/model {model}")) -> str:
+    """At rest, by `/model` or `how`: the one pane that has the conversation then."""
     before, lines = launched(m), typed(m)
-    sends(t, f"/model {model}")
+    how(t, model)
+    return goes_on(m, agent, t, model, before, lines)
+
+
+def goes_on(m: Mallee, agent: str, t: Terminal, model: str, before: list[tuple[str, str, str]], lines: list[str]) -> str:
+    """The switch is carried out: typed, or by a new start in place of the last of `before`. The pane that has the conversation then."""
     if agent in TYPED:
         web_beside.until(lambda: any(model in line for line in typed(m)[len(lines):]), lambda: whole(t))
         time.sleep(2)
@@ -174,6 +179,31 @@ def switches(m: Mallee, agent: str, t: Terminal, model: str) -> str:
         return before[-1][0]
     web_beside.until(lambda: len(launched(m)) > len(before), lambda: whole(t))
     return restarted(m, before, t, model)
+
+
+def waits(t: Terminal, agent: str) -> bool:
+    """mallee says that the switch to shop-one goes at the turn's end."""
+    return f"switches to shop-one when {agent} is done" in " ".join(whole(t).split())
+
+
+def in_panel(t: Terminal, model: str) -> None:
+    """By the panel: Ctrl-P, the model's name, and Enter once the line there says that the agent goes on with it."""
+    t.keys("C-p")
+    web_beside.until(lambda: "esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
+    t.keys("-l", model)
+    web_beside.until(lambda: f"with {model}" in " ".join(whole(t).split()), lambda: f"{model} isn't offered:\n{whole(t)}")
+    t.keys("Enter")
+
+
+def offers(m: Mallee, agent: str) -> str:
+    """The panel offers only what the agent lists: "shop-one", for claude one of the names that mallee knows itself."""
+    if agent == "claude": return "haiku"
+    file, listed = m.home / f".cache/mallee/driver/models-{agent}.json", json.dumps([{"id": "shop-one", "label": "shop-one"}])
+    if agent == "codex":
+        file, listed = m.home / ".codex/models_cache.json", json.dumps({"models": [dict(slug="shop-one", display_name="shop-one", visibility="list", priority=1)]})
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(listed)
+    return "shop-one"
 
 
 def restarted(m: Mallee, before: list[tuple[str, str, str]], t: Terminal, model: str) -> str:
@@ -188,10 +218,12 @@ def restarted(m: Mallee, before: list[tuple[str, str, str]], t: Terminal, model:
 
 
 def at_work(browser: Browser, m: Mallee, agent: str) -> None:
-    """A switch while it works, words in the box, the browser open on the thread. Its turn goes on to its end; the words stay; at rest
-    the switch goes, also with words in the box (F2), and the mode is kept twice. What is sent then, from both, arrives once."""
+    """A switch while it works, words in the box, the browser open on the thread. It waits, and says so: the turn goes on to its end, and
+    then the switch goes by itself; the words stay. At rest it goes at once, also with words in the box (by the panel, Ctrl-P). The mode
+    is kept each time. What is sent then, from both, arrives once."""
     m.agent("Count the pears")
     switching(m, agent)
+    offered = offers(m, agent)
     t = begins_in_terminal(m, agent, "Paint the gate", stay=True)
     first = launched(m)[0]
     pane = first[0]
@@ -202,34 +234,29 @@ def at_work(browser: Browser, m: Mallee, agent: str) -> None:
         w.thread("Paint the gate").click()
         sends(t, "/model shop-one")
         time.sleep(3)
-        said = " ".join(whole(t).split())
-        if agent in RESTARTED: assert f"{agent} is at work: esc stops it, then switch its model" in said, f"not said why: {said[-400:]}"
-        else: assert typed(m)[:1] == ["/model shop-one"], f"never typed: {typed(m)}"
+        assert waits(t, agent), f"not said that it waits:\n{whole(t)}"
+        assert typed(m) == [], f"typed in the middle of its turn: {typed(m)}"
         assert launched(m) == [first] and pane in panes(m), f"its turn was cut off: {launched(m)}, open {panes(m)}"
-        if boxed(t).startswith("/model"):   # (refused, the command may still stand there)
-            t.keys("C-u")
+        assert "/model" not in boxed(t), f"the command still stands in the box: {boxed(t)!r}"   # (empty, the box shows a hint)
         writes(t, "And the fence")
+        t.keys("C-p")   # (the panel comes over the words, and goes)
+        web_beside.until(lambda: "esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
         t.keys("C-p")
         time.sleep(1.5)
         assert boxed(t) == "And the fence", f"Ctrl-P took the words: {boxed(t)!r}\n{whole(t)}"
         (m.home / "go").touch()
-        rests(m, agent, pane, t)
-        assert "Done with it." in screen(m, pane), f"its turn never came to its end:\n{screen(m, pane)}"
-        assert boxed(t) == "And the fence" and launched(m) == [first], f"box {boxed(t)!r}, starts {launched(m)}"
+        web_beside.until(lambda: "Done with it." in right_of(t), lambda: f"its turn never came to its end:\n{whole(t)}")
+        pane = goes_on(m, agent, t, "shop-one", [first], [])
+        if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost by the switch that waited: {launched(m)[-1]}\n{screen(m, pane)}"
+        assert boxed(t) == "And the fence", f"the switch that waited took the words: {boxed(t)!r}\n{whole(t)}"
         t.keys("Enter")
         told_just(m, agent, t, ["Paint the gate", "And the fence"])
         rests(m, agent, pane, t)
-        for model in ("shop-one", "shop-two"):
-            pane = switches(m, agent, t, model)
-            if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost with {model}: {launched(m)[-1]}\n{screen(m, pane)}"
+        pane = switches(m, agent, t, "shop-two")
+        if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost with shop-two: {launched(m)[-1]}\n{screen(m, pane)}"
         writes(t, "Mow the lawn")
-        before, lines = launched(m), len(typed(m))
-        t.keys("F2")
-        if agent in TYPED: web_beside.until(lambda: len(typed(m)) > lines, lambda: whole(t))
-        else:
-            web_beside.until(lambda: len(launched(m)) > len(before), lambda: whole(t))
-            pane = restarted(m, before, t, "shop-one")
-            assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost with F2: {launched(m)[-1]}"
+        pane = switches(m, agent, t, offered, in_panel)
+        if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost by the panel: {launched(m)[-1]}"
         assert boxed(t) == "Mow the lawn", f"the switch took the words: {boxed(t)!r}\n{whole(t)}"
         t.keys("Enter")
         told_just(m, agent, t, ["Paint the gate", "And the fence", "Mow the lawn"])
@@ -288,7 +315,7 @@ def start_fails(browser: Browser, m: Mallee, agent: str) -> None:
 
 
 def while_it_asks(browser: Browser, m: Mallee, agent: str) -> None:
-    """A question stands: a switch (F2, the box being its answer's) neither answers it nor closes the agent."""
+    """A question stands: Ctrl-P opens no panel and says why, and neither answers it nor closes the agent."""
     m.agent("Count the pears")
     switching(m, agent)
     t = begins_in_terminal(m, agent, "Paint the gate, quick", stay=True)
@@ -298,11 +325,10 @@ def while_it_asks(browser: Browser, m: Mallee, agent: str) -> None:
     t.expect("asks you")
     time.sleep(3)
     before, lines = launched(m), len(typed(m))
-    t.keys("F2")
+    t.keys("C-p")
     said = feet(t, 5)
     print("      says:", said, flush=True)
-    # (that nobody is told why is accepted here, for F2 goes with the panel: there Ctrl-P has to say "Answer the question first", for
-    # every agent. What counts till then: nothing goes into the question, nothing is closed, and the answer is one key)
+    assert any("Answer the question first" in one for one in said), f"nobody is told why there is no panel: {said}"
     assert not (m.home / "keys").exists(), f"the switch went into its question: {(m.home / 'keys').read_text()}"
     print("      the box:", repr(boxed(t)), flush=True)
     t.keys("1")   # (and once it is answered, nothing comes after)
@@ -314,29 +340,62 @@ def while_it_asks(browser: Browser, m: Mallee, agent: str) -> None:
     assert launched(m) == before and pane in panes(m), f"closed while it asks: {launched(m)}, open {panes(m)}"
 
 
+def another_at_work(browser: Browser, m: Mallee, agent: str) -> None:
+    """At work, words in the box, another agent is chosen in the panel: "Stop claude first.", and Enter does nothing. That never waits, as
+    a new model does: nothing is closed or started, not after the turn either, and the words stay."""
+    other = "opencode" if agent == "codex" else "codex"
+    m.agent("Count the pears")
+    for one in (agent, other): switching(m, one)
+    offered = offers(m, other)   # (the only one that lists it)
+    t = begins_in_terminal(m, agent, "Paint the gate", stay=True)
+    [first] = launched(m)
+    time.sleep(2)
+    writes(t, "And the fence")
+    t.keys("C-p")
+    web_beside.until(lambda: "esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
+    t.keys("-l", offered)
+    web_beside.until(lambda: f"Stop {agent} first." in whole(t), lambda: f"not said why not:\n{whole(t)}")
+    t.keys("Enter")
+    time.sleep(3)
+    assert f"Stop {agent} first." in whole(t) and "esc back" in foot(t), f"Enter did something:\n{whole(t)}"
+    def nothing(when: str) -> None:
+        label = str(mux(m.home, "show-options", "-pqv", "-t", first[0], "@mallee_switch")).strip()
+        assert launched(m) == [first] and first[0] in panes(m), f"{when}: closed, or another started: {launched(m)}, open {panes(m)}"
+        assert not label and typed(m) == [], f"{when}: a switch waits, or was typed: {label!r}, {typed(m)}"
+    nothing("at work")
+    t.keys("C-p")
+    web_beside.until(lambda: boxed(t) == "And the fence", lambda: f"the words are gone:\n{whole(t)}")
+    (m.home / "go").touch()
+    web_beside.until(lambda: "Done with it." in right_of(t), lambda: f"its turn never came to its end:\n{whole(t)}")
+    time.sleep(4)   # (one that waited would go now)
+    nothing("after its turn")
+    assert boxed(t) == "And the fence", f"the words are gone: {boxed(t)!r}\n{whole(t)}"
+
+
 def just_sent(browser: Browser, m: Mallee, agent: str) -> None:
-    """A message, and the switch right behind it: the message arrives once and its turn comes to its end. (Whether the switch met the
-    message on its way or the agent at work already is chance; the first alone is shown by S0's unit test in session.rs.)"""
+    """A message, and the switch right behind it, before the agent shows that it works: the switch waits and says so, is neither refused nor
+    carried out in between, and goes at the end of that message's turn. The message arrives once."""
     m.agent("Count the pears")
     switching(m, agent)
     t = begins_in_terminal(m, agent, "Paint the gate, quick", stay=True)
-    rests(m, agent, launched(m)[0][0], t)
-    t.keys("-l", "And the fence")
-    web_beside.until(lambda: boxed(t) == "And the fence", lambda: whole(t))
+    before = launched(m)   # (each start stands there, also of one that is given up again)
+    pane = before[0][0]
+    rests(m, agent, pane, t)
+    writes(t, "And the fence")
     t.keys("Enter")
     t.keys("-l", "/model shop-one")
     t.keys("Enter")
     said = feet(t, 4)
     print("      says:", said, flush=True)
-    if agent in RESTARTED: assert any("is at work: esc stops it" in one or "is about to get your message" in one for one in said), f"no switch was refused: {said}"
-    else: assert typed(m) == ["/model shop-one"] or any("Another input is being delivered" in one for one in said), f"not switched, and nobody is told: {typed(m)}, {said}"
+    assert waits(t, agent), f"it doesn't wait: {said}\n{whole(t)}"
     told_just(m, agent, t, ["Paint the gate, quick", "And the fence"])
-    pane = next(p for p, said in got(m, agent).items() if "And the fence" in said)
     time.sleep(3)
-    assert pane in panes(m), f"the agent that has the message was closed: {launched(m)}, open {panes(m)}"
+    assert launched(m) == before and pane in panes(m), f"in the middle of the turn: started {launched(m)[1:]}, open {panes(m)}"
+    assert typed(m) == [], f"typed in the middle of its turn: {typed(m)}"
     (m.home / "go").touch()
-    rests(m, agent, pane, t)
-    assert "Done with it." in screen(m, pane).split("And the fence", 1)[-1], f"its turn never came to its end:\n{screen(m, pane)}"
+    web_beside.until(lambda: "Done with it." in right_of(t).split("And the fence", 1)[-1], lambda: f"its turn never came to its end:\n{whole(t)}")
+    goes_on(m, agent, t, "shop-one", before, [])
+    told_just(m, agent, t, ["Paint the gate, quick", "And the fence"])
 
 
 def half_written(browser: Browser, m: Mallee, agent: str) -> None:
@@ -567,7 +626,7 @@ def handed(row: tuple[str, str, str, str], fork: bool) -> Callable[[Browser], No
 if __name__ == "__main__":
     ends_cleanly()
     main(once(each(at_work, RESTARTED + TYPED) | each(mode_kept, RESTARTED) | each(start_fails, RESTARTED)
-              | each(while_it_asks, RESTARTED + ("claude", "codex")) | each(just_sent, RESTARTED + TYPED)
+              | each(while_it_asks, RESTARTED + ("claude", "codex")) | each(just_sent, RESTARTED + TYPED) | each(another_at_work, RESTARTED + TYPED)
               | each(half_written, RESTARTED + ("claude",)) | each(own_shell, RESTARTED + ("claude",)) | each(helper_forked, ("claude", "opencode"))
               | {"hand_refused": with_mallee(hand_refused), "left_at_its_limit": with_mallee(left_at_its_limit),
                  "left_with_a_number": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick")),
