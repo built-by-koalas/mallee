@@ -33,7 +33,8 @@
 .q-option:hover { background: var(--hov); }
 .q-option:has(input:checked) { border-color: var(--tint); background: var(--tint-s); }
 .q-option:has(input:focus-visible), .q-option:has(textarea:focus-visible) { outline: 2px solid var(--tint); outline-offset: 2px; }
-.q-shut { opacity: 0.5; cursor: default; }
+/* (greyer, but to be read: it may have to be answered in the terminal) */
+.q-shut { color: var(--t3); cursor: default; }
 .q-shut:hover { background: none; }
 .q-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .q-pick { align-self: stretch; display: flex; align-items: baseline; cursor: inherit; }

@@ -162,6 +162,25 @@ const rules = {
     await p.locator(".q-why", { hasText: "One like this was answered already" }).waitFor();
     assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
   },
+  async "what stands in a shut choice can be read, in light and dark: the person answers by it elsewhere"() {
+    for (const colorScheme of ["light", "dark"]) for (const name of ["Still being drawn", "Not all of a command"]) {
+      const p = await open(name, { colorScheme });
+      await p.waitForTimeout(400);
+      const seen = await p.locator(".q-shut").evaluateAll((rows) => rows.flatMap((row) => {
+        const parts = (color) => { const [r, g, b, a = 1] = color.match(/[\d.]+/g).map(Number); return { rgb: [r, g, b], a }; };
+        const light = (rgb) => { const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const under = parts(getComputedStyle(document.body).backgroundColor).rgb;
+        return [...row.querySelectorAll(".q-num, .q-label, .q-note")].filter((e) => e.innerText.trim()).map((e) => {
+          let { rgb, a } = parts(getComputedStyle(e).color);
+          for (let up = e; up; up = up.parentElement) a *= Number(getComputedStyle(up).opacity);
+          const [one, two] = [light(rgb.map((v, i) => v * a + under[i] * (1 - a))), light(under)].sort((x, y) => y - x);
+          return { text: e.innerText, contrast: Math.round((one + 0.05) / (two + 0.05) * 10) / 10 };
+        });
+      }));
+      assert.ok(seen.length > 1, name);
+      assert.deepEqual(seen.filter((s) => !(s.contrast >= 4.5)), [], `${name}, ${colorScheme}`);
+    }
+  },
   async "hidden characters have signs"() {
     const p = await open("A command with hidden signs");
     assert.deepEqual(await p.locator(".q-command .q-sign").allInnerTexts(), ["U+202E", "U+2066", "U+200B"]);
