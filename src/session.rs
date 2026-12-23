@@ -1658,6 +1658,26 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, same_model: boo
     Ok(())
 }
 
+/// Shift+tab until the agent says that it is in `to`, once round at most: gives what it said last, and whether a key went.
+/// `may` is asked right before every key.
+fn steps_mode(to: &str, was: Option<String>, most: usize, may: impl Fn() -> bool, mut press: impl FnMut() -> Option<String>) -> (Option<String>, bool) {
+    let (mut now, mut pressed) = (was.clone(), false);
+    for _ in 0..=most {
+        if now.as_deref() == Some(to) || !may() { break; }
+        (now, pressed) = (press(), true);
+        // once round without it: left in the mode it was in
+        if now == was { break; }
+    }
+    (now, pressed)
+}
+
+/// Whether shift+tab only changes the mode now: on claude's question about an edit, and on its plan, it says yes to all edits.
+// ponytail: a question drawn between this look and the key, some ms, still gets it
+fn takes_tab(t: &Target) -> bool {
+    let screen = mux::capture(&t.pane);
+    !screen.trim().is_empty() && !asks::may_ask(&t.agent, &screen) && t.check_input().is_ok()
+}
+
 /// An agent being started, and what to do once it is ready.
 pub struct Starting {
     pub agent: String,
@@ -3941,11 +3961,9 @@ impl Session {
             self.note = if self.plan_next { "pi has no plan mode: your next message asks it for a plan to approve".into() } else { "your next message goes as it is".into() };
             return;
         }
+        if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
         // codex's own command: its modes are not read off its screen
-        if self.agent == "codex" && mode == "plan" {
-            if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
-            return self.send("/plan");
-        }
+        if self.agent == "codex" && mode == "plan" { return self.send("/plan"); }
         let target = self.target();
         let (pane, agent, mode) = (self.pane(), self.agent.clone(), mode.to_string());
         self.note = format!("{agent} goes into {mode}…");
@@ -3956,19 +3974,16 @@ impl Session {
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
             let was = live::mode(&agent, &mux::capture(&pane));
-            let mut now = was.clone();
-            for _ in 0..=live::modes(&agent).len() {
-                if now.as_deref() == Some(mode.as_str()) {
-                    let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
-                    let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
-                    return;
-                }
-                if target.check_input().is_err() { return; }
-                now = mux::next_mode(&pane, &agent).unwrap_or(None);
-                // once round without it: left in the mode it was in
-                if now == was { break; }
+            let (now, _) = steps_mode(&mode, was, live::modes(&agent).len(), || takes_tab(&target), || mux::next_mode(&pane, &agent).unwrap_or(None));
+            if now.as_deref() == Some(mode.as_str()) {
+                let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
+                let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
+                return;
             }
-            let _ = tx.send(Msg::Failed(if agent == "claude" && mode == "plan" {
+            if target.check_input().is_err() { return; }
+            let _ = tx.send(Msg::Failed(if asks::may_ask(&agent, &mux::capture(&pane)) {
+                "Answer the question first".into()
+            } else if agent == "claude" && mode == "plan" {
                 "claude's plan mode cannot be set from here: ask it for a plan in words".into()
             } else {
                 format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")
@@ -5269,6 +5284,22 @@ mod tests {
         assert!(s.hand_next.is_none() && s.agent == "agy" && s.note.contains("your own terminal"), "{}", s.note);
         s.fork(Some("claude"), None, None, None);
         assert!(s.hand_next.is_some(), "a fork leaves it open: {}", s.note);
+    }
+
+    #[test]
+    fn a_mode_is_stepped_to_and_no_key_goes_into_a_question() {
+        let modes = ["manual", "accept edits", "plan", "auto"];
+        // (its screen after each key, and how many keys may go before it asks something)
+        let steps = |to: &str, asks_after: usize| {
+            let keys = std::cell::Cell::new(0);
+            let (now, pressed) = steps_mode(to, Some("manual".into()), modes.len(), || keys.get() < asks_after, || { keys.set(keys.get() + 1); Some(modes[keys.get() % modes.len()].into()) });
+            (now.unwrap(), pressed, keys.get())
+        };
+        assert_eq!(steps("plan", 9), ("plan".into(), true, 2));
+        assert_eq!(steps("manual", 9), ("manual".into(), false, 0), "it is there");
+        assert_eq!(steps("plan", 0), ("manual".into(), false, 0), "it asks: no key");
+        assert_eq!(steps("plan", 1), ("accept edits".into(), true, 1), "it asks on the way: it stays where it is, and that is said");
+        assert_eq!(steps("no such mode", 9), ("manual".into(), true, 4), "once round, and no further");
     }
 
     #[test]
