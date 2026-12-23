@@ -1991,6 +1991,22 @@ fn typing_in_the_panel_finds_models_and_commands_and_keeps_the_row_in_hand() {
     });
 }
 
+/// Why something isn't done is said over a message that was never seen to arrive, and that one is said again after it.
+#[test]
+fn a_refusal_is_said_over_an_unconfirmed_message() {
+    alone("a_refusal_is_said_over_an_unconfirmed_message", || {
+        let (mut app, tx) = app();
+        app.session.pending = Some("Water the beds".into());
+        let foot = |app: &mut App| screen(app).join("\n");
+        assert!(foot(&mut app).contains("Delivery unconfirmed"));
+        hear(&mut app, &tx, Msg::Failed("No key pressed: claude's message box isn't empty".into()));
+        let rows = foot(&mut app);
+        assert!(rows.contains("No key pressed") && !rows.contains("Delivery unconfirmed"), "{rows}");
+        app.session.note.clear();
+        assert!(foot(&mut app).contains("Delivery unconfirmed"));
+    });
+}
+
 /// The person's own rule stands first and "never" last; each says what it is for, and one that can't be chosen says why, before
 /// Enter does nothing.
 #[test]

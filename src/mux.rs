@@ -2426,7 +2426,19 @@ esac
             let behind = look(&agent);
             tmux::run(&["select-window", "-t", &agent]).unwrap();
             let in_front = look(&agent);
+            // words in its box right behind a message of mallee's can be that message: a new model waits, till they are a draft
+            let own = shown("on-its-way", "opencode", &opencode("And the plums"));
+            let choose = || crate::switching::choose(&own, crate::switching::Switch {
+                id: "s1".into(), pid: 0, conv: "t1".into(), model: "one".into(), effort: "high".into(), was: ("one".into(), "low".into()),
+                at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+            }).map(|job| job.is_none());
+            crate::acts::mark(&own, crate::acts::Act::Began);
+            let on_its_way = (choose(), crate::switching::read(&own).unwrap().map(|s| (s.at, s.why)));
+            untag(&own, "acted");
+            let draft = choose();
             let _ = tmux::run(&["kill-server"]);
+            assert_eq!(on_its_way, (Ok(true), Some((crate::switching::At::Waits, None))));
+            assert!(matches!(draft, Err(crate::session::NotSwitched::Draft(_))), "{draft:?}");
             assert!(filled[0].is_ok() && filled[1].is_err(), "{filled:?}");
             for (agent, empty, written) in boxes {
                 assert_eq!(empty, Ok(()), "{agent}");
@@ -2531,7 +2543,8 @@ while True:
     draw()
 "#).unwrap();
             let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", "own", "cd \"$MALLEE_NO\"; exec python3 claude.py"]).unwrap().trim().to_string();
-            for (k, v) in [("agent", "claude"), ("state", "done"), ("started", "1"), ("session", "t1")] { tag(&pane, k, v); }
+            // (its effort stands there from its start)
+            for (k, v) in [("agent", "claude"), ("state", "done"), ("started", "1"), ("session", "t1"), ("effort", "high")] { tag(&pane, k, v); }
             for _ in 0..250 {
                 if capture(&pane).contains("manual mode on") { break; }
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2569,6 +2582,10 @@ while True:
             later();
             // the effort alone; a switch at work waits, one from before it is given up for it; and one with words in the box isn't begun
             switching::choose(&pane, chosen("e".into(), "opus", "low", ("opus", "high"))).unwrap().unwrap().run();
+            later();
+            // by a window that has another thread's effort still: that one is neither typed nor marked
+            switching::choose(&pane, chosen("w".into(), "haiku", "high", ("opus", "high"))).unwrap().unwrap().run();
+            let stale = marks();
             later();
             // from the browser too only what changed is typed
             switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("haiku", "low")) }).unwrap().unwrap().run();
@@ -2622,9 +2639,10 @@ while True:
             let _ = tmux::run(&["kill-server"]);
             let mut said: Vec<String> = (0..5).flat_map(|n| [format!("/model claude-shop-{n}"), format!("words{n}")]).collect();
             said.push("/effort low".into());
-            said.extend(["/model opus".into(), "/model claude-shop-asks".into()]);
+            said.extend(["/model haiku".into(), "/model opus".into(), "/model claude-shop-asks".into()]);
             let mark = |model: &str, effort: &str| (model.to_string(), effort.to_string());
             assert_eq!((held, waiting), (mark("claude-shop-4", "high"), mark("claude-shop-4", "high")));
+            assert_eq!(stale, mark("haiku", "low"));
             assert_eq!((both, asked), (mark("opus", "low"), (true, mark("opus", "low"))));
             assert_eq!(lines.lines().collect::<Vec<_>>(), said);
             assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));

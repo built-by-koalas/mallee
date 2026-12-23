@@ -1633,9 +1633,11 @@ pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str) {
 }
 
 /// The switch typed into an agent that takes it so, looked at under its input lock right before. For a thread of its own.
-/// Of model and effort only what isn't as it `was` is typed; the pane says both.
+/// Of model and effort only what isn't as it `was` is typed, and only that is marked: a window can have the effort of the thread it
+/// had in hand before.
 pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &str), by: Option<&crate::switching::Held>) -> Result<(), NotSwitched> {
-    let mut lines = agents::typed_switch(&t.agent, model, if effort == was.1 { "" } else { effort }).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
+    let effort = if effort == was.1 { "" } else { effort };
+    let mut lines = agents::typed_switch(&t.agent, model, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
     // (the effort alone)
     if model == was.0 && lines.len() > 1 { lines.remove(0); }
     mux::wait_started(&t.pane, || false).map_err(NotSwitched::Busy)?;
@@ -3983,25 +3985,25 @@ impl Session {
                 return;
             }
             let screen = mux::capture(&pane);
-            // the way not gone to its end: it can stand in a mode that nobody chose
+            // the way not gone to its end: it can stand in a mode that nobody chose. Said first, for the end of a line can be cut off
             let left = if !pressed { String::new() } else {
-                mux::mode_now(&agent, &screen).or(now).map_or(format!(" · look which mode {agent} is in"), |now| format!(" · {agent} is in {now} now"))
+                mux::mode_now(&agent, &screen).or(now).map_or(format!("Look which mode {agent} is in · "), |now| format!("{agent} is in {now} now · "))
             };
-            let further = if pressed { "further " } else { "" };
-            let _ = tx.send(Msg::Failed(if let Err(e) = target.check_input() {
+            let no_key = if pressed { "No further key pressed" } else { "No key pressed" };
+            let _ = tx.send(Msg::Failed(left + &if let Err(e) = target.check_input() {
                 e
             } else if asks::may_ask(&agent, &screen) {
                 "Answer the question first".into()
             } else if agent == "claude" && tmux::claude_offers_tab(&screen) {
-                format!("claude's screen offers Shift+Tab for something else: no {further}key pressed · ⌃\\ shows its screen")
+                format!("{no_key}: claude's screen offers Shift+Tab for something else · ⌃\\ shows its screen")
             } else if mux::mode_said(&agent, &screen).is_none() {
                 let what = if agent == "claude" { "message box isn't empty, or can't be read" } else { "mode can't be read" };
-                format!("{agent}'s {what}: no {further}key pressed · ⌃\\ shows its screen")
+                format!("{no_key}: {agent}'s {what} · ⌃\\ shows its screen")
             } else if agent == "claude" && mode == "plan" {
                 "claude's plan mode cannot be set from here: ask it for a plan in words".into()
             } else {
                 format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")
-            } + &left));
+            }));
         });
     }
 

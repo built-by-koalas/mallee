@@ -306,11 +306,13 @@ fn look(pane: &str, agent: &str, s: &Switch) -> Result<(), NotSwitched> {
     if !typed && !mux::tagged(pane, "machine").is_empty() {
         return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} runs on another machine, and can't be started again from here.")));
     }
-    if typed { sub::takes_switch(pane, Some(&s.conv)) } else { sub::closable_now(pane, Some(&s.conv)) }?;
-    // right behind a message, this process's own too: nobody has seen that turn begin yet, let alone end
+    let there = if typed { sub::takes_switch(pane, Some(&s.conv)) } else { sub::closable_now(pane, Some(&s.conv)) };
+    if !matches!(there, Ok(()) | Err(NotSwitched::Draft(_))) { return there; }
+    // right behind a message, this process's own too: nobody has seen that turn begin yet, let alone end, and the words in its
+    // box can be that message
     // ponytail: as long as a message is news (3 s). An agent that shows no work by then counts as at rest
     if crate::acts::just_sent(pane) { return Err(NotSwitched::Busy(format!("Not switched: {}", crate::acts::JUST))); }
-    Ok(())
+    there
 }
 
 /// On the pane of an agent started for a switch, that one's id.
