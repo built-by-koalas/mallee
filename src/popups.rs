@@ -151,7 +151,9 @@ pub fn tab_menu() -> Result<(), String> {
         cmd.args(["new-window", "-c"]).arg(&root);
         cmd
     };
-    crate::view::use_accent(&crate::tui::load().unwrap_or_default().accent);
+    let layout = crate::tui::load().unwrap_or_default();
+    crate::view::use_accent(&layout.accent);
+    crate::view::use_theme(layout.theme);
     let sign = |s: &'static str| Span::styled(s, HOME_META);
     let mut rows: Vec<Entry> = vec![];
     let exe = mallee::executable().map_err(|e| e.to_string())?;
@@ -216,6 +218,7 @@ pub fn tab_menu() -> Result<(), String> {
                         .flat_map(|(key, does)| [Span::styled(key, home_key().bold()), Span::styled(does, HOME_META)]).collect::<Vec<_>>())
                 } else { Line::styled(note.clone(), HOME_META) };
                 f.render_widget(foot, full.rows().next_back().unwrap_or_default());
+                crate::view::lit(f.buffer_mut());
             })?;
             let pick = match event::read()? {
                 Event::Key(k) if k.kind != event::KeyEventKind::Release => match k.code {

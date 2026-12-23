@@ -3691,6 +3691,7 @@ impl App {
         }
         self.layout = layout;
         view::use_accent(&self.layout.accent);
+        view::use_theme(self.layout.theme);
         self.selection = None;
         self.session.dirty = true;
     }
@@ -8361,6 +8362,8 @@ fn new_tab_menu(exe: &str) -> String {
 fn shell_style(host: &mut Command, layout: &tui::Layout) {
     use tui::Bar;
     let accent = if layout.accent.is_empty() { "colour117" } else { &layout.accent };
+    let accent = view::lit_tmux(layout.theme, accent);
+    let accent = accent.as_str();
     let bg = view::background(layout.background).map_or("default".to_owned(), |c| c.to_string());
     let base = format!("bg={bg},fg=default");
     let tab = tmux_tab_format(false, accent, layout);
@@ -8368,7 +8371,7 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
     let row = status_row(layout);
     let position = if layout.tabs == Bar::Bottom { "bottom" } else { "top" };
     let rows = match layout.tabs { Bar::Top => "2", Bar::Bottom => "on", Bar::Hidden => "off" };
-    host.args(["set", "-g", "status-position", position,
+    let args: &[&str] = &["set", "-g", "status-position", position,
                ";", "set", "-g", "status", rows,
                ";", "set", "-g", "status-format[0]", &row,
                ";", "set", "-g", "status-format[1]", " ",
@@ -8389,7 +8392,8 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
                // Reserve two real cells per pane without changing shell prompts or obscuring output.
                ";", "set", "-gwq", "pane-scrollbars-position", "left",
                ";", "set", "-gwq", "pane-scrollbars-style", &format!("fg={bg},bg={bg},width=1,pad=1"),
-               ";", "set", "-gwq", "pane-scrollbars", "on"]);
+               ";", "set", "-gwq", "pane-scrollbars", "on"];
+    host.args(args.iter().map(|a| view::lit_tmux(layout.theme, a)));
 }
 
 /// koala's home, made ready, entered; the repository mallee was run in, so work said without a place is done there.
@@ -8770,6 +8774,7 @@ fn run() -> Result<(), String> {
     let layout_error = layout.as_ref().err().cloned();
     let layout = layout.unwrap_or_default();
     view::use_accent(&layout.accent);
+    view::use_theme(layout.theme);
     let mut app = App::new(opened, layout, files, watch, refresh_machines, refresh_projects);
     (app.repo, app.place, app.opened_in, app.koala_first, app.inbox_checking) = (repo, place, opened_in.clone(), koala_first, args.dash);
 
@@ -8997,7 +9002,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let (mut keys_seen, mut keys_written) = (Instant::now(), keys::Keys::written());
     let mut layout_written = tui::written();
     let host_key = |l: &tui::Layout| {
-        (l.tabs, l.background, l.accent.clone(), l.tabs_state, l.tabs_agent, l.tabs_number, l.tabs_project, l.tabs_machine, l.tabs_width, l.tabs_new_button)
+        (l.tabs, l.background, l.accent.clone(), l.tabs_state, l.tabs_agent, l.tabs_number, l.tabs_project, l.tabs_machine, l.tabs_width, l.tabs_new_button, l.theme)
     };
     let mut host_style = host_key(&app.layout);
     let mut laid = Duration::ZERO;
@@ -9265,6 +9270,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     _ => {}
                 }
             }
+            view::lit(f.buffer_mut());
         }).map_err(|e| e.to_string())?; }
         app.goes_on();
         if let Some(text) = copy && let Some(sel) = &mut app.selection {
