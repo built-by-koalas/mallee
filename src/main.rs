@@ -7944,16 +7944,7 @@ fn run() -> Result<(), String> {
         return mcp::run();
     }
     if all.first().is_some_and(|a| a == "agents") {
-        // every agent mallee knows, with its models and efforts: for mallee's clients
-        let list = agents::all();
-        if all.iter().any(|a| a == "--json") {
-            println!("{}", serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?);
-        } else {
-            for a in list.iter().filter(|a| a.installed) {
-                println!("{:<9} {}", a.name, a.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join("  "));
-            }
-        }
-        return Ok(());
+        return models::run_cli(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "stop") {
         return sub::stop_all();

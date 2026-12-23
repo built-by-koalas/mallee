@@ -10,7 +10,51 @@
 //! `"never"` is enforced everywhere mallee starts or switches an agent via [`allow`].
 //! Any other rule text is shown alongside the model, not enforced.
 
+use serde::Serialize;
 use std::path::Path;
+
+/// At most this many models are shown per agent in short listings (`mallee agents`, MCP `models`).
+pub const SHORT_LIMIT: usize = 6;
+
+/// One model enriched with any matching rule from `models.toml`.
+/// Fields not known are omitted from JSON.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogModel {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about_from: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about_on: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub retires: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rule: String,
+    pub usable: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+/// One agent in `mallee agents` output, keeping every field of `agents::AgentInfo`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CatalogAgent {
+    pub name: String,
+    pub installed: bool,
+    pub model: String,
+    pub efforts: Vec<String>,
+    pub models: Vec<CatalogModel>,
+    pub more: usize,
+}
 
 /// One rule entry from `models.toml`: `"agent:model" = "text"`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +178,168 @@ pub fn allow(agent: &str, model: &str) -> Result<(), String> {
     allow_with(&load()?, agent, model)
 }
 
+/// Builds catalog entries with rules applied and models ordered: ruled usable, default,
+/// ruled never, recently used, then the agent's own order.
+pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(String, String)]) -> Vec<CatalogAgent> {
+    agents
+        .iter()
+        .map(|a| {
+            let mut models: Vec<(usize, usize, CatalogModel)> = a
+                .models
+                .iter()
+                .enumerate()
+                .map(|(idx, m)| {
+                    let rule = rule_for(rules, &a.name, &m.id);
+                    let never = rule.is_some_and(Rule::is_never);
+                    let rule_text = rule.map(|r| r.text.clone()).unwrap_or_default();
+                    let recent_pos = recent.iter().position(|(ra, rm)| ra == &a.name && rm == &m.id);
+                    let bucket = if !rule_text.is_empty() && !never {
+                        0
+                    } else if m.default {
+                        1
+                    } else if never {
+                        2
+                    } else if recent_pos.is_some() {
+                        3
+                    } else {
+                        4
+                    };
+                    let secondary = recent_pos.unwrap_or(idx);
+                    (
+                        bucket,
+                        secondary,
+                        CatalogModel {
+                            id: m.id.clone(),
+                            label: m.label.clone(),
+                            efforts: m.efforts.clone(),
+                            effort: m.effort.clone(),
+                            about: m.about.clone(),
+                            about_from: m.about_from.clone(),
+                            about_on: m.about_on.clone(),
+                            context: m.context,
+                            retires: m.retires.clone(),
+                            default: m.default,
+                            rule: rule_text,
+                            usable: !never,
+                            why: if never { "your rule: never".to_string() } else { String::new() },
+                        },
+                    )
+                })
+                .collect();
+            models.sort_by_key(|(bucket, secondary, _)| (*bucket, *secondary));
+            CatalogAgent {
+                name: a.name.clone(),
+                installed: a.installed,
+                model: a.model.clone(),
+                efforts: a.efforts.clone(),
+                models: models.into_iter().map(|(_, _, m)| m).collect(),
+                more: 0,
+            }
+        })
+        .collect()
+}
+
+/// Formats a single model's detail text (`about`, `default`, `retires`, `rule`).
+pub fn model_detail(m: &CatalogModel) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !m.about.is_empty() {
+        parts.push(m.about.clone());
+    }
+    if m.default {
+        parts.push("default".to_string());
+    }
+    if !m.retires.is_empty() {
+        let day = m.retires.get(..10).filter(|d| d.as_bytes().get(4) == Some(&b'-') && d.as_bytes().get(7) == Some(&b'-')).unwrap_or(&m.retires);
+        parts.push(format!("retires {day}"));
+    }
+    if !m.rule.is_empty() {
+        if m.usable {
+            parts.push(m.rule.clone());
+        } else {
+            parts.push("never (your rule)".to_string());
+        }
+    }
+    parts.join("  · ")
+}
+
+/// Formats agents and models for `mallee agents` and MCP `models`.
+/// When `only` is `None`, shows installed agents with at most `limit` models each.
+/// When `only` is `Some(name)`, shows every model of that agent.
+pub fn format_catalog(agents: &[CatalogAgent], only: Option<&str>, words: &str, limit: usize) -> String {
+    let needles: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let matches_words = |agent: &str, m: &CatalogModel| {
+        if needles.is_empty() {
+            return true;
+        }
+        let hay = format!("{agent} {} {} {} {}", m.id, m.label, m.about, m.rule).to_lowercase();
+        needles.iter().all(|w| hay.contains(w))
+    };
+    let mut out = String::new();
+    for a in agents {
+        if let Some(target) = only {
+            if a.name != target {
+                continue;
+            }
+        } else if !a.installed {
+            continue;
+        }
+        let filtered: Vec<&CatalogModel> = a.models.iter().filter(|m| matches_words(&a.name, m)).collect();
+        if !needles.is_empty() && filtered.is_empty() {
+            continue;
+        }
+        if filtered.is_empty() {
+            if only.is_some() {
+                if !a.installed {
+                    out.push_str(&format!("{}: not installed\n", a.name));
+                } else {
+                    out.push_str(&format!("{:<9} (no models listed)\n", a.name));
+                }
+            } else {
+                out.push_str(&format!("{}\n", a.name));
+            }
+            continue;
+        }
+        let cap = if only.is_some() || !needles.is_empty() { filtered.len() } else { limit.min(filtered.len()) };
+        let shown = &filtered[..cap];
+        let hidden = filtered.len() - cap;
+        let width = shown.iter().map(|m| m.id.len()).max().unwrap_or(0).max(12);
+        for (i, m) in shown.iter().enumerate() {
+            let lead = if i == 0 { format!("{:<9}", a.name) } else { "         ".to_string() };
+            let detail = model_detail(m);
+            if detail.is_empty() {
+                out.push_str(&format!("{lead}{}\n", m.id));
+            } else {
+                out.push_str(&format!("{lead}{:<width$}  {detail}\n", m.id));
+            }
+        }
+        if hidden > 0 {
+            out.push_str(&format!("         {hidden} more: mallee agents {}\n", a.name));
+        }
+    }
+    out
+}
+
+/// Runs `mallee agents [<agent>] [--json]`.
+pub fn run_cli(args: &[String]) -> Result<(), String> {
+    let json_out = args.iter().any(|a| a == "--json");
+    let only = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
+    let all = crate::agents::all();
+    let rules = load()?;
+    let mut entries = catalog(&all, &rules, &[]);
+    if let Some(name) = only {
+        if !entries.iter().any(|a| a.name == name) {
+            return Err(format!("mallee agents: no agent {name} (one of {})", crate::agents::AGENTS.join(", ")));
+        }
+        entries.retain(|a| a.name == name);
+    }
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?);
+    } else {
+        print!("{}", format_catalog(&entries, only, "", SHORT_LIMIT));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +404,75 @@ mod tests {
         let bad = dir.path().join("models.toml");
         std::fs::write(&bad, "bad = [").unwrap();
         assert!(load_from(&bad).is_err());
+    }
+
+    #[test]
+    fn catalog_orders_limits_and_keeps_json_fields() {
+        use crate::agents::{AgentInfo, Model};
+        let rules = parse_rules(
+            r#"
+            "*:*fable*" = "never"
+            "claude:opus" = "first choice for shop code"
+            "#,
+        )
+        .unwrap();
+        let infos = vec![
+            AgentInfo {
+                name: "claude".into(),
+                installed: true,
+                model: String::new(),
+                efforts: vec!["low".into(), "high".into()],
+                models: vec![
+                    Model { id: "sonnet".into(), label: "Sonnet".into(), ..Model::default() },
+                    Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+                    Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+                ],
+            },
+            AgentInfo {
+                name: "grok".into(),
+                installed: true,
+                model: "grok-def".into(),
+                efforts: vec!["low".into(), "high".into()],
+                models: (0..8)
+                    .map(|i| Model {
+                        id: if i == 5 { "grok-def".into() } else { format!("grok-{i}") },
+                        label: format!("Grok {i}"),
+                        default: i == 5,
+                        retires: if i == 0 { "2026-12-23T20:00:00Z".into() } else { String::new() },
+                        ..Model::default()
+                    })
+                    .collect(),
+            },
+        ];
+        let entries = catalog(&infos, &rules, &[]);
+        // claude order: opus (ruled usable), fable (ruled never), sonnet (other).
+        assert_eq!(entries[0].models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["opus", "fable", "sonnet"]);
+        assert!(entries[0].models[0].usable && entries[0].models[0].why.is_empty());
+        assert!(!entries[0].models[1].usable && entries[0].models[1].why == "your rule: never");
+        // grok default comes first.
+        assert_eq!(entries[1].models[0].id, "grok-def");
+        // Short output caps at 6 and names how many more.
+        let short = format_catalog(&entries, None, "", SHORT_LIMIT);
+        assert!(short.contains("opus") && short.contains("first choice for shop code"));
+        assert!(short.contains("fable") && short.contains("never (your rule)"));
+        assert!(short.contains("grok-def") && short.contains("default"));
+        assert!(short.contains("2 more: mallee agents grok"));
+        assert!(short.contains("retires 2026-12-23"));
+        // Single agent output shows all models with no cap.
+        let full = format_catalog(&entries, Some("grok"), "", SHORT_LIMIT);
+        assert!(!full.contains("more: mallee agents grok"));
+        assert!(full.contains("grok-7"));
+        // Word filter narrows across id/label/about/rule.
+        let filtered = format_catalog(&entries, None, "shop", SHORT_LIMIT);
+        assert!(filtered.contains("opus") && !filtered.contains("grok-def"));
+        // JSON preserves today's AgentInfo fields and omits unknown model fields.
+        let json = serde_json::to_value(&entries[0]).unwrap();
+        assert_eq!(json["name"], "claude");
+        assert_eq!(json["installed"], true);
+        assert_eq!(json["model"], "");
+        assert_eq!(json["efforts"], serde_json::json!(["low", "high"]));
+        assert!(json["models"][2].get("about").is_none());
+        assert!(json["models"][2].get("context").is_none());
+        assert!(json["models"][2].get("why").is_none());
     }
 }
