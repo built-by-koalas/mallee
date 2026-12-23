@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { OpenState, Turn } from "./wire.ts";
+import type { OpenState, Row, Turn } from "./wire.ts";
 import type { Entry } from "./world.ts";
-import { blocks, plainWords, stopNote, summary, writingOf } from "./words.ts";
+import { blocks, plainWords, replies, slashed, stopNote, summary, toldOf, writingOf } from "./words.ts";
 
 const turn = (n: number, kind: string, text: string, more: Partial<Turn> = {}): Turn => ({
   n, kind, text, at: "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...more,
@@ -162,4 +162,21 @@ test("writingOf keeps a reply until its turn arrives and matches letters and dig
 
   // short line (< 8 chars) is kept even if it appeared in what was sent
   assert.equal(writingOf(liveState({ writing: "Done." }), [entry(1, "asked", "Say Done. when finished")]), "Done.");
+});
+
+test("news from a helper names the thread it came from", () => {
+  const helpers = [{ thread: "a", name: "price-check", agent: "claude" }, { thread: "b", name: "price", agent: "claude" }] as Row[];
+  assert.deepEqual(toldOf("[mallee] x\n\n[s2] price-check claude replied:\nAsk price claude ", helpers).map((h) => h.thread), ["a"]);
+});
+
+test("a reply is copied whole: all its parts, and not while it is written", () => {
+  const all = blocks([turn(1, "asked", "go"), turn(2, "said", "One."), turn(3, "tool", "Ran ls"), turn(4, "said", "Two."), turn(5, "asked", "on"), turn(6, "said", "Three.")].map((t) => ({ id: `e${t.n}`, turn: t, before: false })));
+  assert.deepEqual([...replies(all, false).values()], ["One.\n\nTwo.", "Three."]);
+  assert.deepEqual([...replies(all, true).values()], ["One.\n\nTwo."]);
+});
+
+test("a box with only a slash and part of a name finds commands", () => {
+  const all = [{ name: "/compact" }, { name: "/review" }, { name: "/pre" }];
+  assert.deepEqual(slashed("/re", all).map((c) => c.name), ["/review", "/pre"]);
+  assert.deepEqual([slashed("/review now", all), slashed("re", all)], [[], []]);
 });
