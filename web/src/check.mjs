@@ -475,6 +475,21 @@ const rules = {
       assert.deepEqual(await p.far(), [0, 0]);
     }
   },
+  async "a press on a thread while the folders are still to come opens that thread"() {
+    for (const kind of ["shop", "folders"]) {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+      await p.goto(`${AT}/?sample=${kind}`, { waitUntil: "commit" });
+      const at = await p.locator(".side a", { hasText: "Dress the window" }).boundingBox();
+      await p.mouse.move(at.x + 60, at.y + at.height / 2);
+      await p.mouse.down();
+      await p.locator(".side h3", { hasText: "bakery" }).waitFor();
+      await p.waitForTimeout(300);
+      await p.mouse.up();
+      await p.waitForTimeout(100);
+      assert.equal(new URL(p.url()).pathname, "/t/window", kind);
+      await p.close();
+    }
+  },
   async "nothing in the list that can be pressed moves as the folders come, in time or late"() {
     for (const [kind, late] of [["shop", false], ["folders", true]]) {
       const p = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
