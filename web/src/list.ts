@@ -8,6 +8,8 @@ export interface Node {
 
 export interface Project {
   name: string;
+  /** It stands further up already. */
+  again?: true;
   days: { name: "Today" | "Yesterday" | "Earlier"; threads: Node[] }[];
 }
 
@@ -27,6 +29,9 @@ export const wants = (node: Node): RowState => most([node.row.state, ...node.sub
 /** Since when it is where it stands. One that works is written to all the time: by `active` two of them would keep changing places. */
 const at = (row: Row): number => (row.state === "working" ? (row.since ?? row.active) : row.active);
 
+/** Which linked machine tells of it, "" for this computer. Not `machine`: an agent there can be open in a pane here. */
+const from = (row: Row): string => /^@([^/]+)\//.exec(row.thread)?.[1] ?? "";
+
 export const nameOf = (row: Row): string => (row.parent && row.name) || row.title || "New thread";
 
 /** `names`: projects that are known, also without a thread. */
@@ -42,7 +47,8 @@ export function list(rows: readonly Row[], now: Date, names: readonly string[] =
   roots.sort(latest);
 
   const koalas = roots.filter((n) => n.row.koala);
-  const first = koalas.find((n) => n.row.current) ?? koalas[0];
+  const here = koalas.filter((n) => from(n.row) === "");
+  const [first] = [here.find((n) => n.row.current), here[0], koalas.find((n) => n.row.current), koalas[0]].filter((n) => n !== undefined);
   const own = roots.filter((n) => !n.row.koala);
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime() / 1000;
@@ -64,6 +70,38 @@ export function list(rows: readonly Row[], now: Date, names: readonly string[] =
     // (the one of no project last)
     .sort((a, b) => Number(a.name === "") - Number(b.name === "") || a.name.localeCompare(b.name));
   return { koalas: koalas.filter((n) => n === first || n.row.live || wants(n) !== "idle").sort((a, b) => Number(b === first) - Number(a === first)), projects };
+}
+
+/** When each machine and folder first stood in the list that is drawn: 0 as it was drawn first, then 1, 2 … */
+export interface Came {
+  machines: Map<string, number>;
+  projects: Map<string, number>;
+  next: number;
+}
+
+/** (this computer's first thread is no latecomer) */
+export const nothing = (): Came => ({ machines: new Map([["", 0]]), projects: new Map(), next: 0 });
+
+/** Notes what is new. It gets a place below all that stands there, so nothing moves that somebody may be pressing. */
+export function comes(came: Came, { koalas, projects }: List): void {
+  const { machines, next } = came;
+  const nodes = [...koalas, ...projects.flatMap((p) => p.days.flatMap((d) => d.threads))];
+  for (const { row } of nodes) if (!machines.has(from(row))) machines.set(from(row), next);
+  for (const { name } of projects) if (!came.projects.has(name)) came.projects.set(name, next);
+  if (next === 0 || [...machines.values(), ...came.projects.values()].includes(next)) came.next = next + 1;
+}
+
+/** The list in the parts in which it came. A folder that stands there already comes again for the threads of a later machine. */
+export function parts({ koalas, projects }: List, came: Came): List[] {
+  const of = (n: Node): number => came.machines.get(from(n.row)) ?? 0;
+  return Array.from({ length: Math.max(1, came.next) }, (_, i) => ({
+    koalas: koalas.filter((n) => of(n) === i),
+    projects: projects.flatMap((p): Project[] => {
+      const its = came.projects.get(p.name) ?? 0;
+      const days = p.days.map((d) => ({ ...d, threads: d.threads.filter((n) => Math.max(its, of(n)) === i) })).filter((d) => d.threads.length > 0);
+      return its === i || days.length > 0 ? [{ name: p.name, days, ...(its < i && { again: true as const }) }] : [];
+    }),
+  }));
 }
 
 export const holds = (node: Node, thread: ThreadId | undefined): boolean =>

@@ -431,7 +431,7 @@ function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "held" | "uns
   if (why === "held") return <p class="q-why">One like this was answered already, and <Exact of={agent} /> hasn’t shown yet that it took the answer. Until then nothing can be sent from here. If it stays so, open this thread in mallee in the terminal.</p>;
   return (
     <div class="q-why">
-      <p aria-live="polite">{late ? <>Answer this one in <Exact of={agent} />’s own terminal. It can’t be answered here.</> : why === "unsure" ? <>This may approve a plan, so it can’t be answered here yet. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</> : <>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</>}</p>
+      <p aria-live="polite">{late ? <>Answer this one in <Exact of={agent} />’s own terminal. It can’t be answered here.</> : why === "unsure" ? <>This may approve a plan, so it can’t be answered here yet. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</> : <>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own terminal.</>}</p>
       <details open={late}>
         <summary>How to get there</summary>
         <p>Open a terminal and run <code>mallee</code>. Choose this thread in its list, then “Answer in Terminal”.</p>

@@ -148,7 +148,7 @@ const rules = {
   },
   async "its id comes after the card sent the person to the terminal: it opens, and is answered here"() {
     const p = await open("Its id comes after all");
-    await p.locator(".q-why", { hasText: "own terminal" }).waitFor({ timeout: 8000 });
+    await p.locator(".q-why", { hasText: "Answer this one in claude’s own terminal." }).waitFor({ timeout: 8000 });
     await send(p).waitFor();
     assert.equal(await p.locator(".q-noted, .q-why").count(), 0);
     await p.waitForTimeout(STILL);
@@ -161,6 +161,25 @@ const rules = {
     const p = await open("Held and without an id");
     await p.locator(".q-why", { hasText: "One like this was answered already" }).waitFor();
     assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
+  },
+  async "what stands in a shut choice can be read, in light and dark: the person answers by it elsewhere"() {
+    for (const colorScheme of ["light", "dark"]) for (const name of ["Still being drawn", "Not all of a command"]) {
+      const p = await open(name, { colorScheme });
+      await p.waitForTimeout(400);
+      const seen = await p.locator(".q-shut").evaluateAll((rows) => rows.flatMap((row) => {
+        const parts = (color) => { const [r, g, b, a = 1] = color.match(/[\d.]+/g).map(Number); return { rgb: [r, g, b], a }; };
+        const light = (rgb) => { const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const under = parts(getComputedStyle(document.body).backgroundColor).rgb;
+        return [...row.querySelectorAll(".q-num, .q-label, .q-note")].filter((e) => e.innerText.trim()).map((e) => {
+          let { rgb, a } = parts(getComputedStyle(e).color);
+          for (let up = e; up; up = up.parentElement) a *= Number(getComputedStyle(up).opacity);
+          const [one, two] = [light(rgb.map((v, i) => v * a + under[i] * (1 - a))), light(under)].sort((x, y) => y - x);
+          return { text: e.innerText, contrast: Math.round((one + 0.05) / (two + 0.05) * 10) / 10 };
+        });
+      }));
+      assert.ok(seen.length > 1, name);
+      assert.deepEqual(seen.filter((s) => !(s.contrast >= 4.5)), [], `${name}, ${colorScheme}`);
+    }
   },
   async "hidden characters have signs"() {
     const p = await open("A command with hidden signs");
@@ -238,7 +257,7 @@ const rules = {
       const p = await open(name);
       assert.equal(await p.locator(".q-option input:enabled").count(), 0);
       assert.equal(await send(p).count(), 0);
-      assert.match(await p.locator(".q-why").innerText(), /own window/);
+      assert.match(await p.locator(".q-why").innerText(), /own terminal/);
     }
   },
 };
@@ -488,7 +507,7 @@ Object.assign(rules, {
   },
   async "a plan that comes after its question is shown, and can be answered then"() {
     const p = await open("A plan that comes late", {}, "&plans");
-    await p.locator(".q-why", { hasText: "own window" }).waitFor();
+    await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
     assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
     await p.locator(".q-plan", { hasText: "Add the rows first" }).waitFor();
     await p.waitForTimeout(STILL);
@@ -554,7 +573,7 @@ Object.assign(rules, {
     assert.deepEqual(await answers(p), [{ to: "r11", n: [2] }]);
     for (const name of ["A plan of another version", "A plan that isn’t there"]) {
       p = await open(name, {}, "&plans");
-      await p.locator(".q-why", { hasText: "own window" }).waitFor();
+      await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
       assert.equal(await p.locator(".q-plan, .q-option input:enabled, .q-send").count(), 0);
     }
   },
