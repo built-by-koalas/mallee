@@ -1378,6 +1378,40 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does() {
+        apart("a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does", || {
+            let now = crate::session::now();
+            let (_, home) = crate::readers::homes("claude").remove(0);
+            assert!(home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
+            std::fs::create_dir_all(home.join("projects/-shop")).unwrap();
+            let mut said = vec![];
+            for (name, state) in [("queue", "failed"), ("ask", "busy")] {
+                std::fs::write(home.join(format!("projects/-shop/{name}.jsonl")), format!("{}\n", serde_json::json!({"timestamp": crate::types::rfc3339(now - 20), "type": "assistant",
+                    "isApiErrorMessage": true, "apiError": "usage_limit_reached", "message": {"model": "<synthetic>", "content": []},
+                    "apiErrorParams": {"rate_limit_info": {"rateLimitType": "five_hour", "resetsAt": now + 9000}}}))).unwrap();
+                let p = resting(name, "");
+                for (k, v) in [("state", state), ("session", name)] { tag(&p.id, k, v); }
+                let p = all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+                // one of the person's that waits, and what another agent sends
+                let waits = say_in(&p.id, "claude", name, "WORDS", true);
+                let asked = crate::sub::tell(&p, "WORDS");
+                let nothing = typed(name);
+                draws_words(&p, name, 3);
+                // and what they send now
+                let own = if state == "failed" { say_in(&p.id, "claude", name, "WORDS", false) } else { say_to(&p, "WORDS") };
+                said.push((waits, asked, nothing, own, typed(name)));
+            }
+            let _ = tmux::run(&["kill-server"]);
+            for (waits, asked, nothing, own, went) in said {
+                assert!(waits.as_ref().is_err_and(|e| e.contains("At its limit: ")), "{waits:?}");
+                assert!(asked.as_ref().is_err_and(|e| e.starts_with("At its limit. It goes on ")), "{asked:?}");
+                assert_eq!(nothing, "");
+                assert!(own.is_ok() && went.contains("WORDS"), "{own:?} {went}");
+            }
+        });
+    }
+
+    #[test]
     fn a_message_not_drawn_away_yet_is_no_draft_of_a_person() {
         apart("a_message_not_drawn_away_yet_is_no_draft_of_a_person", || {
             let rule = "─".repeat(40);

@@ -2966,6 +2966,11 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(format!("{prefix}{} still running · {terminal} then /ps", app.session.state.background), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.note.lines().count() > 1 {
         (vec![word(&app.keys.hint("esc", "close"))], vec![])
+    } else if let Some(when) = app.session.at_limit() {
+        // by the card, before anything is sent: a person's own message goes all the same
+        let mut left = vec![Span::styled(format!("limit reached: {when}"), Style::new().fg(Color::Red))];
+        if !app.session.note.is_empty() { left.push(word(&format!(" · {}", app.session.note))); }
+        (left, vec![])
     } else if app.koala_welcome() && !app.session.note.is_empty() && y > 0 {
         // A persistent notice such as "Keys reloaded" must not displace the home controls.
         put(frame, x, y - 1, w, Line::from(word(&app.session.note)));
@@ -4144,9 +4149,6 @@ fn mood(app: &App) -> (String, String, Color) {
         let what = if live.doing.is_empty() { "Working".to_string() } else { format!("{}…", live.doing) };
         let long = if live.detail.is_empty() { long } else { format!("{long}  ·  {}", live.detail.replace(" · ", "  ·  ")) };
         return ("ʕ•ᴥ•ʔ".into(), format!("{what}{long}"), Color::Blue);
-    }
-    if let Some(when) = app.session.at_limit() {
-        return ("ʕ×ᴥ×ʔ".into(), format!("limit reached · {when}"), Color::Red);
     }
     if app.session.recap_writing {
         return (["ʕ•ᴥ•ʔ✎", "ʕ•ᴥ•ʔ ✎"][(ms / 500 % 2) as usize].into(), "writing the recap".into(), Color::Gray);

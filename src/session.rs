@@ -2101,7 +2101,7 @@ impl Session {
             let refused = hook == "asks" && stopped_short(&self.agent, screen) && asks::permission(&target.pane) == permission;
             (hook != "asks" || refused) && (steer || hook != "busy" || interrupted)
                 // the call it stopped at still stands above, as if it did that
-                && !screen.trim().is_empty() && (steer || refused || interrupted || !detail_of(&self.agent, screen).working)
+                && !screen.trim().is_empty() && (steer || refused || interrupted || self.at_limit().is_some() || !detail_of(&self.agent, screen).working)
                 && !asks::may_ask(self.runs(), screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
@@ -3120,7 +3120,7 @@ impl Session {
     }
 
     /// Until when it is at its limit, while its last turn has ended so.
-    pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().filter(|_| self.hook == "failed") }
+    pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().filter(|_| self.hook != "busy") }
 
     /// A stop it has not followed for a while, so that it is said and can be tried again.
     pub fn stop_failed(&mut self) -> bool {
