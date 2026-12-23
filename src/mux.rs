@@ -784,6 +784,7 @@ pub const ANOTHER: &str = "is in another conversation now";
 /// and by what is typed again before its Enter.
 /// `waited`: it goes by itself, as the agent came to rest.
 pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: bool) -> Result<(), String> {
+    let sent_at = crate::acts::now();
     let _input = input_lock(pane, agent)?;
     let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
@@ -794,7 +795,7 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: b
     if !tagged(pane, "pending").is_empty() { return Err("The agent doesn't have its first task yet. Nothing was sent.".into()); }
     if waited { crate::acts::may_go_unseen(&owner)?; }
     say_to_locked(&owner, text)?;
-    if !waited { crate::acts::goes_on(pane); }
+    if !waited { crate::acts::goes_on(pane, sent_at); }
     Ok(())
 }
 
@@ -1364,6 +1365,48 @@ mod tests {
         });
     }
 
+    /// It stops that turn, and nothing that waited goes after it. One from before the message is over with it.
+    #[test]
+    fn a_stop_pressed_while_a_message_is_typed_holds_on() {
+        apart("a_stop_pressed_while_a_message_is_typed_holds_on", || {
+            let rule = "─".repeat(40);
+            let there = resting("own", "");
+            let tty = tmux::run(&["display-message", "-p", "-t", &there.id, "#{pane_tty}"]).unwrap();
+            let draw = |words: &str| std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H⏺ Done.\r\n{rule}\r\n❯ {words}\r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
+            let agent = pid(&there.id).unwrap();
+            let sends = |browser: bool| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: there.id.clone(), agent: "claude".into(), conversation: "t1".into(), observing: browser.then(|| (agent, "t1".into())), ..Default::default()
+                };
+                if browser { return s.phone_prompt("WORDS", false, false).is_ok(); }
+                s.send("WORDS");
+                matches!(s.rx.recv_timeout(std::time::Duration::from_secs(20)), Ok(crate::session::Msg::Delivered(_)))
+            };
+            let came = [(true, false), (true, true), (false, false), (false, true)].map(|(browser, stop)| {
+                draw("");
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let before = typed("own").len();
+                // an older one, which the person goes on from by this message
+                crate::acts::hold(&there.id);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::thread::scope(|scope| {
+                    let sent = scope.spawn(|| sends(browser));
+                    for _ in 0..100 {
+                        if typed("own").len() > before { break; }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    if stop { crate::acts::hold(&there.id); }
+                    draw("WORDS");
+                    (sent.join().unwrap(), crate::acts::held(&there.id))
+                })
+            });
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(came, [(true, false), (true, true), (true, false), (true, true)]);
+        });
+    }
+
     #[test]
     fn a_browsers_message_that_is_refused_says_why_and_nothing_is_typed() {
         apart("a_browsers_message_that_is_refused_says_why_and_nothing_is_typed", || {
@@ -1827,7 +1870,7 @@ esac
             // closed by a person, it still holds what waited
             let away = switching::failed(pane).map(|s| switching::write(pane, Some(&Switch { put_away: true, ..s })));
             let away = (away, all());
-            crate::acts::goes_on(pane);
+            crate::acts::goes_on(pane, crate::acts::now());
             let after = (switching::read(pane), all());
             // at its limit as well: a report would be lost there
             let limited = shown("limited", "claude", &format!("⏺ You've hit your limit · resets 4:59pm\n\n{0}\n❯ \n{0}\n  ? for shortcuts", "─".repeat(40)));
@@ -1979,7 +2022,7 @@ esac
             // pressed as the old one was closed, or right before, after it was looked for: it holds for the new one
             let new = all_panes().into_iter().find(|p| tagged(&p.id, "replaced").starts_with(&format!("{old} "))).unwrap().id;
             let late = [false, true].map(|there| {
-                crate::acts::goes_on(&new);
+                crate::acts::goes_on(&new, crate::acts::now());
                 let pressed = if there { let pane = pane("late"); tag(&pane, "replaced_by", &new); pane } else { old.clone() };
                 let before = crate::acts::held(&new);
                 crate::acts::hold(&pressed);

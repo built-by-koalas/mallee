@@ -1871,6 +1871,7 @@ impl Session {
         let through = self.state.asks.clone();
         let answered = through.is_some();
         self.plan_replies += 1;
+        let sent_at = crate::acts::now();
         let waiting = (!answered).then(|| self.waits_to_go());
         let start = reply == crate::plan::Reply::Start;
         thread::spawn(move || {
@@ -1883,7 +1884,7 @@ impl Session {
                 None => mux::say(&to.id, &agent, words),
             };
             let result = waiting.map_or(Ok(()), |w| w.goes(&to.id)).and_then(|()| target.check_input()).and_then(|_| crate::plan::deliver(&to, &plan, &reply, say));
-            if result.is_ok() { crate::acts::goes_on(&to.id); }
+            if result.is_ok() { crate::acts::goes_on(&to.id, sent_at); }
             if let Some(expected) = through {
                 let _ = tx.send(Msg::Answered(target.epoch, Box::new(expected), result.map(|_| None)));
                 return;
@@ -1997,7 +1998,7 @@ impl Session {
             return;
         }
         let line = text.to_string();
-        let (tx, target) = (self.tx.clone(), self.target());
+        let (tx, target, sent_at) = (self.tx.clone(), self.target(), crate::acts::now());
         // (first words are for an agent this mallee started itself, up by now)
         let waiting = (answer.is_none() && !owned && !matches!(held, Some(Held::First(_)))).then(|| self.waits_to_go());
         let at = pane.clone();
@@ -2036,7 +2037,7 @@ impl Session {
                     _ => Msg::SendFailed(target.epoch, e),
                 });
             } else {
-                if !by_itself { crate::acts::goes_on(&target.pane); }
+                if !by_itself { crate::acts::goes_on(&target.pane, sent_at); }
                 if let Some(Held::News(news)) = held { for (pane, key, _) in news { mux::tag(&pane, "reported", &key); } }
                 let _ = tx.send(Msg::Delivered(target.epoch));
             }
@@ -2051,7 +2052,7 @@ impl Session {
     pub(crate) fn phone_prompt(&mut self, words: &str, steer: bool, waited: bool) -> Result<(), crate::serve::Refusal> {
         use crate::serve::Refusal::{Busy, Draft, Held, Unsupported};
         const CHECK: &str = "Check the active koala and any pending question before sending.";
-        let target = self.target();
+        let (target, sent_at) = (self.target(), crate::acts::now());
         if mux::starting(&target.pane) { return Err(Busy(mux::STILL_STARTING.into())); }
         let helper = target.opened.as_ref().is_some_and(|p| !p.parent.is_empty());
         if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err(Unsupported("These words hold signs that can't be typed.".into())); }
@@ -2064,7 +2065,7 @@ impl Session {
             mux::reach(&p.id).map_err(Busy)?;
             crate::headless::say(Path::new(&p.stream), words)?;
             mux::tag(&p.id, "sent", &now().to_string());
-            if !waited { crate::acts::goes_on(&p.id); }
+            if !waited { crate::acts::goes_on(&p.id, sent_at); }
             self.record_send(words, None, false);
             return Ok(());
         }
@@ -2151,7 +2152,7 @@ impl Session {
             return Err(e.into());
         }
         crate::acts::mark(&target.pane, act);
-        if !waited { crate::acts::goes_on(&target.pane); }
+        if !waited { crate::acts::goes_on(&target.pane, sent_at); }
         if helper { mux::tag(&target.pane, "sent", &now().to_string()); }
         self.typed(words, waited);
         Ok(())

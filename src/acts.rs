@@ -29,7 +29,8 @@ pub(crate) enum Act { Began, Steered, Stopped }
 #[derive(Clone, Debug, PartialEq)]
 struct Mark { at: u128, by: u32, act: Act }
 
-pub(crate) fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
+/// In milliseconds.
+pub fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
 
 impl Mark {
     fn read(said: &str) -> Option<Self> {
@@ -71,7 +72,7 @@ pub fn hold(pane: &str) {
 
 /// Stopped by a person at this time or later (`now`), and sent nothing since. A mark without a time is an older one.
 pub(crate) fn stopped_since(pane: &str, since: u128) -> bool {
-    stopped(pane) && mux::tagged(pane, "held_at").parse().unwrap_or(0) >= since
+    stopped(pane) && held_at(pane) >= since
 }
 
 pub(crate) const STOPPED_FIRST: &str = "Stopped before your message went. Nothing was sent.";
@@ -112,12 +113,18 @@ pub fn why_held(pane: &str) -> Option<String> {
 
 pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 
-/// A person's message was sent, not only tried.
-pub fn goes_on(pane: &str) {
+/// A person's message was sent, not only tried; they sent it at `since` (`now`). A Stop pressed after that, while it was typed,
+/// is of this turn, and holds on.
+pub fn goes_on(pane: &str, since: u128) {
     if pane.is_empty() { return; }
-    mux::untag(pane, "held");
     switching::seen(pane);
+    if stopped_since(pane, since) { return; }
+    mux::untag(pane, "held");
+    // (pressed between that look and this: its time is written before its mark)
+    if held_at(pane) >= since { hold(pane); }
 }
+
+fn held_at(pane: &str) -> u128 { mux::tagged(pane, "held_at").parse().unwrap_or(0) }
 
 /// Refused for what passes by itself soon.
 pub fn passes(why: &str) -> bool { [BUSY, JUST, switching::FIRST, switching::GOING].iter().any(|w| why.contains(w)) }
