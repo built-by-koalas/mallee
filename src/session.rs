@@ -5632,7 +5632,8 @@ mod tests {
                 .env_remove("MALLEE_MUX_TMUX_SOCKET")
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
             return;
         }
         let (tx, _rx) = std::sync::mpsc::channel();
@@ -5671,7 +5672,8 @@ mod tests {
                 .env_remove("MALLEE_MUX_TMUX_SOCKET")
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
             return;
         }
         let agy_info = vec![agents::AgentInfo {

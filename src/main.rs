@@ -9975,7 +9975,7 @@ mod models_door_tests {
         // return_draft restores unsent words into the composer box.
         let scope = root.join("drafts/shop-conv");
         let mut sent = compose::Composer::default();
-        sent.set("shop unsent words".into());
+        sent.set("shop unsent words");
         let mut active = None;
         drafts::checkpoint(&mut active, &scope, &sent).unwrap();
         let draft = active.unwrap();
