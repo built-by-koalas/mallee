@@ -93,6 +93,24 @@ def ticks(g: Garden, late: float) -> Place:
     return of_claude(g, ["1"], "Which fruits?")
 
 
+def inbox(g: Garden, late: float) -> Place:
+    """The terminal's Inbox: it stays open, and the next question comes to it."""
+    g.say(f"run it {late}")
+    g.t.expect("cargo test")
+    time.sleep(1)
+    g.t.keys("C-l")
+    g.t.expect("Inbox")
+    return of_claude(g, ["1", "Enter"], NEXT)
+
+
+def inbox_ticks(g: Garden, late: float) -> Place:
+    (g.home / "tick").touch()
+    place = inbox(g, late)
+    place.marker = "Which fruits?"
+    place.asked = lambda: "Which fruits?" in pane(g, "%0")
+    return place
+
+
 def submit(g: Garden, late: float) -> Place:
     """The last page of a set: it comes by the answer to the one before."""
     g.say("tick bar")
@@ -201,7 +219,7 @@ def other(agent: str) -> Callable[[Garden, float], Place]:
 
 
 PLACES: dict[str, Callable[[Garden, float], Place]] = {
-    "thread": thread, "plan": plan, "ticks": ticks, "submit": submit, "question": question, "questions": questions, "helper": helper, "another": another,
+    "thread": thread, "plan": plan, "ticks": ticks, "submit": submit, "inbox": inbox, "inbox-ticks": inbox_ticks, "question": question, "questions": questions, "helper": helper, "another": another,
     **{agent: other(agent) for agent in ("codex", "agy", "grok", "opencode")}}
 
 
@@ -216,7 +234,7 @@ def play(root: Path, where: str, keys: str, when: str) -> str:
     else:
         place = PLACES[where](g, 2.5 if when in DRAWN else 0)
         time.sleep(2)
-        assert not place.got() or where in ("thread", "plan", "ticks", "submit", "question", "questions"), f"it was sent something before: {place.got()!r}"
+        assert not place.got() or where in ("thread", "plan", "ticks", "inbox", "inbox-ticks", "submit", "question", "questions"), f"it was sent something before: {place.got()!r}"
     before, seen, asked = place.got(), [], []
 
     def looks() -> None:
@@ -241,8 +259,8 @@ def play(root: Path, where: str, keys: str, when: str) -> str:
     else: time.sleep(max(0, answered + float(when) - time.monotonic()))
     # (the whole of the first answer has arrived: a number's Enter can be sent apart from it)
     had, pressed, screen = place.got(), [], place.t.tmux("capture-pane", "-pt", place.t.target)
-    # (a helper's card takes its first key for a new question as "seen", and says so)
-    follows = (["Down"] if where == "helper" and keys in SENDS else []) + FOLLOWS[keys]
+    # (a helper's card takes its first key for a new question as "seen", and says so; Space in the Inbox needs a row)
+    follows = (["Down"] if keys in SENDS and where in ("helper", "inbox-ticks") else []) + FOLLOWS[keys]
     for i, key in enumerate(follows):
         if i: time.sleep(.05 if keys.startswith("held") else .4 if keys in SENDS else .15)
         pressed.append(time.monotonic())
@@ -275,7 +293,7 @@ def scene(name: str, how: tuple[str, str, str]) -> bool:
 def rows() -> dict[str, tuple[str, str, str]]:
     found: list[tuple[str, str, str]] = []
     for where in (*PLACES, "first"):
-        lists = where == "ticks"
+        lists = where in ("ticks", "inbox-ticks")
         found += [(where, keys, "just") for keys in ("enter", "enters", "digit", "digits", "held", "held1", "up", *(["space"] if lists else []))]
         found.append((where, "enter", "long"))
         # (on the dashboard an arrow goes to another agent, and Enter opens its thread)
