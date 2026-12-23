@@ -2672,7 +2672,8 @@ while True:
             std::fs::create_dir_all(&bin).unwrap();
             let program = bin.join("opencode");
             let screen = "Done.\n  ┃\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀";
-            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"$*\" >> '{here}/argv'\necho \"x$MALLEE_KOALA_PROJECT\" >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
+            // (opencode is told its model by that variable, not on its line: `agents::opencode_as`)
+            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"$OPENCODE_CONFIG_CONTENT $*\" >> '{here}/argv'\necho \"x$MALLEE_KOALA_PROJECT\" >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "opencode", id: id.into(), cwd: folder.into(), ..Default::default() });
             let put = |pane: &str, id: &str, at| switching::write(pane, Some(&Switch {
@@ -2793,6 +2794,7 @@ while True:
             let _ = woken.rx.recv_timeout(std::time::Duration::from_secs(10));
             for _ in 0..250 { if starts() > had { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
             for p in all_panes().iter().filter(|p| !there.contains(&p.id)) { close(&p.id); }
+            eprintln!("started: {}", std::fs::read_to_string(std::path::Path::new(&here).join("argv")).unwrap());
             let woken = (woken.note.clone(), std::fs::read_to_string(std::path::Path::new(&here).join("argv")).unwrap().lines().last().is_some_and(|l| l.contains("three") && l.contains("ses_9")));
             // whoever carried it out ended in the middle: both live, and nothing is closed however often it is looked at
             let cut = |n: u32| {
