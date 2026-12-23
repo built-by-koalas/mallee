@@ -32,6 +32,7 @@ Step by step, with screenshots:
 | Read and send back what changed | [Review](review.md) |
 | Run tests or a dev server and watch them | [Jobs and popups](jobs.md) |
 | Carry on with my work on a server or second computer | [Other machines](remote.md) |
+| Use mallee in a browser on this computer | [Mallee in the browser](browser.md) |
 | Change the layout, buttons or keys | [Customize](customize.md) |
 | Look up a key, a command or a file | [Keys](keys.md) · [Commands](commands.md) · [Files](files.md) |
 | Fix something that isn't working | [Troubleshooting](troubleshooting.md) |
