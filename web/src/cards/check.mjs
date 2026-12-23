@@ -11,11 +11,13 @@ const STILL = 800;
 
 /** The pages of the rule that is played: closed after it. */
 const mine = new AsyncLocalStorage();
-async function open(thread, more = {}, and = "") {
+/** `clock`: the page's time can be made to stand still, by `p.clock`. */
+async function open(thread, { clock, ...more } = {}, and = "") {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
   page.setDefaultTimeout(6000);
   mine.getStore()?.push(page);
   page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  if (clock) await page.clock.install();
   await page.goto(`${AT}/?sample=cards${and}`);
   // The folders without a thread come a moment later and move the rows: a press across that is lost.
   await page.locator(".side h3", { hasText: "garden" }).waitFor();
@@ -629,15 +631,19 @@ Object.assign(rules, {
     }
   },
   async "who answers with the keyboard stays in the card, and goes on in the next question"() {
-    const p = await open("Three questions");
+    const p = await open("Three questions", { clock: true });
     await p.waitForTimeout(STILL);
     await p.locator(".q-option input").first().focus();
     await p.keyboard.press("Space");
     await p.waitForTimeout(STILL);
     await send(p).focus();
+    // What was answered stands there for 1.5 s: on a busy computer it was gone before anyone looked. So time stands still.
+    await p.clock.pauseAt(await p.evaluate(() => Date.now()) + 10_000);
     await p.keyboard.press("Enter");
-    await p.locator(".q-sent").waitFor();
+    await p.clock.runFor(1000);
+    await p.locator(".q-sent", { hasText: "You answered" }).waitFor();
     assert.equal(await p.evaluate(() => document.activeElement?.closest(".q") !== null), true, "at what was answered");
+    await p.clock.runFor(2000);
     await p.locator("h2", { hasText: "Where should the button go" }).waitFor();
     assert.equal(await p.evaluate(() => document.activeElement?.id), "q-title");
   },

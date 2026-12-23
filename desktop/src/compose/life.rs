@@ -1341,3 +1341,113 @@ fn what_an_ended_sub_was_sent_leaves_this_disk_and_what_it_was_not_stays() {
     let kept = types(&mut l, "c");
     assert_eq!((kept.text.len(), kept.said.len(), kept.ended), (4, 0, true));
 }
+
+/// An agent without mallee's hooks (tests/bare_agent.py), begun in this window with "Paint the gate".
+struct Bare<'a> {
+    l: Life<'a>,
+    agent: &'static str,
+    home: PathBuf,
+}
+
+impl<'a> Bare<'a> {
+    fn begin(agent: &'static str, repo: PathBuf, app: &'a mut TestAppContext) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let home = repo.parent().unwrap().join("home");
+        let program = home.join("bin").join(agent);
+        fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/bare_agent.py"), &program).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut b = Self { l: Life::new(repo, app), agent, home };
+        b.away();
+        b.l.view.update(b.l.cx, |s, cx| s.new_thread.as_ref().unwrap().update(cx, |v, _| (v.agent, v.model) = (agent.into(), String::new())));
+        b.l.keys("Paint the gate", "enter");
+        // (pi's thread is written once it has replied)
+        if agent == "pi" {
+            b.l.until("its first turn", |l| l.told().len() == 1);
+            b.finish();
+        }
+        b.l.until("its first turn and its row", |l| {
+            l.read();
+            l.told() == ["Paint the gate"] && l.rows().iter().any(|r| r.0 == "Paint the gate")
+        });
+        println!("BEGUN {agent}: rows {:?}", b.l.rows());
+        b
+    }
+
+    fn finish(&self) {
+        fs::write(self.home.join("finish"), "").unwrap();
+    }
+
+    fn away(&mut self) {
+        self.l.view.update(self.l.cx, |s, cx| s.open_new_thread(false, "", cx));
+        self.l.cx.run_until_parked();
+    }
+
+    /// Said in this row, come to from another page: what the page said to it. All the while there is one agent.
+    fn say(&mut self, row: &str, words: &str) -> Vec<String> {
+        self.away();
+        self.l.read();
+        self.l.select(row);
+        self.l.keys(words, "enter");
+        let mut said = Vec::new();
+        for i in 0..150 {
+            self.l.tick();
+            if i % 10 == 0 { self.l.read(); }
+            said.extend(self.l.compose(|c| c.notice.as_ref().map(|n| n.0.clone())));
+            said.dedup();
+            std::thread::sleep(Duration::from_millis(30));
+            let starts = fs::read_to_string(self.home.join("starts")).unwrap().lines().count();
+            let living = mux::all_panes().iter().filter(|p| p.agent == self.agent && p.alive != Some(false)).count();
+            assert_eq!((starts, living), (1, 1), "a second {} on one conversation: {}", self.agent, self.l.says());
+        }
+        println!("SAID {} in {row:?}: {words:?}: {said:?}, {}, told {:?}, rows {:?}", self.agent, self.l.says(), self.l.told(), self.l.rows());
+        said
+    }
+}
+
+/// Its process says which conversation it has: written to from its row by its name, at work and at rest, it is told, once.
+fn told_in_its_named_row(agent: &'static str) {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut b = Bare::begin(agent, repo, &mut app);
+    b.say("Paint the gate", "and the fence");
+    b.finish();
+    b.l.until("the words said at work", |l| l.told().len() > 1);
+    b.say("Paint the gate", "then the door");
+    b.l.until("the words said at rest", |l| l.told().len() > 2);
+    assert_eq!(b.l.told(), ["Paint the gate", "and the fence", "then the door"]);
+}
+
+/// Nothing says which conversation it has: its named row refuses, and keeps the words; the row of its pane takes them, once.
+fn told_in_the_row_of_its_pane(agent: &'static str) {
+    let Some(repo) = fixture() else { return };
+    let mut app = TestAppContext::single();
+    let mut b = Bare::begin(agent, repo, &mut app);
+    let said = b.say("Paint the gate", "and the fence");
+    assert!(said.iter().any(|why| why.contains("Nothing was sent")), "{said:?}");
+    assert_eq!((b.l.told().len(), b.l.compose(|c| c.draft.buf.text.clone())), (1, "and the fence".into()));
+    b.say("New Thread", "then the door");
+    b.finish();
+    b.l.until("the words said in its pane's row", |l| l.told().len() > 1);
+    b.l.tick();
+    assert_eq!(b.l.told(), ["Paint the gate", "then the door"]);
+}
+
+#[test]
+fn a_claude_without_hooks_begun_here_is_told_in_its_named_row_and_gets_no_second_one() {
+    told_in_its_named_row("claude");
+}
+
+#[test]
+fn an_agy_begun_here_is_told_in_its_named_row_and_gets_no_second_one() {
+    told_in_its_named_row("agy");
+}
+
+#[test]
+fn a_codex_without_hooks_begun_here_is_told_in_the_row_of_its_pane_and_gets_no_second_one() {
+    told_in_the_row_of_its_pane("codex");
+}
+
+#[test]
+fn a_pi_without_hooks_begun_here_is_told_in_the_row_of_its_pane_and_gets_no_second_one() {
+    told_in_the_row_of_its_pane("pi");
+}
