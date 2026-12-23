@@ -6,7 +6,7 @@ import { comes, list, nothing } from "./list.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
-import { apply, ask, close, find, refuse, type World } from "./world.ts";
+import { apply, ask, close, endedEarly, find, refuse, type World } from "./world.ts";
 import { dresses } from "./looks.ts";
 import { drawn } from "./motion.ts";
 import { local, session } from "./store.ts";
@@ -201,7 +201,7 @@ class Page implements Does {
     }
     if (open) {
       const row = find(this.world.threads, open.thread);
-      this.desk.look(open, row && row.state === "failed");
+      this.desk.look(open, endedEarly(open, row));
     }
     // Its agent named the conversation: the address follows, without a step of its own for Back.
     if (open && (this.route.at === "thread" || this.route.at === "changes") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {

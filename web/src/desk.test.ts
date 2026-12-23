@@ -3,8 +3,8 @@ import { test, type TestContext } from "node:test";
 import { Desk, goesFrom, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
-import { read, type Calls, type OpenState, type Waiting } from "./wire.ts";
-import type { Open } from "./world.ts";
+import { read, type Calls, type FromServer, type OpenState, type Waiting } from "./wire.ts";
+import { apply, ask, endedEarly, find, type Open, type World } from "./world.ts";
 
 /** A mallee that writes down what it was asked, and answers as it is told to. */
 class Mallee {
@@ -1433,6 +1433,29 @@ test("words given back where a thread is gone are called unsent only if that is 
   desk.type("a", "And the shelves");
   await pass(5000);
   assert.deepEqual(desk.unsaid("a"), { text: "Count the till\n\nAnd the shelves", sure: false }, "sent, and no sign of it");
+});
+
+for (const [what, threads, failed, sent] of [
+  ["archived, in no list, it fails", [], true, 0],
+  ["its row still says that it works", [{ thread: "a", state: "working" }], true, 0],
+  ["its state doesn't know, its row does", [{ thread: "a", state: "failed" }], undefined, 0],
+  ["new, in no list yet, it is done", [], false, 1],
+  ["new, in no list yet, and nobody says that it failed", [], undefined, 1],
+] as const) test(`what waits as the open thread comes to rest (${what}): ${sent} sent`, async (t) => {
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "Then the prices" }] });
+  let world: World = ask({}, "a");
+  const hear = (line: object): void => {
+    world = apply(world, read<FromServer>(JSON.stringify(line)));
+    if (world.open) desk.look(world.open, endedEarly(world.open, find(world.threads, world.open.thread)));
+  };
+  hear({ event: "home", host: "macbook", threads });
+  hear({ event: "opened", thread: "a" });
+  hear({ event: "reset", count: 0 });
+  hear({ ...open({ target, busy: true }).state, ...(failed !== undefined && { failed: false }) });
+  hear({ ...open({ target }).state, ...(failed !== undefined && { failed }) });
+  await pass(1000);
+  assert.equal(mallee.of("say").length, sent);
+  assert.equal(desk.box("a").queue.length, 1 - sent, "it waits, or it went");
 });
 
 test("one that waits and may be half typed isn't called unsent", async (t) => {

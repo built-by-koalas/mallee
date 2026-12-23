@@ -1226,8 +1226,8 @@ export class Desk {
   // --- What the open thread says of it
 
   /** After each change of the open thread: which words have arrived, and whether the next can go. Not by itself after a
-   *  stop, nor where the last turn `failed`: then the person looks first. `failed`: whether the list
-   *  says that its agent ended before it was done. Missing: it isn't in the list now. */
+   *  stop, nor where the last turn `failed`: then the person looks first. `failed`: whether its
+   *  agent ended before it was done (`endedEarly`). Missing: neither its state nor the list says. */
   look(open: Open, failed?: boolean): void {
     this.last = { open, failed };
     const { thread, state } = open;

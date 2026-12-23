@@ -196,6 +196,9 @@ export interface OpenState {
   files?: ChangedFile[];
   /** when this turn began, seconds since 1970 */
   since?: number;
+  /** its agent ended before it was done, told in the same line as that it isn't `busy` any more: go by this, not by the
+   *  list, which comes later and doesn't have every thread. Missing: not known */
+  failed?: boolean;
   /** its agent ended before it was done, and why, as far as it is known */
   ended?: string;
   /** its folder isn't there any more: nothing can be said to it */

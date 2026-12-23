@@ -19,7 +19,7 @@ import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
 import type { Row, ThreadId } from "./wire.ts";
-import { find, type Open, type World, unasked } from "./world.ts";
+import { endedEarly, find, type Open, type World, unasked } from "./world.ts";
 
 export interface Shown {
   world: World;
@@ -89,11 +89,12 @@ export function App({ world, status, route, projects, listed, came, now, does }:
 }
 
 /** For a screen reader, in a place that is always there: what the open thread's agent does. A question is read by its card. */
-function hears({ state, asked }: Open, row: Row | undefined): string {
+function hears(open: Open, row: Row | undefined): string {
+  const { state, asked } = open;
   if (!state || asked || state.asks) return "";
   const name = row?.koala ? "koala" : state.agent;
   if (state.busy) return `${name} is working`;
-  return state.interrupted ? `${name} was stopped` : row?.state === "failed" ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
+  return state.interrupted ? `${name} was stopped` : endedEarly(open, row) ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
 }
 
 function Choose({ world }: { world: World }) {
@@ -121,7 +122,7 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
       </Top>
-      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={row?.state === "failed"} />}
+      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
       {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} desk={does.desk} up={up} name={koala ? "koala" : (agent ?? "the agent")} />}
     </>

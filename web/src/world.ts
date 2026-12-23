@@ -152,6 +152,10 @@ export function close(world: World): World {
   return rest;
 }
 
+/** Whether the open thread's agent ended before it was done: as its state says, and by its row in the list only where that
+ *  doesn't know. Missing: nobody knows. */
+export const endedEarly = (open: Open, row: Row | undefined): boolean | undefined => open.state?.failed ?? (row && row.state === "failed");
+
 export function find(threads: readonly Row[] | undefined, id: ThreadId): Row | undefined {
   return threads?.find((t) => t.thread === id || t.was === id);
 }
