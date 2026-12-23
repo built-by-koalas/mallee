@@ -3447,7 +3447,11 @@ impl Session {
         if let Some(c) = conv { self.found(head(c, &[])); }
         self.note.clear();
         match on {
-            Some((model, _)) if model.is_empty() => self.runs_on().0.clear(),
+            Some((model, _)) if model.is_empty() => {
+                let on = self.runs_on();
+                on.0.clear();
+                on.1.clear();
+            }
             Some((model, effort)) => self.is_on(model, Some(effort).filter(|e| !e.is_empty())),
             None => {}
         }
