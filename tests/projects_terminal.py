@@ -1800,8 +1800,19 @@ while True:
     assert "Fifth choice" in t.expect("❯ 5")
     assert not (repo / "keys").exists()
     t.click("Send to")
-    t.expect("The menu moved")
-    assert (repo / "keys").read_bytes() == b"5"
+    typed, end = repo / "keys", time.monotonic() + 16
+    while not typed.exists():
+        assert time.monotonic() < end, "the number never went"
+        time.sleep(.05)
+    # the number may have been the answer: no Enter goes after it, also not late
+    time.sleep(3)
+    assert typed.read_bytes() == b"5", typed.read_bytes()
+    # (a tmux that counts redraws takes the same box, drawn anew, for another question: it says so, by which look came first)
+    says = ("codex still asks this, or asks it again", "The question changed. Choose again.", "The question or agent changed.")
+    while not any(s in (screen := t.tmux("capture-pane", "-pt", t.target)) for s in says):
+        assert time.monotonic() < end, f"not a word of the choice that wasn't taken\n{screen}"
+        time.sleep(.06)
+    assert typed.read_bytes() == b"5", typed.read_bytes()
     print("PASS  long Codex prompt, wheel, narrow Chat, preview and ignored selection never confirms the wrong option")
 
 
