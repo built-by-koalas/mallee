@@ -3222,17 +3222,17 @@ for key, value in (("session", sys.argv[2]), ("state", "done")):
 thread = next(Path.home().glob(".claude/projects/*/First.jsonl"))
 tty.setraw(0)
 got = b""
-words = lambda: got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode(errors="ignore").rstrip("\r").replace("\r", "\n")
+typed = lambda: got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode(errors="ignore").rstrip("\r").replace("\r", "\n")
 # its box, with what is typed in it: words go only where that is seen to be empty
 def draw(*_):
-    os.write(1, ("\033[?2004h\033[2J\033[H? for shortcuts\n" + "─" * 40 + "\n\u276f " + words() + "\n" + "─" * 40).replace("\n", "\r\n").encode())
+    os.write(1, ("\033[?2004h\033[2J\033[H? for shortcuts\n" + "─" * 40 + "\n\u276f " + typed() + "\n" + "─" * 40).replace("\n", "\r\n").encode())
 signal.signal(signal.SIGWINCH, draw)
 draw()
 while True:
     got += os.read(0, 4096)
     draw()
     if not got.endswith(b"\r") or got.count(b"\x1b[200~") != got.count(b"\x1b[201~"): continue
-    text, got = words(), b""
+    text, got = typed(), b""
     draw()
     with thread.open("a") as f:
         for who, words in (("user", text), ("assistant", "Noted.")):
