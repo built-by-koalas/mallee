@@ -1725,3 +1725,22 @@ fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {
         assert!(app.outgoing.is_none());
     });
 }
+
+#[test]
+fn shift_enter_adds_a_new_line_with_a_menu_open() {
+    alone("shift_enter_adds_a_new_line_with_a_menu_open", || {
+        let (mut app, _tx) = app();
+        *app.files.lock().unwrap() = vec!["seeds.txt".into()];
+        app.input.set("Check @seeds.txt");
+        assert!(!app.menu().is_empty());
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert_eq!(app.input.text, "Check @seeds.txt\n");
+        assert!(app.session.pending.is_none() && app.outgoing.is_none());
+
+        app.input.set("/help");
+        assert!(!app.menu().is_empty());
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert_eq!(app.input.text, "/help\n");
+        assert!(app.help.is_none());
+    });
+}

@@ -7128,7 +7128,7 @@ impl App {
             // ⌃N: the card, or canvas (the thread a long note); the one chosen is kept for next time
             KeyCode::Char('n') if ctrl => self.toggle_canvas(),
             // ↩ sends, ⇧↩ a new line, in canvas as on the card (⌘↩ is the terminal's own: kitty's full screen)
-            KeyCode::Enter if menu.is_empty() && key.modifiers.contains(KeyModifiers::SHIFT) && !alt => self.input.insert("\n"),
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) && !alt => { self.input.insert("\n"); self.edited(); }
             KeyCode::Enter if self.canvas_on() && menu.is_empty() && !alt => self.submit(),
             KeyCode::Char('p') if ctrl => {
                 self.input.set("/");
