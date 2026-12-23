@@ -1778,6 +1778,77 @@ fn words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box() {
     });
 }
 
+/// claude is at its limit and asks what to do about it, codex is to take over: the words go with that. Nothing is typed into
+/// claude's menu, and it is claude that asks, and is named, until codex runs. Any other question holds the words.
+#[test]
+fn words_for_another_agent_go_past_the_menu_at_a_limit() {
+    alone("words_for_another_agent_go_past_the_menu_at_a_limit", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        (app.session.agent, app.session.root) = ("claude".into(), std::env::current_dir().unwrap().join("gone"));
+        let menu = "⏺ You've hit your limit · resets 4:59pm\n\nWhat do you want to do?\n❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan\n\nEnter to confirm · Esc to cancel\n";
+        std::fs::write("menu", menu).unwrap();
+        let pane = tmux(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", "limit", "stty -echo; cat menu; exec cat > typed"]);
+        for (k, v) in [("agent", "claude"), ("started", "1"), ("state", "failed")] { mallee::mux::tag(&pane, k, v); }
+        for _ in 0..250 {
+            if mallee::mux::capture(&pane).contains("Esc to cancel") { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        *app.session.target.lock().unwrap() = Target { pane: pane.clone(), agent: "claude".into(), ..Default::default() };
+        let asks = |options: [&str; 2]| Some(Asks { text: "What do you want to do?".into(), options: options.map(String::from).into(), ..Default::default() });
+        app.session.hand("codex", None, None);
+        app.input.set("go on");
+        // a question that is none of a limit
+        app.session.state.asks = asks(["Yes", "No"]);
+        let other = screen(&mut app);
+        app.submit();
+        let held = (app.input.text.clone(), app.session.starting.is_none(), app.question.error.take().is_some());
+        app.session.state.asks = asks(["Stop and wait for limit to reset", "Upgrade your plan"]);
+        app.submit();
+        let words = app.session.starting.as_ref().map(|s| (s.agent.clone(), s.words.clone(), s.replaces.clone().map(|r| r.0)));
+        let note = app.session.note.clone();
+        let starts = screen(&mut app);
+        let typed = std::fs::read_to_string("typed").unwrap();
+        // a refusal is seen over the question too, not only once that is gone
+        hear(&mut app, &tx, Msg::Failed("Another input is being delivered.".into()));
+        app.session.state.asks = asks(["Yes", "No"]);
+        let refused = screen(&mut app);
+        tmux(&["kill-server"]);
+        assert_eq!(held, ("go on".into(), true, true));
+        assert_eq!(words, Some(("codex".into(), Some("go on".into()), Some(pane))), "{note}");
+        assert_eq!(typed, "");
+        for rows in [&other, &starts] {
+            assert!(rows.iter().any(|r| r.contains("claude asks you")) && !rows.iter().any(|r| r.contains("codex asks you") || r.contains("Send to codex")), "{rows:#?}");
+        }
+        assert!(refused.iter().any(|r| r.contains("Another input is being delivered.")), "{refused:#?}");
+    });
+}
+
+/// What could not be done is said while the agent works, not only once its turn is over; and a turn that goes on after another
+/// agent was picked is still headed by the one that does it.
+#[test]
+fn a_refusal_and_whose_turn_it_is_are_seen_while_the_agent_works() {
+    alone("a_refusal_and_whose_turn_it_is_are_seen_while_the_agent_works", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "asked".into(), text: "Count the pears".into(), ..Default::default() }));
+        app.session.hand("claude", None, None);
+        assert!(app.session.hand_next.is_some(), "{}", app.session.note);
+        app.session.live.insert(2, Box::new(Turn { n: 2, kind: "said".into(), text: "Counting them".into(), ..Default::default() }));
+        app.session.busy = true;
+        assert_eq!(app.session.runs(), "codex");
+        // a model named now is the one claude starts on, also while codex works: codex isn't told it
+        app.session.switch_model("sonnet", Some("high"));
+        assert_eq!((app.session.model.as_str(), app.session.effort.as_str(), app.session.model_to_be()), ("sonnet", "high", "sonnet"));
+        hear(&mut app, &tx, Msg::SendFailed(0, "Not switched: The agent is at work.".into()));
+        let rows = screen(&mut app);
+        assert!(rows.iter().any(|r| r.contains("Not switched: The agent is at work.")), "{rows:#?}");
+        let said = rows.iter().position(|r| r.contains("Counting them")).unwrap();
+        let head = rows[..said].iter().rev().find(|r| r.contains("codex") || r.contains("claude")).unwrap();
+        assert!(head.contains("codex") && !head.contains("claude"), "{rows:#?}");
+    });
+}
+
 /// grok's turns have no time. The same words sent again: the old turn, read again as the thread is taken up, is not them.
 #[test]
 fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {

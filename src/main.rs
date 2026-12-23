@@ -2811,7 +2811,7 @@ impl App {
         if self.queue_waits_for_you() && !self.unqueue(0) { return; }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
-        if !command && self.session.state.asks.is_some() {
+        if !command && self.session.state.asks.is_some() && !self.session.leaves_limit() {
             // said where the note's place is the question's keys
             return self.question.error = Some("Answer the question before sending another message".into());
         }
@@ -3104,6 +3104,9 @@ impl App {
         else { &self.session.agent }
     }
 
+    /// Who works or asks in this thread now, by name (`Session::runs`).
+    fn running_name(&self) -> &str { if self.current_sub().is_none() && !self.is_koala() { self.session.runs() } else { self.agent_name() } }
+
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
@@ -3325,7 +3328,7 @@ impl App {
     /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
     pub(crate) fn there(&self) -> Option<Option<u64>> {
         let a = self.session.state.asks.as_ref()?;
-        asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
+        asks::unread(self.session.runs(), a).then(|| asks::no(self.session.runs(), a).filter(|_| a.prompt.is_some()))
     }
 
     fn reply(&mut self, answer: asks::Reply) {
@@ -3357,7 +3360,7 @@ impl App {
         let (now, mark) = (self.session.state.asks.as_ref(), &self.session.state.moved_on);
         // the same one, drawn anew under another id: it is not gone. (An agy's id is its call's: another is another question,
         // and there the hold on the pane lets a second answer go)
-        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.agent != "agy" || was.prompt == now.prompt));
+        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.runs() != "agy" || was.prompt == now.prompt));
         if anew { return; }
         if let Some(was) = was && asks::by_another(mark) && *mark != self.marks.1 && (*mark != self.marks.0 || asks::marks(mark, was)) {
             self.closed = Some(Instant::now());
@@ -3439,7 +3442,7 @@ impl App {
             if self.question.on_plan && self.plan_pick().is_none() {
                 return self.question.error = Some("The plan changed. Pick its line again".into());
             }
-            if self.question.on_plan && mallee::plan::approval(&self.session.agent, a) {
+            if self.question.on_plan && mallee::plan::approval(self.session.runs(), a) {
                 let text = words.text.clone();
                 if let Some(reply) = self.plan_commented(&text) {
                     let sent = self.session.reply_plan(reply);
@@ -3624,7 +3627,7 @@ impl App {
             self.session.note = BEHIND.into();
             return false;
         }
-        if self.session.state.asks.is_some() {
+        if self.session.state.asks.is_some() && !self.session.leaves_limit() {
             self.session.note = "Answer the question before sending another message".into();
             return false;
         }
@@ -6539,7 +6542,7 @@ impl App {
             Some(Hit::PlanLine(i)) => {
                 let line = self.plan_lines.borrow().get(i).cloned();
                 self.plan_line = if self.plan_pick() == line.as_deref() { None } else { self.session.plan().map(|p| p.key()).zip(line) };
-                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(&self.session.agent, a)) {
+                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(self.session.runs(), a)) {
                     if self.plan_line.is_some() { self.question.type_words(""); } else { self.question.back(); }
                     self.question.on_plan = self.plan_line.is_some();
                 }
