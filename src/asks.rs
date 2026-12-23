@@ -71,7 +71,16 @@ pub(crate) fn changes(a: &Asks, ns: &[u64]) -> Result<Vec<u64>, String> {
 
 /// Ticks, completion marks and the highlighted row can move while answering the same question.
 pub fn same(a: &Asks, b: &Asks) -> bool {
-    a.prompt == b.prompt && same_content(a, b)
+    a.prompt == b.prompt && (a.conv == b.conv || a.conv.is_empty() || b.conv.is_empty()) && same_content(a, b)
+}
+
+/// The conversation a pane's agent has now, as its hook, its process or mallee's label says.
+fn conversation(pane: &str, agent: &str) -> String {
+    let hook = crate::mux::tagged(pane, "session");
+    if !hook.is_empty() { return hook; }
+    // (a process of another machine is nobody here)
+    if !mallee_mux::at::At::now().is_here() { return crate::mux::last_conv(pane, agent); }
+    crate::mux::pid(pane).map_or_else(String::new, |pid| crate::koala::identity(pane, agent, pid))
 }
 
 /// Whether two texts off a screen are one, a line broken elsewhere in another width: at a space or inside a word.
@@ -392,6 +401,14 @@ fn look_gone(pane: &str, agent: &str, was: &str) {
     if !there(&crate::session::settled(screen, there)) { forget(pane, agent, was); }
 }
 
+/// Not another conversation than the one it was shown in: after /clear the same words can be asked again, and with no hook and
+/// a tmux that doesn't count redraws the id is the same. One that nobody could name when it was shown may have a name by now.
+// ponytail: known gap: a codex without hooks says nothing itself, so there it is told only once mallee's label has followed; an
+// opencode without mallee's plugin has no label either
+fn in_its_conversation(pane: &str, agent: &str, a: &Asks, now: &Appearance) -> bool {
+    now.called || a.conv.is_empty() || a.conv == conversation(pane, agent)
+}
+
 struct Prompt<'a> {
     pane: &'a str,
     agent: String,
@@ -412,6 +429,7 @@ impl<'a> Prompt<'a> {
     fn new(pane: &'a str, agent: &str, expected: &Asks) -> Result<Self, String> {
         let id = expected.prompt.as_ref().ok_or("Cannot verify this question. Answer it in Terminal.")?;
         let stamp = appearance(pane, agent, expected).filter(|s| &standing_id(pane, agent, expected, s).0 == id).ok_or(crate::sub::CHANGED)?;
+        if !in_its_conversation(pane, agent, expected, &stamp) { return Err(crate::sub::CHANGED.into()); }
         Ok(Self { pane, agent: agent.into(), asks: expected.clone(), stamp: std::cell::RefCell::new(stamp), told: Default::default(), answers: Default::default(), went: Default::default(), tall: leave::tall_edit(agent, expected).then(|| answered_at(pane, agent, expected)) })
     }
 
@@ -438,7 +456,8 @@ impl<'a> Prompt<'a> {
 
     fn check(&self, redraw: bool) -> Result<(), String> {
         let mut stamp = self.stamp.borrow_mut();
-        *stamp = appearance(self.pane, &self.agent, &self.asks).filter(|s| stamp.accepts(s, redraw)).ok_or_else(|| self.changed())?;
+        *stamp = appearance(self.pane, &self.agent, &self.asks)
+            .filter(|s| stamp.accepts(s, redraw) && in_its_conversation(self.pane, &self.agent, &self.asks, s)).ok_or_else(|| self.changed())?;
         Ok(())
     }
 
@@ -479,7 +498,7 @@ pub fn pane_prompt(pane: &str, agent: &str, a: &Asks) -> Option<String> {
         // answered from here before: the same box, drawn a moment longer, or the same asked again. Nothing says which
         if now.generation.is_none() && !now.called || standing_id(pane, agent, a, &now).1 > 0 { return None; }
     }
-    identity(pane, agent, a)
+    identity(pane, agent, a).map(|(id, _)| id)
 }
 
 /// The pane's screen and what it asks, while that is `a`. An agent clears its screen before it draws the same box
@@ -491,10 +510,11 @@ fn look(pane: &str, agent: &str, a: &Asks) -> Option<(String, Asks)> {
 }
 
 /// The person can still answer an ambiguous tab locally, where the screen is in front of them.
-fn identity(pane: &str, agent: &str, a: &Asks) -> Option<String> {
+/// With it, whether it names by itself what it is about (`Appearance::called`), and so its conversation.
+fn identity(pane: &str, agent: &str, a: &Asks) -> Option<(String, bool)> {
     let nonce = appearance(pane, agent, a)?;
     look(pane, agent, a)?;
-    (appearance(pane, agent, a)? == nonce).then(|| standing_id(pane, agent, a, &nonce).0)
+    (appearance(pane, agent, a)? == nonce).then(|| (standing_id(pane, agent, a, &nonce).0, nonce.called))
 }
 
 pub(crate) fn squeezed(s: &str) -> String { s.split_whitespace().collect() }
@@ -1019,13 +1039,26 @@ fn a_label_that_comes_while_it_asks_makes_no_other_question(dir: &std::path::Pat
     crate::mux::tag(&agent.pane, "session", "c2");
     assert!(begun.check(false).is_err());
     crate::mux::untag(&agent.pane, "session");
-    // after /clear it asks in the very same words: the old answer is not for that
+    // after /clear it asks in the very same words: the old answer is not for that, also where nothing else tells the two apart
     agent.put("reads", "");
+    let shown = agent.asks();
+    let begun = Prompt::new(&agent.pane, agent.agent, &shown).unwrap();
     crate::mux::tag(&agent.pane, "conv", "c2");
+    assert_eq!(pane_prompt(&agent.pane, agent.agent, &shown), shown.prompt, "the id is the same");
+    assert_eq!(agent.answer(&shown, 1), Err(crate::sub::CHANGED.to_string()));
+    assert!(begun.check(false).is_err() && !same(&shown, &agent.asks()) && same(&a, &shown));
+    // under another request the one nobody had a name for is refused as well
     agent.hook("two");
     assert_eq!(agent.answer(&a, 1), Err(crate::sub::CHANGED.to_string()));
     agent.typed("");
     agent.hook("one");
+    // the agent's own process knows before the label follows
+    let says = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".claude/sessions");
+    std::fs::create_dir_all(&says).unwrap();
+    let file = says.join(format!("{}.json", crate::mux::pid(&agent.pane).unwrap()));
+    std::fs::write(&file, r#"{"sessionId":"c3"}"#).unwrap();
+    assert_eq!(["claude", "codex"].map(|a| conversation(&agent.pane, a)), ["c3", "c2"]);
+    std::fs::remove_file(file).unwrap();
     agent.put("then", "gone");
     let _ = agent.answer(&a, 1);
     agent.typed("1");
@@ -1506,7 +1539,11 @@ pub fn on_pane(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
     let asks = parse(pane, agent, screen);
     seen_gone(pane, agent, screen, asks.as_ref());
     let mut a = asks?;
-    a.prompt = identity(pane, agent, &a);
+    // (its conversation first: a /clear between the two gives the old one, and the answer is refused)
+    let conv = conversation(pane, agent);
+    let id = identity(pane, agent, &a);
+    if !id.as_ref().is_some_and(|(_, called)| *called) { a.conv = conv; }
+    a.prompt = id.map(|(id, _)| id);
     Some(a)
 }
 

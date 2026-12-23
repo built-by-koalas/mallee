@@ -2692,7 +2692,9 @@ impl Session {
     }
 
     /// What the agent's screen says now, taken in.
-    pub fn see(&mut self, state: WindowState) {
+    pub fn see(&mut self, mut state: WindowState) {
+        // (one look that couldn't tell its conversation doesn't make it anybody's)
+        if let (Some(was), Some(now)) = (&self.state.asks, &mut state.asks) && now.conv.is_empty() && asks::same(was, now) { now.conv = was.conv.clone(); }
         self.resting_since = if state.working { None } else { self.resting_since.or(Some(Instant::now())) };
         if state.live != self.state.live {
             self.screen_moved = Instant::now();

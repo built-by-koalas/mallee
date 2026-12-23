@@ -33,6 +33,9 @@ pub struct Asks {
     /// Opaque identity of the observed prompt, supplied by the terminal adapter.
     #[serde(skip)]
     pub prompt: Option<String>,
+    /// The conversation it was shown in, "" where nobody could say or its id has it: its id may be the next one's too.
+    #[serde(skip)]
+    pub conv: String,
     pub text: String,
     /// all its box draws above the options, line by line without its edges: two approvals can ask in the same words, each
     /// for a command of its own. Empty where the box has no edge or heading to begin at

@@ -217,7 +217,7 @@ fn words_file(p: &Pane, q: &sub::Question) -> Option<PathBuf> {
 }
 
 fn same(a: &sub::Question, b: &sub::Question) -> bool {
-    a.request == b.request && a.asks.prompt == b.asks.prompt && asks::same_content(&a.asks, &b.asks)
+    a.request == b.request && asks::same(&a.asks, &b.asks)
 }
 
 /// The row that takes words of your own, from 0: the agent's own, else one after its choices.
