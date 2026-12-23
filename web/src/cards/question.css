@@ -40,7 +40,7 @@
 .q-num { flex: none; width: 12px; color: var(--t3); font-size: 12px; }
 .q-option:has(input:checked) .q-num { color: var(--tint-t); font-weight: 600; }
 .q-tick { flex: none; align-self: center; display: grid; place-items: center; width: 15px; height: 15px; border: 1.5px solid var(--t3); border-radius: 4px; color: var(--on-pri); font-size: 11px; line-height: 1; }
-.q-option:has(input:checked) .q-tick { border-color: var(--pri); background: var(--pri); }
+.q-option:has(input:checked) .q-tick { border-color: var(--tint-t); background: var(--tint-t); }
 .q-label { min-width: 0; white-space: pre-wrap; }
 .q-note { margin-left: auto; padding-left: 16px; color: var(--t3); font-size: 13px; text-align: right; }
 .q-own { flex: 1; min-width: 0; max-height: 200px; padding: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; resize: none; field-sizing: content; }
@@ -48,7 +48,7 @@
 
 .q-send { display: flex; align-items: center; gap: 12px; color: var(--t3); font-size: 13px; }
 /* One size, whatever it says: a press doesn't count where Send has just moved or grown. */
-.q-send button { flex: none; width: 116px; min-height: 30px; border-radius: 7px; background: var(--pri); color: var(--on-pri); font-weight: 600; }
+.q-send button { flex: none; width: 116px; min-height: 30px; border-radius: 7px; background: var(--tint-t); color: var(--on-pri); font-weight: 600; }
 .q-send .q-comments { width: auto; min-width: 116px; padding: 0 14px; }
 .q-send button[aria-disabled="true"] { background: var(--sel); color: var(--t3); cursor: default; }
 .q-send button:focus-visible { outline-offset: 2px; }

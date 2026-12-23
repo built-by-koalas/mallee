@@ -92,7 +92,7 @@ summary::-webkit-details-marker { display: none; }
 .link { color: var(--tint-t); }
 .link:hover { text-decoration: underline; }
 .gone { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.gone h2 { color: var(--t1); font-weight: 600; }
+.gone h2 { color: var(--t1); font-size: 17px; line-height: 24px; font-weight: 600; }
 .sheet { width: 100%; max-width: 568px; margin: 0 auto; padding: 18vh 24px 40px; overflow: hidden auto; }
 .sheet .lead + * { margin-top: 16px; }
 .sheet h1, .sheet h2 { margin-bottom: 6px; font-size: 22px; line-height: 28px; font-weight: 600; }
@@ -187,7 +187,7 @@ th { font-weight: 600; }
 .b, .plain { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 30px; padding: 0 12px; border-radius: 7px; background: var(--sel); font-weight: 500; white-space: nowrap; }
 .b:not(.sq, .pri), .plain { color: var(--t1); }
 .b.risk { color: var(--fail); }
-.b.pri { background: var(--pri); color: var(--on-pri); font-weight: 600; }
+.b.pri { background: var(--tint-t); color: var(--on-pri); font-weight: 600; }
 .b.pri .icon { stroke: currentColor; }
 .b:disabled, .plain:disabled { color: var(--t3); cursor: default; }
 .b.pri:disabled { background: var(--sel); color: var(--t3); }

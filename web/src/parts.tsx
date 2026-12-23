@@ -1,6 +1,8 @@
 // Dev only (?sample=parts): every part of the page at a glance. The components are the page's own; the whole-screen
 // states are the page itself on made-up data, in frames. Light or dark follows the computer.
 import { render, type ComponentChildren } from "preact";
+import "./cards/question.css";
+import "./find/find.css";
 import { Answered } from "./cards/Answered.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -82,12 +84,12 @@ function Parts({ wide }: { wide: number }) {
     <main style="flex:1;min-width:0;padding:16px;overflow:auto;box-sizing:border-box">
       <p>Parts of the page. Frames <a href="?sample=parts&w=390">390</a> · <a href="?sample=parts&w=1280">1280</a></p>
       <Group title="Colours">
-        <Line>{["bg", "side", "pop", "sel", "line2", "t1", "t2", "t3", "tint", "tint-t", "pri", "wait", "fail", "addt", "delt", "add", "del", "code"].map((c) => (
+        <Line>{["bg", "side", "pop", "sel", "line2", "t1", "t2", "t3", "tint", "tint-t", "wait", "fail", "addt", "delt", "add", "del", "code"].map((c) => (
           <span style="font:11px var(--mono);text-align:center"><i style={`display:block;width:56px;height:32px;border:1px solid var(--line2);border-radius:6px;background:var(--${c})`} />{c}</span>
         ))}</Line>
       </Group>
       <Group title="Type">
-        <h1>Heading one</h1><h2>Heading two</h2><p>Body words in the page’s type.</p><p style="color:var(--t2)">Second words</p><p style="color:var(--t3)">Third words</p><p style="font-family:var(--mono)">mono 0.335</p>
+        <div class="sheet" style="margin:0;padding:0;max-width:none"><h1>A page’s heading, 22</h1></div><div class="q"><h2>A part’s heading, 17</h2></div><p>Body words in the page’s type.</p><p style="color:var(--t2)">Second words</p><p style="color:var(--t3)">Third words</p><p style="font-family:var(--mono)">mono 0.335</p>
       </Group>
       <Group title="Signs">
         <Line>{(["idle", "working", "unread", "asks", "failed"] as RowState[]).map((s) => <span><Glyph state={s} /> {s}</span>)}<span><Glyph state="idle" held /> stopped</span></Line>
