@@ -432,9 +432,21 @@ fi
 
         multi, toggled = respond("multi", [1, 2])
         repeated, pressed = respond("repeated", [1])
-        assert multi.get("result") and toggled == b"2\n" and "error" in repeated and pressed == b"1", (
+        # its 1 was taken: the hook names another request already, in the same words and the same box
+        assert multi.get("result") and toggled == b"2\n" and repeated.get("result") is True and pressed == b"1", (
             multi, toggled, repeated, pressed)
-        print("PASS  multi-select submits under one lock, no delayed Enter into an identical replacement prompt")
+        # That one can't be told from the one answered: it is shown, and takes no key from here.
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            now = phone.request("state")["result"]
+            if now["asks"] and now["asks"]["request"] == now["asks"]["prompt"]: break
+            time.sleep(.1)
+        second = phone.request("answer", target=now["target"], question=now["asks"], n=[1])
+        time.sleep(.5)
+        pressed = (home / (now["target"]["conv"] + ".keys")).read_bytes()
+        print("The same asked again", second, pressed)
+        assert "hasn't taken your answer yet" in second.get("error", "") and pressed == b"1", (now, second, pressed)
+        print("PASS  multi-select submits under one lock, no delayed Enter into an identical replacement prompt, and no second answer")
 
         # A letter shortcut isn't proof that the resulting field still belongs to this question.
         cmd = r"""stty -icanon -echo; printf '  ┃  Which color?\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy     Enter:submit\n'; cat > "$HOME/grok.input" """
