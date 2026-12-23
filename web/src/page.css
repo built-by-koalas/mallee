@@ -109,6 +109,8 @@ summary::-webkit-details-marker { display: none; }
 .ways small { color: var(--t3); font-size: inherit; }
 .plain { margin: 0 4px; padding: 2px 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--hov); color: var(--t1); }
 .plain:hover { background: var(--sel); }
+/* First on its line, it begins where the words above it do. */
+.gone .plain:first-child, .sheet p > .plain:first-child { margin-left: 0; }
 /* What is there at once needs no word that it comes. */
 .late { animation: late 1s steps(1, end); }
 @keyframes late { from { visibility: hidden; } }
