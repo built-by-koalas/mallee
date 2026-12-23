@@ -1,9 +1,8 @@
 //! "Ask all": agy, grok and opencode tell the limits of their plan only to a program of their own, which then asks its maker
 //! with the person's sign-in. So this runs when the person presses the key for it, and never by itself.
 
-use super::asked::{Failed, Says, keep_asked, keep_says};
+use super::asked::{Failed, keep_asked};
 use super::count::{folder, kept};
-use super::printed::grok_says;
 use super::{Limit, printed};
 use crate::Value;
 use std::io::Read;
@@ -45,13 +44,9 @@ impl Begun {
             for agent in ASKED {
                 let dir = &dir;
                 s.spawn(move || {
+                    let (limits, sizes) = ask(agent, Path::new(agent), dir, WITHIN);
                     // (can't be kept: the page goes on saying what it did)
-                    let _ = if agent == "grok" {
-                        match ask_grok(Path::new(agent), dir, WITHIN) { Ok(says) => keep_says(&kept(), agent, says, super::now()), Err(why) => keep_asked(agent, Err(why), None) }
-                    } else {
-                        let (limits, sizes) = ask(agent, Path::new(agent), dir, WITHIN);
-                        keep_asked(agent, limits.as_deref().map_err(|f| *f), sizes.as_deref())
-                    };
+                    let _ = keep_asked(agent, limits.as_deref().map_err(|f| *f), sizes.as_deref());
                 });
             }
         });
@@ -72,6 +67,11 @@ fn ask(agent: &str, program: &Path, dir: &Path, within: Duration) -> Told {
             (run(&["--version"]).and_then(|v| if new_enough(&v) { run(&["usage", "--json"]) } else { Err(Failed::TooOld) })
                 .and_then(|text| printed(agent, &text).ok_or_else(|| if wants_sign_in(&text) { Failed::SignIn } else { Failed::Unreadable })), None)
         }
+        "grok" => {
+            let run = |args: &[&str]| run(program, args, dir, until, true, None);
+            (run(&["--version"]).and_then(|v| if grok_enough(&v) { run(&["usage"]) } else { Err(Failed::TooOld) })
+                .and_then(|text| printed(agent, &text).ok_or(Failed::Unreadable)), None)
+        }
         "opencode" => {
             let run = |args: &[&str]| run(program, args, dir, until, false, None);
             // (the first may start its server, which the second then finds)
@@ -85,15 +85,10 @@ fn ask(agent: &str, program: &Path, dir: &Path, within: Duration) -> Told {
     }
 }
 
-/// What grok tells, by the version whose print is known or a later one.
-fn ask_grok(program: &Path, dir: &Path, within: Duration) -> Result<Says, Failed> {
-    let until = Instant::now() + within;
-    let run = |args: &[&str]| run(program, args, dir, until, true, None);
-    // "grok 2.0.25 (…, public 1.0.116) [unified]"
-    let says = run(&["--version"])?;
+/// "grok 2.0.25 (…, public 1.0.116) [unified]": the word after its name, 2.0.25 or later, for what it prints is known from there.
+fn grok_enough(says: &str) -> bool {
     let mut words = says.split_whitespace();
-    if words.next() != Some("grok") || !words.next().and_then(version).is_some_and(|v| v >= [2, 0, 25]) { return Err(Failed::TooOld); }
-    grok_says(&run(&["usage"])?).ok_or(Failed::Unreadable)
+    words.next() == Some("grok") && words.next().and_then(version).is_some_and(|v| v >= [2, 0, 25])
 }
 
 fn version(word: &str) -> Option<[u32; 3]> { word.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?.try_into().ok() }
@@ -262,21 +257,14 @@ mod tests {
     }
 
     #[test]
-    fn grok_is_asked_where_its_print_is_known() {
-        const SAYS: &str = "[ $1 = usage ] && printf 'Plan: Shopper\\nWeekly limit: 7%%\\nNext reset: December 27, 09:30\\n' && exit";
-        for (version, usage, told) in [
-            ("grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]", SAYS, Ok("Weekly limit: 7% · resets December 27, 09:30")),
-            ("grok 2.0.24 (d45bc0d81417, public 2.0.99)", SAYS, Err(Failed::TooOld)),
-            ("2.0.25", SAYS, Err(Failed::TooOld)),
-            ("grok 2.1.0", "[ $1 = usage ] && echo 'Usage limits are managed by your team.' && exit", Err(Failed::Unreadable)),
-            ("grok 2.1.0", "[ $1 = usage ] && exit 1", Err(Failed::NoAnswer)),
-        ] {
-            let (dir, program) = stand_in("grok", &format!("{usage}\necho '{version}'"));
-            let got = ask_grok(&program, &dir, WITHIN);
+    fn a_grok_whose_print_is_not_known_is_not_asked() {
+        for (says, asks) in [("grok 1.0.116", false), ("", false), ("2.0.25", false), ("grok 2.0.24 (public 2.0.26)", false), ("grok 2.0.25-beta", false), ("grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]", true), ("grok 2.1.0", true)] {
+            let (dir, program) = stand_in("grok", &format!("[ $1 = --version ] && echo '{says}' || echo 'Weekly limit: 7%'"));
+            let (limits, _) = ask("grok", &program, &dir, WITHIN);
             let calls = std::fs::read_to_string(dir.join("grok.calls")).unwrap();
             std::fs::remove_dir_all(&dir).unwrap();
-            assert_eq!(got.as_ref().map(|s| s.words.as_str()).map_err(|f| *f), told, "{version}");
-            assert_eq!(calls.lines().count(), if told == Err(Failed::TooOld) { 1 } else { 2 }, "{version}: {calls}");
+            assert_eq!(limits.map(|l| l[0].used_percent), if asks { Ok(Some(7.0)) } else { Err(Failed::TooOld) }, "{says}");
+            assert_eq!(calls.lines().map(|l| l.split('|').next().unwrap()).collect::<Vec<_>>(), if asks { vec!["--version", "usage"] } else { vec!["--version"] }, "{says}");
         }
     }
 

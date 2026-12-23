@@ -1,7 +1,6 @@
-//! The limits in what agy's and grok's own programs print when the person asks them. Only what is documented is read; nothing
-//! here starts a program.
+//! The limits in what agy's and grok's own programs print when the person asks them. Only what is known to mean one thing is
+//! read; nothing here starts a program.
 
-use super::asked::Says;
 use super::{Limit, now};
 use crate::{Value, seconds};
 
@@ -9,38 +8,41 @@ use crate::{Value, seconds};
 pub fn printed(agent: &str, text: &str) -> Option<Vec<Limit>> {
     match agent {
         "agy" => agy(text),
-        // (grok: `grok_says`)
+        "grok" => grok(text, now(), crate::offset),
         _ => None,
     }
 }
 
-/// `grok usage`, as 2.0.25 prints it: its plan, a limit or two and the next reset, a line each. No page of its maker's says whether
-/// the percent is used or left, nor in which zone the time is: it stays grok's own words. None where one line is of another form.
-pub(super) fn grok_says(text: &str) -> Option<Says> {
-    let (mut plan, mut limits, mut reset) = (None, vec![], None);
-    for line in text.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
-        match line.split_once(": ")? {
-            ("Plan", name) if plan.is_none() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || " +-".contains(c)) => plan = Some(name.to_string()),
-            ("Weekly limit" | "Monthly limit", percent) if !limits.iter().any(|l: &String| l.split_once(": ").map(|l| l.0) == line.split_once(": ").map(|l| l.0)) => {
-                let number = percent.strip_suffix('%')?;
-                number.bytes().all(|b| b.is_ascii_digit() || b == b'.').then(|| number.parse::<f64>().ok())?.filter(|n| *n <= 100.0)?;
-                limits.push(line.to_string());
-            }
-            ("Next reset", at) if reset.is_none() && is_time(at) => reset = Some(format!("resets {at}")),
-            _ => return None,
-        }
-    }
-    if limits.is_empty() { return None; }
-    limits.extend(reset);
-    Some(Says { plan, words: limits.join(" · ") })
-}
-
-/// "December 27, 09:30"
-fn is_time(at: &str) -> bool {
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let number = |n: &str, most: u32| n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u32>().is_ok_and(|n| n <= most);
-    at.split_once(", ").and_then(|(date, clock)| Some((date.split_once(' ')?, clock.split_once(':')?)))
-        .is_some_and(|((month, day), (h, m))| MONTHS.contains(&month) && number(day, 31) && number(h, 23) && number(m, 59))
+/// `grok usage`, seen of 2.0.25: "Weekly limit: 7%", what is USED of it by grok's own source, and "Next reset: December 27,
+/// 09:30", on the clock here and without a year. The name of the plan is left alone.
+fn grok(text: &str, now: i64, offset: impl Fn(i64) -> i64) -> Option<Vec<Limit>> {
+    // (a line of any other kind, or a second limit: this isn't the print that is known)
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    if !lines().all(|l| ["Plan: ", "Weekly limit: ", "Monthly limit: ", "Next reset: "].iter().any(|k| l.starts_with(k))) || lines().filter(|l| l.contains(" limit: ")).count() != 1 { return None; }
+    let after = |label: &str| lines().find_map(|l| l.strip_prefix(label)).map(str::trim);
+    let (name, used) = [("week", "Weekly limit:"), ("month", "Monthly limit:")].into_iter().find_map(|(name, label)| Some((name, after(label)?)))?;
+    let used: u8 = used.strip_suffix('%')?.parse().ok().filter(|used| *used <= 100)?;
+    let ends = |said: &str| {
+        let (day, clock) = said.split_once(", ")?;
+        let ((month, day), (hour, minute)) = (day.split_once(' ')?, clock.split_once(':')?);
+        let month = 1 + ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].iter().position(|m| *m == month)?;
+        let (day, hour, minute): (u8, u8, u8) = (day.parse().ok()?, hour.parse().ok()?, minute.parse().ok()?);
+        if !(1..=31).contains(&day) || hour > 23 || minute > 59 { return None; }
+        let year: i64 = crate::rfc3339(now + offset(now))[..4].parse().ok()?;
+        let of = |year: i64| crate::seconds(&format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00Z")).map(|here| here - offset(here));
+        // the next such day; one that was just now is over, not a year away
+        of(year).filter(|at| at + 86400 > now).or_else(|| of(year + 1))
+    };
+    Some(vec![Limit {
+        name: name.into(),
+        used_percent: Some(used.into()),
+        resets_at: after("Next reset:").and_then(ends),
+        reached: used == 100,
+        models: vec![],
+        account: String::new(),
+        from: "grok's own answer",
+        as_of: now,
+    }])
 }
 
 /// `agy usage --json`, since 1.5.22: what is LEFT of each window, for Gemini's models and for those of other makers.
@@ -93,19 +95,22 @@ mod tests {
         ]));
         assert_eq!((said(serde_json::json!([])), said(serde_json::json!([{"id": "shop-weekly", "window": "weekly"}]))), (None, None));
         for text in ["", "Sign in first.", "{}", r#"{"command":{"data":{"groups":[]}}}"#] { assert_eq!(printed("agy", text), None, "{text}"); }
-        assert_eq!(printed("grok", "Weekly: 40% used"), None, "documented nowhere");
     }
 
     #[test]
-    fn what_grok_says_stays_its_own_words_and_only_in_the_form_that_is_known() {
-        let said = grok_says("Plan: Shopper\nWeekly limit: 7%\nNext reset: December 27, 09:30\n").unwrap();
-        assert_eq!((said.plan.as_deref(), said.words.as_str()), (Some("Shopper"), "Weekly limit: 7% · resets December 27, 09:30"));
-        assert_eq!(grok_says("Weekly limit: 7%\nMonthly limit: 12.5%\n").unwrap().words, "Weekly limit: 7% · Monthly limit: 12.5%");
-        assert_eq!(printed("grok", "Weekly limit: 7%\n"), None, "never a limit");
-        for not in ["", "Plan: Shopper\n", "Usage limits are managed by your team.\n", "Weekly limit: 7%\nSigned in as: ann@example.com\n", "Weekly limit: 7%\nHello\n",
-            "Weekly limit: 7% used\n", "Weekly limit: 107%\n", "Weekly limit: -7%\n", "Weekly limit: %\n", "Weekly limit: 7%\nWeekly limit: 8%\n", "Daily limit: 7%\n",
-            "Weekly limit: 7%\nNext reset: tomorrow\n", "Weekly limit: 7%\nNext reset: December 27, 09:30 for ann\n", "Plan: ann@example.com\nWeekly limit: 7%\n"] {
-            assert_eq!(grok_says(not), None, "{not}");
-        }
+    fn groks_answer_says_what_is_used_and_when_it_ends_on_the_clock_here() {
+        // 2026-12-23 12:00 in UTC, five hours earlier here
+        const NOW: i64 = 1798027200;
+        let said = |text: &str, now: i64| grok(text, now, |_| -5 * 3600).map(|all| all.into_iter().map(|l| (l.name, l.used_percent, l.resets_at.map(crate::rfc3339), l.reached)).collect::<Vec<_>>());
+        let of = |name: &str, used: f64, ends: Option<&str>| Some(vec![(name.to_string(), Some(used), ends.map(String::from), used == 100.0)]);
+        assert_eq!(crate::rfc3339(NOW), "2026-12-23T12:00:00Z");
+        assert_eq!(said("Plan: Shopper Plus\nWeekly limit: 7%\nNext reset: December 27, 09:30\n", NOW), of("week", 7.0, Some("2026-12-27T14:30:00Z")));
+        assert_eq!(said("Monthly limit: 100%\nNext reset: January 3, 00:05", NOW), of("month", 100.0, Some("2027-01-03T05:05:00Z")));
+        // just over, and it is the new year in UTC but not here
+        assert_eq!(said("Weekly limit: 7%\nNext reset: December 23, 06:00", NOW), of("week", 7.0, Some("2026-12-23T11:00:00Z")));
+        assert_eq!(said("Weekly limit: 7%\nNext reset: December 31, 23:00", NOW + 8 * 86400 + 14 * 3600), of("week", 7.0, Some("2027-01-01T04:00:00Z")));
+        // no end, or one that can't be read: the rest stands
+        for ends in ["", "Next reset: soon", "Next reset: Dezember 27, 09:30", "Next reset: December 27, 29:30"] { assert_eq!(said(&format!("Weekly limit: 0%\n{ends}"), NOW), of("week", 0.0, None), "{ends}"); }
+        for text in ["", "Sign in first.", "Usage: 7%", "Weekly limit left: 7%", "Weekly limit: 7", "Weekly limit: 700%", "Weekly limit: 7% left", "Weekly: 40% used", "Weekly limit: 7%\nUsage limits are managed by your team.", "Weekly limit: 7%\nMonthly limit: 8%"] { assert_eq!(said(text, NOW), None, "{text}"); }
     }
 }
