@@ -21,11 +21,13 @@ use crate::{App, Go, Hit, Overlay, grid};
 
 const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/// The terminal's blue is 2.2 to 1 on black: this one where blue is words or the spinner.
+const BLUE: Color = Color::Rgb(157, 184, 255);
 /// An agent's colour for its name and what stands with it. Blue, magenta and red as terminals have them are
 /// under 4.5 to 1 on a dark ground, so the same hues lighter; the mark keeps the terminal's own (mark_color).
 pub fn color(agent: &str) -> Color {
     match mallee::icons::of(agent).ansi {
-        4 => Color::Rgb(157, 184, 255),
+        4 => BLUE,
         5 => Color::Rgb(240, 160, 240),
         9 => Color::Rgb(255, 156, 156),
         n => Color::Indexed(n),
@@ -2070,7 +2072,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 // a command shows itself, as claude's tool line does; the status line says what it is doing
                 let (doing, command) = running(&t.text);
                 let (doing, command) = match command { Some(c) => (format!("$ {c}"), None), None => (doing, command) };
-                let mut spans = vec![Span::styled(format!("{SPINNING} "), Style::new().fg(Color::Blue)), Span::styled(doing, grey())];
+                let mut spans = vec![Span::styled(format!("{SPINNING} "), Style::new().fg(BLUE)), Span::styled(doing, grey())];
                 if let Some(at) = crate::types::seconds(&t.at) {
                     spans.push(Span::styled(format!("{SINCE}{at}"), dim()));
                 }
@@ -2206,7 +2208,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 out.push(Line::from(Span::raw(format!("{MINI}{r}"))));
             }
         } else {
-            out.push(Line::styled(SPINNING, Style::new().fg(Color::Blue)));
+            out.push(Line::styled(SPINNING, Style::new().fg(BLUE)));
         }
     }
     due.extend(subs.iter().filter(|s| open(s)));
@@ -2866,7 +2868,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         match &n.finding {
             Some(q) => (vec![key("/"), Span::from(q.clone())], vec![]),
             None => {
-                let mut l = vec![Span::styled("NORMAL", Style::new().fg(Color::Blue).bold()), word(&format!("  {}/{}", n.at.min(app.shown.len().saturating_sub(1)) + 1, app.shown.len()))];
+                let mut l = vec![Span::styled("NORMAL", Style::new().fg(BLUE).bold()), word(&format!("  {}/{}", n.at.min(app.shown.len().saturating_sub(1)) + 1, app.shown.len()))];
                 if n.anchor.is_some() {
                     l.push(word(&format!("  ·  {} chosen", n.chosen().1 - n.chosen().0 + 1)));
                 }
@@ -2879,7 +2881,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             }
         }
     } else if app.vim {
-        (vec![Span::styled(vim_mode(app).unwrap_or_default(), Style::new().fg(Color::Blue).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
+        (vec![Span::styled(vim_mode(app).unwrap_or_default(), Style::new().fg(BLUE).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
     } else if app.leader {
         (vec![key("ctrl-z"), word("  Projects & tools")], vec![])
     } else if app.overlay == Overlay::Timeline {
@@ -4459,10 +4461,10 @@ fn places_menu(app: &App, frame: &mut Frame) {
             let agent = wt.windows.iter().find(|x| x.kind == "agent").map(crate::places::Window::label).unwrap_or_default();
             let (state, sc) = match m.state(&wt.name, &mach) {
                 Some(("asks you", _)) => ("? asks you".to_string(), Color::Yellow),
-                Some(("working", _)) => (format!("{} working", spin()), Color::Blue),
+                Some(("working", _)) => (format!("{} working", spin()), BLUE),
                 Some(("done", _)) => ("✓ done".to_string(), Color::Green),
                 // (a machine away: what it did when last seen, not what it does)
-                _ if up && wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), Color::Blue),
+                _ if up && wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), BLUE),
                 _ => (String::new(), Color::DarkGray),
             };
             let mut line = vec![
@@ -5621,7 +5623,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                         body.push(Line::from(cut(&said, inner)));
                     }
                     if let Some(doing) = d.map(|d| d.doing.clone()).filter(|s| !s.is_empty()) {
-                        body.push(Line::styled(format!("{} {}", spin(), cut(&doing, inner.saturating_sub(2))), Style::new().fg(Color::Blue)));
+                        body.push(Line::styled(format!("{} {}", spin(), cut(&doing, inner.saturating_sub(2))), Style::new().fg(BLUE)));
                     }
                     if !r.up {
                         body.push(Line::styled(format!("{} does not answer: its agent may still run there", r.machine), Style::new().fg(Color::Red)));
@@ -6453,10 +6455,10 @@ fn recent(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) {
     hs.sort_by(|a, b| app.pinned.contains(&b.id).cmp(&app.pinned.contains(&a.id)).then(b.active.cmp(&a.active)));
     put(frame, x, y, w, Line::from(vec![Span::styled("Recent here", Style::new().bold()), Span::styled(format!("   {}", app.keys.hint("ctrl-z p", "every project")), HOME_META)]));
     for (i, h) in hs.into_iter().take(room).enumerate() {
-        let status = if h.running { "run".to_string() } else { age(&h.active) };
-        let n = (w as usize).saturating_sub(10);
+        let status = if h.running { "running".to_string() } else { age(&h.active) };
+        let n = (w as usize).saturating_sub(13);
         let row = y + 1 + i as u16;
-        put(frame, x, row, w, Line::from(vec![agent_mark(&h.agent), Span::raw(" "), Span::styled(sidebar_field(h.title(), n), grey()), Span::styled(format!("  {status:>4}"), HOME_META)]));
+        put(frame, x, row, w, Line::from(vec![agent_mark(&h.agent), Span::raw(" "), Span::styled(sidebar_field(h.title(), n), grey()), Span::styled(format!("  {status:>7}"), HOME_META)]));
         app.recent.borrow_mut().push(h.id.clone());
         hit(app, x, row, w, 1, Hit::RecentThread(i));
     }
