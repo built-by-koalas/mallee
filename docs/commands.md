@@ -173,6 +173,7 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
+| `mallee sub model <agent:model> <name>… \| --all \| --from <agent:model>` | Switch subs of that kind to the model; each keeps its conversation |
 | `mallee sub pass <from> <to> "<note>"` | Hand one's reply to another |
 | `mallee sub board [add \| give \| take \| done]` | Share tasks between you and your subs |
 

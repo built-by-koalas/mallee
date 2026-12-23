@@ -37,6 +37,9 @@ mallee sub answer <name> --ask <id> <n | words…>
                                           the id comes with the question
 mallee sub reply <name>                    answer a specific question using JSON on stdin
 mallee sub interrupt <name>                stop the current turn and leave the sub running
+mallee sub model <agent:model> <name…> | --all | --from <agent:model>
+                                          switch helpers of that kind to the model in place, each
+                                          keeping its conversation; one at work after its turn
 mallee sub board [add <task…> | give <n> <name> | take [n] | done <n> [result…]]
                                           share tasks with your subs in the sidebar
 mallee sub pass <from> <to> [note…]        hand one sub's last reply to another
@@ -66,6 +69,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "board" => board(&root, rest),
+        "model" => models(&root, rest),
         "rename" => {
             let [key, name] = rest else { return Err("mallee sub rename <name|id> <new-name>".into()) };
             println!("{}", rename(key, name)?);
@@ -419,6 +423,68 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
 fn subs(panes: &[mux::Pane], root: &str, all: bool) -> Vec<mux::Pane> {
     let (space, me) = (tmux::session(root), me());
     panes.iter().filter(|p| !p.parent.is_empty() && (all || (p.session == space && (me.is_empty() || p.parent == me)))).cloned().collect()
+}
+
+const MODEL_USE: &str = "mallee sub model <agent:model> <name…> | --all | --from <agent:model>";
+
+fn kind_and_model(w: &str) -> Result<(&str, &str), String> {
+    w.split_once(':').filter(|(a, m)| !a.is_empty() && !m.is_empty()).ok_or_else(|| MODEL_USE.into())
+}
+
+/// `mallee sub model`: many helpers put on one model, each by the switch it would get by itself (`switching`). A line each.
+fn models(root: &str, rest: &[String]) -> Result<(), String> {
+    let (to, who) = rest.split_first().ok_or(MODEL_USE)?;
+    let (agent, model) = kind_and_model(to)?;
+    let panes = mux::try_all_panes()?;
+    let me = me();
+    let picked: Vec<Result<mux::Pane, String>> = match who {
+        [all] if all == "--all" => subs(&panes, root, false).into_iter().map(Ok).collect(),
+        [from, of] if from == "--from" => {
+            let (a, m) = kind_and_model(of)?;
+            subs(&panes, root, false).into_iter().filter(|p| p.agent == a && same_model(a, m, &p.model)).map(Ok).collect()
+        }
+        [_, ..] if !who.iter().any(|w| w.starts_with('-')) => {
+            // an agent changes only its own helpers; a person any that is named
+            let lead = panes.iter().any(|q| q.id == me && !q.agent.is_empty());
+            who.iter().map(|name| match names::resolve(&panes, name) {
+                Ok(p) if lead && p.parent != me => Err(format!("{name}: not changed: it isn't a helper of yours")),
+                Ok(p) => Ok(p.clone()),
+                Err(e) => Err(format!("{name}: not changed: {e}")),
+            }).collect()
+        }
+        _ => return Err(MODEL_USE.into()),
+    };
+    if picked.is_empty() { println!("no helper to change here (mallee sub list says which there are)"); }
+    for p in picked {
+        match p {
+            Ok(p) => println!("{}: {}", p.name, switch_model(&p, agent, model)),
+            Err(line) => println!("{line}"),
+        }
+    }
+    Ok(())
+}
+
+/// One helper switched, and what came of it.
+pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> String {
+    use crate::switching::{self, At, Switch};
+    let not = |why: String| format!("not changed: {}", why.strip_prefix("Not switched: ").unwrap_or(&why));
+    if p.agent != agent { return not(format!("it is {}, and this command keeps the kind of agent", p.agent)); }
+    let id = match session_id() { Ok(id) => id, Err(e) => return not(e) };
+    let switch = Switch { id, pid: 0, conv: crate::koala::Target::of(p).conv, model: model.into(), effort: String::new(),
+        was: (p.model.clone(), p.effort.clone()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new() };
+    let job = match switching::choose(&p.id, switch) {
+        Ok(Some(job)) => job,
+        Ok(None) => return "after this turn".into(),
+        Err(why) => return not(why.to_string()),
+    };
+    match job.run_said() {
+        Err(why) => not(why),
+        Ok(Some(_)) => "changed".into(),
+        Ok(None) if matches!(switching::read(&p.id), Ok(Some(s)) if s.at == At::Waits) => "after this turn".into(),
+        // typed, and it asks something that isn't claude's one question: that is the person's
+        Ok(None) if asks::may_ask(agent, &mux::capture(&p.id)) => not("it asks something now; look in its terminal".into()),
+        Ok(None) => "changed".into(),
+    }
 }
 
 /// IDs and names work from any checkout, including koala's own folder.
