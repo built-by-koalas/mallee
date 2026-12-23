@@ -3252,8 +3252,12 @@ pub enum PanelShows { Nothing, Choice, #[default] All }
 
 pub const PANEL_LOW: &str = "The window is too small for this. Esc goes back.";
 
-/// The panel's place: the row its frame begins on, how many rows it has inside, and the person's own words under it.
-struct PanelAt { top: u16, inner: u16, words: Vec<String> }
+/// The panel's place: the row its frame begins on, how many rows it has inside, the row of the person's own words under it, and
+/// those. `floats`: a box in the middle, the conversation behind it.
+struct PanelAt { top: u16, inner: u16, under: u16, floats: bool, words: Vec<String> }
+
+/// How wide what is in that box is, without its frame.
+const PANEL_WIDE: u16 = 92;
 
 /// `base`: the last row of the message box. Every row inside is counted whether it says something now or not: nothing moves
 /// as the choice does.
@@ -3270,14 +3274,17 @@ fn panel_at(app: &App, base: u16, w: u16, height: u16) -> PanelAt {
     let room = (base + 1).saturating_sub(under + 2);
     let head = if room >= 8 + grid::RULE + 1 { grid::RULE + 1 } else { 0 };
     let inner = if app.input.text.is_empty() { rows } else { rows.max(14) }.min(room - head);
-    PanelAt { top: (base + 1).saturating_sub(under + inner + 2), inner, words }
+    let (under, top) = ((base + 1).saturating_sub(under), (base + 1).saturating_sub(under + inner + 2));
+    // (with rows to spare too: else it stands on the words)
+    let floats = w >= PANEL_WIDE + 28 && top >= head + 4;
+    PanelAt { top: if floats { head.max(top / 2) } else { top }, inner, under, floats, words }
 }
 
 /// The switch in a frame over the message box: the search field, then agent, model and effort each in a row, what Enter does,
 /// and what can be done with the conversation. What runs now is underlined, what is in hand is filled. Typed, everything that
 /// is found. The person's own words stay under it. Gives the row it begins on.
 fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
-    let PanelAt { top, inner, words } = panel_at(app, base, w, frame.area().height);
+    let PanelAt { top, inner, under, floats, words } = panel_at(app, base, w, frame.area().height);
     // the frame stands in line with the text round it, as the person's words under it do. A narrow window has no columns to give for
     // it: there it stands on the window's edges, and what is in it has the text's own
     let (text, wide) = (x, w);
@@ -3290,7 +3297,11 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
         hit(app, x, base, w, 1, Hit::Back);
         return base;
     }
-    clear_menu(app, frame, x, top, w, base + 1);
+    clear_menu(app, frame, x, under, w, base + 1);
+    let left = x.saturating_sub(2);
+    let ground = Rect::new(left, under, w + 4, base + 2 - under).intersection(frame.area());
+    let (x, w) = if floats { (x + (w - PANEL_WIDE) / 2, PANEL_WIDE) } else { (x, w) };
+    clear_menu(app, frame, x, top, w, top + inner + 1);
     let left = x.saturating_sub(2);
     let outer = Rect::new(left, top, (w + 4).min(frame.area().width.saturating_sub(left)), inner + 2);
     // (a ground of its own: these inks are made for a dark one)
@@ -3301,10 +3312,8 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
         put(frame, outer.right() - len - 2, top, len, Line::styled(esc, HOME_META));
         hit(app, outer.right() - len - 2, top, len, 1, Hit::Back);
     }
-    let under = outer.bottom();
-    let ground = Rect::new(left, under, outer.width, base + 2 - under).intersection(frame.area());
     frame.render_widget(Block::default().style(HOME_TEXT.bg(YOURS)), ground);
-    hit(app, left, under, outer.width, base + 1 - under, Hit::Back);
+    hit(app, ground.x, under, ground.width, base + 1 - under, Hit::Back);
     let you = Span::styled(format!("{:<1$}", "❯", GUTTER), home_key().bold());
     if words.is_empty() { put(frame, text, under, wide, Line::from(vec![you, Span::styled(format!("Message {}…", app.agent_name()), HOME_META)])); }
     else {
@@ -5792,8 +5801,11 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let py = bottom.saturating_sub(n + u16::from(!editing));
     let top = py.saturating_sub(if editing { gap + chips } else { 1 + chips });
     let mut end = if inline { bottom } else { top };
-    // (the conversation ends over the panel, which is as high as it is)
-    if app.overlay == Overlay::Ribbon { end = panel_at(app, py + n.max(1) - 1, cw, full.height).top; }
+    // (the conversation ends over the panel, which is as high as it is, or goes on behind it)
+    if app.overlay == Overlay::Ribbon {
+        let at = panel_at(app, py + n.max(1) - 1, cw, full.height);
+        end = if at.floats { at.under } else { at.top };
+    }
     let mut picker = end.saturating_sub(options + u16::from(options > 1));
     let suggestions = inline && (!menu.is_empty() || matches!(app.overlay, Overlay::Split(_)));
     if modes {
