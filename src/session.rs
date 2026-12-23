@@ -610,7 +610,9 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
     };
     // Stopped while words steered into the turn waited for it, it says so as it says a reply. So only all of it counts, from its
     // first column to the prompt. Not "Model interrupted to submit steer instructions.": there it goes on by itself.
-    // ponytail: a reply that is one of these and nothing else reads as a stop: what waits stays
+    // Only its line about terminals in the background can stand between, right above the prompt.
+    // ponytail: a reply that is one of these and nothing else reads as a stop: what waits stays. Not seen as one: cut off at the
+    // top of a small window, or with a subagent's "! Approval needed in …", a banner or queued messages between
     let notice = |said: &str| ["Interrupted.", "Interrupted. Send a follow-up to continue."].contains(&said);
     let (mut prompt, mut under) = (false, String::new());
     for (whole, line) in screen.lines().rev().map(|l| (l, l.trim())).filter(|(_, l)| !l.is_empty()).take(14) {
@@ -625,7 +627,7 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
             return (true, false);
         } else if prompt && line.starts_with(['•', '■']) {
             break;
-        } else if prompt && !line.chars().all(|c| c == '─') {
+        } else if prompt && !line.chars().all(|c| c == '─') && !(under.is_empty() && jobs_told(line).is_some()) {
             under = format!("{line} {under}");
         }
     }
@@ -703,11 +705,14 @@ pub(crate) fn asks_but_works(agent: &str, screen: &str) -> bool {
 }
 
 fn background_jobs(screen: &str) -> usize {
-    screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(8).find_map(|l| {
-        let (n, rest) = l.split_once(' ')?;
-        (rest.starts_with("background terminal running") || rest.starts_with("background terminals running"))
-            .then(|| n.parse().ok()).flatten()
-    }).unwrap_or(0)
+    screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(8).find_map(jobs_told).unwrap_or(0)
+}
+
+/// How many terminals codex runs in the background, where this line of its own says so.
+fn jobs_told(line: &str) -> Option<usize> {
+    let (n, rest) = line.split_once(' ')?;
+    if !rest.starts_with("background terminal running") && !rest.starts_with("background terminals running") { return None; }
+    n.parse().ok()
 }
 
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
@@ -4203,6 +4208,14 @@ mod tests {
             assert!(s.stopped.is_some() && !s.busy && !s.rested, "{line}");
         }
         assert_eq!(codex_status("› run\n────\n• Interrupted.\n────\n› next prompt\n"), (false, true));
+        // with terminals in the background: their line right above the prompt, cut off in a narrow window
+        for jobs in ["1 background terminal running · /ps to view · /stop to close", "2 background terminals running · /ps to view · /stop to close", "1 background terminal running"] {
+            for line in ["• Interrupted.", "• Interrupted. Send a follow-up to\n  continue."] {
+                assert_eq!(codex_status(&format!("› run\n{line}\n\n  {jobs}\n\n› next prompt\n")), (false, true), "{line} {jobs}");
+            }
+            assert_eq!(codex_status(&format!("› run\n• Interrupted.\n\n  The shop closed.\n\n  {jobs}\n\n› next prompt\n")), (false, false), "{jobs}");
+            assert_eq!(codex_status(&format!("› run\n• Interrupted.\n  {jobs}\n  They water the plants.\n\n› next prompt\n")), (false, false), "{jobs}");
+        }
         // it goes on by itself; a reply, a file or a command's output that only holds the words
         for other in ["• Model interrupted to submit steer instructions.", "• Interrupted. Send a mail to the shop?", "• Interrupted.\n\n  The shop closed at noon.",
             "• Interrupted. Send a follow-up to continue.\n  That is what it says.", "• It said:\n  • Interrupted.", "• Ran cat notes\n  └ • Interrupted.",
