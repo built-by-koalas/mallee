@@ -142,10 +142,14 @@ export function rowDetail(row: UsageUsed): string {
   return parts.join(" · ");
 }
 
-export function withoutText(ids: readonly string[] | undefined): string | undefined {
-  if (!ids || ids.length === 0) return undefined;
-  const names = ids.map((id) => (id === "" ? "unnamed replies" : id));
-  return `Without ${names.join(", ")}: no price known.`;
+export function withoutText(ids: readonly string[] | undefined, noModel?: number): string | undefined {
+  const parts: string[] = [];
+  const named = ids?.filter((id) => id !== "") ?? [];
+  if (named.length > 0) parts.push(`Without ${named.join(", ")}: no price known.`);
+  if (noModel !== undefined && noModel > 0) {
+    parts.push(noModel === 1 ? "Without 1 request that names no model." : `Without ${noModel} requests that name no model.`);
+  }
+  return parts.length > 0 ? parts.join(" ") : undefined;
 }
 
 export function ownCostText(costs: readonly UsageCost[] | undefined): string | undefined {

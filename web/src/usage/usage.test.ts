@@ -76,7 +76,11 @@ test("totals, labels, prices date and footers match approved strings", () => {
   assert.equal(fmtDayLabel("2026-12-22", now), "Tue 22 Dec");
   assert.equal(fmtPricesDate("2026-12-23"), "23 Dec");
   assert.equal(withoutText(["GLM 6"]), "Without GLM 6: no price known.");
-  assert.equal(withoutText([""]), "Without unnamed replies: no price known.");
+  assert.equal(withoutText(undefined, 1), "Without 1 request that names no model.");
+  assert.equal(withoutText([], 3), "Without 3 requests that name no model.");
+  assert.equal(withoutText(["GLM 6"], 3), "Without GLM 6: no price known. Without 3 requests that name no model.");
+  assert.equal(withoutText([""]), undefined);
+  assert.equal(withoutText([], 0), undefined);
   assert.equal(withoutText([]), undefined);
   assert.equal(ownCostText([{ from: "opencode", usd: 6.62, replies: 4 }, { from: "pi", usd: 2.1, replies: 2 }]), "opencode $6.62, pi $2.10");
   assert.deepEqual(

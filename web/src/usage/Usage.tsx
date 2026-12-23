@@ -212,7 +212,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const rows = data?.used ?? [];
   const totals = totalTokens(rows);
   const pricesDate = fmtPricesDate(data?.prices_of);
-  const without = withoutText(data?.no_price_for);
+  const without = withoutText(data?.no_price_for, data?.no_model);
   const own = ownCostText(data?.own_cost);
   const byTitle = BY_OPTIONS.find((o) => o.value === by)?.label ?? "Agent";
   const status = data ? usageStatusText(counted30, data.as_of, now) : "";

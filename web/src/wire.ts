@@ -489,10 +489,16 @@ export interface UsageUsed {
   replies: number;
   at_api_rates?: number;
   no_price_for?: string[];
+  /** Requests without a model name (left out of `at_api_rates`). */
+  no_model?: number;
   cost?: UsageCost;
   from?: string;
 }
-export interface UsageNotCounted { machine: string; why: string }
+export interface UsageNotCounted {
+  /** Another computer, or an agent whose files here couldn't be read. */
+  machine: string;
+  why: string;
+}
 export interface UsageAnswer {
   as_of: string;
   days: number;
@@ -501,6 +507,8 @@ export interface UsageAnswer {
   agents: UsageAgent[];
   at_api_rates?: number;
   no_price_for?: string[];
+  /** Requests without a model name (left out of `at_api_rates`). */
+  no_model?: number;
   prices_of?: string;
   own_cost?: UsageCost[];
   used: UsageUsed[];
