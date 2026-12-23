@@ -89,10 +89,17 @@ class Shell:
         until("the shell takes nothing any more", lambda: "still 42" in screen(self.m, self.pane), 10)
 
 
+def stops(m: Mallee) -> tuple[int, str]:
+    said = subprocess.run([tui_terminal.BIN, "stop"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print("      says:", said.returncode, said.stdout, flush=True)
+    return said.returncode, said.stdout
+
+
 def ends(m: Mallee, s: Shell, way: str) -> None:
+    """`stops`, where it is the command: that all went as it should."""
     if way == "command":
-        said = subprocess.run([tui_terminal.BIN, "stop"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        print("      says:", said.returncode, said.stdout, flush=True)   # (what it left standing is looked at first)
+        code, said = stops(m)
+        assert code == 0, f"mallee stop returned {code}: {said}"
         return
     if way == "row":
         t = Terminal(m.home, cwd=m.repo)
@@ -206,7 +213,8 @@ def script(browser: Browser, m: Mallee, session: str) -> None:
 
 
 def left(browser: Browser, m: Mallee, session: str) -> None:
-    """The agent ended by itself and nobody said so, as codex; the person runs something else there. `mallee stop` leaves that alone."""
+    """The agent ended by itself and nobody said so, as codex; the person runs something else there. `mallee stop` leaves that alone, and what the
+    agent had started; it says that it has ended, and the shell is no thread's any more."""
     m.agent("Count the pears")
     switching(m, "claude")
     s = Shell(m, session, "claude", WORDS)
@@ -216,11 +224,15 @@ def left(browser: Browser, m: Mallee, session: str) -> None:
     front = m.home / "front"
     typed_there(m, s.pane, f"bash -c 'echo $$ > {front}; exec sleep 985'")
     until("the other program never began", lambda: front.exists() and front.read_text().strip())
-    ends(m, s, "command")
+    code, said = stops(m)
     time.sleep(4)
     s.stays("after mallee stop")
     assert runs(front.read_text().strip()), "what the person runs there was ended"
-    print("      what the person runs there goes on", flush=True)
+    assert runs(s.its), "what claude had started was ended"
+    print("      what the person runs there, and what claude had started, goes on", flush=True)
+    assert code == 0, f"mallee stop returned {code}: {said}"
+    # (in a session of mallee's name the shell counted as no agent's before that)
+    if session == "work": assert "claude has already ended. Your shell stays open." in said, said
     s.let_go()
 
 
