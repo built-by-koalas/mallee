@@ -734,6 +734,8 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                 let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;
                 // refusing is always open; for all else, what it lets run is known whole
                 let refuses = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["deny"].clone()]));
+                // (its Start asks this for itself: `open::Home::reply_plan`)
+                if shown["plan"] == true && !refuses && matches!(&reply, crate::asks::Reply::Choices(_)) && let Some((plan, text, _)) = s.phone_plan() { plan.may_start(&text)?; }
                 // an edit taller than its window, by the change that was shown whole, and only for this once
                 if !p["question"]["change"].is_null() && p["question"]["change"] != shown["change"] { return Err(Refusal::Changed); }
                 let once = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["once"].clone()]));

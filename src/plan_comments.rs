@@ -43,6 +43,7 @@ pub(super) fn app() -> (App, mpsc::Sender<Msg>) {
     let mut app = App::new(session, Default::default(), Default::default(), Default::default(), machines, projects);
     gives_plan(&mut app, 1);
     *app.plan_lines.borrow_mut() = vec!["Step one".into(), "Step two".into()];
+    *app.plan_drawn.borrow_mut() = app.session.plan_and_text();
     (app, tx)
 }
 

@@ -1125,6 +1125,8 @@ struct App {
     plan_scroll: std::cell::Cell<usize>,
     /// the plan's lines as drawn, and the one picked to comment on (with the plan's version)
     plan_lines: std::cell::RefCell<Vec<String>>,
+    /// the plan over its Start as it was drawn last, and its words
+    plan_drawn: std::cell::RefCell<Option<(mallee::plan::Plan, String)>>,
     memory_drawn: std::cell::RefCell<(PathBuf, Vec<(bool, memory::Fact)>)>,
     plan_line: Option<((u64, String), String)>,
     /// the line a comment on its way is on, picked again when it is not delivered
@@ -1338,6 +1340,7 @@ impl App {
             plan_closed: None,
             plan_scroll: std::cell::Cell::new(0),
             plan_lines: Default::default(),
+            plan_drawn: Default::default(),
             memory_drawn: Default::default(),
             plan_line: None,
             plan_sent: None,
@@ -7045,7 +7048,8 @@ impl App {
             // what you were writing kept, and the line it comments on
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
                 (self.plan_sent, self.plan_words) = (None, None);
-                match self.session.reply_plan(Reply::Start) {
+                let drawn = self.plan_drawn.borrow().clone();
+                match drawn.ok_or_else(|| mallee::plan::CHANGED.to_string()).and_then(|drawn| self.session.start_plan(&drawn)) {
                     Ok(()) => self.wave_next = true,
                     Err(why) => self.session.note = why,
                 }
