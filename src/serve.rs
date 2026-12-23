@@ -330,7 +330,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
             }
             if s.sessions && let Msg::Agents(list) = &msg {
                 let host = home.as_ref().map_or("this computer", |h| h.host.as_str());
-                say(&mut out, &json!({"event":"agents", "agents":told_agents(list, host)}))?;
+                say(&mut out, &json!({"event":"agents", "agents":catalog_agents(list, host, &s.recent)}))?;
             }
             if matches!(msg, Msg::Request(_)) {
                 next = Some(msg);
@@ -456,6 +456,30 @@ pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Resul
         _ => return Err(format!("no koala method {method}").into()),
     }
     Ok(json!(true))
+}
+
+/// The agents as the browser's `agents` event tells them: enriched with `models::catalog`
+/// (per agent `usable`, `why`, `until`, `switches`, `more`; per model `rule`, `usable`, `why`,
+/// `until`, `efforts`), keeping `AgentInfo`'s existing fields and `missing` for uninstalled ones.
+pub(crate) fn catalog_agents(agents: &[agents::AgentInfo], machine: &str, recent: &[(String, String)]) -> Value {
+    let entries = match crate::models::load() {
+        Ok(rules) => crate::models::catalog(agents, &rules, recent),
+        Err(why) => {
+            let mut entries = crate::models::catalog(agents, &[], recent);
+            for a in &mut entries {
+                a.usable = false;
+                a.why = Some(why.clone());
+                for m in &mut a.models {
+                    m.usable = false;
+                    m.why = why.clone();
+                }
+            }
+            entries
+        }
+    };
+    let mut told = json!(entries);
+    say_missing(&mut told, machine);
+    told
 }
 
 /// The agents as a phone is told them: one that isn't there says so, and where.
@@ -1264,5 +1288,88 @@ mod tests {
         tmux(&["kill-server"]);
         assert!(said.is_ok() && s.pending.is_none());
         assert_eq!(why.as_deref(), Some(mux::STILL_STARTING));
+    }
+
+    #[test]
+    fn catalog_agents_carries_catalog_fields_and_keeps_models_toml_errors() {
+        if std::env::var_os("MALLEE_SERVE_CATALOG_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(
+                cfg.join("models.toml"),
+                "\"claude:fable\" = \"never\"\n\"claude:opus\" = \"first choice for shop code\"\n",
+            )
+            .unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "serve::tests::catalog_agents_carries_catalog_fields_and_keeps_models_toml_errors", "--nocapture"])
+                .env("MALLEE_SERVE_CATALOG_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let list = [
+            agents::AgentInfo {
+                name: "claude".into(),
+                installed: true,
+                efforts: vec!["low".into(), "high".into()],
+                models: vec![
+                    agents::Model { id: "opus".into(), label: "Opus".into(), ..Default::default() },
+                    agents::Model { id: "fable".into(), label: "Fable".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            },
+            agents::AgentInfo {
+                name: "agy".into(),
+                installed: true,
+                efforts: vec!["low".into(), "high".into()],
+                models: vec![
+                    agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
+                    agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            },
+            agents::AgentInfo { name: "pi".into(), installed: false, ..Default::default() },
+        ];
+        let told = catalog_agents(&list, "shop-box", &[]);
+        let claude = &told[0];
+        assert_eq!(claude["name"], "claude");
+        assert_eq!(claude["installed"], true);
+        assert_eq!(claude["efforts"], json!(["low", "high"]));
+        assert_eq!(claude["usable"], true);
+        assert_eq!(claude["switches"], "typed");
+        assert_eq!(claude["more"], 0);
+        assert!(claude.get("why").is_none());
+        assert!(claude.get("until").is_none());
+        assert_eq!(claude["models"][0]["id"], "opus");
+        assert_eq!(claude["models"][0]["rule"], "first choice for shop code");
+        assert_eq!(claude["models"][0]["usable"], true);
+        assert_eq!(claude["models"][1]["id"], "fable");
+        assert_eq!(claude["models"][1]["rule"], "never");
+        assert_eq!(claude["models"][1]["usable"], false);
+        assert_eq!(claude["models"][1]["why"], "your rule: never");
+        let agy = &told[1];
+        assert_eq!(agy["switches"], "restart");
+        assert_eq!(agy["models"][0]["id"], "gemini-4-carbon");
+        assert_eq!(agy["models"][0]["efforts"], json!(["low", "high"]));
+        let pi = &told[2];
+        assert_eq!(pi["usable"], false);
+        assert_eq!(pi["why"], "not installed");
+        assert_eq!(pi["missing"], "Not installed on shop-box");
+        // Broken models.toml marks every agent and model unusable with its error instead of ignoring rules.
+        let cfg = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("mallee/models.toml");
+        std::fs::write(&cfg, "bad = [\n").unwrap();
+        let broken = catalog_agents(&list, "shop-box", &[]);
+        for a in broken.as_array().unwrap() {
+            assert_eq!(a["usable"], false);
+            assert!(a["why"].as_str().is_some_and(|w| w.contains("models.toml")));
+            for m in a["models"].as_array().unwrap() {
+                assert_eq!(m["usable"], false);
+                assert!(m["why"].as_str().is_some_and(|w| w.contains("models.toml")));
+            }
+        }
     }
 }
