@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -355,7 +355,7 @@ class Host {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
       this.after(this.kind === "slow" ? 2500 : 60, () => this.tell(thread));
     }
-    await new Promise((done) => setTimeout(done, method === "start" ? 1200 : 40));
+    await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);
     return (result === undefined ? { error: "The connection was lost on the way.", code: "maybe" } : { result }) as Told<M>;
   }

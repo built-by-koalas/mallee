@@ -27,6 +27,10 @@ export interface Shown {
   route: Route;
   /** Those of this computer, also without a thread. */
   projects: readonly string[];
+  /** Those of them that came after the list was drawn: they stand below all of it. */
+  late: readonly string[];
+  /** The list can be drawn. */
+  listed: boolean;
   now: number;
 }
 
@@ -40,7 +44,7 @@ export interface Does {
   open(thread: ThreadId, take: boolean): void;
 }
 
-export function App({ world, status, route, projects, now, does }: Shown & { does: Does }) {
+export function App({ world, status, route, projects, late, listed, now, does }: Shown & { does: Does }) {
   const [adds, setAdds] = useState(false);
   if (status.at === "key") {
     const terminal = terminalSteps(resolveOs(world.os));
@@ -67,7 +71,7 @@ export function App({ world, status, route, projects, now, does }: Shown & { doe
       <Live.Provider value={up}>
       <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Sidebar threads={world.threads} projects={projects} open={open?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
+        <Sidebar threads={listed ? world.threads : undefined} projects={projects} late={late} open={open?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : ""} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />

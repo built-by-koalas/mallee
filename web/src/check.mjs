@@ -23,6 +23,15 @@ const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
 const project = (p) => p.getByLabel("Project").evaluate((e) => e.selectedOptions[0].textContent);
 
+/** How far the end of the thread is, seen from outside: not by the column, as the page itself reckons. The rest of a glide
+ *  doesn't count, but one that lasts is as bad as a wrong place. */
+const fromEnd = (p) => p.evaluate(() => {
+  const s = document.querySelector(".log .scroll");
+  const column = s.querySelector(".column");
+  if (column.getAnimations().some((a) => a.effect.getTiming().duration > 300)) return 9999;
+  return Math.max(0, Math.floor(s.scrollHeight - new DOMMatrix(getComputedStyle(column).transform).m42 - s.scrollTop - s.clientHeight));
+});
+
 /** At the end of a long thread, six lines in the message box. `more`: the thread grows with a key, before a scroll is
  *  heard of. `far`: how far its end is, and how many buttons lead there. */
 async function manyLines() {
@@ -37,11 +46,7 @@ async function manyLines() {
     words.value = text ?? `${words.value}x`;
     words.dispatchEvent(new Event("input", { bubbles: true }));
   }, text);
-  const far = () => p.evaluate(() => {
-    const s = document.querySelector(".log .scroll");
-    // (by the column: scrollHeight counts the rest of a glide too, on a slow computer)
-    return [Math.max(0, Math.floor(s.querySelector(".column").clientHeight - s.scrollTop - s.clientHeight)), document.querySelectorAll("button.end").length];
-  });
+  const far = async () => [await fromEnd(p), await p.locator("button.end").count()];
   return Object.assign(p, { more, far });
 }
 
@@ -330,7 +335,7 @@ const rules = {
       return { ...out, words };
     });
     assert.ok(got.words > 390 && got.back === 0 && got.hidden === 0, JSON.stringify(got));
-    console.log("      ", JSON.stringify(got));
+    console.log("      ", JSON.stringify(got), got.frames < 150 ? "(too few frames: evenness and jumps NOT judged)" : "");
     // (a computer that draws seldom draws more at once, and further on)
     assert.ok((got.most <= 16 && got.jump < 60) || got.frames < 150, JSON.stringify(got));
   },
@@ -389,11 +394,11 @@ const rules = {
     await p.locator("[data-writing]").waitFor();
     const latest = p.getByRole("button", { name: /To the latest/ });
     await latest.click();
-    const gap = () => p.evaluate(() => { const s = document.querySelector(".log .scroll"); return s.querySelector(".column").clientHeight - s.scrollTop - s.clientHeight; });
     assert.equal(await p.evaluate(() => document.activeElement.className), "scroll", "the button's keyboard");
     for (let i = 0; i < 8; i++) {
       await p.waitForTimeout(200);
-      assert.ok(await gap() < 60 && await latest.count() === 0, `${await gap()} from the end`);
+      const gap = await fromEnd(p);
+      assert.ok(gap < 60 && await latest.count() === 0, `${gap} from the end`);
     }
     await p.locator(".log .scroll").hover();
     await p.mouse.wheel(0, -120);
@@ -473,6 +478,52 @@ const rules = {
       }, text);
       await p.waitForTimeout(400);
       assert.deepEqual(await p.far(), [0, 0]);
+    }
+  },
+  async "a press on a thread while the folders are still to come opens that thread"() {
+    for (const kind of ["shop", "folders"]) {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+      await p.goto(`${AT}/?sample=${kind}`, { waitUntil: "commit" });
+      const at = await p.locator(".side a", { hasText: "Dress the window" }).boundingBox();
+      await p.mouse.move(at.x + 60, at.y + at.height / 2);
+      await p.mouse.down();
+      await p.locator(".side h3", { hasText: "bakery" }).waitFor();
+      await p.waitForTimeout(300);
+      await p.mouse.up();
+      await p.waitForTimeout(100);
+      assert.equal(new URL(p.url()).pathname, "/t/window", kind);
+      await p.close();
+    }
+  },
+  async "nothing in the list that can be pressed moves as the folders come, in time or late"() {
+    for (const [kind, late] of [["shop", false], ["folders", true]]) {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+      await p.addInitScript(() => {
+        window.list = { moved: [], first: undefined, folders: undefined };
+        const tops = new Map();
+        const look = () => {
+          const { list } = window;
+          const rows = [...document.querySelectorAll(".side .list a, .side .list button")];
+          if (rows.length > 0) list.first ??= performance.now();
+          if ([...document.querySelectorAll(".side h3")].some((e) => e.textContent === "bakery")) list.folders ??= performance.now();
+          for (const row of rows) {
+            // (where it belongs: a new one comes in with a small move of its own)
+            let top = 0;
+            for (let e = row; e; e = e.offsetParent) top += e.offsetTop;
+            if (tops.has(row) && tops.get(row) !== top) list.moved.push(`${row.textContent}: ${tops.get(row)} to ${top}`);
+            tops.set(row, top);
+          }
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      });
+      await p.goto(`${AT}/?sample=${kind}`);
+      await p.locator(".side h3", { hasText: "bakery" }).waitFor();
+      await p.waitForTimeout(400);
+      const { moved, first, folders } = await p.evaluate(() => window.list);
+      assert.deepEqual(moved, [], kind);
+      assert.equal(folders - first > 300, late, `${kind}: rows ${first}, folders ${folders}`);
+      await p.close();
     }
   },
   async "who scrolls up from the end isn't taken back, also where something is drawn before that is heard"() {
