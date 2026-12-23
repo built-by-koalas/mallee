@@ -9789,6 +9789,37 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_stands_whole_on_both_sides_of_each_width_where_its_place_changes() {
+        crate::plan_comments::alone("tests::the_panel_stands_whole_on_both_sides_of_each_width_where_its_place_changes", || {
+            use ratatui::{Terminal, backend::TestBackend, crossterm::event::{KeyCode, KeyEvent, KeyModifiers}};
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.left = false;
+            app.input.set("keep this message");
+            app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+            // (the longest row there is, with its key)
+            app.input.set("right sidebar");
+            app.filter_changed();
+            let mut under = Vec::new();
+            // on the window's edges, in line with the text, and from 124 on a box of 96 in the middle
+            for (cols, left, right) in [(61, 0, 60), (62, 2, 59), (123, 2, 120), (124, 14, 109), (125, 14, 109)] {
+                let mut t = Terminal::new(TestBackend::new(cols, 40)).unwrap();
+                t.draw(|f| super::view::draw(&mut app, f)).unwrap();
+                let screen = t.backend().buffer();
+                let rows: Vec<String> = (0..40).map(|y| (0..cols).map(|x| screen[(x, y)].symbol()).collect()).collect();
+                let all = rows.join("\n");
+                let row = |with: &str| rows.iter().position(|r| r.contains(with)).unwrap_or_else(|| panic!("{cols}: no {with:?}\n{all}")) as u16;
+                for y in [row("right sidebar"), row("Files, Changes, Review, Notes ")] {
+                    assert_eq!((screen[(left, y)].symbol(), screen[(right, y)].symbol()), ("│", "│"), "{cols}\n{all}");
+                }
+                let y = row("keep this message");
+                assert_eq!(screen[(2, y)].symbol(), "❯", "{cols}\n{all}");
+                under.push(y);
+            }
+            assert!(under.iter().all(|y| *y == under[0]), "the person's words jump: {under:?}");
+        });
+    }
+
+    #[test]
     fn ctrl_p_opens_the_switch_over_a_message_and_says_what_enter_does() {
         crate::plan_comments::alone("tests::ctrl_p_opens_the_switch_over_a_message_and_says_what_enter_does", || {
             use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

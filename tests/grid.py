@@ -295,7 +295,7 @@ def check(shot: Shot) -> None:
         end = next(y for y in range(last, RULE, -1) if "╰" in shot.words(y, left, cols))
         l, r = shot.words(end).index("╰", left), shot.words(end).rindex("╯")
         if cols - left - 2 * MARGIN >= 120:   # as the approved picture has it: a box in the middle, the conversation behind it
-            shot.want(r - l == 95 and abs((l - left) - (cols - 1 - r)) <= 1, f"the panel's box not in the middle: {l} to {r}", end)
+            shot.want(end < last - 4 and r - l == 95 and abs((l - left) - (cols - 1 - r)) <= 1, f"the panel's box not in the middle: {l} to {r}", end)
         else:
             shot.want((l, r, end) == (left + MARGIN, cols - MARGIN - 1, last - 4), "the panel's frame not in line with the text, or not right on the person's words", end)
         shot.want(shot.grid[last - 3][left + MARGIN] == "❯", "the person's words not where the message box has them", last - 3)

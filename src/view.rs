@@ -3286,9 +3286,9 @@ fn panel_at(app: &App, base: u16, w: u16, height: u16) -> PanelAt {
 fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     let PanelAt { top, inner, under, floats, words } = panel_at(app, base, w, frame.area().height);
     // the frame stands in line with the text round it, as the person's words under it do. A narrow window has no columns to give for
-    // it: there it stands on the window's edges, and what is in it has the text's own
+    // it: there it stands on the window's edges, and what is in it has the text's own (54 columns are the longest row's, with its key)
     let (text, wide) = (x, w);
-    let (x, w) = if w < 56 { (x, w) } else { (x + 2, w - 4) };
+    let (x, w) = if w < 58 { (x, w) } else { (x + 2, w - 4) };
     // (and the keys reach no more than what stands there)
     app.panel_shows.set(if inner < 5 || w < 12 { PanelShows::Nothing } else if inner < 8 { PanelShows::Choice } else { PanelShows::All });
     if app.panel_shows.get() == PanelShows::Nothing {
