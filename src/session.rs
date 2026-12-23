@@ -3315,6 +3315,8 @@ impl Session {
                 // (its own one is closed below, and a turn, or one that waits for an answer, would be lost with it)
                 if self.working() { return self.note = format!("{} is at work: esc stops it, then switch its model", self.agent); }
                 if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
+                // (what is on its way would go to the one that is closed, and a second start would lose the first)
+                if self.sending() { return self.note = format!("{} is about to get your message or to start: switch its model after that", self.agent); }
                 if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
@@ -4396,6 +4398,12 @@ mod tests {
         s.state.asks = Some(types::Asks::default());
         s.switch_model("two", None);
         assert_eq!((s.note.as_str(), s.model.as_str()), ("Answer the question first, then switch the model", "one"));
+        // sent a moment ago: its agent isn't seen at work yet
+        s.state.asks = None;
+        s.pending = Some("add mul".into());
+        s.switch_model("two", None);
+        assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()),
+            ("agy is about to get your message or to start: switch its model after that", "one", true));
     }
 
     #[test]
