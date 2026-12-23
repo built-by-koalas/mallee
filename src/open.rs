@@ -379,9 +379,42 @@ impl Home {
                 return self.pass(&machine, method, json!({}), id).err().map(Err);
             }
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
+            "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
+    }
+
+    /// A waiting or failed switch put away, or one of two agents kept after one that was cut off. For the browser of this
+    /// machine alone, and for what its window was shown last. Done beside, and answered then: it can take seconds.
+    fn of_a_switch(&mut self, s: &Session, method: &str, p: &Value, id: &Value) -> Result<(), Refusal> {
+        use crate::switching;
+        if !self.web { return Err(Refusal::Unsupported("Two agents, or a switch that waits: choose in the terminal.".into())); }
+        let thread = p["thread"].as_str().unwrap_or("");
+        if self.phone.far.is_some() { return Err(Refusal::Unsupported("That is on another machine. Use Mallee in a terminal for it.".into())); }
+        s.opened.as_ref().filter(|o| o.is(thread)).ok_or(Refusal::Gone)?;
+        let changed = || Refusal::NotSwitched("changed", switching::SETTLED.into());
+        let of = p["id"].as_str().unwrap_or("").to_owned();
+        let work: Box<dyn FnOnce() -> Result<(), String> + Send> = if method == "keep" {
+            let (at, sides) = s.cut.as_ref().filter(|(at, _)| *at == of).ok_or_else(changed)?;
+            let two = sides.each_ref().map(|side| (side.pane.clone(), side.pid));
+            if p["sides"] != json!(two.each_ref().map(|(pane, pid)| json!({"pane": pane, "pid": pid}))) { return Err(changed()); }
+            let (stays, at) = (two.iter().find(|(pane, _)| p["pane"] == **pane).ok_or_else(changed)?.0.clone(), at.clone());
+            Box::new(move || switching::keep(&stays, &at, two.each_ref().map(|(pane, pid)| (pane.as_str(), *pid))))
+        } else {
+            let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
+            if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
+            Box::new(move || switching::take_back(&target.pane, &of))
+        };
+        let (tx, id) = (s.tx.clone(), id.clone());
+        self.phone.work.go(move || {
+            let told = match work() {
+                Ok(()) => json!({"id": id, "result": true}),
+                Err(e) => Refusal::NotSwitched(switching::code(&e), e).reply(id),
+            };
+            let _ = tx.send(Msg::Home(News::Answered(told)));
+        });
+        Ok(())
     }
 
     /// Something for the open thread: for no other one, wherever it is.
@@ -442,7 +475,12 @@ impl Home {
             }));
         }
         if p["target"].get("machine").is_some_and(|m| *m != json!(o.t.row.machine)) { return Some(Err(Refusal::Gone)); }
-        Some(session_request(s, method, p))
+        Some(session_request(s, method, p).map_err(|e| match e {
+            // the browser shows the two beside it; a phone has no such choice yet, and knows `busy`
+            Refusal::Busy(why) if why == crate::switching::CUT => if self.web { Refusal::NotSwitched("cut", why) }
+                else { Refusal::Busy("Two agents have this conversation. Choose in the terminal which one stays.".into()) },
+            e => e,
+        }))
     }
 
     /// Start, or a comment on a line, for the version of the plan the phone was shown and no other.
@@ -641,6 +679,7 @@ impl Home {
                 }
                 return;
             }
+            News::Answered(told) => self.phone.out.push(told),
             News::Reviewed(id, read) => {
                 self.phone.out.push(match read {
                     Ok(review) => json!({"id": id, "result": review}),
@@ -986,6 +1025,29 @@ mod tests {
         home.threads[0].row.state = State::Failed;
         home.refresh(&mut s);
         assert_eq!(says(&s).1, Some(true));
+    }
+
+    /// What is done about a switch goes by what the window was shown, and from the browser alone. That it is done: tests/switch_calls.py
+    #[test]
+    fn only_the_browser_puts_a_switch_away_or_keeps_one_of_two_agents_and_only_those_it_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read, home.reads) = (true, true, 1);
+        home.threads = vec![at_rest("a", dir.path())];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        let side = |pane: &str, pid| crate::switching::Side { pane: pane.into(), pid, agent: "claude".into(), model: "opus".into(), effort: String::new(), works: false, acted: None };
+        s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
+        let two = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
+        let keep = |id: &str, pane: &str, sides: &Value| json!({"thread": "claude:a", "id": id, "pane": pane, "sides": sides});
+        let back = json!({"thread": "claude:a", "id": "s1", "target": {"pane": "%1", "pid": 7, "agent": "claude", "conv": "a"}});
+        let mut code = |home: &mut Home, method: &str, p: &Value| ask(home, &mut s, 2, method, p.clone())[0]["code"].clone();
+        for (method, p) in [("keep", &keep("s1", "%1", &two)), ("take_back", &back)] { assert_eq!(code(&mut home, method, p), "unsupported", "a phone"); }
+        home.web = true;
+        let others = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 9}]);
+        for p in [keep("s0", "%1", &two), keep("s1", "%3", &two), keep("s1", "%1", &others), keep("s1", "%1", &json!([]))] { assert_eq!(code(&mut home, "keep", &p), "changed", "{p}"); }
+        assert_eq!(code(&mut home, "keep", &json!({"thread": "claude:b", "id": "s1", "pane": "%1", "sides": two})), "gone");
+        // (it has no agent in hand)
+        assert_eq!(code(&mut home, "take_back", &back), "gone");
     }
 
     #[test]

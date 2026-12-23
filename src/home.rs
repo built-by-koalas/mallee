@@ -136,6 +136,8 @@ pub enum News {
     Began(Value, Result<String, crate::serve::Refusal>, Option<(String, bool)>),
     /// what a phone asked for that is read off the session's thread (changes, agents), by its request
     Reviewed(Value, Result<Value, String>),
+    /// what was asked was done beside, or refused: the answer as it goes out
+    Answered(Value),
 }
 
 pub enum Word {
@@ -208,6 +210,8 @@ pub struct Home {
     pub(crate) front: Arc<Mutex<String>>,
     /// it shows this machine's marks, and says whether it is seen: `mallee web`
     marks: bool,
+    /// asked by `mallee web` on this machine, which says so as it starts it: what only the browser may do. No phone can
+    pub(crate) web: bool,
     last: Value,
     /// told only what changed since the last list
     changes: bool,
@@ -217,7 +221,7 @@ pub struct Home {
 impl Home {
     pub fn new(project: PathBuf) -> Self {
         Self { host: places::host_name().unwrap_or_else(|| "computer".into()), project, watched: false, only_here: false,
-            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, last: Value::Null, changes: false, phone: Default::default() }
+            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, web: false, last: Value::Null, changes: false, phone: Default::default() }
     }
 
     /// `marks`: for `mallee web` alone, on this machine: names, pins and what is put away stay on it.
@@ -248,7 +252,7 @@ impl Home {
                 (self.sources, self.threads, self.read) = (*sources, threads, true);
                 self.reads += 1;
             }
-            News::Resumed(..) | News::Began(..) | News::Reviewed(..) => {}
+            News::Resumed(..) | News::Began(..) | News::Reviewed(..) | News::Answered(..) => {}
             News::There(name, word) => {
                 let link = self.links.iter_mut().find(|l| l.name == name)?;
                 match word {

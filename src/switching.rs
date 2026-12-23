@@ -13,6 +13,9 @@ const LABEL: &str = "switch";
 pub(crate) const GOING: &str = "The agent is being switched.";
 pub(crate) const FIRST: &str = "The agent is switched first.";
 /// Refused until a person chose.
+const ANOTHER: &str = "Another switch was chosen since.";
+const DONE: &str = "It was switched already.";
+pub(crate) const SETTLED: &str = "These are not the same two agents any more. Nothing was closed.";
 pub const CUT: &str = "A switch was cut off, and two agents have this conversation. Choose which one to keep.";
 const UNKNOWN: &str = "A switch waits there that this mallee can't read.";
 
@@ -220,7 +223,6 @@ pub fn choice(pane: &str) -> Result<Option<(String, [Side; 2])>, String> {
 /// helpers and the tasks. Nothing is sent by that: what waited waits until a person sends something. Refused, both stay.
 /// `seen`: pane and process of the two that were shown (`choice`).
 pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> {
-    const SETTLED: &str = "These are not the same two agents any more. Nothing was closed.";
     let began = std::time::Instant::now();
     let (old, new, held) = loop {
         match stands(pane)? {
@@ -375,11 +377,11 @@ pub fn take_back(pane: &str, id: &str) -> Result<(), String> {
     may_type(pane, None)?;
     let held = Held::take(pane)?.ok_or(GOING)?;
     match read(pane)? {
-        Some(s) if s.id != id => Err("Another switch was chosen since.".into()),
+        Some(s) if s.id != id => Err(ANOTHER.into()),
         Some(s) if s.at == At::Waits => held.put(None),
         Some(s) if s.at == At::Failed => held.put(Some(&Switch { put_away: true, ..s })),
         Some(s) if s.at == At::Going => Err(GOING.into()),
-        _ => Err("It was switched already.".into()),
+        _ => Err(DONE.into()),
     }
 }
 
@@ -436,6 +438,16 @@ pub(crate) fn may_type(pane: &str, by: Option<&Held>) -> Result<(), String> {
         Stands::No => Ok(()),
         Stands::Going => Err(GOING.into()),
         Stands::Cut { .. } => Err(CUT.into()),
+    }
+}
+
+/// The code for the page of why `take_back` or `keep` did nothing.
+pub(crate) fn code(why: &str) -> &'static str {
+    match why {
+        SETTLED | ANOTHER | DONE => "changed",
+        GOING => "busy",
+        CUT => "cut",
+        _ => "failed",
     }
 }
 

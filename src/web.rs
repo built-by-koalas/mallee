@@ -341,6 +341,9 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
             say
         }
         "interrupt" => json!({"thread": p["thread"], "target": target()}),
+        "take_back" => json!({"thread": p["thread"], "target": target(), "id": p["id"]}),
+        "keep" => json!({"thread": p["thread"], "id": p["id"], "pane": p["pane"],
+            "sides": p["sides"].as_array().into_iter().flatten().take(3).map(|s| json!({"pane": s["pane"], "pid": s["pid"]})).collect::<Vec<_>>()}),
         "start" => json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
             "agent": p["agent"], "model": p["model"], "effort": p["effort"], "text": p["text"]}),
         // each field of the question, missing ones too: one the child would pass over because it isn't there is a difference
@@ -525,7 +528,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "take_back" | "keep") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -648,7 +651,7 @@ impl Server {
                 if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
                 stream.ask(method, params, None, true)
             }
-            _ => stream.ask(method, params, None, method == "interrupt"),
+            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep")),
         }
     }
 
@@ -777,7 +780,7 @@ fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
     // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
     // on their way are said. In the terminal's group they could stay half typed
-    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"]).process_group(0)
+    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions", "--web"]).process_group(0)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
     Ok((child, Arc::new(stream)))
@@ -1450,6 +1453,10 @@ mod tests {
         assert_eq!(passed("say", &json!({"again": 5})).unwrap()["again"], 5);
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
+        assert_eq!(passed("take_back", &json!({"id": "s1", "at": 1})).unwrap(), json!({"thread": null, "target": null, "id": "s1"}));
+        let sides = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
+        assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
+            json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
         for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
     }
 }

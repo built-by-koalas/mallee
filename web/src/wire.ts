@@ -154,7 +154,7 @@ export interface Question {
 
 export interface ChangedFile { path: string; added?: number; removed?: number }
 
-/** The open thread, besides its turns. Whole each time. */
+/** An agent with a model of its list and one of its efforts, "" for none named */
 export interface Choice { agent: AgentName; model: string; effort: string }
 
 /** One of two agents on the same conversation. `model` and `effort` are "" where they aren't known */
@@ -166,6 +166,7 @@ export interface Side extends Choice {
   acted?: number;
 }
 
+/** The open thread, besides its turns. Whole each time. */
 export interface OpenState {
   event: "state";
   /** missing while none is open */
@@ -401,6 +402,12 @@ export interface Calls {
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
+  /** Puts a waiting switch away, or the word of one that failed: `id` as in the state's `switch`. `changed`: another took its
+   *  place, or it was done already. `busy`: it is being done */
+  take_back: { params: { thread: ThreadId; target: Target; id: string }; result: true };
+  /** After a switch that was cut off: `pane` is the one that STAYS, the other is closed. `id` and `sides` as in the state's
+   *  `cut`, in its order; others by now: `changed`. `failed`: `error` says why, and nothing was closed. Sends nothing */
+  keep: { params: { thread: ThreadId; id: string; pane: string; sides: [Pick<Side, "pane" | "pid">, Pick<Side, "pane" | "pid">] }; result: true };
   /** 3. Its words leave the draft of "new", if they are all of it, and are in `sent` of "new" before it begins; in `sent` of the
    *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
    *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
@@ -429,7 +436,8 @@ export type Method = keyof Calls;
 
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
- *  other params is refused. Needed for say, queue, interrupt, start and answer. */
+ *  other params is refused. Needed for say, queue, interrupt, start, answer,
+ *  take_back and keep. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =
