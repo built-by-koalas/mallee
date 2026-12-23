@@ -790,9 +790,52 @@ Object.assign(rules, {
     await lost.getByRole("button", { name: "Start the plan" }).click();
     await lost.getByText("Nobody knows whether that was done.").waitFor();
     assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
+    // also after a look at another thread, and over a reload
+    await lost.locator(".side a", { hasText: "Rake the paths" }).click();
+    await lost.waitForURL(/\/t\/paths/);
+    await lost.getByRole("button", { name: "Start the plan" }).waitFor();
+    await lost.goBack();
+    await lost.getByText("Nobody knows whether that was done.").waitFor();
+    assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
+    await lost.reload();
+    await lost.getByText("Nobody knows whether that was done.").waitFor();
+    assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
+    const before = (await pressed(lost)).length;
     await lost.getByRole("button", { name: "Look again" }).click();
     await lost.getByRole("button", { name: "Start the plan" }).waitFor();
-    assert.equal((await pressed(lost)).length, 1);
+    assert.equal((await pressed(lost)).length, before, "nothing goes by itself");
+  },
+  async "a long plan at rest starts only once all of it was in view"() {
+    const p = await rests("shed");
+    await p.waitForTimeout(STILL);
+    const start = p.getByRole("button", { name: "Start the plan" });
+    await start.scrollIntoViewIfNeeded();
+    await p.waitForTimeout(STILL);
+    await start.click();
+    await p.getByText("Nothing was sent. Scroll through the whole plan first.").waitFor();
+    assert.deepEqual(await pressed(p), []);
+    await p.locator(".log .scroll, .scroll").last().evaluate(async (box) => {
+      for (let y = box.scrollHeight; y >= 0; y -= 300) { box.scrollTop = y; await new Promise((r) => setTimeout(r, 40)); }
+      box.scrollTop = box.scrollHeight;
+    });
+    await p.waitForTimeout(STILL);
+    await start.click();
+    await p.getByText("Done: Start the plan").waitFor();
+    assert.equal((await pressed(p)).length, 1);
+  },
+  async "writing a comment on a plan at rest doesn't read the plan anew, and who writes a message keeps the keyboard"() {
+    const p = await rests("paths");
+    await p.waitForTimeout(STILL);
+    const reads = await p.evaluate(() => window.planReads);
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await p.keyboard.type("Up, and never down");
+    assert.equal(await p.evaluate(() => window.planReads), reads);
+    await p.keyboard.press("Escape");
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).click();
+    await p.locator(".box textarea").focus();
+    await p.getByText("Done: Start the plan").waitFor();
+    assert.equal(await p.evaluate(() => document.activeElement.tagName), "TEXTAREA");
   },
   async "looks: a plan at rest, light and dark, wide and 390, nothing cut off and buttons a finger can hit"() {
     for (const thread of ["paths", "window"]) for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {

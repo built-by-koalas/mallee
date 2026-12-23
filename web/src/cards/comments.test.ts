@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aside, begun, going, linesOf, makes, margin, MOST, onto, room, readKept, takesOut, types, went, type Comments } from "./comments.ts";
+import { aside, begun, going, linesOf, makes, margin, MOST, onto, room, readDoubts, readKept, takesOut, types, went, type Comments } from "./comments.ts";
 
 const step = (n: number, line: string) => ({ n, line, text: line.slice(3) });
 const PLAN = "## Beds\n\n1. Dig\n2. Water\n```\n1. Dig\n```\n- By hand\n2. Water";
@@ -56,6 +56,11 @@ test("on another plan a comment stays with its line, or says that it is gone, an
 test("no more are written than go in one message", () => {
   const made = Array.from({ length: MOST }, (_, at) => ({ at, line: `${at}`, words: "x" }));
   assert.deepEqual([room({ ...empty, made }, 3), room({ ...empty, made }, MOST), room({ ...empty, made: made.slice(1) }, MOST)], [true, false, true]);
+});
+
+test("what is kept of a press nobody knows of is read again, and what is none isn't", () => {
+  assert.deepEqual([...readDoubts(JSON.stringify([["a", { version: "v1", says: "Nobody knows" }], ["b", { version: 2 }], "c"]))], [["a", { version: "v1", says: "Nobody knows" }]]);
+  for (const none of [undefined, "", "{", "{}"]) assert.equal(readDoubts(none).size, 0);
 });
 
 test("what the browser kept is taken only where it is comments", () => {

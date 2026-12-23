@@ -6,7 +6,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -703,6 +703,7 @@ class Host {
     }
     if (method === "mode" && thread === "window") return { error: "Its own screen is open in the terminal. Close it there first.", code: "own_screen" };
     if (method === "home") this.open = undefined;
+    if (method === "open" && this.kind === "elsewhere" && !("take" in params)) return { error: "This thread is open in another window.", code: "occupied" };
     if (method === "open" && thread !== undefined && this.kind === "cards") {
       console.log("open", JSON.stringify(params));
       if (CARDS.some((c) => c.thread === thread && c.taken) && !("take" in params)) return { error: "This thread is open in another window.", code: "occupied" };
@@ -787,8 +788,9 @@ class Host {
     const other = thread === "watering" && this.replanned;
     const version = other ? "v2" : "v1";
     if (method === "plan") {
-      const all = ["1. Add the rows first", "2. Round the total", "3. Mend the test in `till.test.ts`", ...(other ? ["4. Say it in the notes"] : [])];
-      return { result: { version, agent: "claude", started: this.begun.has(thread), title: "Round once", markdown: `# Round once\n\n${all.join("\n")}`, steps: all.map((line, i) => ({ n: i + 1, line, text: line.slice(3) })) } };
+      Reflect.set(globalThis, "planReads", (Number(Reflect.get(globalThis, "planReads")) || 0) + 1);
+      const all = ["1. Add the rows first", "2. Round the total", "3. Mend the test in `till.test.ts`", ...(other ? ["4. Say it in the notes"] : []), ...(thread === "shed" ? Array.from({ length: 60 }, (_, i) => `${i + 4}. Look at shelf ${i + 1}`) : [])];
+      return { result: { version, agent: "claude", started: this.begun.has(thread), title: "Round once", markdown: `# Round once\n\n${all.join("\n")}`, steps: all.map((line, i) => ({ n: i + 1, line, text: line.replace(/^\d+\. /, "") })) } };
     }
     const came: unknown[] = Reflect.get(globalThis, "answers") ?? [];
     Reflect.set(globalThis, "answers", [...came, { method, ...(params as object) }]);

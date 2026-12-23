@@ -6,14 +6,15 @@ import type { ComponentChildren } from "preact";
 import type { Link } from "../link.ts";
 import { Logo } from "../Marks.tsx";
 import { IN_OUT, move, useOpening } from "../motion.ts";
-import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks, Steady } from "../question.ts";
+import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
-import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, Sight, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
+import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
 import { spoken, title, who } from "./aloud.ts";
 import { begun, comments, going, keep, linesOf, MOST, onto, renamed, went, type Comments } from "./comments.ts";
 import { Exact } from "./Exact.tsx";
 import { Lines } from "./Lines.tsx";
 import { planFor, type Given } from "./plan.ts";
+import { useSeen } from "./seen.ts";
 import { change, draft, listen, moved, settle } from "./drafts.ts";
 import "./question.css";
 
@@ -137,19 +138,11 @@ function Part({ name, text }: { name: string; text: string }) {
 function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean }; last: { current: Opened | undefined } }) {
   const q = drawable(question, state.agent);
   const card = useRef<HTMLElement>(null);
-  const body = useRef<HTMLDivElement>(null);
-  const send = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   /** Where the keyboard goes on at the beginning of the question. (in the inbox its row says what is asked, not the heading) */
   const lands = (): HTMLElement | null | undefined => (inbox ? card.current?.closest("li")?.querySelector<HTMLElement>(".in-link") : heading.current ?? card.current);
-  const [steady] = useState(() => new Steady());
-  const sight = useRef(new Sight());
-  const at = useRef("");
   const held = useRef(false);
   const born = useRef(0);
-  const [seen, setSeen] = useState(false);
-  /** Why the last press did nothing. */
-  const [early, setEarly] = useState(false);
 
   /** The plan it asks about, of this version and no other. `text` missing: it can't be shown. */
   const [read, setRead] = useState<{ version: string; text: string | undefined; steps: Given["steps"] }>();
@@ -190,78 +183,17 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
   const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined} ${says}`;
 
-  /** Where all stands now. */
-  const look = (): void => {
-    const [b, s, box] = [body.current, send.current, body.current?.closest(".scroll")];
-    if (!b || !box || document.hidden) return;
-    // What covers the conversation is a modal dialog. After it all begins again, as after a move.
-    if (document.querySelector("dialog:modal")) {
-      at.current = "";
-      return;
-    }
-    const time = performance.now();
-    if (s) {
-      const r = s.getBoundingClientRect();
-      const place = [r.x, r.y, r.width, r.height].map(Math.round).join(" ");
-      if (place !== at.current) steady.moved(time);
-      at.current = place;
-    }
-    const [r, v] = [b.getBoundingClientRect(), box.getBoundingClientRect()];
-    if (sight.current.sees(Math.max(v.top, 0) - r.top, Math.min(v.bottom, innerHeight) - r.top, r.height)) {
-      steady.seen(time);
-      setSeen(true);
-    }
-  };
-  const looks = useRef(look);
-  looks.current = look;
-
-  useLayoutEffect(() => {
-    if (steady.shows(shown, performance.now())) {
-      sight.current = new Sight();
-      setSeen(false);
-      setEarly(false);
-    }
-    look();
-  });
+  const { body, send, seen, early, counts } = useSeen(shown, up, d.sent === undefined);
   useLayoutEffect(() => {
     born.current = performance.now();
     // Another question in the place of the one before, or the same after an answer that didn't go through: who was in it begins at its beginning.
     if (inside.current) lands()?.focus({ preventScroll: true });
   }, [d.asked, d.round, d.sent === undefined]);
-  useEffect(() => steady.moved(performance.now()), [up]);
-  useEffect(() => {
-    const box = body.current?.closest(".scroll");
-    const looked = (): void => looks.current();
-    // The window lay behind another, and what lay over it isn't known.
-    const front = (): void => {
-      if (document.hidden) return;
-      steady.moved(performance.now());
-      looks.current();
-    };
-    const sizes = new ResizeObserver(looked);
-    for (const el of [box, box?.firstElementChild, body.current]) if (el) sizes.observe(el);
-    box?.addEventListener("scroll", looked, { passive: true });
-    addEventListener("focus", front);
-    document.addEventListener("visibilitychange", front);
-    document.addEventListener("close", looked, true);
-    return () => {
-      sizes.disconnect();
-      box?.removeEventListener("scroll", looked);
-      removeEventListener("focus", front);
-      document.removeEventListener("visibilitychange", front);
-      document.removeEventListener("close", looked, true);
-    };
-  }, [d.sent === undefined]);
   useEffect(() => {
     if (d.sent === undefined) return;
     const timer = setTimeout(() => change(thread, (was) => was && stands(was)), GOES_ON);
     return () => clearTimeout(timer);
   }, [d.sent, thread]);
-  useEffect(() => {
-    if (!early) return;
-    const timer = setTimeout(() => setEarly(false), 4000);
-    return () => clearTimeout(timer);
-  }, [early]);
 
   useOpens(card, last, d, q);
   // An answer folds: from the row that was picked to where "You answered" stands. Both are measured within the card.
@@ -305,12 +237,11 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
     // (detail 0: a key, not a pointer)
     const repeat = e.detail === 0 && held.current;
     held.current = false;
-    look();
     const mine = draft(thread);
     if (!mine || mine.id !== d.id) return;
     const what = params(thread, state, question, mine, up && answerable);
     if (!what) return;
-    if (!steady.counts(shown, performance.now(), repeat)) return setEarly(true);
+    if (!counts(repeat)) return;
     const key = crypto.randomUUID();
     const says = told(q, mine);
     change(thread, () => flies(mine, key));

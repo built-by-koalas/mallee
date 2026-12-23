@@ -125,8 +125,36 @@ export function keep(thread: ThreadId, c: Comments): void {
   else all.delete(thread);
   save();
 }
+
+/** What was pressed at a plan at rest without a word of what became of it: which version, and what is said. It outlives the box, and
+ *  a reload, so that nothing offers the same press once more as if it had never been. */
+export interface Doubt { version: string; says: string }
+const DOUBTS = "mallee-plan-doubts";
+const isDoubt = (v: unknown): v is Doubt => typeof v === "object" && v !== null && "version" in v && typeof v.version === "string" && "says" in v && typeof v.says === "string";
+export function readDoubts(text: string | undefined): Map<ThreadId, Doubt> {
+  try {
+    const all: unknown = JSON.parse(text ?? "[]");
+    return new Map(Array.isArray(all) ? all.flatMap((e: unknown): [ThreadId, Doubt][] => (Array.isArray(e) && typeof e[0] === "string" && isDoubt(e[1]) ? [[e[0], e[1]]] : [])) : []);
+  } catch {
+    return new Map();
+  }
+}
+const doubts = readDoubts(session.get(DOUBTS));
+export const doubt = (thread: ThreadId, version: string): string | undefined => { const its = doubts.get(thread); return its?.version === version ? its.says : undefined; };
+/** Without `its`: it is known, or the person looked. */
+export function doubted(thread: ThreadId, its?: Doubt): void {
+  if (its) doubts.set(thread, its);
+  else doubts.delete(thread);
+  session.set(DOUBTS, JSON.stringify([...doubts]));
+}
+
 /** Its agent named the conversation. */
 export function renamed(was: ThreadId, thread: ThreadId): void {
+  const its = doubts.get(was);
+  if (its && was !== thread) {
+    doubted(was);
+    doubted(thread, its);
+  }
   const old = all.get(was);
   if (!old || was === thread) return;
   all.delete(was);
