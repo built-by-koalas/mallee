@@ -4202,6 +4202,8 @@ dependencies = [
 name = "mallee-threads"
 version = "0.1.0"
 dependencies = [
+ "memchr",
+ "rustix",
  "serde",
  "serde_json",
 ]
