@@ -1667,14 +1667,14 @@ const rules = {
     p.on("console", (m) => m.text().startsWith("mode ") && heard.push(JSON.parse(m.text().slice(5))));
     const mode = p.locator("[data-mode]");
     const has = () => p.evaluate(() => document.activeElement.innerText.split("\n")[0].trim());
-    await mode.filter({ hasText: /^Manual/ }).click();
+    await mode.filter({ hasText: /^manual/ }).click();
     const rows = p.getByRole("menuitemradio");
     assert.deepEqual(await rows.locator("b").allInnerTexts(), ["Plan", "Manual", "Accept edits", "Auto"]);
     assert.equal(await p.getByRole("menuitemradio", { checked: true }).locator("b").innerText(), "Manual");
     assert.match(await has(), /^Manual/);
     await p.keyboard.press("ArrowUp");
     await p.keyboard.press("Enter");
-    await mode.filter({ hasText: /^Plan/ }).waitFor();
+    await mode.filter({ hasText: /^plan/ }).waitFor();
     assert.equal(await rows.count(), 0);
     assert.match(await has(), /^Plan/, "the keyboard is back on the button");
     // Auto: the keyboard stands on the No, and Esc goes back to the list
@@ -1696,12 +1696,12 @@ const rules = {
     await p.waitForTimeout(600);
     assert.equal(heard.length, 1, "no yes by a double click");
     await second.getByRole("button", { name: "Turn it on" }).click();
-    await mode.filter({ hasText: /^Auto/ }).waitFor();
+    await mode.filter({ hasText: /^auto/ }).waitFor();
     assert.deepEqual(heard.map((h) => [h.from, h.to, h.never_asks]), [["manual", "plan", undefined], ["plan", "auto", true]]);
     // back to a stricter one: nothing is asked
     await mode.click();
     await rows.filter({ hasText: "Manual" }).click();
-    await mode.filter({ hasText: /^Manual/ }).waitFor();
+    await mode.filter({ hasText: /^manual/ }).waitFor();
     assert.equal(heard.length, 3);
     await p.close();
   },

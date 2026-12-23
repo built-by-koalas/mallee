@@ -21,6 +21,7 @@ h1:focus-visible, .lands > :focus-visible { outline: 0; }
 .glyph.asks { color: var(--wait); }
 .glyph.held { color: var(--t3); font-size: 8px; }
 .glyph.working { color: var(--tint-t); }
+.glyph.was { color: transparent; -webkit-text-stroke: 1px var(--tint-t); }
 .glyph.failed, .failed { color: var(--fail); }
 
 /* The koala: strips of 128 px frames, dark above light, 50 ms each. It moves only while it works, and one at a time. */

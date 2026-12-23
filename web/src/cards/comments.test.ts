@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answered, aside, begun, doubt, flies, going, hears, linesOf, looked, makes, margin, MOST, named, onto, pressed, readDoubts, readKept, refusal, renamed, room, takesOut, takesUp, types, went, type Comments } from "./comments.ts";
+import { answered, aside, begun, doubt, flies, going, hears, linesOf, looked, makes, margin, MOST, named, onto, pressed, readDoubts, readKept, refusal, renamed, room, spans, takesOut, takesUp, types, went, type Comments } from "./comments.ts";
 
 const step = (n: number, line: string) => ({ n, line, text: line.slice(3) });
 const PLAN = "## Beds\n\n1. Dig\n2. Water\n```\n1. Dig\n```\n- By hand\n2. Water";
@@ -111,4 +111,11 @@ test("what the browser kept is taken only where it is comments", () => {
   const c = on(empty, 2, "Deeper");
   assert.deepEqual([...readKept(JSON.stringify([["t", c]]))], [["t", c]]);
   for (const bad of [undefined, "", "{", "null", "{}", '[["t",{"version":1}]]', '[["t",{"version":"v","made":[{"line":1}],"half":[]}]]']) assert.equal(readKept(bad).size, 0);
+});
+
+test("code words are shown without their backticks, and the line a comment is sent with keeps them", () => {
+  assert.deepEqual(spans("Change `till.ts` and `a b`, not ` alone"), [{ code: false, text: "Change " }, { code: true, text: "till.ts" }, { code: false, text: " and " }, { code: true, text: "a b" }, { code: false, text: ", not ` alone" }]);
+  const [line, , inside] = linesOf("Run `npm test`\n```\n`x`\n```", []);
+  assert.equal(line?.text, "Run `npm test`");
+  assert.equal(inside?.fenced, true);
 });

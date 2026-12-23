@@ -1,10 +1,10 @@
 import { Fragment } from "preact";
-import { useState } from "preact/hooks";
+import { useContext, useState } from "preact/hooks";
 import { holds, list, nameOf, olderOn, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { Dots, FindRow, KeysButton, Named, TellButton } from "./find/Day.tsx";
 import { StopRow } from "./stop/Stop.tsx";
 import { turnList, turnTheme } from "./looks.ts";
-import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
+import { Glyph, Icon, Koala, Live, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
 import { Go } from "./Go.tsx";
 import type { Route } from "./route.ts";
@@ -109,7 +109,9 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
   const { row, subs } = node;
   const name = koala ? "koala" : nameOf(row);
   const shown: RowState = row.muted && row.state === "unread" ? "idle" : row.state;
-  const glyph = <Glyph state={folded ? wants(node) : shown} held={row.held} />;
+  const stands = folded ? wants(node) : shown;
+  const live = useContext(Live);
+  const glyph = <Glyph state={stands} held={row.held} />;
   return (
     <>
       <div class="line" style={{ paddingLeft: `${depth * 16}px` }}>
@@ -127,6 +129,7 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
           {host !== undefined && row.machine !== host && <span class="count">{row.machine}</span>}
           {row.pinned && <span class="count" title="Pinned to the top">pinned</span>}
           {row.muted && <span class="count" title="Muted: no unread mark">muted</span>}
+          {!live && stands === "working" && <span class="count">not connected</span>}
           {koala && glyph}
         </Go></Named>
         <Dots row={row} />
