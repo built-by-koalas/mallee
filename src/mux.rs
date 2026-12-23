@@ -3158,16 +3158,36 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let it = || all_panes().into_iter().find(|p| p.id == pane).unwrap();
-            let other = crate::sub::switch_model(&it(), "codex", "shop-one");
-            let changed = (crate::sub::switch_model(&it(), "claude", "haiku"), tagged(&pane, "model"));
+            let other = crate::sub::switch_model(&it(), "codex", "shop-one").0;
+            let changed = (crate::sub::switch_model(&it(), "claude", "haiku").0, tagged(&pane, "model"));
             tag(&pane, "state", "busy");
-            let waits = crate::sub::switch_model(&it(), "claude", "opus");
+            let waits = crate::sub::switch_model(&it(), "claude", "opus").0;
             let lines = std::fs::read_to_string(dir.join("lines")).unwrap();
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(other, "not changed: it is claude, and this command keeps the kind of agent");
             assert_eq!(changed, ("changed".to_string(), "haiku".to_string()));
             assert_eq!(waits, "after this turn");
             assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1"]);
+        });
+    }
+
+    #[test]
+    fn helpers_started_after_and_new_get_that_model_and_no_other() {
+        apart("helpers_started_after_and_new_get_that_model_and_no_other", || {
+            let root = format!("/shop-{}", std::process::id());
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "opus").unwrap(), "opus");
+            crate::sub::hold_new(&root, "lead", "claude", Some("sonnet")).unwrap();
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "").unwrap(), "sonnet");
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "sonnet").unwrap(), "sonnet");
+            assert!(crate::sub::held_model(&root, "lead", "claude", "opus").unwrap_err().contains("held to sonnet"));
+            // another kind, and another lead's, are not held; the person's holds every lead
+            assert_eq!((crate::sub::held_model(&root, "lead", "codex", "").unwrap(), crate::sub::held_model(&root, "other", "claude", "opus").unwrap()), (String::new(), "opus".to_string()));
+            crate::sub::hold_new(&root, "", "claude", Some("haiku")).unwrap();
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "").unwrap(), "haiku");
+            crate::sub::hold_new(&root, "", "claude", None).unwrap();
+            crate::sub::hold_new(&root, "lead", "claude", None).unwrap();
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "opus").unwrap(), "opus");
+            assert_eq!(crate::sub::as_json("shop1", "s1", "not changed: it asks"), serde_json::json!({"name": "shop1", "id": "s1", "result": "not changed", "why": "it asks"}));
         });
     }
 

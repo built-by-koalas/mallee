@@ -39,9 +39,11 @@ mallee sub answer <name> --ask <id> <n | words…>
                                           the id comes with the question
 mallee sub reply <name>                    answer a specific question using JSON on stdin
 mallee sub interrupt <name>                stop the current turn and leave the sub running
-mallee sub model <agent:model> <name…> | --all | --from <agent:model>
+mallee sub model <agent:model> <name…> | --all | --from <agent:model> [--now] [--and-new] [--json]
                                           switch helpers of that kind to the model in place, each
-                                          keeping its conversation; one at work after its turn
+                                          keeping its conversation; one at work after its turn, with
+                                          --now at once and told to go on. --and-new holds helpers
+                                          started from here on to it (<agent>:any --and-new lifts that)
 mallee sub board [add <task…> | give <n> <name> | take [n] | done <n> [result…]]
                                           share tasks with your subs in the sidebar
 mallee sub pass <from> <to> [note…]        hand one sub's last reply to another
@@ -444,7 +446,7 @@ fn subs(panes: &[mux::Pane], root: &str, all: bool) -> Vec<mux::Pane> {
     panes.iter().filter(|p| !p.parent.is_empty() && (all || (p.session == space && (me.is_empty() || p.parent == me)))).cloned().collect()
 }
 
-const MODEL_USE: &str = "mallee sub model <agent:model> <name…> | --all | --from <agent:model>";
+const MODEL_USE: &str = "mallee sub model <agent:model> <name…> | --all | --from <agent:model> [--now] [--and-new] [--json]";
 
 fn kind_and_model(w: &str) -> Result<(&str, &str), String> {
     w.split_once(':').filter(|(a, m)| !a.is_empty() && !m.is_empty()).ok_or_else(|| MODEL_USE.into())
@@ -454,9 +456,21 @@ fn kind_and_model(w: &str) -> Result<(&str, &str), String> {
 fn models(root: &str, rest: &[String]) -> Result<(), String> {
     let (to, who) = rest.split_first().ok_or(MODEL_USE)?;
     let (agent, model) = kind_and_model(to)?;
+    let flag = |f: &str| who.iter().any(|w| w == f);
+    let (now, and_new, json) = (flag("--now"), flag("--and-new"), flag("--json"));
+    let who: Vec<String> = who.iter().filter(|w| !["--now", "--and-new", "--json"].contains(&w.as_str())).cloned().collect();
+    if !mux::AGENTS.contains(&agent) { return Err(format!("mallee sub: no agent {agent}")); }
+    if model == "any" {
+        if !and_new || !who.is_empty() { return Err(format!("mallee sub model {agent}:any --and-new lifts what --and-new held, and switches nothing")); }
+        hold_new(root, &lead_of(&me()), agent, None)?;
+        println!("new {agent} helpers take any model again");
+        return Ok(());
+    }
+    // said before anything changes, or is held
+    if and_new { check_sub_model(&crate::models::load()?, agent, model, "", None).map_err(|e| e.replace("sub start", "sub model"))?; }
     let panes = mux::try_all_panes()?;
     let me = me();
-    let picked: Vec<Result<mux::Pane, String>> = match who {
+    let picked: Vec<Result<mux::Pane, (String, String)>> = match who.as_slice() {
         [all] if all == "--all" => subs(&panes, root, false).into_iter().map(Ok).collect(),
         [from, of] if from == "--from" => {
             let (a, m) = kind_and_model(of)?;
@@ -466,43 +480,106 @@ fn models(root: &str, rest: &[String]) -> Result<(), String> {
             // an agent changes only its own helpers; a person any that is named
             let lead = panes.iter().any(|q| q.id == me && !q.agent.is_empty());
             who.iter().map(|name| match names::resolve(&panes, name) {
-                Ok(p) if lead && p.parent != me => Err(format!("{name}: not changed: it isn't a helper of yours")),
+                Ok(p) if lead && p.parent != me => Err((name.clone(), "not changed: it isn't a helper of yours".into())),
                 Ok(p) => Ok(p.clone()),
-                Err(e) => Err(format!("{name}: not changed: {e}")),
+                Err(e) => Err((name.clone(), format!("not changed: {e}"))),
             }).collect()
         }
         _ => return Err(MODEL_USE.into()),
     };
-    if picked.is_empty() { println!("no helper to change here (mallee sub list says which there are)"); }
+    // held first: one started meanwhile is on it already
+    if and_new { hold_new(root, &lead_of(&me), agent, Some(model))?; }
+    if picked.is_empty() && !json { println!("no helper to change here (mallee sub list says which there are)"); }
+    let mut all = vec![];
     for p in picked {
-        match p {
-            Ok(p) => println!("{}: {}", p.name, switch_model(&p, agent, model)),
-            Err(line) => println!("{line}"),
-        }
+        let (name, id, said) = match p {
+            Ok(p) => { let said = if now { switch_now(&p, agent, model) } else { switch_model(&p, agent, model).0 }; (p.name.clone(), id_of(&p.id), said) }
+            Err((name, said)) => (name, String::new(), said),
+        };
+        if json { all.push(as_json(&name, &id, &said)); } else { println!("{name}: {said}"); }
     }
+    if json { println!("{}", serde_json::Value::Array(all)); }
+    else if and_new { println!("new {agent} helpers are held to {model}; mallee sub model {agent}:any --and-new lifts that"); }
     Ok(())
 }
 
+/// A line of `mallee sub model` for programs.
+pub(crate) fn as_json(name: &str, id: &str, said: &str) -> serde_json::Value {
+    let (result, why) = said.split_once(": ").or_else(|| said.split_once(", ")).unwrap_or((said, ""));
+    serde_json::json!({"name": name, "id": id, "result": result, "why": why})
+}
+
+/// Told to one whose turn `--now` cut off.
+const GO_ON: &str = "Your turn was cut off to switch your model. Go on with what you were doing.";
+
+/// `--now`: one at work has its turn cut off, is switched, and told to go on. A question that is open gets no key.
+fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
+    if p.agent != agent || observe(p).0 != State::Working { return switch_model(p, agent, model).0; }
+    // (nothing is interrupted for a switch that can't be)
+    let can = crate::halt::asked(&p.id).map(drop).and_then(|()| crate::models::may_switch(agent, model, "", Some(&p.model)).map(drop).map_err(|e| e.to_string())).and_then(|()| interrupt(p));
+    if let Err(why) = can { return format!("not changed: {why}"); }
+    let mut tries = 0;
+    let (said, pane) = loop {
+        let (said, pane) = switch_model(p, agent, model);
+        tries += 1;
+        // (the key that stopped it counts as news for a moment)
+        if said != "after this turn" || tries == 12 { break (said, pane); }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    // (not switched, it goes on all the same: its turn was cut off for this)
+    let told = mux::try_all_panes().and_then(|all| all.iter().find(|q| q.id == pane).ok_or_else(|| "it is gone".to_string()).and_then(|q| tell(q, GO_ON)));
+    match told {
+        Ok(()) => format!("{said}, and was told to go on"),
+        Err(why) => format!("{said}, and it was stopped but not told to go on: {why}"),
+    }
+}
+
+/// Who holds new helpers: a lead by its conversation, which outlives its pane; "" is the person.
+fn lead_of(me: &str) -> String {
+    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == me && !p.agent.is_empty()) else { return String::new() };
+    Some(crate::koala::Target::of(&p).conv).filter(|c| !c.is_empty()).unwrap_or(p.id)
+}
+
+const HELD_MODEL: &str = "held_model";
+
+pub(crate) fn hold_new(root: &str, lead: &str, agent: &str, model: Option<&str>) -> Result<(), String> {
+    crate::kept::set_value(HELD_MODEL, &format!("{lead}|{agent}|{root}"), model).map(drop)
+}
+
+/// The model a new helper gets, under what `--and-new` holds: the person's before the lead's own.
+pub(crate) fn held_model(root: &str, lead: &str, agent: &str, named: &str) -> Result<String, String> {
+    let kept = crate::kept::values(HELD_MODEL);
+    let of = |who: &str| { let key = format!("{who}|{agent}|{root}"); kept.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone()) };
+    let Some(held) = of("").or_else(|| of(lead)) else { return Ok(named.into()) };
+    if named.is_empty() { return Ok(held); }
+    if same_model(agent, &held, named) { return Ok(named.into()); }
+    Err(format!("mallee sub start: new {agent} helpers here are held to {held} (mallee sub model … --and-new); {named} isn't started"))
+}
+
 /// One helper switched, and what came of it.
-pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> String {
+/// With the pane that has the helper after it.
+pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, String) {
     use crate::switching::{self, At, Switch};
-    let not = |why: String| format!("not changed: {}", why.strip_prefix("Not switched: ").unwrap_or(&why));
+    let here = |said: &str| (said.to_string(), p.id.clone());
+    let not = |why: String| here(&format!("not changed: {}", why.strip_prefix("Not switched: ").unwrap_or(&why)));
     if p.agent != agent { return not(format!("it is {}, and this command keeps the kind of agent", p.agent)); }
+    // (all agents are stopped: an agent's command switches none, a person's may)
+    if let Err(why) = crate::halt::asked(&p.id) { return not(why); }
     let id = match session_id() { Ok(id) => id, Err(e) => return not(e) };
     let switch = Switch { id, pid: 0, conv: crate::koala::Target::of(p).conv, model: model.into(), effort: String::new(),
         was: (p.model.clone(), p.effort.clone()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new() };
     let job = match switching::choose(&p.id, switch) {
         Ok(Some(job)) => job,
-        Ok(None) => return "after this turn".into(),
+        Ok(None) => return here("after this turn"),
         Err(why) => return not(why.to_string()),
     };
     match job.run_said() {
         Err(why) => not(why),
-        Ok(Some(_)) => "changed".into(),
-        Ok(None) if matches!(switching::read(&p.id), Ok(Some(s)) if s.at == At::Waits) => "after this turn".into(),
+        Ok(Some(new)) => ("changed".into(), new),
+        Ok(None) if matches!(switching::read(&p.id), Ok(Some(s)) if s.at == At::Waits) => here("after this turn"),
         // typed, and it asks something that isn't claude's one question: that is the person's
         Ok(None) if asks::may_ask(agent, &mux::capture(&p.id)) => not("it asks something now; look in its terminal".into()),
-        Ok(None) => "changed".into(),
+        Ok(None) => here("changed"),
     }
 }
 
@@ -1297,8 +1374,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if names.len() > 1 {
             let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
             for n in &names {
-                let (a, _) = n.split_once(':').unwrap_or((n, ""));
+                let (a, m) = n.split_once(':').unwrap_or((n, ""));
                 if !mux::AGENTS.contains(&a) { return Err(format!("mallee sub: no agent {a}")); }
+                held_model(root, &lead_of(&me()), a, m)?;
             }
             let cmp_effort = rest
                 .iter()
@@ -1442,6 +1520,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     crate::trace("sub args");
+    model = held_model(root, &lead_of(&me()), agent, &model)?;
     let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
     let named = model.clone();
     let from_thread = (!from.is_empty() && model.is_empty())
