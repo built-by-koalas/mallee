@@ -5,7 +5,7 @@ import { nameOf } from "../list.ts";
 import { Icon, Logo } from "../Marks.tsx";
 import type { Route } from "../route.ts";
 import { resolveOs } from "../start/logic.ts";
-import type { Halt } from "../stop/calls.ts";
+import type { Halt, StopAsk } from "../stop/calls.ts";
 import { Halting, StopDialog } from "../stop/Stop.tsx";
 import { Tell } from "../tells/Tell.tsx";
 import type { Row, ThreadId } from "../wire.ts";
@@ -35,7 +35,7 @@ const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
   [...document.querySelectorAll<HTMLElement>("[data-menu]")].find((el) => el.dataset["menu"] === thread && el.checkVisibility());
 
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
-export function Day({ ask, rows, stopped = [], host, open, switches, up, go, children }: { ask: FindAsk; rows: readonly Row[] | undefined; /** the stops of all agents that stand */ stopped?: readonly Halt[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
+export function Day({ ask, rows, stopped = [], host, open, switches, up, go, children }: { ask: FindAsk & StopAsk; rows: readonly Row[] | undefined; /** the stops of all agents that stand */ stopped?: readonly Halt[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
   const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; asks?: "end" | "delete" }>();
   const [halts, setHalts] = useState<{ step: "stop" | "lift"; place?: string }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();

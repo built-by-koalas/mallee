@@ -131,7 +131,7 @@ export function StopDialog({ first, thread, stopped, ask, canEnd, onEnd, onNote,
         {step === "lift" && (its_?.goes_on ?? 0) > 0 && <button type="button" class="b st-first" {...off} onClick={() => void press("go_on")()}>Lift it, and tell {its_?.goes_on === 1 ? "the one" : `the ${its_?.goes_on}`} to go on</button>}
         {end && <button type="button" class="b risk st-first" {...off} onClick={() => can && onEnd(end.thread)}>Close {end.name}</button>}
         {step === "close" && !goes ? <button type="button" class="b" ref={main} onClick={() => its.turn("stop")}>Back</button>
-          : <button type="button" class="b" ref={goes && step === "close" ? main : undefined} onClick={onClose}>{goes ? "Close this" : step === "late" ? "Leave it" : "Cancel"}</button>}
+          : <button type="button" class="b" {...(goes && step === "close" && { ref: main })} onClick={onClose}>{goes ? "Close this" : step === "late" ? "Leave it" : "Cancel"}</button>}
         {at === "stuck" ? <button type="button" class="b pri" ref={main} onClick={() => void its.look()}>Look again</button>
           : step === "close" ? <button type="button" class="b risk" {...off} onClick={() => void press("close")()}>Close {its_?.agents === 1 ? "it" : `all ${its_?.agents}`}</button>
           : <button type="button" class="b pri" ref={main} {...off} onClick={() => void press(step === "lift" ? "lift" : "work")()}>{step === "lift" ? "Lift the stop" : step === "late" ? "Try again" : "Stop their work"}</button>}
