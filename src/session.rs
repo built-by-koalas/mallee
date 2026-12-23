@@ -3734,7 +3734,6 @@ impl Session {
         self.model_next.as_ref().filter(|(e, _)| *e == epoch && self.runs() == self.agent).map_or(&self.model, |(_, model)| model)
     }
 
-    /// The agent goes on with this model now, and this effort if one was named.
     /// Said of a switch that wasn't chosen in this terminal. (a page says it in its own words)
     fn switched_elsewhere(&mut self, s: &crate::switching::Switch) {
         if self.opened.is_some() || s.id == self.switch_chosen { return; }
@@ -3742,6 +3741,7 @@ impl Session {
         self.note = format!("{} was switched to {}{effort} {}", self.runs(), model_name(&s.model), if s.browser { "in the browser" } else { OTHER_WINDOW });
     }
 
+    /// The agent goes on with this model now, and this effort if one was named.
     pub(crate) fn is_on(&mut self, model: String, effort: Option<String>) {
         self.note = format!("{} is on {model}{}", self.runs(), effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
         self.model_chosen = now();

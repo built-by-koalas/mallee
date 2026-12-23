@@ -2116,7 +2116,7 @@ fn an_agent_that_was_told_nothing_yet_is_said_not_to_know_the_conversation() {
         app.key(KeyCode::Down.into());
         says(&mut app, "closes the other, which was told nothing yet.");
         app.key(KeyCode::Down.into());
-        says(&mut app, "closes the other. It was told nothing yet.");
+        says(&mut app, "closes the other. The one you keep was told nothing yet.");
         // too low a window to show the two
         app.hits.borrow_mut().clear();
         app.key(KeyCode::Down.into());
