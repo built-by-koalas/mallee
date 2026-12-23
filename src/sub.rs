@@ -824,6 +824,8 @@ pub fn maybe_sent(e: &str) -> bool {
 pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, String> {
     // (not held: nobody looks for the end of its limit)
     crate::acts::may_ask(p)?;
+    // one that doesn't come up loses all that is kept for it, mostly with its pane (`start`): nothing is joined there before that is known
+    mux::wait_started(&p.id, || false)?;
     let unsettled = || format!("Not sent and not kept: it isn't clear yet whether {0} has the task before this one. Look there (mallee sub read {0}), then give this one again.", p.name);
     let began = Instant::now();
     // (who gives one looks at its box for some 5 seconds before its Enter, and as long after it)
@@ -832,7 +834,8 @@ pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, 
         if began.elapsed() > Duration::from_secs(20) { return Err(unsettled()); }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let held = tag(&p.id, "pending");
+    // (tmux not answering is no empty label: the task before it would be written over)
+    let held = mux::try_tagged(&p.id, "pending")?;
     if !held.is_empty() {
         // it stands in its box, or a mallee was killed at it: joined to that, neither would be known there again
         if ["typed", "giving"].iter().any(|k| !tag(&p.id, k).is_empty()) { return Err(unsettled()); }

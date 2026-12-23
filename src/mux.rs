@@ -1885,6 +1885,29 @@ mod tests {
         });
     }
 
+    /// A start that fails takes the task kept for its helper away (`sub::start`), mostly with the pane.
+    #[test]
+    fn a_second_task_is_not_lost_with_a_helper_that_does_not_come_up() {
+        apart("a_second_task_is_not_lost_with_a_helper_that_does_not_come_up", || {
+            let [stays, gone] = ["stays", "gone"].map(|name| {
+                let p = resting(name, "");
+                tag(&p.id, "pending", "Paint the gate");
+                starts_up(&p.id);
+                draws_words(&p, name, 3);
+                let second = std::thread::scope(|s| {
+                    let second = s.spawn(|| crate::sub::tell_or_hold(&p, "WORDS"));
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    if name == "gone" { close(&p.id); } else { for k in ["pending", "starting"] { untag(&p.id, k); } }
+                    second.join().unwrap()
+                });
+                (second, typed(name), tagged(&p.id, "pending"))
+            });
+            let _ = tmux::run(&["kill-server"]);
+            assert!(stays.0 == Ok(None) && stays.1.matches("WORDS").count() == 1 && !stays.1.contains("gate") && stays.2.is_empty(), "{stays:?}");
+            assert!(gone.0.is_err() && gone.1.is_empty(), "nobody is told that it is kept: {gone:?}");
+        });
+    }
+
     #[test]
     fn a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does() {
         apart("a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does", || {
