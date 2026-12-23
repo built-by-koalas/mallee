@@ -2598,7 +2598,9 @@ impl Review {
                 // shift or alt with enter: a new line in the words
                 KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => w.push('\n'),
                 // ⌃E: a finding becomes a change asked of the agent, and back
-                KeyCode::Char('e') if ctrl => self.mode = if self.mode == Mode::Ask { Mode::Comment } else { Mode::Ask },
+                KeyCode::Char('e') if ctrl && matches!(self.mode, Mode::Comment | Mode::Ask) => {
+                    self.mode = if self.mode == Mode::Ask { Mode::Comment } else { Mode::Ask };
+                }
                 // enter or ⌃S sends
                 KeyCode::Enter | KeyCode::Char('s') if key.code == KeyCode::Enter || ctrl => {
                     let words = self.writing.take().unwrap_or_default();
@@ -5436,5 +5438,29 @@ mod tests {
         r.key(KeyEvent::from(KeyCode::Char('W')));
         r.key(KeyEvent::from(KeyCode::Char('p')));
         assert_eq!(r.writing.as_deref(), Some("Wp"));
+    }
+
+    #[test]
+    fn ctrl_e_switches_only_a_new_comment_and_leaves_replies_alone() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        r.mode = Mode::Comment;
+        r.writing = Some("change this".into());
+        r.key(ctrl_e);
+        assert_eq!(r.mode, Mode::Ask);
+        r.key(ctrl_e);
+        assert_eq!(r.mode, Mode::Comment);
+
+        for mode in [
+            Mode::Reply("t1".into()),
+            Mode::WontFix("t1".into()),
+            Mode::SendBack("t1".into()),
+            Mode::Gate("tests".into()),
+        ] {
+            r.mode = mode.clone();
+            r.writing = Some("because so".into());
+            r.key(ctrl_e);
+            assert_eq!((&r.mode, r.writing.as_deref()), (&mode, Some("because so")));
+        }
     }
 }
