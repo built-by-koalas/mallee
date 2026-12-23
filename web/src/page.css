@@ -107,7 +107,6 @@ summary::-webkit-details-marker { display: none; }
 .ways .hidden { flex: none; }
 .ways b { font-weight: 600; }
 .ways small { color: var(--t3); font-size: inherit; }
-.plain { margin: 0 4px; }
 /* First on its line, it begins where the words above it do. */
 .gone .plain:first-child, .sheet p > .plain:first-child { margin-left: 0; }
 /* What is there at once needs no word that it comes. */
@@ -188,6 +187,8 @@ th { font-weight: 600; }
 .b:disabled, .plain:disabled { color: var(--t3); cursor: default; }
 .b.pri:disabled { background: var(--sel); color: var(--t3); }
 .b:not(:disabled):hover, .plain:not(:disabled):hover { filter: brightness(1.08); }
+.plain { margin: 0 4px; border: 1px solid var(--line2); background: none; }
+.plain:not(:disabled):hover { background: var(--hov); }
 .b.sq { width: 30px; padding: 0; }
 .b.sq .icon { stroke-width: 2.3; }
 .stop i { width: 10px; height: 10px; border-radius: 2.5px; background: currentColor; }
