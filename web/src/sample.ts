@@ -4,6 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
+import { finds } from "./find/made-up.ts";
 
 export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -283,6 +284,17 @@ class Host {
   /** `changesFail`: each other time the changes are read it fails */
   private reviews = 0;
   private away = 3;
+  private readonly finds = finds({
+    rename: (thread, name) => this.changes(thread, { title: name || "Its own title" }),
+    mark: (thread, { ...mark }) => this.changes(thread, mark),
+    out: (thread) => {
+      const was = this.rows.find((r) => r.thread === thread);
+      this.rows = this.rows.filter((r) => r !== was);
+      this.home();
+      return was;
+    },
+    back: (its) => { this.rows = [...this.rows, row(its.thread, its.title, { agent: its.agent, active: its.active })]; this.home(); },
+  });
   private readonly kind: Kind;
   private readonly hears: Hears;
 
@@ -369,6 +381,16 @@ class Host {
 
   private machines(): { name: string; more?: number; away?: number }[] | undefined {
     return this.kind === "parity" ? [{ name: "macbook", more: 71, away: this.away }] : undefined;
+  }
+
+  /** (`false` is a mark that is missing in the list) */
+  private changes(thread: string, { pinned, muted, title }: { pinned?: boolean; muted?: boolean; title?: string }): void {
+    this.rows = this.rows.map((r) => {
+      if (r.thread !== thread) return r;
+      const { pinned: wasPinned, muted: wasMuted, ...rest } = r;
+      return { ...rest, ...(title !== undefined && { title }), ...((pinned ?? wasPinned) && { pinned: true as const }), ...((muted ?? wasMuted) && { muted: true as const }) };
+    });
+    this.home();
   }
 
   private home(): void {
@@ -613,6 +635,7 @@ class Host {
   async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
     const thread = "thread" in params ? params.thread : undefined;
+    if (method === "older" || method === "search" || method === "rename" || method === "mark" || method === "thread_ends" || method === "thread_delete") return (await this.finds(method, params as never)) as Told<M>;
     if (method === "read") {
       this.rows = this.rows.map((r) => (r.thread === thread && r.state === "unread" ? { ...r, state: "idle" } : r));
       this.after(50, () => this.home());
