@@ -220,19 +220,34 @@ pub fn answer(days: u32, by: &[By]) -> std::io::Result<Answer> {
     let now = super::now();
     let days = days.clamp(1, DAYS);
     let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
+    // (asked before it gives way: opencode is started for its list, and a window that wants that too waits for it)
+    let sources = sources(now);
     // on a thread of its own: one that gave way to others can't take that back
-    std::thread::scope(|s| s.spawn(|| { gives_way(); count(&kept(), sources(now), days, now, &offset) }).join()).unwrap_or_else(|e| std::panic::resume_unwind(e))?;
-    told(days, by, now, &offset, None)
+    std::thread::scope(|s| s.spawn(|| { gives_way(); count(&kept(), sources, days, now, &offset) }).join()).unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+    told(days, by, now, now, &offset, None)
 }
 
-/// What is kept already, without counting: today and the last days are whole long before 30 are. `counted` says how many are,
-/// by the count that runs in this process; none running, it is as of the last one.
+/// What is kept already, without counting: today and the last days are whole long before 30 are. `counted` says how many are, by
+/// the last count that ended and the one that runs in this process; 0: none. `as_of` is when they were counted.
 pub fn so_far(days: u32, by: &[By]) -> std::io::Result<Answer> {
     let now = super::now();
     let days = days.clamp(1, DAYS);
+    let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
     // (asked before what is kept is read: more may be in by then, never less)
-    let counted = counting().map(|(done, _)| done).filter(|done| *done < days);
-    told(days, by, now, &offsets(now - i64::from(DAYS + 1) * DAY, now, offset), counted)
+    let (counted, as_of) = whole(ended(&kept()), counting().map_or(0, |c| c.0), days, now, &offset);
+    told(days, by, now, as_of, &offset, counted)
+}
+
+/// From when on everything is kept, and as of when: what the last count that ended left.
+type Ended = (i64, i64);
+
+fn ended(dir: &Path) -> Option<Ended> { serde_json::from_slice(&std::fs::read(dir.join("counted.json")).ok()?).ok() }
+
+/// How many of these days are whole (None: all), and as of when. `done`: by the count that runs.
+fn whole(ended: Option<Ended>, done: u32, days: u32, now: i64, offset: &impl Fn(i64) -> i64) -> (Option<u32>, i64) {
+    let (before, at) = ended.map_or((0, now), |(since, at)| ((clock_day(now, offset) - clock_day(since, offset) + 1).clamp(0, i64::from(days)) as u32, at));
+    let counted = done.max(before);
+    ((counted < days).then_some(counted), if done > before { now } else { at })
 }
 
 /// This thread runs, and reads, only when nobody else wants to.
@@ -247,7 +262,7 @@ fn gives_way() {
     }
 }
 
-fn told(days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64, counted: Option<u32>) -> std::io::Result<Answer> {
+fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64, counted: Option<u32>) -> std::io::Result<Answer> {
     let (files, used, own_cost) = sum(&kept(), days, by, now, offset)?;
     let there: HashSet<&str> = files.values().map(|f| f.agent.as_str()).collect();
     let agents = crate::AGENTS.iter().filter_map(|a| {
@@ -263,7 +278,7 @@ fn told(days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64, counted: O
     let without: BTreeSet<&String> = used.iter().flat_map(|u| &u.no_price_for).collect();
     let no_price_for = without.into_iter().cloned().collect();
     let at_api_rates = used.iter().filter_map(|u| u.at_api_rates).reduce(|a, b| a + b);
-    Ok(Answer { as_of: now, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted: vec![] })
+    Ok(Answer { as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted: vec![] })
 }
 
 /// The offset of each time from `from` to `to`, asked for as few times as can be: clocks change once in a month at most.
@@ -316,6 +331,8 @@ fn count(dir: &Path, mut sources: Vec<Source>, days: u32, now: i64, offset: &imp
     lock.lock()?;
     let mut files = files_kept(dir);
     let start = starts(days, now, offset);
+    // what an earlier count left holds on where this one joins it
+    let since = ended(dir).filter(|(_, at)| *at >= start).map_or(start, |(since, _)| since.min(start));
     sources.retain(|s| s.written >= start);
     sources.sort_by_key(|s| std::cmp::Reverse(s.written));
     let today = clock_day(now, offset);
@@ -326,17 +343,20 @@ fn count(dir: &Path, mut sources: Vec<Source>, days: u32, now: i64, offset: &imp
         let key = s.path.to_string_lossy().into_owned();
         let mut file = files.remove(&key).unwrap_or_default();
         file.agent = s.agent.into();
-        // one that can't be read is tried again the next time; what was kept of it stays
+        let mut kept = true;
         let read = read_on(&s, &mut file, &mut |new, file| {
+            kept = false;
             keep(dir, s.agent, new, now)?;
             files.insert(key.clone(), file.clone());
             if saved.elapsed().as_secs() >= 2 {
                 save(dir, &files)?;
                 saved = std::time::Instant::now();
             }
+            kept = true;
             Ok(())
         });
-        if let Err(e) = read && e.kind() == std::io::ErrorKind::StorageFull { return Err(e); }
+        // one that can't be read is tried again the next time, what was kept of it stays; but nothing kept is no count
+        if let Err(e) = read && !kept { return Err(e); }
         files.insert(key, file);
     }
     // what is older than a month is let go of
@@ -344,7 +364,8 @@ fn count(dir: &Path, mut sources: Vec<Source>, days: u32, now: i64, offset: &imp
     for e in std::fs::read_dir(dir)?.flatten() {
         if day_kept(&e.path()).is_some_and(|(_, day)| day < now.div_euclid(DAY) - i64::from(DAYS) - 1) { let _ = std::fs::remove_file(e.path()); }
     }
-    save(dir, &files)
+    save(dir, &files)?;
+    crate::save_cache(&dir.join("counted.json"), &(since, now))
 }
 
 fn private(o: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
@@ -388,7 +409,8 @@ fn keep(dir: &Path, agent: &str, new: Vec<Reply>, now: i64) -> std::io::Result<(
 
 /// Gives each reply kept since the day before `start` once, by its agent and id. One day is held at a time: a month of them
 /// would be hundreds of thousands.
-// ponytail: of a reply found again in a later day (a copy that gave it a new time) only the first counts, though it be the smaller
+// ponytail: of a reply found again in a later day (a copy that gave it a new time) only the first counts, though it be the
+// smaller; and asked for that later day alone, it counts there
 fn each(dir: &Path, files: &Files, start: i64, mut give: impl FnMut(&str, Reply)) -> std::io::Result<()> {
     let began: HashMap<u64, (i64, i64, String)> = files.values().map(|f| (hash(&f.thread), (f.began.0, f.began.1, f.thread.clone()))).collect();
     let began = |t: u64| began.get(&t).cloned().unwrap_or((i64::MAX, 0, String::new()));
@@ -496,6 +518,7 @@ fn project(cwd: &str) -> Option<String> {
     name(dir)
 }
 
+/// Keeps these, and the file as it is with them. Only then has it been read that far.
 type Keep<'a> = &'a mut dyn FnMut(Vec<Reply>, &File) -> std::io::Result<()>;
 
 /// Reads on in one from where it was read up to, and gives what is new of it, a part at a time.
@@ -503,32 +526,36 @@ fn read_on(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
     match s.agent {
         "grok" => {
             if file.written == s.written && file.read > 0 { return Ok(()); }
-            let (thread, cwd, turns) = crate::grok::counted(&s.path);
+            let Some((thread, cwd, turns)) = crate::grok::counted(&s.path) else { return Err(std::io::ErrorKind::InvalidData.into()) };
             let turns: Vec<(&str, i64, &Value)> = turns.iter().filter_map(|t| Some((t["turnId"].as_str()?, seconds(t["endedAt"].as_str()?)?, t))).collect();
             let began = turns.iter().map(|t| t.1).min().unwrap_or(s.written);
-            *file = File { agent: s.agent.into(), read: 1, written: s.written, thread, cwd, began: (began, 0), total: file.total, ..Default::default() };
-            let of = hash(&file.thread);
+            let last = turns.iter().map(|t| t.1).max().unwrap_or(0) as u64;
+            let next = File { agent: s.agent.into(), read: 1, written: s.written, thread, cwd, began: (began, 0), total: last, ..Default::default() };
+            let of = hash(&next.thread);
             let new = turns.iter().filter(|t| t.1 as u64 >= file.total).map(|(id, at, t)| {
                 let n = |k: &str| t[k].as_u64().unwrap_or(0);
                 Reply { id: hash(id), at: *at, thread: of, model: t["primaryModelId"].as_str().unwrap_or("").into(), input: crate::grok::fresh(t), cache_read: n("cachedReadTokens"), write_short: n("cacheCreationTokens"), output: n("outputTokens"), calls: n("modelCalls"), ..Default::default() }
             }).collect();
-            file.total = turns.iter().map(|t| t.1).max().unwrap_or(0) as u64;
-            keep(new, file)
+            keep(new, &next)?;
+            *file = next;
         }
         "opencode" => {
             if file.written == s.written { return Ok(()); }
             let id = s.path.to_string_lossy();
             let Some(session) = crate::opencode::counted().into_iter().find(|c| c.id == id) else { return Ok(()) };
+            let Some(turns) = crate::opencode::given(&session.id) else { return Err(std::io::ErrorKind::InvalidData.into()) };
             let of = hash(&session.id);
-            let new = crate::opencode::sub_turns(&session.id).into_iter().filter_map(|t| {
+            let new = turns.into_iter().filter_map(|t| {
                 let u = t.usage?;
                 Some(Reply { id: hash(&u.message), at: seconds(&t.at)?, thread: of, model: u.model, input: u.input, cache_read: u.cache_read, write_short: u.cache_write, output: u.out, usd: (u.cost > 0.0).then_some(u.cost), ..Default::default() })
             }).collect();
-            *file = File { agent: s.agent.into(), written: s.written, thread: session.id, parent: session.parent, cwd: session.cwd, began: (session.created, 0), ..Default::default() };
-            keep(new, file)
+            let next = File { agent: s.agent.into(), written: s.written, thread: session.id, parent: session.parent, cwd: session.cwd, began: (session.created, 0), ..Default::default() };
+            keep(new, &next)?;
+            *file = next;
         }
-        _ => lines(s, file, keep),
+        _ => lines(s, file, keep)?,
     }
+    Ok(())
 }
 
 /// A file that only grows, an entry a line: read on in parts, and only the lines that count are looked into.
@@ -543,7 +570,8 @@ fn lines(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
     // shorter than it was, or another in its place: from its start. What it says again is counted once
     if file.read > meta.len() || before != *b"\n" { *file = File { agent: s.agent.into(), ..Default::default() }; }
     file.written = s.written;
-    if file.thread.is_empty() { whose(s, &mut f, &meta, file)?; }
+    // (its folder can come after its first entries)
+    if file.thread.is_empty() || (file.cwd.is_empty() && file.read < meta.len()) { whose(s, &mut f, &meta, file)?; }
     f.seek(SeekFrom::Start(file.read))?;
     let of = hash(&file.thread);
     let (mut buf, mut held) = (vec![0; CHUNK.min((meta.len() - file.read) as usize + 1)], 0);
@@ -556,16 +584,21 @@ fn lines(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
         let mut new: HashMap<u64, Reply> = HashMap::new();
         let mut one = |r: Reply| {
             // an answer still being written says a smaller number first
-            if new.get(&r.id).is_none_or(|was| r.output >= was.output) { new.insert(r.id, r); }
+            match new.entry(r.id) {
+                std::collections::hash_map::Entry::Vacant(v) => { v.insert(r); }
+                std::collections::hash_map::Entry::Occupied(mut o) => o.get_mut().merge(r, |_| Default::default()),
+            }
         };
+        let mut next = file.clone();
         match s.agent {
-            "codex" => codex(&buf[..end], file, of, &mut one),
+            "codex" => codex(&buf[..end], &mut next, of, &mut one),
             "agy" => marked(&buf[..end], b"\"output_tokens\":", |l| if let Some(r) = agy(l, of) { one(r) }),
             "pi" => marked(&buf[..end], b"\"usage\":{", |l| if let Some(r) = pi(l, of) { one(r) }),
             _ => marked(&buf[..end], b"\"usage\":{", |l| if let Some(r) = claude(l, of) { one(r) }),
         }
-        file.read += end as u64;
-        keep(new.into_values().collect(), file)?;
+        next.read += end as u64;
+        keep(new.into_values().collect(), &next)?;
+        *file = next;
         buf.copy_within(end..held + n, 0);
         held = held + n - end;
         // as long a rest as it took, so that half the disk and half a core are left to others
@@ -677,9 +710,8 @@ fn codex(buf: &[u8], file: &mut File, of: u64, one: &mut impl FnMut(Reply)) {
         let (p, Some(at)) = (&e["payload"], e["timestamp"].as_str()) else { continue };
         let reply = |id: &str, model: &str, u: &Value| {
             let n = |k: &str| u[k].as_u64().unwrap_or(0);
-            // its input is all it was given, the cached with it
             Some(Reply {
-                id: hash(id), at: seconds(at)?, thread: of, model: model.into(), input: n("input_tokens").saturating_sub(n("cached_input_tokens")), cache_read: n("cached_input_tokens"),
+                id: hash(id), at: seconds(at)?, thread: of, model: model.into(), input: crate::codex::fresh(u), cache_read: n("cached_input_tokens"),
                 write_short: n("cache_write_input_tokens"), output: n("output_tokens"), ..Default::default()
             })
         };
@@ -771,6 +803,44 @@ mod tests {
         h.add(f[0].1, &[claude("m1", night + 5, 4), claude("m1", night - 5, 9), claude("m0", night + 3 * 3600, 1)]);
         h.add(f[1].1, &[claude("m0", 60, 1)]);
         assert_eq!(numbers(&h.used(&f, 2, &[By::Agent], 0)), [(6, 100, 14, 10, 2)]);
+        // on the day it began
+        assert_eq!(h.used(&f, 2, &[By::Day], 0).iter().map(|u| (u.day.as_deref().unwrap(), u.output)).collect::<Vec<_>>(), [("2026-12-22", 10)]);
+    }
+
+    #[test]
+    fn a_part_of_the_days_is_never_said_to_be_all_of_them() {
+        let h = Home::new("part");
+        let dir = h.0.join("kept");
+        let utc = |_: i64| 0;
+        let so_far = |done, days| whole(ended(&dir), done, days, NOW, &utc);
+        assert_eq!((so_far(0, 30), so_far(7, 30)), ((Some(0), NOW), (Some(7), NOW)));
+        // one day counted, thirty asked for; then a week ago's count of 30, and one of today that joins it, and one that doesn't
+        count(&dir, vec![], 1, NOW, &utc).unwrap();
+        assert_eq!((so_far(0, 30), so_far(0, 1), so_far(12, 30)), ((Some(1), NOW), (None, NOW), (Some(12), NOW)));
+        count(&dir, vec![], 30, NOW - 3600, &utc).unwrap();
+        count(&dir, vec![], 1, NOW, &utc).unwrap();
+        assert_eq!(so_far(0, 30), (None, NOW));
+        count(&dir, vec![], 1, NOW + 3 * DAY, &utc).unwrap();
+        assert_eq!(whole(ended(&dir), 0, 30, NOW + 3 * DAY, &utc).0, Some(1));
+    }
+
+    #[test]
+    fn what_could_not_be_kept_or_read_is_counted_the_next_time() {
+        let h = Home::new("again");
+        let f = [("claude", "p/a.jsonl")];
+        h.add(f[0].1, &[claude("m1", 50, 5)]);
+        // its day can't be written
+        let (dir, day) = (h.0.join("kept"), h.0.join("kept").join(format!("claude-{}.jsonl", NOW.div_euclid(DAY))));
+        std::fs::create_dir_all(&day).unwrap();
+        let source = || vec![Source { agent: "claude", path: h.0.join(f[0].1), written: NOW }];
+        assert!(count(&dir, source(), 1, NOW, &|_| 0).is_err());
+        assert_eq!(ended(&dir), None);
+        std::fs::remove_dir(&day).unwrap();
+        assert_eq!(h.used(&f, 1, &[By::Agent], 0)[0].output, 5);
+        // no usage.json there: as if never looked at
+        let (gone, mut file) = (Source { agent: "grok", path: h.0.join("gone/usage.json"), written: NOW }, File::default());
+        assert!(read_on(&gone, &mut file, &mut |_, _| panic!("nothing to keep")).is_err());
+        assert_eq!((file.written, file.read), (0, 0));
     }
 
     #[test]
@@ -791,6 +861,9 @@ mod tests {
         let r = super::claude(e.to_string().as_bytes(), 1).unwrap();
         assert_eq!((r.write_short, r.write_long, r.given(), r.fast), (3, 4, 60, true));
         assert_eq!(serde_json::from_str::<Reply>(&serde_json::to_string(&r).unwrap()).unwrap(), r);
+        // codex's input holds the cached, and what went into the cache unless its total says that it doesn't
+        let u = |total: u64| json!({"input_tokens": 1000, "cached_input_tokens": 700, "cache_write_input_tokens": 100, "output_tokens": 50, "total_tokens": total});
+        assert_eq!((crate::codex::fresh(&u(1050)), crate::codex::fresh(&u(1150))), (200, 300));
         let r = super::claude(claude("m1", 50, 5).to_string().as_bytes(), 1).unwrap();
         assert_eq!((r.write_short, r.write_long, r.fast), (7, 0, false));
     }

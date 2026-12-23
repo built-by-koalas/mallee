@@ -163,7 +163,7 @@ pub fn refused(agent: &str, conversation: &str, age: i64) -> Option<Refused> {
     let (account, path) = file_of(agent, conversation)?;
     let last = read(agent, &path).refused.last()?.clone();
     let since = last.at.max((crate::mtime_ms(&path) / 1000) as i64);
-    Some(still(&last, known(agent, since, age).into_iter().filter(|l| l.account == account)))
+    Some(still(&last, known(agent, since, age).into_iter().filter(|l| l.account == account && l.resets_at.is_none_or(|at| now() < at + SAME))))
 }
 
 fn still(last: &Refusal, known: impl Iterator<Item = Limit>) -> Refused {

@@ -99,11 +99,12 @@ pub(crate) fn counts() -> Vec<PathBuf> {
 }
 
 /// The session a usage.json is of, its folder, and what each of its turns took.
-pub(crate) fn counted(file: &Path) -> (String, String, Vec<Value>) {
+/// None: it can't be read now.
+pub(crate) fn counted(file: &Path) -> Option<(String, String, Vec<Value>)> {
     let id = file.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let turns = usage(&id).and_then(|u| u["turns"].as_array().cloned()).unwrap_or_default();
+    let turns = usage(&id)?["turns"].as_array().cloned().unwrap_or_default();
     let cwd = metadata(&id).and_then(|m| m["workspacePaths"][0].as_str().map(String::from)).unwrap_or_default();
-    (id, cwd, turns)
+    Some((id, cwd, turns))
 }
 
 /// What a turn was given that didn't come from the cache: grok's input is all of it, the cached and what went into the cache
