@@ -1,8 +1,10 @@
 //! The limits of the agents' plans, from what the agents themselves write on this computer: never a sign-in file, never a
 //! provider. What isn't known is left out, not 0.
 
+mod asked;
 mod count;
 mod prices;
+pub use asked::{keep_asked, size_asked};
 pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, Used, Why, answer, counting, so_far};
 
 use crate::{Value, homes, rfc3339, seconds};
