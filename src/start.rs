@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn koala_picks_the_agent_it_would_open_as() {
-        let agent = |name: &str, model: &str| AgentInfo { name: name.into(), installed: true, models: vec![crate::agents::Model { id: model.into(), label: String::new() }], ..Default::default() };
+        let agent = |name: &str, model: &str| AgentInfo { name: name.into(), installed: true, models: vec![crate::agents::Model { id: model.into(), label: String::new(), ..Default::default() }], ..Default::default() };
         let agents = [agent("claude", "opus"), agent("codex", "astra")];
         let p = json!({"agent": "", "model": "", "effort": ""});
         let picks = |last: Option<(&str, &str)>| serve::choice(&agents, &koalas(&p, last.map(|(a, m)| (a.into(), m.into())), &agents)).ok().map(|c| (c.0, c.1));

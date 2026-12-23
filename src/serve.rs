@@ -858,7 +858,7 @@ mod tests {
             std::fs::write(skill.join("SKILL.md"), "---\ndescription: Tidies up\n---\n").unwrap();
         }
         let agent = |name: &str, installed| agents::AgentInfo { name: name.into(), installed, efforts: vec!["high".into()],
-            models: vec![agents::Model { id: "one".into(), label: "One".into() }], ..Default::default() };
+            models: vec![agents::Model { id: "one".into(), label: "One".into(), ..Default::default() }], ..Default::default() };
         let list = [agent("claude", true), agent("codex", true), agent("agy", true), agent("grok", true), agent("pi", false), agent("opencode", true)];
         let told = composer(&list, "MacBook", dir.path());
         assert_eq!(told["machine"], "MacBook");
@@ -915,7 +915,7 @@ mod tests {
         say(&mut out, &opened(&s)).unwrap();
         Said::default().tell(&s, &mut out).unwrap();
         let agent = agents::AgentInfo { name: s.agent.clone(), installed: true, efforts: vec!["medium".into()],
-            models: vec![agents::Model { id: s.model.clone(), label: "Opus".into() }], ..Default::default() };
+            models: vec![agents::Model { id: s.model.clone(), label: "Opus".into(), ..Default::default() }], ..Default::default() };
         say(&mut out, &json!({"event":"agents","agents":[agent]})).unwrap();
         say(&mut out, &json!({"event":"koalas","koalas":[{"target":koala::Target::selected(&s), "model":s.model, "effort":s.effort,
             "title":"Checks", "doing":"Testing", "busy":false, "waiting":true, "current":true}]})).unwrap();
@@ -973,7 +973,7 @@ mod tests {
         Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
         // where a thread can start, and one started
         let agent = agents::AgentInfo { name: "claude".into(), installed: true, efforts: vec!["medium".into(), "high".into()],
-            models: vec![agents::Model { id: "opus".into(), label: "Opus".into() }], ..Default::default() };
+            models: vec![agents::Model { id: "opus".into(), label: "Opus".into(), ..Default::default() }], ..Default::default() };
         say(&mut out, &Answer { id: json!(11), result: home.places(&[agent]) }).unwrap();
         say(&mut out, &Answer { id: json!(12), result: json!({"thread": "pane:812:%14"}) }).unwrap();
         // at rest it has no target

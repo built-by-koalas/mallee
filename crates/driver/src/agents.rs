@@ -10,11 +10,28 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 /// One of an agent's models: its id, as the agent takes it, and what to call it.
-#[derive(Deserialize, Serialize, Default, Debug, Clone)]
+/// Fields the agent didn't report are empty/None and omitted from JSON.
+#[derive(Deserialize, Serialize, Default, Debug, Clone, PartialEq, Eq)]
 #[serde(default)]
 pub struct Model {
     pub id: String,
     pub label: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about_from: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about_on: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub retires: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
 }
 
 /// An agent, with what it can be started with.
@@ -29,7 +46,7 @@ pub struct AgentInfo {
 }
 
 fn models(pairs: &[(&str, &str)]) -> Vec<Model> {
-    pairs.iter().map(|(id, label)| Model { id: id.to_string(), label: label.to_string() }).collect()
+    pairs.iter().map(|(id, label)| Model { id: id.to_string(), label: label.to_string(), ..Model::default() }).collect()
 }
 
 fn installed(program: &str) -> bool {
@@ -79,23 +96,66 @@ pub fn asked(program: &str) -> Vec<Model> {
 
 /// mallee-driver's cache folder: `$XDG_CACHE_HOME/mallee/driver`, else `~/.cache/mallee/driver`.
 fn cache_dir() -> std::path::PathBuf {
-    std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")).join("mallee").join("driver")
+    xdg_cache_dir().join("mallee").join("driver")
 }
 
-/// A line of `pi --list-models`, a table: its provider and model, each model as pi takes it (provider/model).
+fn xdg_cache_dir() -> std::path::PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+}
+
+/// YYYY-MM-DD in UTC from seconds since the Unix epoch.
+fn date_of(secs: i64) -> String {
+    let z = secs.div_euclid(86400) + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Parses a human context column from `pi --list-models` (`1.0M`, `200K`, `128000`).
+fn parse_context(text: &str) -> Option<u64> {
+    let t = text.trim();
+    if t.is_empty() || t == "-" {
+        return None;
+    }
+    let (num, scale) = match t.as_bytes().last().copied() {
+        Some(b'M' | b'm') => (&t[..t.len() - 1], 1_000_000.0),
+        Some(b'K' | b'k') => (&t[..t.len() - 1], 1_000.0),
+        _ => (t, 1.0),
+    };
+    let n: f64 = num.parse().ok()?;
+    if !n.is_finite() || n <= 0.0 {
+        return None;
+    }
+    let scaled = (n * scale).round() as u64;
+    (scaled > 0).then_some(scaled)
+}
+
+/// A line of `pi --list-models`, a table: its provider and model, each model as pi takes it
+/// (`provider/model`), plus its context size when the column gives one.
 fn pi_line(line: &str) -> Option<Model> {
     let mut w = line.split_whitespace();
     let (provider, model) = (w.next()?, w.next()?);
     if provider == "provider" {
         return None;
     }
-    Some(Model { id: format!("{provider}/{model}"), label: model.to_string() })
+    let context = w.next().and_then(parse_context);
+    Some(Model { id: format!("{provider}/{model}"), label: model.to_string(), context, ..Model::default() })
 }
 
 /// A line of `<agent> models`: an id, then a label after a tab (agy), or the id alone (opencode).
+/// A leading `*` (as grok prints it) marks the agent's default model.
 fn model_line(line: &str) -> Option<Model> {
     // (grok lists each as "* id (label)")
-    let line = line.trim().trim_start_matches(['*', '-']).trim();
+    let trimmed = line.trim();
+    let default = trimmed.starts_with("* ") || trimmed.starts_with("*\t");
+    let line = trimmed.trim_start_matches(['*', '-']).trim();
     let line = match line.split_once(" (") {
         Some((id, label)) if !id.contains(' ') && label.ends_with(')') => &format!("{id}\t{}", label.trim_end_matches(')')),
         _ => line,
@@ -105,7 +165,67 @@ fn model_line(line: &str) -> Option<Model> {
         return None;
     }
     let label = if label.is_empty() { id.rsplit('/').next().unwrap_or(id) } else { label };
-    Some(Model { id: id.to_string(), label: label.to_string() })
+    Some(Model { id: id.to_string(), label: label.to_string(), default, ..Model::default() })
+}
+
+/// Adds descriptions and context windows from opencode's cached `models.json` where `provider/model`
+/// matches exactly. Uses the cache file's date (`on`) as `about_on`.
+fn enrich_from_opencode(models: &mut [Model], bytes: &[u8], on: &str) {
+    #[derive(Deserialize)]
+    struct Provider {
+        #[serde(default)]
+        models: std::collections::HashMap<String, Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        limit: Limit,
+    }
+    #[derive(Deserialize, Default)]
+    struct Limit {
+        #[serde(default)]
+        context: Option<u64>,
+    }
+    let Ok(providers) = serde_json::from_slice::<std::collections::HashMap<String, Provider>>(bytes) else {
+        return;
+    };
+    let mut by_id: std::collections::HashMap<String, Entry> = std::collections::HashMap::new();
+    for (provider, info) in providers {
+        for (model_id, entry) in info.models {
+            by_id.insert(format!("{provider}/{model_id}"), entry);
+        }
+    }
+    for m in models {
+        let Some(entry) = by_id.get(&m.id) else { continue };
+        if m.about.is_empty() && !entry.description.is_empty() {
+            m.about = entry.description.clone();
+            m.about_from = "opencode".to_string();
+            if !on.is_empty() {
+                m.about_on = on.to_string();
+            }
+        }
+        if m.context.is_none() {
+            m.context = entry.limit.context.filter(|n| *n > 0);
+        }
+    }
+}
+
+fn enrich_opencode_cache(models: &mut [Model]) {
+    if !crate::at::At::now().prefix.is_empty() || models.is_empty() {
+        return;
+    }
+    let file = xdg_cache_dir().join("opencode").join("models.json");
+    let Ok(bytes) = std::fs::read(&file) else { return };
+    let on = file
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| date_of(d.as_secs() as i64))
+        .unwrap_or_default();
+    enrich_from_opencode(models, &bytes, &on);
 }
 
 /// codex's own list, as it last fetched it (`$CODEX_HOME/models_cache.json`): the ones its picker
@@ -117,21 +237,80 @@ fn codex_models() -> Option<Vec<Model>> {
 
 fn codex_cache_models(bytes: &[u8]) -> Option<Vec<Model>> {
     #[derive(serde::Deserialize)]
-    struct Cache { models: Vec<Entry> }
+    struct Cache {
+        #[serde(default)]
+        fetched_at: String,
+        models: Vec<Entry>,
+    }
     #[derive(serde::Deserialize)]
-    struct Entry { slug: String, display_name: String, visibility: String, priority: i64 }
-    let mut listed: Vec<Entry> = serde_json::from_slice::<Cache>(bytes).ok()?.models.into_iter().filter(|m| m.visibility == "list").collect();
+    struct EffortEntry {
+        effort: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Upgrade {
+        #[serde(default)]
+        retirement_at: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        slug: String,
+        display_name: String,
+        visibility: String,
+        priority: i64,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        default_reasoning_level: String,
+        #[serde(default)]
+        supported_reasoning_levels: Vec<EffortEntry>,
+        #[serde(default)]
+        context_window: Option<u64>,
+        #[serde(default)]
+        upgrade: Option<Upgrade>,
+    }
+    let cache: Cache = serde_json::from_slice(bytes).ok()?;
+    let on = cache
+        .fetched_at
+        .get(..10)
+        .filter(|d| d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-')
+        .unwrap_or("");
+    let mut listed: Vec<Entry> = cache.models.into_iter().filter(|m| m.visibility == "list").collect();
     listed.sort_by_key(|m| m.priority);
-    (!listed.is_empty()).then(|| listed.into_iter().map(|m| Model { id: m.slug, label: m.display_name }).collect())
+    (!listed.is_empty()).then(|| {
+        listed
+            .into_iter()
+            .map(|m| {
+                let has_about = !m.description.is_empty();
+                let efforts = m.supported_reasoning_levels.into_iter().map(|e| e.effort).filter(|e| !e.is_empty()).collect();
+                Model {
+                    id: m.slug,
+                    label: m.display_name,
+                    efforts,
+                    effort: m.default_reasoning_level,
+                    about: m.description,
+                    about_from: if has_about { "codex".to_string() } else { String::new() },
+                    about_on: if has_about { on.to_string() } else { String::new() },
+                    context: m.context_window.filter(|n| *n > 0),
+                    retires: m.upgrade.map(|u| u.retirement_at).unwrap_or_default(),
+                    default: false,
+                }
+            })
+            .collect()
+    })
 }
 
-/// One agent's models: claude's, codex's and pi's as known here, the others' as they say.
+/// One agent's models: claude's and codex's as known here, the others' as they say.
 pub fn models_for(agent: &str) -> Vec<Model> {
     match agent {
         "claude" => models(&[("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"), ("fable", "Fable")]),
         "codex" => codex_models().unwrap_or_else(|| models(&[("gpt-6-luna", "GPT-6 Luna"), ("gpt-5.6-terra", "GPT-5.6 Terra"), ("gpt-5.6-luna", "GPT-5.6 Luna")])),
         // pi's own list: every provider signed in to (google's, openai-codex's, kimi's…)
-        "opencode" | "agy" | "grok" | "pi" if installed(agent) => asked(agent),
+        "opencode" | "pi" if installed(agent) => {
+            let mut list = asked(agent);
+            enrich_opencode_cache(&mut list);
+            list
+        }
+        "agy" | "grok" if installed(agent) => asked(agent),
         _ => vec![],
     }
 }
@@ -188,7 +367,9 @@ fn listed(found: impl Fn(&str) -> Result<bool, String> + Sync, models: impl Fn(&
     let five = ["low", "medium", "high", "xhigh", "max"];
     let info = |name: &str, efforts: Vec<String>| -> Result<AgentInfo, String> {
         let installed = found(name)?;
-        Ok(AgentInfo { name: name.into(), models: models(name), efforts, model: String::new(), installed })
+        let list = models(name);
+        let model = list.iter().find(|m| m.default).map(|m| m.id.clone()).unwrap_or_default();
+        Ok(AgentInfo { name: name.into(), models: list, efforts, model, installed })
     };
     let all = [
         ("claude", efforts(&five)),
@@ -334,6 +515,67 @@ mod tests {
         assert!(models("claude").contains(&"opus".to_string()));
         assert_eq!(models("agy"), ["gemini-4-neon-high"]);
         assert!(models("grok").is_empty());
+    }
+
+    #[test]
+    fn model_metadata_from_each_agent() {
+        let cache = br#"{
+            "fetched_at": "2026-12-22T21:05:00Z",
+            "models": [
+                {
+                    "slug": "gpt-6.2-sol",
+                    "display_name": "GPT-6.2-Sol",
+                    "visibility": "list",
+                    "priority": 1,
+                    "description": "Fast, go-to model for shop work.",
+                    "default_reasoning_level": "low",
+                    "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
+                    "context_window": 500000,
+                    "upgrade": {"retirement_at": "2026-12-23T20:00:00Z"}
+                },
+                {
+                    "slug": "bare",
+                    "display_name": "Bare",
+                    "visibility": "list",
+                    "priority": 2
+                }
+            ]
+        }"#;
+        let got = codex_cache_models(cache).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].about, "Fast, go-to model for shop work.");
+        assert_eq!((got[0].about_from.as_str(), got[0].about_on.as_str()), ("codex", "2026-12-22"));
+        assert_eq!(got[0].efforts, ["low", "high"]);
+        assert_eq!(got[0].effort, "low");
+        assert_eq!(got[0].context, Some(500_000));
+        assert_eq!(got[0].retires, "2026-12-23T20:00:00Z");
+        // Unknown fields are omitted from JSON.
+        let bare = serde_json::to_value(&got[1]).unwrap();
+        assert_eq!(bare, serde_json::json!({"id": "bare", "label": "Bare"}));
+
+        let m = pi_line("shop-ai  shop-model-1   1.0M     65.5K    yes       yes").unwrap();
+        assert_eq!(m.context, Some(1_000_000));
+        assert_eq!(parse_context("200K"), Some(200_000));
+        assert_eq!(parse_context("128000"), Some(128_000));
+        assert_eq!(parse_context("-"), None);
+
+        let def = model_line("  * shop-default (Shop Default)").unwrap();
+        assert_eq!((def.id.as_str(), def.label.as_str(), def.default), ("shop-default", "Shop Default", true));
+        assert!(!model_line("shop-other").unwrap().default);
+
+        let mut list = vec![
+            Model { id: "shop-ai/shop-model-1".into(), label: "shop-model-1".into(), ..Model::default() },
+            Model { id: "other-ai/shop-model-1".into(), label: "shop-model-1".into(), ..Model::default() },
+        ];
+        let oc = br#"{"shop-ai":{"models":{"shop-model-1":{"description":"For shop tasks.","limit":{"context":256000}}}}}"#;
+        enrich_from_opencode(&mut list, oc, "2026-11-16");
+        assert_eq!(list[0].about, "For shop tasks.");
+        assert_eq!((list[0].about_from.as_str(), list[0].about_on.as_str()), ("opencode", "2026-11-16"));
+        assert_eq!(list[0].context, Some(256_000));
+        // Only exact provider/model matches.
+        assert!(list[1].about.is_empty() && list[1].context.is_none());
+        assert_eq!(date_of(0), "1970-01-01");
+        assert_eq!(date_of(1_766_448_000), "2025-12-23");
     }
 
     #[test]
