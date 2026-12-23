@@ -49,6 +49,7 @@ Sometimes it waits for you:
 - **The agent finished while no window had the thread open, or it ended early.** Press **Send now** beside the message.
 - **You pressed Stop.** The message waits until you press **Send now** or send something else; then it follows.
 - **You used `/model` in the terminal.** The message may need **Send now** too.
+- **The agent's turn was very short.** The page may not have seen it at work, and the message stays. Press **Send now**.
 - **Mallee in the browser was stopped and opened again, or the agent was started anew.** The message says so. Take it back with the **×**, look at it, and send it again.
 
 What you write and don't send is kept, also when you close the window.
