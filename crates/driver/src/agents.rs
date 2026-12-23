@@ -79,10 +79,16 @@ pub fn asked(program: &str) -> Vec<Model> {
     let cached = if here && fresh(&file) { std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<Model>>(&b).ok()) } else { None };
     let list: Vec<Model> = cached.unwrap_or_else(|| {
         let pi = program == "pi";
-        let list: Vec<Model> = crate::at::command(Command::new(program).arg(if pi { "--list-models" } else { "models" }))
+        let mut list: Vec<Model> = crate::at::command(Command::new(program).arg(if pi { "--list-models" } else { "models" }))
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(if pi { pi_line } else { model_line }).collect())
             .unwrap_or_default();
+        // If grok puts `*` on every line, none of them uniquely marks the default.
+        if program == "grok" && list.iter().filter(|m| m.default).count() > 1 {
+            for m in &mut list {
+                m.default = false;
+            }
+        }
         if here && !list.is_empty() {
             let _ = std::fs::create_dir_all(cache_dir()).and_then(|_| std::fs::write(&file, serde_json::to_vec(&list).unwrap_or_default()));
         }
@@ -418,27 +424,55 @@ pub fn valid_model_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolves `name` against `list`. Returns `(model_id, unchecked)` where `unchecked` is true when
-/// the name was allowed without being in `list` (claude full names like `claude-opus-5-6`, or an
-/// empty list when the agent couldn't be queried).
-pub fn resolve_in_list(agent: &str, name: &str, list: &[Model]) -> Result<(String, bool), String> {
+/// Splits an optional context/thinking suffix that should be preserved after resolution:
+/// claude's `opus[1m]` -> `("opus", "[1m]")`, pi's `provider/id:high` -> `("provider/id", ":high")`.
+pub fn split_model_suffix<'a>(agent: &str, name: &'a str) -> (&'a str, &'a str) {
+    if agent == "claude"
+        && name.ends_with(']')
+        && let Some(at) = name.rfind('[')
+        && at > 0
+    {
+        return (&name[..at], &name[at..]);
+    }
+    if agent == "pi"
+        && let Some(at) = name.rfind(':')
+        && at > 0
+        && matches!(&name[at + 1..], "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max")
+    {
+        return (&name[..at], &name[at..]);
+    }
+    (name, "")
+}
+
+/// Resolves `name` against `list`. Returns `(model_id, label, checked)` where `checked` is false
+/// when the name was allowed without being in `list` (claude full names like `claude-opus-5-6`, or
+/// an empty list when the agent couldn't be queried).
+pub fn resolve_in_list_with_label(agent: &str, name: &str, list: &[Model]) -> Result<(String, String, bool), String> {
     if name.is_empty() {
-        return Ok((String::new(), false));
+        return Ok((String::new(), String::new(), true));
     }
     valid_model_name(name)?;
+    let (base, suffix) = split_model_suffix(agent, name);
+    if base.is_empty() {
+        return Err(format!("{agent} has no model \"{name}\"."));
+    }
     if list.is_empty() {
-        return Ok((name.to_string(), true));
+        return Ok((name.to_string(), String::new(), false));
     }
-    if list.iter().any(|m| m.id == name) {
-        return Ok((name.to_string(), false));
+    if let Some(m) = list.iter().find(|m| m.id == base) {
+        return Ok((format!("{}{suffix}", m.id), m.label.clone(), true));
     }
-    let n = name.to_lowercase();
+    // claude's `best` alias isn't listed as a separate model id; keep it for rule checking.
+    if agent == "claude" && base.eq_ignore_ascii_case("best") {
+        return Ok((name.to_string(), String::new(), false));
+    }
+    let n = base.to_lowercase();
     let matches: Vec<&Model> = list
         .iter()
         .filter(|m| m.id.to_lowercase().contains(&n) || m.label.to_lowercase().contains(&n))
         .collect();
     match matches.as_slice() {
-        [one] => return Ok((one.id.clone(), false)),
+        [one] => return Ok((format!("{}{suffix}", one.id), one.label.clone(), true)),
         many if many.len() > 1 => {
             let ids: Vec<&str> = many.iter().map(|m| m.id.as_str()).collect();
             return Err(format!("\"{name}\" is several of {agent}'s: {}. Name one.", ids.join(", ")));
@@ -447,7 +481,7 @@ pub fn resolve_in_list(agent: &str, name: &str, list: &[Model]) -> Result<(Strin
     }
     // claude's full names (such as claude-opus-5-6) aren't in mallee's short list.
     if agent == "claude" && n.starts_with("claude-") {
-        return Ok((name.to_string(), true));
+        return Ok((name.to_string(), String::new(), false));
     }
     let max_dist = (n.chars().count() / 2).clamp(2, 4);
     let mut near: Vec<(usize, usize, &str)> = list
@@ -467,6 +501,12 @@ pub fn resolve_in_list(agent: &str, name: &str, list: &[Model]) -> Result<(Strin
     }
 }
 
+/// Resolves `name` against `list`. Returns `(model_id, unchecked)` where `unchecked` is true when
+/// the name was allowed without being in `list`.
+pub fn resolve_in_list(agent: &str, name: &str, list: &[Model]) -> Result<(String, bool), String> {
+    resolve_in_list_with_label(agent, name, list).map(|(id, _, checked)| (id, !checked))
+}
+
 /// The model a name means for an agent, plus whether it went through unchecked (claude full names
 /// or when no catalog is available). Ambiguous substrings and unknown names are refused.
 pub fn resolve_model_checked(agent: &str, name: &str) -> Result<(String, bool), String> {
@@ -475,11 +515,6 @@ pub fn resolve_model_checked(agent: &str, name: &str) -> Result<(String, bool), 
         return Ok((String::new(), false));
     }
     resolve_in_list(agent, name, &models_for(agent))
-}
-
-/// The model a name means for an agent. See [`resolve_model_checked`].
-pub fn resolve_model(agent: &str, name: &str) -> Result<String, String> {
-    resolve_model_checked(agent, name).map(|(id, _)| id)
 }
 
 /// opencode's full interface on a model, as an agent (plan, build): it takes
@@ -680,6 +715,10 @@ mod tests {
             Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
         ];
         assert_eq!(resolve_in_list("claude", "claude-opus-5-6", &claude), Ok(("claude-opus-5-6".into(), true)));
+        assert_eq!(resolve_in_list("claude", "opus[1m]", &claude), Ok(("opus[1m]".into(), false)));
+        assert_eq!(resolve_in_list("claude", "best", &claude), Ok(("best".into(), true)));
+        let pi = [Model { id: "anthropic/shop-fast".into(), label: "Shop Fast".into(), ..Model::default() }];
+        assert_eq!(resolve_in_list("pi", "shop-fast:high", &pi), Ok(("anthropic/shop-fast:high".into(), false)));
         assert_eq!(resolve_in_list("claude", "opsu", &claude), Err("claude has no model \"opsu\". Near: opus.".into()));
         assert_eq!(resolve_in_list("opencode", "shop/model", &[]), Ok(("shop/model".into(), true)));
         // Rule 4: invalid names are refused even when the list is empty.

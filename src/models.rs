@@ -65,6 +65,37 @@ pub struct Rule {
     pub text: String,
 }
 
+/// Result of [`may_start`]: the resolved model id, any non-never rule note to print, and whether
+/// the id was found in the agent's own list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Started {
+    pub model: String,
+    pub rule: Option<String>,
+    pub checked: bool,
+}
+
+fn claude_family(name: &str) -> Option<(&'static str, bool)> {
+    let lower = name.to_lowercase();
+    let short = match lower.as_str() {
+        "best" => return Some(("fable", true)),
+        "opus" => return Some(("opus", true)),
+        "sonnet" => return Some(("sonnet", true)),
+        "haiku" => return Some(("haiku", true)),
+        "fable" => return Some(("fable", true)),
+        _ => false,
+    };
+    let rest = lower.strip_prefix("claude-")?;
+    let head = rest.split(['-', '*', '[']).next().unwrap_or("");
+    let family = match head {
+        "opus" => "opus",
+        "sonnet" => "sonnet",
+        "haiku" => "haiku",
+        "fable" => "fable",
+        _ => return None,
+    };
+    Some((family, short))
+}
+
 impl Rule {
     /// True when the rule's first word is `never` (any case), alone or followed by whitespace,
     /// `:`, `,`, or `.`.
@@ -80,9 +111,8 @@ impl Rule {
         self.matches_model(agent, model, "")
     }
 
-    /// Matches `(agent, model)` against the rule, also checking `label` and (for claude full names
-    /// like `claude-fable-5-2`) whether the rule's short model name appears as a `-<name>-` token
-    /// or `-<name>` suffix.
+    /// Matches `(agent, model)` against the rule, also checking `label` and claude's short/full
+    /// family aliases (`claude:fable` <-> `claude-fable-5-2` <-> `best`).
     pub fn matches_model(&self, agent: &str, model: &str, label: &str) -> bool {
         if !glob_match(&self.agent, agent) {
             return false;
@@ -93,10 +123,20 @@ impl Rule {
         if !label.is_empty() && glob_match(&self.model, label) {
             return true;
         }
-        if agent == "claude" && !self.model.contains('*') {
-            let m = model.to_lowercase();
-            let short = self.model.to_lowercase();
-            if m.starts_with("claude-") && (m.contains(&format!("-{short}-")) || m.ends_with(&format!("-{short}"))) {
+        if agent == "claude" {
+            let (base, _) = crate::agents::split_model_suffix("claude", model);
+            let lower = base.to_lowercase();
+            // `best` resolves to fable on claude accounts that have it.
+            if lower == "best" && glob_match(&self.model, "fable") {
+                return true;
+            }
+            if lower != model.to_lowercase() && glob_match(&self.model, base) {
+                return true;
+            }
+            if let (Some((rfam, rshort)), Some((mfam, mshort))) = (claude_family(&self.model), claude_family(base))
+                && rfam == mfam
+                && (rshort || mshort)
+            {
                 return true;
             }
         }
@@ -151,7 +191,10 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
             return Err(format!("models.toml: \"{key}\" must be a string"));
         };
         let text = val.trim().to_string();
-        if !agent.is_empty() && !model.is_empty() && !text.is_empty() {
+        if agent.is_empty() || model.is_empty() {
+            return Err(format!("models.toml: \"{key}\" must name both agent and model"));
+        }
+        if !text.is_empty() {
             rules.push(Rule { agent: agent.to_string(), model: model.to_string(), text });
         }
     }
@@ -198,20 +241,75 @@ pub fn agent_has_never(rules: &[Rule], agent: &str) -> bool {
 /// Checks `rules` for `(agent, model)` and returns the plain refusal sentence when `"never"`.
 /// Also rejects unsafe model names (`-`, whitespace, control chars).
 pub fn allow_with(rules: &[Rule], agent: &str, model: &str) -> Result<(), String> {
+    allow_model_with(rules, agent, model, "")
+}
+
+fn allow_model_with(rules: &[Rule], agent: &str, model: &str, label: &str) -> Result<(), String> {
     if model.is_empty() {
         return Ok(());
     }
     crate::agents::valid_model_name(model)?;
-    if let Some(rule) = rules.iter().find(|r| r.is_never() && r.matches(agent, model)) {
+    if let Some(rule) = rules.iter().find(|r| r.is_never() && r.matches_model(agent, model, label)) {
         return Err(format!("{agent} {model}: {} (your rule in models.toml).", rule.text));
     }
     Ok(())
 }
 
-/// The one function every agent start and every model switch asks to enforce `"never"` rules from
-/// `~/.config/mallee/models.toml`.
+/// THE question before any start or switch (pure version for tests).
+/// Resolves `model` against `list`, enforces `"never"` (by id, label, and claude family aliases),
+/// and returns the resolved id to start or type.
+pub fn may_start_in(
+    rules: &[Rule],
+    agent: &str,
+    model: &str,
+    list: &[crate::agents::Model],
+    _anyway: bool,
+) -> Result<Started, String> {
+    if model.is_empty() {
+        return Ok(Started { model: String::new(), rule: None, checked: true });
+    }
+    let (resolved, label, checked) = crate::agents::resolve_in_list_with_label(agent, model, list)?;
+    let (base, _) = crate::agents::split_model_suffix(agent, &resolved);
+    allow_model_with(rules, agent, &resolved, &label)?;
+    if base != resolved {
+        allow_model_with(rules, agent, base, &label)?;
+    }
+    let rule = rule_for_model(rules, agent, &resolved, &label)
+        .or_else(|| if base != resolved { rule_for_model(rules, agent, base, &label) } else { None })
+        .filter(|r| !r.is_never())
+        .map(|r| r.text.clone());
+    Ok(Started { model: resolved, rule, checked })
+}
+
+/// THE question before any start or switch: resolves the model name against the agent's own list
+/// and enforces `"never"` rules from `~/.config/mallee/models.toml`.
+pub fn may_start(agent: &str, model: &str, anyway: bool) -> Result<Started, String> {
+    let rules = load()?;
+    if model.is_empty() {
+        return Ok(Started { model: String::new(), rule: None, checked: true });
+    }
+    let list = crate::agents::models_for(agent);
+    may_start_in(&rules, agent, model, &list, anyway)
+}
+
+/// Refuses words sent as a `/model <name>` command if [`may_start`] refuses that model.
+pub fn check_slash_model(agent: &str, text: &str) -> Result<(), String> {
+    let trimmed = text.trim_start();
+    let Some(rest) = trimmed.strip_prefix("/model") else {
+        return Ok(());
+    };
+    if rest.is_empty() || !matches!(rest.chars().next(), Some(' ' | '\t')) {
+        return Ok(());
+    }
+    let Some(model) = rest.split_whitespace().next() else {
+        return Ok(());
+    };
+    may_start(agent, model, false).map(|_| ())
+}
+
+/// Convenience wrapper for callers that only need yes/no on a model name.
 pub fn allow(agent: &str, model: &str) -> Result<(), String> {
-    allow_with(&load()?, agent, model)
+    may_start(agent, model, false).map(|_| ())
 }
 
 /// Builds catalog entries with rules applied and models ordered: ruled usable, default,
@@ -407,6 +505,8 @@ mod tests {
         assert!(rules[0].is_never());
         assert!(!rules[1].is_never());
         assert!(parse_rules(r#"fable = "never""#).is_err());
+        assert!(parse_rules(r#"":*fable*" = "never""#).is_err());
+        assert!(parse_rules(r#""claude:" = "never""#).is_err());
         assert!(parse_rules(r#""claude:fable" = true"#).is_err());
         assert!(parse_rules("not toml = [").is_err());
     }
@@ -443,6 +543,35 @@ mod tests {
         assert!(allow_with(&[], "claude", "-x").is_err());
         assert!(allow_with(&[], "claude", "a b").is_err());
         assert!(allow_with(&[], "claude", "a\nb").is_err());
+        // may_start_in: resolves label/substring, catches best, claude full <-> short, and label-only never.
+        use crate::agents::Model;
+        let claude = [
+            Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+            Model { id: "sonnet".into(), label: "Sonnet".into(), ..Model::default() },
+            Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+        ];
+        let pi = [Model { id: "anthropic/shop-fast".into(), label: "Shop Fast Label".into(), ..Model::default() }];
+        let label_rule = parse_rules(r#""pi:Shop Fast Label" = "never""#).unwrap();
+        assert!(may_start_in(&label_rule, "pi", "shop-fast", &pi, false).is_err());
+        let fable_star = parse_rules(r#""*:*fable*" = "never""#).unwrap();
+        assert!(may_start_in(&fable_star, "claude", "best", &claude, false).is_err());
+        assert!(may_start_in(&fable_star, "claude", "fable", &claude, false).is_err());
+        assert!(may_start_in(&fable_star, "claude", "opus[1m]", &claude, false).is_ok());
+        let pi_fab = [Model { id: "anthropic/claude-fable-5".into(), label: "Fable 5".into(), ..Model::default() }];
+        assert!(may_start_in(&fable_star, "pi", "fab", &pi_fab, false).is_err());
+        // Reverse claude family match: full rule stops short alias and best.
+        let full_rule = parse_rules(r#""claude:claude-fable-5-2" = "never""#).unwrap();
+        assert!(may_start_in(&full_rule, "claude", "fable", &claude, false).is_err());
+        assert!(may_start_in(&full_rule, "claude", "best", &claude, false).is_err());
+        assert!(may_start_in(&full_rule, "claude", "opus", &claude, false).is_ok());
+        let prefix_rule = parse_rules(r#""claude:claude-fable*" = "never""#).unwrap();
+        assert!(may_start_in(&prefix_rule, "claude", "fable", &claude, false).is_err());
+        assert!(may_start_in(&prefix_rule, "claude", "best", &claude, false).is_err());
+        // Distinct full versions do not block each other.
+        assert!(may_start_in(&full_rule, "claude", "claude-fable-5-1", &claude, false).is_ok());
+        // check_slash_model rejects /model <never> and leaves ordinary words alone.
+        assert!(check_slash_model("claude", "please read /model fable docs").is_ok());
+        assert!(check_slash_model("claude", "/models").is_ok());
         assert!(allow_with(&rules, "claude", "opus").is_ok());
         assert!(allow_with(&rules, "claude", "").is_ok());
         assert!(agent_has_never(&rules, "claude"));
