@@ -697,7 +697,7 @@ impl Server {
     /// A window's stream, for as long as the window reads it.
     fn stream(&self, socket: TcpStream, tab: &str, opens: bool) -> std::io::Result<()> {
         let name = http::key().map_err(std::io::Error::other)?;
-        write!(&socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n{HEADERS}Cache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+        (&socket).write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n{HEADERS}Cache-Control: no-store\r\nConnection: close\r\n\r\n").as_bytes())?;
         let _window = self.windows.read();
         let started = {
             let mut streams = self.streams.lock().unwrap();
@@ -714,7 +714,7 @@ impl Server {
         };
         let (mut child, stream) = match started {
             Ok(started) => started,
-            Err(over) => return writeln!(&socket, "{over}"),
+            Err(over) => return (&socket).write_all(format!("{over}\n").as_bytes()),
         };
         let (out, err) = (child.stdout.take().expect("piped"), alone::last_words(child.stderr.take().expect("piped")));
         // a window that reads slowly holds its child up, and nothing piles up here
