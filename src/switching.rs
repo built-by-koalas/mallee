@@ -17,7 +17,8 @@ const ANOTHER: &str = "Another switch was chosen since.";
 const DONE: &str = "It was switched already.";
 pub(crate) const SETTLED: &str = "These are not the same two agents any more. Nothing was closed.";
 /// Refused until a person chose.
-pub const CUT: &str = "A switch was cut off, and two agents have this conversation. Choose which one to keep.";
+// (true as well after a hand-over whose new agent was told nothing yet: that one doesn't have the conversation)
+pub const CUT: &str = "A switch was cut off and left two agents. Choose which one to keep.";
 const UNKNOWN: &str = "A switch waits there that this mallee can't read.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -2206,7 +2206,7 @@ while True:
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
             }
             let names = [window.target().agent, window.agent.clone(), window.model.clone(), window.hand_next.as_ref().map(|h| h.was.1.clone()).unwrap_or_default()];
-            let window = (window.pane() == new[0], ended, window.queue.len());
+            let window = (window.pane() == new[0], ended, window.queue.len(), window.note.clone());
             let mut lost = false;
             for _ in 0..100 {
                 if tab.pane() == new[0] { break; }
@@ -2363,7 +2363,7 @@ while True:
             assert!(at_work && others);
             assert_eq!(heard, [true, true]);
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
-            assert_eq!(window, (true, false, 1));
+            assert_eq!(window, (true, false, 1, "opencode was switched to two in another window of mallee".into()));
             assert_eq!(queued, [true, true, false, false, false]);
             assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
             assert_eq!(runs_there, (true, "Its agent runs by now. Look at its model, then send this again.".to_string()));
@@ -2649,6 +2649,7 @@ while True:
             window.hand("codex", None, None);
             window.watch(false);
             let before = crate::switching::follows(&old, "x1");
+            tag(&new, "handed", "browser");
             crate::sub::replace(&here, &old, &new, "", None, 0).unwrap();
             let after = [crate::switching::follows(&old, "x1"), crate::switching::follows(&old, "x2")];
             let mut ended = false;
@@ -2657,7 +2658,7 @@ while True:
                 if window.pane() == new { break; }
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, Msg::Ended(..)); window.take(msg); }
             }
-            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len(), window.live_from, window.note.contains("codex is no longer picked"));
+            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len(), window.live_from, window.note.clone());
             let shown: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
             // another one has it in hand: said as it is, and the next message starts nobody
             tag(&new, "follower", &std::os::unix::process::parent_id().to_string());
@@ -2683,7 +2684,7 @@ while True:
             late.2 &= again.starting.is_none();
             let _ = tmux::run(&["kill-server"]);
             assert_eq!((before, after), (None, [Some(new), None]));
-            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, true), "and nothing of the new conversation is hidden as old");
+            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, "claude took over from agy, in the browser · codex is no longer picked".into()), "and nothing of the new conversation is hidden as old");
             let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
             assert_eq!(shown, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
             assert_eq!(late, (true, true, true));

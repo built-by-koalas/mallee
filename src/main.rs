@@ -2549,7 +2549,7 @@ impl App {
             if self.thread_pane().is_some_and(|p| !p.machine.is_empty()) { return Some(Err(format!("{} runs on another machine and can't be switched from here.", s.runs()))); }
             if s.target().terminal.is_some() { return Some(Err(format!("{} was started in your own terminal, which would close with it.", s.runs()))); }
         }
-        if s.cut.is_some() { return Some(Err("Two agents have this conversation. Choose first which one stays.".into())); }
+        if let Some((_, sides)) = &s.cut { return Some(Err(format!("{} Choose first which one stays.", cut::cut_off(sides)))); }
         if s.state.asks.is_some() && !(other && s.asks_of_limit()) { return Some(Err("Answer the question first.".into())); }
         if s.switch.as_ref().is_some_and(|s| s.at == mallee::switching::At::Going) { return Some(Err(format!("{} is being switched. Choose again in a moment.", s.runs()))); }
         if s.working() && other { return Some(Err(format!("Stop {} first.", s.runs()))); }
