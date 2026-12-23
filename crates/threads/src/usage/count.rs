@@ -23,6 +23,14 @@ const REPLY: i64 = 3600;
 #[serde(rename_all = "lowercase")]
 pub enum By { Agent, Project, Model, Day, Thread }
 
+/// What a row or a line calls the requests whose model is "".
+pub const NO_MODEL: &str = "requests that name no model";
+
+fn without(no_price_for: &[String], no_model: u64) -> Option<String> {
+    let all: Vec<&str> = no_price_for.iter().map(String::as_str).chain((no_model > 0).then_some(NO_MODEL)).collect();
+    (!all.is_empty()).then(|| format!("Without {}: no price known.", all.join(", ")))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Answer {
     #[serde(serialize_with = "time")]
@@ -42,6 +50,9 @@ pub struct Answer {
     /// how many requests it is without because they name no model (pi and opencode, summing up what was said)
     #[serde(skip_serializing_if = "is_zero")]
     pub no_model: u64,
+    /// those two as the line under the sum, the same on every page; None: it is without nothing
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub without: Option<String>,
     /// the day those prices were read
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prices_of: Option<String>,
@@ -313,11 +324,12 @@ fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64
     let not_counted = ended(&kept()).into_iter().flat_map(|e| e.2).map(|(machine, n)| {
         NotCounted { machine, why: if n == 1 { "one of its files can't be read".into() } else { format!("{n} of its files can't be read") } }
     }).collect();
-    let without: BTreeSet<&String> = used.iter().flat_map(|u| &u.no_price_for).collect();
-    let no_price_for = without.into_iter().cloned().collect();
+    let ids: BTreeSet<&String> = used.iter().flat_map(|u| &u.no_price_for).collect();
+    let no_price_for: Vec<String> = ids.into_iter().cloned().collect();
     let at_api_rates = used.iter().filter_map(|u| u.at_api_rates).reduce(|a, b| a + b);
     let no_model = used.iter().map(|u| u.no_model).sum();
-    Ok(Answer { as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, no_model, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted })
+    let without = without(&no_price_for, no_model);
+    Ok(Answer { as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, no_model, without, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted })
 }
 
 /// The offset of each time from `from` to `to`, asked for as few times as can be: clocks change once in a month at most.
@@ -878,6 +890,15 @@ mod tests {
         assert_eq!(whole(ended(&dir).as_ref(), 0, 1, NOW + DAY, &utc), (Some(0), NOW + DAY));
         count(&dir, vec![], 1, NOW + 3 * DAY, &utc).unwrap();
         assert_eq!(whole(ended(&dir).as_ref(), 0, 30, NOW + 3 * DAY, &utc).0, Some(1));
+    }
+
+    #[test]
+    fn what_the_sum_is_without_is_said_and_requests_with_no_model_last() {
+        let said = |ids: &[&str], n| without(&ids.iter().map(|i| i.to_string()).collect::<Vec<_>>(), n);
+        assert_eq!(said(&[], 0), None);
+        assert_eq!(said(&["GLM 6"], 0).unwrap(), "Without GLM 6: no price known.");
+        assert_eq!(said(&[], 3).unwrap(), "Without requests that name no model: no price known.");
+        assert_eq!(said(&["GLM 6", "local/fast"], 1).unwrap(), "Without GLM 6, local/fast, requests that name no model: no price known.");
     }
 
     #[test]

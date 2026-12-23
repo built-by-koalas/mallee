@@ -3,7 +3,7 @@
 
 mod count;
 mod prices;
-pub use count::{Agent, Answer, By, Cost, DAYS, NotCounted, Used, Why, answer, counting, so_far};
+pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, Used, Why, answer, counting, so_far};
 
 use crate::{Value, homes, rfc3339, seconds};
 use serde::{Deserialize, Serialize, Serializer};
