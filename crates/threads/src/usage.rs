@@ -38,7 +38,7 @@ pub struct Limit {
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "time_known")]
     pub resets_at: Option<i64>,
     pub reached: bool,
-    /// the models it holds for; none: all of the agent's
+    /// the models it holds for, "opencode-go/" all of that maker's; none: all of the agent's
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
     /// "" the agent's usual one
@@ -63,8 +63,8 @@ pub fn at_limit(agent: &str, account: &str, model: &str) -> Option<Limit> {
 fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
     // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
     let model = model.split('[').next().unwrap_or("");
-    // (pi's have their maker before them: gpt-5.4 is not gpt-5.4-mini, nor the same one of another maker, on another bill)
-    let holds = |m: &String| match m.rsplit_once('/') { Some((_, name)) => m == model || name == model, None => m.contains(model) };
+    // (one that ends with "/" is a maker's: all its models. pi's have their maker before them: gpt-5.4 is not gpt-5.4-mini, nor the same one of another maker, on another bill)
+    let holds = |m: &String| match m.rsplit_once('/') { Some((_, "")) => model.starts_with(m.as_str()), Some((_, name)) => m == model || name == model, None => m.contains(model) };
     limits.into_iter()
         .filter(|l| l.reached && l.resets_at.is_some() && l.account == account)
         .filter(|l| l.models.is_empty() || (!model.is_empty() && l.models.iter().any(holds)))
@@ -635,6 +635,13 @@ mod tests {
         assert_eq!(l[0].models, ["claude-fable-5-2"]);
         // a passing overload, or a model to be paid for
         assert_eq!(said("claude", &[&[claude_no(NOW - 5, "seven_day", "model_requires_usage_credits")]], NOW), vec![]);
+    }
+
+    #[test]
+    fn a_limit_of_a_makers_plan_holds_for_all_its_models_and_no_others() {
+        let go = Limit { models: vec!["opencode-go/".into()], ..Window { minutes: 300, used: Some(100.0), resets_at: Some(NOW + 60) }.limit(NOW, true, vec![], from("codex")) };
+        let held = ["opencode-go/sol", "opencode-go/luna", "openai/sol", "opencode/sol", "sol", ""].map(|asks| pick(vec![go.clone()], "", asks).is_some());
+        assert_eq!(held, [true, true, false, false, false, false]);
     }
 
     #[test]
