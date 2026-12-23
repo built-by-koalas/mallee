@@ -1908,6 +1908,28 @@ mod tests {
         });
     }
 
+    /// Kept is only what can still be given, and then nobody is told to send it again.
+    #[test]
+    fn a_task_is_kept_for_a_helper_that_asks_and_not_for_one_that_ended() {
+        apart("a_task_is_kept_for_a_helper_that_asks_and_not_for_one_that_ended", || {
+            let (asks, ended) = (resting("asks", ""), resting("ended", ""));
+            for (p, name) in [(&asks, "asks"), (&ended, "ended")] { tag(&p.id, "name", name); }
+            let named = |p: &Pane| all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+            let (asks, ended) = (named(&asks), named(&ended));
+            tag(&asks.id, "state", "asks");
+            let kept = (crate::sub::tell_or_hold(&asks, "WORDS"), tagged(&asks.id, "pending"), typed("asks"));
+            tmux::run(&["set-option", "-p", "-t", &ended.id, "remain-on-exit", "on"]).unwrap();
+            std::process::Command::new("kill").args(["-KILL", &ended.pid.to_string()]).status().unwrap();
+            for _ in 0..250 { if !alive(&ended.id) { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+            let stands = !alive(&ended.id) && there(&ended.id);
+            let lost = (crate::sub::tell_or_hold(&ended, "WORDS"), tagged(&ended.id, "pending"));
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(kept, (Ok(Some("Kept, not sent yet: asks is given it once it can be. Don't give it again.".into())), "WORDS".into(), String::new()));
+            assert!(stands, "its pane is there still, or this shows nothing");
+            assert_eq!(lost, (Err("Not sent and not kept: ended isn't running any more.".into()), String::new()));
+        });
+    }
+
     #[test]
     fn a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does() {
         apart("a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does", || {

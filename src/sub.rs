@@ -834,6 +834,11 @@ pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, 
         if began.elapsed() > Duration::from_secs(20) { return Err(unsettled()); }
         std::thread::sleep(Duration::from_millis(100));
     };
+    // read anew: its hook can have named its conversation while it was waited for. One that ended is given nothing any more,
+    // though its pane can stand there still
+    let there = || mux::try_all_panes()?.into_iter().find(|now| (&now.id, now.pid, &now.agent) == (&p.id, p.pid, &p.agent) && now.alive.unwrap_or_else(|| mux::alive(&now.id)))
+        .ok_or_else(|| format!("Not sent and not kept: {} isn't running any more.", p.name));
+    let p = &there()?;
     // (tmux not answering is no empty label: the task before it would be written over)
     let held = mux::try_tagged(&p.id, "pending")?;
     if !held.is_empty() {
@@ -844,10 +849,11 @@ pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, 
     }
     tell(p, task).map(|()| None).or_else(|e| {
         if maybe_sent(&e) { return Err(e); }
+        there()?;
         // left by a mallee killed once that task was settled: not of this one
         mux::untag(&p.id, "giving");
         match keep(&p.id, task) {
-            Ok(()) => Ok(Some(format!("{e} {} is given it once it can be.", p.name))),
+            Ok(()) => Ok(Some(format!("Kept, not sent yet: {} is given it once it can be. Don't give it again.", p.name))),
             Err(lost) => Err(format!("{e} {lost}")),
         }
     })
