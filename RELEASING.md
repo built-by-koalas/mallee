@@ -33,7 +33,7 @@ Expect **eight files plus eight matching `.sha256` files**.
 
 - Check all four builds on compatible machines. Restore the executable bit on extracted binaries. Run `--version`, `--help`, `hooks on --dry-run` and `python3 tests/tui_terminal.py /path/to/binary` in disposable environments.
 - On clean Debian 13 and Fedora systems for both architectures, install the matching local package, compare `/usr/bin/mallee` with its standalone file using `cmp`, and repeat the checks. Verify the package metadata and bundled notices.
-- On a Debian or Ubuntu and a Fedora system with `mallee` and `mallee-desktop` 0.4.8, run `mallee update` and check that it goes through and takes `mallee-desktop` off.
+- On a Debian or Ubuntu and a Fedora system with `mallee` and `mallee-desktop` 0.4.9, run `mallee update` and check that it goes through and takes `mallee-desktop` off.
 - Check the release notes, third-party notices and macOS signing disclosure. Review source and binaries for credentials, local paths and private metadata. The automated checks cover common paths and file formats. They cannot establish provenance or verify every license.
 
 ## 4. Publish only after approval

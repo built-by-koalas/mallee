@@ -2,7 +2,7 @@
 # Run on a Debian build host for the requested architecture. The binary can be a
 # static cross-build copied in.
 set -eu
-# The desktop app (mallee-desktop, to 0.4.8) needs a mallee of its own version: both packages say that they take its
+# The desktop app (mallee-desktop, to 0.4.9) needs a mallee of its own version: both packages say that they take its
 # place, or mallee update stops at it on Fedora.
 version=${1:?usage: linux/package.sh VERSION MALLEE OUTPUT}
 cli=${2:?path to mallee}

@@ -280,7 +280,7 @@ fn folds_are_shared_and_a_window_begins_with_the_last_focus() {
     assert_eq!((folds("/src/shop"), folds("/src/till")), (now, HashMap::from([(Some(odd.clone()), false)])));
     assert_eq!(keep_fold("/src/shop", Some(&odd), None).unwrap(), HashMap::from([(None, true)]), "by the rule again");
 
-    // a line the desktop app left there until 0.4.8 is not the terminal's, and stays
+    // a line the desktop app left there until 0.4.9 is not the terminal's, and stays
     let theirs = r#"["desktop","/src/shop","","/src/shop/a"]"#;
     let file = dir.path().join("mallee/worktree-focus");
     std::fs::write(&file, format!("{theirs}\n")).unwrap();

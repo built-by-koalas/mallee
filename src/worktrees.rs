@@ -418,7 +418,7 @@ pub fn keep_fold(project: &str, key: Option<&Key>, open: Option<bool>) -> Result
     Ok(folds(project))
 }
 
-/// Whose focus a line of the file is: until 0.4.8 the desktop app kept its own there too.
+/// Whose focus a line of the file is: until 0.4.9 the desktop app kept its own there too.
 const TERMINAL: &str = "terminal";
 
 /// The worktree the last window in `project` was focused on. Only to begin with: a window's focus is its own and
