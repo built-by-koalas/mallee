@@ -55,6 +55,8 @@ def from_page(w: Window, words: str) -> None:
 
 def why_not(form: str, page: bool) -> str:
     """What mallee says of a draft, and of a box it can't read (codex's filled one, once its hint is gone, is such a one)."""
+    # (without hooks mallee can't even tell whose conversation such a codex shows: the page is told that first)
+    if form == "codex_filled" and page: return "Mallee can't tell"
     if form.startswith("strange") or "filled" in form: return f"{FORMS[form][0]}'s message box can't be read"
     return "Finish or clear the draft in Terminal before sending." if page else "Unsent text in Terminal"
 
