@@ -2220,6 +2220,16 @@ impl Session {
         Some((plan, text, format!("{:016x}", hash.finish())))
     }
 
+    /// Whether a yes that comes from a phone or a page is to the plan its agent asks about. `named`: with the version it was shown, held
+    /// to what is asked now already (`open::plan_as_read`). Without the words of claude's call no plan here is known to be that one.
+    pub(crate) fn may_approve(&self, named: bool) -> Result<(), String> {
+        match self.plan_question() {
+            Some(None) => Err(crate::plan::unseen(self.runs())),
+            Some(Some(_)) if named => Ok(()),
+            _ => self.phone_plan().map_or(Ok(()), |(plan, text, _)| plan.may_start(&text)),
+        }
+    }
+
     /// A phone's reply about that plan, to the agent that runs: through its own approval, else as a phone's words.
     pub(crate) fn phone_reply_plan(&mut self, plan: &crate::plan::Plan, reply: &crate::plan::Reply) -> Result<(), String> {
         let target = self.target();

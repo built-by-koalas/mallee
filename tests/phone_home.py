@@ -126,7 +126,8 @@ while words := todo.pop() if todo else sys.stdin.readline():
         write("assistant", [dict(type="tool_use", id="t3", name="ExitPlanMode", input=dict(plan=PLAN, planFilePath=str(file)))])
         if words != "plan with its box":
             write("user", [dict(type="tool_result", tool_use_id="t3", is_error=True, content="Not yet")])
-            planning()
+        if words == "plan with no words": write("assistant", [dict(type="tool_use", id="t4", name="ExitPlanMode", input=dict())])
+        elif words != "plan with its box": planning()
         previous = termios.tcgetattr(0)
         tty.setcbreak(0)
         tag("permission", words)
@@ -1013,6 +1014,16 @@ def plan_part(home, repo, phone):
     assert "error" in phone.ask("plan-start", thread=thread, version=version)
     wait_for(lambda: here()["started"], "it was not started")
     assert kept.with_suffix(".keys").read_bytes() == b"2"
+
+    # asked again without its words: the plan sent back before is not what it asks about, however a Yes comes
+    pane, thread, kept = planner("plan with no words")
+    now = phone.state(lambda r: r.get("thread") == thread and r.get("asks") and r["asks"].get("request"))
+    assert now["asks"]["plan"] is True and "plan_version" not in now["asks"], now["asks"]
+    for no in (phone.ask("plan-start", thread=thread, version=here()["version"]), phone.ask("answer", thread=thread, target=now["target"], question=now["asks"], n=[2])):
+        assert "another version" in no.get("error", ""), no
+    time.sleep(.5)
+    assert not kept.with_suffix(".keys").exists() or kept.with_suffix(".keys").read_bytes() == b"", "a yes to a plan nobody saw"
+    mux(home, "kill-pane", "-t", pane)
     print("PASS  a plan is read, commented on and started once, at rest as well; one that changed gets nothing; claude's own approval gets the careful yes")
 
 

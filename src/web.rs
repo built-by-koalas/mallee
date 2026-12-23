@@ -1881,7 +1881,6 @@ mod tests {
     fn every_call_that_acts_wants_a_key_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
-        let ask = |name: &str| server.ask(&Ask { stream: "closed".into(), key: None, method: name.into(), params: json!({}) });
         let of = |file: &'static str, begins: &str| file.split_once(begins).unwrap().1.split_once("\n}").unwrap().0;
         let calls = [of(include_str!("../web/src/wire.ts"), "export interface Calls extends FindCalls {"), of(include_str!("../web/src/find/calls.ts"), "export interface FindCalls {")];
         let names = calls.iter().flat_map(|c| c.lines()).filter_map(|l| l.strip_prefix("  ")?.split_once(':')).map(|l| l.0.trim_matches('"')).filter(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b"_-".contains(&b)));

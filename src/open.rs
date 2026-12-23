@@ -277,6 +277,18 @@ fn one_line(words: &str) -> String {
     words.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
+/// Why a plan's reply didn't arrive. A part of it can have gone.
+fn undelivered(e: String) -> Refusal { if e == crate::plan::CHANGED { Refusal::PlanChanged } else { e.into() } }
+
+/// For a page: `failed` is only what says itself that nothing went, for that one may be pressed again. Of all else nobody knows it.
+fn surely(e: Refusal) -> Refusal {
+    match e {
+        Refusal::Message(why) if why.contains("Nothing was sent.") => Refusal::NotSwitched("failed", why),
+        Refusal::Message(why) => Refusal::Maybe(why),
+        e => e,
+    }
+}
+
 /// The plan of the open thread, as the phone shows it.
 pub(crate) fn plan(s: &Session) -> Result<Value, Refusal> {
     let (plan, text, version) = s.phone_plan().ok_or("This thread has no plan.")?;
@@ -746,11 +758,7 @@ impl Home {
             if at.is_empty() || at != last.at { return Some(Err(Refusal::WentOn)); }
         }
         if method.starts_with("plan-") {
-            return Some(self.may_reply_plan(s, method, p).and_then(|()| self.reply_plan(s, method, p)).map_err(|e| match e {
-                // (a page takes an error without a code for something that may have gone)
-                Refusal::Message(why) if self.web && why.contains("Nothing was sent.") => Refusal::NotSwitched("failed", why),
-                e => e,
-            }));
+            return Some(self.may_reply_plan(s, method, p).and_then(|()| self.reply_plan(s, method, p)).map_err(|e| if self.web { surely(e) } else { e }));
         }
         if method == "fix" {
             let through = s.live.keys().next_back().copied().unwrap_or(0);
@@ -798,14 +806,15 @@ impl Home {
 
     /// Start, or a comment on a line, for the version of the plan the phone was shown and no other.
     fn reply_plan(&mut self, s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
-        use crate::plan::{CHANGED, Reply};
+        use crate::plan::Reply;
         let (plan, text, version) = s.phone_plan().ok_or(Refusal::PlanChanged)?;
         if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
-        // (before any key: a page takes an error without a code for something that may have gone)
-        let web = self.web;
-        let refused = |e: String| if e == CHANGED { Refusal::PlanChanged } else if web { Refusal::NotSwitched("failed", e) } else { e.into() };
-        let mut reply = if method == "plan-start" { plan.may_start(&text).map_err(refused)?; Reply::Start }
+        let mut reply = if method == "plan-start" {
+            // (before any key)
+            s.may_approve(false).map_err(|e| match undelivered(e) { Refusal::Message(why) if self.web => Refusal::NotSwitched("failed", why), e => e })?;
+            Reply::Start
+        }
             else if p["comments"].is_null() { comments(&json!([{"line": p["line"], "words": p["text"]}]), &text)? }
             else { comments(&p["comments"], &text)? };
         // (whether claude's own field takes a line break isn't known: it could send the first line alone)
@@ -814,7 +823,7 @@ impl Home {
             if !plan.current() { return Err(Refusal::PlanChanged); }
             self.resume(s, plan.words(&reply), Some((plan, reply)), None)?;
         } else {
-            s.phone_reply_plan(&plan, &reply).map_err(refused)?;
+            s.phone_reply_plan(&plan, &reply).map_err(undelivered)?;
         }
         Ok(json!(true))
     }
@@ -1912,6 +1921,39 @@ mod tests {
         s.live.insert(1, call(Some("# Mend the cart")));
         let now = plan(&s).unwrap();
         assert!(now["markdown"] == "# Drop the table" && now["version"] != rests["version"]);
+    }
+
+    #[test]
+    fn a_reply_to_a_plan_that_may_have_gone_is_told_as_that() {
+        let code = |e: &str| surely(undelivered(e.into())).reply(json!(1))["code"].clone();
+        for e in ["The no went. Your comment was not sent. Answer the pending question first.", crate::remote::machine::MAYBE_SENT, "tmux: no server"] { assert_eq!(code(e), "maybe", "{e}"); }
+        assert_eq!([code("Answer the pending question first. Nothing was sent."), code(crate::plan::CHANGED)], ["failed", "changed"]);
+    }
+
+    #[test]
+    fn claudes_plan_without_words_gets_no_yes_from_a_phone_either() {
+        let mut home = Home::new("/project".into());
+        let mut s = session();
+        s.agent = "claude".into();
+        let options = ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).to_vec();
+        s.state.asks = Some(types::Asks { text: "Would you like to proceed?".into(), options, numbered: true, ..Default::default() });
+        let call = |n, words: Option<&str>, status: &str| Box::new(types::Turn { n, kind: "tool".into(), name: "ExitPlanMode".into(), plan: words.map(Into::into), status: status.into(), ..Default::default() });
+        let start = |home: &mut Home, s: &mut Session| { let version = s.phone_plan().map(|(.., v)| v); home.reply_plan(s, "plan-start", &json!({"version": version})).unwrap_err().said() };
+        // there is none at all, then one that was sent back before, then the call as well, its words missing
+        assert!(s.may_approve(false).is_err() && s.may_approve(true).is_err());
+        start(&mut home, &mut s);
+        s.live.insert(1, call(1, Some("# Mend the cart"), "error"));
+        for _ in 0..2 {
+            assert!(s.may_approve(false).unwrap_err().contains("another version"));
+            assert!(start(&mut home, &mut s).contains("another version"));
+            s.live.insert(2, call(2, None, ""));
+        }
+        s.live.insert(2, call(2, Some("# Mend the search"), ""));
+        assert_eq!(s.may_approve(false), Ok(()));
+        // nobody asks: the one that was sent back can be started
+        s.state.asks = None;
+        s.live.remove(&2);
+        assert_eq!(s.may_approve(false), Ok(()));
     }
 
     #[test]

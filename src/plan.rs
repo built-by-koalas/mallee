@@ -66,7 +66,7 @@ impl Plan {
     /// Whether a Start approves what the person was `shown`, and nothing else: the file could be read, says the same still, and is
     /// what claude asks about. A comment needs none of it.
     pub fn may_start(&self, shown: &str) -> Result<(), String> {
-        let unseen = || format!("This plan can't be approved from here: {} may be asking about another version. Answer it in the terminal.", self.agent);
+        let unseen = || unseen(&self.agent);
         let now = self.read().ok_or_else(unseen)?;
         // (line by line: line breaks of another kind, or spaces before them, are no other plan)
         let same = |a: &str| a.trim().lines().map(str::trim_end).eq(now.trim().lines().map(str::trim_end));
@@ -104,6 +104,9 @@ impl Plan {
         find(&self.agent, &self.log, turns.iter())
     }
 }
+
+/// To whoever says yes to a plan that `agent` may not be asking about.
+pub fn unseen(agent: &str) -> String { format!("This plan can't be approved from here: {agent} may be asking about another version. Answer it in the terminal.") }
 
 /// The file opened once and checked as opened: one swapped after it was found, or a folder on the way to
 /// it, for a link, or for a pipe that would wait for a writer, is not read. Its path has no links (owned).
