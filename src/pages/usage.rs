@@ -582,7 +582,8 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         y += 1;
     }
     if more > 0 && y < bottom {
-        put(frame, x, y, w, Line::styled(format!("and {more} more in a larger window"), HOME_META));
+        let says = if shown == 0 { "limits: in a larger window".into() } else { format!("and {more} more in a larger window") };
+        put(frame, x, y, w, Line::styled(says, HOME_META));
         y += 1;
     }
     if gaps[1] { y += 1; }
@@ -751,13 +752,14 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     // `all` summary row, and how many rows stand out of sight
     if sum_fits && y < bottom {
         let len = page.visible_rows().len();
-        let says = match (scroll, len.saturating_sub(scroll + body_room)) {
-            (0, 0) => String::new(),
-            (0, below) => format!(" · {below} more below"),
-            (above, 0) => format!(" · {above} more above"),
-            (above, below) => format!(" · {above} more above, {below} below"),
+        let (long, short) = match (scroll, len.saturating_sub(scroll + body_room)) {
+            (0, 0) => Default::default(),
+            (0, below) => (format!(" · {below} more below"), format!(" ↓{below}")),
+            (above, 0) => (format!(" · {above} more above"), format!(" ↑{above}")),
+            (above, below) => (format!(" · {above} more above, {below} below"), format!(" ↑{above} ↓{below}")),
         };
-        put(frame, x, y, label_w, Line::styled(format!("    all{says}"), HOME_META));
+        let says = [long, short].into_iter().find(|s| 7 + s.chars().count() <= label_w as usize).unwrap_or_default();
+        put(frame, x, y, w, Line::styled(format!("    all{says}"), HOME_META));
         if cols_w <= w {
             let all_spans = vec![
                 Span::styled(format!("{:>in_w$}", fmt_tokens(tin), in_w = in_w as usize), HOME_TEXT.bold()),
@@ -1247,6 +1249,7 @@ mod tests {
             let s = draw_text(&mut blank_page(all_known()), 80, 16);
             assert!(s.lines().any(|l| l.contains("▸ opencode")) && s.contains("and 5 more in a larger window"), "{s}");
             assert!(draw_text(&mut blank_page(all_known()), 80, 40).contains("Cost the agents give"));
+            assert!(draw_text(&mut blank_page(all_known()), 80, 10).contains("limits: in a larger window"));
         });
     }
 
@@ -1267,6 +1270,7 @@ mod tests {
                 if name == "agy" { assert!(s.contains("all · 1 more above, 2 below"), "{s}"); }
             }
             assert!(draw_text(&mut page, 80, 20).contains("all · 3 more above"));
+            for (w, says) in [(60, "    all ↑3"), (36, "    all")] { let s = draw_text(&mut page, w, 20); assert!(s.contains(says), "{w}\n{s}"); }
             // a larger window has them all again
             let s = draw_text(&mut page, 80, 50);
             assert!(marked(&s).contains("pi") && s.contains("▸ claude") && !s.contains("more above"), "{s}");
