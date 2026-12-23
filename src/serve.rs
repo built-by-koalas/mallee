@@ -67,6 +67,20 @@ pub(crate) enum Refusal {
     Message(String),
 }
 
+/// A switch that was refused, as every other call says it.
+fn not_switched(why: crate::session::NotSwitched) -> Refusal {
+    use crate::session::NotSwitched::*;
+    let said = why.to_string();
+    match why {
+        Busy(_) | Asks(_) => Refusal::Busy(said),
+        Draft(_) => Refusal::Draft(said),
+        OwnScreen(_) => Refusal::OwnScreen(said),
+        Unsupported(_) => Refusal::Unsupported(said),
+        Maybe(_) => Refusal::Maybe(said),
+        Gone(_) | Failed(_) => Refusal::Message(said),
+    }
+}
+
 pub(crate) const WENT_ON: &str = "Someone went on from there already, or wrote something since. Nothing was sent.";
 
 impl<T: Into<String>> From<T> for Refusal {
@@ -627,7 +641,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             s.model = text("model").ok_or("model: no model")?.into();
             if let Some(effort) = text("effort") { s.effort = effort.into(); }
         }
-        "model" => s.switch_model(text("model").ok_or("model: no model")?, text("effort")),
+        "model" => { s.try_switch(text("model").ok_or("model: no model")?, text("effort")).map_err(not_switched)?; }
         "hand" => s.hand(text("agent").ok_or("hand: no agent")?, text("model"), text("effort")),
         // the thread carried on by a new conversation (another agent, or the same), all of it or its first `keep` turns
         "fork" => s.fork(text("agent"), text("model"), text("effort"), p["keep"].as_u64().map(|n| n as usize)),

@@ -1970,6 +1970,32 @@ esac
         });
     }
 
+    /// Typed into an agent that takes its model so, a switch is looked at under the input lock as well: whoever asked for it
+    /// may not know yet that it works.
+    #[test]
+    fn a_model_is_typed_only_into_an_agent_at_rest() {
+        apart("a_model_is_typed_only_into_an_agent_at_rest", || {
+            use crate::session::{Msg, NotSwitched, Session, Switch, Target};
+            let switch = |p: &Pane| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = Target { pane: p.id.clone(), agent: "claude".into(), ..Default::default() };
+                let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+                assert_eq!(s.try_switch("opus", None), Ok(Switch::Typing));
+                s.rx.recv_timeout(std::time::Duration::from_secs(40)).unwrap()
+            };
+            let works = resting("works", "");
+            tag(&works.id, "state", "busy");
+            let busy = switch(&works);
+            let half = switch(&resting("half", "half a thought"));
+            switch(&resting("rests", ""));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(matches!(&busy, Msg::NotSwitched(_, _, NotSwitched::Busy(e)) if e.contains("at work")));
+            assert!(matches!(&half, Msg::NotSwitched(_, _, NotSwitched::Draft(_))));
+            assert_eq!((typed("works"), typed("half")), (String::new(), String::new()));
+            assert!(typed("rests").contains("/model opus"), "{}", typed("rests"));
+        });
+    }
+
     /// The whole way: an agent in auto, handed over to opencode, that one started again for another model by the next mallee.
     #[test]
     fn opencode_after_an_agent_in_auto_asks_and_still_does_on_another_model() {
