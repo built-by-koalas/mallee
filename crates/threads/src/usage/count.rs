@@ -74,6 +74,9 @@ pub struct Agent {
     /// why none is known, where none is, ready to show; that is never 0
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits_why: Option<String>,
+    /// what it says of its limits in its own words, ready to show, where nobody knows what its percent counts: no bar, no limit
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
     /// that it was asked last and didn't tell, and when, ready to show: beside its limits, which are from before then
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask_failed: Option<String>,
@@ -306,12 +309,17 @@ fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64
         // (what was asked is only shown: `limits` is what refuses)
         let asked = super::asked::shown(a, offset);
         if limits.is_empty() && !asked.as_ref().is_some_and(|s| s.asked) && !there.contains(a) { return None; }
-        let (why, ask_failed) = match asked {
-            Some(s) => { limits.extend(s.limits); (s.why, s.failed) }
+        let mut plans = super::plans(a);
+        let (why, says, ask_failed) = match asked {
+            Some(s) => {
+                limits.extend(s.limits);
+                plans.extend(s.plan.map(|name| super::Plan { account: String::new(), name }));
+                (s.why, s.says, s.failed)
+            }
             // (they say it with a reply, or when one is reached; pi says none)
-            None => (limits.is_empty().then(|| if *a == "pi" { "doesn't say" } else { "not known yet" }.into()), None),
+            None => (limits.is_empty().then(|| if *a == "pi" { "doesn't say" } else { "not known yet" }.into()), None, None),
         };
-        Some(Agent { name: a.to_string(), plans: super::plans(a), limits_why: why, ask_failed, limits })
+        Some(Agent { name: a.to_string(), plans, limits_why: why, says, ask_failed, limits })
     }).collect();
     let not_counted = ended(&kept()).into_iter().flat_map(|e| e.2).map(|(machine, n)| {
         NotCounted { machine, why: if n == 1 { "one of its files can't be read".into() } else { format!("{n} of its files can't be read") } }
