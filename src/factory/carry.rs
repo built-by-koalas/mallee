@@ -1249,7 +1249,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "id": "0a1b2c3d", "thread": "factory:0a1b2c3d", "revision": 1, "rules": "", "mallee": "0", "root": "/nonexistent/shop", "state": {"kind": "working"}, "head": "3f9e1c2aaaa",
             "active_seconds": 0, "limit_seconds": 60, "returns_used": 0, "returns_allowed": 2, "at": id, "prepared": [], "answered": [], "fixed": [], "path": [],
-            "steps": [], "started": 0, "changed": 0, "stop": false, "launched": 0,
+            "steps": [{"id": "fix", "passed": true, "attempts": []}, {"id": "test", "passed": false, "attempts": []}], "started": 0, "changed": 0, "stop": false, "launched": 0,
             "setup": {
                 "workflow": {"id": "bug_fix", "title": "Bug fix", "origin": "built_in", "machine": "local", "limits": {"active_minutes": 1, "automatic_returns": 2}, "steps": steps, "roles": {}, "checks": {}},
                 "input": {"goal": "Mend the shop's tank", "provided": true, "change": mallee_review::Open::Worktree},
