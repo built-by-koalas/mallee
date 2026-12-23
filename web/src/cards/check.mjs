@@ -136,6 +136,23 @@ const rules = {
     assert.equal(await send(p).count(), 0);
     assert.equal(await p.locator(".q-option input:enabled").count(), 0);
   },
+  async "read to its end and the wheel turned on, a long question stays in its window, and is sent at the first press"() {
+    for (const viewport of [{ width: 1280, height: 700 }, { width: 390, height: 700 }]) {
+      const p = await open("A question taller", { viewport });
+      await p.locator(".log .scroll").hover();
+      await p.locator(".log .scroll").evaluate((e) => { e.scrollTop = 0; }); // (it opens at its end)
+      await p.waitForTimeout(100);
+      for (let i = 0; i < 30; i++) { await p.mouse.wheel(0, 200); await p.waitForTimeout(20); }
+      assert.deepEqual(await p.evaluate(() => [document.documentElement.scrollHeight - innerHeight, scrollY]), [0, 0], `${viewport.width} wide`);
+      await p.locator(".q-option input:enabled").first().check({ force: true });
+      await p.waitForTimeout(STILL);
+      for (let i = 0; i < 4; i++) await p.mouse.wheel(0, 200);
+      await p.waitForTimeout(STILL);
+      await send(p).click();
+      await p.locator(".q-sent").waitFor();
+      assert.equal((await answers(p)).length, 1);
+    }
+  },
   async "hidden characters have signs"() {
     const p = await open("A command with hidden signs");
     assert.deepEqual(await p.locator(".q-command .q-sign").allInnerTexts(), ["U+202E", "U+2066", "U+200B"]);
