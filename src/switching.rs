@@ -114,7 +114,6 @@ impl Held {
     /// What doesn't pass by itself is refused, and nothing is written; as it is `pressed`, those three as well.
     fn begin(self, s: Switch, pressed: bool) -> Result<Option<Job>, NotSwitched> {
         let agent = mux::tagged(&self.pane, "agent");
-        let plain = |w: &str| !w.starts_with('-') && !w.contains(|c: char| c.is_whitespace() || c.is_control());
         if s.model.is_empty() || !plain(&s.model) || !plain(&s.effort) { return Err(NotSwitched::Unsupported("Not switched: that is no model's name.".into())); }
         let typed = agents::typed_switch(&agent, &s.model, &s.effort).is_some();
         if !typed && s.conv.is_empty() { return Err(NotSwitched::Unsupported(format!("Say something first: {agent} takes a model as it starts."))); }
@@ -301,6 +300,9 @@ pub(crate) fn passes_on(old: &str, new: &str) -> Result<(), String> {
     mux::release(new);
     Ok(())
 }
+
+/// Whether it can be a model's or an effort's name: it is typed, or stands on a command line.
+pub(crate) fn plain(w: &str) -> bool { !w.starts_with('-') && !w.contains(|c: char| c.is_whitespace() || c.is_control()) }
 
 /// How many are being carried out in this process, and whether it is ending: then no other begins.
 static RUNS: (AtomicUsize, AtomicBool) = (AtomicUsize::new(0), AtomicBool::new(false));

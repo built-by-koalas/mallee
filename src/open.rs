@@ -485,6 +485,8 @@ impl Home {
         }
         if p["with"]["agent"] != p["from"]["agent"] { return no("Another agent can't take over from the browser yet. Nothing was sent."); }
         let (_, model, effort) = crate::serve::choice(&s.agents, &p["with"]).map_err(|e| match e { Refusal::Message(why) => Refusal::NotSwitched("not_offered", why), e => e })?;
+        if model.is_empty() { return Err(Refusal::NotSwitched("not_offered", "Choose a model.".into())); }
+        if !crate::switching::plain(&model) || !crate::switching::plain(&effort) { return no("That is no model's name. Nothing was sent."); }
         Ok(Some((model, effort)))
     }
 
@@ -1197,14 +1199,14 @@ mod tests {
         home.threads = vec![at_rest("a", dir.path())];
         ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
         s.agents = vec![crate::agents::AgentInfo { name: "claude".into(), installed: true, efforts: vec!["high".into()],
-            models: ["one", "two"].map(|id| crate::agents::Model { id: id.into(), ..Default::default() }).into(), ..Default::default() }];
+            models: ["one", "two", "--auto"].map(|id| crate::agents::Model { id: id.into(), ..Default::default() }).into(), ..Default::default() }];
         (s.model, s.effort) = ("one".into(), String::new());
         let choice = |agent: &str, model: &str| json!({"agent": agent, "model": model, "effort": ""});
         let good = json!({"thread": "claude:a", "text": "Go on", "from": choice("claude", "one"), "with": choice("claude", "two")});
         let but = |key: &str, v: Value| { let mut p = good.clone(); p[key] = v; p };
         assert_eq!(ask(&mut home, &mut s, 2, "say", good.clone())[0]["code"], "unsupported", "a phone's is refused, not said without it");
         home.web = true;
-        for (p, why) in [(but("with", choice("claude", "three")), "not_offered"), (but("with", choice("codex", "two")), "unsupported"), (but("from", choice("claude", "two")), "gone"),
+        for (p, why) in [(but("with", choice("claude", "three")), "not_offered"), (but("with", choice("claude", "")), "not_offered"), (but("with", choice("claude", "--auto")), "unsupported"), (but("with", choice("codex", "two")), "unsupported"), (but("from", choice("claude", "two")), "gone"),
             (but("from", Value::Null), "gone"), (but("thread", json!("claude:b")), "gone"), (but("target", json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "a"})), "gone")] {
             assert_eq!(ask(&mut home, &mut s, 3, "say", p.clone())[0]["code"], why, "{p}");
         }
