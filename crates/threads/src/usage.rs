@@ -338,8 +338,15 @@ pub(crate) fn claude_refused(e: &Value) -> bool {
     e["type"] == "assistant" && e["isApiErrorMessage"] == true && e["apiError"] == "usage_limit_reached"
 }
 
+/// When claude's last turn was refused, after this entry; `was` before it. Only a message or a reply ends that: /model, which
+/// a person is likely to type then, and what claude writes by itself is neither.
+pub(crate) fn claude_ended(e: &Value, at: i64, was: Option<i64>) -> Option<i64> {
+    if claude_refused(e) { return Some(at); }
+    if matches!(e["type"].as_str(), Some("user" | "assistant")) && !crate::claudes_own(e) { None } else { was }
+}
+
 fn claude_entry(e: &Value, at: i64, seen: &mut Seen) {
-    if matches!(e["type"].as_str(), Some("user" | "assistant")) && e["isSidechain"] != true { seen.ended = claude_refused(e).then_some(at); }
+    if e["isSidechain"] != true { seen.ended = claude_ended(e, at, seen.ended); }
     if claude_refused(e) {
         let i = &e["apiErrorParams"]["rate_limit_info"];
         let kind = i["rateLimitType"].as_str().unwrap_or("");
@@ -527,6 +534,20 @@ mod tests {
             std::fs::remove_file(file).unwrap();
             assert_eq!(said, [None, Some(NOW), None], "{agent}");
         }
+    }
+
+    #[test]
+    fn only_a_message_or_a_reply_ends_a_claudes_limit() {
+        let refused = json!({"type": "assistant", "isApiErrorMessage": true, "apiError": "usage_limit_reached", "message": {"model": "<synthetic>", "content": []}});
+        let user = |text: &str| json!({"type": "user", "message": {"role": "user", "content": text}});
+        let at = claude_ended(&refused, 7, None);
+        assert_eq!(at, Some(7));
+        for own in [json!({"type": "user", "isMeta": true, "message": {"content": "<local-command-caveat>The command below was run</local-command-caveat>"}}),
+            user("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>"),
+            user("<local-command-stdout>Set model to Opus</local-command-stdout>"),
+            json!({"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}}),
+            json!({"type": "system", "subtype": "turn_duration"})] { assert_eq!(claude_ended(&own, 9, at), at, "{own}"); }
+        for work in [user("Go on"), json!({"type": "assistant", "message": {"model": "claude-opus-5-6", "content": []}})] { assert_eq!(claude_ended(&work, 9, at), None, "{work}"); }
     }
 
     #[test]

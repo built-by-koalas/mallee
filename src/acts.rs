@@ -170,7 +170,7 @@ pub(crate) fn may_ask(p: &mux::Pane) -> Result<(), String> {
 /// For a person's own message from the browser: also to one at its limit whose hooks and screen still say that it works. A
 /// question open there and a message of this moment hold it as ever. And whether it is at its limit.
 pub(crate) fn takes_a_persons(p: &mux::Pane) -> Result<bool, String> {
-    if refused_at(&p.id, &p.agent, p.conversation()).is_none() { return at_rest(p).map(|()| false); }
+    if !last_refused(p) { return at_rest(p).map(|()| false); }
     if sub::state(p) == sub::State::Waiting { return Err(BUSY.into()); }
     no_news(p, false).map(|()| true)
 }

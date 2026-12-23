@@ -1399,7 +1399,16 @@ mod tests {
             let file = crate::readers::homes("claude").remove(0).1.join("projects/-shop/gate.jsonl");
             let entry = std::fs::read_to_string(&file).unwrap().replace("five_hour", "seven_day_opus");
             std::fs::write(&file, &entry).unwrap();
-            // a command typed by mallee begins no turn
+            // a command begins no turn: as claude writes it into its file, and as mallee marks one it typed
+            let own = |more: serde_json::Value, text: &str| {
+                let mut e = serde_json::json!({"timestamp": crate::types::rfc3339(crate::session::now()), "type": "user", "message": {"role": "user", "content": text}});
+                e.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                format!("{e}\n")
+            };
+            let entry = entry + &own(serde_json::json!({"isMeta": true}), "<local-command-caveat>The command below was run</local-command-caveat>")
+                + &own(serde_json::json!({}), "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>")
+                + &own(serde_json::json!({}), "<local-command-stdout>Set model to Opus</local-command-stdout>");
+            std::fs::write(&file, &entry).unwrap();
             tag(&p.id, "acted", &format!("{}000 1 began", crate::session::now()));
             let asked = crate::sub::tell(&p, "WORDS");
             let report = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
