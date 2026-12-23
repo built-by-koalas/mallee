@@ -35,7 +35,7 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 - **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
-- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. A helper that is done isn't listed. The browser shows who is done for claude, codex, opencode and pi, with mallee's hooks on; agy and grok show only when they work or ask. The browser tab's title shows a ◆ when someone waits.
+- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. A helper that is done isn't listed. The browser shows who is done for claude, codex, pi and opencode 1, with mallee's hooks on and, in codex, trusted. It doesn't show it for agy, grok and opencode 2. The browser tab's title shows a ◆ when someone waits.
 - **Switch between light and dark** at the foot of the list.
 
 If you have no agent or no project yet, the page leads you through it.
@@ -47,9 +47,8 @@ A message sent with **Send when done** goes out by itself when the agent is done
 Sometimes it waits for you:
 
 - **The agent finished while no window had the thread open, or it ended early.** Press **Send now** beside the message.
-- **You pressed Stop.** The message waits until you press **Send now** or send something else; then it follows.
-- **You used `/model` in the terminal.** The message may need **Send now** too.
-- **The agent's turn was very short.** The page may not have seen it at work, and the message stays. Press **Send now**.
+- **You pressed Stop.** The message waits until you press **Send now** or send something else; then it follows. If you used `/model` in the terminal after the Stop, it may need **Send now** too.
+- **The agent's turn was very short.** The message normally follows by itself. Rarely it stays, for example when the agent wrote no reply. Then press **Send now**.
 - **Mallee in the browser was stopped and opened again, or the agent was started anew.** The message says so. Take it back with the **×**, look at it, and send it again.
 
 What you write and don't send is kept, also when you close the window.
