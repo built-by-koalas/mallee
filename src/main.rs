@@ -697,6 +697,8 @@ struct Question {
     paused: Option<compose::Composer>,
     /// the numbers just typed, that chose an option: typed on at once they begin words of your own ("10 minutes")
     digits: String,
+    /// the last of them is the number of those words themselves
+    own_digit: bool,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
@@ -768,7 +770,9 @@ impl Question {
         let field = self.words.get_or_insert_with(|| self.paused.take().unwrap_or_default());
         self.error = None;
         let digits = std::mem::take(&mut self.digits);
-        if !text.is_empty() { field.insert(&digits); }
+        // (the number that only chose these words is none of them, but "30 minutes" and "13 minutes" are)
+        let number = text.starts_with(|c: char| c.is_ascii_digit() || c == ' ' && digits.len() > 1);
+        if !text.is_empty() && (!self.own_digit || number) { field.insert(&digits); }
         field.insert(text);
         self.refused = false;
     }
@@ -3568,15 +3572,14 @@ impl App {
             KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
             _ => if let KeyCode::Char(c) = key {
                 // a number chooses: beside words of your own Enter sends the choice, and typed on at once it was their
-                // beginning. Never the one that chose those words themselves
+                // beginning (type_words)
                 if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
                     // (words begun before stay aside, for when their own choice is taken)
                     if own && !multi {
                         self.question.pick = Some(n as usize - 1);
-                        if self.session.own_key() != Some(n.to_string()) {
-                            digits.push(c);
-                            self.question.digits = digits;
-                        }
+                        digits.push(c);
+                        self.question.digits = digits;
+                        self.question.own_digit = self.session.own_key() == Some(n.to_string());
                     } else { self.answer(n.into()); }
                 }
                 else if own {
