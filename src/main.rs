@@ -2171,6 +2171,9 @@ impl App {
             let Some(a) = self.details.get(&row.key).and_then(|d| d.asks.as_ref()) else { continue };
             if asks::manual_only(a) || mallee::plan::claudes(&row.agent, a) { continue; }
             let Some(i) = a.options.iter().position(|o| o.to_lowercase().starts_with("yes")) else { continue };
+            // (all agents are stopped: a yes would set it to work)
+            let pane = self.details.get(&row.key).map_or("", |d| d.pane.as_str());
+            if if pane.is_empty() { mallee::halt::over(&self.checkout().to_string_lossy()) } else { mallee::halt::of(pane) }.is_some() { continue; }
             let (text, n) = (a.text.clone(), i as u64 + 1);
             if self.answered.get(&t).is_some_and(|(q, at)| *q == text && at.elapsed() < Duration::from_secs(10)) {
                 continue;

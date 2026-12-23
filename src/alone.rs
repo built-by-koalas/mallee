@@ -1002,7 +1002,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     Ok(format!("Answered {} in {name}", win.agent))
                 }
                 ("inbox-tell", [agent, words]) if *agent == win.agent => {
-                    mux::say(id, agent, words).map(|_| format!("told {agent} in {name}"))
+                    mux::say(id, agent, words, crate::halt::Who::now()).map(|_| format!("told {agent} in {name}"))
                 }
                 // (a mallee before this refuses a word more, and types nothing)
                 ("inbox-tell", [agent, words, conversation]) if *agent == win.agent => {
@@ -1022,11 +1022,13 @@ pub fn run(args: &[String]) -> Result<String, String> {
         "answer" => {
             let n = more.first().and_then(|n| n.parse().ok()).ok_or(USAGE)?;
             let p = pane()?;
+            crate::halt::asked(&p.id)?;
             crate::asks::answer(&p.id, &p.agent, n).map(|_| format!("answered {n} in {name}"))
         }
         "tell" => {
             let p = pane()?;
-            mux::say(&p.id, &p.agent, &more.join(" ")).map(|_| format!("told {} in {name}", p.agent))
+            crate::halt::asked(&p.id)?;
+            mux::say(&p.id, &p.agent, &more.join(" "), crate::halt::Who::of_command()).map(|_| format!("told {} in {name}", p.agent))
         }
         "attach" => {
             use std::os::unix::process::CommandExt;

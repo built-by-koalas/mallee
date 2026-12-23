@@ -456,6 +456,30 @@ fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     assert!(lab.refused(&["factory", "stop", &id]).contains("already over"));
 }
 
+/// The step under way is finished, and nothing is asked of the person for it.
+#[test]
+fn while_all_agents_are_stopped_a_run_finishes_its_step_and_waits_before_the_next() {
+    let lab = Lab::new("");
+    lab.play("reproduce", &format!("while [ ! -e \"$HOME/go\" ]; do sleep 0.1; done\n{PASS}"));
+    let id = lab.start();
+    lab.until(&id, "sub at work", |r| step(r, "reproduce")["attempts"][0]["state"] == "working");
+    // as `halt::begin` writes it, for everything
+    let stop = lab.dir.join("config/mallee/stopped.json");
+    std::fs::create_dir_all(stop.parent().unwrap()).unwrap();
+    std::fs::write(&stop, r#"[{"place":"","at":1}]"#).unwrap();
+    std::fs::write(lab.dir.join("go"), "").unwrap();
+    lab.until(&id, "first step over", |r| step(r, "reproduce")["passed"] == true);
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(5) {
+        let run = lab.show(&id);
+        assert!(lab.launched("plan") == 0 && run["ask"].is_null() && step(&run, "plan")["attempts"].as_array().unwrap().is_empty(), "{run:#}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::fs::remove_file(&stop).unwrap();
+    lab.asked(&id, "plan", "approve");
+    assert_eq!((lab.launched("reproduce"), lab.launched("plan")), (1, 1));
+}
+
 #[test]
 fn a_tool_permission_waits_for_the_person() {
     let lab = Lab::new("");

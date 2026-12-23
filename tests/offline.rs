@@ -179,7 +179,7 @@ fn sends(dir: &Path) {
     refused(mallee(&["sub", "answer", "typed", "--ask", &typed_id, "2"]));
     refused(mallee(&["sub", "answer", "stream", "--ask", &stream_id, "1"]));
     refused(mallee(&["sub", "interrupt", "stream"]));
-    refused(mux::say(&pane("typed").id, "claude", "lost").map(|()| String::new()));
+    refused(mux::say(&pane("typed").id, "claude", "lost", mallee::halt::Who::now()).map(|()| String::new()));
     refused(asks::reply(&pane("typed").id, "claude", &typed.asks, &asks::Reply::Choices(vec![2])).map(|()| String::new()));
     refused(sub::answer_to(&pane("stream"), &stream.asks, stream.request.as_deref(), asks::Reply::Choices(vec![1])));
     // as both apps send: the error comes back for the draft to be kept on

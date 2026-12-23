@@ -920,7 +920,7 @@ fn an_agent_that_never_said_it_was_up_is_waited_for_no_longer_than_it_has() {
         let says = |ago: i64, words: &str| {
             tmux(&["set-option", "-p", "-t", &pane, "@mallee_starting", &(mallee::session::now() - ago).to_string()]);
             let began = std::time::Instant::now();
-            (mallee::mux::say(&pane, "fake", words), began.elapsed().as_secs())
+            (mallee::mux::say(&pane, "fake", words, mallee::halt::Who::now()), began.elapsed().as_secs())
         };
         let (early, waited) = says(27, "too early");
         let (late, at_once) = says(60, "in time");

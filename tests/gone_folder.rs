@@ -81,13 +81,13 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
     assert_eq!((start(&gone), resume(&gone)), (refused.clone(), refused));
     assert_eq!(resume(Path::new("")), Err("mallee doesn't know which folder this thread ran in. Nothing was started.".into()));
     assert!(mallee::mux::all_panes().is_empty());
-    assert!(mallee::mux::open(&gone.to_string_lossy(), &gone.to_string_lossy(), "claude", &["claude".into()]).is_err(), "mallee sub and mallee thread resume");
+    assert!(mallee::mux::open(&gone.to_string_lossy(), &gone.to_string_lossy(), "claude", &["claude".into()], mallee::halt::Who::now()).is_err(), "mallee sub and mallee thread resume");
     // The words reach the agent as they are, whatever is in them and in the folder's name.
     let odd = home.join("-a b's");
     std::fs::create_dir(&odd).unwrap();
     std::fs::write(&agent, "#!/bin/sh\nfor a in \"$PWD\" \"$@\"; do printf '%s\\0' \"$a\"; done > \"$HOME/part\"\nmv \"$HOME/part\" \"$HOME/said\"\nexec sleep 60\n").unwrap();
     let (odd, words) = (odd.to_string_lossy().into_owned(), ["claude", "-x", "it's \"$HOME\"", "two\nlines", "", "a;"].map(String::from));
-    let pane = mallee::mux::open(&odd, &odd, "claude", &words).unwrap();
+    let pane = mallee::mux::open(&odd, &odd, "claude", &words, mallee::halt::Who::now()).unwrap();
     let said = home.join("said");
     for _ in 0..200 {
         if std::fs::read(&said).is_ok_and(|s| !s.is_empty()) { break; }
@@ -101,7 +101,7 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
     std::fs::create_dir(&garden).unwrap();
     std::env::set_current_dir(&garden).unwrap();
     let shop = shop.to_string_lossy().into_owned();
-    mallee::mux::open(&shop, &shop, "claude", &["claude".into()]).unwrap();
+    mallee::mux::open(&shop, &shop, "claude", &["claude".into()], mallee::halt::Who::now()).unwrap();
     std::fs::remove_dir(&garden).unwrap();
     let shell = tmux(&home, &["new-session", "-d", "-s", "shell", "-c", &shop, "-P", "-F", "#{pane_id}", "sleep 60"]);
     std::thread::sleep(Duration::from_millis(300));
@@ -110,7 +110,7 @@ fn an_agent_is_never_started_in_the_home_folder_for_one_that_is_gone() {
     std::fs::write(&agent, "#!/bin/sh\nexit 3\n").unwrap();
     // (many times: what tells the pane to stay must come before the end, however soon that is)
     for round in 0..100 {
-        let ended = mallee::mux::open(&shop, &shop, "claude", &["claude".into()]).unwrap();
+        let ended = mallee::mux::open(&shop, &shop, "claude", &["claude".into()], mallee::halt::Who::now()).unwrap();
         for _ in 0..200 {
             if !mallee::mux::alive(&ended) { break; }
             std::thread::sleep(Duration::from_millis(20));

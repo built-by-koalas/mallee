@@ -6,6 +6,7 @@
 
 pub(crate) mod names;
 
+use crate::halt::Who;
 use crate::session::NotSwitched;
 use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
@@ -60,8 +61,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "ask" => {
             let (id, words) = rest.split_first().ok_or(HELP)?;
             let p = sub(id)?;
-            tell(&p, &words.join(" "))?;
-            println!("{} {} was told; mallee sub wait {} for its reply", p.name, p.agent, p.name);
+            let kept = tell_unless_stopped(&p, &words.join(" "))?;
+            println!("{}", kept.unwrap_or_else(|| format!("{} {} was told; mallee sub wait {} for its reply", p.name, p.agent, p.name)));
             Ok(())
         }
         "board" => board(&root, rest),
@@ -78,13 +79,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let (said, _) = reply(&root, a, &mux::capture(&a.id));
             let note = note.join(" ");
             let lead = if note.is_empty() { "Here is what another agent came to; carry on from it.".to_string() } else { note };
-            tell(b, &format!("{lead}\n\nFrom {} ({}), its task \"{}\":\n{said}", a.name, a.agent, a.task))?;
+            let kept = tell_unless_stopped(b, &format!("{lead}\n\nFrom {} ({}), its task \"{}\":\n{said}", a.name, a.agent, a.task))?;
             mux::tag(&b.id, "from", &id_of(&a.id));
             mux::tag(&b.id, "from_name", &a.name);
-            println!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", b.name, b.agent, a.name, a.agent, b.name);
+            println!("{}", kept.unwrap_or_else(|| format!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", b.name, b.agent, a.name, a.agent, b.name)));
             Ok(())
         }
-        "answer" => answer(rest, None),
+        "answer" => {
+            if let Some(id) = rest.first() { crate::halt::asked(&sub(id)?.id)?; }
+            answer(rest, None)
+        }
         "reply" => {
             let params: serde_json::Value = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
             if !params["question"].is_object() { return Err("Missing question".into()); }
@@ -517,6 +521,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             remember_board(&p.id, root);
             drop(claim);
             assign(p, &t.what)?;
+            if !crate::halt::by_agent() { crate::halt::let_go(&p.id, crate::acts::now()); }
             let kept = tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
             println!("{}", kept.unwrap_or_else(|| format!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name)));
         }
@@ -707,10 +712,11 @@ pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
+            crate::halt::may_begin(&p.id)?;
             crate::acts::may_ask(p)?;
-            crate::headless::say(std::path::Path::new(s), words)?;
+            mux::say_stream(p, words, Who::Itself)?;
         }
-        _ => mux::say_if(&p.id, &p.agent, Some(p), words, crate::acts::may_ask)?,
+        _ => mux::say_if(&p.id, &p.agent, Some(p), words, Who::Itself, |p| crate::halt::may_begin(&p.id).and_then(|()| crate::acts::may_ask(p)))?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -734,6 +740,7 @@ fn keep(pane: &str, task: &str) -> Result<(), String> {
 pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
     if tag(&p.id, "pending") != task { return Ok(()); }
+    if crate::halt::of(&p.id).is_some() { return Err(format!("{} {} has its task then.", crate::halt::HELD, p.name)); }
     // one still coming up shows no question either: a claude or pi has to show its prompt
     let up = !p.stream.is_empty() || !matches!(p.agent.as_str(), "claude" | "pi") || prompts(&p.agent, &mux::capture(&p.id));
     // when that began: its reply is looked for from there
@@ -747,7 +754,7 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
         let goes = if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) }
             else if tag(&p.id, "typed").is_empty() { tell(p, task) }
             else {
-                mux::send_typed(p, task).and_then(|sent| if sent { mux::tag(&p.id, "sent", &now().to_string()); Ok(()) }
+                mux::send_typed(p, task, Who::Itself).and_then(|sent| if sent { mux::tag(&p.id, "sent", &now().to_string()); Ok(()) }
                     else { Err(format!("Its task was typed, and can't be seen in its box now. It {} there.", crate::remote::machine::MAYBE_SENT)) })
             };
         goes.and_then(|()| left_its_box(p, task))
@@ -785,6 +792,11 @@ fn left_its_box(p: &mux::Pane, words: &str) -> Result<(), String> {
 /// Whether a send that failed may have left words there all the same.
 pub fn maybe_sent(e: &str) -> bool {
     e.contains(crate::remote::machine::MAYBE_SENT)
+}
+
+/// `tell`, and while all agents are stopped what another agent says is kept until that is lifted. A person's own goes.
+fn tell_unless_stopped(p: &mux::Pane, words: &str) -> Result<Option<String>, String> {
+    if crate::halt::asked(&p.id).is_err() { tell_or_hold(p, words) } else { tell(p, words).map(|()| None) }
 }
 
 /// Told now, or held for when its machine is back. After the task before it, never while that one is being given: that one is
@@ -1168,6 +1180,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let mut out = String::new();
     mux::missing()?;
     let (agent, rest) = rest.split_first().ok_or(HELP)?;
+    // (a factory run starts its own, and waits before its next step itself)
+    let by_agent = crate::halt::by_agent() && mux::factory_run().is_none();
+    if by_agent && crate::halt::over(root).is_some() { return Err(crate::halt::REFUSED.into()); }
+    let who = if by_agent { Who::Itself } else { Who::now() };
     // several agents, one task (claude,codex,agy): each its own sub; agent:model names one's model
     if agent.contains(',') || agent.contains(':') {
         let names: Vec<&str> = agent.split(',').filter(|a| !a.is_empty()).collect();
@@ -1348,6 +1364,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !new && !compare && mode != "plan" && let Some((p, _taken)) = free(root, agent, &model)? {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
+        crate::halt::asked(&p.id)?;
         tell(&p, &task)?;
         mux::tag(&p.id, "task", &headline(&task));
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
@@ -1466,7 +1483,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         crate::trace("sub opening");
         // A sub started from a shell still has a parent marker.
         let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
-        let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)))?;
+        let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), who)?;
         // whoever tells it something meanwhile waits for `ready` below
         if given {
             mux::tag(&pane, "sent", &now().to_string());
@@ -1480,6 +1497,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 return Err(e);
             }
         }
+        // (as of the press: a stop since then holds its task)
+        if let Who::Person(at) = who { crate::halt::let_go(&pane, at); }
         crate::trace("sub opened");
         // its pane is still here, in mallee's session; its folder, and so its conversation, is the worktree's
         // (one on another machine has its hooks and its transcript there: its screen says how it does)

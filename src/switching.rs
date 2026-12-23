@@ -791,6 +791,8 @@ pub fn take_back(pane: &str, id: &str) -> Result<(), String> {
 fn carry(pane: &str, find: Find) -> Result<(), String> {
     // looked at before any lock is taken: a Stop, and × on the switch, only try theirs and would be refused
     let Some(s) = read(pane)? else { return Ok(()) };
+    // (all agents are stopped: another one would begin)
+    if s.at == At::Waits && crate::halt::of(pane).is_some() { return Ok(()); }
     if s.at == At::Waits && let Err(no) = look(pane, &mux::tagged(pane, "agent"), &s) && passes(&no) == Some(s.why) { return Ok(()); }
     let Some(held) = Held::take(pane)? else { return Ok(()) };
     let Some(s) = read(pane)? else { return Ok(()) };

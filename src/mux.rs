@@ -4,6 +4,7 @@
 //! terminal mallee is shown in, not this. Its agents run in tmux, wherever mallee itself runs;
 //! MALLEE_MUX picks another: hc, herdr-core's terminals; kitty; rex.
 
+use crate::halt::Who;
 use crate::{readers::Conversation, tmux};
 pub use mallee_mux::Mux;
 
@@ -390,8 +391,8 @@ fn cli_dir() -> Option<std::path::PathBuf> {
 }
 
 /// Starts an agent in a new terminal of the worktree's, in `cwd`: which terminal it is in.
-pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String]) -> Result<String, String> {
-    open_with_parent(root, cwd, agent, argv, None)
+pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String], who: Who) -> Result<String, String> {
+    open_with_parent(root, cwd, agent, argv, None, who)
 }
 
 /// Starts an agent in a new terminal, in `cwd`, counted among the agents of `root`'s worktree.
@@ -434,8 +435,9 @@ pub fn folder(dir: &str) -> Result<(), String> {
     if std::path::Path::new(dir).is_dir() { Ok(()) } else { Err(format!("The folder {dir} is gone. Nothing was started.")) }
 }
 
-pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>) -> Result<String, String> {
+pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>, who: Who) -> Result<String, String> {
     folder(cwd)?;
+    crate::halt::may_start(cwd, who)?;
     let mux = under();
     can_look(mux)?;
     let space = tmux::session(root);
@@ -936,14 +938,14 @@ fn moved(was: &Option<String>, mut now: impl FnMut() -> Option<String>, wait: im
 }
 
 /// Types a message into the agent and sends it.
-pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
+pub fn say(pane: &str, agent: &str, text: &str, who: Who) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
-    say_locked(pane, agent, text, None)
+    say_locked(pane, agent, text, None, who)
 }
 
 /// As `say_to` (`say` where there is no owner), if it `may` still go once the lock is had: another mallee can have typed
 /// meanwhile, and the agent be at work on that.
-pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, may: impl Fn(&Pane) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, who: Who, may: impl Fn(&Pane) -> Result<(), String>) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
     let panes = all_panes();
     let p = match owner {
@@ -951,7 +953,13 @@ pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, 
         None => panes.iter().find(|p| p.id == pane && p.agent == agent).ok_or("The agent changed or exited. Check Terminal.")?,
     };
     may(p)?;
-    say_to_locked(owner.unwrap_or(p), text, None)
+    say_to_locked(owner.unwrap_or(p), text, None, who)
+}
+
+/// Words to an agent without a screen: a line of what it reads.
+pub(crate) fn say_stream(p: &Pane, words: &str, who: Who) -> Result<(), String> {
+    crate::halt::may(&p.id, who)?;
+    crate::headless::say(std::path::Path::new(&p.stream), words)
 }
 
 /// Why words are not typed to an agent that left the conversation they were written for.
@@ -971,7 +979,7 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: b
     // a sub's first task goes first (`sub::give_held` types it, by `say_to`)
     if !tagged(pane, "pending").is_empty() { return Err("The agent doesn't have its first task yet. Nothing was sent.".into()); }
     if waited { crate::acts::may_go_unseen(&owner)?; }
-    say_to_locked(&owner, text, None)?;
+    say_to_locked(&owner, text, None, if waited { Who::Itself } else { Who::Person(sent_at) })?;
     if !waited { crate::acts::goes_on(pane, sent_at); }
     Ok(())
 }
@@ -1015,21 +1023,21 @@ fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-pub(crate) fn say_locked(pane: &str, agent: &str, text: &str, by: Option<&crate::switching::Held>) -> Result<(), String> {
-    if under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text, by); }
+pub(crate) fn say_locked(pane: &str, agent: &str, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
+    if under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text, by, who); }
     let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
-    say_to_locked(&owner, text, by)
+    say_to_locked(&owner, text, by, who)
 }
 
-pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
+pub(crate) fn say_to(owner: &Pane, text: &str, who: Who) -> Result<(), String> {
     let _input = input_lock(&owner.id, &owner.agent)?;
-    say_to_locked(owner, text, None)
+    say_to_locked(owner, text, None, who)
 }
 
 /// Sends words that were typed into the agent's box before, by the Enter they still wait for. False, and nothing pressed,
 /// where they don't stand there alone: someone sent or changed them, or the box can't be read.
-pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
+pub(crate) fn send_typed(owner: &Pane, words: &str, who: Who) -> Result<bool, String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     let _input = input_lock(pane, agent)?;
     crate::switching::may_type(pane, None)?;
@@ -1037,6 +1045,7 @@ pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
     let screen = tmux::screen(pane, agent);
     if !takes_words(Some(owner.current(&try_all_panes()?)?), agent, &screen) { return Err(format!("{NO_PROMPT} Nothing was sent.")); }
     if tmux::pasted_alone(agent, &screen, words) != Some(true) { return Ok(false); }
+    crate::halt::may(pane, who)?;
     crate::acts::mark(pane, crate::acts::Act::Began);
     match enter_unless_asked(pane, &asked) {
         Ok(true) => Ok(true),
@@ -1045,11 +1054,12 @@ pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
     }
 }
 
-fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>) -> Result<(), String> {
+fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
-    if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by); }
+    if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by, who); }
     crate::switching::may_type(pane, by)?;
+    crate::halt::may(pane, who)?;
     let asked = asked(pane);
     // refused, and whether that is only that tmux didn't answer, or its list came without the pane: no word on the agent
     let seen = || -> Result<(), (bool, String)> {
@@ -1059,7 +1069,7 @@ fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>) 
         let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane]).map_err(unread)?;
         let now = try_asked(pane).map_err(unread)?;
         if !takes_words(Some(p), agent, &screen) || newer(&now, &asked) { return Err((false, NO_PROMPT.into())); }
-        Ok(())
+        crate::halt::may(pane, who).map_err(|e| (false, e))
     };
     // How often it may still be looked at again, 5 seconds in all; None before anything is pasted, when a refusal loses
     // nothing. With several mallees sending at once one look failed between the paste and the Enter, and the words of an
@@ -1192,7 +1202,7 @@ const HC_ASKS: &str = "The agent may still ask for something, and hc presses Ent
 /// A message typed and sent outside tmux, looked at before the paste and before Enter as there.
 // ponytail: hc pastes and presses Enter in one go (`hc send`; it has no paste alone), so there is no look between the two:
 // a question that comes up just then can still get it, and where the agent may be asking already nothing is sent
-fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: Option<&crate::switching::Held>) -> Result<(), String> {
+fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
     let mux = under();
     can_look(mux)?;
@@ -1204,7 +1214,8 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: 
             Some(owner) => Some(owner.current(&panes)?),
             None => panes.iter().find(|p| p.id == pane && p.agent == agent),
         };
-        if takes_words(p, agent, &capture(pane)) && !asked_since(pane, &asked) { Ok(()) } else { Err(NO_PROMPT.to_string()) }
+        if !takes_words(p, agent, &capture(pane)) || asked_since(pane, &asked) { return Err(NO_PROMPT.to_string()); }
+        crate::halt::may(pane, who)
     };
     ready()?;
     if mux == Mux::Hc && asked.1 { return Err(HC_ASKS.into()); }
@@ -1341,7 +1352,7 @@ mod tests {
         let owner = all_panes().into_iter().find(|p| p.id == pane).unwrap();
         tag(&pane, "permission", &format!("7-{}", crate::session::now() - ago));
         std::fs::write(dir.join("go"), "").unwrap();
-        let said = say_to(&owner, "go on");
+        let said = say_to(&owner, "go on", Who::now());
         std::thread::sleep(std::time::Duration::from_millis(300));
         let typed = std::fs::read_to_string(dir.join("typed")).unwrap();
         let _ = tmux::run(&["kill-server"]);
@@ -1474,7 +1485,7 @@ mod tests {
                     }
                     let p = all_panes().into_iter().find(|q| q.id == p.id).unwrap();
                     // (nobody draws the words here, so no Enter follows them)
-                    let told = say_to(&p, "WORDS");
+                    let told = say_to(&p, "WORDS", Who::now());
                     said.push((name.clone(), typed(&name).contains("WORDS"), what == "empty", told));
                 }
             }
@@ -1497,7 +1508,7 @@ mod tests {
                 assert!(shows("❯"));
                 if !half.is_empty() { tmux::run(&["send-keys", "-l", "-t", &pane, half]).unwrap(); assert!(shows(half)); }
                 let owner = all_panes().into_iter().find(|p| p.id == pane).unwrap();
-                let told = say_to(&owner, "WORDS");
+                let told = say_to(&owner, "WORDS", Who::now());
                 (told, shows("WORDS"))
             });
             let _ = tmux::run(&["kill-server"]);
@@ -1518,7 +1529,7 @@ mod tests {
             let said = ["held", "acted"].map(|what| {
                 let lock = pane_lock(&p.id, "input").unwrap().unwrap();
                 let id = p.id.clone();
-                let sends = std::thread::spawn(move || say_if(&id, "claude", None, "WORDS", crate::acts::may_go));
+                let sends = std::thread::spawn(move || say_if(&id, "claude", None, "WORDS", Who::Itself, crate::acts::may_go));
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 let waits = !sends.is_finished();
                 // done in the browser meanwhile
@@ -1563,7 +1574,7 @@ mod tests {
     fn nothing_that_waits_is_spent_on_a_codex_at_its_limit_without_hooks() {
         apart("nothing_that_waits_is_spent_on_a_codex_at_its_limit_without_hooks", || {
             let p = at_its_limit("own", "Try again at 4:59 PM.");
-            let said = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_go);
+            let said = say_if(&p.id, "codex", None, "WORDS", Who::Itself, crate::acts::may_go);
             let typed = typed("own");
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(typed, "");
@@ -1574,7 +1585,7 @@ mod tests {
     #[test]
     fn a_helpers_report_waits_for_a_limit_to_be_over_and_not_for_a_person() {
         apart("a_helpers_report_waits_for_a_limit_to_be_over_and_not_for_a_person", || {
-            let report = |p: &Pane| say_if(&p.id, "codex", None, "WORDS", crate::acts::may_report);
+            let report = |p: &Pane| say_if(&p.id, "codex", None, "WORDS", Who::Itself, crate::acts::may_report);
             let early = (report(&at_its_limit("own", "Try again at Dec 26th, 2099 4:59 PM.")), typed("own"));
             // refused two days ago and looked at only now: "4:59 PM" was that day's
             let p = at_its_limit("past", "Try again at 4:59 PM.");
@@ -1591,7 +1602,7 @@ mod tests {
             let other = resting("other", "");
             tag(&other.id, "state", "failed");
             draws_words(&other, "other", 3);
-            let said = [crate::acts::may_go, crate::acts::may_report].map(|may| say_if(&other.id, "claude", None, "WORDS", may).is_ok());
+            let said = [crate::acts::may_go, crate::acts::may_report].map(|may| say_if(&other.id, "claude", None, "WORDS", Who::Itself, may).is_ok());
             let _ = tmux::run(&["kill-server"]);
             assert!(early.0.is_err_and(|e| e.contains("At its limit")) && early.1.is_empty(), "{:?}", early.1);
             assert!(late.is_ok() && once.contains("WORDS"), "{late:?} {once}");
@@ -1637,7 +1648,7 @@ mod tests {
             // every way in for what no person sends this moment: the queue in front, the browser's and any other, a report, `mallee sub ask`
             let listed = || all_panes().into_iter().find(|p| p.id == at_work.id).unwrap();
             let ways: [fn(&Pane) -> Result<(), String>; 3] = [crate::acts::may_go, crate::acts::may_go_unseen, crate::acts::may_report];
-            let mut refusals = ways.map(|may| say_if(&at_work.id, "codex", None, "WORDS", may)).to_vec();
+            let mut refusals = ways.map(|may| say_if(&at_work.id, "codex", None, "WORDS", Who::Itself, may)).to_vec();
             refusals.push(crate::sub::tell(&listed(), "WORDS"));
             let nothing = typed("own");
             // told to its lead at the second look, once, also after a Stop
@@ -1649,7 +1660,7 @@ mod tests {
             let sent_since = looks();
             let _ = tmux::run(&["kill-pane", "-t", &at_work.id]);
             let p = lead("own");
-            let report = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_report);
+            let report = say_if(&p.id, "codex", None, "WORDS", Who::Itself, crate::acts::may_report);
             let (own, waits) = (typed("own"), crate::acts::why_held(&p.id));
             // words with no more than a weekday: its file says that it is over
             let (_, home) = crate::readers::homes("claude").remove(0);
@@ -1669,7 +1680,7 @@ mod tests {
             let held = crate::acts::why_held(&p.id);
             let past = crate::acts::limited(&Pane { agent_session: "late".into(), ..p.clone() });
             draws_words(&p, "late", 3);
-            let late = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
+            let late = say_if(&p.id, "claude", None, "WORDS", Who::Itself, crate::acts::may_report);
             let _ = tmux::run(&["kill-server"]);
             assert!(refused.0 == crate::sub::State::Failed && refused.1.starts_with("limit reached: goes on "), "{refused:?}");
             assert!(refusals.iter().all(|r| r.as_ref().is_err_and(|e| (e.contains("At its limit") || e.contains("limit reached: ")))), "{refusals:?}");
@@ -1719,7 +1730,7 @@ mod tests {
             std::fs::write(&file, &entry).unwrap();
             tag(&p.id, "acted", &format!("{}000 1 began", crate::session::now()));
             let asked = crate::sub::tell(&p, "WORDS");
-            let report = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
+            let report = say_if(&p.id, "claude", None, "WORDS", Who::Itself, crate::acts::may_report);
             let nothing = typed("gate");
             let asks = serde_json::json!({"timestamp": crate::types::rfc3339(crate::session::now()), "type": "user", "message": {"role": "user", "content": "Go on"}});
             std::fs::write(&file, format!("{entry}{asks}\n")).unwrap();
@@ -1728,7 +1739,7 @@ mod tests {
             tag(&p.id, "state", "done");
             untag(&p.id, "acted");
             draws_words(&p, "gate", 3);
-            let after = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
+            let after = say_if(&p.id, "claude", None, "WORDS", Who::Itself, crate::acts::may_report);
             let once = typed("gate").matches("WORDS").count();
             let _ = tmux::run(&["kill-server"]);
             assert!(asked.as_ref().is_err_and(|e| e.contains("limit reached, end not known")), "{asked:?}");
@@ -1914,6 +1925,96 @@ mod tests {
         });
     }
 
+    /// Its box: it shows the words typed there until their Enter.
+    fn takes_them(p: &Pane, name: &'static str) {
+        let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+        std::thread::spawn(move || for (wanted, draw) in [("WORDS", "WORDS"), ("\r", "     ")] {
+            for _ in 0..1000 {
+                if typed(name).contains(wanted) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::fs::write(tty.trim(), format!("\x1b[3;3H{draw}")).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_stop_between_a_tasks_words_and_their_enter_keeps_it_and_it_goes_once_after() {
+        apart("a_stop_between_a_tasks_words_and_their_enter_keeps_it_and_it_goes_once_after", || {
+            let p = resting("helper", "");
+            tag(&p.id, "name", "helper");
+            tag(&p.id, "pending", "WORDS");
+            let named = || all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+            takes_them(&p, "helper");
+            let held = std::thread::scope(|s| {
+                let given = s.spawn(|| crate::sub::give_held(&named(), "WORDS"));
+                for _ in 0..1000 { if typed("helper").contains("WORDS") { break; } std::thread::sleep(std::time::Duration::from_millis(5)); }
+                crate::halt::begin(crate::halt::EVERYWHERE).unwrap();
+                given.join().unwrap()
+            });
+            let kept = (tagged(&p.id, "pending"), tagged(&p.id, "typed"), typed("helper").contains('\r'));
+            crate::halt::lift(crate::halt::EVERYWHERE).unwrap();
+            let after = crate::sub::give_held(&named(), "WORDS");
+            // (two mallees may lift it, and both look what waits)
+            let twice = crate::sub::give_held(&named(), "WORDS");
+            let went = typed("helper");
+            let _ = tmux::run(&["kill-server"]);
+            assert!(held.as_ref().is_err_and(|e| e.contains("not sent yet")), "{held:?}");
+            assert_eq!(kept, ("WORDS".into(), "1".into(), false));
+            assert_eq!((after, twice), (Ok(()), Ok(())));
+            assert_eq!((went.matches("WORDS").count(), went.matches('\r').count()), (1, 1), "{went:?}");
+        });
+    }
+
+    /// Every way in for what no person sends this moment, by the stop alone: no agent here was stopped for itself.
+    #[test]
+    fn while_all_agents_are_stopped_nothing_begins_by_itself_and_a_persons_words_free_one() {
+        apart("while_all_agents_are_stopped_nothing_begins_by_itself_and_a_persons_words_free_one", || {
+            let [lead, helper, run] = ["lead", "helper", "run"].map(|name| resting(name, ""));
+            tag(&run.id, "factory", "r1");
+            for (p, name) in [(&lead, "lead"), (&helper, "helper"), (&run, "run")] { tag(&p.id, "name", name); }
+            let named = |p: &Pane| all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+            let before = crate::acts::now() - 1;
+            crate::halt::begin(crate::halt::EVERYWHERE).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let ways: [fn(&Pane) -> Result<(), String>; 3] = [crate::acts::may_go, crate::acts::may_go_unseen, crate::acts::may_report];
+            let refused = ways.map(|may| say_if(&lead.id, "claude", None, "WORDS", Who::Itself, may));
+            let told = crate::sub::tell(&named(&helper), "WORDS");
+            let kept = (crate::sub::tell_or_hold(&named(&helper), "WORDS"), tagged(&helper.id, "pending"));
+            let given = crate::sub::give_held(&named(&helper), "WORDS");
+            // pressed before the stop, and only typed since: an agent can take half a minute to come up
+            let late = say_to(&lead, "WORDS", Who::Person(before));
+            let started = [Who::Itself, Who::Person(before)].map(|who| open("/", "/", "claude", &["true".into()], who));
+            // what a mallee from before this one goes by, and not on the run's
+            let marks = [&lead, &helper, &run].map(|p| !tagged(&p.id, "held").is_empty());
+            let nothing = (typed("lead"), typed("helper"));
+            // sent before the stop, and typed since: it frees nothing
+            crate::acts::goes_on(&lead.id, before);
+            let still = crate::acts::held(&lead.id);
+            // a person writes to one, and only that one goes on
+            draws_words(&lead, "lead", 3);
+            let own = say_in(&lead.id, "claude", "t1", "WORDS", false);
+            let free = [&lead, &helper, &run].map(|p| crate::acts::held(&p.id));
+            // stopped once more, it is held again
+            crate::halt::begin(crate::halt::EVERYWHERE).unwrap();
+            let again = crate::acts::held(&lead.id);
+            crate::halt::lift(crate::halt::EVERYWHERE).unwrap();
+            let unmarked = [&lead, &helper].map(|p| tagged(&p.id, "held").is_empty());
+            takes_them(&helper, "helper");
+            let after = (crate::sub::give_held(&named(&helper), "WORDS"), typed("helper").matches("WORDS").count(), tagged(&helper.id, "pending"));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(refused.iter().all(|r| r.as_ref().is_err_and(|e| e == crate::halt::HELD && e.ends_with(crate::acts::WAITS))), "{refused:?}");
+            assert_eq!(told, Err(crate::halt::REFUSED.into()));
+            assert!(matches!(&kept.0, Ok(Some(said)) if said.contains("Don't give it again")) && kept.1 == "WORDS", "{kept:?}");
+            assert!(given.is_err() && nothing == Default::default(), "{given:?} {nothing:?}");
+            assert_eq!(late, Err(crate::halt::HELD.into()));
+            assert!(started.iter().all(|s| s.as_ref().is_err_and(|e| e == crate::halt::HELD)), "{started:?}");
+            assert_eq!((marks, unmarked), ([true, true, false], [true, true]));
+            assert!(still && own.is_ok() && again, "{still} {own:?} {again}");
+            assert_eq!(free, [false, true, false], "the one written to, and the run's own");
+            assert_eq!(after, (Ok(()), 1, String::new()));
+        });
+    }
+
     /// Kept is only what can still be given, and then nobody is told to send it again.
     #[test]
     fn a_task_is_kept_for_a_helper_that_asks_and_not_for_one_that_ended() {
@@ -1948,7 +2049,7 @@ mod tests {
                 let nothing = typed(name);
                 draws_words(&p, name, 3);
                 // and what they send now
-                let own = if state == "failed" { say_in(&p.id, "claude", name, "WORDS", false) } else { say_to(&p, "WORDS") };
+                let own = if state == "failed" { say_in(&p.id, "claude", name, "WORDS", false) } else { say_to(&p, "WORDS", Who::now()) };
                 said.push((waits, asked, nothing, own, typed(name)));
             }
             let _ = tmux::run(&["kill-server"]);
@@ -1968,7 +2069,7 @@ mod tests {
             let there = resting("own", "from the browser");
             tag(&there.id, "acted", &anothers_message());
             let id = there.id.clone();
-            let sends = std::thread::spawn(move || say(&id, "claude", "WORDS"));
+            let sends = std::thread::spawn(move || say(&id, "claude", "WORDS", Who::now()));
             std::thread::sleep(std::time::Duration::from_millis(700));
             let waits = !sends.is_finished() && typed("own").is_empty();
             // it draws them away
@@ -1981,7 +2082,7 @@ mod tests {
             let went = typed("own").contains("WORDS");
             // a person's own words there, with nothing sent just now
             let other = resting("other", "half a thought");
-            let kept = (say(&other.id, "claude", "WORDS").is_err(), typed("other"));
+            let kept = (say(&other.id, "claude", "WORDS", Who::now()).is_err(), typed("other"));
             let _ = tmux::run(&["kill-server"]);
             assert!(waits && went, "{waits} {went}");
             assert_eq!(kept, (true, String::new()));
@@ -2005,7 +2106,7 @@ mod tests {
             let rest = |words: &str| format!("⏺ Done.\r\n{rule}\r\n❯ {words}\r\n{rule}\r\n  ⏸ manual mode on\r\n");
             let agent = pid(&there.id).unwrap();
             let sends = |id: &str, browser: bool| {
-                if !browser { return say(id, "claude", "WORDS").is_ok(); }
+                if !browser { return say(id, "claude", "WORDS", Who::now()).is_ok(); }
                 let (tx, rx) = std::sync::mpsc::channel();
                 let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
                 *s.target.lock().unwrap() = crate::session::Target {
@@ -2244,12 +2345,12 @@ mod tests {
                 let owner = all_panes().remove(0);
                 for (screen, owner) in shells.iter().flat_map(|s| [(s, None), (s, Some(&owner))]) {
                     std::fs::write(dir.join("screen"), screen).unwrap();
-                    let said = say_elsewhere("t1", agent, owner, "go on", None);
+                    let said = say_elsewhere("t1", agent, owner, "go on", None, Who::now());
                     assert!(said.as_ref().is_err_and(|e| e.contains("not at its prompt on lab") && !crate::sub::maybe_sent(e)), "{agent}: {said:?}\n{screen}");
                 }
                 assert_eq!(sent(), "");
                 std::fs::write(dir.join("screen"), prompt).unwrap();
-                assert_eq!((say_elsewhere("t1", agent, None, "go on", None), sent().as_str()), (Ok(()), "go on\n"), "{agent}");
+                assert_eq!((say_elsewhere("t1", agent, None, "go on", None, Who::now()), sent().as_str()), (Ok(()), "go on\n"), "{agent}");
             }
         });
     }
@@ -2280,7 +2381,7 @@ esac
             let owner = all_panes().remove(0);
             let sent = |after: &str| {
                 for (file, text) in [("screen", screen("")), ("after", screen(after)), ("sent", String::new())] { std::fs::write(dir.join(file), text).unwrap(); }
-                let said = say_to(&owner, "go on");
+                let said = say_to(&owner, "go on", Who::now());
                 (said, std::fs::read_to_string(dir.join("sent")).unwrap())
             };
             assert_eq!(sent("go on"), (Ok(()), "go on enter\n".into()));
@@ -2590,7 +2691,7 @@ esac
             let why = |said: Result<(), String>| said.err().unwrap_or_default();
             let all = || [crate::acts::may_go, crate::acts::may_go_unseen, crate::acts::may_report].map(|may| why(may(&there)));
             let waits = (put(At::Waits, now, Some(Why::Draft)), all(), why(switching::may_type(pane, None)), browser(true));
-            let going = (put(At::Going, now, None), all(), why(say(pane, "claude", "WORDS")), why(send_typed(&there, "WORDS").map(|_| ())), browser(true), browser(false));
+            let going = (put(At::Going, now, None), all(), why(say(pane, "claude", "WORDS", Who::now())), why(send_typed(&there, "WORDS", Who::Itself).map(|_| ())), browser(true), browser(false));
             let failed = (put(At::Failed, now, Some(Why::NotStarted)), all(), why(switching::may_type(pane, None)), browser(true));
             // closed by a person, it still holds what waited
             let away = switching::failed(pane).map(|s| switching::write(pane, Some(&Switch { put_away: true, ..s })));
@@ -2607,7 +2708,7 @@ esac
             let other = (put(At::Going, now + 1, None), switching::read(pane), all());
             // from a later mallee
             tag(pane, "switch", r#"{"id":"s1","at":"paused"}"#);
-            let unread = (all(), why(say(pane, "claude", "WORDS")));
+            let unread = (all(), why(say(pane, "claude", "WORDS", Who::now())));
             let words = typed("own");
             let _ = tmux::run(&["kill-server"]);
             let three = |s: &str| [(); 3].map(|()| s.to_string());
@@ -2670,10 +2771,10 @@ while True:
             for n in 0..5 {
                 later();
                 let job = switching::choose(&pane, chosen(format!("s{n}"), &format!("claude-shop-{n}"), "high", ("opus", "high"))).unwrap().expect("it rests");
-                refused += u32::from(say(&pane, "claude", &format!("words{n}")).is_err_and(|e| crate::acts::passes(&e)));
+                refused += u32::from(say(&pane, "claude", &format!("words{n}"), Who::now()).is_err_and(|e| crate::acts::passes(&e)));
                 let runs = std::thread::spawn(move || job.run());
                 for _ in 0..200 {
-                    if say(&pane, "claude", &format!("words{n}")).is_ok() { break; }
+                    if say(&pane, "claude", &format!("words{n}"), Who::now()).is_ok() { break; }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 runs.join().unwrap();
@@ -3807,7 +3908,7 @@ while True:
             return;
         }
         let pane = Pane { id: "%999".into(), agent: "claude".into(), ..Default::default() };
-        assert!(matches!(say_to_locked(&pane, "/model fable", None), Err(e) if e.contains("never")));
-        assert!(matches!(say_elsewhere(&pane.id, &pane.agent, Some(&pane), "/model fable", None), Err(e) if e.contains("never")));
+        assert!(matches!(say_to_locked(&pane, "/model fable", None, Who::now()), Err(e) if e.contains("never")));
+        assert!(matches!(say_elsewhere(&pane.id, &pane.agent, Some(&pane), "/model fable", None, Who::now()), Err(e) if e.contains("never")));
     }
 }
