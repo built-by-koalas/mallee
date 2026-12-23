@@ -217,6 +217,7 @@ pub(crate) struct DesignsView {
     turn: u64,
     draw: Draw,
     can_draw: fn() -> bool,
+    in_browser: fn(&Path, &str) -> Result<(), String>,
     editors: Vec<Editor>,
     /// A point (x, y) of the design is at `at + (x, y) · zoom` on the canvas.
     at: Point<f32>,
@@ -267,6 +268,7 @@ impl DesignsView {
             turn: 0,
             draw: design::drawn,
             can_draw: design::can_draw,
+            in_browser: design::in_browser,
             editors: vec![],
             at: point(0., 0.),
             zoom: 1.,
@@ -884,15 +886,12 @@ impl DesignsView {
     /// The canvas in the browser, which needs no Chrome of ours to draw it.
     fn in_browser(&mut self, cx: &mut Context<Self>) {
         let Some(slug) = self.design().map(|d| d.slug.clone()) else { return };
-        let root = self.place.1.clone();
-        let url = cx.background_spawn(async move { design::in_browser(&root, &slug) });
+        let (root, open) = (self.place.1.clone(), self.in_browser);
+        let opened = cx.background_spawn(async move { open(&root, &slug) });
         cx.spawn(async move |this, cx| {
-            let url = url.await;
+            let Err(why) = opened.await else { return };
             this.update(cx, |v, cx| {
-                match url {
-                    Ok(url) => cx.open_url(&url),
-                    Err(why) => v.notice = Some(why),
-                }
+                v.notice = Some(why);
                 cx.notify();
             })
             .ok();

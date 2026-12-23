@@ -523,9 +523,10 @@ fn without_chrome_it_is_said_once_and_the_rest_works() {
     keys(cx, "enter");
     assert_eq!(Designs::open(&f.dir).unwrap().comments(None).unwrap()[0].frame, "note");
     assert!(cx.debug_bounds("designs-pin-1").is_some() && cx.debug_bounds("designs-thread").is_some());
+    // Not by gpui, which can hand the address, and the key in it, to a program as an argument.
+    view.update(cx, |v, _| v.in_browser = |_, slug| Err(format!("no browser for {slug}")));
     click(cx, "designs-in-browser");
-    let url = cx.opened_url().unwrap();
-    assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("&design=phone"), "{url}");
+    assert_eq!((view.read_with(cx, |v, _| v.notice.clone()).as_deref(), cx.opened_url()), (Some("no browser for phone"), None));
     // Installed since: seen on the next look.
     view.update(cx, |v, _| (v.draw, v.can_draw) = (drawn, || true));
     look(cx);
