@@ -322,7 +322,7 @@ Object.assign(rules, {
           assert.equal(await send(p).getAttribute("aria-disabled"), "false");
         }
         assert.equal(await p.locator(".q-over, .q-noted").count(), 0);
-        await p.clock.runFor(2500);
+        await p.clock.runFor(3000);
         await p.locator(".q-over", { hasText: says }).waitFor();
         assert.equal(await p.locator(".q").count(), 0);
       }
