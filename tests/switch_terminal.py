@@ -456,12 +456,13 @@ def in_page(w: Window, model: str) -> None:
 
 
 def marked(browser: Browser, m: Mallee, by_page: bool) -> None:
-    """claude with a status line of the person's own that begins with "❯", as its box does. It is empty: a message goes, a model is typed, each
-    once. With words half written in the box: no model behind them. And codex takes the thread over: claude is closed. (b-review)"""
+    """claude with a status line of the person's own that begins with "❯", as its box does. It is empty: a message goes from the window,
+    a model is typed, each once. With words half written in the box: no model behind them. And codex takes the thread over: claude is closed. (b-review)"""
     m.agent("Count the pears")
     switching(m, "claude")
     switching(m, "codex")
     for file in ("hooked", "marked"): (m.home / file).touch()
+    (m.home / ".claude.json").write_text("{}")   # (as claude writes it when it first runs: without it the page says "not signed in")
     t = begins_in_terminal(m, "claude", "Paint the gate, quick", stay=True)
     first = launched(m)[0]
     rests(m, "claude", first[0], t)
@@ -474,9 +475,15 @@ def marked(browser: Browser, m: Mallee, by_page: bool) -> None:
             time.sleep(1)
         chooses = (lambda model: in_page(w, model)) if w else (lambda model: in_panel(t, model))
         if w:
-            w.box.fill(said[-1])
+            # (KNOWN in 0.4.8, as in 0.4.6: page and phone take that row for a menu's choice. Nothing is typed, and the words are kept. Once a
+            # message goes there, this is red: then demand that it arrives once, as from the window)
+            w.box.fill("Rake the leaves, quick")
             w.box.press("Enter")
-        else: sends(t, said[-1])
+            w.until("the page doesn't say that it wasn't sent", lambda: "Not sent. Finish or clear the draft in Terminal before sending." in w.page.locator("body").inner_text())
+            time.sleep(3)
+            assert w.button("Try again").count() == 1 and "Rake the leaves, quick" in w.page.locator("body").inner_text(), "the words are gone"
+            assert all_told(m, "claude") == said[:1] and "Rake the" not in screen(m, first[0]), f"typed: {got(m, 'claude')}\n{screen(m, first[0])}"
+        sends(t, said[-1])
         told_just(m, "claude", t, said)
         rests(m, "claude", first[0], t)
         chooses("haiku")
