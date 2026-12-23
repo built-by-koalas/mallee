@@ -2883,12 +2883,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         };
         (hints, vec![])
     } else if app.overlay == Overlay::Ribbon {
-        let mut hints = vec![key("enter"), word(" select  "), key("up down"), word(" model")];
-        if app.input.text.is_empty() {
-            let (families, at) = app.ribbon_families();
-            if families.get(at).is_some_and(|(_, es)| es.len() > 1) { hints.extend([word("  "), key("left right"), word(" effort")]); }
-            else if w < 34 { hints.extend([word("  "), key("tab"), word(" agent")]); }
-        }
+        let mut hints = vec![key("enter"), word(" choose  "), key("up down"), word(if app.input.text.is_empty() { " row" } else { " model" })];
+        if app.input.text.is_empty() && app.ribbon_row < 3 { hints.extend([word("  "), key("left right"), word(" choice")]); }
         let back = if w >= 48 { vec![key("esc"), word(" back")] } else { vec![key("esc")] };
         (hints, back)
     } else if !menu.is_empty() {
@@ -3240,133 +3236,125 @@ pub fn families(models: &[String]) -> Vec<(String, Vec<(String, usize)>)> {
     out
 }
 
-/// A single scrollable list above the search field. The model being used and the keyboard
-/// selection are independent, including when searching across agents.
+/// The switch, above the search field: agent, model and effort each in a row, what Enter does, and what can be done with
+/// the conversation. What runs now is underlined, what is in hand is filled. Typed, the models found across all agents.
 fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
-    let agents = app.ribbon_agents();
-    let (ai, mi) = app.ribbon;
-    let Some(agent) = agents.get(ai) else { return };
-    let models = app.session.models_of(agent);
-    let families = families(&models);
-    let query = &app.input.text;
-    let searching = !query.is_empty();
-    let found = if searching { app.ribbon_found() } else { vec![] };
-    let (count, at) = if searching {
-        (found.len(), mi.min(found.len().saturating_sub(1)))
-    } else {
-        let held = families.iter().position(|(_, es)| es.iter().any(|(_, i)| *i == mi)).unwrap_or(0);
-        (families.len(), held)
-    };
-    let to = if searching { found.get(at).map(|(i, _)| &agents[*i]) } else { Some(agent) };
-    let carry = !app.session.home() && to.is_some_and(|a| *a != app.session.agent) && !app.session.target().conversation.is_empty();
-    let recent = app.session.recent_models();
-    let current_models = if *agent == app.session.agent { &models } else { &app.session.models_of(&app.session.agent) };
-    let current = current_model(current_models, &app.session.model).map(|i| &current_models[i]);
-    let heading = u16::from(y >= 8);
-    let tabs = u16::from(y >= 5);
-    let gap = u16::from(y >= 14);
-    let history = !recent.is_empty() && !searching && y >= 12;
-    let says = app.switch_line().filter(|_| y >= 7);
-    let fixed = heading + tabs + gap + u16::from(history) + u16::from(says.is_some()) + 1;
-    let room = y.saturating_sub(fixed + 3).clamp(1, 10) as usize;
-    let visible = count.max(1).min(room);
-    let start = at.saturating_sub(visible / 2).min(count.saturating_sub(visible));
-    let top = y.saturating_sub(fixed + visible as u16);
-    clear_menu(app, frame, x, top.saturating_sub(1), w, y);
-    if heading > 0 {
-        let mut title = if searching { "All models" } else { "Models" }.to_string();
-        if let Some(target) = to.filter(|_| carry) { title += &format!(" · Hand off to {target}"); }
-        let pos = if count == 0 { "0 matches".into() } else { format!("{} of {count}", at + 1) };
-        put(frame, x, top, w.saturating_sub(pos.len() as u16 + 1), Line::styled(title, HOME_TEXT.bold()));
-        put_right(frame, x, top, w, Line::styled(pos, HOME_META));
-    }
-    if tabs > 0 { dock(app, frame, x, top + heading, w); }
-    let first = top + heading + tabs + gap;
-    if searching {
-        if found.is_empty() { put(frame, x, first, w, Line::styled("  No matching models", HOME_META)); }
-        for (k, (a, model)) in found.iter().enumerate().skip(start).take(visible) {
-            let provider = &agents[*a];
-            let on = k == at;
-            let row = first + (k - start) as u16;
-            let mut line = vec![Span::styled(if on { "› " } else { "  " }, home_key().bold())];
-            line.extend(logo(provider));
-            line.push(Span::styled(sidebar_field(provider, 10), HOME_META));
-            let tag = if *provider == app.session.agent && current == Some(model) { "✓ Current" } else { "" };
-            let room = (w as usize).saturating_sub(line.iter().map(Span::width).sum::<usize>() + shown(tag) + 3);
-            line.extend(lit_words(&middle(model, room), query, if on { HOME_TEXT.bold() } else { HOME_TEXT }));
-            put(frame, x, row, w, menu_line(line, tag, w, on));
-            hit(app, x, row, w, 1, Hit::Model(k));
-        }
-    } else {
-        let col = families.iter().map(|(name, _)| shown(name)).max().unwrap_or(0).clamp(14, 40).min(w as usize / 2);
-        for (k, (family, efforts)) in families.iter().enumerate().skip(start).take(visible) {
-            let row = first + (k - start) as u16;
-            let on = k == at;
-            let active = efforts.iter().position(|(_, i)| *agent == app.session.agent && current == models.get(*i));
-            let index = efforts.iter().position(|(_, i)| *i == mi).or(active).unwrap_or(0);
-            let id = efforts[index].1;
-            let tag = match active {
-                Some(j) if j != index => format!("Current · {}", if efforts[j].0.is_empty() { "auto" } else { &efforts[j].0 }),
-                Some(_) => "✓ Current".into(),
-                None => String::new(),
-            };
-            let name = if family.is_empty() { "Agent default" } else { family.as_str() };
-            let has_effort = efforts.iter().any(|(e, _)| !e.is_empty());
-            // Stepping between efforts should leave the arrow targets in the same columns.
-            let tag_w = active.filter(|_| efforts.len() > 1).map_or(shown(&tag), |j| shown("Current · ") + shown(&efforts[j].0).max(4));
-            let available = (w as usize).saturating_sub(tag_w + 5);
-            let name_w = if has_effort { col.min(available.saturating_sub(12)) } else { available };
-            let mut line = vec![
-                Span::styled(if on { "› " } else { "  " }, home_key().bold()),
-                Span::styled(sidebar_field(&middle(name, name_w), name_w), if on { HOME_TEXT.bold() } else { HOME_TEXT }),
-            ];
-            hit(app, x, row, w, 1, Hit::Model(id));
-            if has_effort {
-                let full = efforts.iter().map(|(e, _)| if e.is_empty() { 6 } else { shown(e) + 2 }).sum::<usize>() <= available - name_w;
-                for (j, (effort, i)) in efforts.iter().enumerate() {
-                    if !full && j != index { continue; }
-                    let effort = if effort.is_empty() { "auto" } else { effort.as_str() };
-                    let label = if full { format!(" {effort} ") } else { format!("‹ {effort} ›") };
-                    let at = x + line.iter().map(Span::width).sum::<usize>() as u16;
-                    let len = (shown(&label) as u16).min((x + w).saturating_sub(at));
-                    hit(app, at, row, len, 1, Hit::Model(*i));
-                    if !full && len >= 3 {
-                        hit(app, at, row, 1, 1, Hit::Effort(efforts[j.saturating_sub(1)].1));
-                        hit(app, at + len - 1, row, 1, 1, Hit::Effort(efforts[(j + 1).min(efforts.len() - 1)].1));
-                    }
-                    line.push(Span::styled(label, if *i == mi { HOME_TEXT.bold().underlined() } else { HOME_META }));
-                }
-            }
-            put(frame, x, row, w, menu_line(line, &tag, w, on));
-        }
-    }
-    let mut row = first + visible as u16;
-    if history {
-        let mut line = Line::styled("Recent   ", HOME_META);
-        for (k, (a, m)) in recent.iter().enumerate() {
-            let mut entry = logo(a);
-            entry.push(Span::styled(m.clone(), HOME_TEXT));
-            let at = line.width() as u16;
-            let len = entry.iter().map(Span::width).sum::<usize>() as u16;
-            if at + len > w { break; }
-            hit(app, x + at, row, len, 1, Hit::Recent(k));
-            line.extend(entry);
-            line.push_span(Span::raw("   "));
-        }
-        put(frame, x, row, w, line);
-        row += 1;
-    }
+    let says = app.switch_line().filter(|_| y >= 5);
+    if app.input.text.is_empty() { choose(app, frame, x, y, w, says.is_some()) } else { find_model(app, frame, x, y, w, says.is_some()) }
     if let Some(says) = says {
-        let (says, style) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow)), |says| (says, HOME_META));
+        let (says, style, does) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow), String::new()), |says| (says, HOME_TEXT, app.keys.hint("enter", "switch")));
+        let len = shown(&does) as u16;
+        let room = w.saturating_sub(len + 3);
         // (its first sentence where both don't fit)
         let first = says.split_inclusive(". ").next().unwrap_or(&says).trim_end();
-        put(frame, x, row, w, Line::styled(if shown(&says) <= w as usize { says.clone() } else { first.to_string() }, style));
+        let words = if shown(&says) <= room as usize { says.clone() } else { first.to_string() };
+        put(frame, x + 2, y - 1, room, Line::styled(words, style));
+        if len > 0 {
+            put_right(frame, x, y - 1, w, Line::styled(does, home_key()));
+            hit(app, x + w - len, y - 1, len, 1, Hit::RibbonRow(1));
+        }
     }
     app.input.draw_field(frame, Rect::new(x, y, w, 1));
-    if !searching {
-        put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Search models across agents", HOME_META));
+    if app.input.text.is_empty() {
+        put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Find a model", HOME_META));
     }
     hit(app, x, y, w, 1, Hit::Search);
+}
+
+fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
+    let (agents, (ai, _), session) = (app.ribbon_agents(), app.ribbon, &app.session);
+    let own = agents.get(ai) == Some(&session.agent);
+    let (families, held) = app.ribbon_families();
+    let runs = current_model(&session.models_of(&session.agent), &session.model).filter(|_| own);
+    let models = families.iter().map(|(name, es)| {
+        // (the family in hand keeps its effort when it is clicked)
+        let at = es.iter().map(|(_, i)| *i).find(|i| *i == app.ribbon.1).unwrap_or(es[0].1);
+        (if name.is_empty() { "default".into() } else { name.clone() }, es.iter().any(|(_, i)| Some(*i) == runs), Hit::Model(at))
+    }).collect();
+    let mut rows = vec![
+        (0, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), *a == session.agent, Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
+        (1, "Model", models, Some(held)),
+    ];
+    let efforts: Vec<_> = app.ribbon_efforts().into_iter().enumerate()
+        .map(|(k, (e, i))| { let now = own && i.map_or(app.ribbon_stays() && e == session.effort, |i| Some(i) == runs); (e, now, Hit::Effort(k)) }).collect();
+    if !efforts.is_empty() { rows.push((2, "Effort", efforts, app.ribbon_effort_at())); }
+    let does = app.ribbon_does();
+    let below = u16::from(says);
+    let room = (y.saturating_sub(rows.len() as u16 + below + 2) as usize).min(does.len());
+    let gap = u16::from(room > 0);
+    let top = y.saturating_sub(rows.len() as u16 + below + room as u16 + gap);
+    clear_menu(app, frame, x, top.saturating_sub(1), w, y);
+    let mut at = top;
+    for (row, name, choices, picked) in rows {
+        let on = app.ribbon_row == row;
+        put(frame, x, at, 10, Line::from(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(name, if on { HOME_TEXT.bold() } else { HOME_META })]));
+        choices_row(app, frame, x + 10, at, w.saturating_sub(10), choices, picked, on);
+        at += 1;
+    }
+    let first = app.ribbon_row.saturating_sub(3).saturating_sub(room.saturating_sub(1)).min(does.len() - room);
+    for (k, (name, key, why)) in does.iter().enumerate().skip(first).take(room) {
+        let (on, row) = (app.ribbon_row == k + 3, at + gap + (k - first) as u16);
+        let style = match (why, on) { (Some(_), _) => HOME_META, (_, true) => HOME_TEXT.bold(), _ => HOME_TEXT };
+        let right = why.clone().unwrap_or_else(|| if key.is_empty() { String::new() } else { app.keys.shown(key) });
+        put(frame, x, row, w, menu_line(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(*name, style)], &right, w, on));
+        hit(app, x, row, w, 1, Hit::RibbonRow(k + 3));
+    }
+}
+
+/// Choices beside each other, from the first that leaves the one in hand in view; what doesn't fit is counted at the end.
+#[allow(clippy::too_many_arguments)]
+fn choices_row(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, choices: Vec<(String, bool, Hit)>, picked: Option<usize>, on: bool) {
+    let more = |n: usize| if n > 0 { format!(" +{n}") } else { String::new() };
+    let wide = |name: &str| (shown(name) + 2).min(w as usize);
+    let last = picked.unwrap_or(0).min(choices.len().saturating_sub(1));
+    let room = (w as usize).saturating_sub(shown(&more(choices.len())));
+    let mut start = 0;
+    while start < last && choices[start..=last].iter().map(|(n, ..)| wide(n)).sum::<usize>() > room { start += 1; }
+    let (all, mut at) = (choices.len(), 0);
+    for (k, (name, now, to)) in choices.into_iter().enumerate().skip(start) {
+        let len = wide(&name).min(room);
+        if at + len > room {
+            put(frame, x + at as u16, y, w - at as u16, Line::styled(more(all - k), HOME_META));
+            break;
+        }
+        let held = picked == Some(k);
+        let mut style = if held { HOME_TEXT.bg(HOME_SELECTED) } else { HOME_META };
+        if held && on { style = style.bold(); }
+        if now { style = style.underlined(); }
+        let pad = if held { Style::new().bg(HOME_SELECTED) } else { Style::new() };
+        put(frame, x + at as u16, y, len as u16, Line::from(vec![Span::styled(" ", pad), Span::styled(middle(&name, len.saturating_sub(2)), style), Span::styled(" ", pad)]));
+        hit(app, x + at as u16, y, len as u16, 1, to);
+        at += len;
+    }
+}
+
+fn find_model(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
+    let (agents, query, found) = (app.ribbon_agents(), &app.input.text, app.ribbon_found());
+    let at = app.ribbon.1.min(found.len().saturating_sub(1));
+    let own = app.session.models_of(&app.session.agent);
+    let current = current_model(&own, &app.session.model).map(|i| &own[i]);
+    let heading = u16::from(y >= 8);
+    let below = u16::from(says);
+    let visible = found.len().max(1).min(y.saturating_sub(heading + below + 3).clamp(1, 10) as usize);
+    let start = at.saturating_sub(visible / 2).min(found.len().saturating_sub(visible));
+    let top = y.saturating_sub(heading + visible as u16 + below);
+    clear_menu(app, frame, x, top.saturating_sub(1), w, y);
+    if heading > 0 {
+        put(frame, x, top, w, Line::styled("Models", HOME_TEXT.bold()));
+        put_right(frame, x, top, w, Line::styled(if found.is_empty() { "0 matches".into() } else { format!("{} of {}", at + 1, found.len()) }, HOME_META));
+    }
+    if found.is_empty() { put(frame, x, top + heading, w, Line::styled("  No matching models", HOME_META)); }
+    for (k, (a, model)) in found.iter().enumerate().skip(start).take(visible) {
+        let (provider, on, row) = (&agents[*a], k == at, top + heading + (k - start) as u16);
+        let mut line = vec![Span::styled(if on { "› " } else { "  " }, home_key().bold())];
+        line.extend(logo(provider));
+        line.push(Span::styled(sidebar_field(provider, 10), HOME_META));
+        let tag = if *provider == app.session.agent && current == Some(model) { "✓ Current" } else { "" };
+        let room = (w as usize).saturating_sub(line.iter().map(Span::width).sum::<usize>() + shown(tag) + 3);
+        line.extend(lit_words(&middle(model, room), query, if on { HOME_TEXT.bold() } else { HOME_TEXT }));
+        put(frame, x, row, w, menu_line(line, tag, w, on));
+        hit(app, x, row, w, 1, Hit::Model(k));
+    }
 }
 
 /// A versioned model may match both its family and an exact effort variant.
@@ -6325,9 +6313,8 @@ fn needs_words(app: &App, r: &crate::DashRow) -> String {
 
 fn dock(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     let agents = app.ribbon_agents();
-    let picking = app.overlay == Overlay::Ribbon;
-    let selected = if picking { app.input.text.is_empty().then_some(app.ribbon.0) } else { agents.iter().position(|a| *a == app.session.agent) };
-    let hint = if picking && !app.input.text.is_empty() { "All agents".to_owned() } else if picking { app.keys.hint("tab", "agent") } else { format!("{}{} agent", app.keys.shown("left"), app.keys.shown("right")) };
+    let selected = agents.iter().position(|a| *a == app.session.agent);
+    let hint = format!("{}{} agent", app.keys.shown("left"), app.keys.shown("right"));
     let mut room = w;
     if w >= 34 {
         let len = (shown(&hint) as u16).min(w / 3);
@@ -6353,7 +6340,7 @@ fn dock(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     for (i, tab) in tabs.into_iter().enumerate().skip(start) {
         let len = (tab.width() as u16).min(room);
         if at + len > x + room { break; }
-        hit(app, at, y, len, 1, if picking { Hit::Agent(i) } else { Hit::Dock(i) });
+        hit(app, at, y, len, 1, Hit::Dock(i));
         put(frame, at, y, len, tab);
         at += len;
     }

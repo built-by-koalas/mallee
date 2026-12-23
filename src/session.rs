@@ -3264,11 +3264,6 @@ impl Session {
         self.dirty = true;
     }
 
-    /// The models used here, the last first, for the picker's recent row.
-    pub fn recent_models(&self) -> Vec<(String, String)> {
-        self.recent.iter().rev().take(4).cloned().collect()
-    }
-
     /// The pane of the thread in hand, though its agent ended there; "" where there is none.
     pub fn in_hand(&self) -> String {
         if self.disconnected() { self.ended.clone().unwrap_or_default() } else { self.pane() }
