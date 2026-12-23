@@ -49,12 +49,14 @@ export interface Box {
   told?: string | undefined;
 }
 
-/** `out`: mallee answered, and its words aren't in the draft. `off`: not connected, so mallee was never asked. */
+/** `out`: mallee answered, and its words aren't in the draft. `off`: not connected, so mallee was never asked.
+ *  `due`: pressed, and something before it is still on its way. */
 interface Take {
   id: string;
   text: string;
   out?: true;
   off?: true;
+  due?: true;
 }
 
 /** `back`: words in it that came out of the queue with it, and aren't in the box yet. */
@@ -391,7 +393,7 @@ export class Desk {
     const box = this.kept(thread);
     const typed = before === undefined ? this.prior[thread] : undefined;
     const { draft, queue, never = [] } = told.result;
-    const takes = [...(typed?.takes ?? []).filter((t) => !box.takes.some((b) => b.id === t.id)), ...box.takes];
+    const takes = [...(typed?.takes ?? []).filter((t) => !box.takes.some((b) => b.id === t.id)).map(({ due, ...t }) => t), ...box.takes];
     if (takes.length > box.takes.length) this.set(thread, { takes });
     // (a "Go on" that was refused in another window is nobody's words)
     const idle = told.result.sent.filter((s) => s.failed !== undefined && s.from !== undefined && !box.sent.some((b) => b.key === s.key)).map((s) => s.key);
@@ -447,7 +449,7 @@ export class Desk {
    *  take-back and had nothing to give back: one that somebody else took out stands in `sent`, and says itself that it is doubtful. */
   private tells(thread: ThreadId, { draft, queue, sent }: Calls["kept"]["result"]): void {
     const { takes, taking, stays, text } = this.kept(thread);
-    const known = [...takes.filter((t) => !taking.includes(t.id)), ...stays];
+    const known = [...takes.filter((t) => !t.due && !taking.includes(t.id)), ...stays];
     if (known.length === 0) return;
     const says = known.flatMap(({ id, text: words, out }) => {
       if (queue.some((w) => w.id === id) || sent.some((s) => s.key === id)) return [];
@@ -749,7 +751,9 @@ export class Desk {
         if (taking.length > 0) {
           // It still waits, or went, or it was done and only the answer was lost: mallee knows.
           // (the words of this error can be untrue of it: its row says that nobody knows yet, and `tells` what is read now)
-          this.set(at, { taking: [], ...(told.code === "stream" && { takes: this.kept(at).takes.map((t) => (taking.includes(t.id) ? { ...t, off: true as const } : t)) }) });
+          // (this one never left, but one before it can have: then nobody knows)
+          const before = this.kept(at).asked.flatMap((a) => a.ids ?? []);
+          this.set(at, { taking: [], ...(told.code === "stream" && { takes: this.kept(at).takes.map((t) => (taking.includes(t.id) && !before.includes(t.id) ? { ...t, off: true as const } : t)) }) });
           return void this.reads(at);
         }
         if (told.code === "maybe") return this.save(at, BUSY);
@@ -1089,12 +1093,17 @@ export class Desk {
   takeBack(thread: ThreadId, id: string): Promise<void> {
     // (as the list says now: it can be told as doubtful before its turn comes)
     if (this.kept(thread).queue.some((w) => w.id === id && w.maybe)) this.anyway.add(id);
+    const { queue, takes, stays } = this.kept(thread);
+    const one = queue.find((w) => w.id === id);
+    if (!one || takes.some((t) => t.id === id && !t.off)) return Promise.resolve();
+    this.set(thread, { takes: [...takes.filter((t) => t.id !== id), { id, text: one.text, due: true }], stays: stays.filter((t) => t.id !== id), told: undefined });
     // (it can still be on its way there)
     return this.inLine(thread, async () => {
       const box = this.kept(thread);
-      const one = box.queue.find((w) => w.id === id);
-      if (!one || box.takes.some((t) => t.id === id && !t.off)) return;
-      this.set(thread, { taking: [...box.taking, id], takes: [...box.takes.filter((t) => t.id !== id), { id, text: one.text }], stays: box.stays.filter((t) => t.id !== id), told: undefined });
+      this.set(thread, { takes: box.takes.map(({ due, ...t }) => (due && t.id !== id ? { ...t, due } : t)) });
+      // (it doesn't wait any more: what is kept says why)
+      if (!box.queue.some((w) => w.id === id)) return this.reads(this.at(thread));
+      this.set(thread, { taking: [...box.taking, id] });
       this.due(thread);
       this.save(thread, PAUSE);
       await this.write(thread);

@@ -237,6 +237,8 @@ class Host {
   private said = new Map<string, Turn[]>();
   private stopped = false;
   private takes = 0;
+  /** The line is lost, for what waits. */
+  private cut = false;
   private writing = "";
   private planned = false;
   /** `changes`: its agent changed two more files */
@@ -495,11 +497,13 @@ class Host {
       if ((fails || many || this.kind === "changes") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (this.cut && method === "kept") return { error: "Not connected. Nothing was sent.", code: "stream" };
     const back = this.kind === "takesBack" && method === "draft" && "unqueue" in params ? params.unqueue?.[0] : undefined;
     const kept = back === undefined || thread === undefined ? undefined : this.kept.get(thread);
     if (kept) {
       const text = kept.queue.find((w) => w.id === back)?.text ?? "";
-      if (text === "Off") return { error: "Not connected. Nothing was sent.", code: "stream" };
+      this.cut ||= text === "Off";
+      if (this.cut) return { error: "Not connected. Nothing was sent.", code: "stream" };
       await new Promise((done) => setTimeout(done, 2500));
       if (text === "Lost") return { error: "The connection was lost on the way.", code: "maybe" };
       // (another window sent it)
