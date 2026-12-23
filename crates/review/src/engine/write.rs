@@ -1,4 +1,4 @@
-//! Findings written: add, reply, address, resolve, reopen, wontfix, retype and readdress, each under the store's lock, read fresh, changed, and
+//! Findings written: add, reply, address, resolve, reopen, wontfix and retype, each under the store's lock, read fresh, changed, and
 //! written back whole (a temp file renamed over the review), so a reader beside it never sees half of one.
 
 use std::io::Write as _;
@@ -328,15 +328,6 @@ impl Review {
         }
         let t = self.thread_mut(id)?;
         t.kind = kind.into();
-        let t = t.clone();
-        self.touch();
-        Ok(t)
-    }
-
-    /// Who it is for: "everyone" (or ""), "author", "me", or an agent's name.
-    pub fn readdress(&mut self, id: &str, who: &str) -> Result<Thread> {
-        let t = self.thread_mut(id)?;
-        t.for_ = if who == "everyone" { String::new() } else { who.into() };
         let t = t.clone();
         self.touch();
         Ok(t)

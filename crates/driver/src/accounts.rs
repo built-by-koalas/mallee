@@ -214,19 +214,13 @@ pub fn placed(repository: &str, agent: &str) -> Option<String> {
     said.get(repository)?.get(agent).filter(|n| !n.is_empty()).cloned()
 }
 
-/// A declared agent's account variable checked: a variable's name.
-pub fn valid_env(name: &str) -> bool {
-    name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn names_and_variables() {
+    fn names() {
         assert!(valid_name("work") && valid_name("w2-x_y") && !valid_name("Work") && !valid_name("-a") && !valid_name(""));
-        assert!(valid_env("X_HOME") && valid_env("_a1") && !valid_env("1A") && !valid_env("A-B") && !valid_env(""));
     }
 
     #[test]

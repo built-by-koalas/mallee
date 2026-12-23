@@ -36,7 +36,6 @@ write(appIcon + 'Contents.json', JSON.stringify({images: [
 ], info: {author: 'xcode', version: 1}}, null, 2) + '\n');
 
 png(svg(BOX.small, draw({shape: 'small'})), 64, 'src/icons/mallee.png');
-png(svg(BOX.small, draw({shape: 'small', edge: EDGE.small})), 64, 'src/icons/mallee-light.png');
 
 // strips: 128 px a frame, 50 ms each, the upper row for dark ground, the lower for light.
 // 0.4.3 ships idle and think only; start/end are rest, and stream/success wait for later.

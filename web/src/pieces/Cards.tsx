@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useCallback, useEffect, useState } from "preact/hooks";
 import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
-import { patchRows, totals } from "./patch.ts";
+import { patchRows, totals, splitLines } from "./patch.ts";
 import "./cards.css";
 
 const DIFF_PREVIEW = 24;
@@ -12,11 +12,6 @@ export const extOf = (path: string): string => {
   const base = path.split("/").at(-1) ?? path;
   const dot = base.lastIndexOf(".");
   return dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
-};
-
-const splitLines = (text: string): string[] => {
-  if (text === "") return [];
-  return text.replace(/\r?\n$/, "").split(/\r?\n/);
 };
 
 const tokenClass = (token: Token): string | undefined => {
