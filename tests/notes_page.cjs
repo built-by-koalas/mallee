@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
 const { mkdtempSync, rmSync } = require('node:fs');
+const { createServer } = require('node:http');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -208,4 +209,71 @@ test('Restore brings an old version back as a new one, unless the note moved on 
   // the newer text is shown, and still the note's
   await page.locator('.ql-editor', { hasText: 'Gamma.' }).waitFor();
   assert.deepEqual(read(), [4, 'codex', 'Gamma.']);
+});
+
+test('a note runs nothing and loads nothing from outside, and the key stays out of the address', async t => {
+  const binary = resolve(process.argv[2]);
+  const cwd = mkdtempSync(join(tmpdir(), 'mallee-notes-'));
+  const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
+  // another program's address: whatever the page asks of it is written down
+  const asked = [];
+  const outside = createServer((q, r) => { asked.push(q.url); r.end(); });
+  await new Promise(done => outside.listen(0, '127.0.0.1', done));
+  const at = `http://127.0.0.1:${outside.address().port}`;
+  const slug = 'qa/outside';
+  const dot = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+  execFileSync('git', ['init', '-q'], opts);
+  execFileSync(binary, ['notes', 'write', slug], { ...opts, input: `Before.
+
+<img src="x" onerror="window.ran = 'img'"> <script>window.ran = 'script'</script> [press](javascript:window.ran='link')
+
+<svg onload="window.ran = 'svg'"><a href="javascript:window.ran='svg link'"><text>Drawn</text></a></svg>
+
+![far](${at}/picture.png) ![dot](${dot}) [shop](${at}/shop)
+
+<iframe src="${at}/frame"></iframe>
+
+| Kettle | 40 |
+| --- | --- |
+| Cup | 9 |
+
+After.
+` });
+  const browser = await chromium.launch();
+  const server = spawn(binary, ['notes', 'open', slug, '--no-browser'], { ...opts, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(async () => {
+    server.kill();
+    outside.close();
+    await browser.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const { value } = await createInterface({ input: server.stdout })[Symbol.asyncIterator]().next();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(4000);
+  await page.goto(value.split(' ')[2]);
+  const drawn = page.locator('.ql-editor');
+  const looks = async () => {
+    await drawn.getByText('After.').waitFor();
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() => window.ran), undefined);
+    assert.equal(await drawn.locator('script, svg, [onerror], [onload], [href^="javascript:"]').count(), 0);
+    // what is the note's own is drawn as before
+    assert.equal(await drawn.locator('td').count(), 4);
+    assert.equal(await drawn.locator(`img[src="${dot}"]`).evaluate(i => i.naturalWidth), 1);
+    assert.equal(await drawn.getByText('shop', { exact: true }).getAttribute('href'), `${at}/shop`);
+    assert.deepEqual(asked, []);
+    assert.doesNotMatch(page.url(), /k=/);
+  };
+  await looks();
+  await page.reload();
+  await looks();
+  // every note, this one again, and back: none of them has it either
+  await page.keyboard.press('Escape');
+  await page.locator('#home').waitFor();
+  assert.doesNotMatch(page.url(), /k=/);
+  await page.locator(`[data-open="${slug}"]`).click();
+  await looks();
+  await page.goBack();
+  await page.locator('#home').waitFor();
+  assert.doesNotMatch(page.url(), /k=/);
 });
