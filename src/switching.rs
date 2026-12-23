@@ -279,7 +279,10 @@ fn passes(no: &NotSwitched) -> Option<Option<Why>> {
 pub(crate) fn passes_on(old: &str, new: &str) -> Result<(), String> {
     let Some(s) = read(old)?.filter(|s| s.at == At::Going && s.id == mux::tagged(new, MADE_FOR)) else { return Ok(()) };
     let pid = mux::pid(new).ok_or("The new agent ended.")?;
-    write(new, Some(&Switch { pid, at: At::Done, why: None, ..s }))
+    write(new, Some(&Switch { pid, at: At::Done, why: None, ..s }))?;
+    // whoever has the thread in hand follows it there as the old one is gone: free before that
+    mux::release(new);
+    Ok(())
 }
 
 /// A switch that is `Going` already, for a thread of its own: up to half a minute. Dropped instead, the next look settles it.
@@ -340,8 +343,6 @@ impl Job {
         }
         let new = session.pane();
         if new != *old {
-            // whoever has the thread in hand follows it there
-            mux::release(&new);
             return Ok(new);
         }
         // refused at the last look, by what passes: it waits on
