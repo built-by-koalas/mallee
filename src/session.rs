@@ -3007,6 +3007,7 @@ impl Session {
     fn confirm_stop(&mut self) {
         self.stopping = None;
         self.stopped = Some(Instant::now());
+        self.unseen_turn = false; // read before this Stop: no going on after it
         // why the last message did not go says more
         if self.note.is_empty() || self.note == crate::acts::STILL { self.note = "Interrupted".into(); }
         self.awaiting = false;
@@ -4604,6 +4605,21 @@ mod tests {
             s.see(WindowState::default());
             assert!(s.stopped.is_none(), "here: {here}, gone: {gone}");
         }
+    }
+
+    #[test]
+    fn a_turn_from_elsewhere_read_just_before_a_stop_takes_it_not_away() {
+        let asked = |n| Turn { n, kind: "asked".into(), at: types::rfc3339(now()), ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "done".into(), String::new()));
+        s.take(Msg::Turns(0, vec![asked(1)]));
+        // the other side's, read before its agent is seen at work; then Esc in its own terminal
+        s.take(Msg::Turns(0, vec![asked(2)]));
+        assert!(s.unseen_turn && s.stopped.is_none());
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        s.see(WindowState::default());
+        assert!(s.stopped.is_some() && !s.rested);
     }
 
     #[test]
