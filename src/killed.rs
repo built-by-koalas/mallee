@@ -542,6 +542,40 @@ fn a_draft_for_a_thread_with_no_id_yet_stays_with_it() {
 }
 
 #[test]
+fn words_come_back_also_from_a_thread_left_before_its_conversation_was_known() {
+    alone("killed::words_come_back_also_from_a_thread_left_before_its_conversation_was_known", || {
+        for known in [false, true] {
+            let mut app = open("c1", PANE);
+            app.put_words_back();
+            app.input.set("half a message");
+            assert!(app.leave_thread() && app.input.text.is_empty());
+            // a sub's thread in front, for a moment or longer
+            let goes = |app: &mut App, pane: &str, conversation: &str| {
+                let mut t = app.session.target.lock().unwrap();
+                (t.pane, t.conversation) = (pane.into(), conversation.into());
+            };
+            goes(&mut app, "the sub's pane", if known { "c2" } else { "" });
+            app.put_words_back();
+            assert!(app.input.text.is_empty());
+            assert!(app.leave_thread());
+            goes(&mut app, PANE, "c1");
+            // a list opened before they are back: they don't go into its filter, where closing it would lose them
+            app.open_filter(crate::Overlay::Palette);
+            app.put_words_back();
+            assert!(app.input.text.is_empty() && app.draft.is_none());
+            app.close_filter();
+            app.put_words_back();
+            assert_eq!(app.input.text, "half a message", "{known}: {}", app.session.note);
+            // once only
+            app.put_words_back();
+            assert_eq!(app.input.text, "half a message");
+            app.input.clear();
+            app.keep_yours().unwrap();
+        }
+    });
+}
+
+#[test]
 fn what_is_kept_of_an_agent_not_known_or_dead_is_offered() {
     alone("killed::what_is_kept_of_an_agent_not_known_or_dead_is_offered", || {
         let typed = |app: &mut App| {
@@ -772,8 +806,12 @@ fn a_thread_that_is_refused_leaves_what_was_written_in_the_field() {
         let mut app = open("c1", PANE);
         let conv = Conversation { agent: "claude", id: "c9".into(), cwd: here, ..Default::default() };
         app.session.heads = vec![head(conv, &[])];
+        app.put_words_back();
         app.input.set("one");
+        // (as words put back and not touched since)
+        app.put_back = Some(app.input.clone());
         app.take_up("c9", false);
+        app.put_words_back();
         for name in ["a", "b"] { tmux(&["kill-session", "-t", name]); }
         assert!(app.session.note.contains("ambiguous"), "{}", app.session.note);
         assert_eq!((app.input.text.as_str(), app.session.target().conversation.as_str()), ("one", "c1"));
@@ -965,7 +1003,7 @@ esac
         // (what this begins is for a terminal that isn't there: the words are said by hand below)
         rests(&mut app, "t1");
         assert!(app.queued[0].telling == Telling::Now);
-        let said = mux::say_in("t1", "claude", "t1", "one");
+        let said = mux::say_in("t1", "claude", "t1", "one", false);
         assert!(said.as_ref().is_err_and(|e| e.contains("server lost")), "{said:?}");
         app.told(app.queued[0].id, "side".into(), said);
         assert_eq!(for_side(&app), [("one", false)], "{}", app.session.note);
@@ -1340,23 +1378,29 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
 
         // and where they are typed: here, and asked by another machine
         let refused = |said: Result<(), String>| said.is_err_and(|e| e.contains(mux::ANOTHER));
-        let here = refused(mux::say_in(&pane, "codex", "t1", "WORDS"));
-        let its_own = refused(mux::say_in(&pane, "codex", "t2", "WORDS"));
+        let here = refused(mux::say_in(&pane, "codex", "t1", "WORDS", false));
+        let its_own = refused(mux::say_in(&pane, "codex", "t2", "WORDS", false));
         let ask = |to: &str| {
             let words = ["inbox-tell", &tree.path, &tree.name, &pane, "codex", "OTHERS", to].map(String::from);
             refused(super::alone::run(&words).map(|_| ()))
         };
         let there = (ask("t1"), ask("t2"));
+        // one that waited on another machine: not after a Stop there, which holds on
+        mallee::acts::hold(&pane);
+        let waited = ["inbox-tell", &tree.path, &tree.name, &pane, "codex", "WAITED", "t2", "waited"].map(String::from);
+        let stopped = super::alone::run(&waited).is_err_and(|e| e.contains(mallee::acts::HELD)) && mallee::acts::held(&pane) && !mux::capture(&pane).contains("WAITED");
+        mallee::acts::goes_on(&pane);
         // nor before a sub's first task, kept for it still
         let waits = |label: &str| {
             mux::tag(&pane, "pending", label);
-            mux::say_in(&pane, "codex", "t2", "EARLY").is_err_and(|e| e.contains("first task yet") && !mallee::sub::maybe_sent(&e))
+            mux::say_in(&pane, "codex", "t2", "EARLY", false).is_err_and(|e| e.contains("first task yet") && !mallee::sub::maybe_sent(&e))
         };
         let early = (waits("its task"), mux::capture(&pane).contains("EARLY"), waits(""));
         let screen = mux::capture(&pane);
         tmux::run(&["kill-session", "-t", &format!("={}", tmux::session(&tree.path))]).unwrap();
         assert!(still, "it went, or waits for another conversation");
         assert_eq!((here, its_own, there), (true, false, (true, false)), "{screen}");
+        assert!(stopped, "{screen}");
         assert_eq!(early, (true, false, false), "{screen}");
     });
 }

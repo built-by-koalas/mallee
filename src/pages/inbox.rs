@@ -281,6 +281,13 @@ struct Inbox {
 }
 
 impl Inbox {
+    /// Whom to read: who waits, and who was answered just now, though not listed: its next question lists it again.
+    fn to_read(&self, app: &App) -> Vec<Pane> {
+        let listed = |id: &str| self.items.iter().any(|i| i.waits() && i.key == id);
+        self.items.iter().filter(|i| i.waits()).filter_map(|i| match &i.at { At::Here(p) => Some((**p).clone()), _ => None })
+            .chain(app.sidebar.panes.iter().filter(|p| self.sent.contains_key(&p.id) && !listed(&p.id)).cloned()).collect()
+    }
+
     fn waiting(&self) -> Vec<&Item> { self.items.iter().filter(|i| i.waits()).collect() }
 
     /// The one in hand: the one opened while it waits, else the first that does.
@@ -448,7 +455,9 @@ impl Inbox {
         }
         // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
         if self.refused {
-            app.session.note = crate::LOOK_AGAIN.into();
+            // (its agent hasn't taken an answer yet, this one or the one before)
+            let held = self.failed.as_ref().is_some_and(|why| why.ends_with(crate::asks::ANSWERED));
+            app.session.note = if held { crate::asks::ANSWERED } else { crate::LOOK_AGAIN }.into();
             return Did::Kept;
         }
         let Some(pick) = self.pick else {
@@ -1048,8 +1057,7 @@ impl Page for Inbox {
         if self.reading.as_ref().is_some_and(|j| j.is_finished()) && let Some(job) = self.reading.take()
             && let Ok(now) = job.join() && now != self.read { (self.read, news) = (now, true); }
         if self.reading.is_none() && self.polled.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500)) {
-            let panes: Vec<Pane> = self.items.iter().filter(|i| i.waits())
-                .filter_map(|i| match &i.at { At::Here(p) => Some((**p).clone()), _ => None }).collect();
+            let panes = self.to_read(app);
             if !panes.is_empty() {
                 self.polled = Some(Instant::now());
                 self.reading = Some(std::thread::spawn(move || read(panes)));
@@ -1220,6 +1228,24 @@ mod tests {
     }
 
     #[test]
+    fn who_was_answered_just_now_is_read_for_its_next_question() {
+        alone("pages::inbox::tests::who_was_answered_just_now_is_read_for_its_next_question", || {
+            let (mut app, _tx) = app();
+            app.sidebar.panes = vec![pane()];
+            let mut p = page(asked("one", "Run it?", &["Yes", "No"]));
+            let item = p.items[0].clone();
+            assert_eq!(p.to_read(&app).len(), 1);
+            p.sent.insert("%9".into(), (asked("one", "Run it?", &["Yes", "No"]), Instant::now()));
+            assert_eq!(p.to_read(&app).len(), 1, "once, listed or not");
+            assert!(hidden(&p.sent, &p.read, &item));
+            p.items.clear();
+            assert_eq!(p.to_read(&app).len(), 1);
+            p.read = seen(asked("two", "Run that?", &["Yes", "No"]));
+            assert!(!hidden(&p.sent, &p.read, &item));
+        });
+    }
+
+    #[test]
     fn nothing_is_chosen_for_you_in_one_you_did_not_go_to() {
         alone("pages::inbox::tests::nothing_is_chosen_for_you_in_one_you_did_not_go_to", || {
             let (mut app, _tx) = app();
@@ -1294,8 +1320,9 @@ mod tests {
                 assert_eq!(p.sending.is_some(), went);
             }
 
-            // the same one still stands there: its key may be read yet, so Enter alone, held or pressed again, sends no second
-            {
+            // the same one still stands there: its key may be read yet, so Enter alone, held or pressed again, sends no second.
+            // Where the agent hasn't taken an answer yet, the way out is said again
+            for (why, again) in [("claude still asks this", crate::LOOK_AGAIN), (crate::asks::ANSWERED, crate::asks::ANSWERED)] {
                 let (mut app, _tx) = app();
                 let q = asked("a", "Do you want to proceed?", &["Yes", "No"]);
                 let mut p = page(q.clone());
@@ -1304,12 +1331,12 @@ mod tests {
                 let (tx, rx) = mpsc::channel();
                 p.sending = Some(("%9".into(), q, rx));
                 types(&mut p, &mut app, "\n\n");
-                tx.send(Err("claude still asks this".into())).unwrap();
+                tx.send(Err(why.into())).unwrap();
                 p.follow(&mut app);
-                assert_eq!(app.session.note, "claude still asks this");
+                assert_eq!(app.session.note, why);
                 for _ in 0..3 {
                     types(&mut p, &mut app, "\n");
-                    assert!(p.sending.is_none() && !draw(&mut p, &mut app, 80, 24).contains("Send “") && app.session.note == crate::LOOK_AGAIN, "{}", app.session.note);
+                    assert!(p.sending.is_none() && !draw(&mut p, &mut app, 80, 24).contains("Send “") && app.session.note == again, "{}", app.session.note);
                 }
                 types(&mut p, &mut app, "1\n");
                 assert!(p.sending.is_some(), "chosen again, it goes");

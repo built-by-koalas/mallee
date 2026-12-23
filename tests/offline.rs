@@ -57,6 +57,9 @@ fn a_turn_is_stopped_only_where_its_machine_is_reached() { in_a_lab(stops); }
 #[test]
 fn a_claude_with_a_clock_in_its_status_line_is_seen_to_have_stopped() { in_a_lab(clock); }
 
+#[test]
+fn a_claude_at_rest_that_still_counts_as_busy_gets_one_stop_key() { in_a_lab(rests); }
+
 /// Run again as a process of its own, in a home, a tmux and a machine made for it.
 fn in_a_lab(run: fn(&Path)) {
     if let Some(dir) = std::env::var_os("MALLEE_TEST_OFFLINE") { return run(Path::new(&dir)); }
@@ -246,8 +249,16 @@ fn sends(dir: &Path) {
     queue.queue = ["queued words", "after it"].map(|w| w.to_string().into()).into();
     queue.observe_turn(sub::State::Working);
     queue.see(Default::default());
+    // its screen alone, maybe half drawn, sends nothing: what its hooks say on its pane here is read first, as the app does
     sends_queued(&mut queue);
+    assert_eq!(waiting(&queue), ["queued words", "after it"]);
+    let (state, title) = mux::state_and_title(&pane("typed").id).unwrap();
+    queue.take(Msg::Pane(0, state, title));
+    assert!(queue.rested, "at rest by its hooks too");
+    sends_queued(&mut queue);
+    assert_eq!(waiting(&queue), ["after it"], "tried");
     returned(&mut queue);
+    assert!(queue.note.contains("mini is offline."), "{}", queue.note);
     assert_eq!(waiting(&queue), ["queued words", "after it"]);
     let mut first = session(pane("typed").id);
     (first.first, first.first_after) = (Some("first words".into()), Some(Instant::now()));
@@ -414,6 +425,36 @@ done
         let stopped = sub::stop_asking(&pane(), &shown);
         assert_eq!((stopped.is_ok(), pane().state.as_str()), if at == "under" { (true, "done") } else { (false, "asks") }, "{at}: {stopped:?}");
     }
+}
+
+/// Stopped before it answered, claude tells its hooks nothing: "busy" stays until the first Stop has seen to it.
+fn rests(dir: &Path) {
+    script(&dir.join("quiet"), r#"#!/bin/sh
+stty raw -echo
+rule=────────────────────────────────────────
+printf '\033[2J\033[H%s\r\n❯ \r\n%s\r\n  ? for shortcuts\r\n' "$rule" "$rule"
+while dd bs=1 count=1 2>/dev/null >> "$1"; do :; done
+"#);
+    let keys = dir.join("keys");
+    let run = format!("'{}' '{}'", dir.join("quiet").display(), keys.display());
+    let id = mallee::tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", "quiet", &run]).unwrap().trim().to_owned();
+    for (k, v) in [("agent", "claude"), ("state", "busy")] { mux::tag(&id, k, v); }
+    until("its box", || mux::capture(&id).contains("? for shortcuts").then_some(()));
+    let pane = || mux::all_panes().into_iter().find(|p| p.id == id).unwrap();
+    let typed = || std::fs::read(&keys).unwrap_or_default();
+    let shown = pane();
+    let first = std::thread::spawn(move || sub::stop_turn(&shown));
+    until("the key", || (!typed().is_empty()).then_some(()));
+    let began = Instant::now();
+    let again = sub::stop_turn(&pane()).unwrap_err();
+    assert!(again.contains("pressed there a moment ago"), "{again}");
+    first.join().unwrap().unwrap();
+    assert_eq!(pane().state, "done");
+    // past the time in which the first one is news
+    std::thread::sleep(Duration::from_millis(3500).saturating_sub(began.elapsed()));
+    assert_eq!(sub::stop_turn(&pane()).unwrap_err(), "The turn has ended");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(typed(), b"\x03");
 }
 
 /// The real app in a terminal of the test's own tmux.

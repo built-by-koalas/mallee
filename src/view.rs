@@ -361,7 +361,7 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
 /// Whether something is drawn over the thread (or the Inbox) at this width, all of it or a part: each thing that is, is
 /// named here. What lies under it was not shown. (An overlay takes the question's place, a docked sidebar pushes it aside.)
 pub(super) fn covered(app: &App, width: u16) -> bool {
-    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some()
+    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some() || app.address.is_some()
         || app.tabs_listed() || crate::right::over(app) || left_over(app, width) || left_open(app, width) && (app.sidebar.menu.is_some() || app.sidebar.pick.is_some())
 }
 
@@ -2943,7 +2943,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.agent), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.state.sign_in {
         (vec![Span::styled("Sign in from the agent's terminal", Style::new().fg(Color::Yellow))], vec![])
-    } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.refused_card() {
+    } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.session.note == mallee::acts::STILL || app.refused_card() {
         (vec![Span::styled(app.session.note.clone(), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.unconfirmed() && app.session.failed.is_none() && !app.session.note.starts_with("Draft ") {
         let mut label = "Delivery unconfirmed · check Terminal".to_string();
@@ -4885,7 +4885,7 @@ fn leader_rows(app: &App) -> Vec<(char, String)> {
     let stats = if app.layout.thread().turn_stats { "Hide turn stats" } else { "Show turn stats" };
     let mut rows = vec![('p', "Projects"), ('w', "Switch worktree"), ('n', "New worktree"), ('s', "Branch stack"),
         ('b', sidebar), ('e', "Focus sidebar"), ('i', "Right sidebar"), ('v', "Review changes"), ('x', "Inbox"), ('g', "Agents, board, memory"),
-        ('j', "Jobs and servers"), ('u', "Popups"), ('o', "Agent terminal"), ('$', "Shell"), ('/', "Agent commands"),
+        ('j', "Jobs and servers"), ('u', "Popups"), ('k', "Open in the browser"), ('o', "Agent terminal"), ('$', "Shell"), ('/', "Agent commands"),
         ('c', mode), ('y', stats), (':', "Commands"), (',', "Layout"), ('?', "Keyboard shortcuts")];
     if app.session.disconnected() { rows.push(('r', "Reconnect")); }
     if app.outgoing.is_some() { rows.push(('d', "Recover draft")); }

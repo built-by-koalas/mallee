@@ -1,0 +1,86 @@
+// Where a new thread starts, of all that mallee offers: what was picked, else what fits best.
+import type { Memory } from "./desk.ts";
+import type { Link } from "./link.ts";
+import { lastNameOf } from "./start/logic.ts";
+import type { Agent, Calls, Method, Places, Row, Told } from "./wire.ts";
+
+export interface Where {
+  project: string;
+  agent: string;
+  model: string;
+  effort: string;
+  /** In a copy of its own, not in the folder itself. */
+  own: boolean;
+}
+
+type Machine = Places["machines"][number];
+
+export interface Chosen {
+  machine: string;
+  projects: Machine["projects"];
+  /** Those that are there. */
+  agents: Agent[];
+  missing: string[];
+  project?: Machine["projects"][number];
+  agent?: Agent;
+  model: string;
+  effort: string;
+  /** Missing: a copy of its own. "": the folder itself. */
+  where?: "";
+}
+
+/** What `add` answered counts as a project until `places` has it too: that list is read anew only every few seconds.
+ *  `memory`: over a reload of this window. */
+export function withAdded(ask: Link["ask"], host: () => string | undefined, memory: Memory): Link["ask"] {
+  const added = (): string[] => (memory.read() ?? "").split("\n").filter((id) => id !== "");
+  return async (method, params, key) => {
+    const told = await ask(method, params, key);
+    const add = resultOf("add", method, told);
+    if (add) memory.write([...new Set([...added(), add.project])].join("\n"));
+    const places = resultOf("places", method, told);
+    if (places) {
+      const here = hereOf(places, host());
+      const left = added().filter((id) => !here?.projects.some((p) => p.id === id));
+      memory.write(left.join("\n"));
+      here?.projects.push(...left.map((id) => ({ id, name: lastNameOf(id), worktrees: [] })));
+    }
+    return told;
+  };
+}
+/** (the method says which result it is) */
+const resultOf = <M extends Method>(asked: M, method: Method, told: Told<Method>): Calls[M]["result"] | undefined =>
+  method === asked && "result" in told ? (told.result as Calls[M]["result"]) : undefined;
+
+/** (only this computer: another one is refused) */
+const hereOf = (told: Places, host: string | undefined): Machine | undefined => told.machines.find((m) => m.name === host) ?? told.machines[0];
+
+/** The one an address names: by its id, as for one that was just added, or by its name. Two can have one name. */
+const called = (projects: Machine["projects"], name: string | undefined): Machine["projects"][number] | undefined =>
+  projects.find((p) => p.id === name) ?? projects.find((p) => p.name === name);
+
+/** Whether a start nobody knows of was in the project this address names, or it names none. */
+export function repeats(told: Places, host: string | undefined, name: string | undefined, project: string | undefined): boolean {
+  const { projects } = places(told, host, undefined, [], {});
+  const its = projects.find((p) => p.id === project);
+  return its !== undefined && (name === undefined || called(projects, name) === its);
+}
+
+export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>): Chosen {
+  const here = hereOf(told, host);
+  const projects = here?.projects ?? [];
+  const agents = (here?.agents ?? []).filter((a) => a.installed);
+  // (where it isn't known whether somebody is signed in, it can be tried)
+  const usable = agents.filter((a) => a.signed_in !== false);
+  const project = projects.find((p) => p.id === picked.project) ?? called(projects, name) ?? (name === undefined ? projects[0] : undefined);
+  // (one asked for that isn't there is none: the words must not go to work in another folder)
+  // The agent that was started last in this project, by the person: a helper's was somebody else's choice.
+  const last = rows.filter((r) => r.project === project?.name && r.parent === undefined && !r.koala).toSorted((a, b) => b.active - a.active)[0];
+  const agent = agents.find((a) => a.name === picked.agent) ?? usable.find((a) => a.name === last?.agent) ?? usable.find((a) => a.signed_in) ?? usable[0] ?? agents[0];
+  return {
+    machine: here?.name ?? "", projects, agents, missing: (here?.agents ?? []).filter((a) => !a.installed).map((a) => a.name),
+    ...(project && { project }), ...(agent && { agent }),
+    model: agent?.models.some((m) => m.id === picked.model) ? (picked.model ?? "") : "",
+    effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
+    ...(picked.own === false && { where: "" as const }),
+  };
+}

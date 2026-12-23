@@ -1205,14 +1205,14 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 }
                 ("inbox-answer", [expected, n]) => {
                     use crate::asks;
-                    let _input = mux::input(id)?;
+                    let input = mux::input(id)?;
                     let n = n.parse().map_err(|_| "Choose a numbered option")?;
                     const CHANGED: &str = "The question changed. Refresh the inbox.";
                     let a = asks::on_pane(id, &win.agent, &mux::capture(id)).filter(|a| asks::quick_choice(a, &win.agent, n)).ok_or(CHANGED)?;
                     // an older Mallee gave out ids that a second question in the same words shares
                     let prompt = asks::pane_prompt(id, &win.agent, &a).ok_or("Cannot verify this question. Answer it in Terminal.")?;
                     if asks::exact_id(&prompt, &a) != *expected { return Err(CHANGED.into()); }
-                    asks::reply_locked(id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None)?;
+                    asks::reply_locked(input, id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None)?;
                     Ok(format!("Answered {} in {name}", win.agent))
                 }
                 ("inbox-tell", [agent, words]) if *agent == win.agent => {
@@ -1220,7 +1220,11 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 }
                 // (a mallee before this refuses a word more, and types nothing)
                 ("inbox-tell", [agent, words, conversation]) if *agent == win.agent => {
-                    mux::say_in(id, agent, conversation, words).map(|_| format!("told {agent} in {name}"))
+                    mux::say_in(id, agent, conversation, words, false).map(|_| format!("told {agent} in {name}"))
+                }
+                // (and one before this, one more: it doesn't know that a Stop holds what waited)
+                ("inbox-tell", [agent, words, conversation, waited]) if *agent == win.agent && waited == "waited" => {
+                    mux::say_in(id, agent, conversation, words, true).map(|_| format!("told {agent} in {name}"))
                 }
                 _ => Err(USAGE.into()),
             }

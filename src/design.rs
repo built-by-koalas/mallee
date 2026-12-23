@@ -867,8 +867,13 @@ script-src 'nonce-{nonce}'; style-src 'unsafe-inline' file: data:; img-src file:
     Ok((picture, said.replace("&nbsp;", "\u{a0}").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")))
 }
 
-/// The browser's canvas for the repository at `root`, opened at a design: its address, served while this process runs.
-pub fn in_browser(root: &Path, slug: &str) -> Result<String, String> {
+/// Opens the browser's canvas for the repository at `root` at a design, served while this process runs. It can take 2 s.
+pub fn in_browser(root: &Path, slug: &str) -> Result<(), String> {
+    crate::local_http::open_browser(&address(root, slug)?).map_err(|e| format!("The browser could not be opened: {e}"))
+}
+
+/// Its key is in it: for no program's arguments.
+fn address(root: &Path, slug: &str) -> Result<String, String> {
     crate::notes_page::canvas(root).map(|url| format!("{url}&design={slug}"))
 }
 
@@ -1123,12 +1128,12 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         assert!(std::process::Command::new("git").args(["init", "-q"]).arg(t.path()).status().unwrap().success());
         Designs::open(&repo_dir_in(t.path()).unwrap()).unwrap().write("systems/home", HOME.into(), "you", None).unwrap();
-        let url = in_browser(t.path(), "systems/home").unwrap();
-        assert_eq!(in_browser(t.path(), "systems/home").unwrap(), url, "served once");
+        let url = address(t.path(), "systems/home").unwrap();
+        assert_eq!(address(t.path(), "systems/home").unwrap(), url, "served once");
         let (host, asked) = url.strip_prefix("http://").unwrap().split_once("/design?k=").unwrap();
         let key = asked.strip_suffix("&design=systems/home").unwrap();
         let mut s = std::net::TcpStream::connect(host).unwrap();
-        write!(s, "GET /api/designs HTTP/1.1\r\nX-Mallee-Key: {key}\r\n\r\n").unwrap();
+        write!(s, "GET /api/designs HTTP/1.1\r\nHost: {host}\r\nX-Mallee-Key: {key}\r\n\r\n").unwrap();
         let mut said = String::new();
         s.read_to_string(&mut said).unwrap();
         assert!(said.contains("\"slug\":\"systems/home\""), "{said}");

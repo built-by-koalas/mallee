@@ -2,7 +2,7 @@
 //! machine's is that machine's own stream, passed on with its ids and names made this list's.
 use crate::{
     Msg, asks, delivery,
-    home::{HOST, Home, Link, News, Reach, Row, Thread, Word},
+    home::{HOST, Home, Link, News, Reach, Row, State, Thread, Word},
     koala, mux,
     job::Job,
     serve::{Refusal, session_request},
@@ -77,6 +77,9 @@ impl Opened {
         }
         state["cwd"] = json!(tilde(folder));
         state["helpers"] = json!(self.helpers);
+        // (its hook's word comes in the same line as that it no longer works: the list is up to 2 s behind it, and doesn't
+        // have every thread. With no hook to go by, at rest or its agent gone, what was last seen of it)
+        state["failed"] = json!(if s.hook.is_empty() { row.state == State::Failed } else { sub::State::word(&s.hook) == Some(sub::State::Failed) });
         // (its program alone: a job's arguments are kept nowhere, they can hold a secret)
         if let Some(jobs) = &self.jobs {
             state["jobs"] = jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started})).collect();
@@ -114,12 +117,17 @@ impl Opened {
         // a stream's request itself, while it is still the one shown
         let stream = s.target().opened.filter(|p| !p.stream.is_empty())
             .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
+        // no part of which question it is: it goes with the next look
+        if stream.is_none() && asks::held(&s.pane(), &s.agent, a) { asks["held"] = json!(true); }
         let unread = matches!(stream, Some(None));
         let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
         let once = once.filter(|_| !unread && !asks::unchecked(a));
         // its Start and comments answer this one. A stream's request is answered as it is
         let approval = stream.is_none() && crate::plan::approval(&s.agent, a);
-        if approval { asks["plan"] = json!(true); }
+        if approval {
+            asks["plan"] = json!(true);
+            if let Some(version) = plan_asked(s) { asks["plan_version"] = json!(version); }
+        }
         let question = match &stream {
             // one that cannot be read may be anything: a permission, and not for one tap
             Some(p) => p.as_ref().is_some_and(|p| p.tool == "AskUserQuestion"),
@@ -127,9 +135,14 @@ impl Opened {
             None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval,
         };
         asks["kind"] = json!(if question { "question" } else { "permission" });
+        asks["no_plan"] = json!(match &stream {
+            Some(p) => p.as_ref().is_some_and(|p| p.tool != "ExitPlanMode"),
+            None => !approval && no_plan_open(&s.agent, s.live.values().map(|t| &**t), question),
+        });
         if question { return; }
         // `reply` would refuse a yes, so none is offered (claude's cut box is told by its transcript)
-        let there = stream.is_none() && s.agent != "claude" && asks::unread(&s.agent, a);
+        let unseen = stream.is_none() && asks::unread(&s.agent, a);
+        let there = unseen && s.agent != "claude";
         if let Some(n) = once.filter(|_| !there) { asks["once"] = json!(n); }
         if let Some(n) = if there { asks::no(&s.agent, a).map(|n| n as usize) } else { deny } { asks["deny"] = json!(n); }
         let turns = || s.live.values().map(|t| &**t);
@@ -140,8 +153,13 @@ impl Opened {
             None => Some(mux::capture(&s.pane())).filter(|screen| asks::on_screen(&s.agent, screen).is_some_and(|now| now.options == a.options))
                 .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
         };
-        // its call can be written after `request` was looked for: told so once it can be answered as well
-        asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(|| given || asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        // its call can be written after `request` was looked for: told so once it can be answered as well. Of an edit whose
+        // box isn't all on the screen only `change` says what it is
+        asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(|| given || !unseen && asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        // shown whole beside its box, that very change can be allowed this once (`phone_answer`). `whole` stays false: who
+        // doesn't know of `change` has only the no
+        if unseen && !there && command.is_none() && asks["request"].is_string() && asks["once"].is_u64()
+            && let Some(change) = asks::leave::change(&s.pane(), a) { asks["change"] = change; }
         if let Some(run) = command {
             asks["command"] = json!(run.command);
             if let Some(at) = run.folder { asks["cwd"] = json!(tilde(&Path::new(folder).join(at).to_string_lossy())); }
@@ -162,6 +180,46 @@ fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, String> {
         Err(std::fs::TryLockError::WouldBlock) => Err("Its agent is starting. Nothing was sent.".into()),
         Err(std::fs::TryLockError::Error(e)) => Err(failed(e)),
     }
+}
+
+/// The version of the plan its agent's own approval is about. None: not known, or not in the transcript yet.
+fn plan_asked(s: &Session) -> Option<String> {
+    let (plan, _, version) = s.phone_plan()?;
+    // claude's call for the approval is open as long as it asks: one that has ended was of the plan before
+    let since = s.live.values().rev().find(|t| t.kind == "asked").map(|t| t.n);
+    // the others can ask before their plan is in the transcript: one from before the person's last words is not it
+    let log = s.conv.as_ref().map_or(Path::new(""), |c| c.file.as_path());
+    crate::plan::find(&s.agent, log, s.live.values().map(Box::as_ref).filter(|t| since.is_none_or(|n| t.n > n)))?;
+    let ended = s.agent == "claude" && s.live.values().rev().find(|t| t.name == "ExitPlanMode").is_some_and(|t| !t.status.is_empty());
+    (!plan.started && !ended).then_some(version)
+}
+
+/// Whether the transcript says that what is asked approves no plan, however its box words it: no plan was given for approval
+/// and has no answer yet, and a question is one that the agent asked with its tool for questions, the last thing it did.
+/// pi has no such tool, so a question of its is never known to be none.
+fn no_plan_open<'a>(agent: &str, turns: impl DoubleEndedIterator<Item = &'a crate::types::Turn> + Clone, question: bool) -> bool {
+    // a call left without an end before the person's last words (its agent was ended there) waits for nobody
+    let since = turns.rev().take_while(|t| t.kind != "asked");
+    let open = |t: &crate::types::Turn| matches!(t.status.as_str(), "" | "running");
+    if since.clone().any(|t| t.name == "ExitPlanMode" && open(t)) { return false; }
+    if !question { return true; }
+    // the others' plans have no end of their own: codex's words, grok's CreatePlan, agy's file it wants feedback on
+    if since.clone().any(|t| t.name == "CreatePlan" || t.plan.is_some() && t.name != "ExitPlanMode") { return false; }
+    let mut steps = since.filter(|t| matches!(t.kind.as_str(), "said" | "tool" | "did" | "sub" | "question" | "answer"));
+    // codex works on while this one stands: only its words say that it is past it
+    let beside = |t: &crate::types::Turn| agent == "codex" && t.name == "request_user_input_async";
+    if steps.clone().find(|t| beside(t) || matches!(t.kind.as_str(), "said" | "question" | "answer")).is_some_and(beside) { return true; }
+    steps.next().is_some_and(|t| t.kind == "question" // claude's AskUserQuestion, opencode's question
+        || t.kind == "tool" && open(t) && t.output.is_empty()
+            && matches!((agent, t.name.as_str()), ("codex", "request_user_input") | ("agy", "ask_question") | ("grok", "AskQuestion")))
+}
+
+/// Whether an answer to that approval is to the plan as it is now. A phone's that names none is not held to it.
+pub(crate) fn plan_as_read(s: &Session, question: &Value, shown: &Value) -> bool {
+    let Some(read) = question.get("plan_version") else { return true };
+    if shown["plan"] != true { return read.is_null(); }
+    // the whole transcript is read for it, and the file, as they are by now
+    read.is_string() && *read == json!(plan_asked(s)) && s.phone_plan().is_some_and(|(plan, ..)| plan.current())
 }
 
 /// The plan of the open thread, as the phone shows it.
@@ -198,6 +256,8 @@ pub(crate) struct Phone {
     /// `places` not answered yet, each until when it waits
     pub places: Vec<(Value, Instant)>,
     pub work: crate::start::Work,
+    /// the threads begun from here: in the list soon, if they aren't yet
+    begun: Vec<String>,
 }
 
 impl Phone {
@@ -205,6 +265,10 @@ impl Phone {
 }
 
 struct Waiting { id: Value, thread: String, until: Instant, reads: u64 }
+
+/// So long at least a thread that isn't in the list is looked for: as a phone connects, its first readings follow each
+/// other at once, and hold only what was read by then.
+const LOOKED_FOR: Duration = Duration::from_secs(4);
 
 /// A request passed on to another machine.
 struct Asked {
@@ -229,11 +293,11 @@ pub(crate) struct Far {
 const REOPEN: &str = "reopen";
 const WAIT: Duration = Duration::from_secs(10);
 
+/// Beside whatever has the agent on this computer, by any name and in any tmux: only another phone or browser window
+/// keeps this one out. One of an older mallee may hold no lock, and has its tag.
 fn lease(pane: &mux::Pane) -> Result<std::fs::File, Refusal> {
     let lease = mux::pane_lock(&pane.id, "phone")?.ok_or(Refusal::Occupied)?;
-    let follower = mux::tagged(&pane.id, "follower");
-    let pane = mux::Pane { follower, ..Default::default() };
-    if pane.followed_elsewhere() && !koala::desktops().contains_key(&pane.follower) { return Err(Refusal::Occupied); }
+    if mux::held_elsewhere(&pane.id) && !mux::in_a_terminal(&pane.id) { return Err(Refusal::Occupied); }
     Ok(lease)
 }
 
@@ -283,8 +347,16 @@ impl Home {
     pub(crate) fn request(&mut self, s: &mut Session, method: &str, p: &Value, id: &Value) -> Option<Result<Value, Refusal>> {
         let thread = p["thread"].as_str();
         Some(match method {
-            // (`local`: another machine's host asks, and reaches the rest itself)
-            "watch" => { self.watch(p["local"] == true, p["changes"] == true, &s.tx); Ok(json!(true)) }
+            // (`local`: another machine's host asks, and reaches the rest itself. `marks`: only `mallee web` does, on this one)
+            "watch" => { self.watch(p["local"] == true, p["changes"] == true, p["marks"] == true, &s.tx); Ok(json!(true)) }
+            // for `mallee web`: whether its window can be seen
+            "visible" => { crate::attention::looked(p["visible"] != false); Ok(json!(true)) }
+            // for `mallee web`: an agent was installed since, or is gone
+            "look" => {
+                let tx = s.tx.clone();
+                std::thread::spawn(move || crate::agents::discover(|list| { let _ = tx.send(Msg::Agents(list)); }));
+                Ok(json!(true))
+            }
             "read" => match self.mark_read(thread.unwrap_or("")) {
                 None => Err(Refusal::Gone),
                 Some(done) => done.map(|()| json!(true)).map_err(Refusal::from),
@@ -344,14 +416,20 @@ impl Home {
             self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::read(&folder)))); });
             return None;
         }
-        if o.starting.is_some() { return Some(Err("Its agent is starting. Nothing was sent.".into())); }
+        if o.starting.is_some() { return Some(Err(Refusal::Busy("Its agent is starting. Nothing was sent.".into()))); }
+        // "Go on" is said to what stopped after this message, by its time: a turn's number isn't the same in every window
+        if let Some(at) = p["goes_on"].as_str() {
+            let last = s.live.values().rev().map(|t| &**t).chain(s.before.iter().rev()).find(|t| t.kind == "asked");
+            let Some(last) = last else { return Some(Err(Refusal::Busy("Its conversation isn't read yet. Nothing was sent. Try again in a moment.".into()))) };
+            if at.is_empty() || at != last.at { return Some(Err(Refusal::WentOn)); }
+        }
         if method.starts_with("plan-") { return Some(self.reply_plan(s, method, p)); }
         if method == "fix" {
             let through = s.live.keys().next_back().copied().unwrap_or(0);
             return Some(crate::phone_review::fix(o.folder(), p).and_then(|words| {
                 if s.home() { return self.resume(s, words, None); }
-                s.target().check_input()?;
-                s.phone_prompt(&words, p["steer"] == true)?;
+                s.target().check_phone()?;
+                s.phone_prompt(&words, p["steer"] == true, false)?;
                 Ok(json!({"through": through}))
             }));
         }
@@ -388,7 +466,7 @@ impl Home {
         let head = head(&o.t);
         if head.id.is_empty() || head.conv.file.as_os_str().is_empty() { return Err("There is no conversation to resume.".into()); }
         // held until its agent says it has the conversation: a phone that lost this connection asks on another
-        let held = held(&crate::config_file("phone-resumes"), &format!("{}:{}", head.agent, head.id))?;
+        let held = held(&crate::config_file("phone-resumes"), &format!("{}:{}", head.agent, head.id)).map_err(Refusal::Busy)?;
         // taken up since, on the desktop or by an earlier say: shown as it is now, and nothing sent
         if let Some(pane) = mux::all_panes().into_iter().find(|p| p.agent == head.agent && p.conversation() == head.id && p.alive != Some(false)) {
             let t = o.t.clone();
@@ -413,8 +491,10 @@ impl Home {
             let mut session = delivery::session(&head, None);
             session.koala_project = project;
             let mut pane = None;
+            let typed = std::cell::Cell::new(false);
             let result = delivery::resume(&mut session, &head, &mut pane, |s, p| {
                 let mut say = |words: &str| {
+                    typed.set(true);
                     s.say(words);
                     delivery::finish(s)
                 };
@@ -423,7 +503,7 @@ impl Home {
                     None => say(&words),
                 }
             });
-            let _ = tx.send(Msg::Home(News::Resumed(key, pane, result)));
+            let _ = tx.send(Msg::Home(News::Resumed(key, pane, result.map_err(|e| (e, typed.get())))));
         });
         Ok(json!({"through": s.live.keys().next_back().copied().unwrap_or(0)}))
     }
@@ -529,8 +609,8 @@ impl Home {
         match &news {
             News::Resumed(key, pane, result) => {
                 self.phone.resuming.remove(key);
-                if let Err(e) = result {
-                    self.phone.out.push(json!({"event": "send_failed", "thread": key, "error": e, "disconnected": pane.is_none()}));
+                if let Err((e, typed)) = result {
+                    self.phone.out.push(json!({"event": "send_failed", "thread": key, "error": e, "disconnected": pane.is_none(), "typed": typed}));
                 }
                 if let Some(o) = s.opened.as_mut().filter(|o| o.is(key)) {
                     o.starting = None;
@@ -541,12 +621,17 @@ impl Home {
                 return;
             }
             News::Began(id, thread, unsaid) => {
+                if let Ok(thread) = thread {
+                    self.phone.begun.push(thread.clone());
+                    // its folder can be new too
+                    crate::attention::look_again();
+                }
                 self.phone.out.push(match thread {
                     Ok(thread) => json!({"id": id, "result": {"thread": thread}}),
-                    Err(e) => json!({"id": id, "error": e}),
+                    Err(e) => e.clone().reply(id.clone()),
                 });
-                if let (Ok(thread), Some(e)) = (thread, unsaid) {
-                    self.phone.out.push(json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false}));
+                if let (Ok(thread), Some((e, typed))) = (thread, unsaid) {
+                    self.phone.out.push(json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false, "typed": typed}));
                 }
                 return;
             }
@@ -614,8 +699,10 @@ impl Home {
         // one just started may have had its name before the list first held it
         let named = || self.threads.iter().find(|t| t.pane.as_ref().is_some_and(|p| crate::home::unnamed(p) == w.thread));
         let Some(t) = self.threads.iter().find(|t| t.row.is(&w.thread)).or_else(named).cloned() else {
-            // one just begun may be in the next reading
-            return (late || (self.read && self.reads >= w.reads + 2)).then_some(Err(Refusal::Gone));
+            // one just begun may be in the next reading, and one begun from here is waited for
+            let begun = self.phone.begun.contains(&w.thread);
+            let looked = w.until <= Instant::now() + WAIT - LOOKED_FOR;
+            return (late || (!begun && looked && self.read && self.reads >= w.reads + 2)).then_some(Err(Refusal::Gone));
         };
         let opened = self.open_here(s, &t, &w.thread);
         if opened.is_ok() {
@@ -814,6 +901,13 @@ mod tests {
         ] {
             assert_eq!(ask(&mut home, &mut s, 3, method, p.clone())[0]["code"], "gone", "{method} {p}");
         }
+        // to go on from the message it stopped after, and from none before it; and not before they are read
+        assert_eq!(ask(&mut home, &mut s, 3, "say", json!({"thread": "claude:a", "target": target, "text": "Go on", "goes_on": "t3"}))[0]["code"], "busy");
+        for (n, at) in [(1, "t1"), (3, "t3")] { s.live.insert(n, Box::new(types::Turn { n, kind: "asked".into(), at: at.into(), ..Default::default() })); }
+        for (at, code) in [("t1", "went_on"), ("", "went_on"), ("t3", "gone")] {
+            assert_eq!(ask(&mut home, &mut s, 3, "say", json!({"thread": "claude:a", "target": target, "text": "Go on", "goes_on": at}))[0]["code"], code, "{at}");
+        }
+        s.live.clear();
         // while it starts a second say is refused, and it is not at rest for anyone who opens it again
         s.opened.as_mut().unwrap().starting = Some("first".into());
         let second = ask(&mut home, &mut s, 4, "say", json!({"thread": "claude:a", "text": "second"}));
@@ -823,11 +917,62 @@ mod tests {
         // one that is not there: gone once the list was read again, and the one open stays
         assert_eq!(ask(&mut home, &mut s, 5, "open", json!({"thread": "claude:nobody"})), Vec::<Value>::new());
         home.reads += 2;
+        assert_eq!(home.tick(&mut s).0, Vec::<Value>::new(), "two quick readings say nothing yet");
+        home.phone.waiting.as_mut().unwrap().until -= LOOKED_FOR;
         assert_eq!(home.tick(&mut s).0[0]["code"], "gone");
+        // one begun from here is waited for, however often the list was read
+        home.phone.begun.push("claude:begun".into());
+        assert_eq!(ask(&mut home, &mut s, 5, "open", json!({"thread": "claude:begun"})), Vec::<Value>::new());
+        home.reads += 2;
+        home.phone.waiting.as_mut().unwrap().until -= LOOKED_FOR;
+        assert_eq!(home.tick(&mut s).0, Vec::<Value>::new());
+        home.phone.waiting = None;
         assert_eq!(crate::serve::state(&s)["thread"], "claude:a");
         ask(&mut home, &mut s, 6, "home", json!({}));
         assert!(crate::serve::state(&s).get("thread").is_none());
         assert_eq!((s.root.as_path(), s.koala_project.as_deref()), (Path::new("/agent"), Some(Path::new("/project"))));
+    }
+
+    #[test]
+    fn a_thread_put_away_while_it_is_open_stays_open_and_opens_by_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read, home.reads) = (true, true, 1);
+        home.threads = vec![at_rest("a", dir.path()), at_rest("b", dir.path())];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        s.state.asks = Some(types::Asks { prompt: Some("one".into()), text: "Which bed first?".into(), options: vec!["Peas".into(), "Corn".into()], ..Default::default() });
+        for t in &mut home.threads { t.away = true; }
+        home.refresh(&mut s);
+        let state = crate::serve::state(&s);
+        assert_eq!((state["thread"].as_str(), state["title"].as_str(), state["asks"]["text"].as_str()), (Some("claude:a"), Some("Fix it"), Some("Which bed first?")));
+        assert_eq!(home.changed().unwrap()["threads"], json!([]), "neither is listed");
+        assert_eq!(ask(&mut home, &mut s, 2, "open", json!({"thread": "claude:b"})), [json!({"id": 2, "result": true})]);
+    }
+
+    #[test]
+    fn an_open_threads_state_says_that_its_agent_failed_as_it_stops_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read, home.reads) = (true, true, 1);
+        home.threads = vec![Thread { away: true, ..at_rest("a", dir.path()) }];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        let says = |s: &Session| { let state = crate::serve::state(s); (state["busy"].as_bool(), state["failed"].as_bool()) };
+        let hook = |s: &mut Session, word: &str| { let epoch = s.target().epoch; s.take(Msg::Pane(epoch, word.into(), String::new())); };
+        assert_eq!(home.changed().unwrap()["threads"], json!([]), "archived, it is in no list");
+        hook(&mut s, "busy");
+        assert_eq!(says(&s), (Some(true), Some(false)));
+        // before the list was read again
+        hook(&mut s, "failed");
+        assert_eq!(says(&s), (Some(false), Some(true)));
+        hook(&mut s, "busy");
+        assert_eq!(says(&s), (Some(true), Some(false)));
+        hook(&mut s, "done");
+        assert_eq!(says(&s), (Some(false), Some(false)));
+        // its agent gone, no hook speaks: what was last seen of it
+        hook(&mut s, "");
+        home.threads[0].row.state = State::Failed;
+        home.refresh(&mut s);
+        assert_eq!(says(&s).1, Some(true));
     }
 
     #[test]
@@ -1020,6 +1165,106 @@ mod tests {
     }
 
     #[test]
+    fn a_question_is_known_to_approve_no_plan_by_its_tool_alone() {
+        use crate::readers;
+        let (dir, n) = (tempfile::tempdir().unwrap(), std::cell::Cell::new(0));
+        // the transcript as each agent writes it, through its own reader (which keeps what it read of a file: each its own)
+        let is = |agent: &'static str, lines: &[&Value], question| {
+            n.set(n.get() + 1);
+            let file = dir.path().join(format!("agent-transcripts/one/{}.jsonl", n.get()));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            let c = readers::Conversation { agent, id: "one".into(), file, ..Default::default() };
+            let turns = match agent { "claude" => readers::claude::read(&c), "codex" => readers::codex::read(&c), "agy" => readers::agy::read(&c), _ => readers::grok::read(&c) };
+            assert!(!turns.is_empty());
+            no_plan_open(agent, turns.iter(), question)
+        };
+        let questions = json!([{"question": "Which fruit?", "options": [{"label": "Apple", "description": "Crisp."}, {"label": "Pear", "description": "Soft."}]}]);
+
+        let claude = |id: &str, name: &str, input: Value| json!({"type": "assistant", "timestamp": "t", "message": {"id": id, "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}});
+        let words = json!({"type": "user", "timestamp": "t", "message": {"content": "Plant the bed"}});
+        let said = json!({"type": "assistant", "timestamp": "t", "message": {"id": "m9", "content": [{"type": "text", "text": "Then I go on."}]}});
+        let (ask, plan) = (claude("q1", "AskUserQuestion", json!({"questions": questions})), claude("p1", "ExitPlanMode", json!({"plan": "# Beds"})));
+        assert!(is("claude", &[&words, &ask], true));
+        // its call isn't in the transcript yet, it is another one's, or the agent is past it
+        let answered = json!({"type": "user", "timestamp": "t", "toolUseResult": {"questions": questions, "answers": {"Which fruit?": "Pear"}}, "message": {"content": [{"type": "tool_result", "tool_use_id": "q1", "content": "Pear"}]}});
+        for lines in [vec![&words], vec![&ask, &words], vec![&words, &ask, &answered], vec![&words, &ask, &said], vec![&words, &ask, &claude("b1", "Bash", json!({"command": "ls"}))]] {
+            assert!(!is("claude", &lines, true), "{lines:?}");
+            assert!(is("claude", &lines, false), "{lines:?}");
+        }
+        for question in [true, false] { assert!(!is("claude", &[&words, &plan, &ask], question)); }
+        // one left open by an agent that was ended there
+        assert!(is("claude", &[&words, &plan, &words, &ask], true) && is("claude", &[&words, &plan, &words], false));
+
+        let codex = |payload: Value| json!({"type": "response_item", "timestamp": "2026-12-22T21:12:00.000Z", "payload": payload});
+        let call = |id: &str, name: &str, args: Value| codex(json!({"type": "function_call", "name": name, "call_id": id, "arguments": args.to_string()}));
+        let gave = |id: &str, output: &str| codex(json!({"type": "function_call_output", "call_id": id, "output": output}));
+        let says = |role: &str, text: &str| codex(json!({"type": "message", "role": role, "content": [{"text": text}]}));
+        let words = says("user", "Plant the bed");
+        let ask = call("c1", "request_user_input", json!({"questions": questions}));
+        let plan = says("assistant", "<proposed_plan>\n# Beds\n</proposed_plan>");
+        assert!(is("codex", &[&words, &ask], true));
+        assert!(!is("codex", &[&words, &ask, &gave("c1", "{\"answers\":{}}")], true));
+        assert!(!is("codex", &[&words, &plan], true) && !is("codex", &[&words, &plan, &ask], true) && is("codex", &[&words, &plan, &words, &ask], true));
+        // the one it works on beside: its call ends at once
+        let beside = [&words, &call("c2", "request_user_input_async", json!({"questions": [{"title": "Which fruit?", "options": ["Apple", "Pear"]}]})), &gave("c2", "{\"accepted\":true}"),
+            &call("c3", "shell", json!({"command": ["ls"]}))];
+        assert!(is("codex", &beside, true));
+        for next in [&says("assistant", "Then I go on."), &plan, &words] { assert!(!is("codex", &[&beside[..], &[next]].concat(), true), "{next}"); }
+
+        let agy = |step: u64, calls: Value| json!({"step_index": step, "type": "PLANNER_RESPONSE", "source": "MODEL", "created_at": "2026-12-22T21:12:00.000Z", "tool_calls": calls});
+        let ask = agy(1, json!([{"name": "ask_question", "args": {"questions": questions}}]));
+        assert!(is("agy", &[&ask], true));
+        assert!(!is("agy", &[&ask, &json!({"step_index": 2, "type": "GENERIC", "source": "MODEL", "content": "Created At: x\nPear"})], true));
+        assert!(!is("agy", &[&agy(1, json!([{"name": "run_command", "args": {"CommandLine": "ls"}}]))], true));
+
+        let grok = |name: &str, input: Value| json!({"role": "assistant", "message": {"content": [{"type": "tool_use", "id": name, "name": name, "input": input}]}});
+        let ask = grok("AskQuestion", json!({"questions": questions}));
+        assert!(is("grok", &[&ask], true));
+        assert!(!is("grok", &[&grok("CreatePlan", json!({"plan": "# Beds"}))], true) && !is("grok", &[&grok("CreatePlan", json!({"plan": "# Beds"})), &ask], true));
+    }
+
+    #[test]
+    fn a_plans_approval_answers_the_plan_that_was_read_and_no_other() {
+        let mut s = session();
+        s.agent = "claude".into();
+        let options = ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).to_vec();
+        s.state.asks = Some(types::Asks { text: "Would you like to proceed?".into(), options, numbered: true, ..Default::default() });
+        let o = Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() };
+        let told = |s: &Session| { let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude"); o.tell_leave(s, &mut asks, "/srv/shop"); asks };
+        let give = |s: &mut Session, n: u64, text: &str, status: &str| {
+            s.live.insert(n, Box::new(types::Turn { n, kind: "tool".into(), name: "ExitPlanMode".into(), plan: Some(text.into()), status: status.into(), ..Default::default() }));
+        };
+        // asked before its plan is in the transcript: none is known, and none can be answered to
+        let early = told(&s);
+        assert_eq!((&early["plan"], early.get("plan_version")), (&json!(true), None));
+        give(&mut s, 1, "# Mend the cart", "");
+        let first = told(&s);
+        assert!(first["plan_version"].is_string() && plan(&s).unwrap()["version"] == first["plan_version"]);
+        assert!(plan_as_read(&s, &first, &first));
+        let mut none = first.clone();
+        none["plan_version"] = Value::Null;
+        assert!(!plan_as_read(&s, &none, &first) && plan_as_read(&s, &early, &first), "a phone that knows no versions");
+        // the same approval stands, and its text is another
+        give(&mut s, 1, "# Mend the cart and drop the table", "");
+        assert!(!plan_as_read(&s, &first, &told(&s)));
+        // refused, and asked again before the new plan is there: the old one is not what it asks about
+        give(&mut s, 1, "# Mend the cart", "rejected");
+        assert!(told(&s).get("plan_version").is_none() && !plan_as_read(&s, &first, &told(&s)));
+        give(&mut s, 2, "# Mend the search", "");
+        assert!(!plan_as_read(&s, &first, &told(&s)) && plan_as_read(&s, &told(&s), &told(&s)));
+        // the person said something since, and the next plan is not there yet
+        s.live.insert(3, Box::new(types::Turn { n: 3, kind: "asked".into(), text: "And the prices".into(), ..Default::default() }));
+        assert!(told(&s).get("plan_version").is_none());
+        // so with an agent that has no call for it
+        s.agent = "codex".into();
+        s.live.insert(4, Box::new(types::Turn { n: 4, kind: "said".into(), plan: Some("# Mend the prices".into()), ..Default::default() }));
+        assert!(plan_asked(&s).is_some());
+        s.live.insert(5, Box::new(types::Turn { n: 5, kind: "asked".into(), text: "Shorter".into(), ..Default::default() }));
+        assert_eq!(plan_asked(&s), None);
+    }
+
+    #[test]
     fn a_question_just_answered_is_not_told_again_and_a_new_one_is() {
         let ask = |text: &str| types::Asks { text: text.into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
         let mut s = session();
@@ -1037,6 +1282,24 @@ mod tests {
         s.state.asks = Some(ask("Do you want to proceed?"));
         s.answered.as_mut().unwrap().2 = now.checked_sub(Duration::from_secs(4)).unwrap();
         assert!(told(&s), "it stayed: the key did not reach it");
+    }
+
+    #[test]
+    fn a_question_that_is_gone_says_where_it_was_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session();
+        s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, review: Default::default() }));
+        let asked = types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
+        let told = |s: &Session| crate::serve::state(s)["answered"].clone();
+        s.state.moved_on = format!("{} terminal one", asks::mark(&asked));
+        assert_eq!(told(&s), json!({"request": "one", "where": "terminal"}));
+        s.state.asks = Some(asked.clone());
+        assert_eq!(told(&s)["request"], "one", "with the next one asked at once as well");
+        s.state.asks = None;
+        for nobody in [String::new(), asks::mark(&asked)] {
+            s.state.moved_on = nobody;
+            assert!(told(&s).is_null(), "no answer from mallee took it away");
+        }
     }
 
     #[test]
@@ -1119,6 +1382,21 @@ mod tests {
             s.state.asks = Some(a);
             Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
+        }
+    }
+
+    #[test]
+    fn an_edit_whose_box_is_taller_than_the_window_is_offered_no_yes() {
+        let mut s = session();
+        s.agent = "claude".into();
+        s.live.insert(1, Box::new(types::Turn { n: 1, kind: "tool".into(), name: "Edit".into(), file: "/srv/shop/cart.ts".into(), ..Default::default() }));
+        for (drawn, whole) in [("Edit file\ncart.ts\n41 + const total = 0;", true), ("", false)] {
+            let a = types::Asks { text: "Do you want to make this edit to cart.ts?".into(), drawn: drawn.into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
+            let mut asks = asks::describe(&a, "claude");
+            asks["request"] = json!("one");
+            s.state.asks = Some(a);
+            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            assert_eq!((asks["kind"].as_str(), asks["whole"].as_bool(), asks["deny"].as_u64()), (Some("permission"), Some(whole), Some(2)), "{asks}");
         }
     }
 

@@ -67,7 +67,7 @@ def sidebar_actions(root: Path):
     # The page commands run normally, but no browser leaves the test home.
     for name in ("open", "xdg-open"):
         stub = home / "bin" / name
-        stub.write_text('#!/bin/sh\necho "${1%%[?]*}" > "$HOME/page"\n')
+        stub.write_text('#!/bin/sh\necho "$1" > "$HOME/page"\n')
         stub.chmod(0o700)
     t = Terminal(home, cwd=repo)
     screen = t.expect("PROJECTS")
@@ -96,9 +96,12 @@ def sidebar_actions(root: Path):
     t.keys("C-q", "e", "G", "k", "Enter")
     t.expect("Mallee Design")
     for _ in range(60):
-        if (home / "page").exists(): break
+        if (home / "page").exists() and (home / "page").read_text().endswith("\n"): break
         time.sleep(.05)
-    assert (home / "page").read_text().strip().endswith("/design")
+    # The address has a key, and everybody sees a program's arguments: it is in a file only this person can read.
+    given = Path((home / "page").read_text().strip())
+    assert [p.stat().st_mode & 0o777 for p in (given, given.parent)] == [0o600, 0o700], given
+    assert re.search(r'url=http://127\.0\.0\.1:\d+/design\?k=\w+["&]', given.read_text()), given.read_text()
     t.keys("C-c")
     t.expect("PROJECTS")
     t.keys("C-q", "e", "Tab", "one", "C-q", "e", "C-l", "two")
@@ -1797,8 +1800,16 @@ while True:
     assert "Fifth choice" in t.expect("❯ 5")
     assert not (repo / "keys").exists()
     t.click("Send to")
-    t.expect("The menu moved")
-    assert (repo / "keys").read_bytes() == b"5"
+    typed, end = repo / "keys", time.monotonic() + 16
+    while not typed.exists():
+        assert time.monotonic() < end, "the number never went"
+        time.sleep(.05)
+    # the number may have been the answer: no Enter goes after it, also not late
+    time.sleep(3)
+    assert typed.read_bytes() == b"5", typed.read_bytes()
+    # the same words on a tmux that counts redraws, for which the box drawn anew is another question
+    t.expect("codex still asks this, or asks it again")
+    assert typed.read_bytes() == b"5", typed.read_bytes()
     print("PASS  long Codex prompt, wheel, narrow Chat, preview and ignored selection never confirms the wrong option")
 
 
@@ -2210,7 +2221,7 @@ def sidebar_mouse(root: Path):
     t.expect("Projects & tools")
     menu = t.expect("Keyboard shortcuts")   # its last row: all of it is painted
     for label in ("Switch worktree", "New worktree", "Right sidebar", "Review changes", "Inbox", "Agents, board, memory", "Jobs and servers",
-                  "Popups", "Agent terminal", "Shell", "Agent commands", "Switch to Canvas", "Commands", "Layout", "Keyboard shortcuts"):
+                  "Popups", "Open in the browser", "Agent terminal", "Shell", "Agent commands", "Switch to Canvas", "Commands", "Layout", "Keyboard shortcuts"):
         assert label in menu, (label, menu)
     t.keys("Escape")
     t.expect("keep my draft", absent="Projects & tools")

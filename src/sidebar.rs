@@ -852,6 +852,21 @@ impl App {
             .map(|p| (p.clone(), self.session.tabs.iter().find(|t| t.pane == p.id).cloned())).collect()
     }
 
+    /// The thread in front rests, and its agent was started again elsewhere, as by a message in the browser: followed, unless
+    /// you began something here.
+    fn follow_woken(&mut self) {
+        let s = &self.session;
+        if !s.disconnected() || s.starting.is_some() || s.hand_next.is_some() || s.pending.is_some() || !s.queue.is_empty() { return; }
+        let Some(c) = s.conv.clone() else { return };
+        let was = s.in_hand();
+        let woken = |p: &&mux::Pane| p.id != was && p.machine.is_empty() && p.parent.is_empty() && p.alive != Some(false)
+            && mallee::session::matches_conversation(p, &c);
+        let [p] = self.sidebar.panes.iter().filter(woken).collect::<Vec<_>>()[..] else { return };
+        if mux::starting(&p.id) || mux::held_elsewhere(&p.id) { return; }
+        let head = mallee::session::head(c, std::slice::from_ref(p));
+        self.session.take_up(head, false);
+    }
+
     /// Neither the multiplexer nor another project's transcript index should block the keys.
     pub(super) fn refresh_sidebar(&mut self) {
         let open = self.left_at.is_some() || self.dash || self.on_inbox() || view::left_open(self, self.cols);
@@ -865,6 +880,7 @@ impl App {
             if panes != state.panes {
                 state.panes = panes;
                 self.places_read();
+                self.follow_woken();
                 self.session.dirty = true;
             }
             if !old { self.take_focus(focus); }
@@ -1056,9 +1072,13 @@ impl App {
         let koala_space = tmux::session(&config_file("agent").to_string_lossy());
         let mut selected = false;
         let rowless = rowless(&state.panes, &self.archived, &target);
+        // (its agent may have ended: the pane is this thread's still, and one read before it said its conversation says none)
+        let mut front = mallee::session::Target { pane: self.session.in_hand(), ..target.clone() };
+        // (a terminal of your own can run another thread since)
+        if target.pane.is_empty() && state.panes.iter().any(|p| p.id == front.pane && p.terminal.is_some()) { front.pane.clear(); }
         for p in state.panes.iter().filter(|p| !rowless.contains_key(p.id.as_str())) {
-            let current = p.id == target.pane;
-            let history = heads.remove(&(p.agent.as_str(), thread_in(p, &target)));
+            let current = p.id == front.pane;
+            let history = heads.remove(&(p.agent.as_str(), thread_in(p, &front)));
             let source = history.map(|(i, h)| (i, h.cwd.as_str())).or_else(|| spaces.get(&p.session).copied());
             let mut t = Thread::live(p, history.map(|(_, h)| Thread::history(h, self.pinned.contains(&h.id))));
             let path = if !p.worktree.is_empty() { &p.worktree } else { source.map_or(&*here, |(_, path)| path) };
@@ -2242,6 +2262,30 @@ mod tests {
         // the archived thread in hand keeps its row, and what it started
         (target.pane, target.conversation) = ("%5".into(), "corn".into());
         assert_eq!(gone(&target, &panes[4..]), [""; 0]);
+    }
+
+    #[test]
+    fn a_thread_whose_agent_just_ended_keeps_its_one_row_in_front() {
+        let mut app = crate::sizes::app("sidebar");
+        app.sidebar.nested(&["%1"]);
+        app.session.conv = Some(mallee::readers::Conversation { agent: "codex", id: "c1".into(), ..Default::default() });
+        let epoch = app.session.target().epoch;
+        app.session.take(mallee::session::Msg::Ended(epoch, String::new()));
+        assert!(app.session.disconnected());
+        // its pane as it was read last, living and without its conversation; then read anew
+        for (conv, alive) in [("", true), ("c1", false)] {
+            (app.sidebar.panes[0].conv, app.sidebar.panes[0].alive) = (conv.into(), Some(alive));
+            let rows: Vec<_> = app.left_tree().1.into_iter().flat_map(|p| p.threads).map(|t| (t.id().map(str::to_owned), t.row.selected)).collect();
+            assert_eq!(rows, [(Some("c1".to_string()), true)], "{conv:?} {alive}");
+        }
+        // a terminal of your own, where another thread asks something since: that one has its own row, and says so
+        let pane = &mut app.sidebar.panes[0];
+        pane.conv.clear();
+        (pane.alive, pane.terminal, pane.agent_session, pane.state) = (Some(true), Some(Default::default()), "c2".into(), "asks".into());
+        let mut rows: Vec<_> = app.left_tree().1.into_iter().flat_map(|p| p.threads).map(|t| (t.row.item, t.row.selected, t.row.glyph)).collect();
+        rows.sort_by_key(|r| !r.1);
+        assert!(matches!(&rows[..], [(Item::Thread { id, .. }, true, Some(sub::State::Failed)), (Item::Agent(pane), false, Some(sub::State::Waiting))]
+            if id == "c1" && pane == "%1"), "{rows:?}");
     }
 
     #[test]

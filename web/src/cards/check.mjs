@@ -1,0 +1,736 @@
+// The rules of the question card, played in a browser on made-up data. With `npm run dev` running:
+// PW=<path of playwright-core> [AT=http://127.0.0.1:5173] [SHOTS=<folder>] node src/cards/check.mjs
+import { AsyncLocalStorage } from "node:async_hooks";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
+const AT = process.env.AT ?? "http://127.0.0.1:5173";
+const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
+const STILL = 800;
+
+/** The pages of the rule that is played: closed after it. */
+const mine = new AsyncLocalStorage();
+async function open(thread, more = {}, and = "") {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
+  page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.goto(`${AT}/?sample=cards${and}`);
+  // The folders without a thread come a moment later and move the rows: a press across that is lost.
+  await page.locator(".side h3", { hasText: "garden" }).waitFor();
+  await page.locator(".side a", { hasText: thread }).first().click();
+  await page.locator(".q").waitFor();
+  return page;
+}
+const send = (p) => p.locator(".q-send button");
+const option = (p, name) => p.locator(".q-option", { hasText: name }).first();
+const picked = (p) => p.locator(".q-option input:checked").count();
+const answers = async (p) => JSON.parse(await p.evaluate(() => JSON.stringify((window.answers ?? []).map(({ question, n, text, ticked }) => ({ to: question.request, n, text, ticked })))));
+
+const rules = {
+  async "nothing is picked at first, picking and Enter send nothing, Send sends once"() {
+    const p = await open("Export the orders");
+    assert.equal(await picked(p), 0);
+    await p.waitForTimeout(STILL);
+    await send(p).click({ force: true });
+    await option(p, "One PDF").click();
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("ArrowDown");
+    await p.keyboard.press("Enter");
+    assert.equal(await p.locator(".q-option input:checked").count(), 1);
+    assert.deepEqual(await answers(p), []);
+    await p.waitForTimeout(STILL);
+    await send(p).dblclick();
+    await p.locator(".q-sent", { hasText: "Both" }).waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r1", n: [3] }]);
+    await p.locator(".q").waitFor({ state: "detached" });
+    assert.equal(await p.locator(".q-over").count(), 0);
+  },
+  async "own words go whole, Enter in them is a new line"() {
+    const p = await open("Export the orders");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-own").fill("One for each year");
+    await p.locator(".q-own").press("Enter");
+    await p.keyboard.type("and one more");
+    assert.deepEqual(await answers(p), []);
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r1", text: "One for each year\nand one more" }]);
+  },
+  async "several, with words"() {
+    const p = await open("Choose the columns");
+    await p.waitForTimeout(STILL);
+    await option(p, "Order number").click();
+    await option(p, "Total").click();
+    await option(p, "Date").click();
+    await option(p, "Date").click();
+    await p.locator(".q-own").fill("Postcode");
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r3", text: "Postcode", ticked: [true, false, false, true, false, false] }]);
+  },
+  async "the next of several questions comes, unpicked, and takes no press meant for the one before"() {
+    const p = await open("Three questions");
+    await p.waitForTimeout(STILL);
+    await option(p, "Everything").click();
+    await send(p).click();
+    await p.locator("h2", { hasText: "Where should the button go" }).waitFor();
+    assert.equal(await picked(p), 0);
+    assert.equal(await p.locator(".q-noted").count(), 0);
+    assert.match(await p.locator(".q-step").innerText(), /3 of 3/);
+  },
+  async "a question that changes clears the choice, says so, and a press right then does nothing"() {
+    const p = await open("A question that changes");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-own").fill("for the bookkeeper");
+    await option(p, "One table").click();
+    // a click in the moment the other one comes
+    await p.evaluate(() => new Promise((done) => {
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector(".q h2")?.textContent?.includes("sent back")) return;
+        watch.disconnect();
+        requestAnimationFrame(() => { document.querySelector(".q-option").click(); done(); });
+      });
+      watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    }));
+    assert.equal(await picked(p), 0);
+    await p.locator(".q-noted", { hasText: "new question" }).waitFor();
+    assert.equal(await p.locator(".q-own").inputValue(), "for the bookkeeper");
+    await p.waitForTimeout(400);
+    await option(p, "Yes, marked").click();
+    await p.evaluate(() => { document.querySelector(".column").style.paddingTop = "90px"; });
+    await send(p).click();
+    await p.locator("#q-hint", { hasText: "just moved" }).waitFor();
+    assert.deepEqual(await answers(p), []);
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r2", n: [1] }]);
+  },
+  async "answered somewhere else is said, with the words that were written"() {
+    const p = await open("Answered somewhere else");
+    await p.locator(".q-own").fill("Ask the bookkeeper");
+    await p.locator(".q-over", { hasText: "answered somewhere else" }).waitFor();
+    assert.match(await p.locator(".q-over").innerText(), /Ask the bookkeeper/);
+    assert.equal(await p.evaluate(() => document.activeElement?.className), "scroll");
+    await p.locator(".q-over button").click();
+    assert.equal(await p.locator(".q-over").count(), 0);
+  },
+  async "a yes only after all of a long command, and only a no where not all is known"() {
+    let p = await open("A long command");
+    await p.waitForTimeout(STILL);
+    assert.deepEqual(await p.locator(".q-option input").evaluateAll((all) => all.map((i) => i.disabled)), [true, true, false]);
+    await p.locator(".q-command button").click();
+    assert.equal(await p.evaluate(() => document.activeElement?.matches(".q-command pre")), true, "the keyboard goes on at what it opened");
+    await option(p, "Yes").click();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r7", n: [1] }]);
+    p = await open("Not all of a command");
+    assert.deepEqual(await p.locator(".q-option input").evaluateAll((all) => all.map((i) => i.disabled)), [true, true, false]);
+    p = await open("Still being drawn");
+    assert.equal(await send(p).count(), 0);
+    assert.equal(await p.locator(".q-option input:enabled").count(), 0);
+  },
+  async "a question that stays without its id says where to answer it, with the way there, and takes nothing"() {
+    const p = await open("Still being drawn");
+    await p.locator(".q-why", { hasText: "can’t be answered here yet" }).waitFor();
+    const way = p.locator(".q-why details p", { hasText: "Answer in Terminal" });
+    assert.equal(await way.isVisible(), false);
+    await p.locator(".q-why", { hasText: "Answer this one in claude’s own terminal." }).waitFor({ timeout: 8000 });
+    await way.waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-own:not([readonly]), .q-send").count(), 0);
+    assert.deepEqual(await answers(p), []);
+  },
+  async "its id comes after the card sent the person to the terminal: it opens, and is answered here"() {
+    const p = await open("Its id comes after all");
+    await p.locator(".q-why", { hasText: "Answer this one in claude’s own terminal." }).waitFor({ timeout: 8000 });
+    await send(p).waitFor();
+    assert.equal(await p.locator(".q-noted, .q-why").count(), 0);
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r41", n: [3] }]);
+  },
+  async "one that is held and has no id says that one like it was answered"() {
+    const p = await open("Held and without an id");
+    await p.locator(".q-why", { hasText: "One like this was answered already" }).waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
+  },
+  async "what stands in a shut choice can be read, in light and dark: the person answers by it elsewhere"() {
+    for (const colorScheme of ["light", "dark"]) for (const name of ["Still being drawn", "Not all of a command"]) {
+      const p = await open(name, { colorScheme });
+      await p.waitForTimeout(400);
+      const seen = await p.locator(".q-shut").evaluateAll((rows) => rows.flatMap((row) => {
+        const parts = (color) => { const [r, g, b, a = 1] = color.match(/[\d.]+/g).map(Number); return { rgb: [r, g, b], a }; };
+        const light = (rgb) => { const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const under = parts(getComputedStyle(document.body).backgroundColor).rgb;
+        return [...row.querySelectorAll(".q-num, .q-label, .q-note")].filter((e) => e.innerText.trim()).map((e) => {
+          let { rgb, a } = parts(getComputedStyle(e).color);
+          for (let up = e; up; up = up.parentElement) a *= Number(getComputedStyle(up).opacity);
+          const [one, two] = [light(rgb.map((v, i) => v * a + under[i] * (1 - a))), light(under)].sort((x, y) => y - x);
+          return { text: e.innerText, contrast: Math.round((one + 0.05) / (two + 0.05) * 10) / 10 };
+        });
+      }));
+      assert.ok(seen.length > 1, name);
+      assert.deepEqual(seen.filter((s) => !(s.contrast >= 4.5)), [], `${name}, ${colorScheme}`);
+    }
+  },
+  async "read to its end and the wheel turned on, a long question stays in its window, and is sent at the first press"() {
+    for (const viewport of [{ width: 1280, height: 700 }, { width: 390, height: 700 }]) {
+      const p = await open("A question taller", { viewport });
+      await p.locator(".log .scroll").hover();
+      await p.locator(".log .scroll").evaluate((e) => { e.scrollTop = 0; }); // (it opens at its end)
+      await p.waitForTimeout(100);
+      for (let i = 0; i < 30; i++) { await p.mouse.wheel(0, 200); await p.waitForTimeout(20); }
+      assert.deepEqual(await p.evaluate(() => [document.documentElement.scrollHeight - innerHeight, scrollY]), [0, 0], `${viewport.width} wide`);
+      await p.locator(".q-option input:enabled").first().check({ force: true });
+      await p.waitForTimeout(STILL);
+      for (let i = 0; i < 4; i++) await p.mouse.wheel(0, 200);
+      await p.waitForTimeout(STILL);
+      await send(p).click();
+      await p.locator(".q-sent").waitFor();
+      assert.equal((await answers(p)).length, 1);
+    }
+  },
+  async "hidden characters have signs"() {
+    const p = await open("A command with hidden signs");
+    assert.deepEqual(await p.locator(".q-command .q-sign").allInnerTexts(), ["U+202E", "U+2066", "U+200B"]);
+  },
+  async "a question taller than the window has to be scrolled through"() {
+    const p = await open("A question taller");
+    await p.waitForTimeout(STILL);
+    await option(p, "The first half").click();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator("#q-hint", { hasText: "Scroll through" }).waitFor();
+    assert.deepEqual(await answers(p), []);
+    for (let i = 0; i < 6; i++) { await p.locator(".scroll").evaluate((b) => b.scrollBy(0, -500)); await p.waitForTimeout(80); }
+    await p.locator(".scroll").evaluate((b) => b.scrollTo(0, b.scrollHeight));
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r10", n: [1] }]);
+  },
+  async "a key held down never sends"() {
+    const p = await open("Export the orders");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await p.waitForTimeout(STILL);
+    await p.evaluate(() => document.querySelector(".scroll").focus());
+    await p.keyboard.down("Enter");
+    await send(p).focus();
+    for (let i = 0; i < 5; i++) { await p.keyboard.down("Enter"); await p.waitForTimeout(40); }
+    await p.keyboard.up("Enter");
+    assert.deepEqual(await answers(p), []);
+    await p.keyboard.press("Enter");
+    await p.locator(".q-sent").waitFor();
+    assert.equal((await answers(p)).length, 1);
+  },
+  async "an answer surely refused keeps its choice, and an unknown one is never sent again by itself, nor by the next press"() {
+    let p = await open("An answer that is refused");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: "was not sent" }).waitFor();
+    assert.equal(await picked(p), 1);
+    p = await open("An answer nobody knows of");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: "Nobody knows" }).waitFor();
+    assert.equal(await picked(p), 0);
+    await p.waitForTimeout(STILL);
+    await send(p).click({ force: true });
+    await p.waitForTimeout(1500);
+    assert.equal((await answers(p)).length, 1);
+  },
+  async "an agent that asks on after an answer says so, unpicked"() {
+    const p = await open("An agent that asks on");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: "still asks" }).waitFor({ timeout: 9000 });
+    assert.equal(await picked(p), 0);
+  },
+  async "a choice is kept while another thread is looked at"() {
+    const p = await open("Export the orders");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await p.locator(".side a", { hasText: "Choose the columns" }).click();
+    await p.locator("h2", { hasText: "Which columns" }).waitFor();
+    assert.equal(await picked(p), 0);
+    await p.locator(".side a", { hasText: "Export the orders" }).click();
+    await p.locator("h2", { hasText: "Which file" }).waitFor();
+    assert.equal(await picked(p), 1);
+  },
+  async "a plan is not approved here, shown or not"() {
+    for (const name of ["A plan to agree to", "A plan that isn’t there"]) {
+      const p = await open(name);
+      assert.equal(await p.locator(".q-option input:enabled").count(), 0);
+      assert.equal(await send(p).count(), 0);
+      assert.match(await p.locator(".q-why").innerText(), /own terminal/);
+    }
+  },
+};
+
+Object.assign(rules, {
+  async "a permission that claude draws again, for a moment without its command, keeps its choice and is no new question"() {
+    const p = await open("A permission drawn again");
+    // Each frame, all read at once: the moment without its command ends by itself.
+    await p.evaluate(() => {
+      window.frames = [];
+      const look = () => {
+        const count = (what) => document.querySelectorAll(what).length;
+        const command = document.querySelector(".q-command")?.textContent.includes("make water") ?? false;
+        window.frames.push({ command, card: count(".q"), send: count(".q-send"), open: count(".q-option input:enabled"), noted: count(".q-noted"), why: document.querySelector(".q-why")?.textContent.includes("can’t be answered here yet") ?? false, no: document.querySelectorAll(".q-option input")[2]?.checked, answers: (window.answers ?? []).length });
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    // (gone, and there again)
+    await p.waitForFunction(() => { const gone = window.frames.findIndex((f) => !f.command); return gone >= 0 && window.frames.slice(gone).some((f) => f.command && f.send === 1); });
+    const seen = await p.evaluate(() => window.frames);
+    const bare = seen.filter((f) => !f.command);
+    assert.ok(bare.length > 0, "the moment without its command was seen");
+    assert.deepEqual(bare.filter((f) => f.card !== 1 || f.send !== 0 || f.open !== 0 || !f.no || !f.why), [], `of ${bare.length} frames without its command`);
+    assert.deepEqual(seen.filter((f) => f.noted > 0 || f.answers > 0), []);
+    assert.equal(await p.evaluate(() => document.activeElement?.matches(".q-option input:checked")), true, "the keyboard is where it was");
+  },
+});
+
+Object.assign(rules, {
+  async "where it is known that a question was answered in the terminal, or somewhere else, the card says so, but not while it still stands"() {
+    for (const [name, says] of [["Answered in the terminal", "This was answered in the terminal. Nothing was sent from here."], ["Answered on a phone", "This was answered somewhere else, such as another window or a phone. Nothing was sent from here."]]) {
+      const p = await open(name);
+      await p.waitForTimeout(STILL);
+      await option(p, "No").click();
+      assert.equal(await picked(p), 1, "it can be answered still");
+      assert.equal(await p.locator(".q-over, .q-noted").count(), 0);
+      assert.equal(await send(p).getAttribute("aria-disabled"), "false");
+      await p.locator(".q-over", { hasText: says }).waitFor();
+      assert.equal(await p.locator(".q").count(), 0);
+    }
+  },
+});
+
+Object.assign(rules, {
+  async "a tall edit gets no yes before it is let out, though its change stands there"() {
+    for (const name of ["A tall edit shown whole", "A longer edit"]) {
+      const p = await open(name);
+      await p.locator(".q-change").waitFor();
+      await p.locator(".q-why", { hasText: "To this edit you can only say no here." }).waitFor();
+      assert.deepEqual(await p.locator(".q-option input").evaluateAll((all) => all.map((e) => e.disabled)), [true, true, false]);
+    }
+  },
+  async "a tall edit gets a yes for this once with all of its change beside it, and none while it is folded or not scrolled through"() {
+    const shut = (p) => p.locator(".q-option input").evaluateAll((all) => all.map((e) => e.disabled));
+    let p = await open("A tall edit shown whole", { viewport: { width: 390, height: 844 } }, "&tall");
+    const all = await p.locator(".q-change").innerText();
+    for (const part of ["src/tillU+200B.ts", "In every place", "Takes out", "const U+2066total = 0;", "Puts in", "const total = 1;U+202E", "x".repeat(300), "ends with a new line"]) assert.ok(all.replace(/\n(?=U\+)/g, "").includes(part), part);
+    assert.doesNotMatch(all, /[\u200b\u2066\u202e]/, "a sign that can't be seen is shown as one, in the path, the old and the new");
+    assert.equal(await p.locator(".q-change pre").evaluateAll((all) => all.some((e) => e.scrollWidth > e.clientWidth)), false);
+    assert.deepEqual(await shut(p), [false, true, false]);
+    await p.locator(".q-why", { hasText: "allow this one edit" }).waitFor();
+    p = await open("An edit of blanks only", {}, "&tall");
+    await p.locator(".q-only", { hasText: "Only spaces, tabs or line ends change. That can still change what it does." }).waitFor();
+    assert.deepEqual(await p.locator(".q-change pre").evaluateAll((all) => all.map((e) => e.textContent)), ["→\tadd();\nrun \\", "    add();\nrun \\·"]);
+    p = await open("A longer edit", {}, "&tall");
+    assert.deepEqual(await shut(p), [true, true, false]);
+    await p.waitForTimeout(400);
+    await p.locator(".q-change button", { hasText: "Show the whole change" }).click();
+    assert.deepEqual(await shut(p), [false, true, false]);
+    assert.equal(await p.evaluate(() => document.activeElement?.matches(".q-change pre")), true, "the keyboard goes on at what it opened");
+    await p.waitForTimeout(400);
+    await option(p, "Yes").locator("input").evaluate((e) => e.click());
+    await send(p).evaluate((e) => e.click());
+    await p.waitForTimeout(STILL);
+    assert.deepEqual(await answers(p), [], "not all of it was in view");
+    await p.locator(".scroll").evaluate(async (e) => { const rest = () => new Promise((done) => setTimeout(done, 100)); e.scrollTop = 0; for (await rest(); e.scrollTop + e.clientHeight < e.scrollHeight - 1; await rest()) e.scrollTop += 300; });
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r36", n: [1] }]);
+    p = await open("A file written anew", {}, "&tall");
+    assert.match(await p.locator(".q-change").innerText(), /Writes the whole file anew[^]*Nothing/);
+  },
+  async "a question that is held says why nothing can be sent before anyone presses, and opens as it is let go"() {
+    const p = await open("A permission that is held");
+    await p.locator(".q-why", { hasText: "One like this was answered already" }).waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
+    await send(p).waitFor();
+    assert.equal(await p.locator(".q-noted, .q-why").count(), 0);
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r38", n: [3] }]);
+  },
+});
+
+Object.assign(rules, {
+  async "an edit whose change only comes or goes is the same question: a no stays, and an answer stays given"() {
+    let p = await open("An edit whose change comes late", {}, "&tall");
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    await p.locator(".q-change").waitFor();
+    assert.equal(await p.locator(".q-noted").count(), 0);
+    assert.equal(await p.evaluate(() => document.activeElement?.matches(".q-option input:checked")), true, "the keyboard is where it was");
+    p = await open("A change that goes before the answer", {}, "&tall");
+    await p.waitForTimeout(STILL);
+    await option(p, "Yes").click();
+    assert.equal(await picked(p), 1);
+    await p.locator(".q-noted", { hasText: "your choice was taken back" }).waitFor();
+    assert.equal(await picked(p), 0);
+    assert.equal(await p.evaluate(() => document.activeElement?.id), "q-title", "the keyboard is in the card");
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    assert.equal(await picked(p), 1);
+    assert.equal(await p.locator(".q-noted").count(), 0);
+    p = await open("An edit whose change goes", {}, "&tall");
+    await p.waitForTimeout(STILL);
+    await option(p, "Yes").click();
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    await p.locator(".q-change").waitFor({ state: "detached" });
+    await p.waitForTimeout(500);
+    assert.match(await p.locator(".q-sent").innerText(), /You answered/);
+    assert.equal(await p.locator(".q-noted").count(), 0);
+    assert.deepEqual(await answers(p), [{ to: "r39", n: [1] }]);
+  },
+});
+
+/** Notes each move of the card from here on: whether it opens or folds. */
+const watch = (p) => p.evaluate(() => {
+  window.moves = [];
+  const { animate } = Element.prototype;
+  Element.prototype.animate = function (frames, how) {
+    if (this.closest(".q")) window.moves.push(frames[0].clipPath ? "opens" : `folds ${parseFloat(frames[0].transform.slice(11)) > 0 ? "up" : "wrongly"}`);
+    return animate.call(this, frames, how);
+  };
+});
+const moves = (p) => p.evaluate(() => window.moves);
+/** To another thread, until its own card stands there. */
+const go = async (p, name) => {
+  await p.evaluate(() => document.querySelector(".q").setAttribute("data-before", ""));
+  await p.locator(".side a", { hasText: name }).first().click();
+  await p.locator(".q:not([data-before])").waitFor();
+};
+
+Object.assign(rules, {
+  async "a question opens once, evenly, and takes a press after its first moment; the keyboard is where it was"() {
+    const p = await open("Export the orders");
+    await watch(p);
+    await go(p, "A question that changes");
+    assert.deepEqual(await moves(p), ["opens"]);
+    await p.locator(".q-option input").first().focus();
+    // the next one, looked at halfway, and pressed once its first moment is over
+    const half = await p.evaluate(() => new Promise((done) => {
+      const look = () => {
+        const [m] = document.querySelector(".q").getAnimations();
+        if (!document.querySelector(".q h2").textContent.includes("sent back") || !m) return requestAnimationFrame(look);
+        m.pause();
+        m.currentTime = 40;
+        const clip = getComputedStyle(document.querySelector(".q")).clipPath;
+        m.play();
+        done({ clip, focus: document.activeElement.id });
+      };
+      look();
+    }));
+    assert.equal(half.focus, "q-title");
+    const shut = Number(/^inset\(0px 0px ([\d.]+)%\)$/.exec(half.clip)?.[1]);
+    assert.ok(shut > 0 && shut < 100, half.clip);
+    await p.waitForTimeout(320);
+    await option(p, "Yes, marked").click();
+    assert.equal(await picked(p), 1);
+    assert.deepEqual(await moves(p), ["opens", "opens"]);
+  },
+  async "a question that is the same still doesn't open again: known to be no plan, late, whole, drawn again, gone for a moment, or refused"() {
+    const p = await open("Export the orders");
+    await watch(p);
+    for (const name of ["It may be a plan", "A permission that comes late", "An edit taller than its window", "A permission drawn again", "A permission that blinks"]) {
+      await go(p, name);
+      await p.waitForTimeout(2900);
+    }
+    assert.deepEqual(await moves(p), Array(5).fill("opens"));
+    await go(p, "An answer that may be there");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted").waitFor();
+    assert.deepEqual(await moves(p), Array(6).fill("opens"));
+  },
+  async "an answer folds from its row, and nothing moves with reduced motion"() {
+    for (const reducedMotion of ["no-preference", "reduce"]) {
+      const p = await open("Choose the columns", { reducedMotion });
+      await watch(p);
+      await go(p, "Export the orders");
+      await p.waitForTimeout(STILL);
+      await option(p, "Both").click();
+      await send(p).click();
+      await p.locator(".q-sent").waitFor();
+      assert.deepEqual(await moves(p), reducedMotion === "reduce" ? [] : ["opens", "folds up"]);
+      if (reducedMotion === "reduce") assert.equal(await p.evaluate(() => document.querySelector(".q").getAnimations({ subtree: true }).length), 0);
+    }
+  },
+  async "an edit that isn't whole on the screen takes only a no, which stays picked as its window grows"() {
+    const p = await open("An edit taller than its window");
+    await p.locator(".q-why", { hasText: "mallee can’t show all of this request here, so you can only say no. To allow it, open this thread in mallee in the terminal." }).waitFor();
+    const shut = () => p.locator(".q-option input").evaluateAll((all) => all.map((e) => e.disabled));
+    assert.deepEqual(await shut(), [true, true, false]);
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    await p.locator(".q-why").waitFor({ state: "detached" });
+    assert.deepEqual(await shut(), [false, false, false]);
+    assert.equal(await p.locator(".q-noted").count(), 0, "it is no new question");
+    assert.equal(await p.locator(".q-option input").nth(2).isChecked(), true);
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r30", n: [3] }]);
+  },
+  async "a permission right after another one is read out, with its command, also where both are the same"() {
+    const test = "claude wants to run a command: npm test";
+    for (const [thread, before, heard] of [
+      ["Two permissions in a row", test, ["", "This is a new question. claude wants to run a command: npm publish"]],
+      ["The same permission twice", test, ["", test]],
+      // no new question: only that it can be answered
+      ["A permission that comes late", `${test} (It can’t be answered here yet.)`, [test]],
+    ]) {
+      const p = await open(thread);
+      await p.waitForFunction((text) => document.querySelector(".column p.hidden[role=status]")?.textContent === text, before);
+      // what comes into the line from here on, as a screen reader is told of it
+      await p.locator(".column p.hidden[role=status]").evaluate((e) => {
+        window.heard = [];
+        // (an empty line is drawn empty again now and then: nothing is heard of that)
+        new MutationObserver(() => { if (e.textContent !== "" || window.heard.at(-1) !== "") window.heard.push(e.textContent); }).observe(e, { subtree: true, childList: true, characterData: true });
+      });
+      await p.waitForFunction((n) => window.heard.length >= n, heard.length);
+      await p.waitForTimeout(300);
+      assert.deepEqual(await p.evaluate(() => window.heard), heard);
+    }
+  },
+  async "after words that were given the card goes without another word"() {
+    const p = await open("Export the orders");
+    await p.locator(".q-own").fill("For the bookkeeper");
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    await p.locator(".q-sent").waitFor({ state: "detached" });
+    await p.waitForTimeout(STILL);
+    assert.equal(await p.locator(".q, .q-over").count(), 0);
+    assert.equal((await answers(p)).length, 1);
+  },
+  async "that a question closed is said to one who only looked at it as well, for a while"() {
+    const p = await open("Answered somewhere else");
+    const line = p.locator(".q-over", { hasText: "This question has closed: it was answered somewhere else, or taken back. Nothing was sent from here." });
+    await line.waitFor();
+    await line.waitFor({ state: "detached", timeout: 14_000 });
+  },
+  async "a plan that comes after its question is shown, and can be answered then"() {
+    const p = await open("A plan that comes late", {}, "&plans");
+    await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
+    await p.locator(".q-plan", { hasText: "Add the rows first" }).waitFor();
+    await p.waitForTimeout(STILL);
+    await option(p, "No").click();
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r22", n: [2] }]);
+  },
+  async "what may be a plan takes no yes, and can be answered once it is known to be none"() {
+    let p = await open("It may be a plan");
+    await p.locator(".q-why", { hasText: "If it stays so, open this thread in mallee in the terminal." }).waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-own:not([readonly]), .q-send").count(), 0);
+    await p.locator("p.hidden[role=status]", { hasText: "claude asks: Which one first? (It can’t be answered here yet.)" }).waitFor({ state: "attached" });
+    await send(p).waitFor();
+    await p.locator("p.hidden[role=status]", { hasText: /^claude asks: Which one first\?$/ }).waitFor({ state: "attached" });
+    assert.equal(await p.locator(".q-noted").count(), 0, "it is no new question");
+    await p.waitForTimeout(STILL);
+    await option(p, "The till").click();
+    await send(p).click();
+    await p.locator(".q-sent", { hasText: "The till" }).waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r23", n: [1] }]);
+    p = await open("A permission that may be a plan");
+    await p.locator(".q-why", { hasText: "only say no" }).waitFor();
+    assert.deepEqual(await p.locator(".q-option input").evaluateAll((all) => all.map((e) => e.disabled)), [true, true, false]);
+  },
+  async "all of a plan stands in its card, as it was written, and nothing to the side"() {
+    for (const width of [1440, 390]) {
+      const p = await open("A plan that hides things", { viewport: { width, height: 844 } }, "&plans");
+      const plan = p.locator(".q-plan");
+      await plan.waitFor();
+      const text = await plan.evaluate((e) => e.textContent);
+      for (const part of ["```sh rm -rf ~/shop\n", "[x](javascript:alert(1))", "[the key](../../.ssh/id)", "[the script](https://good.example/evil.sh)", "TidyU+200B up", "|---|---|\n| 1 | wide", `${"x".repeat(400)} --force\n\`\`\``]) assert.ok(text.includes(part), part);
+      assert.equal(await plan.evaluate((e) => [e, ...e.querySelectorAll("*")].some((x) => x.scrollWidth > x.clientWidth && x.clientWidth > 0) || e.getBoundingClientRect().right > innerWidth), false, "wider than its box");
+    }
+  },
+  async "where an earlier answer may be there already only the server's words stand, and the choice is gone"() {
+    const p = await open("It may have its answer");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted").waitFor();
+    assert.equal((await p.locator(".q-noted").innerText()).replace(/^◆\s*/, ""), "It may have your answer already. Look in the thread.");
+    assert.equal(await picked(p), 0);
+    await p.waitForTimeout(STILL);
+    await send(p).click({ force: true });
+    assert.equal((await answers(p)).length, 1);
+  },
+  async "the next question doesn't take the focus of someone who left the card"() {
+    const p = await open("A question that changes");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-option input").first().focus();
+    await p.evaluate(() => document.activeElement.blur());
+    await p.locator("h2", { hasText: "sent back" }).waitFor();
+    assert.notEqual(await p.evaluate(() => document.activeElement?.id), "q-title");
+  },
+  async "turned on, a plan is approved only beside its own version"() {
+    let p = await open("A plan to agree to", {}, "&plans");
+    await p.locator(".q-plan", { hasText: "Round the total" }).waitFor();
+    await p.waitForTimeout(STILL);
+    await option(p, "Yes, and ask").click();
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r11", n: [2] }]);
+    for (const name of ["A plan of another version", "A plan that isn’t there"]) {
+      p = await open(name, {}, "&plans");
+      await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
+      assert.equal(await p.locator(".q-plan, .q-option input:enabled, .q-send").count(), 0);
+    }
+  },
+  async "on a phone all that can be pressed is 44 high"() {
+    const narrow = { viewport: { width: 390, height: 844 } };
+    for (const name of ["A long command", "Still being drawn", "Export the orders"]) {
+      const p = await open(name, narrow);
+      const low = await p.locator(".q button, .q summary, .q-option").evaluateAll((all) => all.filter((e) => e.getBoundingClientRect().height < 44).map((e) => e.textContent));
+      assert.deepEqual(low, []);
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "nothing to the side");
+    }
+  },
+  async "who answers with the keyboard stays in the card, and goes on in the next question"() {
+    const p = await open("Three questions");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-option input").first().focus();
+    await p.keyboard.press("Space");
+    await p.waitForTimeout(STILL);
+    await send(p).focus();
+    await p.keyboard.press("Enter");
+    await p.locator(".q-sent").waitFor();
+    assert.equal(await p.evaluate(() => document.activeElement?.closest(".q") !== null), true, "at what was answered");
+    await p.locator("h2", { hasText: "Where should the button go" }).waitFor();
+    assert.equal(await p.evaluate(() => document.activeElement?.id), "q-title");
+  },
+  async "a question that lacks half of itself is drawn, and takes no answer"() {
+    const p = await open("Half a question");
+    assert.match(await p.locator(".q").innerText(), /Which one\?/);
+    assert.equal(await p.locator(".q input:enabled, .q-send").count(), 0);
+  },
+  async "the agent is late: a key held on, and more presses, reach neither this question again nor the next"() {
+    const p = await open("An agent that is late");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).focus();
+    await p.keyboard.down("Enter");
+    let next = false;
+    for (let i = 0; i < 60; i++) {
+      await p.keyboard.down("Enter"); // held
+      if (i % 6 === 5) { await p.keyboard.up("Enter"); await send(p).click({ force: true, timeout: 500 }).catch(() => {}); }
+      await p.waitForTimeout(50);
+      next ||= await p.locator("h2", { hasText: "sent back" }).isVisible();
+    }
+    await p.keyboard.up("Enter");
+    assert.ok(next, "the next question came meanwhile");
+    assert.equal(await picked(p), 0);
+    assert.deepEqual(await answers(p), [{ to: "r1", n: [3] }]);
+  },
+  async "where nobody knows whether the words arrived they stay, and nothing says to try again"() {
+    const p = await open("An answer that may be there");
+    await p.waitForTimeout(STILL);
+    await p.locator(".q-own").fill("For the bookkeeper");
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: /may have arrived.*Look in the thread/ }).waitFor();
+    assert.equal(await p.locator(".q-own").inputValue(), "For the bookkeeper");
+    assert.equal(await picked(p), 0);
+    await p.waitForTimeout(STILL);
+    for (let i = 0; i < 2; i++) await send(p).click({ force: true });
+    assert.equal((await answers(p)).length, 1);
+    assert.equal(await send(p).innerText(), "Send answer");
+  },
+  async "a dialog over the card is not looked through, and a press right after it does nothing"() {
+    const p = await open("Export the orders");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await p.waitForTimeout(STILL);
+    await p.evaluate(() => { const d = document.body.appendChild(document.createElement("dialog")); d.textContent = "over"; d.showModal(); });
+    await p.setViewportSize({ width: 1400, height: 880 });
+    await p.waitForTimeout(100);
+    await p.evaluate(() => document.querySelector("dialog").close());
+    await p.waitForTimeout(60);
+    await send(p).click();
+    await p.locator("#q-hint", { hasText: "just moved" }).waitFor();
+    assert.deepEqual(await answers(p), []);
+  },
+  async "an answered question stays answered as its thread gets its name"() {
+    const p = await open("A thread that gets its name");
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.waitForURL(/ask-named/);
+    await p.locator(".q-sent", { hasText: "Both" }).waitFor();
+    assert.equal(await send(p).count(), 0);
+    await p.locator(".q").waitFor({ state: "detached" });
+    assert.equal(await p.locator(".q-over").count(), 0);
+  },
+  async "what was asked and planned before stands there, and a long plan opens for the keyboard too"() {
+    const p = await open("What was asked before");
+    const cards = p.locator(".t-card");
+    assert.match(await cards.nth(0).innerText(), /Question 1 of 2[^]*One table with every order$/);
+    assert.match(await cards.nth(1).innerText(), /Date\s+Tax\s+And the postcode\s*In your own words/);
+    assert.match(await cards.nth(2).innerText(), /no answer yet[^]*Next to the search/);
+    assert.match(await cards.nth(3).innerText(), /plan · approved/);
+    const plan = cards.nth(3).locator("button");
+    assert.equal(await plan.getAttribute("aria-expanded"), "false");
+    await cards.nth(3).locator("a").last().focus();
+    assert.equal(await plan.getAttribute("aria-expanded"), "true");
+  },
+});
+
+const only = process.argv[2] ?? "";
+let failed = 0;
+/** Four at a time. */
+async function each(all, act) {
+  const left = [...all];
+  await Promise.all(Array.from({ length: 4 }, async () => { for (let one = left.shift(); one; one = left.shift()) await act(one); }));
+}
+if (!process.env.SHOTS) await each(Object.entries(rules).filter(([name]) => name.includes(only)), async ([name, rule]) => {
+  const pages = [];
+  try { await mine.run(pages, rule); console.log("ok    ", name); } catch (e) {
+    failed++;
+    const said = await Promise.all(pages.map((p) => p.locator(".q").innerText({ timeout: 1000 }).catch(async () => `no card at ${p.url()}, but: ${await p.locator("body").innerText({ timeout: 1000 }).catch(() => "nothing")}`)));
+    console.log("FAILED", name, "\n", e.message.slice(0, 600), "\nThe card says:", said.join("\n--\n").slice(-600));
+  }
+  await Promise.all(pages.map((p) => p.close()));
+});
+else {
+  const all = ["Export the orders", "Choose the columns", "Three questions", "Add up the basket", "A long command", "Not all of a command", "A command with hidden", "Still being drawn", "A plan to agree", "What was asked before"];
+  const shots = ["dark", "light"].flatMap((colorScheme) => [1440, 390].flatMap((width) => all.map((name, i) => ({ colorScheme, width, name, i }))));
+  await each(shots, async ({ colorScheme, width, name, i }) => {
+    const p = await open(name, { colorScheme, viewport: { width, height: width === 390 ? 844 : 900 } });
+    await p.waitForTimeout(400);
+    if (i < 3) await p.locator(".q-option").nth(1).click();
+    await p.waitForTimeout(100);
+    await p.screenshot({ path: `${process.env.SHOTS}/${name.replaceAll(" ", "-")}-${colorScheme}-${width}.png` });
+    await p.close();
+  });
+}
+await browser.close();
+process.exitCode ||= failed ? 1 : 0;

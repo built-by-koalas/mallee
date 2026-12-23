@@ -1,0 +1,422 @@
+import type { ComponentChildren } from "preact";
+import { memo } from "preact/compat";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Icon, Koala, Logo } from "./Marks.tsx";
+import { Markdown } from "./Markdown.tsx";
+import { follow, shiftOf, usePaced } from "./motion.ts";
+import { Diff, Terminal } from "./pieces/Cards.tsx";
+import { Empty, Rows } from "./pieces/Empty.tsx";
+import type { Desk, Sent } from "./desk.ts";
+import { goesFrom, mayWrite } from "./desk.ts";
+import { Answered } from "./cards/Answered.tsx";
+import { Plan } from "./cards/Plan.tsx";
+import { QuestionCard } from "./cards/Question.tsx";
+import type { Link } from "./link.ts";
+import type { AgentName, Turn } from "./wire.ts";
+import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, writingOf, type Block } from "./words.ts";
+import type { Open } from "./world.ts";
+
+/** How many blocks are drawn at first, and how many more each time the top comes near. */
+const PAGE = 60;
+/** As many are drawn at most, around what is read: a long thread read back to its beginning stays light. */
+const MOST = 4 * PAGE;
+
+export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk; /** its agent ended before it was done */ failed: boolean }) {
+  const { entries, state } = open;
+  const told = useMemo(() => blocks(entries ?? []), [entries]);
+  const { sent, goes } = desk.box(open.thread);
+  // What is asked now stands in its card, not twice.
+  const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
+  const going = sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
+  if (!entries) {
+    // Its state without a conversation: nothing was said in it yet. A moment is left for the conversation to come.
+    if (!open.asked && !open.coming && state && sent.length === 0) return <div class="scroll late"><Nothing kept={state.transcript !== false} /></div>;
+    return <div class="scroll"><div class="column">{sent.length > 0 && !open.coming ? going : <><Rows count={7} label="Reading the thread" /><p class="now late">Still opening. Words sent just before may still be on their way there.</p></>}</div></div>;
+  }
+  const last = all.at(-1);
+  const folder = state?.cwd ?? "";
+  const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
+  return (
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
+      {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
+      {going}
+      {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
+      {writing !== undefined && <Writing text={writing} />}
+      {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
+      {state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
+      {failed && state?.busy === false && !open.refused && (
+        <div class="ending">
+          <p><b><span class="failed" aria-hidden="true">✕</span> {state.agent} ended before it was done</b></p>
+          <p>The files it changed are kept.</p>
+          {sent.length === 0 && !goes?.length && state.pending === undefined && goesFrom(open) !== undefined && <button class="b pri" disabled={!up || !mayWrite(open)} onClick={() => desk.goOn(open)}>Go on from here</button>}
+        </div>
+      )}
+    </Log>
+  );
+}
+
+const Writing = ({ text }: { text: string }) => <div data-writing><Markdown text={usePaced(text)} /></div>;
+
+const Nothing = ({ kept }: { kept: boolean }) =>
+  kept ? <Empty title="Nothing said yet" /> : <Empty title="This conversation is on another machine">Open it there to read it. This window shows only what its agent does.</Empty>;
+
+/** What the agent does now, under the conversation. */
+function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: number; live: boolean }) {
+  const s = open.state;
+  if (!s) return null;
+  if (s.sign_in) return <p class="now wait">◆ {s.agent} asks you to sign in. Do that in its own terminal.</p>;
+  if (s.asks) return null;
+  if (!s.busy && !s.starting) {
+    const says = open.note || (s.interrupted ? `You stopped ${s.agent}. What it changed so far is kept.` : "");
+    return says ? <p class="now">{says}</p> : null;
+  }
+  if (!live) return <p class="now">{koala ? <Koala thinks={false} /> : <Logo agent={s.agent} />}Was working when this was last heard of</p>;
+  const minutes = s.since ? Math.floor((now / 1000 - s.since) / 60) : 0;
+  const parts = [minutes > 0 && `${minutes} min`, s.doing].filter(Boolean);
+  const stuck = !s.stopping ? stopNote(open.note, s.agent) : undefined;
+  return (
+    <>
+      <p class="now">
+        {koala ? <Koala thinks={true} /> : <Logo agent={s.agent} />}
+        <span>{s.stopping ? "Stopping" : s.starting ? "Starting" : "Working"}</span>
+        {parts.length > 0 && <span class="doing">· {parts.join(" · ")}</span>}
+      </p>
+      <p class={stuck ? "now wait" : "hidden"} role="status">{stuck ?? ""}</p>
+    </>
+  );
+}
+
+/** Where the reader of a thread was. Only of the last one: another view of it begins at its end. */
+let left: { view: number; first: number; top: number; follows: boolean } | undefined;
+
+/** The conversation, at its end as long as nobody scrolls away from it. The earlier part is drawn as it is come to. */
+function Log({ view, all, own, asks, draw, children }: {
+  view: number;
+  all: Block[];
+  /** The words that the person sent last, as long as they are on their way. */
+  own: string | undefined;
+  /** The agent that asks something now. */
+  asks: string | undefined;
+  draw: (block: Block) => ComponentChildren;
+  children: ComponentChildren;
+}) {
+  // (the same thread again, after its changes or the inbox: where it was left)
+  const kept = left?.view === view ? left : undefined;
+  const box = useRef<HTMLDivElement>(null);
+  const column = useRef<HTMLDivElement>(null);
+  const follows = useRef(kept?.follows ?? true);
+  const was = useRef(0);
+  /** Where the page last knew it to stand, its upper and lower edge: seen in a scroll, or put there. */
+  const stood = useRef({ top: 0, bottom: 0 });
+  const stands = (e: Element): void => {
+    // (Safari lets it be pulled past its end for a moment)
+    const top = e.scrollTop + Math.min(0, gap());
+    stood.current = { top, bottom: top + e.clientHeight };
+  };
+  /** Somebody scrolled up since: both edges did. As the message box gets lower the browser moves only the upper one, and as
+   *  that grows only the lower one goes up. */
+  const rose = (e: Element): boolean => e.scrollTop < stood.current.top && e.scrollTop + e.clientHeight < stood.current.bottom && gap() > 1;
+  /** Somebody turned upwards: nothing the page does itself makes it follow again, only that they come to the end. */
+  const up = useRef(false);
+  /** At once, and not as the scroll is heard of: the follow would have put the thread back at its end by then. */
+  const turns = useRef((_: Event, _way: "up" | "down"): void => {});
+  turns.current = (e, way) => {
+    if (!box.current || box.current.scrollTop <= 0) return;
+    // At the end nothing scrolls any more, so nothing else would tell that they came down again.
+    if (way === "down" ? !up.current || gap() > 1 || to < all.length : up.current) return;
+    // (something in the thread that scrolls itself)
+    if (way === "up") for (let at = e.target; at instanceof Element && at !== box.current; at = at.parentElement) if (at.scrollTop > 0) return;
+    up.current = way === "up";
+    if (up.current) whole.current = false;
+    follows.current = !up.current;
+    setAway(up.current);
+  };
+  /** What is read, and where it stood, before others are drawn above it. */
+  const place = useRef<{ at: Element; top: number } | undefined>(undefined);
+  const [away, setAway] = useState(!follows.current);
+  const drawnOnce = useRef(false);
+  /** The end was asked for: it is followed until somebody scrolls up, also past the beginning of a reply. */
+  const whole = useRef(false);
+  const shown = useRef(own);
+  /** The end was asked for by a press, and the keyboard goes there with it. */
+  const lands = useRef(false);
+  const [first, setFirst] = useState(() => kept?.first ?? Math.max(0, all.length - PAGE));
+
+  // A conversation told anew can be shorter than it was.
+  const from = Math.min(first, Math.max(0, all.length - PAGE));
+
+  const to = Math.min(all.length, from + MOST);
+
+  const draws = (next: number): void => {
+    if (!box.current || next === from) return;
+    const top = box.current.getBoundingClientRect().top;
+    const at = [...(column.current?.children ?? [])].find((e) => !e.matches(".more, .rest") && e.getBoundingClientRect().bottom > top);
+    place.current = at && { at, top: at.getBoundingClientRect().top };
+    setFirst(next);
+  };
+  const earlier = (): void => draws(Math.max(0, from - PAGE));
+  const toEnd = (): void => {
+    follows.current = true;
+    whole.current = true;
+    up.current = false;
+    lands.current = true;
+    setAway(false);
+    setFirst(Math.max(0, all.length - PAGE));
+    box.current?.scrollTo({ top: box.current.scrollHeight });
+  };
+
+  const goOn = (): void => {
+    if (!box.current || !column.current) return;
+    // Somebody scrolled up, and the word of it is still to come: what is drawn in between must not take them back.
+    const risen = rose(box.current);
+    if (risen) whole.current = false;
+    const ends = !risen && follow(box.current, column.current, !drawnOnce.current, whole.current);
+    stands(box.current);
+    if (ends) return;
+    follows.current = false;
+    setAway(true);
+  };
+  const gap = (): number => (box.current && column.current ? column.current.clientHeight - box.current.scrollTop - box.current.clientHeight : 0);
+  /** Something was pressed: it stays where it is, and what it opens is below it. */
+  const pressed = (e: MouseEvent): void => {
+    if (!(e.target instanceof Element) || !e.target.closest("button")) return;
+    follows.current = false;
+    requestAnimationFrame(() => {
+      follows.current ||= !up.current && to === all.length && gap() <= 1;
+      setAway(!follows.current);
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (!box.current || own === shown.current) return;
+    // What the person just sent is in sight, wherever they were, and what is written after it as far as there is room.
+    if (own !== undefined && to < all.length) return setFirst(Math.max(0, all.length - PAGE));
+    shown.current = own;
+    const words = own === undefined ? undefined : [...box.current.querySelectorAll(".rest > .person")].at(-1);
+    if (!words) return;
+    place.current = undefined;
+    whole.current = false;
+    up.current = false;
+    const top = box.current.scrollTop + words.getBoundingClientRect().top - box.current.getBoundingClientRect().top - (column.current ? shiftOf(column.current) : 0) - 16;
+    const end = box.current.scrollHeight - box.current.clientHeight;
+    box.current.scrollTop = Math.min(top, end);
+    follows.current = top >= end;
+    setAway(!follows.current);
+  });
+  useLayoutEffect(() => {
+    if (!lands.current || to < all.length) return;
+    lands.current = false;
+    // (the button that had it is gone)
+    if (document.activeElement === document.body) (box.current?.querySelector<HTMLElement>(asks === undefined ? ":scope" : "#q-title") ?? box.current)?.focus({ preventScroll: true });
+  });
+  useLayoutEffect(() => {
+    if (!box.current) return;
+    if (place.current) {
+      box.current.scrollTop += place.current.at.getBoundingClientRect().top - place.current.top;
+      stands(box.current);
+    } else if (follows.current) {
+      goOn();
+      // A window left open at the end lets go of what has long gone by.
+      if (follows.current && all.length - from > 2 * PAGE) setFirst(all.length - PAGE);
+    }
+    place.current = undefined;
+    drawnOnce.current = true;
+  });
+  useEffect(() => {
+    // The window's size changes, or a card opens: the end stays the end.
+    const watch = new ResizeObserver(() => {
+      if (follows.current) goOn();
+    });
+    if (box.current) watch.observe(box.current);
+    if (column.current) watch.observe(column.current);
+    if (kept && !kept.follows) box.current?.scrollTo({ top: kept.top });
+    const ends = new AbortController();
+    const hears = { passive: true, signal: ends.signal };
+    // More up or down than sideways: a swipe over wide code has a pixel of both in it.
+    const turned = (e: Event, x: number, y: number): boolean => {
+      if (Math.abs(y) <= Math.abs(x)) return false;
+      turns.current(e, y < 0 ? "up" : "down");
+      return true;
+    };
+    let finger: Touch | undefined;
+    box.current?.addEventListener("wheel", (e) => !e.ctrlKey && turned(e, e.deltaX, e.deltaY), hears);
+    box.current?.addEventListener("touchstart", (e) => { finger = e.touches[0]; }, hears);
+    box.current?.addEventListener("touchmove", (e) => {
+      const now = e.touches[0];
+      if (!now || !finger || Math.abs(now.clientY - finger.clientY) < 4) return;
+      if (turned(e, now.clientX - finger.clientX, finger.clientY - now.clientY)) finger = now;
+    }, hears);
+    box.current?.addEventListener("keydown", (e) => {
+      const way = wayOf(e);
+      if (way) turns.current(e, way);
+    }, hears);
+    return () => {
+      watch.disconnect();
+      ends.abort();
+    };
+  }, []);
+
+  return (
+    <div class="log">
+      <div
+        class="scroll"
+        ref={box}
+        tabIndex={0}
+        role="region"
+        aria-label="Conversation"
+        onScroll={(e) => {
+          const { scrollTop, clientHeight } = e.currentTarget;
+          // Up is always somebody's wish, however little; down to near the end is one to follow it again.
+          const risen = rose(e.currentTarget);
+          if (risen) whole.current = false;
+          // (one that follows goes on: this can be the page's own scroll, heard of as more has come already)
+          follows.current = to === all.length && (up.current ? scrollTop > stood.current.top && gap() < 40 : whole.current || (follows.current && !risen) || gap() <= 1 || (gap() < 40 && scrollTop > was.current));
+          if (follows.current) up.current = false;
+          const down = scrollTop > was.current;
+          was.current = scrollTop;
+          stands(e.currentTarget);
+          setAway(!follows.current);
+          left = { view, first: from, top: scrollTop, follows: follows.current };
+          if (down && to < all.length && gap() < clientHeight) draws(from + PAGE);
+          else if (!down && scrollTop < clientHeight) earlier();
+        }}
+      >
+        <div class="column" ref={column} onClick={pressed}>
+          {from > 0 && <button class="more" onClick={earlier}>Show earlier messages</button>}
+          {all.slice(from, to).map(draw)}
+          <div class="rest" hidden={to < all.length}>{children}</div>
+        </div>
+      </div>
+      {away && <button class="end" onClick={toEnd}>{asks === undefined ? "↓ To the latest" : `◆ ${asks} asks you something`}</button>}
+      {/* Its card says so itself, but not while the end isn't drawn. */}
+      <p class="hidden" role="status">{asks !== undefined && to < all.length ? `${asks} asks you something, at the end of the conversation.` : ""}</p>
+    </div>
+  );
+}
+
+/** Where a key scrolls the thread to. With Shift the arrows and their like mark text. */
+function wayOf(e: KeyboardEvent): "up" | "down" | undefined {
+  if (e.target instanceof Element && e.target.matches("input, textarea, select")) return undefined;
+  if (e.key === " ") return e.target instanceof Element && e.target.matches("button, summary") ? undefined : e.shiftKey ? "up" : "down";
+  if (e.shiftKey) return undefined;
+  return ["PageUp", "ArrowUp", "Home"].includes(e.key) ? "up" : ["PageDown", "ArrowDown", "End"].includes(e.key) ? "down" : undefined;
+}
+
+interface BlockProps {
+  block: Block;
+  folder: string;
+  live: boolean;
+  agent: AgentName;
+}
+
+const BlockView = memo(
+  function BlockView({ block, folder, live, agent }: BlockProps) {
+    const t = block.turns[0];
+    if (!t) return null;
+    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} />}<Plan turn={t} agent={agent} /></>;
+    switch (block.kind) {
+      case "person":
+        return <Person text={t.text} />;
+      case "prose":
+        return <Markdown text={t.text} />;
+      case "edit":
+        return <><Steps block={block} folder={folder} /><Diff turn={t} file={fileOf(t, folder)} /></>;
+      case "command":
+        return <Terminal turn={t} command={command(t) ?? t.text} running={t.status === "running" || (live && t.status === "")} />;
+      case "thought":
+        return <Fold says={summary(block.turns, folder)}><Markdown text={t.text} /></Fold>;
+      case "news":
+        return <Fold says={{ parts: [{ text: "News from a helper", name: false }], failed: 0 }}><Markdown text={t.text.split("\n").slice(1).join("\n") || t.text} /></Fold>;
+      case "helpers":
+        return <ul class="helpers">{block.turns.map((h) => <Helper key={h.n} turn={h} live={live} />)}</ul>;
+      case "question":
+        return <Answered turn={t} agent={agent} />;
+      case "tools":
+        return <Steps block={block} folder={folder} />;
+      case "marker":
+        return <p class="marker">{marker(t)}</p>;
+    }
+  },
+  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent,
+);
+
+/** Words of this window that no turn has yet, and what became of them. */
+function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; desk: Desk }) {
+  const agent = open.state?.agent ?? "The agent";
+  const again = (says: string) => <button disabled={!up || !mayWrite(open)} onClick={() => desk.again(open, sent.key)}>{says}</button>;
+  const back = (says: string) => <button onClick={() => desk.back(open.thread, sent.key)}>{says}</button>;
+  return (
+    <Person
+      text={sent.text}
+      bad={sent.at === "failed" || sent.at === "maybe"}
+      note={
+        sent.at === "failed" ? <>Not sent. {sent.error} {again("Try again")} {back("Change it")}</>
+        : sent.at === "maybe" ? <>This may or may not have arrived. Look above before you send it again. {again("Send it again")} {back("Put it back in the box")}</>
+        : sent.at !== "sent" || !sent.late ? "Sending…"
+        : open.state?.busy ? `Sent. ${agent} takes it up when it can.`
+        : <>Sent, but {agent} hasn’t taken it up yet. Look above before you send it again. {back("Put it back in the box")}</>
+      }
+    />
+  );
+}
+
+function Person({ text, note, bad = false }: { text: string; note?: ComponentChildren; bad?: boolean }) {
+  return (
+    <div class="person">
+      <span class="avatar" aria-hidden="true"><Icon of="person" /></span>
+      <span class="hidden">You:</span>
+      <Markdown text={text} />
+      {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}
+    </div>
+  );
+}
+
+function Fold({ says, children }: { says: ReturnType<typeof summary>; children: ComponentChildren }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div class="steps">
+      <button aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span class="says">{says.parts.map((p, i) => (p.name ? <b key={i}>{p.text}</b> : p.text))}</span>
+        {says.failed > 0 && <span class="failed">· {says.failed} failed</span>}
+        <span class="arrow" aria-hidden="true">{open ? "⌄" : "›"}</span>
+      </button>
+      {open && <div class="inside">{children}</div>}
+    </div>
+  );
+}
+
+const FAILED = new Set(["error", "rejected", "interrupted"]);
+
+function Steps({ block, folder }: { block: Block; folder: string }) {
+  return (
+    <Fold says={summary(block.turns, folder)}>
+      {block.turns.map((t) => (
+        <div key={t.n}>
+          <p class={FAILED.has(t.status) ? "failed" : undefined}>{FAILED.has(t.status) ? `${label(t)} · ${t.status}` : label(t)}</p>
+          {t.output && <pre tabIndex={0}>{t.output}</pre>}
+        </div>
+      ))}
+    </Fold>
+  );
+}
+
+function helperState(t: Turn, live: boolean): [sign: string, kind: string, says: string] {
+  if (t.status === "error") return ["✕", "failed", "ended"];
+  if (t.status === "rejected" || t.status === "interrupted") return ["○", "idle", "stopped"];
+  if (t.status === "running" || (live && t.status === "")) return ["●", "working", "working"];
+  return ["✓", "idle", "done"];
+}
+
+function Helper({ turn, live }: { turn: Turn; live: boolean }) {
+  const [sign, kind, says] = helperState(turn, live);
+  const agent = turn.from;
+  return (
+    <li>
+      <Logo agent={agent} />
+      <span class="name">{turn.name || agent || "helper"}</span>
+      <span class="task" title={turn.text}>{turn.text}</span>
+      <span class={`glyph ${kind}`} aria-hidden="true">{sign}</span>
+      <span class="count">{says}</span>
+    </li>
+  );
+}

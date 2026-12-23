@@ -67,8 +67,10 @@ impl Waiting {
 /// Why words you stopped as they waited are back.
 pub const CALLED_OFF: &str = "Cancelled before sending.";
 
-/// How long what could not go waits to be tried again.
+/// How long what could not go waits to be tried again; and where the agent was only at work, for another's turn just begun
+/// ends as any does.
 const AGAIN: Duration = Duration::from_secs(30);
+const SOON: Duration = Duration::from_secs(3);
 
 pub enum Msg {
     /// One line for serve, or EOF when its caller closes stdin.
@@ -112,6 +114,8 @@ pub enum Msg {
     Everywhere(String, Vec<(String, String, String)>),
     /// the notes written by others since you last read them: what is shown, its file
     NotesNew(Vec<(String, std::path::PathBuf)>),
+    /// what came of opening or closing mallee in the browser, and the address to show where none opened
+    Browser(String, Option<String>),
     /// facts proposed from a thread (its short id) for /memory to keep
     Suggested(String, Vec<String>),
     /// the agent's pane under this epoch ended, its last line
@@ -357,10 +361,22 @@ impl Target {
         {
             return Err("Open the agent's terminal to check this prompt".into());
         }
+        asks::moves_on(&self.pane, expected);
         mux::keys(&self.pane, &["Escape"])
     }
 
     pub(crate) fn check_input(&self) -> Result<(), String> { self.check(false) }
+
+    /// As `check_input`, for one who follows it beside a terminal: a refusal says that nothing was typed, and why.
+    pub(crate) fn check_phone(&self) -> Result<(), crate::serve::Refusal> {
+        self.check_unattached()?;
+        self.check_input().map_err(|_| crate::serve::Refusal::Gone)
+    }
+
+    pub(crate) fn check_unattached(&self) -> Result<(), crate::serve::Refusal> {
+        if self.observing.is_none() || !mux::there(&self.pane) { return Ok(()); }
+        tmux::check_unattached(&self.pane).map_err(crate::serve::Refusal::OwnScreen)
+    }
 
     /// Before a key that only stops its turn, no words.
     pub(crate) fn check_stop(&self) -> Result<(), String> { self.check(true) }
@@ -389,6 +405,18 @@ impl Target {
             }
         }
         Ok(())
+    }
+}
+
+/// `check` between a paste and its Enter, for 5 seconds until it passes: it reads tmux several times, and one read that
+/// failed looks like an agent that is gone, whose words would be left in its box. Someone seen at its own screen is no such.
+fn looked_again(check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    let began = Instant::now();
+    loop {
+        match check() {
+            Err(e) if e != tmux::OWN_SCREEN && began.elapsed() < Duration::from_secs(5) => thread::sleep(Duration::from_millis(100)),
+            said => return said,
+        }
     }
 }
 
@@ -647,7 +675,7 @@ fn background_jobs(screen: &str) -> usize {
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
 /// each change (and again each second, for what waits on time), so an answer comes in as it is written.
 fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
-    let (mut epoch, mut stream, mut screen, mut asked) = (None, None, None, false);
+    let (mut epoch, mut stream, mut screen, mut asked, mut moved_on) = (None, None, None, false, String::new());
     loop {
         let t = target.lock().unwrap().clone();
         if epoch != Some(t.epoch) {
@@ -676,8 +704,11 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         // until ⇧← opens it: opened, so it is asked as any question is
         if interactive && t.agent == "codex" && seen.lines().rev().take(12).any(|l| l.contains("⇧← to answer"))
             && let Ok(_input) = mux::input_known(&t.pane) && t.check_input().is_ok() {
-            let _ = mux::keys(&t.pane, &["S-Left"]);
-            thread::sleep(Duration::from_millis(300));
+            // (another can have opened it meanwhile)
+            if mux::capture(&t.pane).lines().rev().take(12).any(|l| l.contains("⇧← to answer")) {
+                let _ = mux::keys(&t.pane, &["S-Left"]);
+                thread::sleep(Duration::from_millis(300));
+            }
             seen = mux::capture(&t.pane);
         }
         // a phone's question does not go and come back while its box is drawn again
@@ -690,13 +721,16 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         // (a question under the banner: it asks, whatever was stopped before)
         let interrupted = interrupted && !asks::may_ask(&t.agent, &seen);
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
+        // after a screen with no question, or another, and before the look that finds one standing: who answered the one that is
+        // gone is told with it, and nobody who answers from here on
+        if asked || t.opened.as_ref().is_some_and(|p| !p.stream.is_empty()) || asks::may_ask(&t.agent, &seen) { moved_on = mux::tagged(&t.pane, "moved_on"); }
         // a sub with no screen of its own asks in its stream
         let asks = match t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             Some(p) => sub::observe(p).1.map(|q| types::Asks { prompt: q.request, ..q.asks }),
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen) };
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
@@ -721,12 +755,15 @@ pub(crate) fn heads(root: &str) -> Vec<ConversationHead> {
     list_heads(readers::list_all(&[root.to_string()]), mux::panes(root))
 }
 
+/// How many threads of a folder are listed.
+pub(crate) const A_FOLDER: usize = 60;
+
 fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
     let mut counts = HashMap::new();
     threads.into_iter().filter(move |c| {
         let n = counts.entry(c.cwd.clone()).or_insert(0);
         *n += 1;
-        *n <= 60
+        *n <= A_FOLDER
     })
 }
 
@@ -734,6 +771,12 @@ fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
 pub fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
     link_terminals(&mut panes, &threads);
     recent(threads).map(|c| head(c, &panes)).collect()
+}
+
+/// As `list_heads`, of every thread there is.
+pub(crate) fn every_head(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
+    link_terminals(&mut panes, &threads);
+    threads.into_iter().map(|c| head(c, &panes)).collect()
 }
 
 /// Timeline folders and their branches (checkout name when detached), from the same Git listing.
@@ -769,42 +812,128 @@ fn watch_heads(root: &str, tx: &Sender<Msg>) {
     watch_histories(|| project_sources(root), |panes, all| tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_ok());
 }
 
+/// What was seen of the agents' panes, for a thread begun or ended since the histories were read.
+#[derive(Default)]
+struct Begun {
+    /// each pane, its conversation, and whether it ended
+    who: Option<Vec<(String, String, bool)>>,
+    /// the conversations not read yet, and what their agents do: one is written down as its first turn begins
+    new: Vec<(String, String)>,
+    /// how often each of those was looked for: one that is never listed not for ever, and it keeps no other from it
+    tries: HashMap<String, u8>,
+}
+
+impl Begun {
+    /// Whether one began or ended: its folder can be new too. And the conversations not read yet whose file can be there now,
+    /// each with its reader (of AGENTS), to be asked again.
+    fn look(&mut self, panes: &[mux::Pane], roots: &HashSet<String>, known: &HashSet<&str>) -> (bool, HashSet<(usize, String)>) {
+        let mut who: Vec<_> = panes.iter().map(|p| (p.id.clone(), p.conversation().to_owned(), p.alive == Some(false))).collect();
+        who.sort();
+        let others = self.who.as_ref().is_some_and(|was| *was != who);
+        self.who = Some(who);
+        let new = panes.iter().filter(|p| p.machine.is_empty() && !p.conversation().is_empty() && !known.contains(p.conversation()) && roots.contains(p.folder()));
+        let (new, agents): (Vec<_>, Vec<_>) = new.map(|p| ((p.conversation().to_owned(), p.state.clone()), p.agent.as_str())).unzip();
+        let ask = new.iter().zip(agents).filter(|(n, _)| n.1 == "busy" || !self.new.contains(n))
+            .filter_map(|(n, agent)| Some((readers::AGENTS.iter().position(|a| *a == agent)?, n.0.clone()))).collect();
+        self.tries.retain(|conv, _| new.iter().any(|n| n.0 == *conv));
+        self.new = new;
+        (others, ask)
+    }
+
+    /// The readers to ask for these now.
+    fn readers(&mut self, owed: HashSet<(usize, String)>) -> HashSet<usize> {
+        owed.into_iter().filter_map(|(reader, conv)| {
+            let tries = self.tries.entry(conv).or_default();
+            *tries = tries.saturating_add(1);
+            (*tries <= 10).then_some(reader)
+        }).collect()
+    }
+}
+
 /// Publish fast providers first, keeping each provider's last result while a read is pending.
 /// Take the caller's pane and project snapshot once per refresh. Returning false ends the watch.
-pub fn watch_histories<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
+pub fn watch_histories<S>(sources: impl FnMut() -> (Vec<String>, S), publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
+    watch_with(sources, publish, |agent, roots| recent(readers::list(agent, roots)).collect(), looked_at);
+}
+
+/// As `watch_histories`, with every thread of a folder: one that isn't listed can still be opened by its address.
+pub(crate) fn watch_all_histories<S>(sources: impl FnMut() -> (Vec<String>, S), publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
+    watch_with(sources, publish, |agent, roots| readers::list(agent, roots), looked_at);
+}
+
+fn looked_at() -> Option<Vec<mux::Pane>> { crate::attention::on().then(|| mux::try_all_panes().ok()).flatten() }
+
+fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: impl FnMut(&S, Vec<Conversation>) -> bool,
+    read: impl Fn(&'static str, &[String]) -> Vec<Conversation> + Clone + Send + 'static, mut panes: impl FnMut() -> Option<Vec<mux::Pane>>) {
+    const APART: Duration = Duration::from_millis(500);
+    const LOOK: Duration = Duration::from_millis(200);
     let (send, results) = std::sync::mpsc::channel();
-    let mut pending = HashSet::new();
+    // read now; to be read once more as soon as that is done; and to be read again
+    let (mut pending, mut again, mut owed) = (HashSet::new(), HashSet::new(), HashSet::<(usize, String)>::new());
     let mut latest = BTreeMap::new();
+    let mut begun = Begun::default();
+    let (mut looked, mut pause) = (Instant::now(), LOOK);
+    // someone began or ended, or looks again: this round is for that
+    let mut due = false;
     loop {
-        let (roots, snapshot) = sources();
-        let next = Instant::now() + Duration::from_secs(10);
+        // (before the sources are read: a look meanwhile begins the next round)
         let looks = crate::attention::looks();
-        for (i, &agent) in readers::AGENTS.iter().enumerate() {
-            if !pending.insert(i) { continue; }
-            let (send, roots) = (send.clone(), roots.clone());
+        let (roots, snapshot) = sources();
+        let began = Instant::now();
+        let next = began + Duration::from_secs(10);
+        let ask = |i: usize| {
+            let (send, roots, read) = (send.clone(), roots.clone(), read.clone());
             thread::spawn(move || {
-                let threads = std::panic::catch_unwind(|| readers::list(agent, &roots));
+                let threads = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(readers::AGENTS[i], &roots)));
                 let _ = send.send((i, threads.ok()));
             });
+        };
+        for i in 0..readers::AGENTS.len() {
+            // (what one still reading brings is from before)
+            if pending.insert(i) { ask(i); } else if due || owed.iter().any(|(reader, _)| *reader == i) { again.insert(i); }
         }
-        let roots: HashSet<_> = roots.into_iter().collect();
+        owed.clear();
+        due = false;
+        let mut asked = began;
+        let folders: HashSet<_> = roots.iter().cloned().collect();
         let mut changed = true;
         while let Some(wait) = next.checked_duration_since(Instant::now()) {
             // Coalesce fast local reads into a single paint.
             // someone looks again: all of it is read at once
-            if crate::attention::looks() != looks { break; }
-            let wait = wait.min(Duration::from_millis(if changed { 80 } else { 250 }));
+            if crate::attention::looks() != looks { due = true; }
+            if due && (began.elapsed() >= APART || crate::attention::looks() != looks) { break; }
+            let wait = wait.min(Duration::from_millis(if changed { 80 } else { 200 }));
             if let Ok((i, threads)) = results.recv_timeout(wait) {
                 pending.remove(&i);
-                if let Some(threads) = threads { latest.insert(i, recent(threads).collect::<Vec<_>>()); }
+                if again.remove(&i) { pending.insert(i); ask(i); }
+                if let Some(threads) = threads { latest.insert(i, threads); }
                 changed = true;
                 if !pending.is_empty() { continue; }
             }
             if changed {
-                let mut all: Vec<_> = latest.values().flatten().filter(|c| roots.contains(&c.cwd)).cloned().collect();
+                let mut all: Vec<_> = latest.values().flatten().filter(|c| folders.contains(&c.cwd)).cloned().collect();
                 all.sort_by(|a, b| b.active.cmp(&a.active));
                 if !publish(&snapshot, all) { return; }
                 changed = false;
+            }
+            // a thread begun or ended, here or in the browser. (a look costs a program or two for each shell: a tenth of the time at most)
+            if looked.elapsed() >= pause {
+                let at = Instant::now();
+                let now = panes();
+                (looked, pause) = (Instant::now(), LOOK.max(at.elapsed() * 10));
+                if let Some(now) = now {
+                    let known = latest.values().flatten().map(|c| c.id.as_str()).collect();
+                    let (others, files) = begun.look(&now, &folders, &known);
+                    due |= others;
+                    owed.extend(files);
+                }
+            }
+            // its folder is known: its own agent's reader is enough
+            if !owed.is_empty() && asked.elapsed() >= APART {
+                asked = Instant::now();
+                for i in begun.readers(std::mem::take(&mut owed)) {
+                    if pending.insert(i) { ask(i); } else { again.insert(i); }
+                }
             }
         }
     }
@@ -1393,6 +1522,11 @@ pub struct Session {
     pub stopped: Option<Instant>,
     /// Stop was requested but the agent has not yet returned to its prompt.
     pub stopping: Option<Instant>,
+    /// whether its pane has said yet what its hooks say; and that it came to rest by its screen alone before that
+    hook_read: bool,
+    rest_unread: bool,
+    /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
+    unseen_turn: bool,
     /// the last message went to claude while it worked
     steered: bool,
     /// the last turn ended (not stopped): when, and how long it took
@@ -1633,14 +1767,18 @@ impl Session {
         let answered = through.is_some();
         self.plan_replies += 1;
         let waiting = (!answered).then(|| self.waits_to_go());
+        let start = reply == crate::plan::Reply::Start;
         thread::spawn(move || {
             let _replying = Replying(tx.clone());
             let say = |words: &str| match &target.recipient {
                 _ if agent == "codex" && codex_locked(&mux::capture(&to.id)) => Err(CODEX_LOCKED.into()),
+                // (started elsewhere at the same moment, it would be told to start twice)
+                owner if start => mux::say_if(&to.id, &agent, owner.as_deref(), words, crate::acts::at_rest),
                 Some(p) => mux::say_to(p, words),
                 None => mux::say(&to.id, &agent, words),
             };
             let result = waiting.map_or(Ok(()), |w| w.goes(&to.id)).and_then(|()| target.check_input()).and_then(|_| crate::plan::deliver(&to, &plan, &reply, say));
+            if result.is_ok() { crate::acts::goes_on(&to.id); }
             if let Some(expected) = through {
                 let _ = tx.send(Msg::Answered(target.epoch, Box::new(expected), result.map(|_| None)));
                 return;
@@ -1680,7 +1818,7 @@ impl Session {
             // put away just now, it is still what was last read of the screen
             if approval { self.state.asks = None; }
             // several comments in a row reach it while it works on the first
-            self.phone_prompt(words, !start)
+            self.phone_prompt(words, !start, false).map_err(crate::serve::Refusal::said)
         })?;
         if approval { self.answered = asked; }
         if !typed { self.record_send("", None, true); }
@@ -1757,11 +1895,14 @@ impl Session {
         let waiting = (answer.is_none() && !owned && !matches!(held, Some(Held::First(_)))).then(|| self.waits_to_go());
         let at = pane.clone();
         let owner = target.recipient.clone();
+        // sent by itself, not by you as you say it
+        let by_itself = matches!(held, Some(Held::Queued(..) | Held::News(_)));
         let send = move || match (answer, question) {
             // Codex can draw its lock screen after the first prompt has settled.
             _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
             (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
             (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
+            _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, crate::acts::may_go),
             _ => match owner {
                 Some(p) => mux::say_to(&p, &line),
                 None => mux::say(&pane, &agent, &line),
@@ -1781,6 +1922,7 @@ impl Session {
                     _ => Msg::SendFailed(target.epoch, e),
                 });
             } else {
+                if !by_itself { crate::acts::goes_on(&target.pane); }
                 if let Some(Held::News(news)) = held { for (pane, key, _) in news { mux::tag(&pane, "reported", &key); } }
                 let _ = tx.send(Msg::Delivered(target.epoch));
             }
@@ -1790,30 +1932,42 @@ impl Session {
     }
 
     /// A phone prompt may never double as a choice in a newly appeared permission dialog.
-    /// `steer`: said while it works, as Enter in its own screen does.
-    pub(crate) fn phone_prompt(&mut self, words: &str, steer: bool) -> Result<(), String> {
+    /// `steer`: said while it works, as Enter in its own screen does. `waited`: it goes by itself, as its turn came.
+    /// Every refusal before the paste has a code: nothing was typed. After it, none.
+    pub(crate) fn phone_prompt(&mut self, words: &str, steer: bool, waited: bool) -> Result<(), crate::serve::Refusal> {
+        use crate::serve::Refusal::{Busy, Draft, Held, Unsupported};
         const CHECK: &str = "Check the active koala and any pending question before sending.";
         let target = self.target();
-        if mux::starting(&target.pane) { return Err(mux::STILL_STARTING.into()); }
+        if mux::starting(&target.pane) { return Err(Busy(mux::STILL_STARTING.into())); }
         let helper = target.opened.as_ref().is_some_and(|p| !p.parent.is_empty());
-        if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err(CHECK.into()); }
+        if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err(Unsupported("These words hold signs that can't be typed.".into())); }
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
-            target.check_input()?;
+            target.check_phone()?;
+            if waited && crate::acts::held(&p.id) { return Err(Held(crate::acts::HELD.into())); }
             let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
-            if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(CHECK.into()); }
-            mux::reach(&p.id)?;
+            if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(Busy(CHECK.into())); }
+            mux::reach(&p.id).map_err(Busy)?;
             crate::headless::say(Path::new(&p.stream), words)?;
             mux::tag(&p.id, "sent", &now().to_string());
+            if !waited { crate::acts::goes_on(&p.id); }
             self.record_send(words, None, false);
             return Ok(());
         }
-        let _input = mux::input(&target.pane)?;
-        target.check_input()?;
+        let _input = mux::input(&target.pane).map_err(Busy)?;
+        target.check_phone()?;
+        let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
+        if waited {
+            crate::acts::may_go(&listed).map_err(|e| if e == crate::acts::HELD { Held(e) } else { Busy(e) })?;
+        } else if !steer {
+            crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
+        }
         // the last permission its hooks told of: another one can come before its box is drawn
         let permission = asks::permission(&target.pane);
+        let asked = mux::try_asked(&target.pane).map_err(Busy)?;
         let ready = |screen: &str| {
-            let hook = mux::tagged(&target.pane, "state");
+            // (not read, it may ask)
+            let Ok(hook) = mux::try_tagged(&target.pane, "state") else { return false };
             let interrupted = self.stopped.is_some() && match self.agent.as_str() {
                 "codex" => codex_status(screen).1,
                 "claude" => claude_interrupted(screen),
@@ -1829,43 +1983,60 @@ impl Session {
         // the question just answered can still be what was last read: the screen looked at now says whether it is there
         let asks = self.state.asks.is_some() && !self.answered_just_now(&serde_json::Value::Null);
         if (self.busy && !steer) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
-            return Err(CHECK.into());
+            return Err(Busy(CHECK.into()));
         }
         let read = || tmux::screen(&target.pane, &self.agent);
         if let Some(request) = permission.as_ref().filter(|_| ready(&read())) { thread::sleep(mux::undrawn(request)); }
-        let screen = settled(read, |screen| ready(screen) && tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok());
-        if !ready(&screen) { return Err(CHECK.into()); }
-        tmux::check_phone_input(&target.pane, &self.agent, &screen)?;
-        let canonical = tmux::line_input(&target.pane)?;
+        let empty = |screen: &str| tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok();
+        let mut screen = settled(read, |screen| ready(screen) && empty(screen));
+        while ready(&screen) && !empty(&screen) && crate::acts::just_sent(&target.pane) { screen = settled(read, |screen| ready(screen) && empty(screen)); }
+        if !ready(&screen) { return Err(Busy(CHECK.into())); }
+        tmux::check_phone_input(&target.pane, &self.agent, &screen).map_err(Draft)?;
+        let canonical = tmux::line_input(&target.pane).map_err(Busy)?;
         if canonical && words.contains('\n') {
-            return Err("A line-mode terminal cannot safely paste multiple lines.".into());
+            return Err(Unsupported("A line-mode terminal cannot safely paste multiple lines.".into()));
         }
         if target.address().is_empty() && !mux::tagged(&target.pane, "phone_first").is_empty() {
-            return Err("Wait for the first message to appear in this koala before sending again.".into());
+            return Err(Busy("Wait for the first message to appear in this koala before sending again.".into()));
         }
         // Local commands such as /thinking may never create a transcript.
         let first = target.address().is_empty() && !words.trim_start().starts_with('/');
         if first {
             mux::tag(&target.pane, "phone_first", "1");
-            if mux::tagged(&target.pane, "phone_first") != "1" { return Err("The koala changed.".into()); }
+            if mux::tagged(&target.pane, "phone_first") != "1" { return Err(crate::serve::Refusal::Gone); }
         }
         // The agent can ask for approval while the paste settles. Enter must not answer it.
+        let act = crate::acts::said_to(&listed);
+        crate::acts::mark(&target.pane, act);
         let deliver = || {
             mux::under().paste(&target.pane, words)?;
+            // from here the words are there: whoever sent them hears that they didn't go
+            let unsure = |why: &str| format!("Text may already be in Terminal. Check it before retrying. {why}");
+            let unsent = |why: String| unsure(&format!("Mallee didn't press Enter. {}", why.trim_end_matches("Nothing was sent.").trim_end()));
             thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
-            target.check_input()?;
+            let there = || looked_again(|| target.check_input());
+            there().map_err(unsent)?;
             let sent = |shown: &str| tmux::after_paste(&self.agent, &screen, shown, words, canonical).is_some_and(|ui| ready(&ui));
             // each look is at the same thread still: Enter follows the last one at once
-            let look = || target.check_input().map(|()| read());
-            if !tmux::arrived(&self.agent, words, look, sent)? {
-                return Err("The prompt changed after paste. Check the draft in Terminal.".into());
+            let look = || there().map(|()| read());
+            if !tmux::arrived(&self.agent, words, look, sent).map_err(unsent)? {
+                return Err(unsent("The prompt changed after paste.".into()));
             }
-            mux::keys(&target.pane, &["Enter"])
+            // the words stand in its message box: a question answered before them is gone (as in `mux::stands`)
+            if !canonical { mux::untag(&target.pane, "tried"); }
+            // a question that came since would take this Enter as its answer; never pressed a second time
+            match mux::enter_unless_asked(&target.pane, &asked) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(unsent("The agent asks something now.".into())),
+                Err(e) => Err(unsure(&e)),
+            }
         };
         if let Err(e) = deliver() {
             if first { mux::untag(&target.pane, "phone_first"); }
-            return Err(e);
+            return Err(e.into());
         }
+        crate::acts::mark(&target.pane, act);
+        if !waited { crate::acts::goes_on(&target.pane); }
         if helper { mux::tag(&target.pane, "sent", &now().to_string()); }
         self.record_send(words, None, false);
         Ok(())
@@ -1874,7 +2045,7 @@ impl Session {
     /// A client needs delivery errors before it dismisses a question.
     pub fn reply(&mut self, a: &types::Asks, reply: &asks::Reply, request: Option<&str>) -> Result<(), String> {
         let target = self.target();
-        let _input = mux::input(&target.pane)?;
+        let input = mux::input(&target.pane)?;
         target.check_input()?;
         if self.phone_lease.is_some() && (request.is_none() || asks::pane_prompt(&target.pane, &self.agent, a).as_deref() != request) {
             return Err("The question changed. Review it again.".into());
@@ -1883,7 +2054,7 @@ impl Session {
         if self.phone_lease.is_some() && tmux::line_input(&target.pane)? {
             return Err("Finish this line-mode question in Terminal.".into());
         }
-        asks::reply_locked(&target.pane, &self.agent, a, reply, request, None)?;
+        asks::reply_locked(input, &target.pane, &self.agent, a, reply, request, None)?;
         let choice = match reply {
             asks::Reply::Choices(ns) if a.ticked.is_empty() => ns.first().copied(),
             _ => None,
@@ -1893,8 +2064,9 @@ impl Session {
     }
 
     /// Answers what an opened thread asks, if it still does: a sub's or a stream's as `mallee sub answer` does.
-    /// False, nothing sent: it changed, closed, or was asked again.
-    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, refuses: bool) -> Result<bool, String> {
+    /// False, nothing sent: it changed, closed, or was asked again. Once a key may have gone for it, no other goes before
+    /// its agent has shown to have taken that (asks::ANSWERED): one that is late would take it for its next question's.
+    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, change: Option<&str>, refuses: bool) -> Result<bool, String> {
         let target = self.target();
         target.check_input()?;
         let stream = target.opened.as_ref().is_some_and(|p| !p.stream.is_empty());
@@ -1922,12 +2094,19 @@ impl Session {
         };
         let first = command.filter(|_| !stream).map(|_| run());
         if first.as_ref().is_some_and(|r| r.as_ref().map(|r| r.command.as_str()) != command) { return Ok(false); }
+        // the only open edit that fits its box, by the transcripts as they are by then, and the one that was shown
+        let edits = || asks::leave::change(&target.pane, a).is_some_and(|c| c["id"].as_str() == change);
+        if change.is_some() && (stream || !edits()) { return Ok(false); }
         // a no to a command that could not be read whole stops nothing but that
-        let asked = (first.is_some() || refuses && !stream).then_some(|| first.as_ref().is_none_or(|first| run() == *first));
-        match sub::answer_for(&pane, &shown, a.ticked.clone(), reply, asked.as_ref().map(|f| f as &dyn Fn() -> bool)) {
-            Err(e) if e == sub::CHANGED => return Ok(false),
-            said => said?,
-        }
+        let asked = (first.is_some() || change.is_some() || refuses && !stream).then_some(|| if change.is_some() { edits() } else { first.as_ref().is_none_or(|first| run() == *first) });
+        let mine = || Some(mux::tagged(&target.pane, "acted")).filter(|m| m.split(' ').nth(1) == Some(std::process::id().to_string().as_str()));
+        let was = mine();
+        let said = sub::answer_for(&pane, &shown, a.ticked.clone(), reply, asked.as_ref().map(|f| f as &dyn Fn() -> bool));
+        // every key of an answer comes after its mark, but for the Escape of a no, and that is the last thing that can find
+        // another question. Where another was quicker the mark is not this one's
+        let typed = mine().is_some_and(|m| was.as_ref() != Some(&m));
+        if !typed && said.as_ref().is_err_and(|e| e.starts_with("The question")) { return Ok(false); }
+        said?;
         self.answered = Some((types::Asks { prompt: Some(request.to_owned()), ..a.clone() }, named, Instant::now()));
         self.record_send("", choice, true);
         Ok(true)
@@ -1966,9 +2145,17 @@ impl Session {
         let Some(a) = &self.state.asks else { return Ok(()) };
         if i > a.tabs.len() || i == a.tab { return Ok(()); }
         let t = self.target();
-        let _input = mux::input_known(&t.pane)?;
+        // (whoever looks whether an answered one is gone has the lock for a moment)
+        let mut input = mux::input_known(&t.pane);
+        for _ in 0..4 {
+            if input.is_ok() { break; }
+            thread::sleep(Duration::from_millis(50));
+            input = mux::input_known(&t.pane);
+        }
+        let _input = input?;
         t.check_input()?;
         asks::current(&t.pane, &t.agent, a)?;
+        asks::leaves(&t.pane, &t.agent, a)?;
         mux::keys(&t.pane, &vec![if i < a.tab { "Left" } else { "Right" }; i.abs_diff(a.tab)])
     }
 
@@ -2058,6 +2245,9 @@ impl Session {
             first_after: None,
             stopped: None,
             stopping: None,
+            hook_read: false,
+            rest_unread: false,
+            unseen_turn: false,
             steered: false,
             done: None,
             model_chosen: 0,
@@ -2168,6 +2358,8 @@ impl Session {
                     self.stopped = None; // it writes again
                     self.note.clear();
                 }
+                self.unseen_turn |= last > 0 && !self.busy && self.pending.is_none() && turns.iter().any(|t| t.n > last && t.kind == "asked")
+                    && self.stopped.is_none_or(|s| s.elapsed() > Duration::from_secs(2));
                 // a whole transcript come (to an empty thread, or over its end read first): its map built at once,
                 // its nodes full. Put in one by one they were left half empty (11 MB of a long thread's)
                 let mut whole: Option<(Vec<(u64, Box<Turn>)>, BTreeMap<u64, Box<Turn>>)> = (turns.len() >= 256 && turns.len() > self.live.len())
@@ -2246,7 +2438,7 @@ impl Session {
                 if at == epoch && self.stopping == Some(sent) {
                     self.stopping = None;
                     // no reason given: it was a menu, and it is closed
-                    if !why.is_empty() { self.note = format!("Couldn't stop {} · {why}", self.agent); }
+                    if !why.is_empty() { self.note = self.not_stopped(&why); }
                 }
             }
             Msg::SendFailed(at, e) if at == epoch => {
@@ -2268,7 +2460,7 @@ impl Session {
                 }
                 // (first words stay shown as on their way, and can be taken back)
                 if !matches!(held, Held::First(_)) { self.pending.take_if(|p| *p == held.words()); }
-                self.retry = Some(Instant::now() + AGAIN);
+                self.retry = Some(Instant::now() + if crate::acts::passes(&why) { SOON } else { AGAIN });
                 self.note = format!("{why} Kept, to send later.");
                 self.dirty = true;
                 match held {
@@ -2340,7 +2532,9 @@ impl Session {
                 }
                 self.hook = state;
                 self.title = title;
+                self.hook_read = true;
                 self.settle();
+                if std::mem::take(&mut self.rest_unread) && !self.busy { self.rested = true; }
             }
             Msg::Started(result) => self.started(result),
             Msg::Warmed(result) => self.warmed(result),
@@ -2385,6 +2579,14 @@ impl Session {
             self.dirty = true;
         }
         self.state = state;
+        // stopped, and gone on from elsewhere: what waits may go. (At work after all, it is refused as it is to be typed)
+        if self.unseen_turn && self.hook_read && !self.state.interrupted && self.state.asks.is_none() {
+            self.unseen_turn = false;
+            if !self.busy {
+                if self.stopped.take().is_some() { self.note.clear(); }
+                self.rested = !self.phone();
+            }
+        }
         self.settle();
         if !self.phone() { self.tell_subs(); }
         // The first words, held while it asked, go once that is answered.
@@ -2668,6 +2870,7 @@ impl Session {
             self.note = format!("{} is waiting for you", self.agent);
             return;
         }
+        if !self.home() { crate::acts::hold(&self.pane()); }
         // an agent that starts has no turn of yours yet, and a key could stop its start
         let busy = self.busy;
         if self.call_off() {
@@ -2697,27 +2900,27 @@ impl Session {
                 if mux::tagged(&t.pane, "state") != "busy" { return Err("The turn has ended".into()); }
                 return crate::headless::interrupt(Path::new(&p.stream), &format!("mallee-{}", now()));
             }
-            if t.observing.is_some() {
-                let screen = tmux::screen(&t.pane, &t.agent);
-                let detail = detail_of(&t.agent, &screen);
-                if detail.sign_in || asks::may_ask(&t.agent, &screen) || screen.trim().is_empty()
-                    || (!detail.working && mux::tagged(&t.pane, "state") != "busy") {
-                    return Err("This koala is no longer working.".into());
-                }
-                tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
-            }
             if let Some(p) = &t.recipient {
                 let panes = mux::all_panes();
                 let live = p.current(&panes)?;
-                if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
-                if !live.stream.is_empty() { return sub::interrupt(live); }
+                if !live.stream.is_empty() {
+                    if sub::observe(live).0 != sub::State::Working { return Err("The turn has ended".into()); }
+                    return sub::interrupt(live);
+                }
             }
-            mux::stop(&t.pane, &t.agent)
+            if t.observing.is_some() {
+                let screen = tmux::screen(&t.pane, &t.agent);
+                if detail_of(&t.agent, &screen).sign_in || asks::may_ask(&t.agent, &screen) || screen.trim().is_empty() {
+                    return Err("The agent asks something now.".into());
+                }
+                tmux::check_phone_input(&t.pane, &t.agent, &screen)?;
+            }
+            crate::acts::stop(&t.pane, &t.agent)
         };
         if phone {
             // a phone is told true only once the key went
             if let Err(why) = stop() {
-                self.note = format!("Couldn't stop {} · {}", self.agent, if why.is_empty() { "a menu was open, and is closed" } else { &why });
+                self.note = self.not_stopped(if why.is_empty() { "a menu was open, and is closed" } else { &why });
                 return;
             }
         } else {
@@ -2734,6 +2937,10 @@ impl Session {
         self.dirty = true;
     }
 
+    fn not_stopped(&self, why: &str) -> String {
+        if why == crate::acts::STILL { why.into() } else { format!("Couldn't stop {} · {why}", self.agent) }
+    }
+
     /// claude, stopped, begins at once on the message that was steering it: its next turn, not a rest.
     fn goes_on(&mut self) {
         self.stopping = None;
@@ -2746,7 +2953,7 @@ impl Session {
         self.stopping = None;
         self.stopped = Some(Instant::now());
         // why the last message did not go says more
-        if self.note.is_empty() { self.note = "Interrupted".into(); }
+        if self.note.is_empty() || self.note == crate::acts::STILL { self.note = "Interrupted".into(); }
         self.awaiting = false;
         self.busy = false;
         self.pending = None;
@@ -2868,6 +3075,7 @@ impl Session {
         self.stopped = None;
         self.hook.clear();
         self.title.clear();
+        (self.hook_read, self.rest_unread, self.unseen_turn) = (false, false, false);
     }
 
 
@@ -3143,7 +3351,7 @@ impl Session {
             // After a no it is only read as rest here: the pane's own mark may be of a request whose box isn't drawn yet)
             if matches!(self.hook.as_str(), "busy" | "asks") {
                 let ours = self.hook == "busy" || self.stopping.is_some();
-                if ours && !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
+                if ours && !self.home() && (!self.phone() || self.stopping.is_some()) { mux::tag(&self.pane(), "state", "done"); }
                 self.hook = "done".into();
             }
             if self.stopped.is_none() { self.confirm_stop(); }
@@ -3160,12 +3368,17 @@ impl Session {
             let claude_rests = self.agent == "claude" && when.elapsed() >= SENT_GRACE;
             if !self.state.working && (self.hook != "busy" || claude_rests) && (self.hook == "done" || when.elapsed() >= SENT_GRACE) {
                 if self.hook == "busy" {
-                    if !self.home() && !self.phone() { mux::tag(&self.pane(), "state", "done"); }
+                    if !self.home() { mux::tag(&self.pane(), "state", "done"); }
                     self.hook = "done".into();
                     // what it gave back to its prompt, cleared: left there, the next send was refused
-                    if !self.phone() && self.agent == "claude" && mux::under() == mallee_mux::Mux::Tmux && !self.home() {
-                        let pane = self.pane();
-                        thread::spawn(move || if let Err(e) = mux::input(&pane).and_then(|_input| crate::tmux::clear_draft(&pane)) { log(format!("clear claude's prompt: {e}")) });
+                    // (only the message that was stopped, and that is in the thread: it doesn't vanish)
+                    if self.agent == "claude" && mux::under() == mallee_mux::Mux::Tmux && !self.home() {
+                        let words = self.live.values().rev().find(|t| t.kind == "asked").map(|t| t.text.clone()).unwrap_or_default();
+                        let (pane, tx) = (self.pane(), self.tx.clone());
+                        thread::spawn(move || if let Err(e) = mux::input(&pane).and_then(|_input| crate::tmux::clear_returned(&pane, &words)) {
+                            log(format!("clear claude's prompt: {e}"));
+                            let _ = tx.send(Msg::Failed(e));
+                        });
                     }
                 }
                 self.confirm_stop();
@@ -3184,8 +3397,8 @@ impl Session {
             && self.changed.elapsed() >= STALLED
             && self.resting_since.is_some_and(|t| t.elapsed() >= STALLED);
         if self.hook == "busy" && stalled && self.screen_moved.elapsed() >= STALLED {
-            // said on its pane too, as its hook would have, so the next read does not say busy again
-            if !self.phone() { mux::tag(&self.pane(), "state", "done"); }
+            // said on its pane too, as its hook would have, so the next read does not say busy again, here or elsewhere
+            mux::tag(&self.pane(), "state", "done");
             self.hook = "done".into();
         }
         let pane_says = match mark {
@@ -3248,7 +3461,9 @@ impl Session {
                 self.awaiting = false;
                 self.why_no_reply();
             }
-            self.rested = !self.busy && !self.phone();
+            // (a first look at the screen alone can be of one half drawn)
+            let rests = !self.busy && !self.phone();
+            (self.rested, self.rest_unread) = (rests && self.hook_read, rests && !self.hook_read);
         }
     }
 
@@ -3273,6 +3488,7 @@ impl Session {
             return;
         }
         let parent = self.pane();
+        if crate::acts::held(&parent) { return self.retry = Some(Instant::now() + SOON); }
         let mut news: Vec<(String, String, String)> = std::mem::take(&mut self.sub_news).into_iter().filter(|(p, k, _)| sub::reported(p) != *k && mux::tagged(p, "parent") == parent).collect();
         // a question since answered in the sub's own chat (by you): said so, not asked again
         for (p, k, words) in &mut news {
@@ -4030,6 +4246,22 @@ mod tests {
     }
 
     #[test]
+    fn a_second_stop_is_not_said_to_have_failed_while_the_first_one_works() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        for (why, note) in [(crate::acts::STILL, crate::acts::STILL), ("The turn has ended", "Couldn't stop claude · The turn has ended")] {
+            let sent = Instant::now();
+            s.stopping = Some(sent);
+            s.take(Msg::InterruptFailed(0, sent, why.into()));
+            assert!(s.stopping.is_none());
+            assert_eq!(s.note, note);
+            // it has stopped: that it may still be at work is over, a reason stays
+            s.confirm_stop();
+            assert_eq!(s.note, if why == crate::acts::STILL { "Interrupted" } else { note });
+        }
+    }
+
+    #[test]
     fn a_late_stop_acknowledgement_cannot_clear_a_newer_turn() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
@@ -4105,6 +4337,129 @@ mod tests {
     fn a_question_from_another_machine_is_known_by_its_prompt() {
         let ask = |prompt: &str| InboxPreview { question: Some("Run ls?".into()), prompt: Some(prompt.into()), ..Default::default() }.detail(false).asks.unwrap();
         assert!(asks::same(&ask("p1"), &ask("p1")) && !asks::same(&ask("p1"), &ask("p2")));
+    }
+
+    #[test]
+    fn a_thread_just_begun_is_read_before_the_next_round() {
+        let pane = |id: &str, conv: &str, state: &str| mux::Pane { id: id.into(), agent: "claude".into(), conv: conv.into(), state: state.into(), cwd: "/shop".into(), ..Default::default() };
+        let (roots, known) = (HashSet::from(["/shop".to_owned()]), HashSet::from(["old"]));
+        let claude = readers::AGENTS.iter().position(|a| *a == "claude").unwrap();
+        // one look after another: did one begin or end, and is claude's reader to be asked
+        let looks = |all: &[Vec<mux::Pane>]| {
+            let mut begun = Begun::default();
+            all.iter().map(|panes| { let (others, ask) = begun.look(panes, &roots, &known); (others, ask == HashSet::from([(claude, "new".to_owned())])) }).last().unwrap()
+        };
+        let old = |state: &str| pane("%1", "old", state);
+        assert_eq!(looks(&[vec![old("busy")], vec![old("done")]]), (false, false), "what a known one does is no news here");
+        assert_eq!(looks(&[vec![old(""), pane("%2", "", "")], vec![pane("%2", "", ""), old("")]]), (false, false), "in another order");
+        assert_eq!(looks(&[vec![old("")], vec![old(""), pane("%2", "", "")]]), (true, false));
+        assert_eq!(looks(&[vec![old("")], vec![mux::Pane { alive: Some(false), ..old("") }]]), (true, false), "ended, its pane still there");
+        // not read yet: at work, or when it does something else
+        let new = |state: &str| pane("%2", "new", state);
+        assert_eq!(looks(&[vec![new("busy")], vec![new("busy")]]), (false, true));
+        assert_eq!(looks(&[vec![new("busy")], vec![new("done")]]), (false, true));
+        assert_eq!(looks(&[vec![new("done")], vec![new("done")]]), (false, false));
+        // nor one of a folder that isn't read, or on another machine: it would never come
+        for p in [mux::Pane { cwd: "/other".into(), ..new("busy") }, mux::Pane { machine: "box".into(), ..new("busy") }] { assert_eq!(looks(&[vec![p]]), (false, false)); }
+        // one that is never listed is given up after ten, and one beside it is still looked for
+        let mut begun = Begun::default();
+        let mut asks = |panes: &[mux::Pane]| { let ask = begun.look(panes, &roots, &known).1; begun.readers(ask) == HashSet::from([claude]) };
+        assert!((0..10).all(|_| asks(&[new("busy")])) && !asks(&[new("busy")]));
+        assert!(asks(&[new("busy"), pane("%3", "later", "busy")]) && !asks(&[new("busy")]));
+    }
+
+    /// `watch_with` for so long: when each round began and what its folders were read with, and each list.
+    fn watched(ms: u64, now: impl Fn(u64) -> Vec<mux::Pane> + Send + 'static, read: impl Fn(u64) -> Vec<Conversation> + Clone + Send + 'static) -> (Vec<(u64, usize)>, Vec<(u64, Vec<String>)>) {
+        let start = Instant::now();
+        let at = move || start.elapsed().as_millis() as u64;
+        let now = Arc::new(now);
+        let (rounds, mut lists) = (std::cell::RefCell::new(vec![]), vec![]);
+        let looks = now.clone();
+        // (a slow claude; the others have nothing. Each publish is a chance to end: a change comes at least with the next round)
+        watch_with(|| { rounds.borrow_mut().push((at(), now(at()).len())); (vec!["/shop".into()], ()) },
+            |(), all| { lists.push((at(), all.into_iter().map(|c| c.id).collect())); at() < ms },
+            move |agent, _| if agent == "claude" { read(at()) } else { vec![] }, move || Some(looks(at())));
+        (rounds.into_inner(), lists)
+    }
+
+    #[test]
+    fn many_changes_are_few_rounds_and_none_is_lost() {
+        let pane = |n: u64| mux::Pane { id: format!("%{n}"), agent: "claude".into(), cwd: "/shop".into(), ..Default::default() };
+        let (rounds, _) = watched(3300, move |at| (0..=(at / 100).min(30)).map(pane).collect(), |_| vec![]);
+        assert!(rounds.iter().filter(|(at, _)| *at < 3000).count() <= 8, "{rounds:?}");
+        assert_eq!(rounds.last().unwrap().1, 31, "{rounds:?}");
+    }
+
+    #[test]
+    fn a_reader_that_was_busy_as_a_thread_began_is_asked_once_more() {
+        let new = || mux::Pane { id: "%1".into(), agent: "claude".into(), conv: "new".into(), state: "done".into(), cwd: "/shop".into(), ..Default::default() };
+        let asked = Arc::new(Mutex::new(vec![]));
+        let heard = asked.clone();
+        // it takes 2 s each time, and brings what was there as it began
+        let read = move |at: u64| {
+            heard.lock().unwrap().push(at);
+            thread::sleep(Duration::from_secs(2));
+            if at < 700 { vec![] } else { vec![Conversation { agent: "claude", id: "new".into(), cwd: "/shop".into(), ..Default::default() }] }
+        };
+        let (_, lists) = watched(3900, move |at| if at < 700 { vec![] } else { vec![new()] }, read);
+        let listed = lists.iter().find(|(_, all)| all.contains(&"new".to_owned())).unwrap_or_else(|| panic!("{lists:?}")).0;
+        assert!(listed < 7000, "{listed} {lists:?}");
+        assert!(asked.lock().unwrap().len() <= 3, "{asked:?}");
+    }
+
+    #[test]
+    fn a_turn_from_elsewhere_too_short_to_be_seen_lets_what_waits_go() {
+        let asked = |n| Turn { n, kind: "asked".into(), ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "done".into(), String::new()));
+        s.take(Msg::Turns(0, vec![asked(1)]));
+        s.stopped = Some(Instant::now() - Duration::from_secs(3));
+        // its turn is read before the screen is without the banner
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        s.take(Msg::Turns(0, vec![asked(2)]));
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        assert!(s.stopped.is_some() && !s.rested);
+        s.see(WindowState::default());
+        assert!(s.stopped.is_none() && s.rested);
+        // seen at work, its end says it
+        s.rested = false;
+        s.take(Msg::Turns(0, vec![asked(3)]));
+        s.see(WindowState { working: true, ..Default::default() });
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        assert!(s.busy && !s.rested);
+    }
+
+    #[test]
+    fn what_found_the_agent_at_work_on_anothers_message_is_tried_again_soon() {
+        for (why, soon) in [(crate::acts::BUSY, true), ("mini is offline.", false)] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+            s.take(Msg::Unsent(0, 0, Held::Queued("next".to_string().into(), "next".into(), false), why.into()));
+            assert_eq!(s.queue.len(), 1, "it is first again");
+            assert_eq!(s.retry.is_some_and(|t| t <= Instant::now() + SOON), soon, "{why}");
+        }
+    }
+
+    #[test]
+    fn nothing_that_waits_goes_by_the_screen_alone_before_its_hooks_were_read() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        // opened on one at work, its screen caught half drawn
+        s.see(WindowState { working: true, ..Default::default() });
+        s.see(WindowState::default());
+        assert!(!s.busy && !s.rested);
+        s.take(Msg::Pane(0, "busy".into(), String::new()));
+        assert!(s.busy && !s.rested);
+        s.take(Msg::Pane(0, "done".into(), String::new()));
+        assert!(!s.busy && s.rested);
+        // one that did come to rest before they were read: what waits goes with them
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        s.see(WindowState { working: true, ..Default::default() });
+        s.see(WindowState::default());
+        s.take(Msg::Pane(0, "done".into(), String::new()));
+        assert!(s.rested);
     }
 
     #[test]

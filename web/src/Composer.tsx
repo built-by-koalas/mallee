@@ -1,0 +1,147 @@
+import type { ComponentChildren, ComponentProps } from "preact";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { mayWrite, type Box, type Desk } from "./desk.ts";
+import { Icon, Logo } from "./Marks.tsx";
+import { modeOf } from "./modes.ts";
+import type { Open } from "./world.ts";
+
+/** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
+export function Field(props: { text: string; label: string; hint: string; rows?: number; still?: boolean; focus?: boolean; onType: (text: string) => void; onEnter: (alt: boolean) => void }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const e = field.current;
+    const around = e?.parentElement;
+    if (!e || !around) return;
+    // What is around it keeps its height meanwhile: the thread above would be taller for that moment, and be scrolled.
+    around.style.height = `${around.offsetHeight}px`;
+    e.style.height = "auto";
+    e.style.height = `${e.scrollHeight}px`;
+    around.style.height = "";
+  }, [props.text]);
+  useLayoutEffect(() => {
+    if (props.focus) field.current?.focus();
+  }, []);
+  return (
+    <textarea
+      ref={field}
+      rows={props.rows ?? 1}
+      value={props.text}
+      readOnly={props.still}
+      aria-label={props.label}
+      placeholder={props.hint}
+      onInput={(e) => props.onType(e.currentTarget.value)}
+      onKeyDown={(e) => {
+        // While a word is put together from several keys Enter only ends it (Safari says so by 229 alone), and a finger's keyboard has no Shift+Enter.
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || e.repeat || matchMedia("(pointer: coarse)").matches) return;
+        e.preventDefault();
+        props.onEnter(e.altKey);
+      }}
+    />
+  );
+}
+
+/** Stop and Send take each other's place: a press meant for the one must not land on the other that has just come. */
+function Fresh({ onPress, since, ...of }: { onPress: () => void; /** when they last did */ since: number } & Omit<ComponentProps<"button">, "onClick">) {
+  return <button {...of} onClick={() => performance.now() - since > 500 && onPress()} />;
+}
+
+const TAKING = "Taking it back. It may still be sent until Mallee answers.";
+const OFF = "Not taken back: not connected. It may still be sent.";
+
+export function Composer({ open, box, desk, up, name }: { open: Open; box: Box; desk: Desk; up: boolean; name: string }) {
+  const { state, thread } = open;
+  const works = state?.busy === true;
+  const turned = useRef({ works, at: -Infinity });
+  if (turned.current.works !== works) turned.current = { works, at: performance.now() };
+  // A second click of the one that sent must not stop what it began: Stop looks at that press alone, for it is wanted at once.
+  const sent = useRef(-Infinity);
+  // The button that had the keyboard is gone, or can't be pressed any more: it goes on in the box. A finger's keyboard
+  // would only cover the page.
+  const dock = useRef<HTMLDivElement>(null);
+  const had = useRef<Element | undefined>(undefined);
+  useEffect(() => {
+    // (pressed elsewhere, also on nothing that takes the focus: the person has gone on)
+    const aside = (e: PointerEvent): void => {
+      if (e.target instanceof Node && !dock.current?.contains(e.target)) had.current = undefined;
+    };
+    addEventListener("pointerdown", aside);
+    return () => removeEventListener("pointerdown", aside);
+  }, []);
+  useLayoutEffect(() => {
+    const e = had.current;
+    if (!e || (e.isConnected && !e.matches(":disabled"))) return;
+    had.current = undefined;
+    const now = document.activeElement;
+    if ((now === document.body || now === e) && !matchMedia("(pointer: coarse)").matches) dock.current?.querySelector("textarea")?.focus();
+  });
+  const typed = box.text.trim() !== "";
+  const may = up && mayWrite(open);
+  const send = (): void => void (may && desk.send(open));
+  const wait = (): void => void (up && works && state.target && desk.wait(open));
+  const hint =
+    state?.asks ? "Answer the question first"
+    : state?.sign_in ? `Sign in to ${name} first`
+    : works ? `Tell ${name} more…`
+    : name === "koala" ? "Ask koala…"
+    : `Tell ${name} what to do next…`;
+  const says =
+    !up ? "Not connected. Your words are kept."
+    : !typed ? undefined
+    : state?.asks ? "Kept here until you’ve answered."
+    : works ? "Enter sends now, Option or Alt+Enter when it is done"
+    : "Enter sends, Shift+Enter starts a new line";
+  const mode = state && modeOf(state.agent, state.mode);
+  const next = box.queue[0];
+  const takes = (id: string): boolean => box.takes.some((t) => t.id === id && !t.off);
+  const off = (id: string): boolean => box.takes.some((t) => t.id === id && t.off);
+  return (
+    <div
+      class="dock"
+      ref={dock}
+      onFocusIn={(e) => { had.current = e.target instanceof Element ? e.target : undefined; }}
+      onFocusOut={({ relatedTarget }) => {
+        // (left for somewhere else, not taken away)
+        if (relatedTarget instanceof Node && !dock.current?.contains(relatedTarget)) had.current = undefined;
+      }}
+    >
+      {box.error !== undefined && <p class="note bad" role="alert">{box.error}</p>}
+      <div role="status">
+        {box.takes.some((t) => !t.off) && <span class="hidden"><span class="late">{TAKING}</span></span>}
+        {box.takes.some((t) => t.off) && <span class="hidden">{OFF}</span>}
+        {box.told !== undefined && <p class="note told">{box.told} <button class="tic" aria-label="Close this" title="Close this" onClick={() => desk.seen(thread)}><Icon of="close" /></button></p>}
+      </div>
+      {box.queue.length > 0 && (
+        <ul class="queue" aria-label="Waiting to be sent">
+          {box.queue.map((w) => (
+            <li key={w.id}>
+              <Icon of="stack" />
+              <span class="cut" title={w.text}>{w.text}</span>
+              {takes(w.id) ? <span class="why late">{w.held === undefined ? TAKING : `Taking it back. ${w.held}`}</span> : off(w.id) && w.held === undefined ? <span class="why">{OFF}</span> : <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? (box.holds ?? (state?.interrupted ? "Stopped: it waits until you send something" : "Waits for you")) : "Waits for the one before")}</span>}
+              {w === next && w.held === undefined && !works && !takes(w.id) && <button class="b" disabled={!may || !state?.target} onClick={() => void desk.next(open)}>Send now</button>}
+              <button class="tic" aria-label="Take it back into the message box" title="Take it back" disabled={takes(w.id)} onClick={() => void desk.takeBack(thread, w.id)}><Icon of="close" /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div class="box">
+        <Field text={box.text} label={`Message to ${name}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (alt && works ? wait() : send())} />
+        <div class="under">
+          {state && <Runs agent={state.agent} model={state.model} />}
+          {mode && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
+          <span class="hint" role={up ? undefined : "status"}>{says}</span>
+          {works && typed && <button class="b" disabled={!up || !state.target} onClick={wait}>Send when done</button>}
+          {works && typed && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}
+          {works ? (
+            <Fresh key="stop" since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onPress={() => void desk.stop(open)}><i /></Fresh>
+          ) : (
+            <Fresh key="send" since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} aria-label="Send" title="Send" onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const Runs = ({ agent, model }: { agent: string; model: string }): ComponentChildren => (
+  <span class="runs"><Logo agent={agent} /> {[agent, model].filter(Boolean).join(" · ")}</span>
+);

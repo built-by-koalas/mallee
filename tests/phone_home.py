@@ -147,7 +147,8 @@ while words := todo.pop() if todo else sys.stdin.readline():
         if what != "clip": write("assistant", [dict(type="tool_use", id="t2", **call)])
         previous = termios.tcgetattr(0)
         tty.setcbreak(0)
-        shown = " Edit file\n src/a.rs\n\n Do you want to make this edit to a.rs?" + OPTIONS if what == "edit" else box(command + ("…" if what == "clip" else ""))
+        # (without the edge above it, it would be a box taller than its window)
+        shown = "─" * 120 + "\n Edit file\n src/a.rs\n\n Do you want to make this edit to a.rs?" + OPTIONS if what == "edit" else box(command + ("…" if what == "clip" else ""))
         for turn in range(2 if what == "again" else 1):
             tag("permission", words + str(turn))
             tag("state", "asks")
@@ -642,6 +643,14 @@ def thread_part(home, repo, box, phone, panes):
     assert "through" in phone.ask("say", text="Leave it as it is", **here).get("result", {}), phone.events[-1]
     phone.turn("Reply to Leave it as it is")
     assert said(home, asker).count("Leave it as it is") == 1
+    # an edit that fits its window gets its yes from here, whatever one taller than it may have
+    asks = asked("edit", lambda a: a["whole"])
+    assert phone.ask("answer", question=asks, n=[asks["once"]], **here).get("result") is True, phone.events[-1]
+    keys += b"1"
+    phone.turn("Reply to ask edit")
+    wait_for(lambda: "? for shortcuts" in mux(home, "capture-pane", "-pt", asker) and mux(home, "display", "-pt", asker, "#{@mallee_state}").strip() == "done", "it did not come to rest")
+    phone.home(lambda h: next(t for t in h["threads"] if t["thread"] == shop["thread"])["state"] == "idle")
+    settled(keys)
     asks = asked("edit")
     assert phone.ask("answer", question=asks, n=[4], **here).get("result") is True, phone.events[-1]
     keys += b"4"
@@ -898,7 +907,13 @@ def paste_part(home, repo, phone):
     wait_for(lambda: "Whose plums?" not in mux(home, "capture-pane", "-pt", pane), "the other one is still drawn")
     # the next list has it in its thread again
     phone.state(lambda r: r.get("thread") == thread and r["target"] == target and r["busy"])
-    assert phone.ask("interrupt", **here).get("result") is True, phone.events[-1]
+    stopped = phone.ask("interrupt", **here)
+    if "error" in stopped:
+        # soon after the first one's Stop: said so, no key goes, and pressed again it is stopped
+        assert "Stop was pressed there a moment ago" in stopped["error"] and len(keys.read_text().splitlines()) == 2, (stopped, keys.read_text())
+        time.sleep(3)
+        stopped = phone.ask("interrupt", **here)
+    assert stopped.get("result") is True, stopped
     phone.state(lambda r: r.get("thread") == thread and not r["busy"] and not r["stopping"])
     assert [json.loads(l) for l in keys.read_text().splitlines()] == ["\x1b"] * 4 and len(said(pane)) == 9, keys.read_text()
     # words already in the box: nothing is entered, whoever sends

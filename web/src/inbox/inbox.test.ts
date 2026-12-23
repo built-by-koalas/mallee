@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Row } from "../wire.ts";
+import { groupInbox, inboxAgo, inboxHeadline, inboxMeta } from "./inbox.ts";
+
+const NOW = 1_766_400_000_000;
+const ago = (minutes: number): number => NOW / 1000 - minutes * 60;
+
+const row = (thread: string, more: Partial<Row> = {}): Row => ({
+  thread,
+  name: "",
+  machine: "laptop",
+  project: "shop",
+  worktree: "",
+  branch: "",
+  agent: "claude",
+  model: "",
+  effort: "",
+  title: thread,
+  state: "idle",
+  doing: "",
+  active: ago(10),
+  koala: false,
+  current: false,
+  live: true,
+  helpers: 0,
+  ...more,
+});
+
+test("groups waiting, failed and unread threads newest first", () => {
+  const rows = [
+    row("idle", { state: "idle" }),
+    row("work", { state: "working" }),
+    row("ask-old", { state: "asks", since: ago(12) }),
+    row("ask-new", { state: "asks", since: ago(2) }),
+    row("fail", { state: "failed", active: ago(40) }),
+    row("done-old", { state: "unread", active: ago(30) }),
+    row("done-new", { state: "unread", active: ago(5) }),
+    row("helper-ask", { parent: "idle", name: "till-tests", state: "asks", since: ago(1) }),
+  ];
+  const got = groupInbox(rows);
+  assert.deepEqual(got.waiting.map((r) => r.thread), ["helper-ask", "ask-new", "ask-old"]);
+  assert.deepEqual(got.failed.map((r) => r.thread), ["fail"]);
+  assert.deepEqual(got.unread.map((r) => r.thread), ["done-new", "done-old"]);
+});
+
+test("headlines fall back cleanly when text is empty", () => {
+  assert.equal(inboxHeadline(row("a", { state: "asks", asks: "May it run npm test?" })), "May it run npm test?");
+  assert.equal(inboxHeadline(row("b", { state: "asks", asks: "  " })), "Waiting for your answer");
+  assert.equal(inboxHeadline(row("c", { state: "failed", doing: "" })), "Ended before it was done.");
+  assert.equal(inboxHeadline(row("d", { state: "unread", doing: "Fixed the till rounding." })), "Fixed the till rounding.");
+  assert.equal(inboxHeadline(row("e", { state: "unread", doing: "" })), "Done. Have a look at the changes.");
+});
+
+test("meta names helpers under their parent and omits empty project for koala", () => {
+  const parent = row("k", { koala: true, project: "", title: "koala" });
+  const helper = row("h", { parent: "k", name: "till-tests", agent: "codex", project: "shop", state: "asks" });
+  assert.equal(inboxMeta(parent, [parent, helper]), "koala \u00b7 claude");
+  assert.equal(inboxMeta(helper, [parent, helper]), "koala \u203a till-tests \u00b7 codex \u00b7 shop");
+});
+
+test("elapsed time formats now, minutes, hours and days", () => {
+  assert.equal(inboxAgo(row("a", { active: ago(0.5) }), NOW), "now");
+  assert.equal(inboxAgo(row("b", { since: ago(6) }), NOW), "6 min");
+  assert.equal(inboxAgo(row("c", { active: ago(180) }), NOW), "3 h");
+  assert.equal(inboxAgo(row("d", { active: ago(60 * 48) }), NOW), "2 d");
+  assert.equal(inboxAgo(row("e", { active: 0 }), NOW), "");
+});
+
+test("muted threads only appear in Inbox for a question", () => {
+  const got = groupInbox([
+    row("m-ask", { state: "asks", muted: true }),
+    row("m-fail", { state: "failed", muted: true }),
+    row("m-unread", { state: "unread", muted: true }),
+  ]);
+  assert.deepEqual(got.waiting.map((r) => r.thread), ["m-ask"]);
+  assert.deepEqual(got.failed, []);
+  assert.deepEqual(got.unread, []);
+});

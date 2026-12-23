@@ -1,0 +1,506 @@
+/* First-start page and folder chooser. Matches /tmp/mac-design/web/mallee.css using theme.css values. */
+.ws-doc {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-gutter: stable;
+}
+
+.ws-doc:focus-visible {
+  outline: none;
+}
+
+.ws-col {
+  width: min(720px, 100% - 120px);
+  margin: 0 auto;
+  padding: 80px 0 32px;
+  position: relative;
+}
+
+.ws-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* 34 px pixel koala from the approved sprite strip already bundled in web/dist (dark above light, 90 frames × 50 ms = 4.5 s, then 13.5 s rest). */
+.ws-koala {
+  display: block;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  background: url("../../../desktop/icons/koala-small-idle.png") 0 0 / auto 68px;
+  image-rendering: pixelated;
+  animation: ws-idle 18s infinite;
+}
+
+@keyframes ws-idle {
+  0% {
+    background-position-x: 0;
+    animation-timing-function: steps(90, end);
+  }
+  25%,
+  100% {
+    background-position-x: -3060px;
+  }
+}
+
+[data-theme="light"] .ws-koala {
+  background-position-y: -34px;
+}
+
+.ws-col h2 {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  margin: 16px 0 6px;
+  color: var(--t1);
+  text-wrap: balance;
+}
+
+.ws-lead {
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--t2);
+  max-width: 560px;
+  text-wrap: pretty;
+}
+
+/* Steps list */
+.ws-do {
+  margin-top: 28px;
+  max-width: 620px;
+  border-top: 1px solid var(--line);
+}
+
+.ws-do > li {
+  display: flex;
+  gap: 14px;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--line);
+  align-items: center;
+}
+
+.ws-do > li.ws-subrow {
+  padding: 0 0 8px;
+  display: block;
+}
+
+.ws-no {
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  font: 600 12px/22px var(--sans);
+  text-align: center;
+  flex: none;
+  background: var(--tint-s);
+  color: var(--t1);
+  align-self: flex-start;
+}
+
+.ws-no.ok {
+  color: var(--tint-t);
+}
+
+.ws-do li.ws-later {
+  color: var(--t3);
+}
+
+.ws-do li.ws-later .ws-no {
+  background: var(--sel);
+  color: var(--t3);
+}
+
+.ws-do h3 {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 500;
+  color: inherit;
+}
+
+.ws-do p {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--t2);
+  text-wrap: pretty;
+}
+
+.ws-do li.ws-later p {
+  color: inherit;
+}
+
+.ws-acts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+/* Agent install and sign-in rows */
+.ws-pick {
+  max-width: 620px;
+  margin: 10px 0 0 36px;
+}
+
+.ws-pick li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--line);
+  color: var(--t1);
+}
+
+.ws-pick li:last-child {
+  border-bottom: 0;
+}
+
+.ws-pick strong {
+  font-weight: 500;
+}
+
+.ws-pick small {
+  font-size: 13px;
+  color: var(--t3);
+}
+
+.ws-pick a.ws-ext {
+  white-space: nowrap;
+  color: var(--tint-t);
+  font-weight: 500;
+}
+
+.ws-pick a.ws-ext:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ws-pick code {
+  font: 12.5px/20px var(--mono);
+  background: var(--code);
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--t1);
+}
+
+/* Buttons */
+.ws-b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: var(--sel);
+  color: var(--t1);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ws-b:hover {
+  filter: brightness(1.08);
+}
+
+.ws-b:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
+}
+
+.ws-b.pri {
+  background: var(--pri);
+  color: var(--on-pri);
+  font-weight: 600;
+}
+
+.ws-b.pri .icon {
+  stroke: currentColor;
+}
+
+.ws-dlg li button.ws-link {
+  width: auto;
+  height: auto;
+  padding: 2px 6px;
+  color: var(--tint-t);
+  font-weight: 500;
+  border-radius: 4px;
+  flex: none;
+}
+
+.ws-dlg li button.ws-link:hover {
+  background: var(--hov);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ws-fail-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.ws-b.quiet {
+  background: none;
+  color: var(--t2);
+}
+
+.ws-b.quiet:hover {
+  background: var(--hov);
+  filter: none;
+}
+
+.ws-b[aria-disabled="true"] {
+  background: var(--sel);
+  color: var(--t3);
+  cursor: default;
+  filter: none;
+}
+
+/* Folder chooser dialog */
+.ws-dlg {
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  background: var(--pop);
+  color: var(--t1);
+  padding: 0;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  box-shadow: 0 24px 70px rgb(0 0 0 / 40%);
+}
+
+.ws-dlg[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ws-dlg::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.ws-dlg h2 {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  padding: 16px 18px 2px;
+}
+
+.ws-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 10px 18px;
+  color: var(--t2);
+}
+
+.ws-path button {
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--t2);
+  cursor: pointer;
+}
+
+.ws-path button:hover {
+  background: var(--hov);
+  color: var(--t1);
+}
+
+.ws-path button:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: 2px;
+}
+
+.ws-path button.ws-up {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: -6px;
+}
+
+.ws-tag {
+  font-size: 12px;
+  color: var(--t3);
+  flex: none;
+}
+
+.ws-dlg ul {
+  border-block: 1px solid var(--line);
+  flex: 1 1 auto;
+  min-height: 96px;
+  max-height: 264px;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.ws-dlg li {
+  display: flex;
+  align-items: center;
+}
+
+.ws-dlg li button {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  height: 36px;
+  padding: 0 18px;
+  text-align: left;
+  color: var(--t1);
+  cursor: pointer;
+}
+
+.ws-dlg li button:hover {
+  background: var(--hov);
+}
+
+.ws-dlg li button[aria-pressed="true"] {
+  background: var(--sel);
+}
+
+.ws-dlg li button:focus-visible {
+  outline: 2px solid var(--tint);
+  outline-offset: -2px;
+}
+
+.ws-dlg li button.ws-in {
+  width: 44px;
+  padding: 0;
+  justify-content: center;
+  flex: none;
+}
+
+.ws-dlg li.ws-empty-row {
+  padding: 14px 18px;
+  font-size: 13px;
+  color: var(--t2);
+}
+
+.ws-err {
+  color: var(--delt);
+  padding: 9px 18px 0;
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.ws-note {
+  color: var(--t2);
+  padding: 9px 18px 0;
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.ws-up .icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ws-dlg footer {
+  display: flex;
+  gap: 8px;
+  padding: 12px 14px;
+  align-items: center;
+}
+
+.ws-dlg footer .ws-cut {
+  color: var(--t2);
+  font-size: 13px;
+}
+
+/* Loading rows: invisible for 150 ms, then still (no shimmer) */
+.ws-late {
+  animation: ws-late 0.01s 0.15s both;
+}
+
+.ws-sk-wrap {
+  padding: 12px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: ws-late 0.01s 0.15s both;
+}
+
+.ws-sk {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--line2);
+}
+
+.ws-sk.w1 { width: 58%; }
+.ws-sk.w2 { width: 74%; }
+.ws-sk.w3 { width: 49%; }
+.ws-sk.w4 { width: 66%; }
+
+@keyframes ws-late {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Subtle, fast motion; instant under reduced motion */
+@media (prefers-reduced-motion: no-preference) {
+  .ws-b {
+    transition: transform 0.1s cubic-bezier(0.23, 1, 0.32, 1), background-color 0.1s ease;
+  }
+  .ws-b:not([aria-disabled="true"]):active {
+    transform: scale(0.97);
+  }
+  .ws-dlg[open] {
+    animation: ws-pop 0.2s cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  @keyframes ws-pop {
+    from { opacity: 0; transform: scale(0.97); }
+    to { opacity: 1; transform: scale(1); }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-koala {
+    animation: none;
+  }
+  .ws-late,
+  .ws-sk-wrap {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* Phone width */
+@media (max-width: 720px) {
+  .ws-col {
+    width: auto;
+    margin: 0 16px;
+    padding: 28px 0 32px;
+  }
+  .ws-do > li {
+    flex-wrap: wrap;
+  }
+  .ws-do > li > .ws-grow {
+    flex: 1 1 70%;
+  }
+  .ws-do .ws-acts {
+    width: 100%;
+    padding-left: 36px;
+  }
+  .ws-pick {
+    margin-left: 0;
+  }
+  .ws-pick li {
+    padding: 8px 0;
+    flex-wrap: wrap;
+  }
+  .ws-b {
+    min-height: 44px;
+    padding: 0 16px;
+  }
+  .ws-dlg li button {
+    height: 46px;
+  }
+}

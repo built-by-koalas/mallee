@@ -20,6 +20,7 @@ pub const OWN: &[(&str, &str, bool, &str)] = &[
     ("inbox", "agents needing attention first", true, "ctrl-l"),
     ("layout", "customize Canvas, Chat and the window", true, "ctrl-z ,"),
     ("mallee-hooks", "check agent hooks and automatic installation", true, ""),
+    ("web", "this thread in the browser; /web stop closes it there, for every mallee window", true, "ctrl-z k"),
     ("links", "open a file or review mentioned in this thread", true, ""),
     ("koala", "back to koala, who runs your agents", true, ""),
     ("projects", "browse projects and open a folder", true, "ctrl-z p"),
@@ -41,6 +42,19 @@ pub const OWN: &[(&str, &str, bool, &str)] = &[
     ("quit", "leave mallee; the agent keeps running (/stop ends it too)", true, "ctrl-c ctrl-c"),
     ("stop", "end the agent and its subs, and leave mallee (mallee stop: every agent here)", true, ""),
 ];
+
+/// What main.rs's `place_command` does.
+pub const PLACE_COMMANDS: [&str; 7] = ["places", "go", "dash", "remove", "all", "next", "auto"];
+
+/// The other first words that main.rs takes itself. One that is added there belongs here or in the two above: the browser
+/// sends none of them to an agent, whose own /exit would end it.
+const ALSO: [&str; 9] = ["agent", "switch", "native", "split", "continue", "new", "exit", "q", "h"];
+
+/// Whether the first word is a command the terminal does itself, also where an agent has one of that name.
+pub fn of_mallee(text: &str) -> bool {
+    text.split_whitespace().next().and_then(|word| word.strip_prefix('/'))
+        .is_some_and(|name| OWN.iter().any(|own| own.0 == name) || PLACE_COMMANDS.contains(&name) || ALSO.contains(&name))
+}
 
 /// How an agent starts over: its own word for a new conversation.
 pub fn clear_word(agent: &str) -> &'static str {
@@ -320,6 +334,18 @@ pub fn files(input: &str, all: &[String]) -> Vec<Item> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_command_the_terminal_takes_itself_is_known_as_mallees() {
+        let (_, submit) = include_str!("main.rs").split_once("text.strip_prefix('/').filter(|_| command)").unwrap();
+        let (submit, _) = submit.split_once("// Anything else is the agent's own command.").unwrap();
+        // the first word of each `["quit" | "q" | "exit", ..]` there
+        let taken: Vec<&str> = submit.split("[\"").skip(1).flat_map(|arm| arm.split([',', ']']).next().unwrap().split('"').step_by(2)).collect();
+        assert!(taken.len() > 40 && ["exit", "new", "web", "continue"].iter().all(|name| taken.contains(name)), "{taken:?}");
+        // (/width full)
+        for name in taken.into_iter().filter(|name| *name != "full") { assert!(of_mallee(&format!("/{name}")), "{name}: in OWN, or in ALSO"); }
+        for name in mallee_first("").iter().map(|item| item.label.clone()) { assert!(of_mallee(&name), "{name}"); }
+    }
+
     #[test]
     fn a_mention_continues_through_spaces_and_unicode() {
         let all = ["docs/release notes/研究.md".to_string()];

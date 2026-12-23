@@ -1,0 +1,64 @@
+// Small signs: icons, an agent's logo, the koala, and the one glyph a thread's state is.
+import agy from "../../src/icons/agy.png";
+import claude from "../../src/icons/claude.png";
+import codex from "../../src/icons/codex.png";
+import grok from "../../src/icons/grok.png";
+import opencode from "../../src/icons/opencode.png";
+import pi from "../../src/icons/pi.png";
+import { createContext } from "preact";
+import { useContext } from "preact/hooks";
+import type { AgentName, RowState } from "./wire.ts";
+
+const PATHS = {
+  folder: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
+  right: "M9.5 6l6 6-6 6",
+  back: "M14.5 6l-6 6 6 6",
+  plus: "M12 5v14M5 12h14",
+  send: "M12 20V4m-7 7 7-7 7 7",
+  close: "M6 6l12 12M18 6L6 18",
+  inbox: "M4 13.5l2.2-7.2A2 2 0 0 1 8.1 5h7.8a2 2 0 0 1 1.9 1.3L20 13.5V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18zM4 13.5h4.5l1 2h5l1-2H20",
+  stack: "M12 4l8.5 4.5L12 13 3.5 8.5zM3.5 12.5L12 17l8.5-4.5M3.5 16.5L12 21l8.5-4.5",
+  sidebar: "M6 4.5h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-9a3 3 0 0 1 3-3zM9.5 4.5v15",
+  sun: "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7",
+  person: "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM4.5 20.5c1-4 4-5.5 7.5-5.5s6.5 1.5 7.5 5.5",
+  laptop: "M5.5 5.5h13a1 1 0 0 1 1 1V16h-15V6.5a1 1 0 0 1 1-1zM2.5 18.5h19",
+} as const;
+
+export function Icon({ of }: { of: keyof typeof PATHS }) {
+  return (
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d={PATHS[of]} />
+    </svg>
+  );
+}
+
+const LOGOS: Record<string, string> = { agy, claude, codex, grok, opencode, pi };
+/** Too pale for a light ground. */
+const PALE = new Set(["grok", "opencode", "pi"]);
+
+export function Logo({ agent }: { agent: AgentName }) {
+  const src = LOGOS[agent];
+  return src ? <img class={PALE.has(agent) ? "logo pale" : "logo"} src={src} alt="" /> : <span class="logo" />;
+}
+
+export function Koala({ thinks }: { thinks: boolean }) {
+  const live = useContext(Live);
+  return <span class={thinks && live ? "koala thinks" : "koala"} aria-hidden="true" />;
+}
+
+const STATES: Record<RowState, { sign: string; says: string } | undefined> = {
+  asks: { sign: "◆", says: "waits for you" },
+  working: { sign: "●", says: "working" },
+  unread: { sign: "✓", says: "done, not looked at yet" },
+  failed: { sign: "✕", says: "failed" },
+  idle: undefined,
+};
+
+/** Whether what is shown is so now: without a connection an agent was working, as far as anybody knows. */
+export const Live = createContext(true);
+
+export function Glyph({ state }: { state: RowState }) {
+  const live = useContext(Live);
+  const is = !live && state === "working" ? { sign: "○", says: "was working" } : STATES[state];
+  return is ? <span class={`glyph ${state}`} role="img" aria-label={is.says} title={is.says}>{is.sign}</span> : <span class="glyph" />;
+}

@@ -84,6 +84,11 @@ def stopped(*_):
 signal.signal(signal.SIGINT, stopped)
 print("──────────\n❯ \n──────────\n? for shortcuts", flush=True)
 for words in sys.stdin:
+    if words.strip() == "fixture":
+        # the sub's task is typed to it: taken without a word, as a reply would be told to the desktop's koala.
+        # (Its tmux is the probe below: a pane starts with the PATH of who asked for it)
+        print("──────────\n❯ \n──────────\n? for shortcuts", flush=True)
+        continue
     with (home / (cid + ".input")).open("a") as log:
         print(words.strip(), file=log)
     with (dir / (cid + ".jsonl")).open("a") as out:
@@ -206,15 +211,24 @@ fi
             second.close()
         with (config / "locks" / ("input-" + pane.encode().hex())).open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            assert "error" in phone.request("say", text="racing input", prompt=True)
+            racing = phone.request("say", text="racing input", prompt=True)
         mux("set", "-p", "-t", pane, "@mallee_session", "changed")
-        assert "error" in phone.request("say", text="wrong session", prompt=True)
+        wrong = phone.request("say", text="wrong session", prompt=True)
         mux("set", "-p", "-t", pane, "@mallee_session", old)
-        assert "error" in phone.request("hand", agent="codex")
-        assert "error" in phone.request("say", text="escape\x1b", prompt=True)
+        hand = phone.request("hand", agent="codex")
+        escape = phone.request("say", text="escape\x1b", prompt=True)
+        print("Refused", racing, wrong, hand, escape)
+        assert all("error" in r for r in (racing, wrong, hand, escape))
         assert (home / (old + ".input")).read_text() == "desktop\n"
         print("PASS  second phone, overlapping input, changed conversation, handoff and control keys refused")
-        assert phone.request("say", text="phone", prompt=True).get("result") is True
+        said = phone.request("say", text="phone", prompt=True)
+        print("Said from the phone", said)
+        # The desktop's own message is some seconds old at most: until 3 are over nothing goes there from another mallee.
+        if "Another message has just gone there." in said.get("error", ""):
+            assert said["code"] == "busy" and (home / (old + ".input")).read_text() == "desktop\n"
+            time.sleep(3)
+            said = phone.request("say", text="phone", prompt=True)
+        assert said.get("result") is True, said
         phone.until(lambda r: r.get("turn", {}).get("text") == "Reply to phone")
         desktop.expect("Reply to phone")
     finally:
@@ -230,6 +244,7 @@ fi
     try:
         host = phone.hello.pop("host")
         assert host and host != "this computer"
+        assert phone.hello.pop("version")
         assert phone.hello == {"connect": 1, "koala": 1, "sessions": True, "home": 1}
 
         def event(name):
@@ -417,9 +432,21 @@ fi
 
         multi, toggled = respond("multi", [1, 2])
         repeated, pressed = respond("repeated", [1])
-        assert multi.get("result") and toggled == b"2\n" and "error" in repeated and pressed == b"1", (
+        # its 1 was taken: the hook names another request already, in the same words and the same box
+        assert multi.get("result") and toggled == b"2\n" and repeated.get("result") is True and pressed == b"1", (
             multi, toggled, repeated, pressed)
-        print("PASS  multi-select submits under one lock, no delayed Enter into an identical replacement prompt")
+        # That one can't be told from the one answered: it is shown, and takes no key from here.
+        end = time.monotonic() + 8
+        while time.monotonic() < end:
+            now = phone.request("state")["result"]
+            if now["asks"] and now["asks"]["request"] == now["asks"]["prompt"]: break
+            time.sleep(.1)
+        second = phone.request("answer", target=now["target"], question=now["asks"], n=[1])
+        time.sleep(.5)
+        pressed = (home / (now["target"]["conv"] + ".keys")).read_bytes()
+        print("The same asked again", second, pressed)
+        assert "hasn't taken your answer yet" in second.get("error", "") and pressed == b"1", (now, second, pressed)
+        print("PASS  multi-select submits under one lock, no delayed Enter into an identical replacement prompt, and no second answer")
 
         # A letter shortcut isn't proof that the resulting field still belongs to this question.
         cmd = r"""stty -icanon -echo; printf '  ┃  Which color?\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy     Enter:submit\n'; cat > "$HOME/grok.input" """
@@ -437,17 +464,20 @@ fi
         print("PASS  no text delivered to an unverifiable write-in field")
 
         # opencode fades its tab bar as it asks: only the redraw counter names its question, and one that rested is told
+        # A tmux before 3.8 doesn't count them: no request, however long it rests.
+        counts = mux("display", "-pt", live["pane"], "#{pane_output_generation}")
         for name, redraws in [("fades", 6), ("spins", 10**6)]:
             pane = extra(space, name, r"""stty -icanon -echo; i=0
 printf '\033[2J\033[H tab\n  ┃  Questions\n  ┃\n  ┃  Which plum?\n  ┃\n  ┃  1. Red\n  ┃     The red one.\n  ┃  2. Blue\n  ┃     The blue one.\n  ┃  3. Type your own answer\n  ┃\n  ┃  ↑↓ select  enter submit  esc dismiss\n  ┃\n'
 (while [ $i -lt %d ]; do printf '\0337\033[H\033[48;5;%%dm tab\033[0m\0338' $((232 + i %% 9)); i=$((i+1)); sleep .1; done) &
-cat > "$HOME/%s.input" """ % (redraws, name))
+dd bs=1 count=1 of="$HOME/%s.input" 2>/dev/null
+printf '\033[2J\033[H  ┃\n  ┃  Build\n  ╹▀▀▀▀▀▀▀▀\n'; cat >> "$HOME/%s.input" """ % (redraws, name, name))
             mux("set", "-p", "-t", pane, "@mallee_agent", "opencode")
             mux("set", "-pu", "-t", pane, "@mallee_session")
             target = dict(agent="opencode", pane=pane, pid=int(mux("display", "-pt", pane, "#{pane_pid}")), conv="")
             assert phone.request("select", target=target).get("result") is True
             mine = lambda r: r.get("event") == "state" and r.get("target") == target and r.get("asks")
-            if name == "spins":
+            if name == "spins" or not counts:
                 end = time.monotonic() + 2
                 while time.monotonic() < end:
                     q = phone.request("state")["result"]["asks"]
@@ -466,8 +496,12 @@ cat > "$HOME/%s.input" """ % (redraws, name))
             end = time.monotonic() + 3
             while q["prompt"] != q["request"] and time.monotonic() < end: q = phone.request("state")["result"]["asks"]
             assert q["request"] == again["request"]
+            # (its number is the answer, and its box goes: an Enter after it would be the next question's)
             assert phone.request("answer", target=target, question=q, n=[1]).get("result") is True, phone.events[-1]
-        print("PASS  a question still being drawn has no request, and the one told after is the one answered")
+            time.sleep(.5)
+            assert (home / "fades.input").read_bytes() == b"1"
+        print("PASS  a question still being drawn has no request, and the one told after is the one answered" if counts else
+              "PASS  a question that nothing names has no request on a tmux that doesn't count redraws")
 
         def interrupted(name, line, agent="codex"):
             banner = "■ Conversation interrupted - tell the model what to do differently." if agent == "codex" else "⎿ Interrupted · What should Claude do instead?"

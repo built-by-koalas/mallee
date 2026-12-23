@@ -1,0 +1,280 @@
+import type { JSX } from "preact";
+import { useCallback, useEffect, useState } from "preact/hooks";
+import type { Turn } from "../wire.ts";
+import { tokens, type Token } from "./code.ts";
+import { patchRows, totals } from "./patch.ts";
+import "./cards.css";
+
+const DIFF_PREVIEW = 24;
+const TERM_PREVIEW = 8;
+
+export const extOf = (path: string): string => {
+  const base = path.split("/").at(-1) ?? path;
+  const dot = base.lastIndexOf(".");
+  return dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
+};
+
+const splitLines = (text: string): string[] => {
+  if (text === "") return [];
+  return text.replace(/\r?\n$/, "").split(/\r?\n/);
+};
+
+const tokenClass = (token: Token): string | undefined => {
+  switch (token) {
+    case "keyword":
+      return "mc-kw";
+    case "string":
+      return "mc-str";
+    case "call":
+      return "mc-call";
+    case "comment":
+      return "mc-cmt";
+    case "plain":
+      return undefined;
+  }
+};
+
+export function FileIcon(): JSX.Element {
+  return (
+    <svg class="mc-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 1.5h4.5l2.5 2.5v6.5h-7z"
+        stroke="currentColor"
+        stroke-width="1"
+        stroke-linejoin="round"
+      />
+      <path d="M7 1.5v2.5h2.5" stroke="currentColor" stroke-width="1" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+function TermIcon(): JSX.Element {
+  return (
+    <svg class="mc-icon" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <rect x="1" y="2" width="10" height="8" rx="1.5" stroke="currentColor" stroke-width="1" />
+      <path d="M3.25 4.5 5 6l-1.75 1.5M6.25 7.5h2.25" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+
+/** Makes a scroll box a Tab stop only when its lines actually overflow horizontally. */
+export function useScrollable(): { ref: (node: HTMLDivElement | null) => void; scrollable: boolean } {
+  const [el, setEl] = useState<HTMLDivElement | undefined>(undefined);
+  const [scrollable, setScrollable] = useState(false);
+  const ref = useCallback((node: HTMLDivElement | null): void => {
+    setEl(node ?? undefined);
+  }, []);
+  useEffect(() => {
+    if (!el) {
+      setScrollable(false);
+      return;
+    }
+    const check = (): void => setScrollable(el.scrollWidth > el.clientWidth);
+    check();
+    const watch = new ResizeObserver(check);
+    watch.observe(el);
+    const inner = el.firstElementChild;
+    if (inner) watch.observe(inner);
+    return () => watch.disconnect();
+  }, [el]);
+  return { ref, scrollable };
+}
+
+export function CodeLine(props: { text: string; lang: string }): JSX.Element {
+  return (
+    <>
+      {tokens(props.text, props.lang).map((part, i) => (
+        <span key={i} class={tokenClass(part.token)}>
+          {part.text}
+        </span>
+      ))}
+    </>
+  );
+}
+
+export function DiffLine(props: {
+  n?: number;
+  sign: "" | " " | "-" | "+";
+  text: string;
+  lang: string;
+}): JSX.Element {
+  const addedRow = props.sign === "+";
+  const removedRow = props.sign === "-";
+  const marker = props.n === undefined && props.sign === "" && props.text.startsWith("\\ ");
+  const rowClass = addedRow ? "mc-row mc-add" : removedRow ? "mc-row mc-del" : "mc-row";
+  const signClass = addedRow ? "mc-sign mc-addt" : removedRow ? "mc-sign mc-delt" : "mc-sign";
+  return (
+    <div class={rowClass}>
+      <span class="mc-num" aria-hidden="true">
+        {props.n === undefined ? "" : String(props.n)}
+      </span>
+      <span class={signClass} aria-hidden="true">
+        {removedRow ? "\u2212" : props.sign}
+      </span>
+      {addedRow && <span class="mc-sr">Added: </span>}
+      {removedRow && <span class="mc-sr">Removed: </span>}
+      <span class="mc-code">
+        {marker ? <span class="mc-cmt">{props.text}</span> : <CodeLine text={props.text} lang={props.lang} />}
+      </span>
+    </div>
+  );
+}
+
+export function DiffGap(props: { text?: string }): JSX.Element {
+  return (
+    <div class="mc-row mc-gap" aria-hidden={props.text === undefined ? true : undefined}>
+      <span class="mc-num" aria-hidden="true">{"\u22ee"}</span>
+      {props.text !== undefined && <span class="mc-skip-text">{props.text}</span>}
+    </div>
+  );
+}
+
+export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefined {
+  const [open, setOpen] = useState(false);
+  const { ref: scrollRef, scrollable } = useScrollable();
+  const rows = patchRows(props.turn);
+  if (rows.length === 0) return undefined;
+
+  const { added, removed } = totals(props.turn);
+  const hasPatch = Boolean(props.turn.patch);
+  const shown = open ? rows : rows.slice(0, DIFF_PREVIEW);
+  let lang = extOf(props.file);
+
+  return (
+    <div class="mc-card" role="group" aria-label={`Changes in ${props.file}`}>
+      <header class="mc-head">
+        <FileIcon />
+        <span class="mc-title">{props.file}</span>
+        {!hasPatch && <span class="mc-muted">additions only</span>}
+        <span class="mc-counts">
+          <span class="mc-addt">+{added}</span>{" "}
+          <span class="mc-delt">{"\u2212"}{removed}</span>
+        </span>
+      </header>
+      <div class="mc-body">
+        <div
+          class="mc-scroll"
+          ref={scrollRef}
+          tabIndex={scrollable ? 0 : undefined}
+          role={scrollable ? "group" : undefined}
+          aria-label={scrollable ? `Lines in ${props.file}` : undefined}
+        >
+          <div class="mc-rows">
+            {shown.map((row, i) => {
+              if (row.kind === "file") {
+                lang = extOf(row.text);
+                return (
+                  <div key={i} class="mc-row mc-file">
+                    {row.text}
+                  </div>
+                );
+              }
+              if (row.kind === "gap") {
+                return <DiffGap key={i} />;
+              }
+              return <DiffLine key={i} sign={row.sign} text={row.text} lang={lang} {...(row.n !== undefined && { n: row.n })} />;
+            })}
+          </div>
+        </div>
+        {rows.length > DIFF_PREVIEW && (
+          <button
+            type="button"
+            class="mc-toggle"
+            aria-expanded={open}
+            onClick={() => setOpen((was) => !was)}
+          >
+            {open ? "Show less" : `\u2026 ${DIFF_PREVIEW} of ${rows.length} \u00b7 Show all`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function statusOf(turn: Turn, running: boolean): { text: string; failed: boolean } | undefined {
+  switch (turn.status) {
+    case "error":
+      return { text: "failed", failed: true };
+    case "interrupted":
+      return { text: "stopped", failed: true };
+    case "rejected":
+      return { text: "not run", failed: true };
+    default:
+      return running ? { text: "running", failed: false } : undefined;
+  }
+}
+
+export function Terminal(props: { turn: Turn; command: string; running: boolean }): JSX.Element {
+  const [showCommand, setShowCommand] = useState(false);
+  const { ref: scrollRef, scrollable } = useScrollable();
+  const cmdLines = splitLines(props.command.trimStart());
+  const firstLine = cmdLines[0] ?? "";
+  const title = firstLine !== "" ? firstLine : props.turn.name || "Terminal";
+  const status = statusOf(props.turn, props.running);
+  const rawOutput = props.turn.kind === "command" ? props.turn.note : props.turn.output;
+  const allOutput = splitLines(rawOutput);
+  const shownOutput = allOutput.slice(-TERM_PREVIEW);
+  const totalLines = Math.max(props.turn.lines, allOutput.length);
+  const displayedCmd = showCommand ? cmdLines : cmdLines.slice(0, 1);
+
+  return (
+    <div class="mc-card" role="group" aria-label={`Command ${title}`}>
+      <header class="mc-head">
+        <TermIcon />
+        <span class="mc-title">{title}</span>
+        {status !== undefined && (
+          <span class={status.failed ? "mc-fail" : "mc-muted"}>{status.text}</span>
+        )}
+      </header>
+      <div
+        class="mc-body mc-term-body"
+        ref={scrollRef}
+        tabIndex={scrollable ? 0 : undefined}
+        role={scrollable ? "group" : undefined}
+        aria-label={scrollable ? `Output of ${title}` : undefined}
+      >
+        <div class="mc-rows">
+          {displayedCmd.length > 0 ? (
+            <div class="mc-cmd">
+              {displayedCmd.map((line, i) => (
+                <div key={i} class="mc-term-line">
+                  <span class="mc-prompt" aria-hidden="true">
+                    {i === 0 ? "$ " : "  "}
+                  </span>
+                  <span>{line}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            shownOutput.length === 0 && (
+              <div class="mc-term-line mc-muted">Command text unavailable</div>
+            )
+          )}
+          {cmdLines.length > 1 && (
+            <button
+              type="button"
+              class="mc-toggle mc-cmd-toggle"
+              aria-expanded={showCommand}
+              onClick={() => setShowCommand((was) => !was)}
+            >
+              {showCommand ? "Show less" : "Show the whole command"}
+            </button>
+          )}
+          {shownOutput.map((line, i) => {
+            const passed = line.endsWith("... ok") || line.startsWith("PASS ");
+            return (
+              <div key={i} class={passed ? "mc-term-line mc-addt" : "mc-term-line"}>
+                {line}
+              </div>
+            );
+          })}
+          {shownOutput.length < totalLines && (
+            <div class="mc-term-line mc-muted">
+              {`\u2026 ${shownOutput.length} of ${totalLines}`}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -12,6 +12,7 @@ pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
 mod ask_card;
+mod browser;
 mod factory_cli;
 mod grid;
 mod hosted;
@@ -234,6 +235,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Show one worktree", ""),
     ("Jobs and servers", "ctrl-z j"),
     ("Popups", "/popup"),
+    ("Open in the browser", "ctrl-z k"),
+    ("Close mallee in the browser", "/web stop"),
     ("Agent commands", "ctrl-z /"),
     ("Reconnect", "ctrl-z r"),
     ("Keyboard shortcuts", "f1"),
@@ -479,8 +482,8 @@ pub struct DashRow {
     pub foreign: bool,
 }
 
-/// What `place_command` does.
-const PLACE_COMMANDS: [&str; 7] = ["places", "go", "dash", "remove", "all", "next", "auto"];
+/// How long after a question answered elsewhere (in the browser, on a phone) is gone a key or a click can still be meant for it.
+const CLOSED: Duration = Duration::from_millis(700);
 
 fn inbox_key(machine: &str, path: &str, pane: &str) -> String {
     format!("{machine}:{path}#{pane}")
@@ -518,7 +521,9 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
                     } else { p.id == *pane && p.agent == *agent }) {
                         let screen = mux::capture(&p.id);
                         d = detail_of(&p.agent, &screen);
-                        if d.asks.is_some() { d.asks = asks::on_pane(&p.id, &p.agent, &screen); }
+                        // (each screen: a question that was answered is let go once it is seen gone)
+                        let asks = asks::on_pane(&p.id, &p.agent, &screen);
+                        d.asks = d.asks.and(asks);
                         d.pane = p.id.clone();
                         d.about = p.task.clone();
                         d.thread = if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }.clone();
@@ -671,6 +676,7 @@ const ON_ITS_WAY: &str = "The answer before is still on its way.";
 /// Enter in a thread come to with its question up already.
 const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
+const EARLY: &str = "That number came too soon and was not taken. Choose again.";
 pub(crate) const LOOK_AGAIN: &str = "It may have arrived. Look, then choose it again.";
 
 /// Question input never borrows the follow-up draft.
@@ -712,6 +718,8 @@ struct Question {
     pending: bool,
     /// its answer came back: a key may have gone all the same, and be read late. None goes till something is chosen, or written, anew
     refused: bool,
+    /// so it was because its agent hasn't taken an answer yet (asks::ANSWERED), this one or the one before
+    held: bool,
     /// its thread was come to, and nothing was chosen there yet: the enter that opened it, pressed again, is no yes
     met: bool,
     typing: bool,
@@ -973,6 +981,19 @@ struct App {
     pub(crate) sub_pick: usize,
     /// a slow action waits a frame, so its note is on screen while it runs
     later: Option<Box<dyn FnOnce(&mut App)>>,
+    /// the browser is being opened, and the address to open by hand where it can't be (browser.rs)
+    browsing: Option<std::thread::JoinHandle<()>>,
+    /// how many of the browser's jobs were begun: only the newest one's words are shown
+    browser_jobs: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    address: Option<browser::Address>,
+    /// when the question in front went by another's answer
+    closed: Option<Instant>,
+    /// when it went, by whoever's answer
+    gone: Option<Instant>,
+    /// a number was dropped as it came too soon: the Enter behind it is no choice
+    early: bool,
+    /// the mark (`asks::mark`) on its pane as the question in front was first shown, and the last one that a question went by
+    marks: (String, String),
     input: compose::Composer,
     scroll: usize,
     shown_id: String,
@@ -1171,6 +1192,13 @@ impl App {
             hits: Default::default(),
             host_panes: Default::default(),
             later: None,
+            browsing: None,
+            browser_jobs: Default::default(),
+            address: None,
+            closed: None,
+            gone: None,
+            early: false,
+            marks: Default::default(),
             files,
             files_read: std::cell::Cell::new(Instant::now()),
             unfold_tools: false,
@@ -2069,7 +2097,7 @@ impl App {
     fn own_command(&self) -> bool {
         let Some(typed) = self.input.text.trim_start().strip_prefix('/') else { return false };
         let words: Vec<&str> = typed.split_whitespace().collect();
-        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd) || matches!(*cmd, "open" | "memory"))
+        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| slash::PLACE_COMMANDS.contains(cmd) || matches!(*cmd, "open" | "memory"))
     }
 
     /// The worktree commands: /places, /go, /dash, /remove, /all, /next, /auto. None when the words are not one of them.
@@ -2083,7 +2111,7 @@ impl App {
             self.open_subs();
             return Some(());
         }
-        if !PLACE_COMMANDS.contains(&cmd) {
+        if !slash::PLACE_COMMANDS.contains(&cmd) {
             return None;
         }
         let says = matches!(cmd, "all" | "next");
@@ -2246,14 +2274,19 @@ impl App {
         if !hand_to_mine && (h.pane.is_empty() || !mux::alive(&h.pane)) && self.offers_terminal(&h.conv) { return; }
         // in another window here, or to be asked for
         if !hand_to_mine && !h.pane.is_empty() && mux::held_elsewhere(&h.pane) { return self.open_checkout(h.cwd.into(), Some(h.id)); }
+        let kept_for = self.kept_for.clone();
         let Some(draft) = self.put_away() else { return };
         let epoch = self.session.target().epoch;
         self.session.take_up(h, hand_to_mine);
         // refused all the same: this thread stays, and what was written in it
-        if !hand_to_mine && self.session.starting.is_none() && self.session.target().epoch == epoch && let Some(path) = draft {
-            let why = std::mem::take(&mut self.session.note);
-            self.load_draft(&path);
-            self.session.note = why;
+        if !hand_to_mine && self.session.starting.is_none() && self.session.target().epoch == epoch {
+            // (nothing is put back anew: why it was refused stays to be read)
+            self.kept_for = kept_for;
+            if let Some(path) = draft {
+                let why = std::mem::take(&mut self.session.note);
+                self.load_draft(&path);
+                self.session.note = why;
+            }
         }
     }
 
@@ -2323,6 +2356,8 @@ impl App {
         self.close_right();
         self.input.clear();
         let draft = self.draft.take().map(|d| d.path().to_path_buf());
+        // (back here before the next one's conversation was known, its words are put back as after any other)
+        self.kept_for = None;
         self.outgoing = None;
         self.question = Question { met: true, ..Default::default() };
         self.sub_card = None;
@@ -2468,7 +2503,10 @@ impl App {
                 self.question.sending = false;
                 self.question.error = result.as_ref().err().cloned();
                 // (one chosen since in the question that took its place stays)
-                if result.is_err() && !self.question.pending { (self.question.refused, self.question.stale, self.question.pick) = (true, true, None); }
+                if let Err(why) = result && !self.question.pending {
+                    (self.question.refused, self.question.stale, self.question.pick) = (true, true, None);
+                    self.question.held = why == asks::ANSWERED;
+                }
             }
             if let Msg::Answered(e, _, result) = &msg && *e == self.session.target().epoch && std::mem::take(&mut self.question.pending) {
                 self.question.stale |= result.is_err();
@@ -2489,9 +2527,12 @@ impl App {
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
             }
-            let (starts, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), self.session.pane());
+            let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
+            // (refused after its question had gone: there is nothing left to finish)
+            let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
             let msg = self.session.take(msg);
+            if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
             if let Some(last) = unconfirmed {
@@ -2502,6 +2543,8 @@ impl App {
             if changing && asked.is_none() && self.session.state.asks.is_some() && self.came.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                 self.question.met = true;
             }
+            // (an answer from here, heard of, comes before the look that finds its own mark)
+            if looked { self.answered_elsewhere(asked.as_ref()); }
             if let Some(q) = refused { self.back_in_queue(&q); }
             if starts && self.session.starting.is_none() && let Some(command) = self.native_command.take() && !self.session.home() {
                 // (its terminal would take the keys meant for the page)
@@ -2520,6 +2563,8 @@ impl App {
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
                 if self.question.stale { self.question.error = Some(CHOOSE_AGAIN.into()); }
+                if self.early { self.question.error = Some(EARLY.into()); }
+                if self.session.state.asks.is_none() { self.gone = Some(Instant::now()); }
                 // the message box, or an answer in words, was being written; or it was answered, and nothing is left to choose
                 let writing = old.sent || old.sending || old.words.is_some() || self.ahead > 0 || !old.given && !self.input.text.is_empty();
                 if !old.sent && !old.sending && let Some(words) = old.words.or(old.paused) { self.keep_words(&words.text); }
@@ -2527,7 +2572,13 @@ impl App {
                 // card whose question is gone, Esc, a click or a letter gives the message box the keys; to who writes, any key
                 // but Enter. (vim's keys stay vim's; and with words typed since the answer, the next Enter is theirs)
                 let typed_since = (old.sent || old.sending) && self.ahead > 0;
-                if self.session.state.asks.is_none() && !self.input.text.is_empty() && !self.vim && !typed_since { self.to_card("", writing.into()); }
+                // (what was said of its answer is over with it)
+                let finished = self.session.note == asks::ANSWERED && !self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| asks::same_content(now, was));
+                if finished { self.session.note.clear(); }
+                if self.session.state.asks.is_none() && !self.input.text.is_empty() && !self.vim && !typed_since {
+                    self.to_card("", writing.into());
+                    if finished { self.session.note = CARD_GONE.into(); }
+                }
             }
             if failed && let Some(words) = self.plan_words.take() && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
@@ -2615,6 +2666,7 @@ impl App {
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
                 Msg::NotesNew(new) => self.notes_new = new,
+                Msg::Browser(said, address) => self.browser_said(said, address),
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,
                 Msg::Freed(path, thread, said) => self.freed(path, thread, said),
                 Msg::Place(q, v) => {
@@ -2779,6 +2831,10 @@ impl App {
                     return;
                 }
                 ["links"] => return self.thread_links(),
+                ["web"] => return self.open_in_browser(),
+                ["web", "stop"] => return self.stop_browser(),
+                ["web", "address"] => return self.open_browser(true),
+                ["web", ..] => return self.session.note = "/web opens this thread in the browser, /web address shows its address, /web stop closes mallee there".into(),
                 ["projects" | "open"] => return self.pending_projects = Some(projects::Start::Projects),
                 ["koala"] => return self.koala_agent(),
                 ["worktrees"] => return self.pending_projects = Some(projects::Start::Trees(None)),
@@ -3231,13 +3287,38 @@ impl App {
         if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
-        if let asks::Reply::Choices(ns) = &answer && ns.iter().any(|&n| self.unread(n)) { return; }
+        if let asks::Reply::Choices(ns) = &answer {
+            // (told so of this very question, the next key is for it)
+            if ns.iter().any(|&n| self.unread(n)) { return self.closed = None; }
+            // meant for the one answered elsewhere a moment ago. An Enter held longer sends nothing either: it has to be chosen anew
+            if self.closed.is_some_and(|t| t.elapsed() < CLOSED) {
+                (self.question.pick, self.question.ticks, self.question.stale) = (None, None, true);
+                return self.question.error = Some(CHOOSE_AGAIN.into());
+            }
+        }
         self.question.sending = true;
         // (from here on what is typed ahead is typed after the answer)
         self.ahead = 0;
+        self.early = false;
         self.question.error = None;
         self.session.note.clear();
         self.session.answer(answer, self.question.ticks.clone());
+    }
+
+    /// `was` stood in front till now. Gone by another's key, one pressed here just now can be meant for it: that key's mark came
+    /// since the question was shown here, or is for its very words, answered before that by an agent slow to take it away.
+    fn answered_elsewhere(&mut self, was: Option<&types::Asks>) {
+        let (now, mark) = (self.session.state.asks.as_ref(), &self.session.state.moved_on);
+        // the same one, drawn anew under another id: it is not gone. (An agy's id is its call's: another is another question,
+        // and there the hold on the pane lets a second answer go)
+        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.agent != "agy" || was.prompt == now.prompt));
+        if anew { return; }
+        if let Some(was) = was && asks::by_another(mark) && *mark != self.marks.1 && (*mark != self.marks.0 || asks::marks(mark, was)) {
+            self.closed = Some(Instant::now());
+            // each holds one question. (one gone from the screen for a moment is not over, nor one in front that has its answer already)
+            if now.is_some_and(|now| !asks::marks(mark, now)) { self.marks.1 = mark.clone(); }
+        }
+        if now.is_some() { self.marks.0 = mark.clone(); }
     }
 
     /// Whether `n` is a yes to more than was shown of the question; its card says so then, and shows where it left off.
@@ -3275,7 +3356,10 @@ impl App {
         let Some(a) = self.session.state.asks.as_ref() else { return };
         if self.question.sending || a.options.is_empty() { return; }
         // (an Enter held, or pressed twice: what it would send again, the agent could take for its next question)
-        if self.question.refused && self.question.pick.is_none() { return self.question.error = Some(LOOK_AGAIN.into()); }
+        if self.question.refused && self.question.pick.is_none() { return self.question.error = Some(if self.question.held { asks::ANSWERED } else { LOOK_AGAIN }.into()); }
+        if self.early && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
+            return self.question.error = Some(EARLY.into());
+        }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_AGAIN.into());
@@ -4029,6 +4113,8 @@ impl App {
     /// A thread, or the page of a new one, opened: what was typed there and not sent is in the field again.
     /// Several of them, or one that may have been sent, are chosen by you (⌃Z D).
     fn put_words_back(&mut self) {
+        // (a list's filter stands in the field: once it is closed)
+        if self.picker_draft.is_some() { return; }
         let scope = self.draft_path();
         // sent before its thread was there: with that thread now
         if let Some((draft, _)) = &mut self.outgoing && !draft.is_of(&scope) && let Err(e) = draft.move_to(&scope) { log(format!("move a sent draft: {e}")); }
@@ -4240,6 +4326,8 @@ impl App {
         self.session.rested = false;
         // an opencode is in the conversation its window says, after /new another: not known to be this one, you send it
         let t = self.session.target();
+        // stopped, here or in the browser: it goes once you go on (then a turn ends again)
+        if mallee::acts::held(&t.pane) { return self.session.note = mallee::acts::HELD.into(); }
         if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {
             return self.session.note = format!("opencode does not say which conversation it is in · {}", self.keys.hint("enter", "sends what waits"));
         }
@@ -4628,8 +4716,8 @@ impl App {
     fn leader_key(&mut self, c: char) {
         self.leader = false;
         // what is done to the thread is not done behind a page
-        if !matches!(c, 'b' | 'e' | 'f' | 'i' | 'j' | ':' | '?') && !self.leave_page() { return; }
-        if !matches!(c, 'i' | 'v' | 'b' | 'c' | 'y') { self.close_right(); }
+        if !matches!(c, 'b' | 'e' | 'f' | 'i' | 'j' | 'k' | ':' | '?') && !self.leave_page() { return; }
+        if !matches!(c, 'i' | 'k' | 'v' | 'b' | 'c' | 'y') { self.close_right(); }
         match c {
             'r' if self.session.disconnected() && self.session.starting.is_none() => {
                 if let Some(c) = self.session.conv.clone() {
@@ -4647,6 +4735,7 @@ impl App {
             // your own buttons (tui.toml), in their order
             '1'..='9' if !self.session.home() => self.custom(c as usize - '1' as usize),
             'u' => self.popup(""),
+            'k' => self.open_in_browser(),
             'c' => self.toggle_canvas(),
             'x' => if !self.dash { self.toggle_dash(); },
             'g' => self.open_subs(),
@@ -4772,6 +4861,7 @@ impl App {
         // the thread's own question went while the message box was written in: only Enter is held (and the Esc its note asks for)
         if pane.is_empty() && seen == 1 && key != KeyCode::Enter && !(key == KeyCode::Esc && self.session.note == CARD_GONE) {
             self.sub_card = None;
+            if self.session.note == CARD_GONE { self.session.note.clear(); }
             return false;
         }
         // (the keys a thread's own question has)
@@ -4792,7 +4882,10 @@ impl App {
                 self.session.note.clear();
                 return true;
             }
-            if letter { self.sub_card = None; } else if !passes { self.session.note = CARD_GONE.into(); }
+            if letter {
+                self.sub_card = None;
+                if self.session.note == CARD_GONE { self.session.note.clear(); }
+            } else if !passes { self.session.note = CARD_GONE.into(); }
             return !letter && !passes;
         };
         // pressed for the question before, maybe in the same words: this one is looked at first
@@ -5658,6 +5751,8 @@ impl App {
             Go::Do(name, _) => match name {
                 "Conversations here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
+                "Open in the browser" => self.open_in_browser(),
+                "Close mallee in the browser" => self.stop_browser(),
                 "Agent commands" => self.leader_key('/'),
                 "Reconnect" => self.leader_key('r'),
                 "koala · runs your agents everywhere" => self.koala_agent(),
@@ -6142,8 +6237,13 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
+        // (a click beside it would take away what can't be shown again)
+        if self.address.is_some() { return; }
         let card = self.sub_card.clone();
-        if matches!(m.kind, MouseEventKind::Down(_)) { (self.home_pick, self.sub_card, self.entered) = (None, None, false); }
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            (self.home_pick, self.sub_card, self.entered) = (None, None, false);
+            if self.session.note == CARD_GONE { self.session.note.clear(); }
+        }
         if let Some(help) = &mut self.help {
             match m.kind {
                 MouseEventKind::ScrollUp => help.offset = help.offset.saturating_sub(3),
@@ -6589,6 +6689,7 @@ impl App {
         if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc) || !key.modifiers.is_empty() {
             self.home_pick = None;
         }
+        if self.address.is_some() { return self.address_key(key); }
         if let Some(edit) = &mut self.layout_edit {
             if let Some(search) = &mut edit.search && matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End) {
                 match key.code {
@@ -6898,6 +6999,21 @@ impl App {
                 return self.dash_card = false;
             }
         }
+        // a number while no question can take it (an answer is on its way, the next one isn't drawn, or one went just now) is for one
+        // of them, not for a message. ("2 more things" loses its 2 there: it is said)
+        let soon = match &self.session.state.asks {
+            Some(a) => !a.options.is_empty() && (self.question.sending || !self.question_drawn()),
+            None => self.gone.is_some_and(|t| t.elapsed() < CLOSED),
+        };
+        if soon && key.modifiers.is_empty() && matches!(key.code, KeyCode::Char('0'..='9')) && self.input.text.is_empty()
+            && self.sub_card.is_none() && !self.dash {
+            (self.session.dirty, self.early, self.question.error) = (true, true, Some(EARLY.into()));
+            return self.session.note = EARLY.into();
+        }
+        // (words in the message box and no question up: they went on. No key ends it at a question: only a choice made there does)
+        if self.session.state.asks.is_none() && !self.input.text.trim().is_empty() && std::mem::take(&mut self.early) {
+            self.question.error.take_if(|e| e == EARLY);
+        }
         if self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
             if self.question.sending && !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) {
                 return self.question.closing = Some(key.code);
@@ -7174,7 +7290,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
-                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
+                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee web [<thread> | stop] [--no-open]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
                      mallee relay …  ·  team threads over a relay, experimental (mallee relay --help)\n\
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
@@ -7726,6 +7842,9 @@ fn run() -> Result<(), String> {
     if all.first().is_some_and(|a| a == "serve") {
         return mallee::serve::run(&all[1..]);
     }
+    if all.first().is_some_and(|a| a == "web") {
+        return mallee::web::run(&all[1..]);
+    }
     if all.first().is_some_and(|a| a == "mcp") {
         return mcp::run();
     }
@@ -7933,6 +8052,7 @@ fn run() -> Result<(), String> {
     let root = PathBuf::from(root);
     // links in the thread: the repository's files and its reviews
     let _ = view::LINK_ROOT.set((root.clone(), common.join("mallee-review/reviews")));
+    asks::IN_TERMINAL.store(true, std::sync::atomic::Ordering::Relaxed);
     trace("app built");
     let layout = tui::load();
     let layout_error = layout.as_ref().err().cloned();
@@ -8407,13 +8527,14 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             view::draw(app, f);
             // a shell no longer on the screen has the keys no more
             match app.tabs.typing.as_ref().map(|t| t.cursor) {
-                Some(Some(at)) if app.help.is_none() && app.layout_edit.is_none() => f.set_cursor_position(at),
+                Some(Some(at)) if app.help.is_none() && app.layout_edit.is_none() && app.address.is_none() => f.set_cursor_position(at),
                 _ => app.tabs.typing = None,
             }
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
             if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
             if let Some(help) = &mut app.help { view::help(help, &app.keys, f); }
             if let Some(edit) = &app.layout_edit { view::layout_editor(app, edit, f); }
+            if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
             // In another host, paint only Mallee's own cells and leave its tmux settings alone.
             if app.host_socket.is_none() && let Some(bg) = view::background(app.layout.background) {
                 for cell in &mut f.buffer_mut().content {
@@ -8569,6 +8690,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                         }
                     }
                 }
+                Term::Paste(_) if app.address.is_some() => {}
                 Term::Paste(text) if app.help.is_some() || app.layout_edit.is_some() => {
                     if let Some(query) = app.layout_edit.as_mut().and_then(|edit| edit.search.as_mut()) {
                         query.insert(text.lines().next().unwrap_or_default());

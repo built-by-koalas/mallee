@@ -1,0 +1,112 @@
+import { useEffect, useState } from "preact/hooks";
+import { Field } from "./Composer.tsx";
+import { NEW, type Desk, type Start } from "./desk.ts";
+import { Koala } from "./Marks.tsx";
+import type { Link } from "./link.ts";
+import { places, repeats, type Where } from "./places.ts";
+import { lastNameOf } from "./start/logic.ts";
+import { Top } from "./Top.tsx";
+import type { Places, Row } from "./wire.ts";
+
+const IDEAS = ["Explain to me what is in this folder", "Find something that doesn’t work, and tell me before you change it", "Start it, so I can look at it"];
+
+const whereOf = (s: Start): Where => ({ project: s.project ?? "", agent: s.agent, model: s.model, effort: s.effort, own: s.worktree === undefined });
+
+export function New(props: { project: string | undefined; rows: readonly Row[]; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void }) {
+  const { ask, up, desk, host } = props;
+  const [told, setTold] = useState<Places | string>();
+  const [chosen, choose] = useState<Partial<Where>>({});
+  const [looks, look] = useState(0);
+  useEffect(() => {
+    let on = true;
+    if (up) void ask("places", {}).then((t) => on && setTold("error" in t ? t.error : t.result));
+    return () => void (on = false);
+  }, [up, looks]);
+
+  const box = desk.box(NEW);
+  const { begin } = desk;
+  const starting = begin.at === "starting";
+  // A start nobody knows of is pressed again as it was, but only here: in another project it is another one.
+  const undecided = desk.undecided && whereOf(desk.undecided);
+  const again = typeof told === "object" && undecided !== undefined && repeats(told, host, props.project, undecided.project);
+  /** With these words the next press is the same start. */
+  const same = (text: string): boolean => again && desk.undecided?.text === text && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
+  const at = typeof told === "object" ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }) : undefined;
+  const ready = up && !starting && box.text.trim() !== "" && at?.project !== undefined && at.agent !== undefined;
+  const start = (): void => {
+    // (what stands there now: Enter can come before the last key was drawn)
+    const { text } = desk.box(NEW);
+    if (!up || desk.begin.at === "starting" || text.trim() === "" || !at?.project || !at.agent) return;
+    const params: Start = { machine: at.machine, project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), agent: at.agent.name, model: at.model, effort: at.effort, text };
+    // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
+    const { undecided: was } = desk;
+    if (was && same(text)) return props.onStart(was);
+    choose(whereOf(params)); // the list may bring another agent meanwhile: pressed again it has to be the same start
+    props.onStart(params);
+  };
+  const pick = (more: Partial<Where>): void => choose({ ...chosen, ...more });
+  // (one that was just added is a whole path in the address)
+  const name = at?.project?.name ?? (props.project && lastNameOf(props.project));
+  const none = typeof told === "string" ? told
+    : at && at.projects.length === 0 ? "There is no project on this computer yet."
+    : at && at.agents.length === 0 ? "There is no agent on this computer yet."
+    : at && !at.project ? `${name ?? "This project"} is not in mallee’s list of projects.`
+    : undefined;
+
+  return (
+    <>
+      <Top title="New thread" who={name} back={{ at: "list", ...(name !== undefined && { project: name }) }} />
+      <div class="scroll">
+        <div class="column first">
+          <Koala thinks={starting} />
+          <h2>{name ? `What should we do in ${name}?` : "What should we do?"}</h2>
+          <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>
+          <div class="box">
+            <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus onType={(text) => desk.type(NEW, text)} onEnter={start} />
+            <div class="under">
+              <span class="hint">{!up ? "Not connected. Your words are kept." : box.text.trim() !== "" && !starting && "Enter starts, Shift+Enter makes a new line"}</span>
+              <button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button>
+            </div>
+          </div>
+          {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
+          {box.sent.map((s) => (
+            <p key={s.key} class="note bad" role="status">
+              “{s.text.length > 200 ? `${s.text.slice(0, 200)}…` : s.text}” {s.at === "failed" ? <>did not start. {s.error}</> : <>may have begun already. Look for it in the list first.</>}{" "}
+              {desk.own(s.key) && desk.undecided && <button class="plain" disabled={!up} onClick={() => desk.undecided && props.onStart(desk.undecided)}>Ask for it again: it begins only once</button>}{" "}
+              <button class="plain" onClick={() => desk.back(NEW, s.key)}>Put it back in the box</button>
+            </p>
+          ))}
+          {again && <p class="note bad" role="alert">{begin.at === "maybe" && begin.error} Nobody knows yet whether it began. {same(box.text) ? "Press Start again: mallee begins the same one only once." : "Start now begins another one."}</p>}
+          {none !== undefined && <p class="note bad" role="alert">{none} {typeof told === "object" && <button onClick={() => look(looks + 1)}>Look again</button>}</p>}
+          <div class="picks" aria-busy={at === undefined}>
+            {at && (
+              <>
+                <Pick label="Project" value={at.project?.id ?? ""} of={[...(at.project ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name])]} still={starting} onPick={(project) => pick({ project })} />
+                <Pick label="Agent" value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), agent })} />
+                {at.agent && at.agent.models.length > 0 && <Pick label="Model" value={at.model} of={[["", at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string] => [m.id, m.label || m.id])]} still={starting} onPick={(model) => pick({ model })} />}
+                {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" value={at.effort} of={[["", "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
+                <Pick label="Where it works" value={at.where === undefined ? "own" : "folder"} of={[["own", "In its own copy"], ["folder", "In the folder itself"]]} still={starting} onPick={(own) => pick({ own: own === "own" })} />
+              </>
+            )}
+          </div>
+          {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${name} right away.`}</p>}
+          {at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
+          {box.text === "" && !starting && (
+            <div class="ideas">
+              <p>Not sure how to begin?</p>
+              {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea, false)}>{idea}</button>)}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function Pick(props: { label: string; value: string; of: [value: string, name: string][]; still: boolean; onPick: (value: string) => void }) {
+  return (
+    <select aria-label={props.label} title={props.label} value={props.value} disabled={props.still} onChange={(e) => props.onPick(e.currentTarget.value)}>
+      {props.of.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+    </select>
+  );
+}

@@ -587,6 +587,12 @@ pub fn tagged(pane: &str, k: &str) -> String {
     under().labelled(pane, &key(k))
 }
 
+/// `tagged`, where tmux not answering is no empty label.
+pub(crate) fn try_tagged(pane: &str, k: &str) -> Result<String, String> {
+    if under() != Mux::Tmux { return Ok(tagged(pane, k)); }
+    mallee_mux::tmux::try_labelled(pane, &key(k))
+}
+
 /// Whether this pane's agent is a sub of the one in `main`, or a sub of its sub.
 pub fn is_sub_of(pane: &str, main: &str) -> bool {
     // (tmux takes no name for the pane it is asked from)
@@ -736,12 +742,26 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     say_locked(pane, agent, text)
 }
 
+/// As `say_to` (`say` where there is no owner), if it `may` still go once the lock is had: another mallee can have typed
+/// meanwhile, and the agent be at work on that.
+pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, may: fn(&Pane) -> Result<(), String>) -> Result<(), String> {
+    let _input = input_lock(pane, agent)?;
+    let panes = all_panes();
+    let p = match owner {
+        Some(owner) => owner.current(&panes)?,
+        None => panes.iter().find(|p| p.id == pane && p.agent == agent).ok_or("The agent changed or exited. Check Terminal.")?,
+    };
+    may(p)?;
+    say_to_locked(owner.unwrap_or(p), text)
+}
+
 /// Why words are not typed to an agent that left the conversation they were written for.
 pub const ANOTHER: &str = "is in another conversation now";
 
 /// Types a message into the agent and sends it, if it is in this conversation: asked under the lock it is typed under,
 /// and by what is typed again before its Enter.
-pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result<(), String> {
+/// `waited`: it goes by itself, as the agent came to rest.
+pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: bool) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
     let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
@@ -750,7 +770,10 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str) -> Result
     if now != conversation { return Err(format!("The agent {ANOTHER}. Nothing was sent.")); }
     // a sub's first task goes first (`sub::give_held` types it, by `say_to`)
     if !tagged(pane, "pending").is_empty() { return Err("The agent doesn't have its first task yet. Nothing was sent.".into()); }
-    say_to_locked(&owner, text)
+    if waited { crate::acts::may_go_unseen(&owner)?; }
+    say_to_locked(&owner, text)?;
+    if !waited { crate::acts::goes_on(pane); }
+    Ok(())
 }
 
 /// How many seconds an agent has to come up (`session::ready`).
@@ -808,27 +831,70 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
     let asked = asked(pane);
-    let ready = || {
-        let panes = all_panes();
-        let p = owner.current(&panes)?;
-        let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane])?;
-        if !takes_words(Some(p), agent, &screen) || asked_since(pane, &asked) { return Err(NO_PROMPT.into()); }
+    // refused, and whether that is only that tmux didn't answer, or its list came without the pane: no word on the agent
+    let seen = || -> Result<(), (bool, String)> {
+        let unread = |e| (true, e);
+        let panes = try_all_panes().map_err(unread)?;
+        let p = owner.current(&panes).map_err(|e| (panes.iter().all(|p| p.id != *pane), e))?;
+        let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane]).map_err(unread)?;
+        let now = try_asked(pane).map_err(unread)?;
+        if !takes_words(Some(p), agent, &screen) || newer(&now, &asked) { return Err((false, NO_PROMPT.into())); }
         Ok(())
     };
+    // How often it may still be looked at again, 5 seconds in all; None before anything is pasted, when a refusal loses
+    // nothing. With several mallees sending at once one look failed between the paste and the Enter, and the words of an
+    // agent that was there all the while were left in its box, in everybody's way.
+    const AGAIN: u32 = 50;
+    let again = std::cell::Cell::new(None);
+    let ready = || loop {
+        match (seen(), again.get()) {
+            (Err((true, _)), Some(left @ 1..)) => again.set(Some(left - 1)),
+            (said, _) => return said.map_err(|(_, e)| e),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let waited = || again.get().is_some_and(|left| left < AGAIN);
     if asked.1 { ready()?; std::thread::sleep(undrawn(&asked.0)); }
     // after that wait: a person can have begun to type there meanwhile
-    tmux::check_draft(pane, agent)?;
+    while let Err(e) = tmux::check_draft(pane, agent) {
+        if !crate::acts::just_sent(pane) { return Err(e); }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     crate::sub::at_prompt(owner)?;
     // a terminal that takes whole lines echoes them, and has no editor to look in
     let lines = !matches!(tmux::line_input(pane), Ok(false));
-    mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
-        ready()?;
-        let Some(typed) = typed.filter(|_| !lines) else { return Ok(()) };
+    let act = crate::acts::said_to(owner.current(&all_panes())?);
+    crate::acts::mark(pane, act);
+    let said = mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
+        // Someone can type there while it is waited for: the box is read after the last wait, and where it can't be read
+        // nothing goes after one.
+        let Some(typed) = typed.filter(|_| !lines) else {
+            ready()?;
+            if again.get().is_none() { again.set(Some(AGAIN)); }
+            return if waited() { Err("Its message box can't be read.".into()) } else { Ok(()) };
+        };
         // a slow agent draws the words late: Enter before that would be part of them
         let look = || ready().map(|()| tmux::screen(pane, agent));
-        if tmux::arrived(agent, typed, look, |screen| tmux::pasted(agent, screen, typed) != Some(false))? { return ready(); }
-        Err("The prompt changed after paste.".into())
-    })
+        let whole = |screen: &str| !screen.trim().is_empty() && stands(pane, agent, screen, typed) && (!waited() || tmux::pasted_alone(agent, screen, typed) == Some(true));
+        loop {
+            if !tmux::arrived(agent, typed, look, whole)? { return Err("The prompt changed after paste.".into()); }
+            let left = again.get();
+            ready()?;
+            if again.get() == left { return Ok(()); }
+        }
+    });
+    // (a long paste takes longer than the mark is news)
+    if said.is_ok() { crate::acts::mark(pane, act); }
+    said
+}
+
+/// Whether the words typed stand in the agent's message box, as far as that can be read. Seen there, a question answered
+/// before them is gone, however short a while ago: its key was read before they were, and where a message is written none
+/// stands. Its hold goes now, under the lock and before the Enter: the next question can be in the same words.
+fn stands(pane: &str, agent: &str, screen: &str, words: &str) -> bool {
+    let seen = tmux::pasted(agent, screen, words);
+    if seen == Some(true) { untag(pane, "tried"); }
+    seen != Some(false)
 }
 
 const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal.";
@@ -843,10 +909,21 @@ fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
 /// What the agent asked leave for last, and whether its hooks still say it asks.
 fn asked(pane: &str) -> (String, bool) { (tagged(pane, "permission"), tagged(pane, "state") == "asks") }
 
+/// `asked`, where tmux not answering is no "nothing".
+pub(crate) fn try_asked(pane: &str) -> Result<(String, bool), String> { Ok((try_tagged(pane, "permission")?, try_tagged(pane, "state")? == "asks")) }
+
+/// Presses Enter unless the agent asked leave since `before` was read, in one step of tmux's: whether it was pressed.
+// ponytail: elsewhere than in tmux there is no such step
+pub(crate) fn enter_unless_asked(pane: &str, before: &(String, bool)) -> Result<bool, String> {
+    if under() != Mux::Tmux { return keys(pane, &["Enter"]).map(|()| true); }
+    mallee_mux::tmux::enter_if(pane, &not_asked_since(before))
+}
+
 /// Whether the agent asked leave for something new since `before` was read: its hook notes that, then says "asks", so a
 /// fresh request isn't taken for the one an "Interrupted" on its screen was about, before its box is drawn.
-fn asked_since(pane: &str, before: &(String, bool)) -> bool {
-    let now = asked(pane);
+fn asked_since(pane: &str, before: &(String, bool)) -> bool { newer(&asked(pane), before) }
+
+fn newer(now: &(String, bool), before: &(String, bool)) -> bool {
     now.0 != before.0 || (now.1 && !before.1)
 }
 
@@ -913,7 +990,7 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
     // ponytail: a draft is seen only once they are pasted, for how kitty and rex say a dim suggestion was not tried; and
     // with a picture's path among them, which an agent can draw as it likes, they are not looked for
     let look = || ready().map(|()| capture(pane));
-    if !tmux::names_image(text, true) && !tmux::arrived(agent, text, look, |screen| tmux::pasted(agent, screen, text) != Some(false)).map_err(partial)? {
+    if !tmux::names_image(text, true) && !tmux::arrived(agent, text, look, |screen| stands(pane, agent, screen, text)).map_err(partial)? {
         return Err(partial("The prompt changed after paste.".into()));
     }
     ready().map_err(partial)?;
@@ -1047,6 +1124,178 @@ mod tests {
             // they are in its editor, once, and whoever sent them hears that
             assert!(said.as_ref().is_err_and(|e| crate::sub::maybe_sent(e)), "{said:?}");
             assert_eq!(typed, "go on");
+        });
+    }
+
+    /// A claude at rest at its prompt, a stand-in in a tmux of its own, `draft` in its box. What it is sent is in the file typed-`name`.
+    fn resting(name: &str, draft: &str) -> Pane {
+        let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+        let rule = "─".repeat(40);
+        std::fs::write(dir.join(name), format!("\x1b[2J\x1b[H⏺ Done.\r\n{rule}\r\n❯ {draft}\r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
+        let agent = format!("cd \"$MALLEE_NO\"; stty raw -echo; exec 3<&0; cat <&3 >typed-{name} & cat {name}; wait");
+        let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &agent]).unwrap().trim().to_string();
+        for (k, v) in [("agent", "claude"), ("state", "done"), ("started", "1"), ("session", "t1")] { tag(&pane, k, v); }
+        for _ in 0..250 {
+            if capture(&pane).contains("manual mode on") { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        all_panes().into_iter().find(|p| p.id == pane).unwrap()
+    }
+
+    fn typed(name: &str) -> String { std::fs::read_to_string(std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join(format!("typed-{name}"))).unwrap() }
+
+    /// As another process marks it that sent a message this moment.
+    fn anothers_message() -> String {
+        format!("{} 1 began", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis())
+    }
+
+    #[test]
+    fn what_waits_looks_again_once_it_has_the_lock() {
+        apart("what_waits_looks_again_once_it_has_the_lock", || {
+            let p = resting("own", "");
+            let said = ["held", "acted"].map(|what| {
+                let lock = pane_lock(&p.id, "input").unwrap().unwrap();
+                let id = p.id.clone();
+                let sends = std::thread::spawn(move || say_if(&id, "claude", None, "WORDS", crate::acts::may_go));
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                let waits = !sends.is_finished();
+                // done in the browser meanwhile
+                if what == "held" { crate::acts::hold(&p.id); } else { tag(&p.id, what, &anothers_message()); }
+                drop(lock);
+                let said = (waits, sends.join().unwrap());
+                untag(&p.id, what);
+                said
+            });
+            let typed = typed("own");
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(said, [(true, Err(crate::acts::HELD.to_string())), (true, Err(crate::acts::JUST.to_string()))]);
+            assert_eq!(typed, "");
+        });
+    }
+
+    #[test]
+    fn a_message_not_drawn_away_yet_is_no_draft_of_a_person() {
+        apart("a_message_not_drawn_away_yet_is_no_draft_of_a_person", || {
+            let rule = "─".repeat(40);
+            let there = resting("own", "from the browser");
+            tag(&there.id, "acted", &anothers_message());
+            let id = there.id.clone();
+            let sends = std::thread::spawn(move || say(&id, "claude", "WORDS"));
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            let waits = !sends.is_finished() && typed("own").is_empty();
+            // it draws them away
+            let tty = tmux::run(&["display-message", "-p", "-t", &there.id, "#{pane_tty}"]).unwrap();
+            std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H⏺ Done.\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
+            for _ in 0..100 {
+                if typed("own").contains("WORDS") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let went = typed("own").contains("WORDS");
+            // a person's own words there, with nothing sent just now
+            let other = resting("other", "half a thought");
+            let kept = (say(&other.id, "claude", "WORDS").is_err(), typed("other"));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(waits && went, "{waits} {went}");
+            assert_eq!(kept, (true, String::new()));
+        });
+    }
+
+    #[test]
+    fn words_seen_in_the_message_box_end_the_hold_of_the_question_before_them() {
+        apart("words_seen_in_the_message_box_end_the_hold_of_the_question_before_them", || {
+            let rule = "─".repeat(40);
+            let there = resting("own", "");
+            let tty = tmux::run(&["display-message", "-p", "-t", &there.id, "#{pane_tty}"]).unwrap();
+            let draw = |screen: &str, shows: &str| {
+                std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}")).unwrap();
+                for _ in 0..100 {
+                    if capture(&there.id).contains(shows) { return; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("never drawn: {shows}");
+            };
+            let rest = |words: &str| format!("⏺ Done.\r\n{rule}\r\n❯ {words}\r\n{rule}\r\n  ⏸ manual mode on\r\n");
+            let agent = pid(&there.id).unwrap();
+            let sends = |id: &str, browser: bool| {
+                if !browser { return say(id, "claude", "WORDS").is_ok(); }
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: id.into(), agent: "claude".into(), conversation: "t1".into(), observing: Some((agent, "t1".into())), ..Default::default()
+                };
+                s.phone_prompt("WORDS", false, false).is_ok()
+            };
+            // from a page or a phone, then from the terminal
+            let came = [true, false].map(|browser| {
+                // (the Enter of the one before is written down too)
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let before = typed("own");
+                tag(&there.id, "tried", "a w d me.1");
+                // the box answered still stands: nothing is typed, and it stays held
+                draw(" Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n", "Do you want");
+                let refused = !sends(&there.id, browser) && typed("own") == before;
+                let held = tagged(&there.id, "tried");
+                // gone: held till the words are seen
+                draw(&rest(""), "manual mode on");
+                std::thread::scope(|s| {
+                    let sent = s.spawn(|| sends(&there.id, browser));
+                    for _ in 0..100 {
+                        if typed("own").len() > before.len() { break; }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                    let unseen = tagged(&there.id, "tried");
+                    draw(&rest("WORDS"), "❯ WORDS");
+                    (refused, held, unseen, sent.join().unwrap(), tagged(&there.id, "tried"))
+                })
+            });
+            let _ = tmux::run(&["kill-server"]);
+            let hold = "a w d me.1".to_string();
+            assert_eq!(came, [(); 2].map(|()| (true, hold.clone(), hold.clone(), true, String::new())));
+        });
+    }
+
+    #[test]
+    fn a_browsers_message_that_is_refused_says_why_and_nothing_is_typed() {
+        apart("a_browsers_message_that_is_refused_says_why_and_nothing_is_typed", || {
+            let (own, other) = (resting("own", ""), resting("other", "half a thought"));
+            let code = |p: &Pane, pid: u32, words: &str, waited: bool| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: p.id.clone(), agent: "claude".into(), conversation: "t1".into(), observing: Some((pid, "t1".into())), ..Default::default()
+                };
+                s.phone_prompt(words, false, waited).err().map(|e| e.reply(serde_json::Value::Null)["code"].as_str().unwrap_or("none").to_owned())
+            };
+            let (here, there) = (pid(&own.id).unwrap(), pid(&other.id).unwrap());
+            let mut told = vec![("a sign", code(&own, here, "a\u{7}b", false)), ("another agent", code(&own, here + 1, "WORDS", false)), ("a draft", code(&other, there, "WORDS", false))];
+            tag(&own.id, "state", "busy");
+            told.push(("at work", code(&own, here, "WORDS", false)));
+            tag(&own.id, "state", "done");
+            tag(&own.id, "acted", &anothers_message());
+            told.push(("another's message", code(&own, here, "WORDS", false)));
+            untag(&own.id, "acted");
+            crate::acts::hold(&own.id);
+            told.push(("stopped, and it waited", code(&own, here, "WORDS", true)));
+            let lock = pane_lock(&own.id, "input").unwrap();
+            told.push(("typed into", code(&own, here, "WORDS", false)));
+            drop(lock);
+            // (one that draws nothing counts as one that looks)
+            let mut looks = std::process::Command::new("tmux").args(["-C", "attach", "-t", "own"])
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+            for _ in 0..250 {
+                if tmux::check_unattached(&own.id).is_err() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            told.push(("its own screen open", code(&own, here, "WORDS", false)));
+            let typed = (typed("own"), typed("other"));
+            let _ = looks.kill();
+            let _ = looks.wait();
+            let _ = tmux::run(&["kill-server"]);
+            let told: Vec<_> = told.iter().map(|(what, code)| (*what, code.as_deref())).collect();
+            assert_eq!(told, [("a sign", Some("unsupported")), ("another agent", Some("gone")), ("a draft", Some("draft")), ("at work", Some("busy")),
+                ("another's message", Some("busy")), ("stopped, and it waited", Some("held")), ("typed into", Some("busy")), ("its own screen open", Some("own_screen"))]);
+            assert_eq!(typed, (String::new(), String::new()));
         });
     }
 

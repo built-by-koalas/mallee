@@ -1,0 +1,457 @@
+/** What mallee's server and this page say to each other. The server passes on the stream it gives a phone (`mallee
+ *  connect --koala --sessions`, docs/commands.md), so a name here is the name there. Nothing else in the page reads JSON. */
+
+export type ThreadId = string;
+export type AgentName = "claude" | "codex" | "agy" | "grok" | "opencode" | "pi" | (string & {});
+export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
+
+/** A thread in the list. `title` is display text, the name given in the terminal where there is one; `thread` alone identifies it. */
+export interface Row {
+  thread: ThreadId;
+  /** the id it was listed under until its agent named the conversation: what was kept under that moves here */
+  was?: ThreadId;
+  /** of a helper: who started it, and its name */
+  parent?: ThreadId;
+  name: string;
+  machine: string;
+  project: string;
+  /** "" in the main checkout */
+  worktree: string;
+  branch: string;
+  agent: AgentName;
+  model: string;
+  effort: string;
+  title: string;
+  state: RowState;
+  /** what it does, or at rest what it said last */
+  doing: string;
+  /** its question, on one line */
+  asks?: string;
+  /** seconds since 1970 */
+  since?: number;
+  active: number;
+  koala: boolean;
+  /** the koala that is open in the terminal */
+  current: boolean;
+  /** its agent runs */
+  live: boolean;
+  helpers: number;
+  /** pinned in the terminal: it stands first in its project */
+  pinned?: true;
+  /** muted in the terminal: it is never `unread`, and nothing calls for the person on its account but a question */
+  muted?: true;
+}
+
+export interface Model { id: string; label: string }
+export interface Agent {
+  name: AgentName;
+  installed: boolean;
+  /** missing: not known, so nothing is said of it */
+  signed_in?: boolean;
+  /** why it can't be chosen */
+  missing?: string;
+  model: string;
+  models: Model[];
+  efforts: string[];
+}
+
+export type TurnKind =
+  | "asked" | "said" | "thought" | "tool" | "did" | "command" | "sub" | "question" | "answer" | "commit"
+  | "image" | "compacted" | "switch" | "took" | (string & {});
+
+/** One entry of a conversation, by its number: one that comes again under the same `n` replaces it. A string that says
+ *  nothing is "" or missing. All of it is text an agent or a program wrote: never HTML. */
+export interface Turn {
+  n: number;
+  kind: TurnKind;
+  /** RFC 3339, "" where not known */
+  at: string;
+  text: string;
+  status: string;
+  options: string[];
+  from: string;
+  to: string;
+  /** the whole command, or what a command in the agent answered */
+  note: string;
+  /** the last lines of what a tool gave back; it had `lines` in all */
+  output: string;
+  lines: number;
+  /** milliseconds, 0 where not known */
+  took: number;
+  name?: string;
+  file?: string;
+  files?: string[];
+  answer?: string;
+  /** of an answer: the `n` of its question */
+  question?: number;
+  asking?: { call?: string; place: number; of: number; notes?: string[]; many?: boolean; picked?: number[]; own?: string };
+  hash?: string;
+  subject?: string;
+  wrote?: string[];
+  /** "@@ -1,5 +1,5 @@", then lines that begin with " ", "-" or "+" */
+  patch?: string;
+  /** the patch is only its beginning: the lines added and removed in all */
+  cut?: [number, number];
+  /** of a thought */
+  seconds?: number;
+  /** Markdown */
+  plan?: string;
+}
+
+/** Which running agent was looked at. Opaque: what is sent goes to exactly this one, or nowhere. */
+export interface Target { pane: string; pid: number; agent: string; conv: string; machine?: string }
+
+/** What an agent asks now. To answer, the whole of it goes back as it came: if it has changed since, nothing is sent. */
+export interface Question {
+  /** missing: it is still being drawn, or only its own terminal can answer it. No answer is possible then */
+  request?: string;
+  prompt?: string;
+  /** a permission lets something run. Everything that isn't surely a question is one */
+  kind: "permission" | "question";
+  text: string;
+  options: string[];
+  /** what each option means, by its place; can be empty */
+  notes: string[];
+  /** the agent's own cursor, from 1. Never the person's choice: the card begins with none */
+  selected: number;
+  multi: boolean;
+  ticked: boolean[];
+  tabs: { name: string; done: boolean }[];
+  tab: number;
+  /** it takes words of one's own */
+  custom: boolean;
+  /** the option, from 1, that stands for those words */
+  write_in?: number;
+  asked_by: { name: string; agent: AgentName };
+  machine: string;
+  cwd: string;
+  /** what would run */
+  command?: string;
+  /** all of what would run is known. Without it only `deny` may be offered, and beside a `change` shown whole `once` too */
+  whole?: boolean;
+  /** an edit whose box is taller than its window: the change it asks leave for, from the agent's transcript. `once` may be
+   *  offered only with all of this on the page, and no other yes. A Write that `replaces` writes a file anew that is there.
+   *  Another `id` is another question */
+  change?: { id: string; path: string } & (
+    | { tool: "Edit"; old: string; new: string; /** each place in the file that reads `old` */ all: boolean }
+    | { tool: "Write"; new: string; replaces: boolean });
+  /** one like it was answered here, and its agent hasn't shown to have taken that: a press now is refused as `answered`, and
+   *  its own terminal can answer it. Also of the question one has just answered, until it is gone. It comes and goes while the
+   *  question is the same: no part of which one it is, and not compared */
+  held?: true;
+  /** the option, from 1, that allows this one time, and the one that refuses: missing where mallee isn't sure */
+  once?: number;
+  deny?: number;
+  /** the agent's approval of the plan it gave */
+  plan?: boolean;
+  /** which plan that is: a choice may be offered only beside the text `plan` gives with this same `version`. Missing: not
+   *  known, and it can only be answered in its own terminal */
+  plan_version?: string;
+  /** known by the agent's tool to approve no plan. While plans are off, a question without it gets no answer here, and of
+   *  what has it false only `deny` goes: the server refuses the rest as `unsupported`, for its own terminal */
+  no_plan?: boolean;
+}
+
+export interface ChangedFile { path: string; added?: number; removed?: number }
+
+/** The open thread, besides its turns. Whole each time. */
+export interface OpenState {
+  event: "state";
+  /** missing while none is open */
+  thread?: ThreadId;
+  was?: ThreadId;
+  title?: string;
+  machine?: string;
+  project?: string;
+  worktree?: string;
+  cwd?: string;
+  agent: AgentName;
+  model: string;
+  effort: string;
+  mode: string;
+  busy: boolean;
+  /** a stop is on its way */
+  stopping: boolean;
+  interrupted: boolean;
+  starting: boolean;
+  /** it asks the person to sign in, in its own terminal */
+  sign_in: boolean;
+  /** programs it left running */
+  background: number;
+  /** the reply as it is being written, and what it does, off its screen */
+  writing: string;
+  doing: string;
+  /** words on their way, not a turn yet */
+  pending?: string;
+  /** they were sent, and no sign of them has come */
+  unconfirmed: boolean;
+  asks?: Question;
+  /** the question answered last, by the `request` it had, also while the next is asked: `terminal` in mallee's window there,
+   *  `elsewhere` through mallee but not there (a phone, a command, this page or another). Missing where nobody knows: on the
+   *  agent's own screen, taken back, or its agent ended. It can be of a question long gone: go by `request` */
+  answered?: { request: string; where: "terminal" | "elsewhere" };
+  /** missing at rest: a message then starts its agent again on this conversation */
+  target?: Target;
+  helpers?: Row[];
+  files?: ChangedFile[];
+  /** when this turn began, seconds since 1970 */
+  since?: number;
+  /** its agent ended before it was done, told in the same line as that it isn't `busy` any more: go by this, not by the
+   *  list, which comes later and doesn't have every thread. Missing: not known */
+  failed?: boolean;
+  /** its agent ended before it was done, and why, as far as it is known */
+  ended?: string;
+  /** its folder isn't there any more: nothing can be said to it */
+  folder_gone?: boolean;
+  /** there are changes to read (`review`) */
+  review?: boolean;
+  /** false: its conversation is kept on another machine */
+  transcript?: boolean;
+}
+
+/** One line of the stream. An event with another name is passed over. */
+export type FromServer =
+  /** first, on each connection: `stream` goes with everything the page sends */
+  | { event: "hello"; stream: string; host: string; version: string; os: "mac" | "linux" }
+  /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer in it: that says nothing
+   *  of the thread, which can be open here. `machines`, whole each time and this computer first, says how many aren't in it,
+   *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
+   *  hidden in the terminal, helpers not counted. Missing: none. One that asks, itself or a helper,
+   *  is in the list for as long as it does and not in `away`; a hidden one is back as it replies too */
+  | { event: "home"; host: string; threads: Row[]; machines?: { name: string; more?: number; away?: number }[]; changes?: true; gone?: ThreadId[] }
+  /** all of them, and again when one was installed, signed in or out */
+  | { event: "agents"; agents: Agent[] }
+  /** `open` or `home` was done, here in the stream: all from here on is of this thread (missing: of none), all before it
+   *  of the one before. Refused, it doesn't come */
+  | { event: "opened"; thread?: ThreadId }
+  /** the open thread's turns begin again: the next `count` are all of them */
+  | { event: "reset"; count: number }
+  /** `before`: of the conversation this one was carried on from. Those have numbers of their own */
+  | { event: "turn"; turn: Turn; before?: true }
+  | OpenState
+  /** a word for the person about the open thread; "" takes it away */
+  | { event: "note"; text: string }
+  /** words were taken for an agent that had to be started, and it wasn't told them. `key`: of the `say` or `start` they came
+   *  with. `typed`: they may stand there, or half of them, so they are not surely unsent. `thread` missing: the open one */
+  | { event: "send_failed"; thread?: ThreadId; key?: string; error: string; disconnected: boolean; typed?: boolean }
+  /** another window opened this window's thread: nothing more comes of it here until it is opened again */
+  | { event: "taken"; thread: ThreadId }
+  /** nothing; at least every 5 s. After 12 s without a line the connection counts as lost */
+  | { event: "still" }
+  /** the last line: why this stream ends. The page connects again by itself, also where a new mallee takes the old one's
+   *  place (the key stays good). `windows`: too many are open, so only when pressed. `stopped`: mallee in the browser was
+   *  stopped, here or elsewhere, or updated; it has to be opened from mallee again, with a new address. `let_go`: let go
+   *  for another window, or this tab was copied and goes on in the copy: not again by itself, but where the person presses
+   *  "Use this window", with `x-mallee-opens: 1` */
+  | { event: "over"; error: string; code?: "windows" | "stopped" | "let_go" };
+
+/** `GET /api/stream` has these headers beside the key: `x-mallee-tab`, a name of its own that a tab keeps in sessionStorage,
+ *  so that after a reload its past gives way; and `x-mallee-opens: 1` where a person opened this window or pressed "Use this
+ *  window", not where it connects again by itself: then the one that was hidden for longest makes room, but none with something on its way or a message that waits. If none can, the
+ *  new one is told `windows`. */
+
+/** The address `/#c=<code>` has a code that is good once and for a few minutes: `POST /api/enter` with it, as JSON and
+ *  without a key, gives the key. The page takes the code from the address first, keeps the key, and goes to `thread`. */
+export interface Enter { code: string }
+export type Entered = { key: string; thread?: ThreadId } | { error: string; code: "key" };
+
+/** A folder of this computer, by an id the server gave out: the page never names a path. */
+export type FolderId = string & {};
+export interface Folder {
+  id: FolderId;
+  name: string;
+  /** a repository, and whether it is a project already */
+  git: boolean;
+  project: boolean;
+  /** why it can't be opened */
+  closed?: string;
+}
+
+export interface DiffRow { kind: "same" | "add" | "del" | "skip"; old?: number; new?: number; text: string }
+export interface Finding {
+  id: string;
+  state: "open" | "addressed" | "resolved";
+}
+export interface Changes {
+  added: number;
+  removed: number;
+  files: number;
+  /** more lines were left out than its `skip` rows say */
+  cut: boolean;
+  stops: {
+    title: string;
+    why: string;
+    file: string;
+    added: number;
+    removed: number;
+    rows: DiffRow[];
+    /** some of its lines, or all, aren't in `rows` */
+    cut: boolean;
+    findings?: Finding[];
+  }[];
+}
+export interface Places {
+  machines: {
+    name: string;
+    state: "ok" | "connecting" | "offline" | "old";
+    /** `id` is opaque; a worktree's name is "" for the main checkout */
+    projects: { id: string; name: string; worktrees: { name: string; branch: string }[] }[];
+    agents: Agent[];
+  }[];
+}
+
+/** A message that waits for its agent. The server keeps it, so another window and the next start have it too. */
+export interface Waiting {
+  id: string;
+  text: string;
+  /** why neither it nor any after it goes by itself: it may be there already, or half typed. Never sent again: the person
+   *  looks, then takes it out (`unqueue`) or says it anew */
+  held?: string;
+  /** it may be there already, or half typed: it goes back into the box only with `anyway` */
+  maybe?: true;
+}
+
+/** Words that left the box. Kept by the server from before any of them is typed until the page says `done`: once a turn has
+ *  them, or the person took them back. Neither `through` nor `failed`: nobody knows whether they are there */
+export interface Sent {
+  /** of the `say` or `start` they went with */
+  key: string;
+  text: string;
+  /** the last turn the page had then */
+  seen: number;
+  /** sent for sure. Never told of words an agent was started for */
+  through?: number;
+  /** surely not sent, and why. The same key tries it again */
+  failed?: string;
+  /** a "Go on", with the `goes_on` it was sent with: nobody wrote these words. Missing too on one that mallee kept before it noted this */
+  from?: string;
+}
+
+/** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
+export interface Calls {
+  /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
+   *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
+   *  or loaded again are still on their way there: after a second the page says "Still sending" */
+  open: { params: { thread: ThreadId; take?: true }; result: true };
+  /** 1. Follows none */
+  home: { params: Record<string, never>; result: true };
+  /** 1. Where a thread can start, and with which agents */
+  places: { params: Record<string, never>; result: Places };
+  /** 2. It was looked at: its unread mark goes, here and in the terminal */
+  read: { params: { thread: ThreadId }; result: true };
+  /** 3. `target` as in the state, left out at rest: then its agent is started, and `send_failed` can still follow. While
+   *  it works only with `steer`. `queued`: the first of those that wait, by its id, which the page sends by itself as the
+   *  agent comes to rest: only with `target`. `pressed`: a person pressed Send on it, so it goes after a Stop as well.
+   * `through`: turns up to this number were there before.
+   *  With `text`, before any of it is typed and in one write: `draft` is what is left in the box, `done` leave `sent`, and
+   *  these words are in it under their key, with `seen`. `n` counts say, queue, draft and start of this stream, from 1:
+   *  overtaken by a later one to the same thread, it leaves the draft as it is.
+   *  `over` as in `draft`, with the texts that still had these words in them: another window's words stay in the box.
+   *  Its key again: tried again only where `sent` has it as `failed`.
+   *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
+   *  One goes from each, whichever window says it, and none once something newer was said: else `went_on` */
+  say: {
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    result: { through: number };
+  };
+  /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
+   *  is answered. `mine`: keys of say, queue or start (with "new") from a window that is gone and never heard an answer.
+   *  `never`: those of them that were not used, and never will be: surely not sent. `doubt`: those of which nobody can know,
+   *  as the file with them could not be read, and whose words mallee doesn't have: the page shows its own as "may have been sent".
+   *  `lost`: a mark, another one each time the thread's file could not be read and was begun anew. Is it another than this window
+   *  was told before (none counts too), what it had saved is gone from mallee: it keeps its box and saves it */
+  kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[]; doubt?: string[]; lost?: string } };
+  /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough. In the same write `done` leave
+   *  `sent` and `unqueue` leave the queue. Refused as `changed`, with nothing written: overtaken by a later one (`n`), another
+   *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`. With `over` one that is gone or
+   *  `maybe` refuses nothing: its words are taken out of `text`, where they were sent or can have been, and the rest is kept.
+   *  `over`: every text mallee can have from this window's view: the one it told or saved last, and those of each save since
+   *  with no answer. Is it none of these by now, another window wrote, and the two are joined: then `draft` is what is kept.
+   *  Without `over` it is written over.
+   *  `left`: only in the last save of a window that closes: the words of each say, queue or start to this thread that has no
+   *  answer yet, in their order. Those that didn't arrive are put before `text`, and so are
+   *  those another window put back into the box since. The first never go: a later `kept` has their keys as `never`, and their words in `draft`. One to `unqueue` with no answer is named by its id: it still waits, or was
+   *  taken back and its words are in `sent`, as doubtful. Not a `say` with `queued`, whose words still wait, nor one whose `done` names the same words */
+  draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; anyway?: true; over?: string[]; n?: number }; result: true | { draft: string } };
+  /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
+   *  Its `key` is its id. `draft`: what is left in the box, in the same write; `over` and `n` as in `say` */
+  queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; over?: string[]; n?: number }; result: { id: string } };
+  /** 3. Takes one out. Read its words from `kept` first */
+  unqueue: { params: { thread: ThreadId; id: string }; result: true };
+  /** 3. */
+  interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
+  /** 3. Its words leave the draft of "new", if they are all of it, and are in `sent` of "new" before it begins; in `sent` of the
+   *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
+   *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
+  start: {
+    params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string; n?: number };
+    result: { thread: ThreadId };
+  };
+  /** 5. The folders in one, the home folder first; `up` is the one around it, `path` is only to be read, `more` how many
+   *  were left out */
+  folders: { params: { folder?: FolderId }; result: { path: string; up?: FolderId; folders: Folder[]; more?: number } };
+  /** 5. Makes a project of it: it comes in `places` from then on */
+  /** `project` is its id, as in `places`: a whole path, not a name to show */
+  add: { params: { folder: FolderId }; result: { project: string } };
+  /** After each hello, and as it changes. A window that hasn't said it counts as visible */
+  visible: { params: { visible: boolean }; result: true };
+  /** 5. Ends mallee in the browser, in every window. The agents go on */
+  stop: { params: Record<string, never>; result: true };
+  /** 4. The plan the open thread's agent gave last, whole */
+  plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
+  /** 6. The changes of the open thread's checkout */
+  review: { params: { thread: ThreadId }; result: Changes };
+  /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
+  answer: { params: { thread: ThreadId; target: Target; question: Question } & ({ n: number[] } | { text: string; ticked?: boolean[] }); result: true };
+}
+export type Method = keyof Calls;
+
+/** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
+ *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
+ *  other params is refused. Needed for say, queue, interrupt, start and answer. */
+export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
+
+export type Code =
+  /** the thread or its agent isn't what it was: nothing was sent */
+  | "gone"
+  /** the question isn't the one shown any more: nothing was sent */
+  | "changed"
+  /** another window or a phone has it open */
+  | "occupied"
+  /** not now: it is at work, or another message is on its way. Nothing was sent. A waiting message waits on */
+  | "busy"
+  /** its own screen is open in the terminal, and has to be closed there first. Nothing was sent. A waiting message is held */
+  | "own_screen"
+  /** words stand in the agent's own box in the terminal: to be sent or cleared there first. Nothing was sent. A waiting
+   *  message is held */
+  | "draft"
+  /** a waiting message after a Stop: nothing was sent. It waits on, first in its list, and the page doesn't try it again by
+   *  itself: it goes when a person presses it, or as a turn ends that a person's message began */
+  | "held"
+  /** a message that waited (`waited: true`): nothing shows that the one before it was taken up. Nothing was typed. A person's own Send goes */
+  | "unsure"
+  /** an answer: one may have reached the agent already, which hasn't shown it yet. Nothing more was sent */
+  | "answered"
+  /** "Go on": it was gone on from there already, or something newer was said to it. Nothing was sent */
+  | "went_on"
+  /** One of mallee's own commands, which only the terminal app does: no agent gets it, and mallee doesn't keep it. */
+  | "command"
+  /** a start: surely none began, and `error` says why. The same key tries it again */
+  | "not_started"
+  /** what is kept of the thread could not be read or written. Nothing was sent: the page holds the words */
+  | "unsaved"
+  /** a Stop: another turn began just now, from elsewhere. Nothing was stopped; pressed again it stops that one */
+  | "another_turn"
+  | "unsupported"
+  /** nobody knows whether it was done: never tried again by itself, the person looks first */
+  | "maybe"
+  /** this stream is over: connect again. Nothing was sent */
+  | "stream"
+  /** mallee was started again, or this window never had its key: the address it printed has to be opened */
+  | "key";
+export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code };
+
+/** The one place JSON comes in: the server's null is a missing field here. */
+export function read<T>(json: string): T {
+  return JSON.parse(json, (_, value: unknown) => (value === null ? undefined : value)) as T;
+}

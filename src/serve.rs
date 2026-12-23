@@ -40,7 +40,7 @@ struct Answer<T> {
     result: T,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Refusal {
     Gone,
     Occupied,
@@ -48,14 +48,35 @@ pub(crate) enum Refusal {
     PlanChanged,
     ReviewChanged,
     Unsupported(String),
+    /// Nothing was typed: it passes by itself, and a message may wait for it.
+    Busy(String),
+    /// Nothing was typed: it was stopped, and what waited waits until a person sends something.
+    Held(String),
+    /// Nothing was typed: words stand in the agent's own box, or its own screen is open. Those are the person's.
+    Draft(String),
+    OwnScreen(String),
+    /// No key went: one that went for this question before may still be read.
+    Answered(String),
+    /// Nobody knows whether it was done.
+    Maybe(String),
+    /// No key went: another message had just begun a turn.
+    AnotherTurn(String),
+    /// Nothing was typed: it was gone on from there already, or something newer was said to it.
+    WentOn,
+    /// Anything else. Words that were being sent can stand in the agent's box.
     Message(String),
 }
+
+pub(crate) const WENT_ON: &str = "Someone went on from there already, or wrote something since. Nothing was sent.";
 
 impl<T: Into<String>> From<T> for Refusal {
     fn from(message: T) -> Self { Self::Message(message.into()) }
 }
 
 impl Refusal {
+    /// Its words alone.
+    pub(crate) fn said(self) -> String { self.reply(Value::Null)["error"].as_str().unwrap_or_default().into() }
+
     pub(crate) fn reply(self, id: Value) -> Value {
         match self {
             Self::Gone => json!({"id": id, "code": "gone", "error": "The saved agent is no longer available in that pane."}),
@@ -64,6 +85,14 @@ impl Refusal {
             Self::PlanChanged => json!({"id": id, "code": "changed", "error": crate::plan::CHANGED}),
             Self::ReviewChanged => json!({"id": id, "code": "changed", "error": "The review changed. Look at it again first. Nothing was sent."}),
             Self::Unsupported(error) => json!({"id": id, "code": "unsupported", "error": error}),
+            Self::Busy(error) => json!({"id": id, "code": "busy", "error": error}),
+            Self::Held(error) => json!({"id": id, "code": "held", "error": error}),
+            Self::Draft(error) => json!({"id": id, "code": "draft", "error": error}),
+            Self::OwnScreen(error) => json!({"id": id, "code": "own_screen", "error": error}),
+            Self::Answered(error) => json!({"id": id, "code": "answered", "error": error}),
+            Self::Maybe(error) => json!({"id": id, "code": "maybe", "error": error}),
+            Self::AnotherTurn(error) => json!({"id": id, "code": "another_turn", "error": error}),
+            Self::WentOn => json!({"id": id, "code": "went_on", "error": WENT_ON}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
     }
@@ -268,6 +297,7 @@ fn sessions_greeting(only_mallee: Option<bool>) -> Value {
 fn with_home(mut hello: Value, host: &str) -> Value {
     hello["home"] = json!(1);
     hello["host"] = json!(host);
+    hello["version"] = json!(env!("CARGO_PKG_VERSION"));
     hello
 }
 
@@ -507,14 +537,26 @@ fn read_answer(mut question: Asks, shown: &Value, p: &Value) -> Result<(Asks, cr
     Ok((question, reply))
 }
 
+/// A yes to an edit taller than its window, from anywhere but its own screen: the phone, the browser, another computer. Off
+/// until somebody has seen a real claude's tall box beside the card. To let it out: true here, and `allows.tall` in web/src/question.ts.
+pub(crate) const TALL_YES: bool = false;
+
+/// The change such a yes is for, by its id. None: only a no can go.
+fn tall_yes(may: bool, question: &Value) -> Option<&str> { question["change"]["id"].as_str().filter(|_| may) }
+
 fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     let text = |k: &str| p[k].as_str().filter(|t| !t.trim().is_empty());
     if s.phone_lease.is_some() && !matches!(method, "state" | "say" | "answer" | "interrupt") {
         return Err("Open the koala on the desktop to do that.".into());
     }
     match method {
+        "say" | "answer" if s.phone_lease.is_some() => s.target().check_phone()?,
         "say" | "shared_say" | "answer" | "mode" | "model" => s.target().check_input()?,
-        "interrupt" => s.target().check_stop()?,
+        "interrupt" => {
+            crate::acts::hold(&s.pane());
+            if s.phone_lease.is_some() { s.target().check_unattached()?; }
+            s.target().check_stop()?;
+        }
         _ => {}
     }
     // what ends or changes the agent someone has in hand on this computer is theirs to do
@@ -548,7 +590,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                     crate::readers::Follower::new(c).changes().last().map(|turn| turn.n)
                 }).unwrap_or(0)
             } else { 0 };
-            s.phone_prompt(text("text").ok_or("say: no text")?, p["steer"] == true)?;
+            s.phone_prompt(text("text").ok_or("say: no text")?, p["steer"] == true, p["waited"] == true)?;
             if s.sessions { return Ok(json!({"through": through})); }
         }
         "say" => s.say(text("text").ok_or("say: no text")?),
@@ -572,6 +614,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             // nothing was stopped: its reason is the answer, not a note beside a yes
             if s.phone() && s.stopping.is_none() {
                 let why = std::mem::take(&mut s.note);
+                if why.ends_with(crate::acts::ANOTHER_TURN) { return Err(Refusal::AnotherTurn(crate::acts::ANOTHER_TURN.into())); }
                 return Err(if why.is_empty() || why == "Interrupted" { "It has stopped already.".into() } else { why.into() });
             }
         }
@@ -601,15 +644,20 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             let opened = s.opened.is_some();
             let a = s.state.asks.clone().ok_or_else(|| if opened { Refusal::Changed } else { "The agent is no longer asking".into() })?;
             let shown = state(s)["asks"].take();
-            if opened && p["question"].is_object() && !crate::asks::unchanged(&p["question"], &shown) { return Err(Refusal::Changed); }
+            if opened && p["question"].is_object() && !(crate::asks::unchanged(&p["question"], &shown) && crate::open::plan_as_read(s, &p["question"], &shown)) { return Err(Refusal::Changed); }
             let (expected, reply) = read_answer(a, &shown, p)?;
             if opened {
                 let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;
                 // refusing is always open; for all else, what it lets run is known whole
                 let refuses = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["deny"].clone()]));
-                if shown["kind"] == "permission" && shown["whole"] != true && !refuses { return Err("Answer this on its machine: the whole request is shown there.".into()); }
+                // an edit taller than its window, by the change that was shown whole, and only for this once
+                if !p["question"]["change"].is_null() && p["question"]["change"] != shown["change"] { return Err(Refusal::Changed); }
+                let once = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["once"].clone()]));
+                let change = tall_yes(TALL_YES && once, &p["question"]);
+                if shown["kind"] == "permission" && shown["whole"] != true && !refuses && change.is_none() { return Err("Answer this on its machine: the whole request is shown there.".into()); }
                 let command = shown["command"].as_str().filter(|_| shown["whole"] == true);
-                return if s.phone_answer(&expected, reply, request, command, refuses)? { Ok(json!(true)) } else { Err(Refusal::Changed) };
+                let said = s.phone_answer(&expected, reply, request, command, change, refuses).map_err(|e| if e == crate::asks::ANSWERED { Refusal::Answered(e) } else { e.into() });
+                return if said? { Ok(json!(true)) } else { Err(Refusal::Changed) };
             }
             s.reply(&expected, &reply, p["question"]["request"].as_str())?;
         }
@@ -682,7 +730,10 @@ pub(crate) fn state(s: &Session) -> Value {
         if let Some(t) = &target { value["conv"] = json!(t.conv); }
         value["target"] = json!(target);
     }
-    if let Some(open) = &s.opened { open.tell(s, &mut value); }
+    if let Some(open) = &s.opened {
+        open.tell(s, &mut value);
+        if let Some(answered) = crate::asks::answered_from(&s.state.moved_on) { value["answered"] = answered; }
+    }
     value
 }
 
@@ -761,6 +812,12 @@ mod tests {
     fn a_key_is_called_open_only_under_sshd() {
         for sshd in ["sshd\n", "sshd-session\n", "/usr/sbin/sshd\n", "sshd-session: jo@notty\n", "sshd: jo@notty\n"] { assert!(by_sshd(sshd), "{sshd}"); }
         for other in ["", "tailscaled\n", "sh\n", "/home/sshd/wrapper\n", "sshdog\n"] { assert!(!by_sshd(other), "{other}"); }
+    }
+
+    #[test]
+    fn a_tall_edit_gets_no_yes_from_elsewhere_until_it_is_let_out() {
+        let question = json!({"change": {"id": "c1"}});
+        assert_eq!((tall_yes(TALL_YES, &question), tall_yes(true, &question), tall_yes(true, &json!({}))), (None, Some("c1"), None));
     }
 
     /// In a process with a tmux server of its own: a message is said only to a terminal that runs.
@@ -878,7 +935,11 @@ mod tests {
     fn phone_v2_fixture() {
         let mut home = crate::home::sample();
         let mut out = Vec::new();
-        say(&mut out, &with_home(sessions_greeting(None), &home.host)).unwrap();
+        let mut hello = with_home(sessions_greeting(None), &home.host);
+        // (this program's own; the kept line has one of its own, which no release changes)
+        assert_eq!(hello["version"], env!("CARGO_PKG_VERSION"));
+        hello["version"] = json!("0.4.4");
+        say(&mut out, &hello).unwrap();
         say(&mut out, &Answer { id: json!(2), result: true }).unwrap();
         say(&mut out, &home.changed().unwrap()).unwrap();
         assert!(home.changed().is_none());

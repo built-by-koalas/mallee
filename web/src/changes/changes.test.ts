@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Changes } from "../wire.ts";
+import {
+  diffRowNumber,
+  diffRowSign,
+  fileEntries,
+  fileList,
+  findingsNote,
+  inPlace,
+  fileParts,
+  openFindings,
+  scrollDelta,
+  showNote,
+  toldOf,
+} from "./changes.ts";
+
+const sampleChanges: Changes = {
+  added: 3,
+  removed: 1,
+  files: 1,
+  cut: false,
+  stops: [
+    {
+      title: "Round till totals",
+      why: "Avoids half-cent drift",
+      file: "src/till.ts",
+      added: 3,
+      removed: 1,
+      cut: false,
+      rows: [
+        { kind: "same", old: 9, new: 9, text: "export function total() {" },
+        { kind: "del", old: 10, text: "  return sum;" },
+        { kind: "add", new: 10, text: "  return Math.round(sum);" },
+        { kind: "skip", text: "11 lines without a change" },
+      ],
+    },
+  ],
+};
+
+test("splits file paths into name and folder", () => {
+  assert.deepEqual(fileParts("src/pages/BasketRow.jsx"), { base: "BasketRow.jsx", dir: "src/pages" });
+  assert.deepEqual(fileParts("README.md"), { base: "README.md", dir: "" });
+});
+
+test("maps review stops to file-based ids, line numbers and signs", () => {
+  const [entry] = fileEntries(sampleChanges);
+  assert.equal(entry?.id, "ch-file-src_2f_till_2e_ts");
+  assert.equal(entry?.base, "till.ts");
+  assert.equal(entry?.dir, "src");
+  assert.deepEqual(entry?.rows.map(diffRowNumber), [9, 10, 10, undefined]);
+  assert.deepEqual(entry?.rows.map(diffRowSign), [" ", "-", "+", ""]);
+});
+
+test("skips non-file stops and groups multiple stops for the same file", () => {
+  const changes: Changes = {
+    added: 5,
+    removed: 1,
+    files: 2,
+    cut: false,
+    stops: [
+      { title: "The whole change", why: "General remarks", file: "", added: 0, removed: 0, cut: false, rows: [] },
+      { title: "First edit", why: "", file: "src/till.ts", added: 2, removed: 1, cut: false, rows: [] },
+      { title: "Second edit", why: "", file: "src/till.ts", added: 1, removed: 0, cut: false, rows: [] },
+      { title: "till_a.ts", why: "", file: "src/till_a.ts", added: 2, removed: 0, cut: false, rows: [] },
+    ],
+  };
+  const entries = fileEntries(changes);
+  assert.deepEqual(entries.map((e) => e.id), [
+    "ch-file-src_2f_till_2e_ts",
+    "ch-file-src_2f_till_2e_ts--2",
+    "ch-file-src_2f_till__a_2e_ts",
+  ]);
+  assert.equal(entries[0]?.id === entries[2]?.id, false);
+  const list = fileList(entries);
+  assert.deepEqual(list, [
+    { id: "ch-file-src_2f_till_2e_ts", path: "src/till.ts", base: "till.ts", dir: "src", added: 3, removed: 1, told: "" },
+    { id: "ch-file-src_2f_till__a_2e_ts", path: "src/till_a.ts", base: "till_a.ts", dir: "src", added: 2, removed: 0, told: "" },
+  ]);
+});
+
+test("hides stop notes that only repeat the filename or path", () => {
+  assert.equal(showNote({ title: "till.ts", path: "src/shop/till.ts", base: "till.ts" }), false);
+  assert.equal(showNote({ title: "src/shop/till.ts", path: "src/shop/till.ts", base: "till.ts" }), false);
+  assert.equal(showNote({ title: "", path: "src/shop/till.ts", base: "till.ts" }), false);
+  assert.equal(showNote({ title: "Round till totals", path: "src/shop/till.ts", base: "till.ts" }), true);
+});
+
+test("computes scroll adjustment to keep the anchored card in place", () => {
+  assert.equal(scrollDelta(693, 40, 0), 653);
+  assert.equal(scrollDelta(52, 40, 12), 0);
+});
+
+test("read again: each file stays, a new one comes below, one that is gone leaves its row, and one that comes back is itself", () => {
+  const read = (...files: string[]) => fileEntries({ added: 0, removed: 0, files: files.length, cut: false, stops: files.map((file) => ({ title: "", why: "", file, added: 1, removed: 0, cut: false, rows: [] })) });
+  const rows = (entries: ReturnType<typeof read>) => entries.map((e) => `${e.path}${e.gone ? " gone" : ""}`);
+  const first = inPlace([], read("m", "z", "z"));
+  assert.deepEqual(rows(first), ["m", "z", "z"]);
+  const second = inPlace(first, read("a", "z"));
+  assert.deepEqual(rows(second), ["m gone", "z", "a"]);
+  assert.deepEqual(fileList(second).map((f) => f.told), ["no longer changed", "", ""]);
+  assert.deepEqual(rows(inPlace(second, read("a", "b", "m", "z"))), ["m", "z", "a", "b"]);
+  assert.deepEqual(rows(inPlace(second, [])), ["m gone", "z gone", "a gone"]);
+});
+
+test("a file without counted lines says what is known of it, never +0", () => {
+  const part = (rows: Changes["stops"][number]["rows"], added = 0) => ({ added, removed: 0, rows });
+  assert.equal(toldOf([part([{ kind: "skip", text: "binary: not shown" }])]), "changed");
+  assert.equal(toldOf([part([])]), "changed");
+  assert.equal(toldOf([part([{ kind: "same", old: 1, new: 1, text: "x" }, { kind: "skip", old: 2, new: 2, text: "9 unchanged lines" }])]), "unchanged");
+  assert.equal(toldOf([part([]), part([], 2)]), "");
+});
+
+test("counts only open findings across all stops, including The whole change", () => {
+  const f = (id: string, state: "open" | "addressed" | "resolved") => ({ id, state });
+  const changes: Changes = {
+    added: 1,
+    removed: 0,
+    files: 1,
+    cut: false,
+    stops: [
+      { title: "The whole change", why: "", file: "", added: 0, removed: 0, cut: false, rows: [], findings: [f("t1", "open"), f("t2", "resolved")] },
+      { title: "till.ts", why: "", file: "src/till.ts", added: 1, removed: 0, cut: false, rows: [], findings: [f("t3", "open"), f("t4", "addressed"), f("t5", "open"), f("t3", "open")] },
+    ],
+  };
+  assert.equal(openFindings(changes), 3);
+  assert.equal(findingsNote(openFindings(changes)), "3 findings, in the terminal’s Review");
+  const wholeOnly: Changes = {
+    added: 0,
+    removed: 0,
+    files: 0,
+    cut: false,
+    stops: [{ title: "The whole change", why: "", file: "", added: 0, removed: 0, cut: false, rows: [], findings: [f("t1", "open")] }],
+  };
+  assert.equal(openFindings(wholeOnly), 1);
+  assert.equal(findingsNote(openFindings(wholeOnly)), "1 finding, in the terminal’s Review");
+  const settled: Changes = {
+    added: 1,
+    removed: 0,
+    files: 1,
+    cut: false,
+    stops: [{ title: "till.ts", why: "", file: "src/till.ts", added: 1, removed: 0, cut: false, rows: [], findings: [f("t2", "resolved"), f("t4", "addressed")] }],
+  };
+  assert.equal(openFindings(settled), 0);
+  assert.equal(findingsNote(openFindings(settled)), "");
+});

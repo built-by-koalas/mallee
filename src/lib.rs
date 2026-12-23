@@ -11,6 +11,7 @@ pub use mallee_review as review;
 // starting and driving each agent (its line, / commands, screen read, claude headless) is mallee-driver's
 pub use mallee_driver::{accounts, commands, headless, live};
 
+pub mod acts;
 pub mod agents;
 pub mod alone;
 pub mod asks;
@@ -36,6 +37,7 @@ pub mod job;
 pub mod jobs;
 mod koala;
 mod home;
+pub use home::unnamed as pane_thread;
 mod open;
 mod phone_review;
 mod start;
@@ -43,10 +45,12 @@ pub mod kept;
 pub mod look;
 pub mod memory;
 pub mod notes;
+mod local_http;
 pub mod notes_page;
 pub mod notes_view;
 pub mod notify;
 pub mod serve;
+pub mod web;
 pub mod places;
 pub mod plan;
 pub mod mux;

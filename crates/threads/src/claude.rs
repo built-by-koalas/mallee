@@ -14,6 +14,90 @@ fn projects() -> Vec<PathBuf> {
     crate::homes("claude").into_iter().map(|(_, h)| h.join("projects")).collect()
 }
 
+/// A call as claude's transcript has it: its tool, and all it was given.
+#[derive(Clone, Debug)]
+pub struct Call { id: String, pub name: String, pub input: Value }
+
+/// The calls of conversation `session` and of all its helpers that have no result yet. None where not all of them can be
+/// known: a transcript that isn't read whole, a line still being written, or a team, whose others write elsewhere.
+// ponytail: over 64 MiB nobody is told; reading on from where the last look ended would do it
+pub fn open_calls(session: &str) -> Option<Vec<Call>> {
+    use std::{collections::HashMap, sync::Mutex, time::SystemTime};
+    type Read = HashMap<PathBuf, (u64, SystemTime, Option<Vec<Call>>)>;
+    static READ: Mutex<Option<Read>> = Mutex::new(None);
+    if session.is_empty() { return None; }
+    let name = format!("{session}.jsonl");
+    let mut mains = projects().iter().flat_map(|p| std::fs::read_dir(p).into_iter().flatten().flatten()).map(|d| d.path().join(&name)).filter(|p| p.exists()).collect::<Vec<_>>();
+    // (one home can be reached by two names)
+    mains.iter_mut().for_each(|p| if let Ok(real) = p.canonicalize() { *p = real; });
+    mains.sort();
+    mains.dedup();
+    let [main] = &mains[..] else { return None };
+    let (mut files, mut dirs) = (vec![main.clone()], vec![main.with_extension("").join("subagents")]);
+    while let Some(dir) = dirs.pop() {
+        if !dir.exists() { continue; }
+        for d in std::fs::read_dir(&dir).ok()? {
+            let d = d.ok()?;
+            if d.file_type().ok()?.is_dir() { dirs.push(d.path()); }
+            else if d.path().extension().is_some_and(|x| x == "jsonl") { files.push(d.path()); }
+        }
+    }
+    let mut known = READ.lock().unwrap_or_else(|e| e.into_inner());
+    // (what was read stays known, also where the answer is None: a box can stand for long, and each look asks)
+    let known = known.get_or_insert_default();
+    known.retain(|file, _| files.contains(file));
+    let (mut all, mut size) = (vec![], 0);
+    for file in files {
+        let meta = file.metadata().ok()?;
+        let (len, at) = (meta.len(), meta.modified().ok()?);
+        size += len;
+        if size > 64 << 20 { return None; }
+        if known.get(&file).is_none_or(|(l, t, _)| (*l, *t) != (len, at)) {
+            let mut said = std::fs::read(&file).ok()?;
+            // (its last line is just being written)
+            if said.last().is_some_and(|b| *b != b'\n') {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                said = std::fs::read(&file).ok()?;
+            }
+            known.insert(file.clone(), (len, at, unanswered(&said)));
+        }
+        all.extend(known[&file].2.as_ref()?.iter().cloned());
+    }
+    Some(all)
+}
+
+fn unanswered(transcript: &[u8]) -> Option<Vec<Call>> {
+    let text = std::str::from_utf8(transcript).ok()?;
+    if !text.is_empty() && !text.ends_with('\n') { return None; }
+    let mut open: Vec<Call> = vec![];
+    for l in text.lines() {
+        // (inside of words the quotes are escaped)
+        if l.contains("\"teamName\":\"") || l.contains("\"team_name\":\"") { return None; }
+        if !l.contains("\"tool_use\"") && !l.contains("\"tool_result\"") { continue; }
+        let e: Value = serde_json::from_str(l).ok()?;
+        for b in e["message"]["content"].as_array().into_iter().flatten() {
+            if b["type"] == "tool_use" {
+                let id = b["id"].as_str()?;
+                if open.iter().all(|c| c.id != id) { open.push(Call { id: id.into(), name: b["name"].as_str()?.into(), input: b["input"].clone() }); }
+            }
+            if b["type"] == "tool_result" { open.retain(|c| b["tool_use_id"] != *c.id); }
+        }
+    }
+    Some(open)
+}
+
+#[test]
+fn the_calls_without_a_result_are_known_only_from_a_whole_transcript() {
+    let call = |id: &str| serde_json::json!({"message": {"content": [{"type": "tool_use", "id": id, "name": "Edit", "input": {"file_path": id}}]}}).to_string() + "\n";
+    let done = |id: &str| serde_json::json!({"message": {"content": [{"type": "tool_result", "tool_use_id": id}]}}).to_string() + "\n";
+    let open = |t: String| unanswered(t.as_bytes()).map(|c| c.into_iter().map(|c| c.id).collect::<Vec<_>>());
+    assert_eq!(open(call("a") + &call("b") + &done("a") + &call("b")), Some(vec!["b".to_string()]));
+    assert_eq!(open(call("a") + call("b").trim_end()), None, "still being written");
+    assert_eq!(open(call("a") + "{\"tool_use\"\n"), None);
+    assert_eq!(open(call("a") + "{\"teamName\":\"shop\"}\n"), None, "others write elsewhere");
+    assert_eq!(open(String::new()), Some(vec![]));
+}
+
 /// The questions claude's AskUserQuestion still waits on in conversation `session` (its hooks put
 /// the id on its pane): its last such call with no result after it, read from the transcript's end.
 pub fn open_questions(session: &str) -> Vec<Value> {

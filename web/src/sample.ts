@@ -1,0 +1,676 @@
+// A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
+import type { Connect, Hears } from "./link.ts";
+import { CARDS, said } from "./cards/made-up.ts";
+import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
+import { Keeps } from "./keeps.ts";
+
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export type Kind = (typeof KINDS)[number];
+
+const now = (): number => Math.floor(Date.now() / 1000);
+const min = 60;
+const hour = 3600;
+
+const row = (thread: string, title: string, more: Partial<Row> = {}): Row => ({
+  thread, title, name: "", machine: "macbook", project: "shop", worktree: "", branch: "main", agent: "claude", model: "opus", effort: "high",
+  state: "idle", doing: "", active: now() - hour, koala: false, current: false, live: false, helpers: 0, ...more,
+});
+
+function shop(): Row[] {
+  return [
+    row("k", "Mind the shop", { koala: true, current: true, live: true, project: "", active: now() - 5 * min }),
+    row("k1", "", { parent: "k", name: "stock-count", agent: "codex", state: "working", since: now() - 3 * min, live: true }),
+    row("k2", "", { parent: "k", name: "price-check", state: "unread", active: now() - 20 * min }),
+    row("till", "Round the till’s totals once, at the end", { worktree: "till", state: "working", since: now() - 4 * min, live: true, doing: "Running the till’s tests" }),
+    row("till1", "", { parent: "till", name: "till-review", agent: "codex", model: "gpt-6", state: "working", since: now() - 2 * min, live: true, worktree: "till" }),
+    row("seeds", "Seed packets by season", { state: "asks", asks: "Which bed comes first?", active: now() - 9 * min, live: true, agent: "codex", worktree: "seeds" }),
+    row("watering", "Water the beds before noon, not after it, whatever the forecast says", { state: "unread", active: now() - 40 * min, agent: "agy" }),
+    row("labels", "Reprint the labels", { state: "failed", active: now() - 2 * hour, agent: "grok" }),
+    // (yesterday, whatever hour it is now)
+    row("window", "Dress the window", { active: new Date().setHours(0, 0, 0, 0) / 1000 - hour, agent: "opencode" }),
+    row("shed", "Tidy the shed", { active: now() - 90 * hour, agent: "pi" }),
+    row("paths", "Rake the paths", { project: "garden", active: now() - 3 * hour }),
+  ];
+}
+
+const turn = (n: number, kind: string, text: string, more: Partial<Turn> = {}): Turn => ({
+  n, kind, text, at: kind === "asked" ? new Date(Date.UTC(2026, 0, 1, 9, n)).toISOString() : "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...more,
+});
+
+const PATCH = `@@ -11,7 +11,8 @@
+ export function total(rows: Row[]): Cents {
+-  return rows.reduce((sum, r) => sum + round(r.price * r.count), 0);
++  // Rounded once: a cent lost on each row is a till that never agrees.
++  return round(rows.reduce((sum, r) => sum + r.price * r.count, 0));
+ }
+ 
+ export function change(paid: Cents, due: Cents): Cents {
+   return paid - due;
+@@ -40,3 +41,4 @@
+ test("three at 0.335", () => {
+-  expect(total([row(0.335, 3)])).toBe(1.02);
++  expect(total([row(0.335, 3)])).toBe(1.01);
++  expect(total([])).toBe(0);
+ });`;
+
+const TILL: Turn[] = [
+  turn(1, "asked", "The till is a cent off on long receipts. Find out why, and round once at the end."),
+  turn(2, "thought", "Rows are rounded before they are added.", { seconds: 6 }),
+  turn(3, "tool", "Read till.ts", { file: "/home/jo/src/shop/src/till.ts" }),
+  turn(4, "tool", "Read till.test.ts", { file: "/home/jo/src/shop/src/till.test.ts" }),
+  turn(5, "tool", "Searched for round("),
+  turn(6, "tool", "Searched for round("),
+  turn(7, "said", "Each row is rounded **before** it is added, so a long receipt loses up to half a cent a row. I’ll add first and round once:\n\n- `total` in `src/till.ts`\n- its test, which had the wrong sum written down\n\nThe rule is in [the shop’s handbook](https://shop.example/handbook#rounding)."),
+  turn(8, "tool", "Edited till.ts +2 −1", { file: "/home/jo/src/shop/src/till.ts", patch: PATCH }),
+  turn(9, "sub", "Read the change to the till as somebody who didn’t write it", { name: "till-review", from: "codex", status: "running" }),
+  turn(10, "said", "Now the till’s tests."),
+  turn(11, "tool", "Ran npm test -- till", { note: "npm test -- till", status: "running", output: "> shop@1.4.0 test\n\ntill: three at 0.335 ... ok\ntill: an empty receipt ... ok\ntill: change from a twenty ... ok", lines: 5 }),
+];
+
+const SEEDS: Turn[] = [
+  turn(1, "asked", "Sort the seed packets by the season they are sown in."),
+  turn(2, "tool", "Listed seeds"),
+  turn(3, "said", "| Packet | Sown | Bed |\n|---|---|---|\n| Radish | March | long |\n| Beans | May | round |\n\nTwo beds are free in March."),
+  turn(4, "question", "Which bed comes first?", { options: ["The long bed", "The round bed"] }),
+];
+
+const words = (id: string): Turn[] => [
+  turn(1, "asked", `Go on with ${id}.`),
+  turn(2, "tool", "Ran ls", { note: "ls -la\nwc -l *", status: "error", output: "ls: beds: no such folder", lines: 1 }),
+  turn(3, "said", "There is no folder of that name here. Nothing was changed."),
+];
+
+const agent = (name: string, installed: boolean, models: string[], efforts: string[]): Places["machines"][number]["agents"][number] => ({
+  name, installed, model: models[0] ?? "", models: models.map((id) => ({ id, label: id })), efforts, ...(!installed && { missing: `${name} is not on macbook.` }),
+});
+const PLACES: Places = {
+  machines: [{
+    name: "macbook", state: "ok",
+    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
+    agents: [agent("claude", true, ["opus", "sonnet"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
+  }],
+};
+function reviewOf(thread: string | undefined): Changes {
+  if (thread === "shed") {
+    return { added: 0, removed: 0, files: 0, cut: false, stops: [] };
+  }
+  if (thread === "till") {
+    return {
+      added: 6,
+      removed: 2,
+      files: 3,
+      cut: true,
+      stops: [
+        {
+          title: "The whole change",
+          why: "Round receipt totals once at the end instead of per row.",
+          file: "",
+          added: 0,
+          removed: 0,
+          cut: false,
+          rows: [],
+        },
+        {
+          title: "Round till totals once",
+          why: "Avoids losing half a cent on each row of a long receipt.",
+          file: "src/till.ts",
+          added: 2,
+          removed: 1,
+          cut: true,
+          rows: [
+            { kind: "same", old: 11, new: 11, text: "export function total(rows: Row[]): Cents {" },
+            { kind: "del", old: 12, text: "\treturn rows.reduce((sum, r) => sum + round(r.price * r.count), 0);" },
+            { kind: "add", new: 12, text: "\t// Rounded once: a cent lost on each row is a till that never agrees with the drawer." },
+            { kind: "add", new: 13, text: "\treturn round(rows.reduce((sum, r) => sum + r.price * r.count, 0));" },
+            { kind: "same", old: 13, new: 14, text: "}" },
+            { kind: "skip", text: "25 lines without a change" },
+          ],
+        },
+        {
+          title: "Guard empty receipts",
+          why: "Keeps zero-item baskets at zero cents.",
+          file: "src/till.ts",
+          added: 1,
+          removed: 0,
+          cut: false,
+          rows: [
+            { kind: "same", old: 40, new: 41, text: "export function change(paid: Cents, due: Cents): Cents {" },
+            { kind: "add", new: 42, text: "  if (paid === 0 && due === 0) return 0;" },
+            { kind: "same", old: 41, new: 43, text: "  return paid - due;" },
+            { kind: "same", old: 42, new: 44, text: "}" },
+          ],
+        },
+        {
+          title: "till.test.ts",
+          why: "",
+          file: "src/till.test.ts",
+          added: 3,
+          removed: 1,
+          cut: false,
+          rows: [
+            { kind: "same", old: 40, new: 40, text: 'test("three at 0.335", () => {' },
+            { kind: "del", old: 41, text: "  expect(total([row(0.335, 3)])).toBe(1.02);" },
+            { kind: "add", new: 41, text: "  expect(total([row(0.335, 3)])).toBe(1.01);" },
+            { kind: "add", new: 42, text: "  expect(total([])).toBe(0);" },
+            { kind: "add", new: 43, text: "  expect(change(0, 0)).toBe(0);" },
+            { kind: "same", old: 42, new: 44, text: "});" },
+          ],
+        },
+        {
+          title: "receipt.png",
+          why: "",
+          file: "docs/receipt.png",
+          added: 0,
+          removed: 0,
+          cut: false,
+          rows: [{ kind: "skip", text: "binary: not shown" }],
+        },
+      ],
+    };
+  }
+  return {
+    added: 1,
+    removed: 0,
+    files: 1,
+    cut: false,
+    stops: [
+      {
+        title: "notes.md",
+        why: "",
+        file: "notes.md",
+        added: 1,
+        removed: 0,
+        cut: false,
+        rows: [
+          { kind: "same", old: 1, new: 1, text: "# Shop notes" },
+          { kind: "add", new: 2, text: "Keep the seed packets dry." },
+        ],
+      },
+    ],
+  };
+}
+
+/** Long enough to be scrolled; `more`: its agent changed two more files, which come above the others, wrote on in the first,
+ *  and put one back. */
+function growing(more: boolean): Changes {
+  const till = reviewOf("till");
+  const file = (name: string, lines: number): Changes["stops"][number] => ({
+    title: name, why: "", file: `src/${name}`, added: lines, removed: 0, cut: false,
+    rows: Array.from({ length: lines }, (_, i) => ({ kind: "add" as const, new: i + 1, text: `export const shelf${i + 1} = ${i + 1};` })),
+  });
+  const stops = [...(more ? [file("basket.ts", 40), file("crate.ts", 24)] : []), file("shelf.ts", more ? 50 : 30), ...till.stops.filter((s) => !more || s.title !== "receipt.png"), file("window.ts", 60)];
+  return { ...till, files: more ? 6 : 5, stops };
+}
+
+function withFindings(thread: string | undefined, open = true): Changes {
+  const f = (id: string, state: "open" | "addressed" | "resolved") => ({ id, state });
+  if (thread === "shed") {
+    return {
+      added: 0, removed: 0, files: 0, cut: false,
+      stops: [{ title: "The whole change", why: "", file: "", added: 0, removed: 0, cut: false, rows: [], findings: [f("f1", open ? "open" : "resolved")] }],
+    };
+  }
+  const base = reviewOf(thread);
+  if (thread === "till") {
+    return {
+      ...base,
+      stops: base.stops.map((s, i) =>
+        i === 0 ? { ...s, findings: [f("f1", open ? "open" : "resolved"), f("f2", "resolved")] }
+        : i === 1 ? { ...s, findings: [f("f3", open ? "open" : "resolved"), f("f4", "addressed")] }
+        : i === 3 ? { ...s, findings: [f("f5", open ? "open" : "resolved")] }
+        : s,
+      ),
+    };
+  }
+  return {
+    ...base,
+    stops: base.stops.map((s, i) => (i === 0 ? { ...s, findings: [f("f6", "addressed"), f("f7", "resolved")] } : s)),
+  };
+}
+
+/** More files than are drawn at once. */
+function manyFiles(more: boolean): Changes {
+  const names = [...(more ? ["a0.ts", "a1.ts"] : []), ...Array.from({ length: 45 }, (_, i) => `m${i}.ts`)];
+  return { added: names.length, removed: 0, files: names.length, cut: false, stops: names.map((name) => ({ title: name, why: "", file: `src/${name}`, added: 1, removed: 0, cut: false, rows: [{ kind: "add", new: 1, text: name }] })) };
+}
+
+function long(): Turn[] {
+  return Array.from({ length: 5000 }, (_, i) => {
+    const k = i % 5;
+    const n = i + 1;
+    if (k === 0) return turn(n, "asked", `Step ${n / 5 + 0.8}: count the next shelf.`);
+    if (k === 4) return turn(n, "tool", "Edited shelf.ts", { file: `src/shelf-${n}.ts`, patch: PATCH });
+    return k === 3 ? turn(n, "said", "Counted. Nothing is missing, and `shelf` says so. ".repeat(4)) : turn(n, "tool", `Read shelf-${n}.ts`);
+  });
+}
+
+export function sample(kind: Kind): Connect {
+  return (hears) => {
+    const host = new Host(kind, hears);
+    host.start();
+    return host;
+  };
+}
+
+class Host {
+  private rows: Row[];
+  private open: string | undefined;
+  /** `cards`: what each asks now. */
+  private asked = new Map<string, Question>();
+  private timers: ReturnType<typeof setTimeout>[] = [];
+  private up = false;
+  private kept = new Map<string, Keeps>();
+  private said = new Map<string, Turn[]>();
+  private stopped = false;
+  private takes = 0;
+  /** The line is lost, for what waits. */
+  private cut = false;
+  private writing = "";
+  private planned = false;
+  /** `changes`: its agent changed two more files */
+  private more = false;
+  /** `changesFail`: each other time the changes are read it fails */
+  private reviews = 0;
+  private away = 3;
+  private readonly kind: Kind;
+  private readonly hears: Hears;
+
+  constructor(kind: Kind, hears: Hears) {
+    this.kind = kind;
+    this.hears = hears;
+    this.rows = kind === "empty" ? [] : shop();
+    if (kind === "cards") {
+      this.rows = CARDS.map((c, i) => row(c.thread, c.title, { state: "asks", asks: c.asks.text, live: true, active: now() - i * min }));
+      this.asked = new Map(CARDS.map((c) => [c.thread, c.asks]));
+    }
+    if (kind === "parity") {
+      this.rows = shop().map((r) =>
+        r.thread === "shed" ? { ...r, pinned: true }
+        : r.thread === "watering" ? { ...r, muted: true }
+        : r.thread === "seeds" ? { ...r, muted: true }
+        : r,
+      );
+    }
+    if (kind === "many") {
+      for (let i = 0; i < 400; i++) this.rows.push(row(`n${i}`, `Count shelf ${i + 1}`, { active: now() - i * 11 * min, state: i % 50 === 7 ? "unread" : "idle" }));
+    }
+  }
+
+  start(): void {
+    this.hears.status({ at: "connecting" });
+    if (this.kind === "key") return this.hears.status({ at: "key" });
+    if (this.kind === "off") return this.hears.status({ at: "lost", since: Date.now() });
+    this.after(this.kind === "slow" ? 2500 : 30, () => this.connected());
+    if (this.kind === "ends") this.after(2500, () => this.hears.status({ at: "key", why: "Mallee in the browser was stopped. Your agents go on." }));
+    if (this.kind === "asksLate") {
+      this.after(5000, () => {
+        this.rows = this.rows.map((r) => (r.thread === "till" ? { ...r, state: "asks", asks: "Which bed comes first?" } : r));
+        this.home();
+        this.state();
+      });
+    }
+    // A linked machine answers later still.
+    if (this.kind === "folders") {
+      this.rows.push(row("pane", "Oil the hinges", { machine: "fedora" })); // (open in a pane here, so it is there at once)
+      this.after(2000, () => {
+        this.rows = [...this.rows, row("@fedora/f1", "Sweep the attic", { machine: "fedora", project: "attic" }), row("@fedora/f2", "Count the crates", { machine: "fedora", state: "unread" })];
+        this.home();
+      });
+    }
+    if (this.kind === "goes") {
+      this.after(2500, () => {
+        this.up = false;
+        this.hears.status({ at: "lost", since: Date.now() });
+      });
+      this.after(2700, () => {
+        this.rows = this.rows.filter((r) => r.thread !== "window");
+        this.connected();
+      });
+    }
+    if (this.kind === "lost") {
+      this.after(3000, () => {
+        this.up = false;
+        this.hears.status({ at: "lost", since: Date.now() });
+      });
+      this.after(9000, () => this.connected());
+    }
+  }
+
+  retry(): void {
+    if (!this.up && this.kind !== "off") this.connected();
+  }
+
+  private after(ms: number, then: () => void): void {
+    this.timers.push(setTimeout(then, ms));
+  }
+
+  private connected(): void {
+    if (this.up) return;
+    this.up = true;
+    this.hears.line({ event: "hello", stream: "s", host: "macbook", version: "0", os: "mac" });
+    this.hears.status({ at: "up" });
+    this.home();
+    if (this.kind !== "quiet" && this.rows.length > 0) this.tick(1);
+  }
+
+  private machines(): { name: string; more?: number; away?: number }[] | undefined {
+    return this.kind === "parity" ? [{ name: "macbook", more: 71, away: this.away }] : undefined;
+  }
+
+  private home(): void {
+    const machines = this.machines();
+    this.hears.line({ event: "home", host: "macbook", threads: this.rows, ...(machines !== undefined && { machines }) });
+  }
+
+  /** What works goes on. */
+  private tick(n: number): void {
+    this.after(1000, () => {
+      if (this.up) {
+        this.rows = this.rows.map((r) => (r.state === "working" ? { ...r, active: now(), doing: `${n} of 421 tests` } : r));
+        const machines = this.machines();
+        this.hears.line({ event: "home", host: "macbook", changes: true, threads: this.rows.filter((r) => r.state === "working"), ...(machines !== undefined && { machines }) });
+        if (this.open === "till") {
+          this.hears.line({ event: "turn", turn: { ...TILL[10], ...turn(11, "tool", "Ran npm test -- till", { note: "npm test -- till", status: "running", lines: 5 + n, output: Array.from({ length: 5 + n }, (_, i) => `till: receipt ${i + 1} ... ok`).join("\n") }) } });
+          this.state();
+        }
+        if (this.kind === "taken" && n === 2 && this.open) this.hears.line({ event: "taken", thread: this.open });
+      }
+      this.tick(n + 1);
+    });
+  }
+
+  private state(): void {
+    const r = this.rows.find((t) => t.thread === this.open);
+    if (!r) return;
+    const asked = this.asked.get(r.thread);
+    const card = this.kind === "cards" ? CARDS.find((c) => c.thread === r.thread) : undefined;
+    const state: OpenState = {
+      event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
+      agent: r.agent, model: r.model, effort: r.effort, mode: r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
+      sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
+      ...(r.since !== undefined && { since: r.since }),
+      ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
+      // (the window's: a review is kept, and nothing is counted)
+      ...((r.thread === "till" || r.thread === "window") && { review: true }),
+      ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }, ...(this.more ? [{ path: "src/basket.ts", added: 40, removed: 0 }, { path: "src/crate.ts", added: 24, removed: 0 }] : [])] }),
+      ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
+      ...(asked && { asks: asked }),
+      ...(card?.where !== undefined && card.asks.request !== undefined && { answered: { request: card.asks.request, where: card.where } }),
+      ...(this.kind !== "cards" && r.state === "asks" && {
+        asks: {
+          request: "q1", kind: "question", text: "Which bed comes first?", options: ["The long bed", "The round bed"], notes: [], selected: 1, multi: false,
+          ticked: [], tabs: [], tab: 0, custom: true, no_plan: true, asked_by: { name: "", agent: r.agent }, machine: r.machine, cwd: "~/src/shop",
+        },
+      }),
+    };
+    this.hears.line(state);
+  }
+
+  /** An agent that reads what is said, works for a while and says that it did. */
+  private take(thread: string, text: string): { through: number } {
+    const turns = this.turns(thread);
+    const through = turns.at(-1)?.n ?? 0;
+    if (this.kind === "deaf") {
+      this.after(700, () => this.hears.line({ event: "send_failed", thread, error: "The agent did not start.", disconnected: false }));
+      return { through };
+    }
+    const add = (t: Turn): void => {
+      this.said.set(thread, [...(this.said.get(thread) ?? []), t]);
+      if (this.open === thread) this.hears.line({ event: "turn", turn: t });
+    };
+    const be = (more: Partial<Row>): void => {
+      this.rows = this.rows.map((r) => (r.thread === thread ? { ...r, active: now(), ...more } : r));
+      this.home();
+      if (this.open === thread) this.state();
+    };
+    this.stopped = false;
+    const mine = ++this.takes;
+    const n = through + 1 + (Date.now() % 1000);
+    this.after(300, () => {
+      add(turn(n, "asked", text));
+      be({ state: "working", since: now(), live: true, doing: "Reading" });
+    });
+    if (this.kind === "writes") return this.write(add, be, n + 1), { through };
+    if (this.kind === "echoReplyIdleFirst" || this.kind === "echoReplyTurnFirst") {
+      // As a finished agent's screen behaves (hunt-parity fault 2): plain wrapped screen text,
+      // Markdown in the turn, `busy: false` and the turn 500 ms apart in either order, and `writing` kept after both.
+      const idleFirst = this.kind === "echoReplyIdleFirst";
+      this.after(500, () => {
+        this.writing = "Done. See\ntill.ts";
+        this.state();
+      });
+      this.after(1000, () => {
+        if (idleFirst) be({ state: "idle", doing: "" });
+        else add(turn(n + 1, "said", "**Done.** See `till.ts`"));
+      });
+      this.after(1500, () => {
+        if (idleFirst) add(turn(n + 1, "said", "**Done.** See `till.ts`"));
+        else be({ state: "idle", doing: "" });
+      });
+      this.after(1800, () => this.state());
+      return { through };
+    }
+    if (this.kind === "echoReplyMore") {
+      // W1 & W2: italic/table/link-with-address, old reply still on screen after a new asked turn,
+      // and two said turns in one turn with the first still on the screen.
+      if (text === "First") {
+        this.after(400, () => {
+          this.writing = "Status: italic.\n┌───┬───┐\n│ A │ B │\n├───┼───┤\n│ 1 │ 2 │\n└───┴───┘\nSee the docs (https://shop.example/docs).";
+          this.state();
+        });
+        this.after(800, () => {
+          add(turn(n + 1, "said", "Status: *italic*.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nSee [the docs](https://shop.example/docs)."));
+        });
+        this.after(1100, () => be({ state: "idle", doing: "" }));
+      } else {
+        // Turn 2 starts while `this.writing` still holds Turn 1's screen text.
+        this.after(700, () => {
+          this.writing = "First note here.";
+          this.state();
+        });
+        this.after(1000, () => add(turn(n + 1, "said", "First note here.")));
+        this.after(1300, () => add(turn(n + 2, "said", "Second note here.")));
+        this.after(1600, () => be({ state: "idle", doing: "" }));
+      }
+      return { through };
+    }
+    this.after(3000, () => {
+      if (this.stopped || mine !== this.takes || this.kind === "takesBack") return;
+      add(turn(n + 1, "said", `Done: ${text}`));
+      be({ state: "idle", doing: "" });
+    });
+    return { through };
+  }
+
+  /** A long reply that comes in bursts, as an agent's does. */
+  private write(add: (t: Turn) => void, be: (more: Partial<Row>) => void, n: number): void {
+    const words = Array.from({ length: 420 }, (_, i) => (i % 60 === 59 ? `shelf${i}.\n\n` : `word${i} `));
+    for (let at = 0, ms = 500; at < words.length; at += 21, ms += 260) this.after(ms, () => {
+      this.writing = words.slice(0, at + 21).join("");
+      this.state();
+    });
+    this.after(500 + 260 * 21, () => {
+      this.writing = "";
+      add(turn(n, "said", words.join("")));
+      be({ state: "idle", doing: "" });
+    });
+  }
+
+  private turns(thread: string): Turn[] {
+    const first = this.kind === "long" || this.kind === "asksLate" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
+    return [...first, ...(this.said.get(thread) ?? [])];
+  }
+
+  /** What `mallee web` itself does, and what it passes on. */
+  private does(ask: { [M in Method]: { method: M; params: Calls[M]["params"] } }[Method], key: string): unknown {
+    const id = "thread" in ask.params ? ask.params.thread : "";
+    const kept = this.kept.get(id) ?? new Keeps();
+    this.kept.set(id, kept);
+    switch (ask.method) {
+      case "places":
+        return PLACES;
+      case "folders":
+        return { path: "/home/jo/src", folders: ["shop", "garden", "bakery"].map((name) => ({ id: name, name, git: name !== "bakery", project: name !== "bakery" })) };
+      case "add":
+        return { project: PLACES.machines[0]?.projects.find((p) => p.name === ask.params.folder)?.id ?? "p1" };
+      case "kept":
+        return kept.kept(ask.params.mine);
+      case "draft":
+        return kept.save(ask.params);
+      case "queue":
+        return kept.wait(ask.params, key);
+      case "unqueue": {
+        const { id: one } = ask.params;
+        kept.queue = kept.queue.filter((w) => w.id !== one);
+        return true;
+      }
+      case "say": {
+        if ("text" in ask.params) kept.say(ask.params, key);
+        if (this.kind === "unsure") return undefined;
+        if ("text" in ask.params) return this.take(id, ask.params.text);
+        const [first, ...queue] = kept.queue;
+        kept.queue = queue;
+        return this.take(id, first?.text ?? "");
+      }
+      case "interrupt":
+        this.stopped = true;
+        this.rows = this.rows.map((r) => (r.thread === id ? { ...r, state: "idle", doing: "" } : r));
+        this.after(500, () => {
+          this.home();
+          this.state();
+        });
+        return true;
+      case "start": {
+        if (this.kind === "lostStart") return undefined;
+        const thread = `new${this.rows.length}`;
+        this.rows = [row(thread, ask.params.text.slice(0, 60), { agent: ask.params.agent, active: now(), live: true }), ...this.rows];
+        this.home();
+        this.take(thread, ask.params.text);
+        return { thread };
+      }
+      default:
+        return true;
+    }
+  }
+
+  async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
+    if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
+    const thread = "thread" in params ? params.thread : undefined;
+    if (method === "read") {
+      this.rows = this.rows.map((r) => (r.thread === thread && r.state === "unread" ? { ...r, state: "idle" } : r));
+      this.after(50, () => this.home());
+    }
+    if (method === "plan") {
+      const card = CARDS.find((c) => c.thread === thread);
+      const early = card?.late && !this.planned;
+      this.planned = true;
+      if (!card?.plan || !card.version || early) return { error: "This thread has no plan." };
+      return { result: { version: card.version, agent: "claude", started: false, title: "", markdown: card.plan, steps: [] } } as Told<M>;
+    }
+    if (method === "answer" && this.kind === "cards" && thread !== undefined) return (await this.answered(thread, params)) as Told<M>;
+    if (method === "home") this.open = undefined;
+    if (method === "open" && thread !== undefined) {
+      if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
+      this.after(this.kind === "slow" ? 2500 : 60, () => this.tell(thread));
+      if (this.kind === "parity" && thread === "window") {
+        this.after(800, () => {
+          this.rows = this.rows.filter((r) => r.thread !== "window");
+          this.away = 4;
+          this.hears.line({ event: "home", host: "macbook", threads: [], changes: true, gone: ["window"], machines: [{ name: "macbook", more: 71, away: this.away }] });
+          this.hears.line({
+            event: "state", thread: "window", title: "Dress the window", machine: "macbook", project: "shop", worktree: "", cwd: "~/src/shop",
+            agent: "opencode", model: "", effort: "", mode: "", busy: false, stopping: false, interrupted: false, starting: false,
+            sign_in: false, background: 0, writing: "", doing: "", unconfirmed: false,
+            target: { pane: "%1", pid: 1, agent: "opencode", conv: "window" },
+            asks: {
+              request: "q-away", kind: "question", text: "Keep the old sign?", options: ["Yes", "No"], notes: [], selected: 1, multi: false,
+              ticked: [], tabs: [], tab: 0, custom: true, no_plan: true, asked_by: { name: "", agent: "opencode" }, machine: "macbook", cwd: "~/src/shop",
+            },
+          });
+        });
+      }
+    }
+    if (method === "review") {
+      this.reviews++;
+      const fails = this.kind === "changesFail";
+      const many = this.kind === "changesMany";
+      if (fails && this.reviews % 2 === 1) return { error: "Git didn’t answer." };
+      if (this.kind === "changesBack" && this.more) return { result: { files: 0, added: 0, removed: 0, cut: false, stops: [] } } as Told<M>;
+      if ((fails || many || this.kind === "changes" || this.kind === "changesBack") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
+      if (this.kind === "changesFindingsRefresh") {
+        if (!this.more) this.after(1500, () => ((this.more = true), this.state()));
+        return { result: withFindings(thread, this.more) } as Told<M>;
+      }
+      if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
+      return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
+    }
+    if (this.cut && method === "kept") return { error: "Not connected. Nothing was sent.", code: "stream" };
+    const back = this.kind === "takesBack" && method === "draft" && "unqueue" in params ? params.unqueue?.[0] : undefined;
+    const kept = back === undefined || thread === undefined ? undefined : this.kept.get(thread);
+    if (kept) {
+      const text = kept.queue.find((w) => w.id === back)?.text ?? "";
+      this.cut ||= text === "Off";
+      if (this.cut) return { error: "Not connected. Nothing was sent.", code: "stream" };
+      await new Promise((done) => setTimeout(done, 2500));
+      if (text === "Lost") return { error: "The connection was lost on the way.", code: "maybe" };
+      // (another window sent it)
+      if (text === "Gone") kept.queue = kept.queue.filter((w) => w.id !== back);
+    }
+    await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));
+    const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);
+    return (result === undefined ? { error: "The connection was lost on the way.", code: "maybe" } : { result }) as Told<M>;
+  }
+
+  /** Each answer that came, for a test in the page: `window.answers`. */
+  private async answered(thread: string, params: unknown): Promise<Told<"answer">> {
+    const all: unknown[] = Reflect.get(globalThis, "answers") ?? [];
+    Reflect.set(globalThis, "answers", [...all, params]);
+    await new Promise((done) => setTimeout(done, 600));
+    const card = CARDS.find((c) => c.thread === thread);
+    if (card?.named) {
+      this.names(thread, card.named);
+      return { result: true };
+    }
+    if (card?.told) return card.told;
+    if (!card?.deaf) this.after(1500, () => this.asks(thread, card?.then?.ms === undefined ? card?.then?.asks : undefined));
+    return { result: true };
+  }
+
+  /** The agent names the conversation, and goes on a while later. */
+  private names(was: string, thread: string): void {
+    const asks = this.asked.get(was);
+    if (!asks) return;
+    this.asked.set(thread, asks);
+    this.rows = this.rows.map((r) => (r.thread === was ? { ...r, thread, was } : r));
+    this.open = thread;
+    this.home();
+    this.state();
+    this.after(1500, () => this.asks(thread, undefined));
+  }
+
+  private asks(thread: string, asks: Question | undefined): void {
+    if (asks) this.asked.set(thread, asks);
+    else this.asked.delete(thread);
+    if (this.open === thread) this.state();
+  }
+
+  private tell(thread: string): void {
+    this.open = thread;
+    const card = this.kind === "cards" ? CARDS.find((c) => c.thread === thread) : undefined;
+    if (card) {
+      this.hears.line({ event: "opened", thread });
+      const turns = [...(card.before ?? []), said(100, "One thing decides how I go on, so I’d rather ask than guess.", card.plan)];
+      this.hears.line({ event: "reset", count: turns.length });
+      for (const turn of turns) this.hears.line({ event: "turn", turn });
+      this.state();
+      if (card.then?.ms !== undefined) this.after(card.then.ms, () => this.asks(thread, card.then?.asks));
+      if (card.then?.back !== undefined) this.after((card.then.ms ?? 0) + card.then.back, () => this.asks(thread, card.asks));
+      return;
+    }
+    this.hears.line({ event: "opened", thread });
+    const turns = this.turns(thread);
+    if (turns.length > 0) this.hears.line({ event: "reset", count: turns.length });
+    for (const t of turns) this.hears.line({ event: "turn", turn: t });
+    this.state();
+  }
+}

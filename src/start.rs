@@ -57,6 +57,7 @@ impl Home {
         let now = Instant::now();
         let (told, kept) = std::mem::take(&mut self.phone.places).into_iter().partition(|(_, until)| ready || *until <= now);
         self.phone.places = kept;
+        if !told.is_empty() { self.just_added(&crate::config_file("projects")); }
         for (id, _) in told { let line = json!({"id": id, "result": self.places(agents)}); self.phone.out.push(line); }
     }
 
@@ -78,6 +79,16 @@ impl Home {
         json!({"machines": machines})
     }
 
+    /// The projects in the file that lists them which weren't there at the last reading, each by its own folder: one that was
+    /// just added is told and started in at once. As in Sources::read, neither / nor koala's own folder is one.
+    fn just_added(&mut self, file: &Path) {
+        for root in crate::alone::projects(file) {
+            if root == "/" || Path::new(&root) == Path::new(&self.sources.home) || self.sources.roots.contains(&root) { continue; }
+            self.sources.folders.insert(root.clone(), self.sources.roots.len());
+            self.sources.roots.push(root);
+        }
+    }
+
     fn checkouts<'a>(&'a self, root: &'a str) -> impl Iterator<Item = &'a String> {
         let at = self.sources.roots.iter().position(|r| r == root);
         self.sources.folders.iter().filter(move |(_, i)| Some(**i) == at).map(|(path, _)| path)
@@ -94,6 +105,7 @@ impl Home {
             there["machine"] = json!(link.calls);
             return self.pass(machine, "start", there, id);
         }
+        self.just_added(&crate::config_file("projects"));
         let place = self.place(p)?;
         let words = words(p)?;
         let koalas = (place == Place::Koala && p["agent"] == "").then(|| koalas(p, crate::session::last_chosen(), &s.agents));
@@ -110,9 +122,10 @@ impl Home {
             };
             let thread = once(&crate::config_file("phone-starts"), &key, made, |cwd| {
                 let koala = (place == Place::Koala).then_some(project);
-                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), call: Default::default() });
+                let typed = std::cell::Cell::new(false);
+                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), call: Default::default() }, &typed);
                 let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into())) };
-                unsaid = said.err();
+                unsaid = said.err().map(|e| (e, typed.get()));
                 // gone again already: its words say why
                 let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or("The agent closed as it started.")?;
                 Ok(if p.conversation().is_empty() { unnamed(&p) } else { format!("{}:{}", p.agent, p.conversation()) })
@@ -157,7 +170,7 @@ struct Kept { cwd: Option<String>, begun: bool, thread: Option<String> }
 
 /// Starts under `key` once: again with it gives the thread it gave. A second one waits for the first. After a
 /// start that failed it is tried again, in the folder made then.
-fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
+fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, String>) -> Result<String, Refusal> {
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(failed)?;
     let path = dir.join(key);
@@ -172,7 +185,8 @@ fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, b
         text => serde_json::from_str(&text).map_err(|e| e.to_string())?,
     };
     if let Some(thread) = kept.thread { return Ok(thread); }
-    if kept.begun { return Err("This may have started already. Look for it in the list before you send it again.".into()); }
+    let maybe = || Refusal::Maybe("This may have started already. Look for it in the list before you send it again.".into());
+    if kept.begun { return Err(maybe()); }
     let keep = |kept: &Kept| -> Result<(), String> {
         use std::io::{Seek, Write};
         let mut f = &file;
@@ -185,8 +199,11 @@ fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, b
     let began = begin(&cwd);
     kept.begun = began.is_ok();
     kept.thread = began.as_ref().ok().cloned();
-    keep(&kept)?;
-    began
+    let written = keep(&kept);
+    let thread = began?;
+    // (it runs, and its key doesn't say so)
+    written.map_err(|_| maybe())?;
+    Ok(thread)
 }
 
 #[cfg(test)]
@@ -217,7 +234,7 @@ mod tests {
         assert_eq!(once(&keys, "other-key", place, |_| Ok("claude:b".into())), Ok("claude:b".into()));
         // ended in the middle of it: nobody knows, so not again
         let _ = thread::scope(|t| t.spawn(|| once(&keys, "third-key", place, |_| panic!("killed"))).join());
-        assert!(once(&keys, "third-key", || unreachable!(), |_| unreachable!()).unwrap_err().contains("may have started"));
+        assert!(once(&keys, "third-key", || unreachable!(), |_| unreachable!()).is_err_and(|e| matches!(e, Refusal::Maybe(_))));
     }
 
     #[test]
@@ -237,6 +254,29 @@ mod tests {
         // two folders that go by one name
         home.sources.folders.insert("/elsewhere/factory".into(), 0);
         assert!(home.place(&json!({"project": root, "worktree": "factory"})).is_err());
+    }
+
+    #[test]
+    fn a_project_just_added_is_told_and_started_in_before_the_next_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shop, other) = (dir.path().join("shop"), dir.path().join("other"));
+        for d in [&shop, &other] { std::fs::create_dir(d).unwrap(); }
+        let (file, shop, other) = (dir.path().join("projects"), shop.to_string_lossy().into_owned(), other.to_string_lossy().into_owned());
+        let mut home = crate::home::sample();
+        let was = home.sources.roots.clone();
+        let koalas = dir.path().join("agent");
+        std::fs::create_dir(&koalas).unwrap();
+        home.sources.home = koalas.to_string_lossy().into_owned();
+        std::fs::write(&file, format!("/\n{}\n{shop}\n{}\n", koalas.display(), dir.path().join("gone").display())).unwrap();
+        let at = |p: Value| json!({"project": p, "worktree": ""});
+        assert!(home.place(&at(json!(shop))).is_err());
+        for _ in 0..2 { home.just_added(&file); }
+        assert_eq!(home.sources.roots, [was, vec![shop.clone()]].concat(), "once, not the whole disk, nor koala's folder, nor one that is gone");
+        assert_eq!(home.place(&at(json!(shop))).ok(), Some(Place::Folder(shop.clone())));
+        assert_eq!(home.place(&json!({"project": shop, "worktree": null})).ok(), Some(Place::New { root: shop.clone(), branch: None }));
+        assert!(home.place(&at(json!(other))).is_err(), "only what the file lists");
+        let told = home.places(&[]);
+        assert_eq!(told["machines"][0]["projects"].as_array().unwrap().last().unwrap(), &json!({"id": shop, "name": "shop", "worktrees": [{"name": "", "branch": ""}]}));
     }
 
     #[test]

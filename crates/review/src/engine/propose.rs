@@ -117,7 +117,7 @@ impl Review {
 
     /// The change's hunks, with a working tree's untracked files as one hunk each.
     fn hunks(&self, repo: &Repo) -> Result<Vec<Hunk>> {
-        let mut args = vec!["-c", "core.quotePath=true", "diff", "-U0", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", &self.base];
+        let mut args = vec!["-c", "core.quotePath=true", "diff", "--no-ext-diff", "--no-textconv", "-U0", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", &self.base];
         if !self.head.is_empty() {
             args.push(&self.head);
         }

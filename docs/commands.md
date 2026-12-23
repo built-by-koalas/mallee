@@ -12,6 +12,8 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee <agent> --new` | A fresh conversation with it |
 | `mallee --model <m> --effort <e> --say "<task>"` | Start with a model, effort and first message |
 | `mallee dash` | Every agent in every worktree on every machine |
+| `mallee web [<thread>] [--no-open]` | Open mallee [in the browser](browser.md) on this computer; `--no-open` only prints the address |
+| `mallee web stop` | Close it there; agents go on |
 | `mallee stop` | End every agent mallee runs here |
 | `mallee version` | Which mallee is running, and any others on your PATH |
 | `mallee update [--check]` | Look for, or install, a new release |
@@ -77,7 +79,7 @@ A first line with `"home":1` can also list every thread, not only koalas. `host`
 - Send `{"id":2,"method":"watch"}` for `home` events. Each holds the whole list and comes only when it changed: `machines` (this one first, each `ok`, `connecting`, `offline` or `old`, with the reason in `said`) and `threads`. A thread has an opaque `thread` ID, its `machine`, `project`, `worktree` (empty for the main checkout), `branch`, `agent`, `title` and `state`: `asks`, `working`, `unread`, `idle` or `failed`. A helper has the `parent` that started it and its `name`. A missing optional field means not known.
 - Send `{"id":3,"method":"read","params":{"thread":"…"}}` to mark one read. It is the same unread mark the terminal and the desktop app keep.
 
-- Send `{"id":4,"method":"open","params":{"thread":"…"}}` to follow any thread in the list, on any machine, running or at rest. It sends the agent nothing. The answer comes before anything of that thread: everything until then belongs to the one open before, which stays open if this is refused. A `reset`, its turns and its state follow. `state` then has `thread`, `title`, `machine`, `project`, `worktree`, `cwd`, `helpers`, `files` (what its own edits changed, with counts where known) and `since` (when this turn began). `was` is the ID you opened it by when it has another now.
+- Send `{"id":4,"method":"open","params":{"thread":"…"}}` to follow any thread in the list, on any machine, running or at rest. It sends the agent nothing. The answer comes before anything of that thread: everything until then belongs to the one open before, which stays open if this is refused. A `reset`, its turns and its state follow. `state` then has `thread`, `title`, `machine`, `project`, `worktree`, `cwd`, `helpers`, `files` (what its own edits changed, with counts where known), `since` (when this turn began) and `failed` (its agent ended before it was done). `was` is the ID you opened it by when it has another now.
 - `state.jobs` lists the background commands (`mallee run`) that run in the open thread’s checkout: `name`, `program` (without its arguments, which mallee does not keep), `status` (`running` or `ready`) and `started`, in seconds. It is empty when none runs and missing when that is not known. `state.context` has `held` and `most`, in tokens, for an agent that says how much it can hold: codex, except from when it has compacted until its next reply. Do not guess it for the others.
 - Send `{"id":12,"method":"agents","params":{"thread":"…"}}` for the agents on the open thread’s machine: `machine` and `agents`, each as in the `agents` event with its whole list of models. An installed one also has its `commands`: `name`, `about` and the `text` to say for it. Those that open a screen in the agent’s terminal are left out. agy and grok have none, as their commands cannot be listed. It can take some seconds. For a thread whose agent runs on another machine from a pane here the answer is `"code":"unsupported"`.
 - Send `say`, `answer` and `interrupt` with `thread` beside `target`. Both must be the open thread’s now, otherwise the answer is `"code":"gone"` and nothing is sent. At rest a thread has no `target`: `say` with only `thread` takes up that conversation and says the words once its agent is ready. If that fails, `send_failed` names the thread.
@@ -111,7 +113,7 @@ To start a thread:
 
 The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had: show them as last seen. A thread’s ID can change once, from its pane’s to its conversation’s when the agent names that. Its row then has the earlier one as `was`, to move what you kept under it. Requests take either.
 
-The list holds every thread that runs, asks, failed or is unread, and what started it, plus the latest 100 at rest on each machine. `more` on a machine counts the ones left out.
+The list holds every thread that runs, asks, failed or is unread, and what started it, plus the latest 100 at rest on each machine, at most 60 of one folder. `more` on a machine counts the ones left out; `open` takes them too.
 
 The sessions stream excludes project windows and inbox actions. On earlier streams, a window’s `name` and legacy ID (such as `s42` for `%42`) can both identify the machine for a transcript step. Treat that match as local display metadata. An answer always needs the original pane and displayed prompt.
 

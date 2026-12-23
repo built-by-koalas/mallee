@@ -1,0 +1,285 @@
+import { render } from "preact";
+import { App, titleOf, type Does, type Shown } from "./App.tsx";
+import { Desk, NEW, type Memory, type Start } from "./desk.ts";
+import { withAdded } from "./places.ts";
+import { comes, list, nothing } from "./list.ts";
+import { connect, type Connect, type Link, type Status } from "./link.ts";
+import { href, route, threadOf, type Route } from "./route.ts";
+import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
+import { apply, ask, close, endedEarly, find, refuse, type World } from "./world.ts";
+import { dresses } from "./looks.ts";
+import { drawn } from "./motion.ts";
+import { local, session } from "./store.ts";
+import "./theme.css";
+import "./page.css";
+
+const KEY = "mallee-key";
+
+/** The key for the code in the address, which leaves it at once, then the one that was good before: any page can open
+ *  this address with a code of its own making, so that one stays until a new one was given. */
+async function keys(): Promise<string[]> {
+  const code = /^#c=([\w-]+)$/.exec(location.hash)?.[1];
+  let given: string | undefined;
+  if (code !== undefined) {
+    history.replaceState(undefined, "", location.pathname + location.search);
+    const headers = { "content-type": "application/json" };
+    const told = await fetch("/api/enter", { method: "POST", headers, body: JSON.stringify({ code } satisfies Enter) })
+      .then(async (got) => read<Entered>(await got.text()))
+      .catch(() => undefined);
+    if (told && "key" in told) {
+      given = told.key;
+      // (at once: the code is used up and out of the address, so a reload before mallee says hello would have neither)
+      local.set(KEY, given);
+      if (told.thread !== undefined) history.replaceState(undefined, "", href({ at: "thread", thread: told.thread }));
+    }
+  }
+  return [...new Set([given, local.get(KEY)])].filter((k) => k !== undefined);
+}
+
+/** This tab's name for itself. */
+function tab(anew: boolean): string {
+  const name = (anew ? undefined : session.get("mallee-tab")) ?? crypto.randomUUID();
+  session.set("mallee-tab", name);
+  return name;
+}
+
+/** What was just added, over a reload of this window. */
+const ADDED: Memory = { read: () => session.get("mallee-added"), write: (text) => session.set("mallee-added", text) };
+
+/** What may have been sent, over a reload of this window. */
+const SENT: Memory = { read: () => session.get("mallee-sent"), write: (text) => session.set("mallee-sent", text) };
+
+class Page implements Does {
+  private world: World = {};
+  private status: Status = { at: "connecting" };
+  private route: Route = route(location.pathname);
+  private readonly link: Link;
+  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
+  private readonly root: Element;
+  private projects: readonly string[] = [];
+  /** The list waits a moment for the folders without a thread: what can be pressed must not move as they come. */
+  private listed: "waits" | "soon" | "now" = "waits";
+  private readonly came = nothing();
+  private drawing = false;
+  private went = false;
+  private looked = "";
+  /** Where a link was just followed from. */
+  private left: string | undefined;
+
+  constructor(root: Element, connect: Connect) {
+    this.root = root;
+    addEventListener("popstate", () => {
+      // In a narrow window Back takes away the page that had the keyboard, as a link does.
+      if (matchMedia("(max-width: 720px)").matches) this.left = href(this.route);
+      this.show(route(location.pathname));
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) this.desk.flush();
+      else this.look();
+      if (this.status.at === "up") this.visible();
+    });
+    // Another tab was given a new key: it is good for this one too.
+    addEventListener("storage", (e) => e.key === KEY && e.newValue !== null && this.status.at === "key" && this.link.retry(e.newValue));
+    // (two windows side by side: this one stays in sight as the person goes to the other)
+    addEventListener("blur", () => this.desk.flush());
+    addEventListener("pagehide", () => this.desk.closes());
+    // (kept by the browser and shown again, it has no stream, and its last word was that it closes)
+    addEventListener("pageshow", (e) => e.persisted && location.reload());
+    setInterval(() => this.draw(), 30_000); // "4 min" goes on
+    this.link = connect({ line: (line) => this.hear(line), status: (status) => this.stands(status) });
+    this.draw();
+  }
+
+  go = (to: Route): void => {
+    if (href(to) !== location.pathname) history.pushState(undefined, "", href(to));
+    this.left = href(this.route);
+    this.show(to);
+  };
+
+  retry = (): void => this.link.retry();
+
+  ask = withAdded((method, params, key) => this.link.ask(method, params, key), () => this.world.host, ADDED);
+
+  open = (thread: ThreadId, take: boolean): void => {
+    this.world = ask(this.world, thread);
+    const { asks } = this.world;
+    this.draw();
+    if (this.status.at !== "up") return; // asked for once it is
+    void this.link.ask("open", { thread, ...(take && { take: true }) }).then((told) => {
+      // A stream that is over opens the thread again when it is back.
+      if (!("error" in told) || told.code === "stream") {
+        // Two that were asked for right after one another can arrive the other way round, and one can be lost.
+        setTimeout(() => this.world.asks === asks && this.world.open?.asked && this.open(thread, take), 3000);
+        return;
+      }
+      this.world = refuse(this.world, asks, { ...told, ...(take && told.code === "occupied" && { taken: true as const }) });
+      this.draw();
+    });
+  };
+
+  start = (params: Start): void => {
+    void this.desk.starts(params).then((thread) => {
+      // Somebody who went elsewhere meanwhile stays there: it stands in the list.
+      if (thread !== undefined && this.route.at === "new") this.go({ at: "thread", thread });
+    });
+  };
+
+  /** The window that is hidden for longest is the one that makes room for another. */
+  private visible(): void {
+    void this.link.ask("visible", { visible: !document.hidden });
+  }
+
+  private places(): void {
+    const { route } = this;
+    void this.ask("places", {}).then((told) => {
+      if ("error" in told) return;
+      const its = told.result.machines.find((m) => m.name === this.world.host)?.projects ?? [];
+      this.projects = its.map((p) => p.name);
+      // One that the person just added is no latecomer (its address has its id): it goes where they look for it.
+      const added = route.at === "new" && its.find((p) => p.id === route.project);
+      if (added) this.came.projects.set(added.name, 0);
+      this.listed = "now";
+      this.draw();
+    });
+  }
+
+  private show(to: Route): void {
+    // Another project only changes the list.
+    if (href(to) !== href(this.route) && (to.at !== "list" || this.route.at !== "list")) this.went = true;
+    this.route = to;
+    // (one that was just added is come to like this)
+    if (to.at === "new") {
+      void this.desk.load(NEW);
+      this.places();
+    }
+    const id = threadOf(to);
+    if (id !== undefined) {
+      const thread = find(this.world.threads, id)?.thread ?? id;
+      if (this.world.open?.thread !== thread) this.open(thread, false);
+    } else if (this.world.open) {
+      this.world = close(this.world);
+      void this.link.ask("home", {});
+    }
+    this.draw();
+  }
+
+  private stands(status: Status): void {
+    this.status = status;
+    if (status.at === "up") {
+      this.visible();
+      this.places();
+    }
+    const thread = this.world.open?.thread ?? threadOf(this.route);
+    if (status.at === "up" && thread !== undefined) this.open(thread, false);
+    if (status.at === "up" && this.route.at === "new") void this.desk.load(NEW);
+    this.draw();
+  }
+
+  private hear(line: FromServer): void {
+    const was = this.world.open?.thread;
+    const had = was !== undefined && find(this.world.threads, was) !== undefined;
+    this.world = apply(this.world, line);
+    if (this.listed === "waits" && this.world.threads) {
+      this.listed = "soon";
+      setTimeout(() => {
+        this.listed = "now";
+        this.draw();
+      }, 300);
+    }
+    const open = this.world.open;
+    // One that was just started, or came back: it wasn't there a moment ago, and now it is.
+    if (open?.refused?.code === "gone" && !had && find(this.world.threads, open.thread)) this.open(open.thread, false);
+    if (open && was !== undefined && open.thread !== was) this.desk.rename(was, open.thread);
+    if (open && line.event === "opened" && !open.asked) {
+      const older = find(this.world.threads, open.thread)?.was;
+      if (older !== undefined) this.desk.wasCalled(older, open.thread);
+      void this.desk.load(open.thread);
+    }
+    if (line.event === "send_failed") {
+      const thread = line.thread === undefined ? open?.thread : (find(this.world.threads, line.thread)?.thread ?? line.thread);
+      if (thread !== undefined) this.desk.failed(thread, line.error, line.key, line.typed);
+    }
+    if (open) {
+      const row = find(this.world.threads, open.thread);
+      this.desk.look(open, endedEarly(open, row));
+    }
+    // Its agent named the conversation: the address follows, without a step of its own for Back.
+    if (open && (this.route.at === "thread" || this.route.at === "changes") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
+      this.route = { ...this.route, thread: open.thread };
+      history.replaceState(undefined, "", href(this.route));
+    }
+    this.look();
+    this.draw();
+  }
+
+  /** What is on the screen of a window someone looks at was read. */
+  private look(): void {
+    const open = this.world.open;
+    if (document.hidden || !open?.entries || open.asked || open.refused) return;
+    const row = find(this.world.threads, open.thread);
+    const mark = row && `${row.thread} ${row.active}`;
+    if (row?.state !== "unread" || !mark || mark === this.looked) return;
+    this.looked = mark;
+    void this.link.ask("read", { thread: row.thread }).then((told) => {
+      if ("error" in told && this.looked === mark) this.looked = ""; // (told again at the next change, or look)
+    });
+  }
+
+  /** In a narrow window the link that was followed goes with its list: the keyboard goes on in what stands there now. */
+  private focus(): void {
+    const { left } = this;
+    this.left = undefined;
+    if (left === undefined || (document.activeElement !== document.body && document.activeElement?.checkVisibility())) return;
+    const to = this.route.at !== "list" ? ".main h1" : `.side a[href="${CSS.escape(left)}"]`;
+    document.querySelector<HTMLElement>(to)?.focus();
+  }
+
+  /** Once for all that came in the same moment. A timer, for a window behind another has its title kept too. */
+  private draw(): void {
+    if (this.drawing) return;
+    this.drawing = true;
+    setTimeout(() => {
+      this.drawing = false;
+      const { went } = this;
+      this.went = false;
+      this.shows(went);
+    }, 16);
+  }
+
+  /** At once. `went`: to another page. It can be in the middle of a send, which goes on whatever goes wrong here. */
+  private shows(went = false): void {
+    try {
+      const listed = this.listed === "now" ? this.world.threads : undefined;
+      if (listed) comes(this.came, list(listed, new Date(), this.projects));
+      const shown: Shown = { world: this.world, status: this.status, route: this.route, projects: this.projects, listed, came: this.came, now: Date.now() };
+      document.title = titleOf(shown);
+      drawn(() => render(<App {...shown} does={this} />, this.root), went);
+      this.focus();
+    } catch (e) {
+      reportError(e);
+    }
+  }
+}
+
+// The same tab given a new address changes only what is behind its "#".
+addEventListener("hashchange", () => location.hash.startsWith("#c=") && location.reload());
+
+async function made(): Promise<Connect | undefined> {
+  if (!import.meta.env.DEV) return undefined;
+  const { KINDS, sample } = await import("./sample.ts");
+  const asked = new URLSearchParams(location.search).get("sample") ?? sessionStorage.getItem("sample");
+  const kind = KINDS.find((k) => k === asked);
+  if (!kind) return undefined;
+  sessionStorage.setItem("sample", kind);
+  return sample(kind);
+}
+
+dresses();
+const root = document.getElementById("page");
+if (root) {
+  const start = (link: Connect): void => {
+    root.replaceChildren();
+    new Page(root, link);
+  };
+  void made().then(async (link) => start(link ?? connect(await keys(), tab, (good) => local.set(KEY, good))));
+}

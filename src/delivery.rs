@@ -145,8 +145,8 @@ pub struct Start {
 }
 
 /// Starts the agent, as the TUI's first message does, and says the words once it is ready: the new
-/// pane, and how saying them went. Only ever called when the person sends a new thread's first message.
-pub fn start(new: Start) -> (Option<String>, Result<(), String>) {
+/// pane, and how saying them went; `typed` where any of them may have been. Only ever called when the person sends a new thread's first message.
+pub fn start(new: Start, typed: &std::cell::Cell<bool>) -> (Option<String>, Result<(), String>) {
     let root = match &new.koala {
         Some(_) => match crate::session::koala_home() {
             Ok(dir) => dir,
@@ -182,6 +182,7 @@ pub fn start(new: Start) -> (Option<String>, Result<(), String>) {
             return Err(format!("{} asks something first. Answer it, then send your message.", p.agent));
         }
         s.target.lock().unwrap().recipient = Some(Arc::new(p));
+        typed.set(true);
         s.say(&new.words);
         finish(&mut s)
     })();

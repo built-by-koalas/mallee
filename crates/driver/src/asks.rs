@@ -693,7 +693,14 @@ pub fn answer(agent: &str, n: u64, read: impl Fn() -> String, keys: impl Fn(&[&s
     if let Some(key) = asks.keys.get(n as usize - 1) {
         keys(&[key])?;
         std::thread::sleep(std::time::Duration::from_millis(400));
-        return match by(agent, &read()) {
+        let mut now = by(agent, &read());
+        // a slow one marks it later than this look
+        for _ in 0..16 {
+            if !now.as_ref().is_some_and(|q| still(q, &asks) && q.text.starts_with("grok asks to") && q.selected != n) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            now = by(agent, &read());
+        }
+        return match now {
             Some(now) if still(&now, &asks) && now.text.starts_with("grok asks to") => {
                 if now.selected == n { keys(&["Enter"]) } else { Err("The menu moved. Check the selected option.".into()) }
             }
@@ -768,7 +775,8 @@ pub fn focus_write_in(n: u64, read: impl Fn() -> String, keys: impl Fn(&[&str]) 
     Err("The write-in field did not open. Check the agent’s screen.".into())
 }
 
-/// A grouped answer advances once. Its review stays open for the final decision.
+/// A grouped answer advances once. Its review stays open for the final decision, also where claude draws one for a single
+/// question: that is another question, and nobody has seen it yet.
 pub fn submit(read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), String>) -> Result<(), String> {
     let mut screen = read();
     let before = by("claude", &screen).filter(|a| a.ticked.iter().any(|&t| t)).ok_or("There is no selection to submit")?;
@@ -777,7 +785,7 @@ pub fn submit(read: impl Fn() -> String, keys: impl Fn(&[&str]) -> Result<(), St
         if let Some(a) = by("claude", &screen) {
             if grouped && (a.text != before.text || a.options != before.options) { return Ok(()); }
             if a.options.first().is_some_and(|o| o == "Submit answers") {
-                return answer("claude", 1, read, keys);
+                return Ok(());
             }
             if a.text != before.text || a.options != before.options || a.ticked != before.ticked { break; }
             if screen.trim_end().lines().rev().take(6).any(|l| listed(l).is_some_and(|(_, s)| matches!(s.as_str(), "Submit" | "Next"))) {
@@ -855,6 +863,12 @@ mod tests {
             submit(|| prompt.clone(), |k| { assert_eq!(k, ["Enter"]); sent.set(true); Ok(()) }).unwrap();
             assert!(sent.get());
         }
+        // a bar over one question: its review is shown, and not answered as well
+        let one = format!("←  ☒ Tests  ✔ Submit  →\n{}", screen.replace("Type something else", "12 more"));
+        let review = "←  ☒ Tests  ✔ Submit  →\nReview your answers\n ● Which tests?\n   → Core\nReady to submit your answers?\n❯ 1. Submit answers\n  2. Cancel\n";
+        let went = std::cell::Cell::new(0);
+        submit(|| if went.get() > 0 { review.into() } else { one.clone() }, |k| { assert_eq!(k, ["Right"]); went.set(went.get() + 1); Ok(()) }).unwrap();
+        assert_eq!(went.get(), 1);
         assert!(answer("", 1, String::new, |_| panic!("stale answer")).is_err());
         assert!(answer("", 9, || screen.into(), |_| panic!("stale number")).is_err());
     }

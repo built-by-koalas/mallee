@@ -60,6 +60,8 @@ pub fn terminal(pane: &str) -> Option<crate::terminal_link::Shell> {
     crate::terminal_link::Shell::parse(row).filter(|sh| sh.pane == pane && sh.group != 0)
 }
 
+pub(crate) const OWN_SCREEN: &str = "The agent's own screen is open in the terminal. Close it there first.";
+
 /// Direct terminal input bypasses Mallee's lock. Include linked native views.
 pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
     let rows = run(&["list-panes", "-a", "-F", "#{pane_id} #{window_active} #{session_attached}"])?;
@@ -69,7 +71,7 @@ pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
         if fields.next() != Some(pane) { continue; }
         found = true;
         if fields.next() == Some("1") && fields.next() != Some("0") {
-            return Err("Leave the agent's Terminal view before sending from the phone.".into());
+            return Err(OWN_SCREEN.into());
         }
     }
     if found { Ok(()) } else { Err("The koala is no longer running.".into()) }
@@ -88,6 +90,17 @@ pub(crate) fn line_input(pane: &str) -> Result<bool, String> {
         return Err("Finish or clear the answer in Terminal.".into());
     }
     Ok(true)
+}
+
+/// How much was typed into a pane that its program hasn't read yet. None where that can't be seen from here.
+pub(crate) fn unread(pane: &str) -> Option<u64> {
+    use rustix::fs::{Mode, OFlags, open};
+    if crate::mux::under() != mallee_mux::Mux::Tmux || !mallee_mux::at::At::now().is_here() { return None; }
+    // (another machine's agent runs under an ssh here, which reads every key at once)
+    if !crate::mux::tagged(pane, "machine").is_empty() { return None; }
+    let tty = run(&["display", "-p", "-t", pane, "#{pane_tty}"]).ok()?;
+    let fd = open(tty.trim_end(), OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    rustix::io::ioctl_fionread(&fd).ok()
 }
 
 /// A draft can survive detaching the terminal. Dim suggestions need the styled capture.
@@ -157,10 +170,16 @@ fn holds(agent: &str, prompt: &str, words: &str) -> bool {
 
 /// after_paste for words sent from here (the desktop, the terminal, `mallee sub ask`): the editor has them and nothing
 /// else. None where no editor can be read, as in a menu a word opens: those went before it was looked for, and still do.
-pub(crate) fn pasted(agent: &str, after: &str, words: &str) -> Option<bool> {
-    let letters = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+pub(crate) fn pasted(agent: &str, after: &str, words: &str) -> Option<bool> { pasted_as(agent, after, words, char::is_alphanumeric) }
+
+/// `pasted`, a "?" or "!!" that someone typed after them seen as well. Only signs every keyboard has: a screen gives those
+/// back as they were typed, others (a joined emoji, a space of another kind) not always.
+pub(crate) fn pasted_alone(agent: &str, after: &str, words: &str) -> Option<bool> { pasted_as(agent, after, words, |c| c.is_alphanumeric() || c.is_ascii_punctuation()) }
+
+fn pasted_as(agent: &str, after: &str, words: &str, counts: fn(char) -> bool) -> Option<bool> {
+    let letters = |t: &str| t.chars().filter(|c| counts(*c)).collect::<String>();
     // a command draws its own hint beside itself
-    if words.trim_start().starts_with(['/', '!']) || letters(words).is_empty() { return None; }
+    if words.trim_start().starts_with(['/', '!']) || !words.contains(char::is_alphanumeric) { return None; }
     let (prompt, _) = boxed(agent, after)?;
     let prompt = past_images(&prompt);
     // one whose folding rule is not known here (grok's program says "Pasted: 15 lines", not when) is not held up by it
@@ -237,15 +256,33 @@ pub fn check_draft(pane: &str, agent: &str) -> Result<(), String> {
 
 /// What claude gave back to its prompt, stopped before it answered, cleared so the next words can be
 /// typed: ⌃U a line at a time (it empties a line, then joins it to the one before; ⌃C would arm its
-/// exit), looked at again after each.
-pub fn clear_draft(pane: &str) -> Result<(), String> {
+/// exit). Only `words`, what was stopped, and only while what is left is the beginning of them: a person's
+/// own there are never touched. With the pane's input lock held.
+pub(crate) fn clear_returned(pane: &str, words: &str) -> Result<(), String> {
+    let words = letters(words);
+    let mut was: Option<usize> = None;
     // ponytail: up to 64 lines of it; longer is left, said as unsent text when next typed
     for _ in 0..64 {
         if draft(&run(&["capture-pane", "-p", "-e", "-t", pane])?) != Some(true) { return Ok(()); }
+        let there = boxed("claude", &run(&["capture-pane", "-p", "-t", pane])?).map(|(prompt, _)| letters(&prompt)).ok_or(RETURNED)?;
+        if !returned(&there, &words, was) { return Err(RETURNED.into()); }
+        was = Some(there.len());
         run(&["send-keys", "-t", pane, "C-u", "C-u"])?;
         std::thread::sleep(std::time::Duration::from_millis(80));
     }
-    Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into())
+    Err(RETURNED.into())
+}
+
+const RETURNED: &str = "Unsent text in Terminal · ⌃\\ to finish or clear it";
+
+fn letters(text: &str) -> String { text.split_whitespace().collect() }
+
+/// Whether `there` is all of the words, or, once some of it was cleared, what is left of them.
+fn returned(there: &str, words: &str, was: Option<usize>) -> bool {
+    match was {
+        None => !there.is_empty() && there == words,
+        Some(was) => there.len() < was && words.starts_with(there),
+    }
 }
 
 fn plain_start(mut line: &str) -> &str {
@@ -451,6 +488,12 @@ mod tests {
         for typed in [words, "Look at https://exam\n  ple.com/a/b", "[Image #1] Look at https://example.com/a/b", "[Pasted text #1 +4 lines]"] { assert_eq!(seen(typed, words), Some(true), "{typed}"); }
         assert_eq!(seen(&long[4..], long), Some(true), "its top is scrolled away");
         for typed in ["", "draft Look at https://example.com/a/b", "b", "something else"] { assert_eq!(seen(typed, words), Some(false), "{typed}"); }
+        // typed on with signs alone: after a wait that counts too, and what the screen changes of the words does not
+        for on in ["?", " !!", " ..."] {
+            let more = format!("Did it, or not? Say so — it's \"done\"{on}");
+            assert_eq!((seen(&more, "Did it, or not? Say so — it's \"done\""), pasted_alone("claude", &screen(&more), "Did it, or not? Say so — it's \"done\"")), (Some(true), Some(false)), "{on}");
+        }
+        assert_eq!(pasted_alone("claude", &screen("Did it, or not? Say so it's \"done\""), "Did it, or not?\nSay so — it's \"done\" ✅"), Some(true));
         // no editor to read, a command, no words
         assert_eq!((pasted("claude", "? for shortcuts\n❯ ", words), seen("/compact  [instructions]", "/compact"), seen("?", "?")), (None, None, None));
     }
@@ -610,5 +653,14 @@ mod tests {
             assert!(after_paste("grok", &grok(""), &grok(typed), &fifteen, false).is_none());
         }
         for typed in ["draft Pasted: 15 lines", "Pasted: 15 lines draft", "[Image: a cat]", ""] { assert_eq!(pasted("grok", &grok(typed), &fifteen), Some(false), "{typed}"); }
+    }
+
+    #[test]
+    fn only_what_was_stopped_is_cleared_from_claudes_box() {
+        let words = letters("Fix the cart\nand the search");
+        assert!(returned("Fixthecartandthesearch", &words, None));
+        assert!(!returned("Fixthecart", &words, None) && !returned("", &words, None) && !returned("[Pastedtext#1+3lines]", &words, None));
+        assert!(returned("Fixthecart", &words, Some(22)));
+        assert!(!returned("Fixthecartmine", &words, Some(22)) && !returned("Fixthecart", &words, Some(10)), "typed there, or not getting less");
     }
 }
