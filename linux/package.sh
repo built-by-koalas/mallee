@@ -2,6 +2,8 @@
 # Run on a Debian build host for the requested architecture. The binary can be a
 # static cross-build copied in.
 set -eu
+# The desktop app (mallee-desktop, to 0.4.9) needs a mallee of its own version: both packages say that they take its
+# place, or mallee update stops at it on Fedora.
 version=${1:?usage: linux/package.sh VERSION MALLEE OUTPUT}
 cli=${2:?path to mallee}
 mkdir -p "${3:?output directory}"
@@ -47,6 +49,8 @@ Homepage: https://github.com/built-by-koalas/mallee
 Section: devel
 Priority: optional
 Depends: git, tmux, lsof, procps
+Conflicts: mallee-desktop
+Replaces: mallee-desktop
 Recommends: curl, xdg-utils, wl-clipboard | xclip
 Description: Mallee, a terminal workspace for coding agents
 DEB
@@ -62,6 +66,7 @@ License: MIT
 URL: https://github.com/built-by-koalas/mallee
 Requires: git-core, tmux, lsof, procps-ng
 Recommends: curl, xdg-utils
+Obsoletes: mallee-desktop < $version
 %description
 Mallee, a terminal workspace for coding agents.
 %install

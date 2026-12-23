@@ -1120,6 +1120,23 @@ const rules = {
     await above.getByRole("button", { name: "Take it back" }).click();
     await above.waitFor({ state: "detached" });
   },
+  async "what was typed stays in the box as the switch opens in the same moment, and the next letter comes behind it"() {
+    const p = await open("/t/till?sample=shop");
+    const [at, then] = await p.evaluate(async () => {
+      const e = document.querySelector(".box textarea");
+      const type = (text) => { e.value += text; e.dispatchEvent(new Event("input", { bubbles: true })); };
+      type("Also show it");
+      dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, cancelable: true }));
+      // (the panel is drawn, and the page isn't yet: its draw is a timer)
+      for (let i = 0; i < 20 && !document.querySelector(".box [role=dialog], .box dialog"); i++) await Promise.resolve();
+      const at = e.value;
+      type(" in the search");
+      return [at, e.value];
+    });
+    assert.deepEqual([at, then], ["Also show it", "Also show it in the search"]);
+    await p.waitForTimeout(300);
+    assert.equal(await p.locator(".box textarea").inputValue(), "Also show it in the search");
+  },
   async "Enter in the finder is for the row at the top alone, and held it doesn't go on to switch"() {
     const p = await open("/t/till?sample=shop");
     const panel = p.getByRole("dialog", { name: "Switch" });

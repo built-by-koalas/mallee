@@ -267,7 +267,7 @@ fn a_focus_goes_to_the_worktrees_own_thread_or_its_new_page() {
 
 /// Alone in setting the environment: no other test here reads it.
 #[test]
-fn folds_are_shared_and_each_app_begins_with_its_own_focus() {
+fn folds_are_shared_and_a_window_begins_with_the_last_focus() {
     let dir = tempfile::tempdir().unwrap();
     // SAFETY: nothing else in this program reads or sets a variable while it runs
     unsafe { std::env::set_var("XDG_CONFIG_HOME", dir.path()) };
@@ -280,11 +280,15 @@ fn folds_are_shared_and_each_app_begins_with_its_own_focus() {
     assert_eq!((folds("/src/shop"), folds("/src/till")), (now, HashMap::from([(Some(odd.clone()), false)])));
     assert_eq!(keep_fold("/src/shop", Some(&odd), None).unwrap(), HashMap::from([(None, true)]), "by the rule again");
 
-    keep_focus(App::Terminal, "/src/shop", Some(&odd)).unwrap();
-    keep_focus(App::Desktop, "/src/shop", Some(&at("a"))).unwrap();
-    keep_focus(App::Desktop, "/src/shop", Some(&at("b"))).unwrap();
-    assert_eq!([App::Terminal, App::Desktop].map(|app| last_focus(app, "/src/shop")), [Some(odd), Some(at("b"))]);
-    keep_focus(App::Desktop, "/src/shop", None).unwrap();
-    assert_eq!((last_focus(App::Desktop, "/src/shop"), last_focus(App::Terminal, "/src/till")), (None, None));
-    assert!(last_focus(App::Terminal, "/src/shop").is_some());
+    // a line the desktop app left there until 0.4.9 is not the terminal's, and stays
+    let theirs = r#"["desktop","/src/shop","","/src/shop/a"]"#;
+    let file = dir.path().join("mallee/worktree-focus");
+    std::fs::write(&file, format!("{theirs}\n")).unwrap();
+    assert_eq!(last_focus("/src/shop"), None);
+    keep_focus("/src/shop", Some(&at("b"))).unwrap();
+    keep_focus("/src/shop", Some(&odd)).unwrap();
+    assert_eq!((last_focus("/src/shop"), last_focus("/src/till")), (Some(odd), None));
+    keep_focus("/src/shop", None).unwrap();
+    assert_eq!(last_focus("/src/shop"), None);
+    assert!(std::fs::read_to_string(&file).unwrap().contains(theirs));
 }

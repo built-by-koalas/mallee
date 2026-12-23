@@ -150,7 +150,7 @@ export function reply(q: Question, d: Draft, answerable: boolean): Reply | undef
   if (!may.words || text === "") return undefined;
   if (!q.multi) return { text };
   if (q.write_in !== undefined) return { text, ticked: q.options.map((_, i) => n.includes(i + 1)) };
-  // It takes one text: what is picked, then the words, as the desktop app sends it.
+  // It takes one text: what is picked, then the words.
   return { text: [...n.map((i) => q.options[i - 1] ?? ""), text].join(", ") };
 }
 

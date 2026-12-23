@@ -36,14 +36,13 @@ BOXES = changed(SWITCHED,
     lines = lambda mark:'''),
     # (it shows all rows of a sent message, and keeps them as lines)
     ('"opencode": "  ┃  "}[agent] + now.split("\\r")[0]]', '"opencode": "  ┃  "}[agent] + (now if agent == "codex" else now.split("\\r")[0])]'),
-    ('says("user", now)', 'says("user", now.replace("\\r", "\\n") if agent == "codex" else now)'),
     ('[*shown[-14:], "", ', '[*(row for said in shown[-14:] for row in (["", "\\033[1;2m›\\033[0m" + said[1:].replace("\\r", "\\r\\n  "), ""] if agent == "codex" and said.startswith("›") else [said])), "", '),
     ('rule, shown, box, queue, now, until, n, last = "─" * 100,', 'rule, shown, box, queue, now, until, n, last = "─" * (80 if (home / "narrow").exists() else 100),'),
     ('    works = bool(now)\n', '''    works = bool(now)
     over = works and not (home / "edge").exists()
     edge = "── " + turn + " Working " + "─" * (len(rule) - 13) if works and not over else rule
 '''),
-    ('"pi": ([turn + " Working...", ""] * works, [rule, box,', '"pi": ([turn + " Working...", ""] * over, [edge, box,'),
+    ('"pi": ([turn + " Working...", ""] * works, [rule, *lines(""),', '"pi": ([turn + " Working...", ""] * over, [edge, *lines(""),'),
     # ("menu") its box goes for a menu at the very moment that words are pasted; an Enter then chooses
     ('typed, pasting = "", False\n', 'typed, pasting, menu = "", False, False\n'),
     ('        elif part in ("\\033[200~", "\\033[201~"): pasting', '''        elif part == "\\033[201~" and (home / "menu").exists(): pasting, menu, box = False, True, ""

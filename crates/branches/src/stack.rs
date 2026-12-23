@@ -216,7 +216,8 @@ impl Repo {
 
     /// Each layer of `branch`'s stack, checked out at `dir`, rebased onto its parent where it no
     /// longer sits on it (Restack): those rebased, bottom first; the worktree back on `branch`
-    /// after. Refused with uncommitted work, which a rebase rewrites history under.
+    /// after. Refused with uncommitted work, which a rebase rewrites history under, and before the first
+    /// step where one of them is checked out in another worktree: git leaves such a branch alone.
     pub fn restack(&self, dir: &Path, branch: &str, base: Option<&str>) -> Result<Vec<Layer>, String> {
         let base = base.map_or_else(|| self.base(), String::from);
         let layers = layers(&self.mallee_dir().join("stack.json"), dir, branch, &base)?;
@@ -224,6 +225,14 @@ impl Repo {
             Err(e) => return Err(format!("cannot tell whether {} is clean, so nothing is restacked: {e}", dir.display())),
             Ok(true) => return Err("there are uncommitted changes — a restack rewrites history under them".into()),
             Ok(false) => {}
+        }
+        let mut moves = BTreeSet::new();
+        for l in &layers {
+            if !l.landed && (moves.contains(l.parent.as_str()) || !is_ancestor(dir, &l.parent, &l.branch)) { moves.insert(l.branch.as_str()); }
+        }
+        if let Some((held, at)) = self.held(dir)?.into_iter().find(|(b, _)| b != branch && moves.contains(b.as_str())) {
+            let copy = at.file_name().unwrap_or(at.as_os_str()).to_string_lossy();
+            return Err(format!("{held} is open in another copy, {copy}. Switch that copy to another branch first."));
         }
         let before: BTreeMap<&str, String> = layers.iter().map(|l| (l.branch.as_str(), git(dir, &["rev-parse", &l.branch]).unwrap_or_default())).collect();
         let mut moved = vec![];
@@ -248,6 +257,14 @@ impl Repo {
         }
         checkout(dir, branch)?;
         Ok(moved)
+    }
+
+    /// The branches git holds for a worktree, and where: checked out there (its folder may be gone), or in a rebase that stopped there.
+    fn held(&self, dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+        let said = git(dir, &["for-each-ref", "--format=%(refname:lstrip=2)%09%(worktreepath)", "refs/heads"])?;
+        let mut all: Vec<_> = said.lines().filter_map(|l| l.split_once('\t')).filter(|(_, at)| !at.is_empty()).map(|(b, at)| (b.to_string(), PathBuf::from(at))).collect();
+        all.extend(self.worktrees()?.into_iter().filter_map(|w| Some((stopped(&w.path)?, w.path))));
+        Ok(all)
     }
 
     /// A restack stopped by a conflict in the worktree at `dir` undone: the layer it stopped at as it was, and the
@@ -346,5 +363,67 @@ mod tests {
         let names: Vec<&str> = got.iter().map(|l| l.branch.as_str()).collect();
         assert!(names.contains(&"a") && names.contains(&"b"), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// git moves no branch that another worktree has: found out at the second layer, the first would be moved already, and this worktree on it.
+    #[test]
+    fn a_restack_with_a_layer_in_another_worktree_moves_nothing() {
+        let top = std::env::temp_dir().join(format!("mallee-branches-restack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (dir, other) = (top.join("shop"), top.join("shop.mail"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |at: &Path, args: &[&str]| std::process::Command::new("git").current_dir(at).args(args).output().unwrap();
+        let g = |at: &Path, args: &[&str]| {
+            let out = run(at, args);
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let commit = |at: &Path, name: &str| {
+            std::fs::write(at.join(name), name).unwrap();
+            g(at, &["add", name]);
+            g(at, &["commit", "-q", "-m", name]);
+        };
+        g(&dir, &["init", "-q", "-b", "main"]);
+        for (k, v) in [("user.name", "t"), ("user.email", "t@example.org"), ("commit.gpgsign", "false")] { g(&dir, &["config", k, v]); }
+        commit(&dir, "start");
+        let repo = Repo::open(&dir).unwrap();
+        let file = repo.mallee_dir().join("stack.json");
+        for (name, on) in [("one", "main"), ("two", "one"), ("three", "two")] {
+            g(&dir, &["checkout", "-q", "-b", name]);
+            commit(&dir, name);
+            record(&file, name, on, false).unwrap();
+        }
+        let refs = || g(&dir, &["for-each-ref", "refs/heads"]);
+        let here = || g(&dir, &["symbolic-ref", "--short", "HEAD"]);
+        let at = other.to_str().unwrap();
+        // main moves on, so all three would move
+        g(&dir, &["checkout", "-q", "main"]);
+        commit(&dir, "later");
+        g(&dir, &["checkout", "-q", "three"]);
+        g(&dir, &["worktree", "add", "-q", at, "two"]);
+        let before = refs();
+        let refused = |why: &str| {
+            let said = repo.restack(&dir, "three", Some("main")).unwrap_err();
+            assert_eq!(said, "two is open in another copy, shop.mail. Switch that copy to another branch first.", "{why}");
+            assert_eq!((refs(), here()), (before.clone(), "three".into()), "{why}");
+        };
+        refused("checked out there");
+        // a rebase that stopped there has none checked out, and git holds its branch all the same
+        assert!(!run(&other, &["rebase", "--force-rebase", "--exec", "false", "HEAD~1"]).status.success());
+        assert_eq!(stopped(&other).as_deref(), Some("two"));
+        refused("in a rebase there");
+        g(&other, &["rebase", "--abort"]);
+        // its folder taken away by hand
+        std::fs::rename(&other, top.join("aside")).unwrap();
+        refused("gone, and git doesn't know yet");
+        std::fs::rename(top.join("aside"), &other).unwrap();
+        // one that need not move is in nobody's way: work goes on in it, and those on it follow
+        g(&other, &["checkout", "-q", "--detach"]);
+        assert_eq!(repo.restack(&dir, "three", Some("main")).unwrap().len(), 3);
+        g(&other, &["checkout", "-q", "one"]);
+        commit(&other, "more");
+        let moved: Vec<_> = repo.restack(&dir, "three", Some("main")).unwrap().into_iter().map(|l| l.branch).collect();
+        assert_eq!((moved, here()), (vec!["two".to_string(), "three".into()], "three".into()));
+        let _ = std::fs::remove_dir_all(&top);
     }
 }

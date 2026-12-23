@@ -74,13 +74,6 @@ impl Pane {
         crate::remote::machine::known(&self.machine, &self.ssh)
     }
 
-    /// The same for a page that shows it: one not heard of for a while is looked at too, for a machine gone silent
-    /// says nothing itself.
-    pub fn watch_machine(&self) -> Result<(), crate::remote::machine::Offline> {
-        if self.ssh.is_empty() { return Ok(()); }
-        crate::remote::machine::watched(&self.machine, &self.ssh)
-    }
-
     pub(crate) fn actor(&self) -> &str {
         if !self.name.is_empty() { &self.name }
         else if self.session == tmux::session(&crate::config_file("agent").to_string_lossy()) { "koala" }
@@ -1142,7 +1135,9 @@ const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal
 fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
     !(screen.trim().is_empty() || p.is_some_and(|p| p.state == "asks" && !crate::session::stopped_short(agent, screen) || crate::sub::background_question(p, screen))
         || crate::asks::on_screen(agent, screen).is_some() || crate::live::sign_in(screen)
-        || (agent == "codex" && crate::session::codex_locked(screen)))
+        || (agent == "codex" && crate::session::codex_locked(screen))
+        // (agy's menu at its limit stands under its box: Enter there buys)
+        || mallee_threads::usage::menu_stands(agent, screen))
 }
 
 /// What the agent asked leave for last, and whether its hooks still say it asks.
@@ -1319,6 +1314,12 @@ mod tests {
         let no = format!("❯ make it\n  Did not run 1 call\n  ⎿  $ touch made-by-test\n  ⎿  Interrupted · What should Claude do instead?\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on\n");
         assert!(takes_words(Some(&asks), "claude", &no));
         assert!(!takes_words(Some(&asks), "claude", &no.replace("Interrupted · What should Claude do instead?", "done")));
+        // agy at its limit: the menu comes as words are pasted, and its box above it can't be read then
+        let limit = format!("  Quota limit reached, it said.\n{rule}\n>\n{rule}\n");
+        let menu = "Quota limit reached  (Google AI Pro)\n\n> Upgrade your plan\n  Not now\n\nKeyboard: ↑/↓ Navigate  enter Select  esc Close\n\n  auto · Gemini 4 Neon · high\n";
+        // (its day long past, or a month ago: the menu stands there still)
+        for day in ["Jan 2 at 6:40 AM", "Jun 30 at 6:40 AM", "Nov 23 at 6:40 AM"] { assert!(!takes_words(None, "agy", &format!("{limit}{}", menu.replace("  Not now", &format!("  Not now\n  Wait until quota resets {day}")))), "{day}"); }
+        assert!(!takes_words(None, "agy", &format!("{limit}{menu}")) && takes_words(None, "agy", &format!("{limit}? for shortcuts        auto · Gemini 4 Neon · high\n")));
     }
 
     /// Words said to a claude that was refused something, by a stand-in in a tmux of its own: what came of them, and
@@ -1834,6 +1835,104 @@ mod tests {
             assert!(tasks.len() == 1 && tasks[0].by.is_empty() && !tasks[0].done, "the task waits still, for another");
             assert_eq!((first, alone), (Some(helpers[1].id.clone()), None), "a start takes the other, or none");
             assert_eq!(nothing, "");
+        });
+    }
+
+    /// A lead's second task comes while the first is being given: its words are sent, and are looked for in the box still.
+    #[test]
+    fn a_second_task_comes_after_the_one_being_given_and_neither_is_lost() {
+        apart("a_second_task_comes_after_the_one_being_given_and_neither_is_lost", || {
+            use crate::sub::{give_held, tell_or_hold};
+            let p = resting("own", "");
+            let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+            let draw = |words: &str| std::fs::write(tty.trim(), format!("\x1b[3;3H{words}\x1b[K")).unwrap();
+            let until = |what: &str, is: &dyn Fn() -> bool| {
+                for _ in 0..500 {
+                    if is() { return; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("{what}: {:?}", typed("own"));
+            };
+            let enters = || typed("own").matches('\r').count();
+            tag(&p.id, "pending", "Paint the gate");
+            let (first, second) = std::thread::scope(|s| {
+                let first = s.spawn(|| give_held(&p, "Paint the gate"));
+                until("the first typed", &|| typed("own").contains("Paint the gate"));
+                draw("Paint the gate");
+                until("its Enter", &|| enters() == 1);
+                // it takes nothing for a moment, so the second can't be sent yet
+                tag(&p.id, "state", "asks");
+                let second = s.spawn(|| tell_or_hold(&p, "Mend the fence"));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                tag(&p.id, "state", "done");
+                draw("");
+                let first = first.join().unwrap();
+                // (without waiting it is over by now, and nobody has it)
+                until("the second typed", &|| second.is_finished() || typed("own").contains("Mend the fence"));
+                if !second.is_finished() { draw("Mend the fence"); }
+                (first, second.join().unwrap())
+            });
+            let (went, kept) = (typed("own"), tagged(&p.id, "pending"));
+            // a mallee killed at the first: whether that arrived nobody knows, so nothing is joined to it, and that is said
+            for (k, v) in [("pending", "Paint the gate"), ("giving", "7")] { tag(&p.id, k, v); }
+            let refused = tell_or_hold(&p, "Mend the fence");
+            let left = tagged(&p.id, "pending");
+            // the first only waits: the second waits behind it
+            untag(&p.id, "giving");
+            let waits = tell_or_hold(&p, "Mend the fence");
+            let both = tagged(&p.id, "pending");
+            let nothing_more = typed("own") == went;
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((&first, &second), (&Ok(()), &Ok(None)), "{went:?}, kept: {kept:?}");
+            let at = ["Paint the gate", "Mend the fence"].map(|w| went.match_indices(w).map(|(i, _)| i).collect::<Vec<_>>());
+            assert!(at.iter().all(|a| a.len() == 1) && at[0] < at[1] && kept.is_empty(), "{went:?}, kept: {kept:?}");
+            assert!(refused.as_ref().is_err_and(|e| e.starts_with("Not sent and not kept: ")) && left == "Paint the gate", "{refused:?} {left}");
+            assert!(waits.as_ref().is_ok_and(|w| w.as_ref().is_some_and(|w| w.starts_with("Kept, not sent yet: "))) && both == "Paint the gate\n\nMend the fence" && nothing_more, "{waits:?} {both}");
+        });
+    }
+
+    /// A start that fails takes the task kept for its helper away (`sub::start`), mostly with the pane.
+    #[test]
+    fn a_second_task_is_not_lost_with_a_helper_that_does_not_come_up() {
+        apart("a_second_task_is_not_lost_with_a_helper_that_does_not_come_up", || {
+            let [stays, gone] = ["stays", "gone"].map(|name| {
+                let p = resting(name, "");
+                tag(&p.id, "pending", "Paint the gate");
+                starts_up(&p.id);
+                draws_words(&p, name, 3);
+                let second = std::thread::scope(|s| {
+                    let second = s.spawn(|| crate::sub::tell_or_hold(&p, "WORDS"));
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    if name == "gone" { close(&p.id); } else { for k in ["pending", "starting"] { untag(&p.id, k); } }
+                    second.join().unwrap()
+                });
+                (second, typed(name), tagged(&p.id, "pending"))
+            });
+            let _ = tmux::run(&["kill-server"]);
+            assert!(stays.0 == Ok(None) && stays.1.matches("WORDS").count() == 1 && !stays.1.contains("gate") && stays.2.is_empty(), "{stays:?}");
+            assert!(gone.0.is_err() && gone.1.is_empty(), "nobody is told that it is kept: {gone:?}");
+        });
+    }
+
+    /// Kept is only what can still be given, and then nobody is told to send it again.
+    #[test]
+    fn a_task_is_kept_for_a_helper_that_asks_and_not_for_one_that_ended() {
+        apart("a_task_is_kept_for_a_helper_that_asks_and_not_for_one_that_ended", || {
+            let (asks, ended) = (resting("asks", ""), resting("ended", ""));
+            for (p, name) in [(&asks, "asks"), (&ended, "ended")] { tag(&p.id, "name", name); }
+            let named = |p: &Pane| all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+            let (asks, ended) = (named(&asks), named(&ended));
+            tag(&asks.id, "state", "asks");
+            let kept = (crate::sub::tell_or_hold(&asks, "WORDS"), tagged(&asks.id, "pending"), typed("asks"));
+            tmux::run(&["set-option", "-p", "-t", &ended.id, "remain-on-exit", "on"]).unwrap();
+            std::process::Command::new("kill").args(["-KILL", &ended.pid.to_string()]).status().unwrap();
+            for _ in 0..250 { if !alive(&ended.id) { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+            let stands = !alive(&ended.id) && there(&ended.id);
+            let lost = (crate::sub::tell_or_hold(&ended, "WORDS"), tagged(&ended.id, "pending"));
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(kept, (Ok(Some("Kept, not sent yet: asks is given it once it can be. Don't give it again.".into())), "WORDS".into(), String::new()));
+            assert!(stands, "its pane is there still, or this shows nothing");
+            assert_eq!(lost, (Err("Not sent and not kept: ended isn't running any more.".into()), String::new()));
         });
     }
 
@@ -2603,13 +2702,20 @@ while True:
             // from the browser too only what changed is typed
             switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("haiku", "low")) }).unwrap().unwrap().run();
             let both = marks();
-            // (what a person chose, for this conversation: kept apart from the marks, which an agent's start sets as well)
-            let chose = || serde_json::from_str::<serde_json::Value>(&tagged(&pane, "chosen")).map(|c| [&c["agent"], &c["conv"], &c["model"], &c["effort"]].map(|v| v.as_str().unwrap_or("").to_string())).unwrap_or_default();
+            // (what a person chose, for this conversation: kept with the thread, not with its pane as the marks are)
+            let kept = || crate::kept::values("chosen").into_iter().find(|(id, _)| id == "t1").map(|(_, said)| said).unwrap_or_default();
+            let chose = || serde_json::from_str::<serde_json::Value>(&kept()).map(|c| [&c["agent"], &c["conv"], &c["model"], &c["effort"]].map(|v| v.as_str().unwrap_or("").to_string())).unwrap_or_default();
             assert_eq!(chose(), ["claude", "t1", "opus", ""], "the effort was the one it had, and not typed");
             later();
             switching::choose(&pane, chosen("q".into(), "claude-shop-asks", "", ("opus", "low"))).unwrap().unwrap().run();
             let asked = (capture(&pane).contains("Switch the model?"), marks());
             assert_eq!(chose(), ["claude", "t1", "opus", ""], "asked about, it isn't switched yet");
+            // only 0.4.8's note is there, on the pane: taken over, and gone from it
+            let note = kept();
+            crate::kept::set_value("chosen", "t1", None).unwrap();
+            tag(&pane, "chosen", &note);
+            let _ = switching::again_on(&crate::readers::Conversation { agent: "claude", id: "t1".into(), ..Default::default() });
+            assert_eq!((kept(), tagged(&pane, "chosen")), (note, String::new()));
             tmux::run(&["send-keys", "-t", &pane, "Escape"]).unwrap();
             for _ in 0..250 {
                 if capture(&pane).contains("manual mode on") { break; }
@@ -2801,7 +2907,7 @@ while True:
                 s.take_up(crate::session::head(conv, &[]), false);
                 s
             };
-            let runs_there = { let s = chosen("ses_1"); (s.starting.is_none(), s.note) };
+            let runs_there = { let s = chosen("ses_1"); (s.starting.is_none() && s.wakes_on.is_none(), s.note) };
             let (had, there) = (starts(), all_panes().into_iter().map(|p| p.id).collect::<Vec<_>>());
             let woken = chosen("ses_9");
             let _ = woken.rx.recv_timeout(std::time::Duration::from_secs(10));
@@ -2857,8 +2963,8 @@ while True:
             (kept_by.model, kept_by.effort) = ("two".into(), "high".into());
             kept_by.queue.push("later".to_string().into());
             kept_by.watch(false);
-            // (mallee wrote on it which conversation it has when it was opened or first seen)
-            tag(&left, "conv", "ses_1");
+            // (it says its conversation itself; no window ever wrote that on it)
+            tag(&left, "session", "ses_1");
             keep(&left, "c1", [&left, &half]).unwrap();
             let mut ended = false;
             for _ in 0..100 {
@@ -2892,7 +2998,10 @@ while True:
             tag(&half, "state", "busy");
             let looked = keep(&left, "c5", [&left, &half]).is_err() && alive(&half);
             tag(&half, "state", "done");
+            // (a /new in its own window meanwhile: it isn't followed as the one with the switch's conversation)
+            tag(&left, "session", "ses_2");
             keep(&left, "c5", [&left, &half]).unwrap();
+            let another = tagged(&left, "conv");
             let back = (looked, alive(&left), alive(&half), tagged(&left, "parent") == lead, tagged(&own, "parent") == left, tagged(&own, "from") == format!("s{left_id}"), crate::board::read(&board)[0].by == format!("s{left_id}"));
             // one that never came up can't be the one kept, and has no words to lose; a page of its own can stand over some
             let blank = |n: u32| { let (left, half) = cut(n); tmux::run(&["respawn-pane", "-k", "-t", &half, "printf page; exec sleep 60"]).unwrap(); std::thread::sleep(std::time::Duration::from_millis(300)); (left, half) };
@@ -2942,6 +3051,7 @@ while True:
             same!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
             same!((listed, up), (2, Ok(())));
             same!(back, (true, true, false, true, true, true, true));
+            same!(another, "");
             same!(blank, (true, true, true, false));
             same!(kept_new, (false, true, Some(At::Done), [true; 3], true));
             same!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
@@ -2977,6 +3087,31 @@ while True:
             let state = crate::serve::state(&tab);
             let _ = tmux::run(&["kill-server"]);
             assert_eq!((&state["model"], &state["effort"]), (&serde_json::json!("two"), &serde_json::json!("high")));
+        });
+    }
+
+    /// A helper started again on its conversation doesn't report once more what the one before it had reported.
+    #[test]
+    fn a_helper_started_again_reports_nothing_twice() {
+        apart("a_helper_started_again_reports_nothing_twice", || {
+            let here = std::env::var("HOME").unwrap();
+            let screen = "Done.\n  ┃\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀";
+            let [lead, old, new] = ["lead", "old", "new"].map(|n| shown(n, "opencode", screen));
+            for (k, v) in [("parent", lead.as_str()), ("name", "tests"), ("session", "x1"), ("sent", "100"), ("reported", "100:replied:t7")] { tag(&old, k, v); }
+            for (k, v) in [("parent", SWITCHING), ("name", "tests")] { tag(&new, k, v); }
+            // while a switch that was cut off stands, the new one's last words are the old one's; the label alone says nothing
+            use crate::switching::{self, At, Switch};
+            tag(&new, switching::MADE_FOR, "s1");
+            let label = switching::made_for(&new).unwrap().is_none();
+            switching::write(&old, Some(&Switch { id: "s1".into(), pid: pid(&old).unwrap(), conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: At::Going, why: None, put_away: false, browser: false, agent: String::new() })).unwrap();
+            let stands = switching::made_for(&new).unwrap().is_some();
+            switching::write(&old, None).unwrap();
+            untag(&new, switching::MADE_FOR);
+            let done = crate::sub::replace(&here, &old, &new, "two", Some("x1"), 0);
+            let has = ["parent", "sent", "reported"].map(|k| tagged(&new, k));
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((label, stands), (true, true));
+            assert_eq!((done, has), (Ok(()), [lead, "100".into(), "100:replied:t7".into()]));
         });
     }
 
@@ -3037,11 +3172,20 @@ while True:
             let busy = switch(&works);
             let half = switch(&resting("half", "half a thought"));
             switch(&resting("rests", ""));
+            // the effort alone: no model is typed with it, for the person can have set another in claude itself
+            let own = resting("own", "");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = Target { pane: own.id.clone(), agent: "claude".into(), ..Default::default() };
+            let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+            s.model = "opus".into();
+            s.switch_effort("opus", "high");
+            s.rx.recv_timeout(std::time::Duration::from_secs(40)).unwrap();
             let _ = tmux::run(&["kill-server"]);
             assert!(matches!(&busy, Msg::NotSwitched(_, _, _, NotSwitched::Busy(e)) if e.contains("at work")));
             assert!(matches!(&half, Msg::NotSwitched(_, _, _, NotSwitched::Draft(_))));
             assert_eq!((typed("works"), typed("half")), (String::new(), String::new()));
             assert!(typed("rests").contains("/model opus"), "{}", typed("rests"));
+            assert!(typed("own").contains("/effort high") && !typed("own").contains("/model"), "{} {}", typed("own"), s.note);
         });
     }
 

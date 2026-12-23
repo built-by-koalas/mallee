@@ -52,13 +52,20 @@ fn next(month: usize, day: u8, hour: u8, minute: u8, now: i64, offset: &impl Fn(
 /// The limit an agent's own window says it is at, now. None: it says none, or one that is over.
 pub fn on_screen(agent: &str, screen: &str) -> Option<Limit> { if agent == "agy" { agy_menu(screen, now(), crate::offset) } else { None } }
 
+/// Whether an agent's menu about its limit stands on its screen, whatever it says and also when its day is over: an Enter there buys.
+pub fn menu_stands(agent: &str, screen: &str) -> bool { agent == "agy" && agy_menu_lines(screen).is_some() }
+
+/// The lines of agy's menu at its limit. What agy wrote itself stands above the last rule.
+fn agy_menu_lines(screen: &str) -> Option<Vec<&str>> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let menu = &lines[lines.iter().rposition(|l| l.starts_with("────"))? + 1..];
+    (menu.iter().any(|l| l.starts_with("Quota limit reached")) && menu.iter().any(|l| l.starts_with("Keyboard:"))).then(|| menu.to_vec())
+}
+
 /// agy's menu at its limit, in place of its box, seen on 23 December 2026: "Quota limit reached", "Wait until quota resets Dec 27
 /// at 6:40 PM", and in its last line the model. It names no window, and says nothing of agy's other models.
 fn agy_menu(screen: &str, now: i64, offset: impl Fn(i64) -> i64) -> Option<Limit> {
-    // (what it wrote itself stands above the last rule)
-    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
-    let menu = &lines[lines.iter().rposition(|l| l.starts_with("────"))? + 1..];
-    if !menu.iter().any(|l| l.starts_with("Quota limit reached")) || !menu.iter().any(|l| l.starts_with("Keyboard:")) { return None; }
+    let menu = agy_menu_lines(screen)?;
     let ends = |said: &str| {
         let (day, clock) = said.split_once(" at ")?;
         let ((month, day), (clock, half)) = (day.split_once(' ')?, clock.split_once(' ')?);
@@ -143,9 +150,11 @@ mod tests {
         for waits in ["Wait until quota resets soon", ""] { assert_eq!(said(&menu(waits), NOW), of(None), "{waits}"); }
         // over, an hour or a month ago
         for now in [1798386000 + 3600, 1798386000 + 30 * 86400] { assert_eq!(said(&menu("Wait until quota resets Dec 27 at 6:40 PM"), now), None); }
+        // but it stands there all the same, with any day or none
+        for waits in ["Wait until quota resets Dec 27 at 6:40 PM", "Wait until quota resets Jan 2 at 6:40 PM", "Wait until quota resets soon", ""] { assert!(menu_stands("agy", &menu(waits)) && !menu_stands("codex", &menu(waits)), "{waits}"); }
         // its box is there again, and it only wrote of one
         let wrote = format!("{}\n{rule}\n>\n{rule}\n  auto · Gemini Neon · high\n", menu("Wait until quota resets Dec 27 at 6:40 PM"));
-        for screen in [wrote.as_str(), "Quota limit reached", ""] { assert_eq!(said(screen, NOW), None, "{screen}"); }
+        for screen in [wrote.as_str(), "Quota limit reached", ""] { assert!(said(screen, NOW).is_none() && !menu_stands("agy", screen), "{screen}"); }
     }
 
     #[test]
