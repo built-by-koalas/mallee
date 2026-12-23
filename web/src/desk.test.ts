@@ -1837,3 +1837,22 @@ test("one that was to wait never got there, and another window put its words int
     t.mock.timers.reset();
   }
 });
+
+test("that it couldn't be read is said only until it is read (C47), and what else is said stays", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  mallee.told["kept"] = { error: "Could not be read.", code: "unsaved" };
+  await desk.load("a");
+  assert.equal(desk.box("a").error, "Could not be read.");
+  delete mallee.told["kept"];
+  await pass(6000);
+  await desk.load("a");
+  assert.equal(desk.box("a").error, undefined);
+  mallee.told["say"] = { error: "No.", code: "occupied" };
+  desk.type("a", "Mine");
+  desk.send(open());
+  await pass(100);
+  const said = [desk.box("a").error, desk.box("a").sent[0]?.error];
+  assert.ok(said.includes("No."));
+  await desk.load("a");
+  assert.deepEqual([desk.box("a").error, desk.box("a").sent[0]?.error], said);
+});
