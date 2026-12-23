@@ -725,13 +725,14 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
             // wherever the mark stands and however long the wait. With no hook to name each question, one standing there now
             // may be another in the same words that nobody has seen
             if keys == ["Enter"] && waits {
-                prompt.check(redraw)?;
+                // (drawn anew since, the same box can't be told from the next one in the same words: that is what is said below)
+                let anew = prompt.check(redraw).is_err();
                 for _ in 0..20 {
                     std::thread::sleep(Duration::from_millis(100));
                     if current().is_err() || hooked && permission(pane) != hook { return Ok(()); }
                 }
                 // seen to be marked by the number, that was read and answered nothing: its Enter may still go
-                if picks && !marked && all_read(pane) && current().is_ok_and(|q| q.selected == n) {
+                if picks && !marked && !anew && all_read(pane) && current().is_ok_and(|q| q.selected == n) {
                     crate::mux::untag(pane, "tried");
                     moves_on(pane, &a);
                     prompt.answers.set(false);
