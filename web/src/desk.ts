@@ -954,8 +954,14 @@ export class Desk {
     const { state, thread } = open;
     const { text } = sent;
     const target = state?.target;
+    // Words and choice are in the box together again: the next press is the same one.
+    const returns = (error: string): void => {
+      this.out.delete(sent.key);
+      this.back(thread, sent.key);
+      this.set(thread, { error, chosen: this.kept(thread).chosen ?? chosen });
+    };
     // First where a lost window finds them, then on their way.
-    if (!(await this.ready(thread))) return this.mark(sent.key, { at: sent.unsure ? "maybe" : "failed", error: UNREAD });
+    if (!(await this.ready(thread))) return chosen ? returns(UNREAD) : this.mark(sent.key, { at: sent.unsure ? "maybe" : "failed", error: UNREAD });
     this.out.add(sent.key);
     this.mark(sent.key, { at: "sending" });
     const box = this.kept(thread);
@@ -967,12 +973,8 @@ export class Desk {
     const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...((!target || chosen) && state && sent.with && { with: sent.with, ...(chosen?.never_asks && { never_asks: true as const }), ...(chosen?.ends_programs && { ends_programs: true as const }), from: { agent: state.agent, model: state.model, effort: state.effort } }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
     // (refused before it was kept as sent, the draft is still the one before)
     if ("result" in told) this.set(thread, { ...this.drafted(thread, draft), done: this.kept(thread).done.filter((k) => !done.includes(k)) });
-    if (chosen && "error" in told && nothingSent(told.code)) {
-      // Words and choice are in the box together again: the next press is the same one.
-      this.out.delete(sent.key);
-      this.back(thread, sent.key);
-      this.set(thread, { error: told.error, chosen: this.kept(thread).chosen ?? chosen });
-    } else this.settle(thread, sent, told);
+    if (chosen && "error" in told && nothingSent(told.code)) returns(told.error);
+    else this.settle(thread, sent, told);
     if ("result" in told && told.result.thread !== undefined) {
       // They stand in the thread of the one that took over: this conversation never shows them.
       const box = this.kept(thread);

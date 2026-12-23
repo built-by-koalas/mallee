@@ -428,6 +428,21 @@ test("words for another agent go with the choice and both yeses; refused, both a
   assert.equal(mallee.of("say").at(-1)?.["with"], undefined);
 });
 
+test("a choice isn't lost with words that couldn't leave, for what mallee has couldn't be read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = Object.assign(new Mallee(), { told: { kept: { error: "Not connected.", code: "stream" } } });
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  const chosen = { to: { agent: "agy", model: "neon", effort: "high" } };
+  desk.type("a", "one");
+  desk.choose("a", chosen);
+  desk.send(open({ agent: "claude", model: "opus", effort: "high", background: 0, target }));
+  for (let i = 0; i < 8; i++) {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(5000);
+  }
+  assert.deepEqual([mallee.of("say").length, desk.box("a").text, desk.box("a").chosen, desk.box("a").sent.length], [0, "one", chosen, 0]);
+});
+
 test("A3: one taken back is saved in the box as it leaves the queue", async (t) => {
   const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }, { id: "q2", text: "second" }] });
   await desk.takeBack("a", "q1");
