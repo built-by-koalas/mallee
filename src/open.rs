@@ -867,14 +867,13 @@ impl Home {
         o.chosen.clone_from(&chosen);
         self.phone.resuming.insert(key.clone(), words.clone());
         s.dirty = true;
-        let (tx, project) = (s.tx.clone(), s.koala_project.clone());
+        let (tx, project, pressed) = (s.tx.clone(), s.koala_project.clone(), crate::acts::now());
         let chosen = chosen.map(|to| wakes_on(&s.model, to));
         self.phone.work.go(move || {
             let _held = held;
             let _ = crate::hooks::ensure();
             let mut session = delivery::session(&head, None);
-            session.koala_project = project;
-            session.wakes_on = chosen;
+            (session.koala_project, session.wakes_on, session.pressed) = (project, chosen, Some(pressed));
             let mut pane = None;
             let typed = std::cell::Cell::new(false);
             let mut unnamed = None;

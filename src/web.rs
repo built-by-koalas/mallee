@@ -935,11 +935,12 @@ impl Server {
     fn hands_over(&self, thread: &str, p: &Value, key: &str, text: &str, stream: &str, look: impl FnOnce() -> Value) -> Value {
         // ponytail: they were written for the old one, and would stay behind unseen. They could go along
         if self.words.waits(&self.words.now(thread)) { return refused("Messages wait here. Send them or take them back first. Nothing was sent.", "busy"); }
+        let pressed = crate::acts::now();
         let found = look();
         let Ok(over) = serde_json::from_value::<crate::switching::Over>(found["result"]["over"].clone()) else {
             return if found.get("error").is_some() { found } else { refused("Mallee did not answer. Nothing was sent.", "failed") };
         };
-        match crate::switching::hand_over(key, &over, text) {
+        match crate::switching::hand_over(key, &over, text, pressed) {
             Err(why) => not_switched(why),
             Ok(new) => {
                 // the new agent has the place, and wasn't told: all it was to be told stands in its thread, to be sent again

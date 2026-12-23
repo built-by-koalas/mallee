@@ -512,6 +512,12 @@ impl Carrier {
         // Nothing starts while it cannot be seen what already runs.
         let panes = mux::try_all_panes()?;
         jobs::list()?;
+        // All agents are stopped: a step under way is finished, its checks too, and none is begun. The time doesn't count.
+        let begins = run.at.is_none() || run.attempt().is_none_or(|a| a.ended.is_some());
+        if begins && crate::halt::over(&run.root).is_some() {
+            std::thread::sleep(LOOK * 2);
+            return self.tick(false);
+        }
         if run.at.is_none() { return self.prepare(&run); }
         match run.attempt().filter(|a| a.ended.is_none()).map(|a| a.state) {
             None => self.dispatch(&run, &panes),

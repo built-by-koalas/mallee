@@ -213,7 +213,7 @@ pub(crate) fn resume(args: &[String]) -> Result<(), String> {
     };
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
     let turn = crate::mux::resuming(&c, |_| false)?;
-    let pane = crate::mux::open(&to, &to, c.agent, &argv)?;
+    let pane = crate::mux::open(&to, &to, c.agent, &argv, crate::halt::Who::of_command())?;
     crate::mux::starts_up(&pane);
     crate::mux::tag(&pane, "conv", &c.id);
     drop(turn);

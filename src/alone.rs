@@ -731,13 +731,16 @@ pub(crate) fn mallee_line(words: &[&str]) -> String {
 }
 
 /// mallee run on a machine with these words: what it said, or its exit code and why not.
-fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> {
+fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> { line_on(m, &mallee_line(words), hosts::WITHIN) }
+
+/// The same for a whole shell line.
+pub(crate) fn line_on(m: &mallee_machines::machines::Machine, line: &str, within: std::time::Duration) -> Result<String, (i32, String)> {
     if m.ssh.is_empty() || m.ssh.starts_with('-') { return Err((1, "invalid SSH target".into())); }
-    hosts::request_checked(m, &mallee_line(words)).map_err(|(e, started)| {
+    hosts::request_within(m, line, within).map_err(|(e, started)| {
         // only an exit code of the line's own says how it ended: cut off (255 is ssh's), it may have done it, offline or not
         let ended = matches!(&e, mallee_machines::Error::Failed(mallee_machines::Failure { code: Some(c), .. }) if *c != 255);
         let why = hosts::why_offline(m, &e).unwrap_or_else(|| match &e {
-            mallee_machines::Error::TooLong(t) if *t == hosts::WITHIN => format!("{} is slow to answer.", m.name),
+            mallee_machines::Error::TooLong(t) if *t >= hosts::WITHIN => format!("{} is slow to answer.", m.name),
             _ => e.to_string(),
         });
         (e.exit_code(), if started && !ended { format!("{why} What was sent {} there.", hosts::MAYBE_SENT) } else { why })
@@ -986,6 +989,8 @@ pub(crate) fn run_for(args: &[String], person: bool) -> Result<String, String> {
         "inbox-answer" | "inbox-open" | "inbox-tell" => {
             let [id, args @ ..] = more else { return Err(USAGE.into()) };
             let win = w.windows.iter().find(|win| win.pane == *id && !id.is_empty()).ok_or("The agent's terminal changed")?;
+            // (an agent can run these too)
+            let who = if verb == "inbox-open" { crate::halt::Who::Itself } else { crate::halt::asked(id)? };
             match (verb.as_str(), args) {
                 ("inbox-open", []) => {
                     use std::os::unix::process::CommandExt;
@@ -1006,11 +1011,13 @@ pub(crate) fn run_for(args: &[String], person: bool) -> Result<String, String> {
                         crate::sub::by_command(&asker, &a, None, &asks::Reply::Choices(vec![n]))
                             .map_err(|_| "Only the person can answer this, in this agent's own terminal on its machine. Nothing was sent.")?;
                     }
-                    asks::reply_locked(input, id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None)?;
+                    asks::reply_locked(input, id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None, who)?;
                     Ok(format!("Answered {} in {name}", win.agent))
                 }
                 ("inbox-tell", [agent, words]) if *agent == win.agent => {
-                    mux::say(id, agent, words).map(|_| format!("told {agent} in {name}"))
+                    mux::say(id, agent, words, who)?;
+                    who.went(id);
+                    Ok(format!("told {agent} in {name}"))
                 }
                 // (a mallee before this refuses a word more, and types nothing)
                 ("inbox-tell", [agent, words, conversation]) if *agent == win.agent => {
@@ -1029,7 +1036,10 @@ pub(crate) fn run_for(args: &[String], person: bool) -> Result<String, String> {
         }
         "tell" => {
             let p = pane()?;
-            mux::say(&p.id, &p.agent, &more.join(" ")).map(|_| format!("told {} in {name}", p.agent))
+            let who = crate::halt::asked(&p.id)?;
+            mux::say(&p.id, &p.agent, &more.join(" "), who)?;
+            who.went(&p.id);
+            Ok(format!("told {} in {name}", p.agent))
         }
         "attach" => {
             use std::os::unix::process::CommandExt;

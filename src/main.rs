@@ -2184,6 +2184,9 @@ impl App {
             let Some(a) = self.details.get(&row.key).and_then(|d| d.asks.as_ref()) else { continue };
             if asks::manual_only(a) || mallee::plan::claudes(&row.agent, a) || pages::factory::has(self, &row.pane) { continue; }
             let Some(i) = a.options.iter().position(|o| o.to_lowercase().starts_with("yes")) else { continue };
+            // (all agents are stopped: a yes would set it to work)
+            let pane = self.details.get(&row.key).map_or("", |d| d.pane.as_str());
+            if if pane.is_empty() { mallee::halt::over(&self.checkout().to_string_lossy()) } else { mallee::halt::of(pane) }.is_some() { continue; }
             let (text, n) = (a.text.clone(), i as u64 + 1);
             if self.answered.get(&t).is_some_and(|(q, at)| *q == text && at.elapsed() < Duration::from_secs(10)) {
                 continue;
@@ -8018,7 +8021,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee worktrees: the repository's worktrees and mallee's agents in them, as another machine's mallee asks.\n\
                      mallee projects: the folders mallee was opened in, the last first.\n\
                      Leaving: ⌃C ⌃C or /quit leaves the agent running; /stop ends it and its subs and leaves;\n\
-                     mallee stop ends every agent mallee runs here.\n\nDefault shortcuts · use /help for your current keys and /layout for appearance\n{HELP}"
+                     mallee stop ends every agent mallee runs here.\nmallee stop --work stops their work and leaves them open; mallee lift lifts that.\n\nDefault shortcuts · use /help for your current keys and /layout for appearance\n{HELP}"
                 );
                 std::process::exit(0);
             }
@@ -8573,7 +8576,14 @@ fn run() -> Result<(), String> {
         return models::run_cli(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "stop") {
-        return sub::stop_all();
+        // (a word it doesn't know ends nobody: it can be a slip in --work)
+        return if all.len() == 1 { sub::stop_all() } else { mallee::halt::stop_command(&all[1..]) };
+    }
+    if all.first().is_some_and(|a| a == "lift") {
+        return mallee::halt::lift_command(&all[1..]);
+    }
+    if all.first().is_some_and(|a| a == "halt") {
+        return mallee::halt::there_command(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "projects") {
         // the folders mallee has been opened in, alone, the last opened first (mallee keeps them)

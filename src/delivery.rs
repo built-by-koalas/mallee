@@ -141,6 +141,8 @@ pub struct Start {
     pub model: String,
     pub effort: String,
     pub words: String,
+    /// when the person sent them (`acts::now`): a stop pressed while the agent comes up holds them
+    pub pressed: u128,
     pub call: Call,
 }
 
@@ -162,6 +164,7 @@ pub fn start(new: Start, typed: &std::cell::Cell<bool>) -> (Option<String>, Resu
     let _ = crate::hooks::ensure();
     let (tx, rx) = mpsc::channel();
     let mut s = Session::new(root, new.agent, Arc::new(Mutex::new(Target::default())), tx, rx);
+    s.pressed = Some(new.pressed);
     (s.model, s.effort, s.koala_project) = (new.model, new.effort, new.koala.filter(|p| !p.as_os_str().is_empty()));
     s.start(None);
     let Ok(msg) = s.rx.recv() else { return (None, Err("The agent did not start.".into())) };

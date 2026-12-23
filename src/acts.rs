@@ -99,9 +99,7 @@ pub fn hold(pane: &str) {
     // (tmux takes no name for the pane it is asked from)
     if pane.is_empty() { return; }
     if let Some(pid) = mux::pid(pane) {
-        // (a label of its own: a mallee from before it compares all of "held". First, or the mark would have the time of an older one)
-        mux::tag(pane, "held_at", &now().to_string());
-        mux::tag(pane, "held", &pid.to_string());
+        mark_as(pane, pid, now());
     }
     let mut next = mux::tagged(pane, "replaced_by");
     // (closed by now, it says nothing more)
@@ -112,6 +110,15 @@ pub fn hold(pane: &str) {
     if next != pane { hold(&next); }
 }
 
+fn mark_as(pane: &str, pid: u32, at: u128) {
+    // (a label of its own: a mallee from before it compares all of "held". First, or the mark would have the time of an older one)
+    mux::tag(pane, "held_at", &at.to_string());
+    mux::tag(pane, "held", &pid.to_string());
+}
+
+/// The mark of a Stop of all agents, by its time (`halt::mark`).
+pub(crate) fn mark_held(pane: &str, at: u128) { if let Some(pid) = mux::pid(pane) { mark_as(pane, pid, at); } }
+
 /// Stopped by a person at this time or later (`now`), and sent nothing since. A mark without a time is an older one.
 pub(crate) fn stopped_since(pane: &str, since: u128) -> bool {
     stopped(pane) && held_at(pane) >= since
@@ -120,7 +127,7 @@ pub(crate) fn stopped_since(pane: &str, since: u128) -> bool {
 pub(crate) const STOPPED_FIRST: &str = "Stopped before your message went. Nothing was sent.";
 
 /// Whether a person stopped the agent that is there now, and sent it nothing since.
-fn stopped(pane: &str) -> bool {
+pub(crate) fn stopped(pane: &str) -> bool {
     let by = mux::tagged(pane, "held");
     !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
 }
@@ -129,12 +136,13 @@ fn stopped(pane: &str) -> bool {
 pub(crate) fn carry_hold(old: &str, new: &str, since: u128) { if stopped_since(old, since) { hold(new); } }
 
 /// Why nothing goes by itself to an agent.
-enum Hold { Stopped, Limit(String), Failed, Switch(switching::Switch) }
+enum Hold { Stopped, All, Limit(String), Failed, Switch(switching::Switch) }
 
 /// A person stopped it, it is at its limit, or its last turn failed otherwise: the next message would fail too and be
 /// spent. The limit by its screen, for a codex whose hooks aren't trusted says it nowhere else.
 fn hold_of(pane: &str) -> Option<Hold> {
     if pane.is_empty() { return None; }
+    if crate::halt::of(pane).is_some() { return Some(Hold::All); }
     if stopped(pane) { return Some(Hold::Stopped); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
@@ -268,6 +276,7 @@ pub fn limits(panes: &mut [mux::Pane]) {
 pub fn why_held(pane: &str) -> Option<String> {
     Some(match hold_of(pane)? {
         Hold::Stopped => HELD.into(),
+        Hold::All => crate::halt::HELD.into(),
         Hold::Limit(words) => format!("At its limit: {WAITS} {words}"),
         Hold::Failed => format!("Its last turn failed: {WAITS}"),
         Hold::Switch(s) => format!("The switch to {} didn't happen{}: {WAITS}", if s.agent.is_empty() { &s.model } else { &s.agent }, s.why.map(|w| format!(", {}", w.said())).unwrap_or_default()),
@@ -281,6 +290,7 @@ pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 pub fn goes_on(pane: &str, since: u128) {
     if pane.is_empty() { return; }
     switching::seen(pane);
+    crate::halt::let_go(pane, since);
     if stopped_since(pane, since) { return; }
     mux::untag(pane, "held");
     // (pressed between that look and this: its time is written before its mark)
@@ -335,6 +345,7 @@ pub(crate) fn at_rest(p: &mux::Pane) -> Result<(), String> { rests(p, false) }
 pub(crate) fn why_no_report(pane: &str) -> Option<String> {
     match hold_of(pane)? {
         Hold::Stopped => Some(HELD.into()),
+        Hold::All => Some(crate::halt::HELD.into()),
         Hold::Limit(words) if !limit_over(pane, &words) => Some(format!("At its limit. {words}")),
         _ => None,
     }

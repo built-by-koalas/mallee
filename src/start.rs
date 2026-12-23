@@ -121,7 +121,7 @@ impl Home {
         let (agent, model, effort) = serve::choice(&s.agents, koalas.as_ref().unwrap_or(p))?;
         let key = p["key"].as_str().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
             .ok_or("Send a key of its own with each new thread.")?.to_owned();
-        let (tx, id, project) = (s.tx.clone(), id.clone(), self.project.clone());
+        let (tx, id, project, pressed) = (s.tx.clone(), id.clone(), self.project.clone(), crate::acts::now());
         self.phone.work.go(move || {
             let mut unsaid = None;
             let made = || match &place {
@@ -132,7 +132,7 @@ impl Home {
             let thread = once(&crate::config_file("phone-starts"), &key, made, |cwd| {
                 let koala = (place == Place::Koala).then_some(project);
                 let typed = std::cell::Cell::new(false);
-                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), call: Default::default() }, &typed);
+                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), pressed, call: Default::default() }, &typed);
                 let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) };
                 unsaid = said.err().map(|e| (e, typed.get()));
                 // gone again already: its words say why

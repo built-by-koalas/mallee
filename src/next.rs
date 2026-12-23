@@ -99,6 +99,7 @@ fn tell(tx: &Sender<Msg>, root: &str, r: &DashRow, pane: String, q: &Queued, wai
     thread::spawn(move || {
         let said = if r.machine == "local" { mux::say_in(&pane, &r.agent, &to, &words, waited) }
             else {
+                if waited && mallee::halt::over(&root).is_some() { return drop(tx.send(Msg::Told(id, r.target, Err(mallee::halt::HELD.into())))); }
                 let args: [&str; 5] = [&pane, &r.agent, &words, &to, "waited"];
                 alone::ask(&r.target, &root, "inbox-tell", &args[..if waited { 5 } else { 4 }]).map(|_| ()).map_err(told_there)
             };
@@ -243,7 +244,8 @@ impl App {
                 continue;
             }
             // stopped, here or in the browser: it waits till you go on
-            let why = if r.machine == "local" { mallee::acts::why_held(&pane) } else { None };
+            // (an agent on another machine is of the project it is listed in here: the mallee there knows nothing of this stop)
+            let why = if r.machine == "local" { mallee::acts::why_held(&pane) } else { mallee::halt::over(&root).map(|_| mallee::halt::HELD.into()) };
             let new = !std::mem::replace(&mut self.queued[i].held, why.is_some());
             if let Some(why) = why {
                 if new { self.session.note = format!("{} · {why}", r.target); }
