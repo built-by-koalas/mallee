@@ -1784,9 +1784,10 @@ fn vim_normal_mode_keeps_ctrl_chords_shift_enter_and_alt_enter() {
 
         // Alt+Enter queues while the agent works instead of sending at once
         app.input.set("queued words");
-        app.session.busy = true;
+        // (at work Esc stops the agent: normal mode from before it began)
         app.key(KeyCode::Esc.into());
         assert!(app.vim);
+        app.session.busy = true;
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
         assert!(!app.vim && app.input.text.is_empty());
         assert_eq!(app.session.queue.len(), 1);

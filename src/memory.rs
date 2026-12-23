@@ -386,16 +386,16 @@ mod tests {
         let shown1 = Fact { n: n1, fact: "first fact".into(), from: String::new() };
         let shown2 = Fact { n: n2, fact: "last fact".into(), from: String::new() };
 
-        // a fact removed by another between drawing and Delete
-        rm(&file, n1).unwrap();
-        assert_eq!(rm_fact(&file, &shown1).unwrap_err(), "The list has changed");
-        assert_eq!(read(&file), vec![shown2.clone()]);
-
         // the last fact removed and a new one added reusing the same number
         rm(&file, n2).unwrap();
         let n_reused = add(&file, "replacement fact", "").unwrap();
         assert_eq!(n_reused, n2);
         assert_eq!(rm_fact(&file, &shown2).unwrap_err(), "The list has changed");
+        assert_eq!(read(&file).iter().map(|f| f.fact.as_str()).collect::<Vec<_>>(), vec!["first fact", "replacement fact"]);
+
+        // a fact removed by another between drawing and Delete
+        rm(&file, n1).unwrap();
+        assert_eq!(rm_fact(&file, &shown1).unwrap_err(), "The list has changed");
         assert_eq!(read(&file).iter().map(|f| f.fact.as_str()).collect::<Vec<_>>(), vec!["replacement fact"]);
     }
 }

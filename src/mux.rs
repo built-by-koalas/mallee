@@ -1205,6 +1205,15 @@ mod tests {
         all_panes().into_iter().find(|q| q.id == p.id).unwrap()
     }
 
+    /// Draws WORDS in the stand-in's box, on this line of its screen, once they were typed there: no Enter goes before that.
+    fn draws_words(p: &Pane, name: &'static str, line: u8) {
+        let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+        std::thread::spawn(move || for _ in 0..500 {
+            if typed(name).contains("WORDS") { return std::fs::write(tty.trim(), format!("\x1b[{line};3HWORDS")).unwrap(); }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        });
+    }
+
     #[test]
     fn nothing_that_waits_is_spent_on_a_codex_at_its_limit_without_hooks() {
         apart("nothing_that_waits_is_spent_on_a_codex_at_its_limit_without_hooks", || {
@@ -1226,6 +1235,7 @@ mod tests {
             let p = at_its_limit("past", "Try again at 4:59 PM.");
             let refused = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 2 * 86_400_000;
             tag(&p.id, "acted", &format!("{refused} 1 began"));
+            draws_words(&p, "past", 6);
             let (late, once) = (report(&p), typed("past"));
             // refused again in other words with nothing sent from here between: from now on, not from the turn before
             let p = at_its_limit("again", "Try again at 4:59 PM.");
@@ -1235,6 +1245,7 @@ mod tests {
             // another failure holds what a person wrote, not a report
             let other = resting("other", "");
             tag(&other.id, "state", "failed");
+            draws_words(&other, "other", 3);
             let said = [crate::acts::may_go, crate::acts::may_report].map(|may| say_if(&other.id, "claude", None, "WORDS", may).is_ok());
             let _ = tmux::run(&["kill-server"]);
             assert!(early.0.is_err_and(|e| e.contains("At its limit")) && early.1.is_empty(), "{:?}", early.1);
