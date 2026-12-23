@@ -358,6 +358,29 @@ def waits_its_turn(browser: Browser, m: Mallee) -> None:
     assert m.words(pane) == ["work", "finish", "And the plums"], m.words(pane)
 
 
+def waits_after_a_failed_turn(browser: Browser, m: Mallee) -> None:
+    """The agent's turn failed while a message waits: it doesn't go by itself, the page says why, and Send now sends it once."""
+    pane = m.agent("work")
+    with window(browser, m) as w:
+        w.open("work")
+        expect(w.button("Stop claude")).to_be_enabled()
+        w.box.fill("And the plums")
+        w.button("Send when done").click()
+        waiting = w.page.get_by_role("list", name="Waiting to be sent")
+        expect(waiting).to_contain_text("Goes out when claude is done")
+        types(m, pane, "fail")
+        expect(waiting).to_contain_text("Its last turn failed: it waits until you send something")
+        w.wait(5)   # (the list is up to 2 s behind: what it says must not send it either)
+        expect(waiting.get_by_role("listitem")).to_have_count(1)
+        expect(waiting).to_contain_text("Its last turn failed: it waits until you send something")
+        assert m.words(pane) == ["work", "fail"], m.words(pane)
+        w.button("Send now").click()
+        expect(w.conversation).to_contain_text("Reply to And the plums")
+        expect(waiting).to_have_count(0)
+        w.wait(3)
+    assert m.words(pane) == ["work", "fail", "And the plums"], m.words(pane)
+
+
 def reloads_while_sending(browser: Browser, m: Mallee) -> None:
     """Left at a chance moment before, during and after the send, in four ways: the words are with the agent once, or on
     the page, never twice or lost, and never in the box when the agent has them. Then loaded again at rest: still so."""
@@ -1489,7 +1512,7 @@ ALONE: tuple[Scene, ...] = (list_and_thread, by_keyboard, lost_and_back, long_th
 CUTS = tuple(cuts(act) for act in ("send", "send as it is named", "send when done", "take back", "put back", "send again"))
 REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission,
         a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, says_only_no_to_what_is_cut,
-        ends_a_word_without_sending, stops_by_its_button_alone, stops_once, waits_its_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
+        ends_a_word_without_sending, stops_by_its_button_alone, stops_once, waits_its_turn, waits_after_a_failed_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
         named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, begins_with_no_project, says_that_it_is_gone, keeps_it_when_another_mallee_answers, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
 
 if __name__ == "__main__":
