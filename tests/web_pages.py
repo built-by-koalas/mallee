@@ -1586,6 +1586,7 @@ def a_label_makes_no_new_question(browser: Browser, m: Mallee) -> None:
         expect(w.card).to_contain_text("This is a new question")
         expect(w.card.get_by_role("radio", checked=True)).to_have_count(0)
         assert m.log(pane, "keys") == b"", m.log(pane, "keys")
+        w.wait(.5)   # (a card that came just now takes no choice yet)
         no.check()
         w.wait(1)
         w.card.get_by_role("button", name="Send answer").click()
