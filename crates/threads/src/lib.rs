@@ -319,9 +319,7 @@ fn turn_ids(text: &str) -> impl Iterator<Item = String> + '_ {
 // ponytail: an agent that writes there between the look and the write loses that; a lock would need the agents to know it
 fn put(path: &Path, text: &str) -> Result<(), String> {
     lacks_nothing(path, text)?;
-    let failed = |e| format!("{}: {e}", path.display());
-    std::fs::create_dir_all(path.parent().unwrap_or(path)).map_err(failed)?;
-    std::fs::write(path, text).map_err(failed)
+    replaced(path, |out| std::io::Write::write_all(out, text.as_bytes())).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn copied(c: &Conversation, to: &str) -> Result<Conversation, String> {
@@ -1227,8 +1225,13 @@ pub(crate) fn keep(key: String, at: i64, len: u64, head: Option<Head>) {
     KEPT_NEW.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Cache files contain private conversation text. Stream to a private sibling, then replace atomically.
+/// Cache files contain private conversation text.
 fn save_cache(path: &Path, data: &impl serde::Serialize) -> std::io::Result<()> {
+    replaced(path, |out| serde_json::to_writer(out, data).map_err(std::io::Error::other))
+}
+
+/// Streams to a private sibling, then replaces the file at once: a full disk leaves what was there.
+fn replaced(path: &Path, write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::{BufWriter, Write};
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
@@ -1240,7 +1243,7 @@ fn save_cache(path: &Path, data: &impl serde::Serialize) -> std::io::Result<()> 
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut out = BufWriter::new(options.open(&tmp)?);
-    let result = serde_json::to_writer(&mut out, data).map_err(std::io::Error::other)
+    let result = write(&mut out)
         .and_then(|_| out.flush()).and_then(|_| std::fs::rename(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);
@@ -1784,6 +1787,21 @@ mod tests {
         let said = copied(&c, "/w/b").err().unwrap_or_default();
         assert_eq!(std::fs::read_to_string(&b).unwrap(), there);
         assert!(said.contains("went on in"), "{said}");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_conversation_is_replaced_whole_or_not_at_all() {
+        use std::io::Read;
+        let home = std::env::temp_dir().join(format!("mallee-threads-whole-{}", std::process::id()));
+        let path = home.join("s1.jsonl");
+        put(&path, "{\"n\":1}\n").unwrap();
+        let mut before = std::fs::File::open(&path).unwrap();
+        put(&path, "{\"n\":2}\n").unwrap();
+        let mut was = String::new();
+        before.read_to_string(&mut was).unwrap();
+        assert_eq!((was.as_str(), std::fs::read_to_string(&path).unwrap().as_str()), ("{\"n\":1}\n", "{\"n\":2}\n"), "written beside it, not into it");
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "nothing left beside it");
         let _ = std::fs::remove_dir_all(home);
     }
 
