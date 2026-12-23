@@ -1494,6 +1494,14 @@ mod tests {
             let lock = pane_lock(&own.id, "input").unwrap();
             told.push(("typed into", code(&own, here, "WORDS", false)));
             drop(lock);
+            // a pi without hooks, stopped before it replied: it is there, and nothing says whose conversation it has
+            let labels = |agent: &str, session: &str, state: &str| for (k, v) in [("agent", agent), ("session", session), ("state", state), ("conv", "t1")] { if v.is_empty() { untag(&own.id, k) } else { tag(&own.id, k, v) } };
+            labels("pi", "", "");
+            for (what, pid) in [("a stopped pi", here), ("another pi", here + 1)] {
+                let target = crate::session::Target { pane: own.id.clone(), agent: "pi".into(), conversation: "t1".into(), observing: Some((pid, "t1".into())), ..Default::default() };
+                told.push((what, target.check_phone().err().map(|e| e.reply(serde_json::Value::Null)["code"].as_str().unwrap_or("none").to_owned())));
+            }
+            labels("claude", "t1", "done");
             // (one that draws nothing counts as one that looks)
             let mut looks = std::process::Command::new("tmux").args(["-C", "attach", "-t", "own"])
                 .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
@@ -1508,7 +1516,7 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             let told: Vec<_> = told.iter().map(|(what, code)| (*what, code.as_deref())).collect();
             assert_eq!(told, [("a sign", Some("unsupported")), ("another agent", Some("gone")), ("a draft", Some("draft")), ("at work", Some("busy")),
-                ("another's message", Some("busy")), ("stopped, and it waited", Some("held")), ("typed into", Some("busy")), ("its own screen open", Some("own_screen"))]);
+                ("another's message", Some("busy")), ("stopped, and it waited", Some("held")), ("typed into", Some("busy")), ("a stopped pi", Some("unsupported")), ("another pi", Some("gone")), ("its own screen open", Some("own_screen"))]);
             assert_eq!(typed, (String::new(), String::new()));
         });
     }
