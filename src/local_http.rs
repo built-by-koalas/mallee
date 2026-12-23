@@ -173,8 +173,10 @@ pub(crate) fn browse(file: &std::path::Path) -> std::io::Result<()> {
 
 /// `more`: headers of its own, each with its line end.
 pub(crate) fn send(mut s: &TcpStream, status: u16, kind: &str, more: &str, body: &[u8]) -> std::io::Result<()> {
-    write!(s, "HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{more}Connection: close\r\n\r\n", if status == 200 { "OK" } else { "Error" }, body.len())?;
-    s.write_all(body)?;
+    // in one piece: `write!` on the socket itself sends each part of it by itself
+    let mut all = format!("HTTP/1.1 {status} {}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{more}Connection: close\r\n\r\n", if status == 200 { "OK" } else { "Error" }, body.len()).into_bytes();
+    all.extend_from_slice(body);
+    s.write_all(&all)?;
     if status != 200 {
         // closed with some of the request unread, the connection is reset, and this answer can go with it
         s.shutdown(Shutdown::Write)?;
@@ -252,6 +254,23 @@ mod tests {
         }
         // much of it is never read, and the answer comes all the same
         assert_eq!(status(format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(20 * HEAD as usize)).as_bytes()), 431);
+    }
+
+    #[test]
+    fn an_answer_goes_in_one_piece() {
+        let (listener, port) = listen(0..1).unwrap();
+        let mut reader = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let first = std::thread::spawn(move || {
+            let mut b = [0; 4096];
+            let n = reader.read(&mut b).unwrap();
+            String::from_utf8_lossy(&b[..n]).into_owned()
+        });
+        // (it waits in its read by then, and gets what the first write brings)
+        std::thread::sleep(Duration::from_millis(100));
+        reply(&stream, 200, "X-Shop: open\r\n", &serde_json::json!({"till": 40})).unwrap();
+        let first = first.join().unwrap();
+        assert!(first.starts_with("HTTP/1.1 200 OK\r\n") && first.ends_with("\r\n\r\n{\"till\":40}"), "{first:?}");
     }
 
     #[test]
