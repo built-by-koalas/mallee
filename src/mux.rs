@@ -3465,10 +3465,9 @@ while True:
             // pressed as the old one was closed, or right before, after it was looked for: it holds for the new one
             let new = all_panes().into_iter().find(|p| tagged(&p.id, "replaced").starts_with(&format!("{old} "))).unwrap().id;
             let late = [false, true].map(|there| {
-                let marks = || (tagged(&new, "held"), tagged(&new, "held_at"), pid(&new));
-                let (was, since) = (marks(), crate::acts::now());
-                crate::acts::goes_on(&new, since);
-                eprintln!("late {there}: {was:?}, sent at {since}, then {:?}", marks());
+                // (a message of the very millisecond of a Stop is held by it, and tmux answers that fast)
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                crate::acts::goes_on(&new, crate::acts::now());
                 let pressed = if there { let pane = pane("late"); tag(&pane, "replaced_by", &new); pane } else { old.clone() };
                 let before = crate::acts::why_held(&new);
                 crate::acts::hold(&pressed);
