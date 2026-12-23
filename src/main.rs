@@ -6922,7 +6922,7 @@ impl App {
         }
         // beside a review, ⌃H ⌃L move between the panes as vim's windows (agent, tree, diff); ⌃H may come as backspace
         if let Some(r) = self.review.as_mut().filter(|_| !matches!(self.review_slide, Some((_, false)))) {
-            let left = (ctrl && key.code == KeyCode::Char('h')) || (key.code == KeyCode::Backspace && !key.modifiers.contains(KeyModifiers::SHIFT) && (!self.on_agent || self.input.text.is_empty()) && !r.writing.is_some() && !r.filtering);
+            let left = (ctrl && key.code == KeyCode::Char('h')) || (key.code == KeyCode::Backspace && !key.modifiers.contains(KeyModifiers::SHIFT) && !self.on_agent && !r.writing.is_some() && !r.filtering);
             let right = ctrl && key.code == KeyCode::Char('l');
             if left || right {
                 // the agent at the left, then the review's stream, then its files (as Delta has them)

@@ -1804,3 +1804,17 @@ fn vim_normal_mode_keeps_ctrl_chords_shift_enter_and_alt_enter() {
         assert_eq!(app.input.text, "hell");
     });
 }
+
+#[test]
+fn backspace_deletes_in_a_question_answer_beside_a_review() {
+    alone("backspace_deletes_in_a_question_answer_beside_a_review", || {
+        let (mut app, _tx) = app();
+        drawn(&mut app, suites("Which suite?"));
+        app.review = Some(crate::review::Review::new(app.session.root.clone(), "worktree"));
+        app.on_agent = true;
+        types(&mut app, "abc");
+        assert_eq!(field(&app), Some("abc"));
+        types(&mut app, "\u{8}\u{8}");
+        assert_eq!(field(&app), Some("a"));
+    });
+}
