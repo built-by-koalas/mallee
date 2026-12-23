@@ -73,9 +73,10 @@ export function toAgent(agent: AgentOf, runs: Choice, today: Date): Choice {
   return { agent: agent.name, model: model?.id ?? "", effort: model?.effort ?? "" };
 }
 
-/** The effort stays where the model has it too. "": the model's own. */
+/** The effort stays where the model has it too, else it is the model's own. "": not known which one runs, or none was chosen.
+ *  It stays so: the server types an effort that is another one, and nobody chose that. */
 export function toModel(model: ModelOf, was: Choice): Choice {
-  return { ...was, model: model.id, effort: model.efforts.includes(was.effort) ? was.effort : (model.effort ?? "") };
+  return { ...was, model: model.id, effort: was.effort === "" || model.efforts.includes(was.effort) ? was.effort : (model.effort ?? "") };
 }
 
 /** Those of the panel's row: the first six, for the list has the person's own first and the forbidden last, and those in use

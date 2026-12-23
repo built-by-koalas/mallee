@@ -138,6 +138,7 @@ test("another agent begins with a model that may be used, and an effort stays wh
   const [opus, , haiku] = agent("claude").models;
   assert.equal(toModel(opus!, { ...runs, effort: "low" }).effort, "low");
   assert.equal(toModel(haiku!, { ...runs, effort: "max" }).effort, "", "haiku has no max");
+  assert.equal(toModel({ ...opus!, efforts: ["low", "high"], effort: "low" }, { ...runs, effort: "" }).effort, "", "nobody chose an effort");
   assert.equal(modelsOf(agent("claude"), { ...runs, model: "claude-opus-4" })[0]?.id, "claude-opus-4");
 });
 
