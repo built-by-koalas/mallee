@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Link } from "./link.ts";
 import { Icon } from "./Marks.tsx";
-import { freest, modeOf, ranked, strayed, titled } from "./modes.ts";
+import { allows, freest, loosens, modeOf, ranked, strayed, titled } from "./modes.ts";
 import type { ModeOf, OpenState } from "./wire.ts";
 import type { Open } from "./world.ts";
 import "./modes.css";
@@ -89,7 +89,7 @@ export function ModeMenu({ state, modes, show, flies, up, put }: Moding) {
   const press = (m: ModeOf): void => {
     if (off) return;
     if (m.id === state.mode) return show(false);
-    if (m.free) return setAsks({ to: m, from: state.mode, at: performance.now() });
+    if (loosens(modes, state.mode, m)) return setAsks({ to: m, from: state.mode, at: performance.now() });
     put(m, state.mode);
   };
   const onKeyDown = (e: KeyboardEvent): void => {
@@ -112,7 +112,7 @@ export function ModeMenu({ state, modes, show, flies, up, put }: Moding) {
     const yes = (): void => { if (!off && performance.now() - at > 500) put(to, from); };
     return (
       <div key="asks" class="onbox modes" ref={menu} role="alertdialog" aria-labelledby="mode-asks" onKeyDown={onKeyDown}>
-        <p id="mode-asks"><b class={freest(to) ? "wait" : undefined}>{titled(to.id)}</b>: {to.does}.</p>
+        <p id="mode-asks"><b class={freest(to) ? "wait" : undefined}>{titled(to.id)}</b>: {allows(to)}</p>
         {why !== undefined && <p class="modes-why" role="status">{why}</p>}
         <div class="modes-ways">
           <button type="button" class="b" data-first onClick={() => !flies && setAsks(undefined)}>Not now</button>

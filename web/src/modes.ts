@@ -24,11 +24,19 @@ export const titled = (mode: string): string => mode.charAt(0).toUpperCase() + m
 /** Whether commands go ahead in it as well, not edits alone. */
 export const freest = (m: ModeOf): boolean => m.free && m.id !== "accept edits";
 
+const rank = (m: ModeOf): number => (m.id === "plan" ? 0 : !m.free ? 1 : !freest(m) ? 2 : modeOf("claude", m.id)?.free !== "everything goes ahead" ? 3 : 4);
+
 /** The one that changes nothing first, and those that do the most unasked last. */
-export function ranked(modes: readonly ModeOf[]): ModeOf[] {
-  const rank = (m: ModeOf): number => (m.id === "plan" ? 0 : !m.free ? 1 : freest(m) ? 3 : 2);
-  return modes.toSorted((a, b) => rank(a) - rank(b));
+export const ranked = (modes: readonly ModeOf[]): ModeOf[] => modes.toSorted((a, b) => rank(a) - rank(b));
+
+/** Whether it needs a yes of its own: it lets more go ahead unasked than the one it is in. Where nobody can tell, it does. */
+export function loosens(modes: readonly ModeOf[], from: string, to: ModeOf): boolean {
+  const was = modes.find((m) => m.id === from);
+  return to.free && (!was || rank(to) >= rank(was));
 }
+
+/** What that yes is to. */
+export const allows = (m: ModeOf): string => `${m.id === "accept edits" ? "edits go ahead without asking" : m.does}.`;
 
 /** What is to be said where it is in another mode after than the one that was chosen. */
 export function strayed(agent: AgentName, modes: readonly ModeOf[], to: string, is: string): string | undefined {

@@ -1513,12 +1513,18 @@ const rules = {
     await second.getByRole("button", { name: "Turn it on" }).click();
     await mode.filter({ hasText: /^Auto/ }).waitFor();
     assert.deepEqual(heard.map((h) => [h.from, h.to, h.never_asks]), [["manual", "plan", undefined], ["plan", "auto", true]]);
+    // back to a stricter one: nothing is asked
+    await mode.click();
+    await rows.filter({ hasText: "Manual" }).click();
+    await mode.filter({ hasText: /^Manual/ }).waitFor();
+    assert.equal(heard.length, 3);
     await p.close();
   },
   async "a mode that isn't the chosen one is said, and a refusal stands there in the server's own words"() {
     const p = await open("/t/paths?sample=modes");
     await p.locator("[data-mode]").click();
     await p.getByRole("menuitemradio", { name: /^Accept edits/ }).click();
+    await p.getByText("Accept edits: edits go ahead without asking.").waitFor();
     await p.waitForTimeout(600);
     await p.getByRole("button", { name: "Turn it on" }).click();
     await p.getByText("claude is in Auto now, not in Accept edits: edits and safe commands go ahead.").waitFor();

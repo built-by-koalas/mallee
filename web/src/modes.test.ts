@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { freest, ranked, strayed } from "./modes.ts";
+import { allows, freest, loosens, ranked, strayed } from "./modes.ts";
 
 const claude = [
   { id: "auto", does: "edits and safe commands go ahead", free: true },
@@ -12,6 +12,16 @@ const claude = [
 test("the modes stand from the one that changes nothing to the one that asks least", () => {
   assert.deepEqual(ranked(claude).map((m) => m.id), ["plan", "manual", "accept edits", "auto"]);
   assert.deepEqual(claude.filter(freest).map((m) => m.id), ["auto"]);
+});
+
+test("a mode asks for a yes where more goes ahead than before, and none on the way back", () => {
+  const [auto, manual, edits, plan] = claude;
+  assert.ok(auto && manual && edits && plan);
+  const asks = (from: string): string[] => claude.filter((m) => m.id !== from && loosens(claude, from, m)).map((m) => m.id);
+  assert.deepEqual([asks("plan"), asks("manual"), asks("accept edits"), asks("auto")], [["auto", "accept edits"], ["auto", "accept edits"], ["auto"], []]);
+  // (nobody can tell what goes ahead in the one it is in)
+  assert.deepEqual(asks("bypass permissions"), ["auto", "accept edits"]);
+  assert.deepEqual([allows(edits), allows(auto)], ["edits go ahead without asking.", "edits and safe commands go ahead."]);
 });
 
 test("another mode than the chosen one is said, with what it does unasked", () => {

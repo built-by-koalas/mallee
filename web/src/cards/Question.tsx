@@ -417,7 +417,7 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
             </button>
             <span id="q-hint" role={unsaid ? "alert" : undefined}>{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself."
               : unsaid ? "Nothing was sent: a comment is still being written. Press Comment, or put it aside."
-              : goes.length >= MOST ? `No more than ${MOST} go at once.` : <><Exact of={who(q)} /> makes the plan again.<span class="q-wide"> Take your comments out to answer it instead.</span></>}</span>
+              : goes.length >= MOST ? `At most ${MOST} comments go at once.` : <><Exact of={who(q)} /> makes the plan again.<span class="q-wide"> Take your comments out to answer it instead.</span></>}</span>
             {inbox?.there}
           </div>
         ) : (
