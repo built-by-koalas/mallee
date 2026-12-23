@@ -2139,8 +2139,33 @@ while True:
             for (pane, key, value) in [(&left, "parent", SWITCHING), (&left, "parent_was", lead.as_str()), (&left, "name", "tests"), (&left, "replaced_by", half.as_str()), (&half, "parent", lead.as_str()), (&half, "name", "tests"), (&own, "parent", half.as_str())] { tag(pane, key, value); }
             switching::carry_with(&left, find).unwrap();
             let listed = all_panes().into_iter().filter(|p| p.id == left || p.id == half).count();
+            // (its mallee ended before it said that it was up)
+            tag(&half, "starting", &(crate::session::now() - 60).to_string());
             keep(&half, "c2", [&left, &half]).unwrap();
+            let up = wait_started(&half, || false);
             let kept_new = (alive(&left), alive(&half), is(&half).map(|s| s.0), [tagged(&half, "parent") == lead, tagged(&half, "name") == "tests", tagged(&own, "parent") == half], crate::acts::held(&half));
+            // the old one of a helper's, still hidden, for nobody looked before the press: it has back what had gone to the new one
+            let (left, half) = cut(5);
+            let own = shown("own5", "opencode", screen);
+            let left_id = left.trim_start_matches('%');
+            let half_id = half.trim_start_matches('%');
+            let board = crate::board::file(&here);
+            std::fs::write(&board, serde_json::json!([{"n": 1, "what": "pears", "by": format!("s{half_id}"), "name": "tests", "pid": pid(&half).unwrap(), "agent": "opencode", "done": false, "came_to": ""}]).to_string()).unwrap();
+            for (pane, key, value) in [(&left, "parent", SWITCHING), (&left, "parent_was", lead.as_str()), (&left, "name", "tests"), (&left, "replaced_by", half.as_str()), (&half, "parent", SWITCHING), (&half, "name", "tests"), (&own, "parent", half.as_str())] { tag(pane, key, value); }
+            tag(&own, "from", &format!("s{half_id}"));
+            tag(&half, "state", "busy");
+            let looked = keep(&left, "c5", [&left, &half]).is_err() && alive(&half);
+            tag(&half, "state", "done");
+            keep(&left, "c5", [&left, &half]).unwrap();
+            let back = (looked, alive(&left), alive(&half), tagged(&left, "parent") == lead, tagged(&own, "parent") == left, tagged(&own, "from") == format!("s{left_id}"), crate::board::read(&board)[0].by == format!("s{left_id}"));
+            // one that never came up can't be the one kept, and has no words to lose; a page of its own can stand over some
+            let blank = |n: u32| { let (left, half) = cut(n); tmux::run(&["respawn-pane", "-k", "-t", &half, "printf page; exec sleep 60"]).unwrap(); std::thread::sleep(std::time::Duration::from_millis(300)); (left, half) };
+            let (left, half) = blank(6);
+            let page = keep(&left, "c6", [&left, &half]).is_err() && alive(&half);
+            tag(&half, "starting", &(crate::session::now() - 60).to_string());
+            let never = keep(&half, "c6", [&left, &half]).is_err() && alive(&left);
+            keep(&left, "c6", [&left, &half]).unwrap();
+            let blank = (page, never, alive(&left), alive(&half));
             // one of them ended by itself: the other goes on, and nobody is asked
             let (left, half) = cut(3);
             close(&half);
@@ -2167,7 +2192,9 @@ while True:
             assert_eq!(stops, [Ok(()), Ok(())]);
             assert!(at_work && others);
             assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
-            assert_eq!(listed, 2);
+            assert_eq!((listed, up), (2, Ok(())));
+            assert_eq!(back, (true, true, false, true, true, true, true));
+            assert_eq!(blank, (true, true, true, false));
             assert_eq!(kept_new, (false, true, Some(At::Done), [true; 3], true));
             assert_eq!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
             assert_eq!(ends, 1, "nothing was started for any of it");

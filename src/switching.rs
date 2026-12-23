@@ -135,10 +135,32 @@ impl Held {
         // the new one too
         if mux::starting(&new) { return Ok(()); }
         sub::both_listed(old, &new);
-        // (its program ended, and only the pane is there: the new one has its place, and there is nothing to choose)
-        if !mux::alive(old) { sub::replace(&mux::cwd(old), old, &new, &s.model, Some(&s.conv), 0)?; }
+        // (its program ended, and only the pane is there: the new one has its place, and there is nothing to choose.
+        // ponytail: where the old pane is gone too, a new helper that never had the place stays unlisted: the record went with it)
+        if !mux::alive(old) && comes_up(&new) { takes_place(old, &new, &s, false)?; }
         Ok(())
     }
+}
+
+/// Whether its box is there to be read, for one whose mallee ended while it came up: nobody else says so of it.
+fn comes_up(new: &str) -> bool {
+    let agent = mux::tagged(new, "agent");
+    mux::tagged(new, "starting").is_empty() || crate::tmux::editor(&agent, &mux::capture(new).lines().collect::<Vec<_>>()).is_some()
+}
+
+/// The new one has the old one's place, with all that its own mallee had still to do. (that again which is done already)
+fn takes_place(old: &str, new: &str, s: &Switch, held: bool) -> Result<(), String> {
+    sub::both_listed(old, new);
+    if held { crate::acts::hold(new); }
+    for k in ["koala_project", "mode"] {
+        let of = mux::tagged(old, k);
+        if !of.is_empty() { mux::tag(new, k, &of); }
+    }
+    sub::replace(&mux::cwd(old), old, new, &s.model, Some(&s.conv), 0)?;
+    // (or every message to it would be refused as to one that is starting)
+    mux::untag(new, "starting");
+    mux::untag(new, MADE_FOR);
+    Ok(())
 }
 
 /// The living agent that was started for this switch.
@@ -199,26 +221,30 @@ pub fn choice(pane: &str) -> Result<Option<(String, [Side; 2])>, String> {
 /// `seen`: pane and process of the two that were shown (`choice`).
 pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> {
     const SETTLED: &str = "These are not the same two agents any more. Nothing was closed.";
-    let Stands::Cut { old, new, .. } = stands(pane)? else { return Err(SETTLED.into()) };
-    let held = Held::take(&old)?.ok_or(GOING)?;
+    let began = std::time::Instant::now();
+    let (old, new, held) = loop {
+        match stands(pane)? {
+            Stands::Cut { old, new, .. } => if let Some(held) = Held::take(&old)? { break (old, new, held); },
+            Stands::Going => {}
+            Stands::No => return Err(SETTLED.into()),
+        }
+        // (another mallee has the lock for a look, each second)
+        if began.elapsed() >= std::time::Duration::from_secs(1) { return Err(GOING.into()); }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let s = read(&old)?.filter(|s| s.at == At::Going && s.id == id && [&old, &new].iter().zip(seen).all(|(now, (then, pid))| *now == then && mux::pid(now) == Some(pid))).ok_or(SETTLED)?;
     if pane == new {
-        // (what isn't done yet of that, or all of it again)
-        sub::both_listed(&old, &new);
-        crate::acts::hold(&new);
-        for k in ["koala_project", "mode"] {
-            let of = mux::tagged(&old, k);
-            if !of.is_empty() { mux::tag(&new, k, &of); }
-        }
-        sub::replace(&mux::cwd(&old), &old, &new, &s.model, Some(&s.conv), 0)?;
-        mux::untag(&new, MADE_FOR);
-        return Ok(());
+        if !comes_up(&new) { return Err("The new agent isn't up yet. Look in its terminal, or keep the other one.".into()); }
+        return takes_place(&old, &new, &s, true);
     }
     {
+        // (hidden, it would count as gone, and be closed without that look)
+        sub::both_listed(&old, &new);
+        if !mux::try_all_panes()?.iter().any(|p| p.id == new) { return Err("The other agent can't be looked at now. Nothing was closed.".into()); }
         let _input = mux::input(&new)?;
         match sub::closable_now(&new, None) {
-            // (it never came up: no box, no words)
-            Err(NotSwitched::Draft(_)) if crate::tmux::editor(&mux::tagged(&new, "agent"), &mux::capture(&new).lines().collect::<Vec<_>>()).is_none() => {}
+            // (it never came up, and has no box yet: no words. Else a page of its own may stand over them)
+            Err(NotSwitched::Draft(_)) if !comes_up(&new) => {}
             said => said.map_err(|no| no.to_string())?,
         }
         sub::not_replaced(&old, &new)?;

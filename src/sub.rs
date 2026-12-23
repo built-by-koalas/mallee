@@ -313,16 +313,20 @@ pub(crate) fn closable_now(pane: &str, conv: Option<&str>) -> Result<(), NotSwit
 
 /// The old one goes on after all: it has its lead, those it started, and the tasks that went to the new one.
 pub(crate) fn not_replaced(old: &str, new: &str) -> Result<(), String> {
+    both_listed(old, new);
     let _claim = names::lock()?;
     let panes = mux::listed(None, Some(new))?;
-    if let (Some(from), Some(to)) = (panes.iter().find(|p| p.id == new), panes.iter().find(|p| p.id == old)) {
-        let files: Vec<_> = serde_json::from_str::<Vec<String>>(&tag(old, "boards")).unwrap_or_default().iter().map(|r| crate::board::file(r)).collect();
+    let one = |pane: &str| panes.iter().find(|p| p.id == pane);
+    if let (Some(from), Some(to)) = (one(new), one(old)) {
+        let files: Vec<_> = serde_json::from_str::<Vec<String>>(&tag(old, "boards")).unwrap_or_else(|_| vec![mux::cwd(old)]).iter().map(|r| crate::board::file(r)).collect();
         // (under the old one's own name)
         crate::board::handoff(&files, &mux::Pane { name: to.name.clone(), ..from.clone() }, to)?;
+    } else if mux::alive(new) {
+        return Err("The two agents can't be looked at now. Nothing was closed.".into());
     }
-    both_listed(old, new);
-    for (pane, parent) in mux::by_label("parent")? {
-        if parent == new { mux::tag(&pane, "parent", old); }
+    for pane in &panes {
+        if !new.is_empty() && pane.parent == new { mux::tag(&pane.id, "parent", old); }
+        if !new.is_empty() && pane.from == id_of(new) { mux::tag(&pane.id, "from", &id_of(old)); }
     }
     mux::untag(old, "replaced_by");
     Ok(())
