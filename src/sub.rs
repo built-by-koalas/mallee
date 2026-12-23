@@ -1520,7 +1520,7 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
     Ok(format!("{} {} answered; mallee sub wait {}", p.name, p.agent, p.name))
 }
 
-pub(crate) const CHANGED: &str = "The question changed or closed. Nothing was sent.";
+pub const CHANGED: &str = "The question changed or closed. Nothing was sent.";
 
 /// What `p` asks now, when it is still the question that was shown, with the ticks shown on it; else
 /// why not. A question that changed or closed since it was read is never answered.
