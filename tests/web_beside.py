@@ -45,7 +45,8 @@ def patched(agent, *changes):
 # keys at once and acts on them ten seconds later ("taker60": sixty), a spinner running all the while; a "thrower" loses
 # the first key; "run 1.5" wants to run the same command twice, 1.5 s apart ("run long 1.5": one of 200 lines), "tick" asks for several, "tick bar" with claude's bar and its review; "edit 1.5" to edit a file twice, in boxes taller than the window; "helpers": two ask at once, the hook of the second comes while the first one's box stands, for ten seconds; "sticky" words stand in its box
 # for two more; "plan" asks to start a plan, "plan older" in other words; a command begins no turn, and is in the conversation only with "sonnet";
-# an "unread" one, and its Stop, get into the conversation four seconds after that Stop.
+# an "unread" one, and its Stop, get into the conversation four seconds after that Stop, and what it says of the Stop leaves
+# its screen a second before, as when a menu opens there; "/compact" works for five seconds, and no hook tells of it.
 words_terminal.CLAUDE = patched(
     words_terminal.CLAUDE,
     ("    buf += os.read(0, 65536)\n", "    got = os.read(0, 65536)\n    with (home / 'keys').open('ab') as f: f.write(got)\n    buf += got\n"
@@ -56,9 +57,9 @@ words_terminal.CLAUDE = patched(
      "            with (home / 'keys').open('ab') as f: f.write(got)\n"
      "        draw()\n"),
     ("    global busy\n    told(words);", "    global busy, began, unread\n    began = time.time(); unread = [] if 'unread' in words else unread; told(words);"),
-    ('if busy and (not busy.startswith("work")', 'if busy and (not busy.startswith("slow") or time.time() > began + 2) and (not busy.startswith("work")'),
+    ('if busy and (not busy.startswith("work")', 'if busy and (not busy.startswith("slow") or time.time() > began + 2) and (not busy.startswith("/compact") or time.time() > began + 5) and (not busy.startswith("work")'),
     ("            asks = True\n", "            pause = float(words.split()[-1]) if 'pause' in words else 0; asks, more, deaf = True, 'twice' in words, 10 if 'deafer' in words else 5 if 'deaf' in words else 0; helpers, other = 'helpers' in words, any(w in words for w in ('helpers', 'thrower', 'other')); second = False; deaf = 7 if helpers else deaf; more = more or helpers; taker = 60 if 'taker60' in words else 10 if 'taker' in words else 0; spins, thrower = taker, 'thrower' in words\n"),
-    ("        draw()\n    if not select.select(", "        draw()\n        if asks and deaf: time.sleep(3 if helpers else 0); hook('PermissionRequest', tool_name='AskUserQuestion') if helpers else None; time.sleep(deaf); deaf = 0\n    if tough and time.time() > tough: tough = 0; stop(True); draw()\n    if read_at and time.time() > read_at: rows, unread, read_at = unread, None, 0; [write(k, c, **m) for k, c, m in rows]\n    if late and time.time() > late[1]: words, late = late[0], None; begin(words); draw()\n    if due and time.time() > due: leave(); draw()\n    if anew and time.time() > anew: anew, asks = 0, True; again(); draw()\n    if sticky and time.time() > sticky: field, sticky = '', 0; draw()\n    if not select.select("),
+    ("        draw()\n    if not select.select(", "        draw()\n        if asks and deaf: time.sleep(3 if helpers else 0); hook('PermissionRequest', tool_name='AskUserQuestion') if helpers else None; time.sleep(deaf); deaf = 0\n    if tough and time.time() > tough: tough = 0; stop(True); draw()\n    if read_at and time.time() > read_at: rows, unread, read_at = unread, None, 0; [write(k, c, **m) for k, c, m in rows]\n    if read_at and time.time() > read_at - 1 and any('Interrupted' in x for x in said): said[:] = [x for x in said if 'Interrupted' not in x]; draw()\n    if late and time.time() > late[1]: words, late = late[0], None; begin(words); draw()\n    if due and time.time() > due: leave(); draw()\n    if anew and time.time() > anew: anew, asks = 0, True; again(); draw()\n    if sticky and time.time() > sticky: field, sticky = '', 0; draw()\n    if not select.select("),
     ('if c in "12\\r": asks = False; write(', 'if plan == "run": ran(c)\n                elif plan == "tick": tick(c)\n                elif plan == "doors": door(c)\n                elif thrower: thrower = False\n                elif c in "12\\r": asks, more = more, False; write('),
     ('            buf = b""\n            stop(); draw()', '            buf = b""\n            ran("\\x1b") if asks and plan == "run" else stop()\n            draw()'),
     ("            buf = buf[m.end():]\n", "            if asks and plan == 'tick' and m[0] == b'\\x1b[C': tick('right')\n            buf = buf[m.end():]\n"),
@@ -67,6 +68,7 @@ words_terminal.CLAUDE = patched(
     ('stop_reason="end_turn"); said.append("⏺ " + words); hook("Stop")', 'stop_reason="tool_use" if asks else "end_turn"); said.append("⏺ " + words); hook("PostToolUse" if asks else "Stop")'),
     ('reply("Chosen " + c)\n', 'reply("Chosen " + c); again() if asks else None; anew, pause = time.time() + pause if pause else 0, 0\n'),
     ("if words: steered.append(words) if busy else begin(words)", "if words: enter(words)"),
+    ('            else: reply("Done: "', '            elif words == "/compact": said.append("  ⎿ Compacted")\n            else: reply("Done: "'),
     ("    log.parent.mkdir(parents=True, exist_ok=True)\n", "    if unread is not None: unread.append((kind, content, more)); return\n    log.parent.mkdir(parents=True, exist_ok=True)\n"),
     ('    busy = None; write("user", [dict(type="text", text="[Request', '    if unread is not None: read_at = time.time() + 4\n    busy = None; write("user", [dict(type="text", text="[Request'),
     # ("work tough" is slow to stop, two seconds; "work lost" loses the first Stop)
@@ -101,13 +103,14 @@ tough, lost, unread, read_at = 0, "", None, 0
 command = "cargo test"
 late, sticky, more, deaf, plan, taker, spins, thrower, helpers, other, second, edits, runs, gap, due = None, 0, False, 0, "", 0, 0, False, False, False, False, False, 0, 0, 0
 def enter(words):
-    global late, busy, field, sticky
+    global late, busy, field, sticky, began
     if "sticky" in words: field, sticky = words, time.time() + 2
     if busy or late:
         steered.append(words)
         with (home / "steered").open("a") as f: f.write(words + "\\n")
     elif words.startswith("/"):
         told(words); said.append("❯ " + words)
+        if words == "/compact": busy, began = words, time.time()
         if "sonnet" in words:
             name, _, more = words.partition(" ")
             write("user", f"<command-name>{name}</command-name>\\n<command-message>{name[1:]}</command-message>\\n<command-args>{more}</command-args>")
@@ -639,7 +642,9 @@ def esc_there(g, sent):
         return g.told()
 
     while time.monotonic() < start + 14:
-        if late is None and read(): late = time.monotonic() - start
+        if late is None and read():
+            late = time.monotonic() - start
+            assert "Interrupted" not in g.agent("capture-pane", "-pt", "%0"), "its screen still tells of the stop, which alone holds all back: this shows nothing"
         assert goes() == began, f"stopped, and {time.monotonic() - start:.1f} s after it one went that waited (read after {late}): {g.told()}"
         time.sleep(.2)
     assert late and late > 2, f"it was read after {late} s, so this shows nothing"

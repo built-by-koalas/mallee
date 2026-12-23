@@ -237,7 +237,9 @@ def esc_there(browser: Browser) -> None:
                 start, late = time.monotonic(), None
                 def read() -> bool: return any("work unread" in log.read_text() for log in (g.home / ".claude/projects").rglob("*.jsonl"))
                 while time.monotonic() - start < 14:
-                    if late is None and read(): late = time.monotonic() - start
+                    if late is None and read():
+                        late = time.monotonic() - start
+                        assert "Interrupted" not in g.agent("capture-pane", "-pt", "%0"), "its screen still tells of the stop, which alone holds all back: this shows nothing"
                     assert g.told() == ["Plant the peas", "work unread"], f"{time.monotonic() - start:.1f} s after the stop it went (read after {late}): {g.told()}"
                     w.wait(.2)
                 assert late and late > 2, f"it was read after {late} s, so this shows nothing"
