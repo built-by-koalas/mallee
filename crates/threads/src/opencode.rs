@@ -379,7 +379,7 @@ fn summary(turns: &[Turn]) -> Option<super::Head> {
     }
     let (asked, said, n) = head_of(turns);
     let model = turns.iter().rev().find_map(|t| t.usage.as_ref()).map(|u| u.model.clone()).unwrap_or_default();
-    Some((asked, said, n, model))
+    Some((asked, said, n, model, 0))
 }
 
 /// When a session was begun, as last listed: it has no file of its own to tell.
@@ -419,7 +419,7 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
     super::save_kept();
     heads
         .into_iter()
-        .filter_map(|(s, h)| h.map(|(asked, said, turns, model)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked: super::named(&s.title, asked), said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
+        .filter_map(|(s, h)| h.map(|(asked, said, turns, model, _)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked: super::named(&s.title, asked), said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
         .collect()
 }
 
@@ -529,7 +529,7 @@ mod tests {
                 {"type": "text", "text": "done"}]}
         ]);
         let t = turns(messages.as_array().unwrap());
-        assert_eq!(summary(&t), Some(("fix it".into(), "done".into(), 1, "opencode-go/kimi-k3.1-pro".into())));
+        assert_eq!(summary(&t), Some(("fix it".into(), "done".into(), 1, "opencode-go/kimi-k3.1-pro".into(), 0)), "it gives no time with its model");
         let kinds: Vec<&str> = t.iter().map(|t| t.kind.as_str()).collect();
         assert_eq!(kinds, ["asked", "thought", "tool", "tool", "question", "answer", "tool", "commit", "tool", "tool", "said"]);
         assert_eq!(t.iter().map(|t| t.n).collect::<Vec<_>>(), (1..=11).collect::<Vec<_>>());

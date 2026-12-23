@@ -136,6 +136,8 @@ pub enum News {
     Began(Value, Result<String, crate::serve::Refusal>, Option<(String, bool)>),
     /// what a phone asked for that is read off the session's thread (changes, agents), by its request
     Reviewed(Value, Result<Value, String>),
+    /// what was asked was done beside, or refused: the answer as it goes out
+    Answered(Value),
 }
 
 pub enum Word {
@@ -208,6 +210,8 @@ pub struct Home {
     pub(crate) front: Arc<Mutex<String>>,
     /// it shows this machine's marks, and says whether it is seen: `mallee web`
     marks: bool,
+    /// asked by `mallee web` on this machine, which says so as it starts it: what only the browser may do. No phone can
+    pub(crate) web: bool,
     last: Value,
     /// told only what changed since the last list
     changes: bool,
@@ -217,7 +221,7 @@ pub struct Home {
 impl Home {
     pub fn new(project: PathBuf) -> Self {
         Self { host: places::host_name().unwrap_or_else(|| "computer".into()), project, watched: false, only_here: false,
-            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, last: Value::Null, changes: false, phone: Default::default() }
+            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, web: false, last: Value::Null, changes: false, phone: Default::default() }
     }
 
     /// `marks`: for `mallee web` alone, on this machine: names, pins and what is put away stay on it.
@@ -248,7 +252,7 @@ impl Home {
                 (self.sources, self.threads, self.read) = (*sources, threads, true);
                 self.reads += 1;
             }
-            News::Resumed(..) | News::Began(..) | News::Reviewed(..) => {}
+            News::Resumed(..) | News::Began(..) | News::Reviewed(..) | News::Answered(..) => {}
             News::There(name, word) => {
                 let link = self.links.iter_mut().find(|l| l.name == name)?;
                 match word {
@@ -433,6 +437,7 @@ fn closer(p: &mux::Pane, state: sub::State) -> (String, Option<String>) {
             let d = session::detail_of(&p.agent, &mux::capture(&p.id));
             (koala::short(if d.doing.is_empty() { &d.said } else { &d.doing }), None)
         }
+        sub::State::Failed => (crate::acts::limited(p).unwrap_or_default(), None),
         _ => (String::new(), None),
     }
 }
@@ -457,6 +462,9 @@ pub(crate) fn checkout_name(root: &str, path: &str) -> String {
 
 /// A thread's id until its agent has named the conversation.
 pub fn unnamed(p: &mux::Pane) -> String { format!("pane:{}:{}", p.pid, p.id) }
+
+/// The id of the thread in this pane, as soon as it has one, else its pane's.
+pub(crate) fn named(p: &mux::Pane) -> String { if p.conversation().is_empty() { unnamed(p) } else { format!("{}:{}", p.agent, p.conversation()) } }
 
 fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current: Option<&str>, now: i64, seen: &mut Seen,
     closer: impl Fn(&mux::Pane, sub::State) -> (String, Option<String>)) -> Vec<Thread> {
@@ -497,6 +505,7 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
         let folder = pane.filter(|p| !p.machine.is_empty()).map_or(h.cwd.as_str(), |p| p.folder());
         let title = if koala { koala::title(&h.conv.asked) }
             else if let Some(p) = pane.filter(|p| !p.parent.is_empty() && !p.task.is_empty()) { koala::short(&p.task) }
+            else if let Some(short) = pane.filter(|p| h.title() == p.task).and_then(mux::Pane::left_over_row) { short }
             else { koala::short(work_name(h.title()).unwrap_or("")) };
         let row = Row {
             thread, parent: None,
@@ -519,7 +528,8 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
     // two agents in the same one are told apart by their panes, the older pane's the conversation's id
     // whichever wrote last.
     found.sort_by_cached_key(|(t, _)| match &t.pane {
-        Some(p) if t.row.live => (false, (p.id.len(), p.id.clone()), std::cmp::Reverse(0)),
+        // (one left over by a switch never has it beside the other)
+        Some(p) if t.row.live => (false, (p.left_over(), p.id.len(), p.id.clone()), std::cmp::Reverse(0)),
         _ => (true, Default::default(), std::cmp::Reverse(t.row.active)),
     });
     let mut taken = HashSet::new();
@@ -711,6 +721,20 @@ mod tests {
             sub::State::Working => ("Testing".into(), None),
             _ => Default::default(),
         }).into_iter().map(|t| t.row).collect()
+    }
+
+    #[test]
+    fn two_agents_at_rest_on_one_conversation_are_both_there() {
+        let on = |id: &str| Pane { agent_session: "c1".into(), ..pane(id, "/src/shop", "done") };
+        let left = Pane { task: "claude, from a switch that was cut off".into(), ..on("%3") };
+        for (panes, second) in [(vec![on("%3"), on("%4")], "%4"), (vec![left.clone(), on("%4")], "%3"), (vec![on("%4"), left], "%3")] {
+            let s = sources(panes);
+            let rows = list(&s, vec![saved("c1", "/src/shop", 50)], 1000, &mut Seen::default());
+            let mut has: Vec<_> = rows.iter().map(|r| (r.live, r.thread.clone())).collect();
+            has.sort();
+            let other = unnamed(s.panes.iter().find(|p| p.id == second).unwrap());
+            assert_eq!(has, [(true, "claude:c1".to_string()), (true, other)]);
+        }
     }
 
     #[test]

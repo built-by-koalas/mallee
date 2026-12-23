@@ -19,7 +19,7 @@ import uuid
 from playwright.sync_api import Browser
 
 from phone_home import mux
-from switch_terminal import RESTARTED, SWITCHED, boxed, changed, feet, got, launched, panes, put_in, rests, screen, sends, whole
+from switch_terminal import RESTARTED, SWITCHED, boxed, changed, feet, got, launched, panes, put_in, rests, right_of, screen, sends, typed, whole
 import tui_terminal
 from tui_terminal import Terminal, ends_cleanly
 from web_harness import Mallee, main, until
@@ -35,6 +35,18 @@ LISTED = ("shop-one", "shop-two", "shop-never")
 SLOW = changed(SWITCHED,
     ('if sys.argv[1:2] == ["models"] or not os.isatty(0)', f'if sys.argv[1:2] == ["models"]: sys.exit(print("\\n".join({LISTED!r})))\nif not os.isatty(0)'),
     ('if old and (home / "fails").exists()', 'while (home / "slow").exists(): time.sleep(.05)\nif old and (home / "fails").exists()'),
+    # ("says": the model that its replies name, as the real one's do)
+    ('sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role=role,', 'sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role=role, '
+     '**(dict(model=(home / "says").read_text(), usage=dict(input_tokens=1, output_tokens=1)) if role != "user" and (home / "says").exists() else {}),'),
+    # (and what is typed into it as a command it writes down, here 3 s late)
+    ('json.dumps([pane, words]) + "\\n")\n            elif words:\n', '''json.dumps([pane, words]) + "\\n")
+            if words.startswith(("/model", "/effort")) and (home / "says").exists():
+                name, _, rest = words.partition(" ")
+                line = f"<command-name>{name}</command-name>\\n<command-message>{name[1:]}</command-message>\\n<command-args>{rest}</command-args>"
+                __import__("threading").Timer(3, lambda line=line: write(log, json.dumps(dict(type="user", uuid=f"{cid}-{time.time_ns()}", sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role="user", content=line))) + "\\n")).start()
+            elif words.startswith(("/model", "/effort", "/thinking")): pass
+            elif words:
+'''),
     ('        elif part.startswith("\\033"): pass\n', '''        elif part in ("\\033", "\\x03") and now:
             shown, now = [*shown, "  Interrupted"], ""
             write(home / "stopped", pane + "\\n")
@@ -100,7 +112,8 @@ class Tab:
         """`runs`: its agent does, else nobody has the thread."""
         said = self.ask("open", {"thread": thread, **({"take": True} if take else {})})
         assert said.get("result") is True, said
-        return self.told("state", lambda e: bool(e.get("target")) == runs)
+        # (of this thread: the one before it was told last)
+        return self.told("state", lambda e: bool(e.get("target")) == runs and thread in (e.get("thread"), e.get("was")))
 
     def close(self) -> None:
         """As when its window is closed: the server sees the end of the line."""
@@ -438,6 +451,80 @@ def goes_over(m: Mallee, t: Terminal, how: str) -> str:
     return launched(m)[-1][0]
 
 
+def runs_on(m: Mallee, pane: str) -> tuple[str, str]: return label(m, pane, "model"), label(m, pane, "effort")
+
+
+def same_again(browser: Browser, m: Mallee, how: str) -> None:
+    """The model alone, then the effort alone: its pane says both ("marked"). Ended, and written to ("started"): it is started once more,
+    on its conversation, with both. After a reply on them ("replied") with the model alone: no reply says its effort, and the person may
+    have set another in claude itself. After one by another model ("changed") with neither."""
+    (m.home / "says").write_text("claude-sonnet-5-6")
+    t, pane, thread = begins(m, "claude")
+    sends(t, "/model opus")
+    until("the model was never marked", lambda: runs_on(m, pane)[0] == "opus")
+    time.sleep(2)
+    sends(t, "/effort high")
+    until("the effort was never marked", lambda: runs_on(m, pane)[1] == "high")
+    assert runs_on(m, pane) == ("opus", "high") and typed(m)[0] == "/model opus" and typed(m)[-1] == "/effort high", f"{runs_on(m, pane)} {typed(m)}"
+    if how == "marked": return
+    time.sleep(5)   # (claude's own lines for both are there by now, later than mallee's mark)
+    if how in ("replied", "changed"):
+        (m.home / "says").write_text("claude-opus-5-6" if how == "replied" else "claude-haiku-5-5")
+        sends(t, "Rake the leaves, quick")
+        until("it never took the words", lambda: "Rake the leaves, quick" in got(m, "claude").get(pane, []))
+        rests(m, "claude", pane, t)
+    os.kill(int(str(mux(m.home, "display", "-pt", pane, "#{pane_pid}"))), signal.SIGKILL)
+    t.expect("your next message goes on")
+    before = launched(m)
+    sends(t, "And the fence, quick")
+    until("it was never started again", lambda: len(launched(m)) > len(before))
+    time.sleep(3)
+    now = launched(m)
+    assert len(now) == len(before) + 1 and f"claude:{now[-1][1]}" == thread, f"not once more on its conversation: {now}"
+    if how == "changed": assert "--model" not in now[-1][2] and "--effort" not in now[-1][2], f"started on what isn't sure: {now[-1][2]}"
+    else:
+        assert "--model opus" in now[-1][2], f"started again without the model it was on: {now[-1][2]}"
+        assert ("--effort high" in now[-1][2]) == (how == "started") and now[-1][2].count("--effort") == (how == "started"), f"{how}: another effort than is sure: {now[-1][2]}"
+
+
+def own_effort_kept(browser: Browser, m: Mallee) -> None:
+    """One window, two threads: this one on high, then the other on low. Back in this one, at work, another model is chosen alone: its
+    effort is still high, on its pane too, and nothing is typed for it."""
+    t, other, _ = begins(m, "claude")
+    begins_beside(m, "claude", "Sort the nails, quick")
+    pane = launched(m)[-1][0]
+
+    def goes_to(title: str) -> None:
+        if title not in whole(t): t.click("main checkout")
+        t.click(title)
+        until(f"{title} never opened", lambda: title in right_of(t))
+        time.sleep(3)
+
+    def is_on(pane: str, model: str, effort: str) -> None:
+        sends(t, f"/model {model} {effort}")
+        until(f"never on {model} and {effort}", lambda: runs_on(m, pane) == (model, effort))
+        time.sleep(2)
+
+    goes_to("Sort the nails")
+    is_on(pane, "sonnet", "high")
+    goes_to("Paint the gate")
+    is_on(other, "sonnet", "low")
+    goes_to("Sort the nails")
+    sends(t, "Rake the leaves")
+    until("it never went to work", lambda: "Smooshing" in screen(m, pane))
+    time.sleep(4)   # (longer than a message is news)
+    lines = typed(m)
+    sends(t, "/model opus")
+    time.sleep(2)
+    assert typed(m) == lines, f"typed while it was at work: {typed(m)}"
+    (m.home / "go").touch()
+    until("the model never came", lambda: runs_on(m, pane)[0] == "opus")
+    time.sleep(2)
+    assert runs_on(m, pane) == ("opus", "high"), f"its pane says another effort than its own: {runs_on(m, pane)}, typed {typed(m)[len(lines):]}"
+    assert typed(m)[len(lines):] == ["/model opus"], f"more was typed than the model: {typed(m)[len(lines):]}"
+    assert runs_on(m, other) == ("sonnet", "low"), f"the other thread's was changed: {runs_on(m, other)}"
+
+
 def never_comes_up(browser: Browser, m: Mallee, how: str) -> None:
     """No clock closes the old agent. After half a minute with nothing on the new one's screen: the old one is there, the new one, told
     nothing, is closed, mallee says so, and the message is in the box again. An Enter sends it to the old one, once."""
@@ -518,8 +605,8 @@ def slow_but_up(browser: Browser, m: Mallee, how: str) -> None:
 
 def helper_found(browser: Browser, m: Mallee, how: str) -> None:
     """A helper is switched, and mallee killed, or left by /quit, as the new one comes up. Both live, neither is closed or told anything
-    by itself. The old one is the lead's helper as before. The new one is among the threads: its row says what it is, it can be opened, and
-    its menu's Stop closes it, and only it."""
+    by itself. The old one is the lead's helper as before, and the new one stands beside it, where a person finds it: it can be opened, and a
+    Stop closes it, and only it. (which one stays, by the choice: switch_calls.py, helper_kept)"""
     way, end = how.rsplit("_", 1)
     lead = m.agent("Count the pears")
     shop(m, "agy", "codex")
@@ -540,43 +627,42 @@ def helper_found(browser: Browser, m: Mallee, how: str) -> None:
     t = opened(m, "Count the pears")
     said = subprocess.run([tui_terminal.BIN, "sub", "list", "--all", "--json"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout
     assert {old, new} <= set(panes(m)), f"one was closed: open {panes(m)}, old {old}, new {new}"
-    assert [(row["id"], row["name"]) for row in json.loads(said)][:1] == [(f"s{old[1:]}", "gate")], f"the old one isn't the helper any more: {said}"
+    listed = {row["id"]: row["name"] for row in json.loads(said)}
+    assert listed.get(f"s{old[1:]}") == "gate" and f"s{new[1:]}" in listed, f"not both are listed: {said}"
+    assert [label(m, one, "parent") for one in (old, new)] == [lead, lead], f"not both are the lead's: {[label(m, one, 'parent') for one in (old, new)]}"
     with tab(m) as w:
         has = lambda e: e.get("event") == "home" and any((row.get("at") or "").endswith("#" + new) for row in e["threads"])
         try: home = next((e for e in reversed(w.events) if has(e)), None) or w.until(has, 15)
         except AssertionError as e: raise AssertionError(f"{new} runs, and stands in no list; its parent is {label(m, new, 'parent')!r}") from e
         thread = next(row["thread"] for row in home["threads"] if (row.get("at") or "").endswith("#" + new))
         assert w.open(thread)["target"]["pane"] == new
-    row = ("agy" if way == "model" else "codex") + ", from a switch"   # (the list is too narrow for "that was cut off")
-    def listed_there() -> None:
-        time.sleep(1)
+    program = "agy" if way == "model" else "codex"
+    row = f"{program}-{new[1:]} {program}"
+    t.expect("gate agy")
+    t.expect(row)
+    if end == "killed":   # as a person: Stop in the menu of its row in the list
         if "PROJECTS" not in whole(t): t.keys("C-z", "e")   # (beside a lead's helpers the list is hidden at this width)
         t.expect("PROJECTS")
-        t.expect(row)
-
-    listed_there()
-    t.click(row)
-    # (told nothing yet, it has no thread to show: its own screen comes up. The old one's has what it was told)
-    shown = t.expect("Back to Mallee")
-    assert "Welcome" in shown and "Paint the gate" not in shown, f"its row opened another one:\n{shown}"
-    t.keys("F12")
-    listed_there()
-    assert label(m, new, "task").endswith(", from a switch that was cut off"), label(m, new, "task")
-    y, x = next((y, line.index(row) + 3) for y, line in enumerate(whole(t).splitlines(), 1) if row in line and y > 3)
-    t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<2;{x};{y}M\033[<2;{x};{y}m".encode()))
-    t.expect("Delete\u2026")
-    time.sleep(1)   # (as a person: with tmux 3.4 a press 0.14 s after the other button never reached mallee, one after 1 s did)
-    t.click("Stop")
-    until("its Stop never closed it", lambda: new not in panes(m), 15)
-    until("its row is still there", lambda: row not in whole(t), 15)
+        t.expect(name := row.split()[0])
+        time.sleep(1)
+        y, x = next((y, line.index(name) + 2) for y, line in enumerate(whole(t).splitlines(), 1) if name in line[:32])
+        t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in f"\033[<2;{x};{y}M\033[<2;{x};{y}m".encode()))
+        t.expect("Delete\u2026")
+        time.sleep(1)   # (as a person: tmux 3.4 loses a press right after the other button)
+        t.click("Stop")
+        said = whole(t)
+    else: said = subprocess.run([tui_terminal.BIN, "sub", "stop", f"s{new[1:]}"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+    until(f"its Stop never closed it: {said}", lambda: new not in panes(m), 15)
+    # (in the list on the left, or among the lead's helpers on the right: what the lead was told can name it too)
+    until("its row is still there", lambda: not any(row.split()[0] in (line[:32] if end == "killed" else line[76:]) for line in whole(t).splitlines()), 15)
     assert old in panes(m) and lead in panes(m), f"another one was closed too: {panes(m)}"
     assert not any(WORDS in said for agent in ("agy", "codex") for rows in got(m, agent).values() for said in rows), f"told by itself: {got(m, 'agy')} {got(m, 'codex')}"
 
 
 if __name__ == "__main__":
     ends_cleanly()
-    main(once(each(never_comes_up, "model", "hand_over") | each(slow_but_up, "model", "hand_over") | each(works_meanwhile, "pi", "claude")
+    main(once(each(same_again, "marked", "started", "replied", "changed") | each(never_comes_up, "model", "hand_over") | each(slow_but_up, "model", "hand_over") | each(works_meanwhile, "pi", "claude")
               | each(helper_found, *(f"{way}_{end}" for way in ("model", "hand_over") for end in ("killed", "quit")))
               | each(refused_beside, "codex", "pi", "agy") | each(pi_picked_twice, "asks", "auto", "fork")
-              | {play.__name__: with_mallee(play) for play in (file_is_the_persons, left_for_another, ended_row_clicked, main_ended_too)}
+              | {play.__name__: with_mallee(play) for play in (own_effort_kept, file_is_the_persons, left_for_another, ended_row_clicked, main_ended_too)}
               | each(back_from_ended, *(f"{form}_{after}" for form in ("1_first", "2_first", "2_second", "1_own") for after in ("0.3", "0.8", "1.3", "2", "5")))))

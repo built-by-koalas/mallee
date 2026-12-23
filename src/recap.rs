@@ -4,7 +4,7 @@
 //! not there or does not answer in time there is no recap, and what used it
 //! goes on without.
 
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -94,37 +94,46 @@ pub(crate) fn write_text(kind: Kind, text: String) -> Option<String> {
     if text.trim().is_empty() {
         return None;
     }
+    let model = crate::models::may_start("claude", "haiku", false).ok()?.model;
+    claude_says(&text, &model, &["--", &format!("{}{VOICE}", ask(kind))], Duration::from_secs(60)).ok().filter(|said| !said.is_empty())
+}
+
+/// What claude says to `input`, with no tools, in time. A conversation goes there and never among its arguments, which every
+/// program on this computer can read.
+pub(crate) fn claude_says(input: &str, model: &str, more: &[&str], within: Duration) -> Result<String, String> {
+    let failed = |e: std::io::Error| e.to_string();
+    // (a file with no name, this person's alone. Not a pipe: nobody has to write while it is read)
+    let mut file = tempfile::tempfile().map_err(failed)?;
+    file.write_all(input.as_bytes()).and_then(|()| file.rewind()).map_err(failed)?;
     // mallee's hooks speak to the tmux pane they run in: this claude has none.
     // Run outside the repository, so it is not counted among its conversations.
     let mut child = Command::new("claude")
-        .args(["-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--", &format!("{}{VOICE}", ask(kind))])
+        .args(["-p", "--model", model, "--no-session-persistence", "--tools", ""])
+        .args(more)
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .current_dir(std::env::temp_dir())
-        .stdin(Stdio::piped())
+        .stdin(file)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .ok()?;
-    let mut stdin = child.stdin.take()?;
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(text.as_bytes());
-    });
+        .map_err(failed)?;
     let began = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return None,
-            Ok(None) if began.elapsed() > Duration::from_secs(60) => {
+            Ok(Some(_)) => break,
+            Err(e) => return Err(failed(e)),
+            Ok(None) if began.elapsed() > within => {
                 let _ = child.kill();
-                return None;
+                let _ = child.wait();
+                return Err(format!("no answer in {} s", within.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    let out = child.wait_with_output().ok()?;
-    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!said.is_empty()).then_some(said)
+    let out = child.wait_with_output().map_err(failed)?;
+    let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
+    if out.status.success() { Ok(said(&out.stdout)) } else { Err([said(&out.stderr), said(&out.stdout)].into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| out.status.to_string())) }
 }
 
 #[cfg(test)]

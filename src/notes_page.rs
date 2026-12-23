@@ -17,6 +17,11 @@ use crate::local_http as http;
 use crate::notes::Notes;
 
 const PAGE: &str = include_str!("notes_page.html");
+const SCRIPT: &str = include_str!("notes_page.js");
+/// What the notes page may do, whatever a note says: its own scripts run and none in it, and nothing goes to or comes from
+/// outside. (The editor sets styles of its own.)
+const POLICY: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; \
+base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
 /// `mallee design open`: the canvas, on the same server and live stream.
 const CANVAS: &str = include_str!("design_page.html");
 /// The editor (Quill) and markdown both ways (marked in, turndown out), served from mallee itself: nothing from the network.
@@ -98,9 +103,10 @@ fn handle(stream: TcpStream, places: &Places) -> std::io::Result<()> {
     let Some(mut r) = http::Request::read(&stream)? else { return Ok(()) };
     let (method, path, len) = (r.method.clone(), r.path.clone(), r.len);
     let path = path.as_str();
-    if let Some(page) = [("/", PAGE), ("/design", CANVAS)].iter().find(|(p, _)| *p == path).map(|(_, page)| page).filter(|_| method == "GET") {
+    let pages = [("/", "text/html", POLICY, PAGE), ("/notes.js", "text/javascript", "", SCRIPT), ("/design", "text/html", "", CANVAS)];
+    if let Some((_, kind, policy, page)) = pages.iter().find(|(p, ..)| *p == path).filter(|_| method == "GET") {
         // the page itself holds nothing: it reads the notes with the key its address carries
-        return http::send(&stream, 200, "text/html; charset=utf-8", "Cache-Control: no-store\r\n", page.as_bytes());
+        return http::send(&stream, 200, &format!("{kind}; charset=utf-8"), &format!("Cache-Control: no-store\r\n{policy}"), page.as_bytes());
     }
     if let Some((_, kind, text)) = LIBS.iter().find(|(p, _, _)| *p == path).filter(|_| method == "GET") {
         return http::send(&stream, 200, &format!("{kind}; charset=utf-8"), "Cache-Control: max-age=86400\r\n", text.as_bytes());

@@ -1,6 +1,6 @@
 //! The changes of an open thread's checkout as a phone reads them, and its findings handed to the agent. The stops
 //! are the reading path of the review kept there, else one drafted from it; with no review, the changed files.
-use crate::{alone, serve::Refusal};
+use crate::{alone, serve::Refusal, shut::{moved, shut}};
 use mallee_review::{Reviews, Row, Stop, Thread, folds};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -30,6 +30,22 @@ fn within(checkout: &Path, path: &str) -> bool {
     }
 }
 
+/// Without the lines of files that can hold secrets, also under a new name: their names and counts stay, and that lines are
+/// left out. What a stop says of such a file can quote it.
+fn keep_shut(files: &mut [File], path: &mut [Stop]) {
+    let all = |f: &File, kind: &str| f.rows.as_ref().is_some_and(|rows| !rows.is_empty() && rows.iter().all(|r| r.kind == kind));
+    let gone: Vec<Vec<String>> = files.iter().filter(|f| shut(&f.path) && all(f, "del")).map(|f| f.rows.iter().flatten().map(|r| r.text.clone()).collect()).collect();
+    for f in files {
+        let was = || all(f, "add") && {
+            let new: HashSet<&str> = f.rows.iter().flatten().map(|r| r.text.trim()).collect();
+            gone.iter().any(|old| moved(old.iter().map(String::as_str), &new))
+        };
+        if !shut(&f.path) && !was() { continue; }
+        f.rows = None;
+        for s in path.iter_mut().filter(|s| s.file == f.path) { (s.why, s.part) = Default::default(); }
+    }
+}
+
 /// Whether a review is kept of this checkout.
 pub(crate) fn kept(folder: &str) -> bool {
     Reviews::at(folder).checkout_state().is_ok_and(|s| s.is_some())
@@ -41,7 +57,8 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
     let count = |rows: &[Row], kind: &str| rows.iter().filter(|r| r.kind == kind).count() as u64;
     let load = |i: usize, path: String, (added, removed): (u64, u64), at: &Path, rows: &dyn Fn(&str) -> Result<Vec<Row>, String>| {
         // one file that cannot be read leaves the others: `cut` says rows are missing
-        let read = if i >= FILES || !within(at, &path) || alone::too_large(&at.join(&path)).is_some() { None } else { rows(&path).ok() };
+        // (one kept shut is read all the same: a new file can be that one renamed)
+        let read = if i >= FILES && !shut(&path) || !within(at, &path) || alone::too_large(&at.join(&path)).is_some() { None } else { rows(&path).ok() };
         match read {
             Some(rows) => File { added: count(&rows, "add"), removed: count(&rows, "del"), path, rows: Some(rows) },
             None => File { path, added, removed, rows: None },
@@ -52,13 +69,21 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
         for f in alone::checkout_changes(&tree)?.into_iter().chain(alone::checkout_edits(&root)?) {
             files.insert(f.path.to_string_lossy().into_owned(), (f.added, f.deleted));
         }
+        // a renamed file as the review tells it once it is kept, one gone and one new: by its old name it can be one kept shut
+        let gone = alone::checkout_gone(&tree)?;
+        for path in &gone { files.entry(path.clone()).or_insert((0, 0)); }
         // the main checkout has its uncommitted edits only, also before its first commit
-        let rows = |path: &str| if tree.main { alone::uncommitted_diff(&root, path) } else { alone::checkout_diff(&root, path) };
-        let files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &root, &rows)).collect();
+        let rows = |path: &str| {
+            let all = if tree.main { alone::uncommitted_diff(&root, path) } else { alone::checkout_diff(&root, path) };
+            // (made in this branch and renamed since: its base has nothing of it)
+            if !tree.main && gone.iter().any(|g| g == path) && !all.as_ref().is_ok_and(|rows| rows.iter().any(|r| r.kind == "del")) { alone::uncommitted_diff(&root, path) } else { all }
+        };
+        let mut files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &root, &rows)).collect();
+        keep_shut(&mut files, &mut []);
         return Ok(told(&files, &[], &[]));
     };
     let reviews = Reviews::at(&root).on(&state.slug);
-    let path = if state.path.is_empty() { reviews.propose_path().unwrap_or_default() } else { state.path };
+    let mut path = if state.path.is_empty() { reviews.propose_path().unwrap_or_default() } else { state.path };
     let at = if state.checkout.is_empty() { root.clone() } else { PathBuf::from(&state.checkout) };
     let mut names: Vec<(String, (u64, u64))> = state.files.into_iter().map(|f| (f.path, (f.added, f.removed))).collect();
     // a stop or a finding can be on a file the change leaves as it is
@@ -66,7 +91,8 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
         if !file.is_empty() && !names.iter().any(|(n, _)| n == file) { names.push((file.clone(), (0, 0))); }
     }
     let rows = |path: &str| reviews.file(path).map_err(|e| e.to_string());
-    let files: Vec<File> = names.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &at, &rows)).collect();
+    let mut files: Vec<File> = names.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &at, &rows)).collect();
+    keep_shut(&mut files, &mut path);
     Ok(told(&files, &path, &state.threads))
 }
 
@@ -262,6 +288,38 @@ mod tests {
         assert!(!ran.exists(), "a program of the repository's was run");
         for path in ["../private", "/etc/hosts", "link"] { assert!(!within(&dir, path), "{path}"); }
         assert!(within(&dir, "cart.txt") && within(&dir, "was/deleted.txt"));
+    }
+
+    #[test]
+    fn no_line_of_a_file_that_can_hold_secrets_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("shop");
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=A", "-c", "user.email=a@example.com"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        for (file, text) in [(".env", "KEY=hidden one\nPORT=hidden two\n"), ("old.pem", "hidden three\n"), ("deploy.key", "hidden four\n"), ("cart.txt", "one\n")] { std::fs::write(dir.join(file), text).unwrap(); }
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "A shop"]);
+        // changed, gone, new, and renamed: once as git knows it, once only on the disk
+        std::fs::write(dir.join(".env"), "KEY=hidden five\nPORT=hidden two\n").unwrap();
+        std::fs::write(dir.join(".env.local"), "hidden six\n").unwrap();
+        git(&["mv", "old.pem", "notes.txt"]);
+        std::fs::rename(dir.join("deploy.key"), dir.join("more.txt")).unwrap();
+        for (file, text) in [("cart.txt", "one\ntwo\n"), (".env.example", "KEY=\n")] { std::fs::write(dir.join(file), text).unwrap(); }
+        let holds = |kept: bool| {
+            let v = read(dir.to_str().unwrap()).unwrap();
+            assert!(!v.to_string().contains("hidden") && v.to_string().contains("two") && v.to_string().contains("KEY="), "review kept {kept}: {v}");
+            for file in [".env", ".env.local", "old.pem", "notes.txt", "deploy.key", "more.txt"] {
+                let stop = v["stops"].as_array().unwrap().iter().find(|s| s["file"] == file).unwrap_or_else(|| panic!("{file} isn't named: {v}"));
+                assert!(stop["rows"] == json!([]) && stop["cut"] == true && stop["added"].as_u64().unwrap() + stop["removed"].as_u64().unwrap() > 0, "{stop}");
+            }
+            v
+        };
+        holds(false);
+        let reviews = Reviews::at(&dir);
+        reviews.open(&mallee_review::Open::Worktree).unwrap();
+        reviews.add(&mallee_review::Add { file: ".env".into(), line: 1, body: "Not here.".into(), suggest: Some("hidden seven".into()), ..Default::default() }).unwrap();
+        assert!(holds(true).to_string().contains("Not here."));
     }
 
     #[test]

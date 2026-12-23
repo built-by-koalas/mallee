@@ -288,6 +288,17 @@ def check(shot: Shot) -> None:
             says = [y for y in range(shot.rows) if re.search(r"more lines? · .+ shows all|lines shown · ", shot.words(y, left, end))]
             shot.want(len(says) == 1, "a cut question doesn't say so once", last)
             if says: shot.want(all(re.search(rf"\b{n}  (Yes|No)", shot.words(says[0] + n, left, end)) for n in (1, 2, 3)), "its choices not right under that", says[0])
+    elif name.startswith("panel"):    # its frame in line with the text, or a box in the middle; under it the person's words, with no Send, for the keys are the panel's
+        shot.main(left, cols)
+        last = shot.rows - 1
+        shot.want(shot.first(last, left, cols) == left + MARGIN and not shot.words(last - 1, left, cols).strip(), "the status line not at the margin, one blank row over it", last)
+        end = next(y for y in range(last, RULE, -1) if "╰" in shot.words(y, left, cols))
+        l, r = shot.words(end).index("╰", left), shot.words(end).rindex("╯")
+        if cols - left - 2 * MARGIN >= 120:   # as the approved picture has it: a box in the middle, the conversation behind it
+            shot.want(end < last - 4 and r - l == 95 and abs((l - left) - (cols - 1 - r)) <= 1, f"the panel's box not in the middle: {l} to {r}", end)
+        else:
+            shot.want((l, r, end) == (left + MARGIN, cols - MARGIN - 1, last - 4), "the panel's frame not in line with the text, or not right on the person's words", end)
+        shot.want(shot.grid[last - 3][left + MARGIN] == "❯", "the person's words not where the message box has them", last - 3)
     elif name.startswith("sidebar") and cols < 140 and rules: shot.under(left, rules[-1])
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
     else:       # the agents beside the thread, where it has some

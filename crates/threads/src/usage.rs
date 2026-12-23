@@ -67,21 +67,21 @@ fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
 
 /// Every limit known now, reached or not, of each account; one whose time has come is gone. None at all: not known.
 pub fn limits(agent: &str) -> Vec<Limit> {
-    let mut all = known(agent, 0);
+    let mut all = known(agent, 0, 5);
     all.retain(|l| l.resets_at.is_none_or(|at| now() < at));
     all
 }
 
 fn now() -> i64 { std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 
-/// The limits read a moment ago at most, and after `since`; one whose time has just come is among them still.
-fn known(agent: &str, since: i64) -> Vec<Limit> {
+/// The limits read `age` seconds ago at most, and after `since`; one whose time has just come is among them still.
+fn known(agent: &str, since: i64, age: i64) -> Vec<Limit> {
     type Read = Vec<(String, i64, Vec<Limit>)>;
     static READ: Mutex<Read> = Mutex::new(Vec::new());
     // (locked while reading, so that those who ask at once wait for one reading)
     let mut read = READ.lock().unwrap();
     let now = now();
-    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && (0..5).contains(&(now - at)) && *at > since) { return l.clone(); }
+    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && (0..age).contains(&(now - at)) && *at > since) { return l.clone(); }
     let found = limits_in(agent, &homes(agent), now);
     read.retain(|(a, ..)| a != agent);
     read.push((agent.to_string(), now, found.clone()));
@@ -103,16 +103,27 @@ fn limits_in(agent: &str, homes: &[(String, PathBuf)], now: i64) -> Vec<Limit> {
     }).collect()
 }
 
+/// When this conversation's last turn was refused at a limit, as its file says; None once another began.
+pub fn turn_refused(agent: &str, conversation: &str) -> Option<i64> {
+    let (_, path) = file_of(agent, conversation)?;
+    // (an agent at work writes all the time: its entries are looked into only where one can say it)
+    if says_limit(&path) { read(agent, &path).ended } else { None }
+}
+
+/// The account whose files have this conversation; "" the usual one, also where it isn't found.
+pub fn account_of(agent: &str, conversation: &str) -> String { file_of(agent, conversation).map_or(String::new(), |(account, _)| account) }
+
 /// What became of a turn that was refused at a limit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refused { Until(Limit), Over }
 
 /// Whether this conversation's last turn was refused at a limit, as its file says, and whether that still holds (a minute
-/// longer than the time given, to be sure). None: it wasn't, or its file isn't found.
-pub fn refused(agent: &str, conversation: &str) -> Option<Refused> {
+/// longer than the time given, to be sure). None: it wasn't, or its file isn't found. The account's other threads, which say
+/// that too, are looked through again after `age` seconds: that is a look at every file of the week.
+pub fn refused(agent: &str, conversation: &str, age: i64) -> Option<Refused> {
     let (account, path) = file_of(agent, conversation)?;
     let last = read(agent, &path).refused.last()?.clone();
-    Some(still(&last, known(agent, last.at).into_iter().filter(|l| l.account == account)))
+    Some(still(&last, known(agent, last.at, age).into_iter().filter(|l| l.account == account)))
 }
 
 fn still(last: &Refusal, known: impl Iterator<Item = Limit>) -> Refused {
@@ -128,10 +139,18 @@ fn file_of(agent: &str, conversation: &str) -> Option<(String, PathBuf)> {
     let key = (agent.to_string(), conversation.to_string());
     if let Some((at, found)) = FOUND.lock().unwrap().get_or_insert_default().get(&key)
         && (found.as_ref().is_some_and(|f| f.1.exists()) || (found.is_none() && at.elapsed() < Duration::from_secs(10))) { return found.clone(); }
-    let found = homes(agent).into_iter().find_map(|(account, home)| {
-        let named = |p: &PathBuf| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(conversation));
-        files(&home.join(folder), 0).into_iter().map(|f| f.0).find(named).map(|p| (account, p))
-    });
+    // (one look through the folders for all who ask in that time)
+    type Listed = HashMap<String, (Instant, Vec<(String, PathBuf)>)>;
+    static LISTED: Mutex<Option<Listed>> = Mutex::new(None);
+    let found = {
+        let mut listed = LISTED.lock().unwrap();
+        let listed = listed.get_or_insert_default();
+        if listed.get(agent).is_none_or(|l| l.0.elapsed() >= Duration::from_secs(10)) {
+            let all = homes(agent).into_iter().flat_map(|(account, home)| files(&home.join(folder), 0).into_iter().map(move |f| (account.clone(), f.0))).collect();
+            listed.insert(agent.to_string(), (Instant::now(), all));
+        }
+        listed[agent].1.iter().find(|(_, p)| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(conversation))).cloned()
+    };
     FOUND.lock().unwrap().get_or_insert_default().insert(key, (Instant::now(), found.clone()));
     found
 }
@@ -193,6 +212,8 @@ struct Seen {
     /// each model, and when the last thing it replied to was asked: a long answer begun before the limit can end after it
     replied: Vec<(String, i64)>,
     asked: i64,
+    /// when the last turn was refused, with none begun since
+    ended: Option<i64>,
     /// the model that replied last
     model: String,
 }
@@ -252,6 +273,7 @@ pub(crate) fn codex_refused(e: &Value) -> bool {
 
 fn codex_entry(e: &Value, at: i64, seen: &mut Seen) {
     let p = &e["payload"];
+    if e["type"] == "event_msg" && matches!(p["type"].as_str(), Some("task_complete" | "task_started")) { seen.ended = codex_refused(e).then_some(at); }
     if codex_refused(e) {
         seen.refused = vec![Refusal { at, window: fullest(&seen.windows, at), models: vec![] }];
     } else if e["type"] == "event_msg" && p["type"] == "token_count" {
@@ -319,7 +341,15 @@ pub(crate) fn claude_refused(e: &Value) -> bool {
     e["type"] == "assistant" && e["isApiErrorMessage"] == true && e["apiError"] == "usage_limit_reached"
 }
 
+/// When claude's last turn was refused, after this entry; `was` before it. Only a message or a reply ends that: /model, which
+/// a person is likely to type then, and what claude writes by itself is neither.
+pub(crate) fn claude_ended(e: &Value, at: i64, was: Option<i64>) -> Option<i64> {
+    if claude_refused(e) { return Some(at); }
+    if matches!(e["type"].as_str(), Some("user" | "assistant")) && !crate::claudes_own(e) { None } else { was }
+}
+
 fn claude_entry(e: &Value, at: i64, seen: &mut Seen) {
+    if e["isSidechain"] != true { seen.ended = claude_ended(e, at, seen.ended); }
     if claude_refused(e) {
         let i = &e["apiErrorParams"]["rate_limit_info"];
         let kind = i["rateLimitType"].as_str().unwrap_or("");
@@ -361,7 +391,7 @@ fn claude(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
 
 fn says_limit(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    const WORD: &[u8] = b"\"usage_limit_reached\"";
+    const WORDS: [&[u8]; 2] = [b"\"usage_limit_reached\"", b"\"usage_limit_exceeded\""]; // claude's, codex's
     static SAYS: Mutex<Option<HashMap<PathBuf, (Stamp, bool)>>> = Mutex::new(None);
     let stamp = stamp(path);
     if let Some((_, says)) = SAYS.lock().unwrap().get_or_insert_default().get(path).filter(|r| r.0 == stamp) { return *says; }
@@ -370,7 +400,7 @@ fn says_limit(path: &Path) -> bool {
         f.seek(SeekFrom::Start(stamp.1.saturating_sub(END))).ok()?;
         let mut b = Vec::new();
         f.take(END).read_to_end(&mut b).ok()?;
-        Some(b.windows(WORD.len()).any(|w| w == WORD))
+        Some(WORDS.iter().any(|word| b.windows(word.len()).any(|w| w == *word)))
     };
     let says = look().unwrap_or(false);
     SAYS.lock().unwrap().get_or_insert_default().insert(path.to_path_buf(), (stamp, says));
@@ -507,6 +537,20 @@ mod tests {
             std::fs::remove_file(file).unwrap();
             assert_eq!(said, [None, Some(NOW), None], "{agent}");
         }
+    }
+
+    #[test]
+    fn only_a_message_or_a_reply_ends_a_claudes_limit() {
+        let refused = json!({"type": "assistant", "isApiErrorMessage": true, "apiError": "usage_limit_reached", "message": {"model": "<synthetic>", "content": []}});
+        let user = |text: &str| json!({"type": "user", "message": {"role": "user", "content": text}});
+        let at = claude_ended(&refused, 7, None);
+        assert_eq!(at, Some(7));
+        for own in [json!({"type": "user", "isMeta": true, "message": {"content": "<local-command-caveat>The command below was run</local-command-caveat>"}}),
+            user("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>"),
+            user("<local-command-stdout>Set model to Opus</local-command-stdout>"),
+            json!({"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "No response requested."}]}}),
+            json!({"type": "system", "subtype": "turn_duration"})] { assert_eq!(claude_ended(&own, 9, at), at, "{own}"); }
+        for work in [user("Go on"), json!({"type": "assistant", "message": {"model": "claude-opus-5-6", "content": []}})] { assert_eq!(claude_ended(&work, 9, at), None, "{work}"); }
     }
 
     #[test]

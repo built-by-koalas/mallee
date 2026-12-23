@@ -126,6 +126,9 @@ test("what waits says that the last turn failed, also of an archived thread that
   assert.equal(says(after(archived, stateOf("a", { failed: true }))), "Its last turn failed: it waits until you send something");
   assert.equal(says(after(archived, stateOf("a", { failed: true })), "At its limit: resets 4:59pm"), "At its limit: resets 4:59pm");
   assert.equal(says(after(archived, stateOf("a", { failed: false }))), "Waits for you");
+  const failed = (to: object, more = {}): string | undefined => says(after(archived, stateOf("a", { switch: { id: "s1", at: "failed", to }, ...more })));
+  assert.equal(failed({ agent: "codex", model: "gpt-6", effort: "" }), "The switch to codex didn’t happen: it waits until you send something");
+  assert.equal(failed({ agent: "claude", model: "sonnet", effort: "" }, { failed: true }), "The switch to sonnet didn’t happen: it waits until you send something");
   // a mallee whose state doesn't know: the list says it
   assert.equal(says(after(opened("a"), home([{ thread: "a", state: "failed" }]), stateOf("a", {}))), "Its last turn failed: it waits until you send something");
 });

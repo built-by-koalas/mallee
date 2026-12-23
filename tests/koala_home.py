@@ -222,7 +222,7 @@ done
     screen = t.expect("next line")
     assert "x" + "a" * 120 in screen and "Ctrl+Q then :" in screen, screen
     t.click("Find commands")
-    t.expect("a command, or a conversation")
+    t.expect("a command, a conversation or a file")
     assert "next line" in back()
     t.keys("C-u", "C-u")
     t.expect("What should koala work on?")

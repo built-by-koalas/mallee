@@ -8,13 +8,13 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 
 | Key | Does |
 | --- | --- |
-| **Ctrl+K** | On an empty prompt: every command and conversation. From a file or a diff too |
+| **Ctrl+K** | On an empty prompt: the same panel as **Ctrl+P**. Type to find a command, a conversation or a file. From a file or a diff too |
 | **F1** | Search the shortcuts |
 | **Ctrl+L** | Inbox: what's waiting on you (beside a review or the right sidebar, moves focus there; **Ctrl+Z** then **X** opens the Inbox) |
 | **Ctrl+R** | Review (on a thread) |
 | **Ctrl+W** | Every machine and its worktrees (on a thread) |
 | **Ctrl+N** | Switch Canvas and Chat (on a thread) |
-| **Ctrl+P** | The / menu (on a thread) |
+| **Ctrl+P** | Agent and model (on a thread). What you have written stays |
 | **Ctrl+C** | Clear (**Ctrl+Z** then **D** brings it back), stop, or twice to leave |
 | **PgUp** **PgDn** | Scroll |
 
@@ -35,7 +35,6 @@ On the Inbox, Notes and Worktrees pages, **Ctrl+R**, **Ctrl+W**, **Ctrl+N**, **C
 | **/** | Commands and skills |
 | **@** | Attach a file |
 | **Ctrl+V** | Attach a clipboard image |
-| **F2** | The next model you used |
 
 ## The agent
 

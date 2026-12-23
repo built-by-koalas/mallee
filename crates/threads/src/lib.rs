@@ -60,6 +60,8 @@ pub struct Conversation {
     pub turns: u64,
     /// The model reported by the session or its latest reply, where available.
     pub model: String,
+    /// when that reply was made, in seconds since 1970; 0 where that isn't known (opencode, grok)
+    pub model_at: i64,
     /// the account of the agent's it was had on, as mallee keeps them; "" its usual one
     pub account: String,
 }
@@ -126,9 +128,9 @@ pub fn find(agent: Option<&str>, cwds: &[String], id: &str) -> Option<Conversati
                 let Ok(meta) = path.metadata() else { continue };
                 let at = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
                 let (_, head) = kept_before(&path.to_string_lossy()).unwrap_or_default();
-                let (asked, said, turns, model) = head.unwrap_or_default();
+                let (asked, said, turns, model, model_at) = head.unwrap_or_default();
                 let account = homes("claude").into_iter().find(|(_, h)| path.starts_with(h)).map(|(a, _)| a).unwrap_or_default();
-                return Some(Conversation { agent: "claude", id: id.into(), file: path, cwd: cwd.clone(), active: at, asked, said, turns, model, account });
+                return Some(Conversation { agent: "claude", id: id.into(), file: path, cwd: cwd.clone(), active: at, asked, said, turns, model, model_at, account });
             }
         }
     }
@@ -306,13 +308,18 @@ fn lacks_nothing(path: &Path, text: &str) -> Result<(), String> {
     Err(format!("The thread went on in {}: it {WENT_ON}. Nothing was overwritten.", path.parent().unwrap_or(path).display()))
 }
 
+/// What claude writes by itself: its notes and hooks' words, a reply it made without its model, a command of its own screen.
+fn claudes_own(row: &Value) -> bool {
+    row["isMeta"] == true || row["promptSource"] == "system" || row["message"]["model"] == "<synthetic>"
+        || row["message"]["content"].as_str().is_some_and(|t| ["<command-name>", "<command-message>", "<local-command-"].iter().any(|own| t.starts_with(own)))
+}
+
 /// What tells each turn of a transcript from the others: the id its agent gave it, else its whole line. Only what a person
 /// or the agent said or did: what claude writes by itself, as when it is opened again, is none (its notes and hooks'
 /// words, a reply it made without its model, a command of its own screen).
 fn turn_ids(text: &str) -> impl Iterator<Item = String> + '_ {
     text.lines().filter(|l| !l.trim().is_empty()).filter_map(|line| match serde_json::from_str::<Value>(line) {
-        Ok(row) if row["isMeta"] == true || row["promptSource"] == "system" || row["message"]["model"] == "<synthetic>"
-            || row["message"]["content"].as_str().is_some_and(|t| ["<command-name>", "<command-message>", "<local-command-"].iter().any(|own| t.starts_with(own))) => None,
+        Ok(row) if claudes_own(&row) => None,
         Ok(row) if matches!(row["type"].as_str(), Some("user" | "assistant" | "message" | "response_item")) => {
             Some(row["uuid"].as_str().or(row["id"].as_str()).unwrap_or(line).to_string())
         }
@@ -564,8 +571,9 @@ pub(crate) struct Ctx {
     /// the name the agent gave the conversation (claude's ai-title), or you did (/rename): what names it
     pub title: String,
     pub renamed: bool,
-    /// the model the agent says its next replies run on, where it says so per turn (codex's turn_context)
+    /// the model the agent says its next replies run on, where it says so per turn (codex's turn_context), and when it said that
     pub model: String,
+    pub model_at: i64,
     /// when its last turn was refused at the limit of the agent's plan
     pub refused: Option<i64>,
     // Only a live follower needs to report revisions to turns it has already delivered.
@@ -1202,8 +1210,8 @@ fn jsonl_end(path: &Path, line: fn(&Value, &mut Ctx), bytes: u64) -> Ctx {
     ctx
 }
 
-/// What a conversation is said to hold: the first thing asked, the last said, its turns, its model.
-pub(crate) type Head = (String, String, u64, String);
+/// What a conversation is said to hold: the first thing asked, the last said, its turns, its model and when that replied.
+pub(crate) type Head = (String, String, u64, String, i64);
 
 /// Heads already read, by the file (or session) they were read from and its age and size: kept on
 /// disk between runs, so mallee started again reads only what changed (a repository's transcripts
@@ -1214,7 +1222,7 @@ static KEPT_NEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 fn kept_file() -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
     // named for how heads are read: a reader that reads differently starts a new one
-    base.join("mallee-threads").join("heads-15.json")
+    base.join("mallee-threads").join("heads-16.json")
 }
 
 /// The head kept for `key` while it is still `at` old and `len` long.
@@ -1300,9 +1308,10 @@ fn file_head(path: &Path, line: fn(&Value, &mut Ctx)) -> Option<Head> {
     head
 }
 
-fn include((asked, said, n, model): &mut Head, turn: Turn) {
+fn include((asked, said, n, model, model_at): &mut Head, turn: Turn) {
     if let Some(u) = turn.usage.filter(|u| !u.model.is_empty() && !u.model.starts_with('<')) {
         *model = u.model;
+        *model_at = turn::seconds(&turn.at).unwrap_or(0);
     }
     match turn.kind.as_str() {
         "asked" => {
@@ -1341,6 +1350,7 @@ fn scan_head(path: &Path, line: fn(&Value, &mut Ctx), from: Option<(u64, Head)>,
     head.1 = one_line(&head.1);
     if !ctx.model.is_empty() {
         head.3 = ctx.model;
+        head.4 = head.4.max(ctx.model_at);
     }
     (had.then_some(head), read)
 }
@@ -1430,7 +1440,7 @@ pub(crate) fn head_of(turns: &[Turn]) -> (String, String, u64) {
 mod tests {
     #[test]
     fn heads_kept_by_another_program_are_taken_in_not_written_over() {
-        let h = |s: &str| Some((s.to_string(), String::new(), 1, String::new()));
+        let h = |s: &str| Some((s.to_string(), String::new(), 1, String::new(), 0));
         let mut mine = std::collections::HashMap::from([("a".to_string(), (1, 100, h("mine a"))), ("b".to_string(), (1, 50, h("mine b")))]);
         let theirs = std::collections::HashMap::from([("b".to_string(), (2, 80, h("their b"))), ("c".to_string(), (1, 10, h("their c"))), ("a".to_string(), (0, 40, h("old a")))]);
         super::merge_kept(&mut mine, theirs);
@@ -1728,12 +1738,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_helpers_line_names_no_model_of_the_thread() {
+        let file = std::env::temp_dir().join(format!("mallee-model-at-{}.jsonl", std::process::id()));
+        let reply = |at: &str, model: &str, side: bool| serde_json::json!({"type": "assistant", "isSidechain": side, "timestamp": at,
+            "message": {"id": at, "model": model, "content": [{"type": "text", "text": "x"}], "usage": {"output_tokens": 1}}}).to_string();
+        std::fs::write(&file, [reply("1970-01-01T00:01:00Z", "claude-opus-5-6", false), reply("1970-01-01T00:02:00Z", "claude-haiku-5-5", true)].join("\n") + "\n").unwrap();
+        let (head, _) = summary(&file, claude::line, None);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(head.map(|h| (h.3, h.4)), Some(("claude-opus-5-6".into(), 60)));
+    }
+
+    #[test]
     fn a_reply_claude_made_itself_names_no_model() {
         let mut head: Head = Default::default();
-        let said = |model: &str| Turn { kind: "said".into(), text: "x".into(), usage: Some(Box::new(Usage { model: model.into(), ..Default::default() })), ..Default::default() };
-        include(&mut head, said("claude-opus-5-5"));
-        include(&mut head, said("<synthetic>"));
-        assert_eq!(head.3, "claude-opus-5-5");
+        let said = |model: &str, at: &str| Turn { kind: "said".into(), text: "x".into(), at: at.into(), usage: Some(Box::new(Usage { model: model.into(), ..Default::default() })), ..Default::default() };
+        include(&mut head, said("claude-opus-5-5", "1970-01-01T00:01:00Z"));
+        include(&mut head, said("<synthetic>", "1970-01-01T00:02:00Z"));
+        assert_eq!((head.3.as_str(), head.4), ("claude-opus-5-5", 60));
     }
 
     #[test]
@@ -1844,7 +1865,7 @@ mod tests {
 
     #[test]
     fn keeps_a_head_while_its_file_is_unchanged() {
-        let h: Head = ("fix it".into(), "done".into(), 2, "opus".into());
+        let h: Head = ("fix it".into(), "done".into(), 2, "opus".into(), 7);
         keep("test:/a.jsonl".into(), 10, 99, Some(h.clone()));
         assert_eq!(kept("test:/a.jsonl", 10, 99), Some(Some(h)));
         assert_eq!(kept("test:/a.jsonl", 11, 99), None, "written to since: read again");

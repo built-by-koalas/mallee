@@ -1,7 +1,7 @@
 //! A phone's new thread: where one can start, on this machine and those it reaches, and starting it once.
 //! What the phone names is matched against what the host itself listed; only the host's own paths are used.
 use crate::{
-    Msg, agents::AgentInfo, delivery, home::{Home, News, Reach, checkout_name, unnamed}, mux, serve::{self, Refusal}, session::Session, sub,
+    Msg, agents::AgentInfo, delivery, home::{Home, News, Reach, checkout_name}, mux, serve::{self, Refusal}, session::Session, sub,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -99,6 +99,15 @@ impl Home {
         if !self.watched || !self.read { return Err("Ask for the list of threads first.".into()); }
         let machine = p["machine"].as_str().ok_or("Choose a machine.")?;
         if machine != self.host {
+            if let (Some(a), Some(m)) = (p["agent"].as_str(), p["model"].as_str()) && !m.is_empty() {
+                let effort = p["effort"].as_str().unwrap_or("");
+                let rules = crate::models::load()?;
+                let target = crate::models::agy_with_effort(a, m, effort);
+                crate::models::allow_own_model(&rules, a, &target)?;
+                if a == "agy" && !effort.is_empty() && crate::agents::split_agy_effort(&target).is_none() {
+                    crate::models::allow_own_model(&rules, a, &format!("{target}-{effort}"))?;
+                }
+            }
             let link = self.links.iter().find(|l| l.name == machine).ok_or("Choose a listed machine.")?;
             if link.state == Reach::Old { return Err(Refusal::Unsupported(format!("Mallee on {machine} is older. Update it to start threads there."))); }
             let mut there = p.clone();
@@ -124,11 +133,11 @@ impl Home {
                 let koala = (place == Place::Koala).then_some(project);
                 let typed = std::cell::Cell::new(false);
                 let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), call: Default::default() }, &typed);
-                let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into())) };
+                let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) };
                 unsaid = said.err().map(|e| (e, typed.get()));
                 // gone again already: its words say why
                 let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or("The agent closed as it started.")?;
-                Ok(if p.conversation().is_empty() { unnamed(&p) } else { format!("{}:{}", p.agent, p.conversation()) })
+                Ok(crate::home::named(&p))
             });
             let _ = tx.send(Msg::Home(News::Began(id, thread, unsaid)));
         });
@@ -169,8 +178,8 @@ fn koalas(p: &Value, last: Option<(String, String)>, agents: &[AgentInfo]) -> Va
 struct Kept { cwd: Option<String>, begun: bool, thread: Option<String> }
 
 /// Starts under `key` once: again with it gives the thread it gave. A second one waits for the first. After a
-/// start that failed it is tried again, in the folder made then.
-fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, String>) -> Result<String, Refusal> {
+/// start that failed it is tried again, in the folder made then; never after one that may have begun.
+pub(crate) fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, Refusal>) -> Result<String, Refusal> {
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(failed)?;
     let path = dir.join(key);
@@ -197,7 +206,7 @@ fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, b
     kept.begun = true;
     keep(&kept)?;
     let began = begin(&cwd);
-    kept.begun = began.is_ok();
+    kept.begun = matches!(began, Ok(_) | Err(Refusal::Maybe(_)));
     kept.thread = began.as_ref().ok().cloned();
     let written = keep(&kept);
     let thread = began?;
@@ -281,7 +290,7 @@ mod tests {
 
     #[test]
     fn koala_picks_the_agent_it_would_open_as() {
-        let agent = |name: &str, model: &str| AgentInfo { name: name.into(), installed: true, models: vec![crate::agents::Model { id: model.into(), label: String::new() }], ..Default::default() };
+        let agent = |name: &str, model: &str| AgentInfo { name: name.into(), installed: true, models: vec![crate::agents::Model { id: model.into(), label: String::new(), ..Default::default() }], ..Default::default() };
         let agents = [agent("claude", "opus"), agent("codex", "astra")];
         let p = json!({"agent": "", "model": "", "effort": ""});
         let picks = |last: Option<(&str, &str)>| serve::choice(&agents, &koalas(&p, last.map(|(a, m)| (a.into(), m.into())), &agents)).ok().map(|c| (c.0, c.1));

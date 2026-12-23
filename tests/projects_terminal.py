@@ -262,26 +262,25 @@ def menus(root: Path):
     t = Terminal(home, cwd=root, args=("claude", "--new"))
     t.expect("opencode")
     t.keys("Tab")
-    t.expect("Search models across agents")
+    t.expect("Find a model")
     t.click("opencode")
     t.expect("acme/arc")
+    t.click("acme/arc")
     t.click(" high ")
+    t.keys("Enter")
     t.expect("New conversation")
     t.keys("Tab")
-    assert "✓ Current" in next(s for s in t.expect("acme/arc").splitlines() if "acme/arc" in s)
+    assert "Effort" in t.expect("acme/arc") and " high " in t.expect("Effort")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "16")
-    screen = t.expect("‹ high ›")
-    assert "effort" in screen and "…" not in screen.splitlines()[-1], screen
-    t.click("‹")
-    assert "Current · high" in t.expect("‹ medium ›")
-    t.keys("Right", "Right")
-    t.expect("‹ xhigh ›")
-    t.keys(*(["Down"] * 20))
-    t.expect("› lab/model-19", absent="Agent default")
+    screen = t.expect("Effort")
+    assert "choice" in screen and "…" not in screen.splitlines()[-1], screen
+    # one row down is Effort, and back up Model: its last one is brought into view
+    t.keys("Down", "Right", "Up", *(["Right"] * 21))
+    t.expect("lab/model-19")
     t.paste("acme/arc-h\nignored")
     t.expect("acme/arc-high", absent="ignored")
     t.keys("Home", "X")
-    t.expect("No matching models")
+    t.expect("nothing matches")
     t.keys("BSpace")
     t.click("acme/arc-high")
     t.expect("New conversation")
@@ -528,6 +527,17 @@ def recovery(root: Path):
             break
         time.sleep(.05)
     assert (repo / "received").read_text().splitlines() == ["lost receipt", "fresh message"]
+    # with words in the box already: they go by Enter, and the one before never again
+    t.expect("Delivery unconfirmed")
+    t.keys("third message")
+    t.expect("sends what you typed")
+    t.keys("Enter")
+    for _ in range(90):
+        if (repo / "received").read_text().splitlines()[-1] == "third message":
+            break
+        time.sleep(.05)
+    time.sleep(1)
+    assert (repo / "received").read_text().splitlines() == ["lost receipt", "fresh message", "third message"]
     print("PASS  unconfirmed delivery offers recovery without duplicating or resending the first message")
 
 
@@ -2227,9 +2237,9 @@ def sidebar_mouse(root: Path):
     t.keys("Escape")
     t.expect("keep my draft", absent="Projects & tools")
     t.click("+")
-    t.expect("a command, or a conversation")
+    t.expect("a command, a conversation or a file")
     t.keys("Escape")
-    t.expect("keep my draft", absent="a command, or a conversation")
+    t.expect("keep my draft", absent="a command, a conversation or a file")
     t.keys("C-u", "C-z")
     t.click("Hide sidebar")
     t.expect("⌃Z E sidebar", absent="PROJECTS")

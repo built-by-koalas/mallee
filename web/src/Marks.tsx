@@ -12,6 +12,7 @@ import type { AgentName, RowState } from "./wire.ts";
 const PATHS = {
   folder: "M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
   right: "M9.5 6l6 6-6 6",
+  updown: "M8 10l4-4 4 4M8 14l4 4 4-4",
   back: "M14.5 6l-6 6 6 6",
   plus: "M12 5v14M5 12h14",
   send: "M12 20V4m-7 7 7-7 7 7",

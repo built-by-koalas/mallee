@@ -79,6 +79,21 @@ pub fn checkout_edits(root: &std::path::Path) -> Result<Vec<ChangedFile>, String
     Ok(files)
 }
 
+/// The files that are gone under their name, in the branch's commits or since: where one was renamed, `checkout_changes` and
+/// `checkout_edits` name only the new one.
+pub fn checkout_gone(status: &places::Worktree) -> Result<Vec<String>, String> {
+    let root = std::path::Path::new(&status.path);
+    if unborn(root) { return Ok(vec![]); }
+    let tree = mallee_branches::Repo::open(root)?.here(root)?;
+    let branch = (!status.main && !tree.base.is_empty()).then(|| format!("{}...{}", tree.base, tree.head));
+    let mut gone = Vec::new();
+    for revs in branch.iter().map(String::as_str).chain(["HEAD"]) {
+        let out = git(root, &["diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=D", "-z", revs, "--"]).ok_or("Could not list the files that are gone.")?;
+        gone.extend(String::from_utf8_lossy(&out).split_terminator('\0').filter(|p| root.join(p).symlink_metadata().is_err()).map(String::from));
+    }
+    Ok(gone)
+}
+
 /// Tracked and untracked paths for @, the file browser and full-tree searches.
 /// A tracked file deleted from the worktree is gone: -t tags it R beside its cached H entry.
 pub fn checkout_files(root: &std::path::Path) -> Result<Vec<String>, String> {

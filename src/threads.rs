@@ -3,6 +3,7 @@
 //! copy. Its id is the start of the agent's own session id, which a thread keeps for good.
 
 use crate::readers::{self, Conversation};
+use crate::serve::Refusal;
 use crate::types::Turn;
 use mallee_threads::thread::search_limited;
 pub use mallee_threads::thread::{all, find, id_of, may_have, of, read_ahead, search, session, word_at};
@@ -63,12 +64,105 @@ pub fn run(rest: &[String]) -> Result<(), String> {
         args.drain(i..(i + 2).min(args.len()));
         v
     });
+    let press = take(&mut args, "--for-press");
     let id = args.first().cloned().ok_or("mallee thread fork <id> [--agent a] [task…]")?;
     let threads = all();
     let c = find(&threads, &id)?;
     let mut start = vec![agent.flatten().unwrap_or_else(|| c.agent.to_string()), "--new".into(), "--from".into(), c.id.clone()];
     start.extend(args.into_iter().skip(1));
+    if let Some(key) = press {
+        // (see `fork_for`. With a space behind them no words are taken for an option)
+        let words: String = serde_json::from_reader(std::io::stdin()).map_err(|e| format!("mallee thread fork: {e}"))?;
+        start.extend(["--for-press".into(), key, format!("{words} ")]);
+    }
     crate::sub::run(&[vec!["start".to_string()], start].concat())
+}
+
+/// What a window of the browser found for a fork of its thread (`open::may_fork`): `lead` is the pane of the thread's agent.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Fork { pub lead: String, pub conv: String, pub folder: String, pub agent: String, pub model: String, pub effort: String, pub mode: String }
+
+pub(crate) fn web_forks() -> std::path::PathBuf { crate::config_file("web-forks") }
+
+/// A helper of the thread's agent that goes on with the thread, as ⌃F gives it one: which thread it is. `key` is the press: with it
+/// again (`forked`) none is started a second time, by another `mallee web` neither. An error but `Maybe`: none runs with the words.
+pub(crate) fn fork_for(key: &str, fork: &Fork, words: &str) -> Result<String, Refusal> {
+    fork_with(&crate::executable().map_err(|e| e.to_string())?, &web_forks(), key, fork, words)
+}
+
+/// The pane of the one that was started for this press.
+fn pressed(key: &str) -> Result<Option<crate::mux::Pane>, String> {
+    Ok(crate::mux::try_all_panes()?.into_iter().find(|p| crate::mux::tagged(&p.id, "press") == key))
+}
+
+/// What came of this press, if it began anything: asked before the thread is looked at again, which can be at work by now.
+pub(crate) fn forked(keys: &std::path::Path, key: &str) -> Option<Result<String, Refusal>> {
+    let not_yet = "Nothing was started.";
+    match crate::start::once(keys, key, || Err(not_yet.into()), |_| Err(not_yet.into())) {
+        Ok(thread) => Some(Ok(thread)),
+        Err(Refusal::Maybe(why)) => Some(pressed(key).ok().flatten().map(|p| crate::home::named(&p)).ok_or(Refusal::Maybe(why))),
+        Err(_) => None,
+    }
+}
+
+/// Pressed in two windows, a fork has two keys. These words of this thread are forked to the same agent and model by one at a time: the lock, and the helper that
+/// is still coming up with them, which is the answer to a second press. Once it is up, the same again is a person's own wish.
+fn on_its_way(keys: &std::path::Path, key: &str, fork: &Fork, words: &str) -> Result<(std::fs::File, Option<Result<String, Refusal>>), String> {
+    use std::{hash::{DefaultHasher, Hash, Hasher}, io::{Read, Seek, Write}};
+    let failed = |e: std::io::Error| format!("{}: {e}", keys.display());
+    let mut which = DefaultHasher::new();
+    // (to another agent or model it is another helper: a person compares them)
+    (&fork.conv, words, &fork.agent, &fork.model, &fork.effort, &fork.mode).hash(&mut which);
+    let mut file = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(keys.join(format!("same-{:016x}", which.finish()))).map_err(failed)?;
+    let waits = file.try_lock().is_err();
+    if waits { file.lock().map_err(failed)?; }
+    let mut first = String::new();
+    file.read_to_string(&mut first).map_err(failed)?;
+    if !first.is_empty() && first != key {
+        let starts = |p: &crate::mux::Pane| crate::mux::starting(&p.id) || !crate::mux::tagged(&p.id, "pending").is_empty();
+        // (it came up while this one waited: pressed before that)
+        if (waits || pressed(&first)?.is_some_and(|p| p.alive != Some(false) && starts(&p))) && let Some(known) = forked(keys, &first) {
+            return Ok((file, Some(known)));
+        }
+    }
+    file.rewind().and_then(|()| file.set_len(0)).and_then(|()| file.write_all(key.as_bytes())).map_err(failed)?;
+    Ok((file, None))
+}
+
+/// By a program of its own: that one is in the thread's folder and under its agent, and goes on if this one ends.
+pub(crate) fn fork_with(mallee: &std::path::Path, keys: &std::path::Path, key: &str, fork: &Fork, words: &str) -> Result<String, Refusal> {
+    use std::{io::Write, process::{Command, Stdio}};
+    let maybe = || Refusal::Maybe("It may have been forked. Look for it in the list before you do it again.".into());
+    let folder = || if std::path::Path::new(&fork.folder).is_dir() { Ok(fork.folder.clone()) } else { Err("Its folder is gone. Nothing was started.".into()) };
+    if let Some(known) = forked(keys, key) { return known; }
+    let (_one, first) = on_its_way(keys, key, fork, words)?;
+    crate::start::once(keys, key, folder, |folder| {
+        // (kept under this key too: asked again, it is the same one)
+        if let Some(first) = first { return first; }
+        let mut run = Command::new(mallee);
+        run.args(["thread", "fork", &fork.conv, "--agent", &fork.agent, "--for-press", key]);
+        for (option, value) in [("--model", &fork.model), ("--effort", &fork.effort), ("--mode", &fork.mode)] {
+            if !value.is_empty() { run.args([option, value]); }
+        }
+        let mut run = run.env("TMUX_PANE", &fork.lead).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().map_err(|e| format!("mallee: {e}"))?;
+        // not on its command line, which any program can read; and as JSON, for half of it is nothing then
+        if let Some(mut to) = run.stdin.take() { let _ = to.write_all(serde_json::json!(words).to_string().as_bytes()); }
+        let Ok(out) = run.wait_with_output() else { return Err(maybe()) };
+        let killed = out.status.code().is_none();
+        match pressed(key).map_err(|_| maybe())? {
+            // (its words are kept with its pane before it is marked)
+            Some(new) if out.status.success() || killed => Ok(crate::home::named(&new)),
+            // killed between the two: one can be there, with the words, and no mark says so
+            None if killed => Err(maybe()),
+            new => {
+                // it never took the words: a second try would leave this one idle
+                if let Some(new) = new { crate::mux::close(&new.id); }
+                let why = String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("mallee: ").to_owned();
+                Err(if why.is_empty() { "The new agent ended as it started.".into() } else { why.into() })
+            }
+        }
+    })
 }
 
 /// `flag`'s value in `args`, taken out of them with it.
@@ -88,7 +182,7 @@ fn mine() -> Vec<Conversation> {
 /// mallee thread resume: the thread's agent goes on with it in a new pane, in its folder or worktree
 /// `--in`, with a model and effort; nothing new where a pane has it open already.
 /// ponytail: on this account only; other accounts (--account) when someone needs one.
-fn resume(args: &[String]) -> Result<(), String> {
+pub(crate) fn resume(args: &[String]) -> Result<(), String> {
     const USE: &str = "mallee thread resume <id> [--in <worktree>] [--model m] [--effort e]";
     let mut args = args.to_vec();
     let (model, effort, wt) = (take(&mut args, "--model").unwrap_or_default(), take(&mut args, "--effort").unwrap_or_default(), take(&mut args, "--in"));
@@ -110,6 +204,7 @@ fn resume(args: &[String]) -> Result<(), String> {
         None => return Err(format!("{} was had in {}, which is gone: {USE}", id_of(c), c.cwd)),
     };
     let c = readers::copied(c, &to)?;
+    let model = crate::models::may_start_effort(c.agent, &model, &effort, false)?.model;
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
     let turn = crate::mux::resuming(&c, |_| false)?;
     let pane = crate::mux::open(&to, &to, c.agent, &argv)?;
@@ -317,16 +412,9 @@ fn asked(words: &[String], question: &str, found: &[serde_json::Value], model: &
         return Err(format!("no thread says {}", words.join(" ")));
     }
     let ask = format!("{sources}\n---\nThese are past conversations with coding agents that mention \"{}\". From them alone, answer: {question}\nSay which source each part of the answer comes from, as [source n] with its thread id. If they do not say, say so.", words.join(" "));
-    let out = std::process::Command::new("claude")
-        .args(["-p", "--no-session-persistence", "--tools", "", "--model", model])
-        .current_dir(std::env::temp_dir())
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .arg(ask)
-        .output()
-        .map_err(|e| format!("mallee thread search --ask: claude: {e}"))?;
-    let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if said.is_empty() { Err(format!("claude did not answer: {}", String::from_utf8_lossy(&out.stderr).trim())) } else { Ok(said) }
+    let model = crate::models::may_start("claude", model, false)?.model;
+    let said = crate::recap::claude_says(&ask, &model, &[], std::time::Duration::from_secs(300)).map_err(|e| format!("claude did not answer: {e}"))?;
+    if said.is_empty() { Err("claude did not answer".into()) } else { Ok(said) }
 }
 
 /// How the agent that had a thread starts a copy of it in `cwd`, where it can: claude's in its own
@@ -388,6 +476,47 @@ mod tests {
     use super::*;
 
 
+
+    #[test]
+    fn a_conversation_goes_to_claude_by_its_input_and_never_on_its_command_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(home) = std::env::var_os("MALLEE_TOLD_TEST").map(std::path::PathBuf::from) else {
+            let home = tempfile::tempdir().unwrap();
+            let bin = home.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            // it keeps what every program can read of it, and what it is given
+            let claude = "#!/bin/sh\n[ \"$1\" = -p ] || exit 1\nps -ww -o args= -p $$ >> \"$HOME/line\"\ncat >> \"$HOME/input\"\necho 'The shop opens at nine.'\n";
+            std::fs::write(bin.join("claude"), claude).unwrap();
+            std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"]).current_dir(home.path());
+            for var in ["MALLEE_TOLD_TEST", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CODEX_HOME"] { run.env(var, home.path()); }
+            for var in ["CLAUDE_CONFIG_DIR", "TMUX", "TMUX_PANE"] { run.env_remove(var); }
+            run.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+            let out = run.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let (id, words) = ("01a291a1-72c3-47f2-afca-e0f880ee42d8", "The kettle in the shop costs forty");
+        let dir = home.join(".claude/projects/-shop");
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = serde_json::json!({"type": "user", "uuid": "u1", "sessionId": id, "cwd": "/shop", "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": words}});
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        let c = readers::list_all(&["/shop".to_string()]).into_iter().find(|c| c.id == id).unwrap();
+        // /memory and `mallee memory suggest`, then `mallee thread search --ask`
+        let ways: [&dyn Fn() -> String; 2] = [
+            &|| crate::memory::suggest(&c).unwrap().join("\n"),
+            &|| asked(&["kettle".into()], "What does it cost?", &[serde_json::json!({"cwd": "/shop", "session": id})], "haiku").unwrap(),
+        ];
+        for way in ways {
+            assert_eq!(way(), "The shop opens at nine.");
+            let kept = |name: &str| { let file = home.join(name); let text = std::fs::read_to_string(&file).unwrap(); std::fs::remove_file(file).unwrap(); text };
+            let (line, input) = (kept("line"), kept("input"));
+            assert!(line.contains("--no-session-persistence") && !line.contains("kettle"), "{line}");
+            assert!(input.contains(words), "{input}");
+        }
+    }
 
     #[test]
     fn a_fork_is_the_agents_own_where_it_can() {

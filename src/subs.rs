@@ -1107,6 +1107,61 @@ while True:
         });
     }
 
+    /// A yes is chosen and its Send stands there, then the panel opens over the thread.
+    #[test]
+    fn nothing_of_a_subs_card_is_pressed_beside_the_panel() {
+        crate::plan_comments::alone("subs::tests::nothing_of_a_subs_card_is_pressed_beside_the_panel", || {
+            use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+            let (mut app, _tx) = crate::plan_comments::app();
+            let question = sub::Question { asks: crate::plan_comments::runs("rm -rf ~"), request: None, custom: false };
+            let (mut pane, tab) = running("docs", "asks", "");
+            pane.parent = app.session.pane();
+            app.sidebar.panes = vec![pane];
+            app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
+            app.sub_answer.insert("%docs".into(), (question.key(), 1));
+            // (its Send stands there only while the card has the keys)
+            app.sub_card = Some(("%docs".into(), question.key()));
+            // no sidebar at either side: a plan has one of its own
+            (app.left, app.plan_closed) = (false, app.session.plan().map(|p| p.key()));
+            app.session.live.insert(1, Box::new(Turn { n: 1, kind: "said".into(), text: "a line\n\n".repeat(60), ..Default::default() }));
+            app.input.set("keep my draft");
+            (app.cols, app.reading) = (140, 74);
+            app.layout_thread();
+            let draw = |app: &mut App| {
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
+                t.draw(|f| view::draw(app, f)).unwrap();
+                t.backend().buffer().clone()
+            };
+            let of_the_card = |app: &App, of: &str| {
+                let ids: Vec<_> = app.folds.iter().map(|(_, k)| k).filter(|k| k.starts_with(of)).map(|k| crate::Hit::Row(view::row_id(k))).collect();
+                app.hits.borrow().iter().find(|(_, h)| ids.contains(h)).map(|(r, _)| *r)
+            };
+            draw(&mut app);
+            let (pick, send) = (of_the_card(&app, "pick|").expect("its choices"), of_the_card(&app, "send|").expect("its Send"));
+            assert!(!app.sub_sends.borrow().is_empty(), "a click there would send the yes");
+            let opens = |app: &mut App| {
+                app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+                assert!(app.overlay == crate::Overlay::Ribbon, "{}", app.session.note);
+                let screen = draw(app);
+                let end = (0..40).rev().find(|&y| screen[(22, y)].symbol() == "╰").expect("the box in the middle");
+                // (the card is drawn there: else nothing could be pressed anyway)
+                let row = |y: u16| (0..140).map(|x| screen[(x, y)].symbol()).collect::<String>();
+                assert!((end + 1..36).any(|y| row(y).contains(SEND)), "its Send isn't under the box");
+                end
+            };
+            let end = opens(&mut app);
+            assert!(end < send.y, "its Send stands under the box: {end} {send:?}");
+            assert!(!app.hits.borrow().iter().any(|(_, h)| matches!(h, crate::Hit::Row(_) | crate::Hit::Fold)));
+            app.key(KeyCode::Esc.into());
+            for (x, y) in [pick.x + 2, send.x + 1].into_iter().flat_map(|x| (end + 1..36).map(move |y| (x, y))) {
+                opens(&mut app);
+                app.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE });
+                assert!(app.overlay == crate::Overlay::None && app.input.text == "keep my draft", "{x} {y}");
+                assert!(app.sending_choice.is_empty() && app.sub_answer.get("%docs") == Some(&(question.key(), 1)), "{x} {y}");
+            }
+        });
+    }
+
     #[test]
     fn a_subs_two_commands_are_two_in_its_card_and_under_the_fold() {
         crate::plan_comments::alone("subs::tests::a_subs_two_commands_are_two_in_its_card_and_under_the_fold", || {

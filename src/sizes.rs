@@ -193,6 +193,20 @@ fn what(app: &App, x: u16, y: u16) -> Option<super::Hit> {
     app.hits.borrow().iter().rev().find(|(r, _)| r.contains((x, y).into())).map(|(_, h)| *h)
 }
 
+#[test]
+fn a_limit_is_said_by_the_card_also_while_something_runs_in_the_background() {
+    for (says, background, note) in [("limit reached: goes on 16:59", 1, ""), ("limit reached, end not known", 0, "Copied"), (mallee::acts::OVER, 0, "one\ntwo")] {
+        let mut app = app("thread");
+        let epoch = app.session.target().epoch;
+        app.session.take(mallee::session::Msg::Refused(epoch, Some((9, says.into()))));
+        app.session.state.background = background;
+        app.session.note = note.into();
+        let screen = drawn(&mut app, 120, 30);
+        let lines: Vec<String> = (0..30).map(|y| (0..120).map(|x| screen[(x, y)].symbol()).collect()).collect();
+        assert!(lines.iter().skip(1).any(|l| l.contains(says) && (background == 0 || l.contains("1 still running"))), "{lines:#?}");
+    }
+}
+
 /// The wheel over the thread the sidebar covers moves nothing; a click anywhere beside the sidebar goes back.
 #[test]
 fn two_texts_never_share_a_place_on_the_top_line() {

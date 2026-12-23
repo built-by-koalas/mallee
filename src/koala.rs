@@ -454,7 +454,7 @@ pub(crate) fn snapshot(root: &str) -> Value {
             if c.agent == "claude" { readers::claude::refresh(&mut c); }
             title = self::title(&c.asked);
             last = short(&c.said);
-            if !c.model.is_empty() { model = c.model; }
+            if !c.model.is_empty() && !p.marks_after(c.model_at) { model = c.model; }
         }
         let waiting = detail.sign_in || detail.asks.is_some() || (p.state == "asks" && !session::asks_but_works(&p.agent, &screen));
         // on one row, and seen to be cut

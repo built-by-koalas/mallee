@@ -295,9 +295,9 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
             continue;
         }
         let Some(file) = transcript(&id) else { continue };
-        let Some((asked, said, turns, model)) = file_head(&file, line) else { continue };
+        let Some((asked, said, turns, model, model_at)) = file_head(&file, line) else { continue };
         let asked = super::named(&title, asked);
-        out.push(Conversation { agent: "agy", id, active: mtime(&file), file, cwd, asked, said, turns, model, ..Default::default() });
+        out.push(Conversation { agent: "agy", id, active: mtime(&file), file, cwd, asked, said, turns, model, model_at, ..Default::default() });
     }
     super::save_kept();
     out
@@ -307,8 +307,8 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
 pub fn pending(id: &str) -> Option<Conversation> {
     if id.is_empty() || id.contains(['/', '.']) || folders().contains_key(id) { return None; }
     let file = transcript(id)?;
-    let (asked, said, turns, model) = file_head(&file, line).unwrap_or_default();
-    Some(Conversation { agent: "agy", id: id.into(), active: mtime(&file), file, asked, said, turns, model, ..Default::default() })
+    let (asked, said, turns, model, model_at) = file_head(&file, line).unwrap_or_default();
+    Some(Conversation { agent: "agy", id: id.into(), active: mtime(&file), file, asked, said, turns, model, model_at, ..Default::default() })
 }
 
 /// The call a conversation waits on, and its place in it: the only one of the last step written, with no word
@@ -455,9 +455,9 @@ mod tests {
     fn listing_uses_the_latest_model_without_keeping_the_transcript() {
         let file = std::env::temp_dir().join(format!("mallee-agy-{}.jsonl", std::process::id()));
         let ask = json!({"type":"USER_INPUT","source":"USER_EXPLICIT","content":"fix it"});
-        let reply = json!({"type":"PLANNER_RESPONSE","model":"fast","output_tokens":2,"content":"done"});
+        let reply = json!({"type":"PLANNER_RESPONSE","model":"fast","output_tokens":2,"created_at":"1970-01-01T00:02:00Z","content":"done"});
         std::fs::write(&file, format!("{ask}\n{reply}\n")).unwrap();
-        assert_eq!(file_head(&file, line), Some(("fix it".into(), "done".into(), 1, "fast".into())));
+        assert_eq!(file_head(&file, line), Some(("fix it".into(), "done".into(), 1, "fast".into(), 120)));
         assert!(!crate::TAILS.lock().unwrap().as_ref().is_some_and(|tails| tails.contains_key(&file)));
         std::fs::remove_file(file).unwrap();
     }
