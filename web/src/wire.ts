@@ -345,6 +345,8 @@ export interface Sent {
   age?: number;
   /** a "Go on", with the `goes_on` it was sent with: nobody wrote these words. Missing too on one that mallee kept before it noted this */
   from?: string;
+  /** the model they were to wake their agent on: to be sent with them again */
+  with?: Choice;
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
@@ -371,9 +373,11 @@ export interface Calls {
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
    *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
    *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
+   *  `with`: without `target` alone: the same agent is started on this model for these words, and `from` is what the state said
+   *  as it was chosen. Is that another by now, or runs its agent by now: `gone`, and nothing was sent.
    *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`

@@ -1650,6 +1650,8 @@ pub struct Session {
     pub(crate) hand_began: Option<u128>,
     /// the waiting switch this session was made to carry out, "" for every other one (`switching::Job`)
     pub(crate) made_for: String,
+    /// model and effort for the agent of the conversation taken up next, and for no agent that runs already
+    pub(crate) wakes_on: Option<(String, String)>,
     /// the switch that waits, goes on or failed there, by whichever mallee it was chosen
     pub switch: Option<crate::switching::Switch>,
     /// after a switch that was cut off: its id and the two agents, for a person to choose (`switching::keep`)
@@ -1875,6 +1877,8 @@ impl Session {
             return self.note = "The active agent is ambiguous or changed. Select the live thread again.".into();
         }
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
+        // (started from elsewhere since: what was said is for the chosen model, not for whatever that one is on)
+        if self.wakes_on.is_some() && runs { return self.note = "Its agent runs by now. Look at its model, then send this again.".into(); }
         // said before the thread on screen is cleared for it
         if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
         if runs && (selected.is_empty() || self.phone_lease.is_none()) {
@@ -1902,9 +1906,11 @@ impl Session {
             return self.found(h);
         }
         self.note = format!("taking it up with {}…", h.agent);
-        let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
+        let (model, effort) = self.wakes_on.take().unwrap_or_default();
+        let argv = agents::argv(&h.agent, &model, &effort, &readers::resume(&h.conv));
+        let model = if model.is_empty() { h.model.clone() } else { model };
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
-        self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
+        self.starting = Some(Starting { agent: h.agent.clone(), model, effort, words: None, replaces: None, conv: Some(h.conv.clone()) });
         launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, false, Some((turn, h.conv.id)), false, String::new());
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
@@ -2516,6 +2522,7 @@ impl Session {
             hand_was: None,
             hand_began: None,
             made_for: String::new(),
+            wakes_on: None,
             switch: None,
             cut: None,
             replaced: None,
@@ -3672,7 +3679,7 @@ impl Session {
     }
 
     /// The agent goes on with this model now, and this effort if one was named.
-    fn is_on(&mut self, model: String, effort: Option<String>) {
+    pub(crate) fn is_on(&mut self, model: String, effort: Option<String>) {
         self.note = format!("{} is on {model}{}", self.runs(), effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
         self.model_chosen = now();
         if let Some(effort) = effort { *self.runs_on().1 = effort; }

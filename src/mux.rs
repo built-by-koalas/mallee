@@ -2130,7 +2130,7 @@ while True:
             std::fs::create_dir_all(&bin).unwrap();
             let program = bin.join("opencode");
             let screen = "Done.\n  ┃\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀";
-            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"x$MALLEE_KOALA_PROJECT\" >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
+            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"$*\" >> '{here}/argv'\necho \"x$MALLEE_KOALA_PROJECT\" >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "opencode", id: id.into(), cwd: folder.into(), ..Default::default() });
             let put = |pane: &str, id: &str, at| switching::write(pane, Some(&Switch {
@@ -2230,6 +2230,21 @@ while True:
             late.take(told);
             let late = (by_channel, late.switch.is_none(), late.pane(), late.note.clone());
             tag(&new[0], "follower", &std::process::id().to_string());
+            // a thread at rest is woken on the model chosen with the words, but an agent that runs isn't told them for that
+            let chosen = |id: &str| {
+                let mut s = shows("");
+                let conv = Conversation { agent: "opencode", id: id.into(), cwd: here.clone(), file: std::path::Path::new(&here).join(id), ..Default::default() };
+                s.wakes_on = Some(("three".into(), String::new()));
+                s.take_up(crate::session::head(conv, &[]), false);
+                s
+            };
+            let runs_there = { let s = chosen("ses_1"); (s.starting.is_none(), s.note) };
+            let (had, there) = (starts(), all_panes().into_iter().map(|p| p.id).collect::<Vec<_>>());
+            let woken = chosen("ses_9");
+            let _ = woken.rx.recv_timeout(std::time::Duration::from_secs(10));
+            for _ in 0..250 { if starts() > had { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+            for p in all_panes().iter().filter(|p| !there.contains(&p.id)) { close(&p.id); }
+            let woken = (woken.note.clone(), std::fs::read_to_string(std::path::Path::new(&here).join("argv")).unwrap().lines().last().is_some_and(|l| l.contains("three") && l.contains("ses_9")));
             // whoever carried it out ended in the middle: both live, and nothing is closed however often it is looked at
             let cut = |n: u32| {
                 let (left, half) = (shown(&format!("left{n}"), "opencode", screen), shown(&format!("half{n}"), "opencode", screen));
@@ -2351,6 +2366,8 @@ while True:
             assert_eq!(window, (true, false, 1));
             assert_eq!(queued, [true, true, false, false, false]);
             assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
+            assert_eq!(runs_there, (true, "Its agent runs by now. Look at its model, then send this again.".to_string()));
+            assert_eq!(woken, ("taking it up with opencode…".to_string(), true));
             assert_eq!(names, ["opencode", "claude", "sonnet", "two"]);
             assert_eq!(late, (true, true, String::new(), "It goes on in another window of mallee.".to_string()));
             assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
@@ -2359,7 +2376,7 @@ while True:
             assert_eq!(blank, (true, true, true, false));
             assert_eq!(kept_new, (false, true, Some(At::Done), [true; 3], true));
             assert_eq!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
-            assert_eq!(ends, 1, "nothing was started for any of it");
+            assert_eq!(ends, 2, "the thread that was woken, and nothing for any of the rest");
             assert_eq!(free, 50);
             assert_eq!(goes_back, (true, false, String::new(), 1));
             assert!(matches!(far, Some(crate::session::NotSwitched::Unsupported(_))), "{far:?}");

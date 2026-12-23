@@ -68,7 +68,14 @@ struct Sent {
     /// the same words before these may have arrived: so it is never said that they didn't
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     again: bool,
+    /// the model they were to wake their agent on: tried again, they go with it, or not at all
+    #[serde(skip_serializing_if = "Option::is_none")]
+    with: Option<Choice>,
 }
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Choice { agent: String, model: String, effort: String }
 
 impl Sent {
     fn unsure(&self) -> bool { self.through.is_none() && self.failed.is_none() }
@@ -264,7 +271,8 @@ impl Words {
             let done = |s: &Sent| has(&p["done"], &s.key);
             let again = k.sent.iter().any(|s| done(s) && (s.unsure() || s.again));
             k.sent.retain(|s| !done(s));
-            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), from: p["goes_on"].as_str().map(Into::into), again, left: crate::acts::before_now(p["again"].as_u64().unwrap_or(0)), ..Default::default() });
+            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), from: p["goes_on"].as_str().map(Into::into), again, left: crate::acts::before_now(p["again"].as_u64().unwrap_or(0)),
+                with: p.get("with").and_then(|c| Choice::deserialize(c).ok()), ..Default::default() });
             if !self.older(stream, now, p) {
                 match p["draft"].as_str() {
                     Some(draft) => k.left_with(text, draft, &p["over"]),

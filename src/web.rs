@@ -338,6 +338,8 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         "home" | "places" => json!({}),
         "say" => {
             let mut say = json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true});
+            // (for a thread at rest: the model its agent is started with, and what the window showed as it was chosen)
+            for k in ["from", "with"] { if let Some(c) = p.get(k).filter(|c| !c.is_null()) { say[k] = json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]}); } }
             for k in ["goes_on", "again"] { if let Some(v) = p.get(k) { say[k] = v.clone(); } }
             say
         }
@@ -1496,6 +1498,8 @@ mod tests {
         let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "box"});
         assert_eq!(passed("say", &all).unwrap(), json!({"thread": "claude:c1", "target": target, "text": "Hello", "steer": false}));
         assert_eq!(passed("say", &json!({"goes_on": "t3"})).unwrap()["goes_on"], "t3");
+        let with = json!({"agent": "claude", "model": "opus", "effort": ""});
+        assert_eq!(passed("say", &json!({"with": {"agent": "claude", "model": "opus", "effort": "", "argv": 1}})).unwrap()["with"], with);
         assert_eq!(passed("say", &json!({"again": 5})).unwrap()["again"], 5);
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
