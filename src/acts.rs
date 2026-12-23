@@ -270,10 +270,11 @@ pub fn passes(why: &str) -> bool { [BUSY, JUST, switching::FIRST, switching::GOI
 /// At work by its hook or by its screen. `p` as it was listed just now.
 pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
 
-pub(crate) fn draws_work(p: &mux::Pane) -> bool {
-    let screen = mux::capture(&p.id);
+pub(crate) fn draws_work(p: &mux::Pane) -> bool { shows_work(&p.agent, &mux::capture(&p.id)) }
+
+fn shows_work(agent: &str, screen: &str) -> bool {
     // (stopped, the call it stopped at still stands above, as if it did that)
-    !crate::session::stopped_short(&p.agent, &screen) && crate::session::detail_of(&p.agent, &screen).working
+    !crate::session::stopped_short(agent, screen) && (crate::session::detail_of(agent, screen).working || agent == "pi" && crate::koala::pi_works(screen))
 }
 
 /// Words in the agent's box can be a message that was sent this moment, not drawn away yet.
@@ -571,6 +572,14 @@ pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pi without mallee's hooks says no state: a switch or a message that waits would go into its turn.
+    #[test]
+    fn a_pi_without_hooks_works_while_its_spinner_turns() {
+        let screen = |over: &str| format!("> Fix it\n\n{over}\n────────\n \n────────\n0.0%/1.0M (auto)   gemini-4-neon • xhigh");
+        assert!(shows_work("pi", &screen("⠹ Working...")));
+        assert!(!shows_work("pi", &screen("Done.")) && !shows_work("claude", &screen("⠹ Working...")));
+    }
 
     #[test]
     fn a_stop_is_for_the_turn_it_was_pressed_for() {

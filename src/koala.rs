@@ -30,9 +30,9 @@ pub(crate) fn there_unsaid(t: &session::Target) -> Option<bool> {
 }
 
 /// pi's spinner over its box: "⠹ Working ~s".
-// ponytail: read for that sentence alone. In `live::working` it would tell the list and the Inbox too that a pi without hooks
+// ponytail: read for that sentence, and before anything is typed or stopped there (`acts::draws_work`). In `live::working` it would tell the list and the Inbox too that a pi without hooks
 // works and is done: more than a sentence, and the notes say that they don't
-fn pi_works(screen: &str) -> bool {
+pub(crate) fn pi_works(screen: &str) -> bool {
     let lines: Vec<_> = screen.lines().collect();
     let over = crate::tmux::editor("pi", &lines).map_or(0, |r| r.start.saturating_sub(1));
     lines[..over].iter().rev().map(|l| l.trim()).find(|l| !l.is_empty())
