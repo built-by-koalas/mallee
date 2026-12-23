@@ -560,11 +560,10 @@ fn read_on(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
             if file.written == s.written { return Ok(()); }
             let id = s.path.to_string_lossy();
             let Some(session) = crate::opencode::counted().into_iter().find(|c| c.id == id) else { return Ok(()) };
-            let Some(turns) = crate::opencode::given(&session.id) else { return Err(std::io::ErrorKind::InvalidData.into()) };
+            let Some(requests) = crate::opencode::given(&session.id) else { return Err(std::io::ErrorKind::InvalidData.into()) };
             let of = hash(&session.id);
-            let new = turns.into_iter().filter_map(|t| {
-                let u = t.usage?;
-                Some(Reply { id: hash(&u.message), at: seconds(&t.at)?, thread: of, model: u.model, input: u.input, cache_read: u.cache_read, write_short: u.cache_write, output: u.out, usd: (u.cost > 0.0).then_some(u.cost), ..Default::default() })
+            let new = requests.into_iter().map(|(at, u)| {
+                Reply { id: hash(&u.message), at, thread: of, model: u.model, input: u.input, cache_read: u.cache_read, write_short: u.cache_write, output: u.out, usd: (u.cost > 0.0).then_some(u.cost), ..Default::default() }
             }).collect();
             let next = File { agent: s.agent.into(), written: s.written, thread: session.id, parent: session.parent, cwd: session.cwd, began: (session.created, 0), ..Default::default() };
             keep(new, &next)?;
@@ -694,14 +693,20 @@ fn claude(line: &[u8], of: u64) -> Option<Reply> {
 
 fn pi(line: &[u8], of: u64) -> Option<Reply> {
     let e: Value = serde_json::from_slice(line).ok()?;
-    let (m, at) = (&e["message"], e["timestamp"].as_str()?);
+    // (summing up, or keeping a cache warm, is no message: its tokens stand in the entry itself)
+    let (m, at) = (if e["message"].is_object() { &e["message"] } else { &e }, e["timestamp"].as_str()?);
     let u = &m["usage"];
     let n = |k: &str| u[k].as_u64().unwrap_or(0);
-    let model = m["model"].as_str().unwrap_or("");
+    let asked = m["model"].as_str().unwrap_or("");
+    // the one that answered, where a router chose it; the same one with its day behind it is the one asked for
+    let dated = |r: &str| r.strip_prefix(asked).is_some_and(|d| d.is_empty() || (d.starts_with("-20") && d.bytes().all(|b| b == b'-' || b.is_ascii_digit())));
+    let model = m["responseModel"].as_str().filter(|r| !r.is_empty() && !dated(r)).unwrap_or(asked);
     let model = match m["provider"].as_str() { Some(p) if !p.is_empty() && !model.is_empty() && !model.contains('/') => format!("{p}/{model}"), _ => model.into() };
+    // cacheWrite is all that went into the cache, for an hour too
+    let write_long = n("cacheWrite1h").min(n("cacheWrite"));
     // a cost of 0 is one it doesn't know
     Some(Reply {
-        id: hash(&format!("{} {at}", e["id"].as_str()?)), at: seconds(at)?, thread: of, model, input: n("input"), cache_read: n("cacheRead"), write_short: n("cacheWrite"), output: n("output"),
+        id: hash(&format!("{} {at}", e["id"].as_str()?)), at: seconds(at)?, thread: of, model, input: n("input"), cache_read: n("cacheRead"), write_short: n("cacheWrite") - write_long, write_long, output: n("output"),
         usd: u["cost"]["total"].as_f64().filter(|c| *c > 0.0), ..Default::default()
     })
 }
@@ -937,6 +942,30 @@ mod tests {
         let u = h.used(&[("pi", "s/1_x.jsonl")], 1, &[By::Agent, By::Model], 0);
         assert_eq!((u[0].at_api_rates, u[0].no_price_for.clone()), (None, vec!["local/fast".to_string()]));
         assert_eq!((u[0].model.as_deref(), u[0].replies, u[0].cost.clone()), (Some("local/fast"), 2, Some(Cost { usd: 0.25, from: "pi".into(), replies: 1 })));
+    }
+
+    #[test]
+    fn pi_counts_what_is_no_message_too_by_the_model_that_answered() {
+        let h = Home::new("pi");
+        let used = |out: u64| json!({"input": 10, "cacheRead": 4, "cacheWrite": 7, "cacheWrite1h": 5, "output": out, "reasoning": 1});
+        let entry = |id: &str, kind: &str, more: Value| {
+            let mut e = json!({"type": kind, "id": id, "timestamp": rfc3339(NOW - 50)});
+            e.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            e
+        };
+        let reply = |id: &str, answered: &str| entry(id, "message", json!({"message": {"role": "assistant", "provider": "shop", "model": "sol", "responseModel": answered, "usage": used(2)}}));
+        let all = [reply("a", "sol-2026-08-07"), reply("b", "garden/luna"), entry("c", "message", json!({"message": {"role": "toolResult", "usage": used(3)}})), entry("d", "compaction", json!({"usage": used(4)})),
+            entry("e", "branch_summary", json!({"usage": used(5)})), entry("f", "usage", json!({"kind": "cache_warm", "provider": "shop", "model": "sol", "usage": used(6)})), entry("g", "compaction", json!({}))];
+        let head = |id: &str| json!({"type": "session", "id": id, "timestamp": rfc3339(NOW - 60), "cwd": "/src/shop"});
+        h.add("s/1_x.jsonl", &[&[head("x")], &all[..]].concat());
+        // a fork has the same entries
+        h.add("s/2_y.jsonl", &[&[head("y")], &all[..]].concat());
+        let mut u = h.used(&[("pi", "s/1_x.jsonl"), ("pi", "s/2_y.jsonl")], 1, &[By::Model], 0);
+        u.sort_by(|a, b| a.model.cmp(&b.model));
+        assert_eq!(u.iter().map(|u| (u.model.as_deref(), u.replies, u.input, u.cache_write, u.output)).collect::<Vec<_>>(),
+            [(None, 3, 30, 21, 12), (Some("garden/luna"), 1, 10, 7, 2), (Some("shop/sol"), 2, 20, 14, 8)]);
+        let one = super::pi(all[0].to_string().as_bytes(), 1).unwrap();
+        assert_eq!((one.write_short, one.write_long), (2, 5));
     }
 
     #[test]
