@@ -864,7 +864,14 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
     }
     let hint = rests("? for shortcuts").replace("❯ ", "❯\u{a0}Try \"fix it\"");
     assert_eq!(mode_said("claude", &hint).as_deref(), Some("manual"));
-    for screen in ["", &asks, &rests(""), &rests("garden main"), &rests("-- INSERT -- ⏵⏵ au"), &rests("? for shortcuts").replace("❯ ", "❯ And the f"), "? for shortcuts\n❯ \n", " Some new question of claude's\n   Yes, to everything (shift+tab)\n"] {
+    // the words of that foot in a reply, or the whole box higher up, are none
+    let unknown = " Some new question of claude's\n   Yes, to everything (shift+tab)\n";
+    for question in [&asks, unknown] {
+        for above in ["⏺ Press ? for shortcuts\n".to_string(), "⏺ It says\n  ? for shortcuts\n".into(), rests("? for shortcuts")] {
+            assert_eq!(mode_said("claude", &format!("{above}{question}")), None, "{above}{question}");
+        }
+    }
+    for screen in ["", &asks, unknown, &rests(""), &rests("garden main"), &rests("-- INSERT -- ⏵⏵ au"), &rests("? for shortcuts").replace("❯ ", "❯ And the f"), "? for shortcuts\n❯ \n"] {
         assert_eq!(mode_said("claude", screen), None, "{screen}");
     }
 }
