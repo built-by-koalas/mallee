@@ -33,7 +33,7 @@ export function joinList(items: readonly string[]): string {
 export interface StartSummary {
   kind: "loading" | "noagent" | "signin" | "ready";
   readyAgents: Agent[];
-  /** When `kind === "signin"`, the installed agent to help sign into first. */
+  /** Where nobody surely signed in to any: the installed agent to help sign into first. */
   signInAgent?: Agent;
 }
 
@@ -48,21 +48,27 @@ export function summarizeStart(agents: readonly Agent[] | undefined): StartSumma
   }
   // Unknown sign-in stays usable so we never block someone needlessly (e.g. claude on Mac).
   const ready = installed.filter((a) => a.signed_in !== false);
-  if (ready.length === 0) {
-    const signInAgent = installed.find((a) => a.name === "claude") ?? installed[0];
-    return {
-      kind: "signin",
-      readyAgents: [],
-      ...(signInAgent !== undefined && { signInAgent }),
-    };
-  }
-  return { kind: "ready", readyAgents: ready };
+  if (ready.some((a) => a.signed_in)) return { kind: "ready", readyAgents: ready };
+  const signInAgent = installed.find((a) => a.name === "claude") ?? installed[0];
+  return { kind: ready.length === 0 ? "signin" : "ready", readyAgents: ready.length === 0 ? [] : installed, ...(signInAgent !== undefined && { signInAgent }) };
 }
 
 export function formatReadyHeading(ready: readonly Agent[]): string {
   if (ready.length === 0) return "";
-  const names = joinList(ready.map((a) => a.name));
-  return `${names} ${ready.length === 1 ? "is" : "are"} ready`;
+  // (ready is said only of those somebody surely signed in to)
+  const sure = ready.filter((a) => a.signed_in);
+  const some = sure.length > 0 ? sure : ready;
+  return `${joinList(some.map((a) => a.name))} ${some.length === 1 ? "is" : "are"} ${sure.length > 0 ? "ready" : "on this computer"}`;
+}
+
+/** Of those where it isn't known whether somebody signed in. Undefined: there is none. */
+export function unsureLine(ready: readonly Agent[]): string | undefined {
+  const unsure = ready.filter((a) => !a.signed_in);
+  if (unsure.length === 0) return undefined;
+  const one = unsure.length === 1;
+  const too = unsure.length < ready.length ? `${joinList(unsure.map((a) => a.name))} ${one ? "is" : "are"} on this computer too. ` : "";
+  // (the steps stand below where nobody surely signed in to any)
+  return `${too}If ${one ? "it" : "one of them"} asks you to sign in, do that in its own terminal${too === "" ? ":" : "."}`;
 }
 
 /** Agents to list when none are installed. */

@@ -97,7 +97,7 @@ struct Stream {
     thread: Mutex<Option<String>>,
     /// what that asks, as the window was told it last
     asks: Mutex<Value>,
-    /// the agents, as its child told them last
+    /// the agents' line, as the window was told it last
     agents: Mutex<Value>,
     /// the tab it is of, which keeps its name over a reload
     tab: String,
@@ -731,7 +731,7 @@ impl Server {
                 self.gone(&name, &stream);
             });
             let mut looked = Instant::now();
-            let mut was = here(&stream.agents.lock().unwrap());
+            let mut seen = Default::default();
             let write = |line: &str| (&socket).write_all(format!("{line}\n").as_bytes()).is_ok();
             loop {
                 let ok = match lines.recv_timeout(STILL) {
@@ -755,13 +755,7 @@ impl Server {
                 // one was installed since, signed in or out
                 if looked.elapsed() < LOOK { continue; }
                 looked = Instant::now();
-                let agents = stream.agents.lock().unwrap().clone();
-                let now = here(&agents);
-                if was.len() == now.len() && was != now {
-                    if was.iter().zip(&now).any(|(was, now)| was.0 != now.0) { stream.tell(&json!({"id": 0, "method": "look"})); }
-                    if !write(&signed(&agents).to_string()) { break; }
-                }
-                was = now;
+                if stream.looks(&mut seen).is_some_and(|line| !write(&line)) { break; }
             }
             drop(lines);
             self.gone(&name, &stream);
@@ -789,31 +783,64 @@ fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
     Ok((child, Arc::new(stream)))
 }
 
-/// Whether someone signed in to this agent here. None: not known, as where a Mac's keychain has it.
+/// Whether someone signed in to this agent here. None: not known, as where a Mac's keychain has it, or a key may do as well.
 fn signed_in(agent: &str) -> Option<bool> {
     use crate::accounts::{LoggedIn, builtin, home_of, logged_in};
     let kind = builtin().into_iter().find(|k| k.agent == agent)?;
-    match logged_in(&kind, home_of(&kind, "").as_deref()) {
+    let dir = home_of(&kind, "")?;
+    match logged_in(&kind, Some(&dir)) {
         LoggedIn::Yes => Some(true),
-        LoggedIn::No => Some(false),
-        LoggedIn::Unknown => None,
+        LoggedIn::No if !may_have_a_key(agent, &dir, std::env::vars_os().map(|(name, _)| name)) => Some(false),
+        LoggedIn::No | LoggedIn::Unknown => None,
     }
 }
 
-/// The agents' line, each with whether someone signed in to it.
-fn signed(line: &Value) -> Value {
-    let mut line = line.clone();
-    for a in line["agents"].as_array_mut().into_iter().flatten() {
-        if let Some(yes) = a["name"].as_str().and_then(signed_in) { a["signed_in"] = json!(yes); }
+/// Where claude is set up for everybody on a computer, on Linux and on a Mac.
+const MANAGED: [&str; 2] = ["/etc/claude-code", "/Library/Application Support/ClaudeCode"];
+
+/// Whether an agent nobody signed in to may work all the same, by a key or a cloud's account. Of claude alone it can be ruled
+/// out: pi takes a key from dozens of variables and from files, and what the others take isn't known here.
+/// Only whether there is one: no key is looked at. `names`: of the variables that are set.
+fn may_have_a_key(agent: &str, dir: &std::path::Path, mut names: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    if agent != "claude" { return true; }
+    // (its model's or address' variable too: whoever set that has a way in)
+    let gives = |name: &str| ["ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH_", "CLAUDE_CODE_API_KEY"].iter().any(|start| name.starts_with(start));
+    if names.any(|name| gives(&name.to_string_lossy())) { return true; }
+    // it keeps a key in .claude.json, beside its folder or in it, which it writes as it first runs: not read, so once it ran
+    // nobody knows. Nor what is managed for this computer
+    let there = |file: std::path::PathBuf| !matches!(file.try_exists(), Ok(false));
+    if [dir.join(".claude.json"), dir.with_file_name(".claude.json")].into_iter().chain(MANAGED.map(Into::into)).any(there) { return true; }
+    // (the file mallee keeps its hooks in)
+    match std::fs::read(dir.join("settings.json")) {
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(all) => serde_json::from_slice::<Value>(&all).map_or(true, |all| all.get("apiKeyHelper").is_some()
+            || all["env"].as_object().into_iter().flatten().any(|(name, _)| gives(name))),
     }
-    line
 }
 
-/// Of each agent of this line, whether its program is there now, and signed in.
-fn here(line: &Value) -> Vec<(bool, Option<bool>)> {
+/// Lays over agents of this computer, wherever they are told, whether someone signed in to each.
+fn signed(agents: &mut Value) {
+    for a in agents.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        match a.get("name").and_then(Value::as_str).and_then(signed_in) {
+            Some(yes) => { a.insert("signed_in".into(), json!(yes)); }
+            None => { a.remove("signed_in"); }
+        }
+    }
+}
+
+/// Of each agent, whether its program is there, and signed in.
+type There = Vec<(bool, Option<bool>)>;
+
+/// As this line says it.
+fn told(line: &Value) -> There {
+    line["agents"].as_array().into_iter().flatten().map(|a| (a["installed"] == true, a["signed_in"].as_bool())).collect()
+}
+
+/// As it is now.
+fn here(line: &Value) -> There {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dirs: Vec<_> = std::env::split_paths(&path).collect();
-    line["agents"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).map(|a| (dirs.iter().any(|d| d.join(a).is_file()), signed_in(a))).collect()
+    line["agents"].as_array().into_iter().flatten().map(|a| a["name"].as_str().unwrap_or("")).map(|a| (dirs.iter().any(|d| d.join(a).is_file()), signed_in(a))).collect()
 }
 
 /// Waits for a child whose stdin is closed. Never ended by force: words can be on their way to an agent.
@@ -871,8 +898,9 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
         }
         let told = match (head.event.as_deref(), head.id) {
             (Some("agents"), _) => {
-                let line: Value = serde_json::from_str(&line).unwrap_or_default();
-                let told = signed(&line).to_string();
+                let mut line: Value = serde_json::from_str(&line).unwrap_or_default();
+                signed(&mut line["agents"]);
+                let told = line.to_string();
                 *stream.agents.lock().unwrap() = line;
                 told
             }
@@ -891,6 +919,8 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
                 let mut answer: Value = serde_json::from_str(&line).unwrap_or_default();
                 let done = answer.get("error").is_none();
                 if let Some(a) = answer.as_object_mut() { a.remove("id"); }
+                // (`places`: the first machine is this one, and of another nothing is known here)
+                if let Some(agents) = answer.pointer_mut("/result/machines/0/agents") { signed(agents); }
                 if let Some(rest) = asked.rest.filter(|_| done) {
                     let new = rest.thread.is_none();
                     if let Some(thread) = rest.thread.or_else(|| answer["result"]["thread"].as_str().map(Into::into)) {
@@ -931,6 +961,24 @@ impl Stream {
             mpsc::RecvTimeoutError::Timeout => json!({"error": "Mallee did not answer. Try again."}),
             mpsc::RecvTimeoutError::Disconnected => lost(),
         })
+    }
+
+    /// The agents' line anew, where what the window was told isn't so any more: one was installed since, signed in or out.
+    /// The child is asked to look again for one that came or went. `seen`: what was told and what was so at the look before.
+    /// The same difference is followed up once, as the child may go on seeing it otherwise.
+    fn looks(&self, seen: &mut (There, There)) -> Option<String> {
+        let mut agents = self.agents.lock().unwrap();
+        let now = (told(&agents), here(&agents));
+        if now == *seen { return None; }
+        *seen = now;
+        let (told, here) = &*seen;
+        if told == here { return None; }
+        signed(&mut agents["agents"]);
+        let line = agents.to_string();
+        // (not held while the child is told: it may be waiting for its own lines to be read)
+        drop(agents);
+        if told.iter().zip(here).any(|(told, here)| told.0 != here.0) { self.tell(&json!({"id": 0, "method": "look"})); }
+        Some(line)
     }
 
     /// Its child is to end. Not waited for: one that hangs while it is told something would hold up every window.
@@ -1045,6 +1093,80 @@ mod tests {
         assert_eq!(sent("pane:7:%1"), json!([{"key": "start-one", "text": "Plan the shop", "seen": 0, "failed": "It asks something first."}]));
         for (thread, key) in [("claude:c2", "typed-one"), ("claude:c3", "at-rest-one")] { assert_eq!(sent(thread), json!([{"key": key, "text": "Plan the shop", "seen": 0}]), "nobody knows"); }
         drop(stream);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn whether_somebody_signed_in_is_told_wherever_the_agents_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let (answer, answers) = mpsc::channel();
+        stream.asked.lock().unwrap().insert(4, Asked { answer, opened: None, acts: false, rest: None });
+        let (send, told) = mpsc::sync_channel(20);
+        // (what is so on this computer doesn't matter: the "?" can only have gone where it was laid over)
+        let agents = json!([{"name": "claude", "installed": true, "signed_in": "?"}, {"name": "grok", "installed": true, "signed_in": "?"}]);
+        let lines = [json!({"host": "here"}), json!({"event": "agents", "agents": agents}),
+            json!({"id": 4, "result": {"machines": [{"name": "here", "agents": agents}, {"name": "box", "agents": agents}]}})];
+        hear(&stream, lines.map(|l| format!("{l}\n")).concat().as_bytes(), "a", &server.words, send);
+        let mut mine = json!([{"name": "claude", "installed": true}, {"name": "grok", "installed": true}]);
+        if let Some(yes) = signed_in("claude") { mine[0]["signed_in"] = json!(yes); }
+        let line = told.iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).find(|l| l["event"] == "agents").unwrap();
+        assert_eq!(line["agents"], mine);
+        let places = answers.recv().unwrap();
+        assert_eq!(places["result"]["machines"][0]["agents"], mine);
+        assert_eq!(places["result"]["machines"][1]["agents"], agents, "of another computer it isn't known");
+        drop(stream);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn nobody_is_called_not_signed_in_where_a_key_may_do() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude");
+        std::fs::create_dir(&dir).unwrap();
+        let may = |agent: &str, names: &[&str]| may_have_a_key(agent, &dir, names.iter().map(Into::into));
+        // (a computer that is managed says nothing either way)
+        if MANAGED.iter().any(|at| std::path::Path::new(at).exists()) { return assert!(may("claude", &[])); }
+        assert!(!may("claude", &["HOME", "PATH", "OPENAI_API_KEY", "CLAUDE_CONFIG_DIR"]), "nothing gives it one");
+        for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"] { assert!(may("claude", &["HOME", name]), "{name}"); }
+        // of these it is never sure
+        for agent in ["pi", "codex", "opencode", "agy", "grok"] { assert!(may(agent, &[]), "{agent}"); }
+        let settings = dir.join("settings.json");
+        for (said, gives) in [(r#"{"hooks": {}, "env": {"EDITOR": "vi"}}"#, false), (r#"{"apiKeyHelper": "key.sh"}"#, true), (r#"{"env": {"ANTHROPIC_API_KEY": "made-up"}}"#, true), ("{", true)] {
+            std::fs::write(&settings, said).unwrap();
+            assert_eq!(may("claude", &[]), gives, "{said}");
+        }
+        std::fs::remove_file(&settings).unwrap();
+        for file in [home.path().join(".claude.json"), dir.join(".claude.json")] {
+            std::fs::write(&file, "{}").unwrap();
+            assert!(may("claude", &[]), "it ran before");
+            std::fs::remove_file(&file).unwrap();
+        }
+        assert!(!may("claude", &[]));
+    }
+
+    #[test]
+    fn an_agent_installed_as_the_page_opens_is_noticed() {
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let mut seen = Default::default();
+        assert!(stream.looks(&mut seen).is_none(), "no agents told yet");
+        // (sh is on every PATH: the child looked just before it was)
+        let says = |sh: bool| *stream.agents.lock().unwrap() = json!({"event": "agents", "agents": [{"name": "sh", "installed": sh}, {"name": "no-such-agent", "installed": false}]});
+        says(false);
+        assert!(stream.looks(&mut seen).is_some());
+        assert!(stream.looks(&mut seen).is_none(), "asked once");
+        says(true);
+        assert!(stream.looks(&mut seen).is_none());
+        // a list that was begun before comes late, and says the old again
+        says(false);
+        assert!(stream.looks(&mut seen).is_some());
+        drop(stream);
+        let mut asked = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut asked).unwrap();
+        assert_eq!(asked.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["method"].clone()).collect::<Vec<_>>(), ["look", "look"]);
         child.wait().unwrap();
     }
 

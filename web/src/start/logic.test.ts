@@ -14,6 +14,7 @@ import {
   reduceFolder,
   resolveOs,
   summarizeStart,
+  unsureLine,
   targetFolderId,
   targetFolderName,
   terminalSteps,
@@ -56,7 +57,9 @@ test("summarizeStart picks loading, noagent, signin, and ready accurately", () =
   // Unknown sign-in stays usable so we do not falsely block someone (e.g. claude on Mac).
   const unknown = summarizeStart([agent("claude")]);
   assert.equal(unknown.kind, "ready");
-  assert.equal(formatReadyHeading(unknown.readyAgents), "claude is ready");
+  assert.equal(formatReadyHeading(unknown.readyAgents), "claude is on this computer", "a folder can be chosen, but nobody says that it is ready");
+  assert.equal(unsureLine(unknown.readyAgents), "If it asks you to sign in, do that in its own terminal:");
+  assert.equal(unknown.signInAgent?.name, "claude", "with the steps");
 
   const mixed = summarizeStart([
     agent("claude", { signed_in: true }),
@@ -194,4 +197,15 @@ test("B5: after add fails once, Use stays enabled as Try again until another fol
 
   assert.equal(reduceFolder(s, { type: "pick", folder: SHOP }).addError, "Permission denied.");
   assert.equal(reduceFolder(s, { type: "pick", folder: PICS }).addError, undefined);
+});
+
+test("only one that is surely signed in is called ready, and the others are named", () => {
+  const says = (...agents: Agent[]): unknown[] => { const { kind, readyAgents } = summarizeStart(agents); return [kind, formatReadyHeading(readyAgents), unsureLine(readyAgents)]; };
+  const [claude, codex, pi] = [agent("claude", { signed_in: true }), agent("codex"), agent("pi")];
+  assert.deepEqual(says(claude), ["ready", "claude is ready", undefined]);
+  assert.deepEqual(says(claude, codex), ["ready", "claude is ready", "codex is on this computer too. If it asks you to sign in, do that in its own terminal."]);
+  assert.deepEqual(says(codex, pi), ["ready", "codex and pi are on this computer", "If one of them asks you to sign in, do that in its own terminal:"]);
+  const out = agent("claude", { signed_in: false });
+  assert.deepEqual(says(out, pi), ["ready", "claude and pi are on this computer", "If one of them asks you to sign in, do that in its own terminal:"]);
+  assert.deepEqual([summarizeStart([out, pi]).signInAgent?.name, summarizeStart([claude, pi]).signInAgent], ["claude", undefined]);
 });
