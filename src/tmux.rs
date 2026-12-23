@@ -129,8 +129,6 @@ fn unread_box(agent: &str) -> String { format!("{agent}'s message box can't be r
 /// `menus`: nor where a row under it begins as a menu's choice does.
 fn empty_box(agent: &str, screen: &str, menus: bool) -> Option<bool> {
     let lines: Vec<_> = screen.lines().collect();
-    // codex fills its box with a colour, and draws no edges, where it knows the terminal's own: then its dim hint says it
-    if agent == "codex" && lines.iter().rev().find(|l| plain_start(l).starts_with('›')).is_some_and(|l| codex_hint(l)) { return Some(true); }
     let region = editor(agent, &lines).filter(|r| !r.is_empty() && (r.start > 0 || agent == "opencode") && !(menus && selector(&lines[r.end..])))?;
     match agent {
         "claude" | "codex" => occupied(&lines[region]).map(|draft| !draft),
@@ -140,6 +138,11 @@ fn empty_box(agent: &str, screen: &str, menus: bool) -> Option<bool> {
         _ => None,
     }
 }
+
+/// codex fills its box with a colour, and draws no edges, where it knows the terminal's own: then its dim hint says that it is
+/// empty. Not for the page and the phone: with words in it such a box can't be read (`boxed`), and they press Enter only on
+/// words they see there.
+fn codex_hints(screen: &str) -> bool { screen.lines().rev().find(|l| plain_start(l).starts_with('›')).is_some_and(codex_hint) }
 
 fn codex_hint(line: &str) -> bool {
     let mut parts = plain_start(line).trim_start_matches('›').split("\x1b[");
@@ -157,7 +160,7 @@ pub(crate) fn box_screen(pane: &str, agent: &str) -> Result<String, String> {
 /// Before anything is typed: words go only into a box that is surely empty. Behind a draft they would be sent with it, and
 /// typed and not sent they would stand in the person's way.
 pub(crate) fn check_box(agent: &str, screen: &str, coloured: bool) -> Result<(), String> {
-    if !crate::mux::AGENTS.contains(&agent) { return Ok(()); }
+    if !crate::mux::AGENTS.contains(&agent) || (agent == "codex" && codex_hints(screen)) { return Ok(()); }
     // (the person's own status line under claude's box can begin with such a sign; a question there was looked for before)
     match empty_box(agent, screen, agent != "claude") {
         Some(true) => Ok(()),
@@ -671,6 +674,19 @@ mod tests {
             ("opencode", open("Ask anything… \"Fix a TODO in the code\"", "Build")), ("opencode", open("", "Build").replace("~/garden:main", "⬝⬝■■ esc interrupt")),
         ];
         for (agent, screen) in &empty { assert_eq!(check_box(agent, screen, true), Ok(()), "{agent}:\n{screen}"); }
+        // from the page and the phone only where the words can be read once they stand there, or they would stay without Enter
+        for (agent, screen) in &empty {
+            if check_phone_prompt(agent, screen).is_err() { assert!(*agent == "codex" && !screen.contains(&narrow), "{agent}:\n{screen}"); continue; }
+            let mut lines: Vec<&str> = screen.lines().collect();
+            let region = editor(agent, &lines).unwrap();
+            lines[region.clone()].fill(if *agent == "opencode" { "  ┃" } else { "" });
+            lines[region.start] = match *agent { "claude" => "❯ Water the beds", "codex" => "› Water the beds", "agy" => "> Water the beds", "grok" => "  │ ❯ Water the beds │", "opencode" => "  ┃  Water the beds", _ => "Water the beds" };
+            assert!(after_paste(agent, screen, &lines.join("\n"), "Water the beds", false).is_some(), "{agent}:\n{}", lines.join("\n"));
+        }
+        // so not into a codex without edges, at rest, at work, and with two rules in the reply over it
+        for over in ["• Done.".to_string(), "• Working (3s • esc to interrupt)".into(), format!("{wide}\n• Done.\n{wide}")] {
+            assert_eq!(check_phone_prompt("codex", &codex(hint).replace("• Done.", &over)), Err(unread_box("codex")), "{over}");
+        }
         let draft = [
             ("claude", format!("{titled}\n❯ And the f\n{wide}\n  ? for shortcuts")), ("codex", format!("{wide}\n› And the f\n{wide}\n  gpt-6")), ("codex", codex("And the f")),
             ("codex", codex("")), ("pi", format!("── ⠹ Working {}\nAnd the f\n{wide}", "─".repeat(87))), ("agy", format!("{wide}\n> And the f\n{wide}")), ("grok", grok("And the f")),
