@@ -251,9 +251,11 @@ pub(crate) fn person_ends(p: &Pane) {
     if let Ok(mut file) = pane_file(&p.id, "ended-by-person") { let _ = file.set_len(0).and_then(|()| write!(file, "{}", p.pid)); }
 }
 
+/// Just now: in a shell of the person's own the next agent has the same pane and the same process, and can fail by itself.
 pub(crate) fn person_ended(p: &Pane) -> bool {
     let file = crate::config_file("locks").join(format!("ended-by-person-{}", crate::hex(p.id.as_bytes())));
-    p.pid != 0 && std::fs::read_to_string(file).is_ok_and(|pid| pid == p.pid.to_string())
+    let just_now = || std::fs::metadata(&file).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().map_or(true, |ago| ago < std::time::Duration::from_secs(60)));
+    p.pid != 0 && just_now() && std::fs::read_to_string(&file).is_ok_and(|pid| pid == p.pid.to_string())
 }
 
 pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::File>, String> {

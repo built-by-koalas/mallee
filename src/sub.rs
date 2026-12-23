@@ -2210,7 +2210,8 @@ pub fn observe(p: &mux::Pane) -> (State, Option<Question>) {
 }
 
 fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
-    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return (State::Failed, None); }
+    // (one that the person ended didn't fail: its pane can be there a moment longer)
+    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return (if mux::person_ended(p) { State::Idle } else { State::Failed }, None); }
     if !p.stream.is_empty() {
         let q = stream_question(&p.stream);
         return (if q.is_some() { State::Waiting } else { State::hook(&p.state) }, q);

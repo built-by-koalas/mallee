@@ -272,6 +272,32 @@ def ended(browser: Browser, m: Mallee) -> None:
         assert len(launched(m)) == 1, f"what waited started an agent: {launched(m)}"
 
 
+def ended_at_work(browser: Browser, m: Mallee) -> None:
+    """Ended while it works: that is no failure, neither in the thread's state nor in the list, in this window or another."""
+    pane = m.agent("work")
+    other = m.agent("Count the plums")
+    thread = "claude:" + str(mux(m.home, "display", "-pt", pane, "#{@mallee_session}"))
+    with tab(m) as w, tab(m) as beside:
+        for one in (w, beside): one.lists(thread)
+        w.open(thread)
+        until("it never worked", lambda: asked(w, "thread_ends", thread=thread)["agent"]["does"] == "works", 20)
+        before = {one: len(one.events) for one in (w, beside)}
+        asked(w, "thread_end", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])
+        w.told("state", lambda e: not e.get("target"), 15)
+        row = lambda e: next((r for r in e.get("threads", []) if r["thread"] == thread), None) if e.get("event") == "home" else None
+        rests = lambda e: bool(row(e)) and row(e)["state"] in ("idle", "unread")
+        for one in (w, beside):
+            if not any(rests(e) for e in one.events[before[one]:]): one.until(rests, 15)
+        time.sleep(4)   # (two more rounds of the list)
+        for one in (w, beside):
+            one.told("home")
+            since = one.events[before[one]:]
+            assert not any(e.get("event") == "state" and e.get("failed") for e in since), "its state says that it failed"
+            assert not any((row(e) or {}).get("state") == "failed" for e in since), "the list says that it failed"
+        assert beside.open(thread, take=True, runs=False).get("failed") is not True, "opened in the other window, it failed"
+        assert pane not in panes(m) and other in panes(m)
+
+
 def in_shell(browser: Browser, m: Mallee, how: str) -> None:
     """Begun by hand in a shell of the person's own: ended from the browser, it ends alone, and the shell takes a command again. One that
     doesn't end when told to ("deaf") runs on, and that is said with its name."""
@@ -302,4 +328,4 @@ def in_shell(browser: Browser, m: Mallee, how: str) -> None:
 
 if __name__ == "__main__":
     ends_cleanly()
-    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended)} | each(in_shell, "mallee-own", "work", "mallee-own_deaf", "work_deaf"))
+    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended, ended_at_work)} | each(in_shell, "mallee-own", "work", "mallee-own_deaf", "work_deaf"))
