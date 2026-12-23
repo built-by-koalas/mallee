@@ -532,7 +532,8 @@ fn occupied(lines: &[&str]) -> Option<bool> {
     let continuation = body.iter().filter(|l| !l.is_empty()).count() > 1;
     let mut rest = prompt.strip_prefix(['❯', '›', '»'])?.trim_start();
     while let Some((sgr, tail)) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
-        if matches!(sgr, "2" | "0;2") || sgr.starts_with("2;") { return Some(continuation); }
+        // (a dim "↑" alone is codex's sign that the draft goes on above, not its hint)
+        if matches!(sgr, "2" | "0;2") || sgr.starts_with("2;") { return Some(continuation || tail.split('\x1b').next().is_some_and(|t| t.trim() == "↑")); }
         rest = tail.trim_start();
     }
     Some(continuation || !rest.is_empty())
@@ -672,6 +673,7 @@ mod tests {
         assert!(!occupied("\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"));
         assert!(!occupied("❯\u{a0}\x1b[2mTry editing the file\x1b[0m"));
         assert!(!occupied("❯\u{a0}"));
+        assert!(occupied("\x1b[1m›\x1b[0m      \x1b[2m↑\x1b[0m"));
         assert!(occupied("› Ask Codex to do anything"));
         assert!(occupied("› keep ──────── private"));
         assert!(occupied("❯ ━━━━━━━━"));
