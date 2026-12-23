@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Row } from "../wire.ts";
 import type { FindAsk, Listed } from "./calls.ts";
-import { bits, lately, look, tidy, titled, when, type Sought } from "./find.ts";
+import { bits, done, lately, look, tidy, titled, when, type Sought } from "./find.ts";
 import { finds, type Lists } from "./made-up.ts";
 import { heard, itemsOf, markOf, nextWaits, unheard, type Pressed } from "./menu.ts";
 
@@ -113,4 +113,27 @@ test("a delete goes for what was shown, and is refused for anything else", async
   assert.deepEqual(["code" in first && first.code, gone], ["changed", []]);
   await ask("thread_delete", { thread: "window", stamp: await look("window") });
   assert.deepEqual(gone, ["window"]);
+});
+
+test("a search that has to wait its turn asks again, and gives up in the end", async () => {
+  let asked = 0;
+  const busy = (times: number): FindAsk => async () => (++asked <= times ? { error: "Others are looking.", code: "busy" } : { result: { threads: [listed("a")], said: [], looked: 9, of: 9 } }) as never;
+  const told: Sought[] = [];
+  await look(busy(2), "cup", () => true, (s) => told.push(s), 0);
+  assert.deepEqual([asked, told.map((s) => s.at)], [3, ["looks", "done"]]);
+  asked = 0;
+  await look(busy(99), "cup", () => true, (s) => told.push(s), 0);
+  assert.deepEqual([asked, told.at(-1)?.at], [20, "failed"]);
+});
+
+test("what mallee said yes to shows at once, on that thread alone", () => {
+  const rows = [row("a", { pinned: true }), row("h", { parent: "a", name: "old" }), row("q", { state: "asks" })];
+  assert.equal(done(rows, "rename", { thread: "a", name: "New" })[0]?.title, "New");
+  assert.equal(done(rows, "rename", { thread: "h", name: "new" })[1]?.name, "new");
+  assert.equal(done(rows, "rename", { thread: "a", name: "" }), rows);
+  const muted = done(rows, "mark", { thread: "a", muted: true })[0];
+  assert.deepEqual([muted?.pinned, muted?.muted], [true, true]);
+  assert.ok(!("pinned" in (done(rows, "mark", { thread: "a", pinned: false })[0] ?? {})));
+  assert.deepEqual([done(rows, "mark", { thread: "a", archived: true }).length, done(rows, "mark", { thread: "q", archived: true }).length, done(rows, "thread_delete", { thread: "a", stamp: "" }).length], [2, 3, 2]);
+  assert.equal(done(rows, "read", { thread: "a" }), rows);
 });

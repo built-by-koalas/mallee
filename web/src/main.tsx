@@ -3,6 +3,7 @@ import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { withAdded } from "./places.ts";
 import { comes, list, nothing } from "./list.ts";
+import { done } from "./find/find.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
@@ -101,7 +102,16 @@ class Page implements Does {
 
   retry = (): void => this.link.retry();
 
-  ask = withAdded((method, params, key) => this.link.ask(method, params, key), () => this.world.host, ADDED);
+  ask = withAdded(async (method, params, key) => {
+    const told = await this.link.ask(method, params, key);
+    const { threads } = this.world;
+    const now = threads && !("error" in told) ? done(threads, method, params) : threads;
+    if (now && now !== threads) {
+      this.world = { ...this.world, threads: now };
+      this.draw();
+    }
+    return told;
+  }, () => this.world.host, ADDED);
 
   open = (thread: ThreadId, take: boolean): void => {
     this.world = ask(this.world, thread);

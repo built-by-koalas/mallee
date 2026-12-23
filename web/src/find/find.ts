@@ -1,7 +1,7 @@
 // Finding a thread by its title or by what was said in it. Pure, but for `look`, which asks.
 import { nameOf } from "../list.ts";
-import type { Row } from "../wire.ts";
-import type { FindAsk, Listed, Said } from "./calls.ts";
+import type { Calls, Method, Row } from "../wire.ts";
+import type { FindAsk, FindCalls, Listed, Said } from "./calls.ts";
 
 /** So many of those in the list stand there before anything is typed. */
 const LATELY = 8;
@@ -59,15 +59,23 @@ export interface Sought {
 }
 
 /** Looks through all threads, part after part, and tells each. Nothing is asked any more once `wanted` says no. */
-export async function look(ask: FindAsk, words: string, wanted: () => boolean, tell: (sought: Sought) => void): Promise<void> {
+export async function look(ask: FindAsk, words: string, wanted: () => boolean, tell: (sought: Sought) => void, wait = 500): Promise<void> {
   let sought: Sought = { words, threads: [], said: [], looked: 0, of: 0, at: "looks" };
   let next: string | undefined;
+  let busy = 0;
   tell(sought);
   do {
     const told = await ask("search", { words, ...(next !== undefined && { next }) });
     if (!wanted()) return;
+    // Two others look at this moment: a little later it is this one's turn.
+    if ("error" in told && told.code === "busy" && ++busy < 20) {
+      await new Promise((done) => setTimeout(done, wait));
+      if (!wanted()) return;
+      continue;
+    }
     if ("error" in told) return tell({ ...sought, at: "failed", error: told.error });
     const { result } = told;
+    busy = 0;
     // What stands there keeps its place: somebody may be pressing it.
     const adds = <T extends Listed>(had: T[], its: T[]): T[] => [...had, ...its.filter((t) => !had.some((h) => h.thread === t.thread))];
     const said = adds(sought.said, result.said);
@@ -77,4 +85,24 @@ export async function look(ask: FindAsk, words: string, wanted: () => boolean, t
     sought = { words, threads: adds(sought.threads, result.threads), said, looked: result.looked, of: result.of, at: !more ? "done" : said.length >= ENOUGH ? "enough" : "looks" };
     tell(sought);
   } while (sought.at === "looks");
+}
+
+/** The list once mallee has said yes: it tells of it by itself only up to two seconds later. */
+export function done<M extends Method>(rows: Row[], method: M, params: Calls[M]["params"]): Row[] {
+  const on = (thread: string, to: (r: Row) => Row | undefined): Row[] => rows.flatMap((r) => (r.thread === thread ? (to(r) ?? []) : [r]));
+  if (method === "rename") {
+    const { thread, name } = params as FindCalls["rename"]["params"];
+    // (its own title only mallee knows)
+    return name === "" ? rows : on(thread, (r) => ({ ...r, ...(r.parent === undefined ? { title: name } : { name }) }));
+  }
+  if (method === "thread_delete") return on((params as FindCalls["thread_delete"]["params"]).thread, () => undefined);
+  if (method !== "mark") return rows;
+  const { thread, ...its } = params as FindCalls["mark"]["params"];
+  return on(thread, (r) => {
+    // (one that asks stays in the list)
+    if (("archived" in its && its.archived) || ("hidden" in its && its.hidden)) return r.state === "asks" ? r : undefined;
+    const { pinned, muted, ...rest } = r;
+    const [pins, mutes] = ["pinned" in its ? its.pinned : pinned, "muted" in its ? its.muted : muted];
+    return { ...rest, ...(pins && { pinned: true as const }), ...(mutes && { muted: true as const }) };
+  });
 }
