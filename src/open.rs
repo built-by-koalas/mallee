@@ -68,6 +68,15 @@ impl Opened {
         kept
     }
 
+    /// The modes the browser may choose from: where the agent's own screen says which one it is in. codex's doesn't, and what pi
+    /// steps through is how long it thinks.
+    fn modes(&self, s: &Session) -> &'static [(&'static str, &'static str)] {
+        let there = s.target();
+        let own_screen = !there.pane.is_empty() && there.terminal.is_none() && there.opened.as_ref().is_none_or(|p| p.stream.is_empty());
+        if self.t.row.parent.is_some() || self.elsewhere().is_some() || !own_screen || matches!(s.agent.as_str(), "codex" | "pi") { return &[]; }
+        crate::live::modes(&s.agent)
+    }
+
     /// What the session's state says more of a thread off the list.
     pub(crate) fn tell(&self, s: &Session, state: &mut Value) {
         let row = &self.t.row;
@@ -81,6 +90,12 @@ impl Opened {
         }
         state["cwd"] = json!(tilde(folder));
         state["helpers"] = json!(self.helpers);
+        let modes = self.modes(s);
+        if !modes.is_empty() {
+            state["modes"] = modes.iter().map(|(id, does)| json!({"id": id, "does": does, "free": crate::live::free(id)})).collect();
+            let why = if s.state.asks.is_some() { "asks something. Answer that first." } else { "is at work. Its mode can be changed once it rests." };
+            if s.busy || s.state.asks.is_some() { state["mode_why"] = json!(format!("{} {why}", s.agent)); }
+        }
         // (its hook's word comes in the same line as that it no longer works: the list is up to 2 s behind it, and doesn't
         // have every thread. With no hook to go by, at rest or its agent gone, what was last seen of it)
         state["failed"] = json!(if s.hook.is_empty() { row.state == State::Failed } else { sub::State::word(&s.hook) == Some(sub::State::Failed) });
@@ -428,6 +443,8 @@ impl Home {
             // (from anywhere else it is the session's own, as `hand` is)
             "fork" if self.web => self.may_fork(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
+            // (the terminal's own stream has no thread open)
+            "mode" if thread.is_some() => return self.change_mode(s, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
@@ -476,9 +493,35 @@ impl Home {
         Ok(())
     }
 
+    /// The mode the browser chose for the open thread's agent. Done beside, and answered then: it can take seconds.
+    fn change_mode(&self, s: &Session, p: &Value, id: &Value) -> Result<(), Refusal> {
+        let to = self.may_mode(s, p)?;
+        let (target, from, tx, id) = (s.target(), p["from"].as_str().unwrap_or("").to_owned(), s.tx.clone(), id.clone());
+        self.phone.work.go(move || {
+            let told = crate::session::change_mode(&target, &from, &to).map_or_else(|no| no.reply(id.clone()), |mode| json!({"id": id, "result": {"mode": mode}}));
+            let _ = tx.send(Msg::Home(News::Answered(told)));
+        });
+        Ok(())
+    }
+
+    fn may_mode(&self, s: &Session, p: &Value) -> Result<String, Refusal> {
+        self.shown_here(s, p, "Change its mode in the terminal.", "A helper's mode is its lead's choice. Change it in the terminal.")?;
+        let modes = s.opened.as_ref().map_or(&[][..], |o| o.modes(s));
+        let known = |mode: &Value| modes.iter().find(|(m, _)| *mode == **m).map(|(m, _)| (*m).to_owned());
+        let (Some(_), Some(to)) = (known(&p["from"]), known(&p["to"])) else { return Err(Refusal::Unsupported("Change its mode in its own terminal.".into())) };
+        if crate::live::free(&to) && p["never_asks"] != true { return Err(Refusal::NotSwitched("never_asks", format!("In {to} {} doesn't ask before all it does.", s.agent))); }
+        Ok(to)
+    }
+
     /// The open thread's agent, where the browser asks for something of it and names it as its window was shown it. Not a helper:
     /// that one is its lead's.
     fn as_shown(&self, s: &Session, p: &Value, elsewhere: &str, helper: &str) -> Result<koala::Target, Refusal> {
+        let target = self.shown_here(s, p, elsewhere, helper)?;
+        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return Err(Refusal::NotSwitched("changed", "It runs on something else by now. Look again.".into())); }
+        Ok(target)
+    }
+
+    fn shown_here(&self, s: &Session, p: &Value, elsewhere: &str, helper: &str) -> Result<koala::Target, Refusal> {
         let no = |why: &str| Err(Refusal::Unsupported(why.into()));
         if !self.web { return no(elsewhere); }
         if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it."); }
@@ -487,7 +530,6 @@ impl Home {
         if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
         if o.starting.is_some() { return Err(Refusal::Busy("Its agent is starting.".into())); }
         if o.t.row.parent.is_some() { return no(helper); }
-        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return Err(Refusal::NotSwitched("changed", "It runs on something else by now. Look again.".into())); }
         Ok(target)
     }
 
@@ -1303,6 +1345,22 @@ mod tests {
             (but("to", choice("codex", "two", "high")), "unsupported"), (but("to", choice("opencode", "--auto", "")), "not_offered"), (but("to", choice("opencode", "", "")), "not_offered"),
             (but("to", choice("opencode", "two", "most")), "not_offered"),
         ] { assert_eq!(code(&home, &s, &p), why, "{p}"); }
+        // its mode: one of its own, from one of its own, and one that does things unasked only if that was said
+        let mode = |home: &Home, s: &Session, p: &Value| home.may_mode(s, p).map_or_else(|e| e.reply(json!(1))["code"].clone(), Value::from);
+        let turns = |from: &str, to: &str| { let mut p = good.clone(); (p["from"], p["to"]) = (json!(from), json!(to)); p };
+        let mut yes = turns("plan", "build");
+        assert_eq!(mode(&home, &s, &yes), "never_asks");
+        yes["never_asks"] = json!(true);
+        assert_eq!((mode(&home, &s, &yes), mode(&home, &s, &turns("build", "plan"))), (json!("build"), json!("plan")));
+        assert_eq!((mode(&home, &s, &turns("build", "auto")), mode(&home, &s, &turns("", "plan"))), (json!("unsupported"), json!("unsupported")));
+        let mut other = turns("build", "plan");
+        other["target"]["pid"] = json!(8);
+        assert_eq!(mode(&home, &s, &other), "gone");
+        for agent in ["codex", "pi"] {
+            s.agent = agent.into();
+            assert!(s.opened.as_ref().unwrap().modes(&s).is_empty(), "{agent}'s screen doesn't say its mode");
+        }
+        s.agent = "opencode".into();
         // a fork: the agent stays as it is, and the new one is told what this process found
         let fork = |home: &Home, s: &Session, p: &Value| home.may_fork(s, p).map_or_else(|e| e.reply(json!(1))["code"].clone(), |v| v);
         let mut forks = good.clone();

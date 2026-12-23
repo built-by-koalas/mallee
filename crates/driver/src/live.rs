@@ -253,6 +253,9 @@ pub fn modes(agent: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// Whether an agent in this mode does things before it asks.
+pub fn free(mode: &str) -> bool { matches!(mode, "auto" | "accept edits" | "build" | "auto-review" | "always-approve") }
+
 /// The mode an agent's screen says it is in: claude's under its prompt (⏸ plan
 /// mode on), agy's before its model at the bottom right (plan · Gemini 4 Neon ·
 /// low, nothing there when it asks), opencode's before its model (Build · …),

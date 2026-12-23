@@ -1658,6 +1658,40 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, same_model: boo
     Ok(())
 }
 
+/// Shift+tab until the agent says that it is in `to`, once round at most: gives what it said last, and whether a key went.
+/// `may` is asked right before every key.
+fn steps_mode(to: &str, was: Option<String>, most: usize, may: impl Fn() -> bool, mut press: impl FnMut() -> Option<String>) -> (Option<String>, bool) {
+    let (mut now, mut pressed) = (was.clone(), false);
+    for _ in 0..=most {
+        if now.as_deref() == Some(to) || !may() { break; }
+        (now, pressed) = (press(), true);
+        // once round without it: left in the mode it was in
+        if now == was { break; }
+    }
+    (now, pressed)
+}
+
+/// Whether shift+tab only changes the mode now: on claude's question about an edit, and on its plan, it says yes to all edits.
+fn takes_tab(t: &Target) -> bool {
+    let screen = mux::capture(&t.pane);
+    !screen.trim().is_empty() && !asks::may_ask(&t.agent, &screen) && t.check_input().is_ok()
+}
+
+/// The mode a person chose in the browser, for an agent at rest that is still in the one they saw: gives the mode it says it is in
+/// after. A refusal other than `maybe` comes before any key. At work it isn't done, for on the way it can be in a mode that asks nothing.
+pub(crate) fn change_mode(t: &Target, from: &str, to: &str) -> Result<String, crate::serve::Refusal> {
+    use crate::serve::{Refusal, not_switched};
+    let _input = mux::queued_input(&t.pane).map_err(|e| not_switched(NotSwitched::Failed(e)))?;
+    sub::takes_switch(&t.pane, Some(&t.conversation)).map_err(not_switched)?;
+    let was = live::mode(&t.agent, &mux::capture(&t.pane));
+    if was.as_deref() != Some(from) { return Err(Refusal::NotSwitched("changed", format!("{} is in another mode by now. Nothing was changed.", t.agent))); }
+    let (now, pressed) = steps_mode(to, was, live::modes(&t.agent).len(), || takes_tab(t), || mux::next_mode(&t.pane, &t.agent).unwrap_or(None));
+    if !pressed && from != to { return Err(not_switched(NotSwitched::Asks(format!("{} asks something. Answer that first. Nothing was changed.", t.agent)))); }
+    // (nobody chose this one: nothing that waits goes there by itself, until a person sends something)
+    if pressed && now.as_deref().is_none_or(|now| now != from && now != to && live::free(now)) { crate::acts::hold(&t.pane); }
+    now.ok_or_else(|| Refusal::Maybe(format!("Nobody knows which mode {} is in now. Look in its own terminal.", t.agent)))
+}
+
 /// An agent being started, and what to do once it is ready.
 pub struct Starting {
     pub agent: String,
@@ -3956,18 +3990,13 @@ impl Session {
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
             let was = live::mode(&agent, &mux::capture(&pane));
-            let mut now = was.clone();
-            for _ in 0..=live::modes(&agent).len() {
-                if now.as_deref() == Some(mode.as_str()) {
-                    let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
-                    let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
-                    return;
-                }
-                if target.check_input().is_err() { return; }
-                now = mux::next_mode(&pane, &agent).unwrap_or(None);
-                // once round without it: left in the mode it was in
-                if now == was { break; }
+            let (now, _) = steps_mode(&mode, was, live::modes(&agent).len(), || takes_tab(&target), || mux::next_mode(&pane, &agent).unwrap_or(None));
+            if now.as_deref() == Some(mode.as_str()) {
+                let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
+                let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
+                return;
             }
+            if target.check_input().is_err() { return; }
             let _ = tx.send(Msg::Failed(if agent == "claude" && mode == "plan" {
                 "claude's plan mode cannot be set from here: ask it for a plan in words".into()
             } else {
@@ -5263,6 +5292,22 @@ mod tests {
         assert!(s.hand_next.is_none() && s.agent == "agy" && s.note.contains("your own terminal"), "{}", s.note);
         s.fork(Some("claude"), None, None, None);
         assert!(s.hand_next.is_some(), "a fork leaves it open: {}", s.note);
+    }
+
+    #[test]
+    fn a_mode_is_stepped_to_and_no_key_goes_into_a_question() {
+        let modes = ["manual", "accept edits", "plan", "auto"];
+        // (its screen after each key, and how many keys may go before it asks something)
+        let steps = |to: &str, asks_after: usize| {
+            let keys = std::cell::Cell::new(0);
+            let (now, pressed) = steps_mode(to, Some("manual".into()), modes.len(), || keys.get() < asks_after, || { keys.set(keys.get() + 1); Some(modes[keys.get() % modes.len()].into()) });
+            (now.unwrap(), pressed, keys.get())
+        };
+        assert_eq!(steps("plan", 9), ("plan".into(), true, 2));
+        assert_eq!(steps("manual", 9), ("manual".into(), false, 0), "it is there");
+        assert_eq!(steps("plan", 0), ("manual".into(), false, 0), "it asks: no key");
+        assert_eq!(steps("plan", 1), ("accept edits".into(), true, 1), "it asks on the way: it stays where it is, and that is said");
+        assert_eq!(steps("no such mode", 9), ("manual".into(), true, 4), "once round, and no further");
     }
 
     #[test]

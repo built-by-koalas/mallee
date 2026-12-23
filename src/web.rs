@@ -355,6 +355,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
                 "to": p.get("to").filter(|to| !to.is_null()).map(choice), "never_asks": p["never_asks"] == true})
         }
         "take_back" => json!({"thread": p["thread"], "target": target(), "id": p["id"]}),
+        "mode" => json!({"thread": p["thread"], "target": target(), "from": p["from"], "to": p["to"], "never_asks": p["never_asks"] == true}),
         "keep" => json!({"thread": p["thread"], "id": p["id"], "pane": p["pane"],
             "sides": p["sides"].as_array().into_iter().flatten().take(3).map(|s| json!({"pane": s["pane"], "pid": s["pid"]})).collect::<Vec<_>>()}),
         "start" => json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
@@ -580,7 +581,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep" | "mode") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -729,7 +730,7 @@ impl Server {
                 if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
                 stream.ask(method, params, None, true)
             }
-            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep")),
+            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "mode")),
         }
     }
 
@@ -1574,9 +1575,10 @@ mod tests {
         assert_eq!(passed("take_back", &json!({"id": "s1", "at": 1})).unwrap(), json!({"thread": null, "target": null, "id": "s1"}));
         assert_eq!(passed("fork", &json!({"text": "Go", "from": to, "mode": "auto", "folder": "/x", "never_asks": 1})).unwrap(),
             json!({"thread": null, "target": null, "text": "Go", "from": to, "to": null, "never_asks": false}));
+        assert_eq!(passed("mode", &json!({"from": "manual", "to": "auto", "never_asks": 1, "argv": 1})).unwrap(), json!({"thread": null, "target": null, "from": "manual", "to": "auto", "never_asks": false}));
         let sides = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
         assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
             json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
-        for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
+        for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
     }
 }
