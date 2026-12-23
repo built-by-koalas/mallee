@@ -661,6 +661,8 @@ const OWN_SHELL: &str = "It runs in your own shell. End it there.";
 
 /// What ends with an agent in a shell of the person's; none, it has ended by itself. Refused where that isn't sure.
 fn its(p: &mux::Pane) -> Result<Vec<crate::terminal_link::Process>, String> {
+    // (processes are looked at on this computer: the same number is something else here)
+    if mux::under() != mallee_mux::Mux::Tmux || !mallee_mux::at::At::now().is_here() || !p.machine.is_empty() { return Err(OWN_SHELL.into()); }
     if p.pid == 0 || mux::pid(&p.id) != Some(p.pid) { return Err(OWN_SHELL.into()); }
     let adopted = mux::try_tagged(&p.id, "adopted")?;
     let taken = p.terminal.as_ref().map(|sh| sh.group).filter(|g| *g != 0).or_else(|| adopted.strip_prefix("group:")?.parse().ok());
@@ -685,7 +687,7 @@ pub fn end_agent(p: &mux::Pane) -> Result<(), String> {
     let its = its(p)?;
     if !its.is_empty() {
         crate::acts::hold(&p.id);
-        if !crate::terminal_link::end(&its) { return Err(format!("{} still runs: it didn't end when asked to. End it in your own shell.", p.agent)); }
+        if !crate::terminal_link::end(&its) { return Err(format!("{} still runs: it didn't end when asked to. End it in your own shell. What waits for it stays held until you write to it.", p.agent)); }
         crate::terminal_link::leaves_screen(&p.id);
     }
     mux::left(&p.id);

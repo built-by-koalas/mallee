@@ -61,8 +61,9 @@ impl Process {
         let name = |word: &str| word.rsplit('/').next().unwrap_or("").trim_end_matches(".js").to_owned();
         let mut words = self.runs.split(' ');
         let first = name(words.next().unwrap_or(""));
-        // (claude can go by its version)
-        first == agent || agent == "claude" && first.starts_with(|c: char| c.is_ascii_digit())
+        // (claude can go by its version. 7z is none)
+        let version = || { let mut n = first.split('.'); (0..2).all(|_| n.next().is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))) };
+        first == agent || agent == "claude" && version()
             || matches!(first.as_str(), "node" | "bun" | "deno") && words.find(|w| !w.starts_with('-')).is_some_and(|w| name(w) == agent)
     }
 }
@@ -74,6 +75,18 @@ fn processes() -> Option<Vec<Process>> {
     (out.status.success() && !all.is_empty()).then_some(all)
 }
 
+/// This one, and after it all it started.
+fn with_its_own(all: &[Process], first: &Process) -> Vec<Process> {
+    let mut its = vec![first.clone()];
+    let mut i = 0;
+    while i < its.len() {
+        let more: Vec<_> = all.iter().filter(|p| p.parent == its[i].pid && !its.iter().any(|q| q.pid == p.pid)).cloned().collect();
+        its.extend(more);
+        i += 1;
+    }
+    its
+}
+
 /// The agent that was taken in as the job `taken` of the shell `shell`, and after it all it started; none, it has ended.
 /// None: it can't be told for sure. Never by what is in front now alone, and never the job as a whole: a script of the
 /// person's that started it is in that too.
@@ -82,19 +95,12 @@ fn its(all: &[Process], shell: u32, agent: &str, taken: Option<u32>) -> Option<V
     // (without a shell the pane's own process is the agent)
     let taken = taken.or_else(|| root.is(agent).then_some(root.group))?;
     let job: Vec<_> = all.iter().filter(|p| p.group == taken).collect();
-    if job.is_empty() { return Some(vec![]); }
+    // (closed and begun again there, it says so only with its first hook: that one runs)
+    if job.is_empty() { return (!with_its_own(all, root).iter().any(|p| p.is(agent))).then(Vec::new); }
     let agents: Vec<_> = job.iter().copied().filter(|p| p.is(agent)).collect();
     let mut first = agents.iter().copied().filter(|p| !agents.iter().any(|q| q.pid == p.parent));
     let (Some(one), None) = (first.next(), first.next()) else { return None };
-    if root.front != taken { return None; }
-    let mut its = vec![one.clone()];
-    let mut i = 0;
-    while i < its.len() {
-        let more: Vec<_> = all.iter().filter(|p| p.parent == its[i].pid && !its.iter().any(|q| q.pid == p.pid)).cloned().collect();
-        its.extend(more);
-        i += 1;
-    }
-    Some(its)
+    (root.front == taken).then(|| with_its_own(all, one))
 }
 
 /// `its`, as things are now.
@@ -122,7 +128,9 @@ pub(crate) fn leaves_screen(pane: &str) {
     let Ok(said) = crate::tmux::run(&["display", "-p", "-t", pane, "#{alternate_on} #{pane_tty}"]) else { return };
     let Some((second, tty)) = said.trim().split_once(' ').filter(|(_, tty)| tty.starts_with("/dev/")) else { return };
     let modes = format!("{}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[>4;0m\x1b[?25h", if second == "1" { "\x1b[?1049l" } else { "" });
-    if let Ok(mut to) = std::fs::OpenOptions::new().write(true).open(tty) { let _ = std::io::Write::write_all(&mut to, modes.as_bytes()); }
+    // (held with ctrl+s it takes nothing: never waited for)
+    use rustix::fs::{Mode, OFlags, open};
+    if let Ok(to) = open(tty, OFlags::WRONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()) { let _ = rustix::io::write(&to, modes.as_bytes()); }
 }
 
 fn codex_title(title: &str) -> (&str, &'static str) {
@@ -214,8 +222,14 @@ mod tests {
             "22 21 22 20 S | zsh -c npm test", "23 22 22 20 S | node /shop/test.js", "24 20 20 20 S+ | tee log", "25 21 20 20 Z+ | claude"]);
         assert_eq!(of(&all, "claude", Some(20)), Some(vec![21, 22, 23]));
         assert_eq!(all[4].began, day);
-        // another one is there than was taken in, or it is gone; nothing says which was taken in
-        assert_eq!((of(&all, "claude", Some(11)), of(&all, "claude", Some(99)), of(&all, "claude", None), of(&all, "codex", Some(20))), (None, Some(vec![]), None, None));
+        // another one is there than was taken in; nothing says which was taken in
+        assert_eq!((of(&all, "claude", Some(11)), of(&all, "claude", None), of(&all, "codex", Some(20))), (None, None, None));
+        // it is gone, or gone and begun again in the same shell, in front or laid aside: that one runs
+        assert_eq!((of(&all, "codex", Some(99)), of(&all, "claude", Some(99))), (Some(vec![]), None));
+        assert_eq!(of(&table(&["10 1 10 10 Ss+ | -zsh", "30 10 30 10 T | node /usr/bin/codex"]), "codex", Some(20)), None);
+        // claude by its version, and another program that begins with a digit
+        let named = |runs: &str| of(&table(&["10 1 10 20 Ss | -zsh", &format!("20 10 20 20 S+ | {runs}")]), "claude", Some(20));
+        assert_eq!((named("/opt/claude/2.1.7 --resume"), named("7z x shop.7z")), (Some(vec![20]), None));
         // laid aside with ctrl+z: the shell is in front
         let aside = table(&["10 1 10 10 Ss+ | -zsh", "20 10 20 10 T | claude"]);
         assert_eq!(of(&aside, "claude", Some(20)), None);

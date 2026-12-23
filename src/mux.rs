@@ -3188,6 +3188,7 @@ while True:
             assert!(crate::sub::end_agent(&is(&hard).unwrap()).unwrap_err().contains("your own shell"));
             // what was taken in is gone (codex never says so): only the labels go
             tag(&hard, "adopted", "group:999999999");
+            tag(&hard, "agent", "codex");
             crate::sub::end_agent(&is(&hard).unwrap()).unwrap();
             assert!(there(&hard) && is(&hard).is_none());
         });
