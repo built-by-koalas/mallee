@@ -24,6 +24,8 @@ use crate::{App, Hit};
 const BY_ALL: [By; 5] = [By::Agent, By::Project, By::Model, By::Day, By::Thread];
 const DAY_CHOICES: [u32; 3] = [1, 7, 30];
 const AMBER: Style = Style::new().fg(Color::Yellow);
+/// How many rows of the table there are in the smallest window.
+const TABLE_ROWS: usize = 3;
 const BAR_EMPTY: Style = Style::new().fg(Color::Indexed(238));
 const REFRESH_WHILE_COUNTING: Duration = Duration::from_secs(2);
 
@@ -250,6 +252,7 @@ impl UsagePage {
 
     fn clamp_selected(&mut self) {
         let len = self.visible_rows().len();
+        self.scroll = self.scroll.min(len.saturating_sub(self.last_rows));
         if len == 0 {
             self.selected = 0;
             self.scroll = 0;
@@ -361,18 +364,9 @@ fn bar_spans(l: &Limit, width: usize) -> Vec<Span<'static>> {
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_limits(
-    page: &UsagePage,
-    app: &App,
-    frame: &mut Frame,
-    x: u16,
-    mut y: u16,
-    w: u16,
-    max_y: u16,
-    agents: &[Agent],
-    offset_fn: &impl Fn(i64) -> i64,
-) -> u16 {
+/// The rows of the limits, and which of them has "ask all" at its end.
+fn limit_rows(page: &UsagePage, w: u16, agents: &[Agent], offset_fn: &impl Fn(i64) -> i64) -> Vec<(Line<'static>, bool)> {
+    let mut out: Vec<(Line<'static>, bool)> = Vec::new();
     let narrow = w < 92;
     let bar_w: usize = if narrow { 14 } else { 16 };
     let ordered = ordered_agents(agents);
@@ -413,7 +407,6 @@ fn render_limits(
     let agent_w = lead(plans);
 
     for agent in with_limits {
-        if y >= max_y { break; }
         if agent.limits.is_empty() {
             let why = agent.limits_why.as_deref().unwrap_or("not known yet");
             let mut spans = vec![Span::styled(format!("{:<agent_w$}", agent.name), Style::new().fg(color(&agent.name)).bold())];
@@ -422,23 +415,16 @@ fn render_limits(
             if let Some(failed) = &agent.ask_failed {
                 spans.push(Span::styled(format!(" · {failed}"), AMBER));
             }
-            let reserve = if (offer_ask || page.asking) && !drew_ask && matches!(agent.name.as_str(), "agy" | "grok" | "opencode") && (why == "not asked yet" || why.contains("out of date") || page.asking) {
-                drew_ask = true;
-                draw_ask_hint(app, frame, x, y, w, page.asking)
-            } else {
-                0
-            };
-            put(frame, x, y, w.saturating_sub(reserve), Line::from(spans));
-            y += 1;
-            if agent.name == "claude" && let Some(hint) = page.claude_hint && y < max_y {
-                put(frame, x, y, w, Line::styled(cut(&format!("{:<agent_w$}  {hint}", ""), w as usize), HOME_META));
-                y += 1;
+            let ask = (offer_ask || page.asking) && !drew_ask && matches!(agent.name.as_str(), "agy" | "grok" | "opencode") && (why == "not asked yet" || why.contains("out of date") || page.asking);
+            drew_ask |= ask;
+            out.push((Line::from(spans), ask));
+            if agent.name == "claude" && let Some(hint) = page.claude_hint {
+                out.push((Line::styled(cut(&format!("{:<agent_w$}  {hint}", ""), w as usize), HOME_META), false));
             }
             continue;
         }
         for (account, limits) in by_account(&agent.limits) {
             for (i, l) in limits.iter().enumerate() {
-                if y >= max_y { break; }
                 let mut head = Vec::new();
                 if i == 0 {
                     head.push(Span::styled(agent.name.clone(), Style::new().fg(color(&agent.name)).bold()));
@@ -478,18 +464,15 @@ fn render_limits(
                 if i == 0 && let Some(failed) = &agent.ask_failed {
                     head.push(Span::styled(format!("  {failed}"), AMBER));
                 }
-                put(frame, x, y, w, Line::from(head));
-                y += 1;
+                out.push((Line::from(head), false));
             }
         }
-        if agent.name == "claude" && let Some(hint) = page.claude_hint && y < max_y {
-            put(frame, x, y, w, Line::styled(cut(&format!("{:<agent_w$}  {hint}", ""), w as usize), HOME_META));
-            y += 1;
+        if agent.name == "claude" && let Some(hint) = page.claude_hint {
+            out.push((Line::styled(cut(&format!("{:<agent_w$}  {hint}", ""), w as usize), HOME_META), false));
         }
     }
 
     for (why, failed, group) in empty_groups {
-        if y >= max_y { break; }
         let mut spans = Vec::new();
         for (i, a) in group.iter().enumerate() {
             if i > 0 { spans.push(Span::styled(", ", HOME_META)); }
@@ -505,17 +488,12 @@ fn render_limits(
         if let Some(failed) = failed {
             spans.push(Span::styled(format!(" · {failed}"), AMBER));
         }
-        let reserve = if (offer_ask || page.asking) && !drew_ask && (why == "not asked yet" || why.contains("out of date") || page.asking) && group.iter().any(|a| matches!(a.name.as_str(), "agy" | "grok" | "opencode")) {
-            drew_ask = true;
-            draw_ask_hint(app, frame, x, y, w, page.asking)
-        } else {
-            0
-        };
-        put(frame, x, y, w.saturating_sub(reserve), Line::from(spans));
-        y += 1;
+        let ask = (offer_ask || page.asking) && !drew_ask && (why == "not asked yet" || why.contains("out of date") || page.asking) && group.iter().any(|a| matches!(a.name.as_str(), "agy" | "grok" | "opencode"));
+        drew_ask |= ask;
+        out.push((Line::from(spans), ask));
     }
 
-    y
+    out
 }
 
 fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset_fn: &impl Fn(i64) -> i64) {
@@ -562,9 +540,8 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     }
     y += 1;
 
-    if area.height >= 16 && y < bottom { y += 1; }
-
     let Some(ans) = page.answer.clone() else {
+        if area.height >= 16 { y += 1; }
         if let Some(err) = &page.error {
             put(frame, x, y, w, Line::styled(cut(err, w as usize), AMBER));
         } else {
@@ -574,11 +551,43 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     };
 
     // Limits
-    y = render_limits(page, app, frame, x, y, w, bottom.saturating_sub(6), &ans.agents, offset_fn);
-    if y < bottom { y += 1; }
+    let (sum_fits, rows_fit) = page.fits();
+    let limits = limit_rows(page, w, &ans.agents, offset_fn);
+    let under: Vec<(String, Style)> = [(page.error.clone(), AMBER)].into_iter()
+        .chain([(plan_line(&ans.plan_times), HOME_META), (ans.own_prices.clone(), HOME_META), (ans.without.clone(), AMBER), (ans.own_wrong.clone(), AMBER)].into_iter().filter(|_| sum_fits))
+        .filter_map(|(says, style)| Some((says?, style))).collect();
+    let mut own_cost = own_cost_line(&ans.own_cost).filter(|_| sum_fits);
+    let not_counted = not_counted_lines(&ans.not_counted);
+    // The table has three rows whatever else there is: first the blank rows go (under the title, the limits and the sum, and over
+    // the last lines), then what the agents say it cost, and last the limits, which say so.
+    let rows = if rows_fit { page.visible_rows().len().min(TABLE_ROWS) } else { TABLE_ROWS };
+    let mut gaps = [area.height >= 16, true, true, area.height > 22 && (own_cost.is_some() || !not_counted.is_empty())];
+    let mut limits_h = limits.len();
+    loop {
+        // (the title, the sum, the table's head, and "all")
+        let taken = 4 + under.len() + limits_h + rows + gaps.iter().filter(|g| **g).count() + usize::from(own_cost.is_some()) + not_counted.len();
+        if taken <= area.height as usize { break; }
+        if let Some(gap) = gaps.iter_mut().rev().find(|g| **g) { *gap = false; }
+        else if own_cost.is_some() { own_cost = None; }
+        else if limits_h > 1 { limits_h -= 1; }
+        else { break; }
+    }
+    if gaps[0] { y += 1; }
+    let shown = if limits_h < limits.len() { limits_h - 1 } else { limits_h };
+    let more = limits.len() - shown;
+    for (line, ask) in limits.into_iter().take(shown) {
+        if y >= bottom { break; }
+        let reserve = if ask { draw_ask_hint(app, frame, x, y, w, page.asking) } else { 0 };
+        put(frame, x, y, w.saturating_sub(reserve), line);
+        y += 1;
+    }
+    if more > 0 && y < bottom {
+        put(frame, x, y, w, Line::styled(format!("and {more} more in a larger window"), HOME_META));
+        y += 1;
+    }
+    if gaps[1] { y += 1; }
 
     // Total at API rates
-    let (sum_fits, rows_fit) = page.fits();
     let total_line = if !sum_fits {
         vec![Span::styled(if page.error.is_some() { "" } else { "counting…" }, HOME_META)]
     } else if let Some(usd) = ans.at_api_rates {
@@ -600,26 +609,16 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         put(frame, x, y, w, Line::from(total_line));
         y += 1;
     }
-    if let Some(err) = &page.error && y < bottom {
-        put(frame, x, y, w, Line::styled(cut(err, w as usize), AMBER));
+    for (says, style) in &under {
+        if y >= bottom { break; }
+        put(frame, x, y, w, Line::styled(cut(says, w as usize), *style));
         y += 1;
     }
-    if sum_fits {
-        let under = [(plan_line(&ans.plan_times), HOME_META), (ans.own_prices.clone(), HOME_META), (ans.without.clone(), AMBER), (ans.own_wrong.clone(), AMBER)];
-        for (says, style) in under {
-            let Some(says) = says.filter(|_| y < bottom) else { continue };
-            put(frame, x, y, w, Line::styled(cut(&says, w as usize), style));
-            y += 1;
-        }
-    }
-    if y < bottom { y += 1; }
+    if gaps[2] { y += 1; }
 
-    // Footnotes reserved at bottom
-    let mut notes: Vec<String> = Vec::new();
-    if sum_fits && let Some(own) = own_cost_line(&ans.own_cost) { notes.push(own); }
-    notes.extend(not_counted_lines(&ans.not_counted));
+    let notes: Vec<String> = own_cost.into_iter().chain(not_counted).collect();
     let notes_h = notes.len() as u16;
-    let notes_gap = u16::from(!notes.is_empty() && area.height > 22);
+    let notes_gap = u16::from(gaps[3]);
 
     // Table header: Agent Project Model Day Thread     [tokens ]in  cached  out  at API rates
     if y >= bottom { return; }
@@ -749,9 +748,16 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         y += 1;
     }
 
-    // `all` summary row
+    // `all` summary row, and how many rows stand out of sight
     if sum_fits && y < bottom {
-        put(frame, x, y, w, Line::from(vec![Span::styled("    all", HOME_META)]));
+        let len = page.visible_rows().len();
+        let says = match (scroll, len.saturating_sub(scroll + body_room)) {
+            (0, 0) => String::new(),
+            (0, below) => format!(" · {below} more below"),
+            (above, 0) => format!(" · {above} more above"),
+            (above, below) => format!(" · {above} more above, {below} below"),
+        };
+        put(frame, x, y, label_w, Line::styled(format!("    all{says}"), HOME_META));
         if cols_w <= w {
             let all_spans = vec![
                 Span::styled(format!("{:>in_w$}", fmt_tokens(tin), in_w = in_w as usize), HOME_TEXT.bold()),
@@ -1211,6 +1217,59 @@ mod tests {
                 for time in &times { assert!(s.contains(time.as_str()), "{w}: {time}\n{s}"); }
                 assert!(s.contains("5 hours (") && s.contains("reached") && s.contains("23%"), "{w}: {s}");
             }
+        });
+    }
+
+    /// Every limit known: ten of them, and a line for the two that don't say.
+    fn all_known() -> Answer {
+        let mut answer = sample_answer(30, None, false, false, true);
+        for a in answer.agents.iter_mut().filter(|a| matches!(a.name.as_str(), "codex" | "agy")) {
+            let mut one = a.limits[0].clone();
+            one.name = "5 hours".into();
+            a.limits.push(one);
+            if a.name == "agy" { a.limits.extend(a.limits.clone()); }
+        }
+        answer
+    }
+
+    #[test]
+    fn three_agents_stand_in_the_table_at_80_by_24_with_every_limit_known() {
+        crate::plan_comments::alone("pages::usage::tests::three_agents_stand_in_the_table_at_80_by_24_with_every_limit_known", || {
+            // (the page has less than the window's 24 rows: its keys stand under it)
+            for h in [24, 22, 20] {
+                let s = draw_text(&mut blank_page(all_known()), 80, h);
+                for usd in ["$150.48", "$51.12", "$217.44"] { assert!(s.contains(usd), "{h}: {usd}\n{s}"); }
+                assert!(s.lines().any(|l| l.contains("▸ opencode")) && s.contains("Without glm-6") && s.contains("Not counted: box"), "{h}\n{s}");
+                assert!(!s.contains("more in a larger window") && s.contains("40%"), "{h}: every limit is there\n{s}");
+            }
+            assert!(!draw_text(&mut blank_page(all_known()), 80, 20).contains("Cost the agents give"));
+            // smaller still, the limits give way, and say so
+            let s = draw_text(&mut blank_page(all_known()), 80, 16);
+            assert!(s.lines().any(|l| l.contains("▸ opencode")) && s.contains("and 5 more in a larger window"), "{s}");
+            assert!(draw_text(&mut blank_page(all_known()), 80, 40).contains("Cost the agents give"));
+        });
+    }
+
+    #[test]
+    fn the_marked_row_is_in_sight_and_the_others_are_told_of() {
+        crate::plan_comments::alone("pages::usage::tests::the_marked_row_is_in_sight_and_the_others_are_told_of", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let mut answer = all_known();
+            for name in ["agy", "grok", "pi"] { answer.used.push(Used { agent: Some(name.into()), input: 1000, output: 500, at_api_rates: Some(0.5), ..Default::default() }); }
+            let mut page = blank_page(answer);
+            let marked = |s: &str| s.lines().find(|l| l.contains("│ ▸ ")).map(str::to_string).unwrap_or_else(|| panic!("no mark\n{s}"));
+            let s = draw_text(&mut page, 80, 20);
+            assert!(marked(&s).contains("claude") && s.contains("all · 3 more below"), "{s}");
+            for name in ["codex", "opencode", "agy", "grok", "pi"] {
+                page.key(&mut app, KeyCode::Down.into());
+                let s = draw_text(&mut page, 80, 20);
+                assert!(marked(&s).contains(name), "{name}\n{s}");
+                if name == "agy" { assert!(s.contains("all · 1 more above, 2 below"), "{s}"); }
+            }
+            assert!(draw_text(&mut page, 80, 20).contains("all · 3 more above"));
+            // a larger window has them all again
+            let s = draw_text(&mut page, 80, 50);
+            assert!(marked(&s).contains("pi") && s.contains("▸ claude") && !s.contains("more above"), "{s}");
         });
     }
 
