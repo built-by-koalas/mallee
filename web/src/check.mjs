@@ -1476,6 +1476,100 @@ const rules = {
     await menu("seeds");
     await p.getByRole("menuitem", { name: /^End/ }).waitFor();
   },
+  async "a mode is chosen from the menu on the box, one that does things unasked only after a second yes"() {
+    const p = await open("/t/paths?sample=modes");
+    const heard = [];
+    p.on("console", (m) => m.text().startsWith("mode ") && heard.push(JSON.parse(m.text().slice(5))));
+    const mode = p.locator("[data-mode]");
+    const has = () => p.evaluate(() => document.activeElement.innerText.split("\n")[0].trim());
+    await mode.filter({ hasText: /^Manual/ }).click();
+    const rows = p.getByRole("menuitemradio");
+    assert.deepEqual(await rows.locator("b").allInnerTexts(), ["Plan", "Manual", "Accept edits", "Auto"]);
+    assert.equal(await p.getByRole("menuitemradio", { checked: true }).locator("b").innerText(), "Manual");
+    assert.match(await has(), /^Manual/);
+    await p.keyboard.press("ArrowUp");
+    await p.keyboard.press("Enter");
+    await mode.filter({ hasText: /^Plan/ }).waitFor();
+    assert.equal(await rows.count(), 0);
+    assert.match(await has(), /^Plan/, "the keyboard is back on the button");
+    // Auto: the keyboard stands on the No, and Esc goes back to the list
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("End");
+    await p.keyboard.press("Enter");
+    const second = p.getByRole("alertdialog");
+    await second.getByText("Auto: edits and safe commands go ahead.").waitFor();
+    assert.equal(await has(), "Not now");
+    await p.keyboard.press("Escape");
+    await rows.first().waitFor();
+    assert.equal(heard.length, 1);
+    // (a second click of the same press)
+    await rows.filter({ hasText: "Auto" }).evaluate(async (row) => {
+      row.click();
+      for (let i = 0; i < 20 && !document.querySelector("[role=alertdialog]"); i++) await new Promise((r) => setTimeout(r, 5));
+      [...document.querySelectorAll("[role=alertdialog] button")].at(-1).click();
+    });
+    await p.waitForTimeout(600);
+    assert.equal(heard.length, 1, "no yes by a double click");
+    await second.getByRole("button", { name: "Turn it on" }).click();
+    await mode.filter({ hasText: /^Auto/ }).waitFor();
+    assert.deepEqual(heard.map((h) => [h.from, h.to, h.never_asks]), [["manual", "plan", undefined], ["plan", "auto", true]]);
+    await p.close();
+  },
+  async "a mode that isn't the chosen one is said, and a refusal stands there in the server's own words"() {
+    const p = await open("/t/paths?sample=modes");
+    await p.locator("[data-mode]").click();
+    await p.getByRole("menuitemradio", { name: /^Accept edits/ }).click();
+    await p.waitForTimeout(600);
+    await p.getByRole("button", { name: "Turn it on" }).click();
+    await p.getByText("claude is in Auto now, not in Accept edits: edits and safe commands go ahead.").waitFor();
+    await p.close();
+    const no = await open("/t/window?sample=modes");
+    await no.locator("[data-mode]").click();
+    await no.getByRole("menuitemradio", { name: /^Plan/ }).click();
+    await no.getByText("Its own screen is open in the terminal. Close it there first.", { exact: true }).waitFor();
+    assert.match(await no.locator("[data-mode]").innerText(), /^Build/);
+    await no.close();
+  },
+  async "at work the modes are to be read and not to be chosen, and where the screen doesn't say it there is no menu"() {
+    const p = await open("/t/till?sample=modes");
+    const heard = [];
+    p.on("console", (m) => m.text().startsWith("mode ") && heard.push(m.text()));
+    await p.locator("[data-mode]").click();
+    await p.getByText("claude is at work. Its mode can be changed once it rests.").waitFor();
+    await p.getByRole("menuitemradio", { name: /^Plan/ }).click();
+    await p.waitForTimeout(300);
+    assert.equal(await p.getByRole("menuitemradio").count(), 4);
+    await p.keyboard.press("Escape");
+    assert.equal(await p.getByRole("menu").count(), 0);
+    assert.deepEqual(heard, []);
+    await p.close();
+    const codex = await open("/t/seeds?sample=modes");
+    assert.equal(await codex.locator("[data-mode]").count(), 0);
+    await codex.close();
+  },
+  async "looks: the modes, light and dark, wide and 390, nothing cut off and rows a finger can hit"() {
+    for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 }, colorScheme });
+      p.setDefaultTimeout(6000);
+      await p.goto(`${AT}/t/paths?sample=modes`);
+      await p.locator("[data-mode]").click();
+      const look = async (name) => {
+        const off = await p.locator(".onbox").evaluate((menu) => [menu, ...menu.querySelectorAll("*")].filter((e) => {
+          const r = e.getBoundingClientRect();
+          return !e.closest(".icon") && r.width > 0 && (r.left < 0 || r.right > innerWidth || r.top < 0 || e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0);
+        }).map((e) => e.className || e.tagName));
+        assert.deepEqual(off, [], `${name} ${width} ${colorScheme}`);
+        if (width === 390) for (const b of await p.locator(".onbox button").all()) assert.ok((await b.boundingBox()).height >= 44, "44 px");
+        if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/${name}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+      };
+      await p.getByRole("menuitemradio").first().waitFor();
+      await look("mode");
+      await p.getByRole("menuitemradio", { name: /^Auto/ }).click();
+      await p.getByRole("alertdialog").waitFor();
+      await look("mode-second");
+      await p.close();
+    }
+  },
 };
 
 const only = process.argv[2] ?? "";

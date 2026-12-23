@@ -1,12 +1,12 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
-import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "./wire.ts";
+import type { Calls, Changes, Method, ModeOf, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -17,6 +17,15 @@ const row = (thread: string, title: string, more: Partial<Row> = {}): Row => ({
   thread, title, name: "", machine: "macbook", project: "shop", worktree: "", branch: "main", agent: "claude", model: "opus", effort: "high",
   state: "idle", doing: "", active: now() - hour, koala: false, current: false, live: false, helpers: 0, ...more,
 });
+
+/** As the server tells them, in its order. */
+const MODES: Partial<Record<string, ModeOf[]>> = {
+  claude: [
+    { id: "auto", does: "edits and safe commands go ahead", free: true }, { id: "manual", does: "asks before each change and command", free: false },
+    { id: "accept edits", does: "edits go ahead, commands ask", free: true }, { id: "plan", does: "reads and plans, changes nothing", free: false },
+  ],
+  opencode: [{ id: "build", does: "makes changes", free: true }, { id: "plan", does: "reads and plans, changes nothing", free: false }],
+};
 
 function shop(): Row[] {
   return [
@@ -273,6 +282,8 @@ class Host {
     ["paths", { id: "s2", to: { agent: "claude", model: "haiku", effort: "high" }, at: "failed", error: "that model can't be used now" }],
     ["watering", { id: "s5", to: { agent: "agy", model: "helium", effort: "high" }, at: "waits", error: "words stand in its own box" }],
   ]);
+  /** `modes`: one at rest (paths), at work (till), with a screen of its own open (window), and codex, whose screen doesn't say its mode (seeds) */
+  private modes = new Map([["paths", "manual"], ["till", "auto"], ["window", "build"]]);
   private two: OpenState["cut"] = { id: "s3", sides: [
     { pane: "%1", pid: 7, agent: "agy", model: "carbon", effort: "high", works: false, acted: Date.now() - 300_000 },
     { pane: "%2", pid: 9, agent: "agy", model: "", effort: "", works: true },
@@ -427,12 +438,17 @@ class Host {
     if (!r) return;
     const asked = this.asked.get(r.thread);
     const card = this.kind === "cards" ? CARDS.find((c) => c.thread === r.thread) : undefined;
+    const modes = MODES[r.agent];
     const state: OpenState = {
       event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
-      agent: r.agent, model: r.model, effort: r.effort, mode: r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
+      agent: r.agent, model: r.model, effort: r.effort, mode: this.kind === "modes" ? this.modes.get(r.thread) ?? "" : r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
       ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
+      ...(this.kind === "modes" && {
+        target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread }, ...(modes && { modes }),
+        ...(r.state === "working" && { mode_why: `${r.agent} is at work. Its mode can be changed once it rests.` }),
+      }),
       // (the window's: a review is kept, and nothing is counted)
       ...((r.thread === "till" || r.thread === "window") && { review: true }),
       ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }, ...(this.more ? [{ path: "src/basket.ts", added: 40, removed: 0 }, { path: "src/crate.ts", added: 24, removed: 0 }] : [])] }),
@@ -604,6 +620,14 @@ class Host {
         this.take(thread, ask.params.text);
         return { thread };
       }
+      case "mode": {
+        console.log("mode", JSON.stringify(ask.params));
+        // (one key too many)
+        const mode = ask.params.to === "accept edits" ? "auto" : ask.params.to;
+        this.modes.set(id, mode);
+        this.state();
+        return { mode };
+      }
       case "take_back":
         this.switches.delete(id);
         this.state();
@@ -660,6 +684,7 @@ class Host {
       // (the first press finds words in the other one's box)
       if (!this.planned) return (this.planned = true), { error: "Words stand in the other agent’s own box. It stays open: send or clear them there first.", code: "draft" };
     }
+    if (method === "mode" && thread === "window") return { error: "Its own screen is open in the terminal. Close it there first.", code: "own_screen" };
     if (method === "home") this.open = undefined;
     if (method === "open" && thread !== undefined) {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
