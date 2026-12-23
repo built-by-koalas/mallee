@@ -177,7 +177,8 @@ th { font-weight: 600; }
 
 .note { margin-top: 5px; font-size: 13px; line-height: 18px; }
 .note.bad, .bad { color: var(--delt); }
-.note button { margin-left: 6px; color: var(--tint-t); font-weight: 500; }
+.note button { margin-left: 6px; }
+.note button:not(.plain) { color: var(--tint-t); font-weight: 500; }
 .note button:disabled { color: var(--t3); }
 /* One look for what is done beside the way forward. */
 .b, .plain { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 30px; padding: 0 12px; border-radius: 7px; background: var(--sel); font-weight: 500; white-space: nowrap; }
