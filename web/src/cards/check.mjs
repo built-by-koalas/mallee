@@ -944,6 +944,7 @@ Object.assign(rules, {
     const end = () => p.locator(".scroll").last().evaluate((b) => b.scrollTo(0, b.scrollHeight));
     await end();
     assert.ok((await p.locator(".in-op").boundingBox()).height > 1200, "taller than the window, wherever it stands");
+    await p.waitForTimeout(STILL);
     await option(p, "The first half").click();
     await p.waitForTimeout(STILL);
     await end();
