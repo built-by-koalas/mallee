@@ -29,6 +29,10 @@ INBOX_PLATFORM = """Which platform should the phone app target first?
 Enter to select · ↑/↓ to navigate · Esc to cancel
 """
 
+def choose_in_inbox(s, number):
+    """Nothing is chosen in a question by itself, and none is taken while it has only just come."""
+    s.wait("Tell claude something else"); time.sleep(1); s.keys(number)
+
 def inbox_command(lines):
     return ("─" * 60 + "\n Bash command\n" + "".join(f"   {line}\n" for line in lines)
             + " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel\n")
@@ -36,7 +40,7 @@ def inbox_command(lines):
 @scene
 def page_inbox_question():
     s = inbox_open(("phone-app", "claude", INBOX_PLATFORM, {"machine": "box"}))
-    s.wait("Send “iOS”"); s.shot("page-inbox-question")
+    choose_in_inbox(s, "1"); s.wait("Send “iOS”"); s.shot("page-inbox-question")
     return s
 
 @scene
@@ -98,7 +102,7 @@ def page_inbox_offline():
     ssh = HOME / "bin/ssh"
     ssh.write_text("#!/bin/sh\necho 'ssh: connect to host mini.invalid port 22: No route to host' >&2\nexit 255\n"); ssh.chmod(0o755)
     s = inbox_open(("phone-app", "claude", INBOX_PLATFORM, {}))
-    s.wait("Send “iOS”"); s.wait("mini offline", secs=90); s.shot("page-inbox-offline")
+    choose_in_inbox(s, "1"); s.wait("Send “iOS”"); s.wait("mini offline", secs=90); s.shot("page-inbox-offline")
     known.unlink(); ssh.unlink()    # the other scenes have no such machine
     return s
 
@@ -106,6 +110,6 @@ def page_inbox_offline():
 def page_inbox_typed():
     """An answer of your own, begun and not sent."""
     s = inbox_open(("phone-app", "claude", INBOX_PLATFORM, {}))
-    s.wait("Send “iOS”"); s.keys("4"); s.wait("Your own answer"); s.keys("lit:Android first, then iOS")
+    choose_in_inbox(s, "4"); s.wait("Your own answer"); s.keys("lit:Android first, then iOS")
     s.wait("Android first, then iOS"); s.shot("page-inbox-typed")
     return s
