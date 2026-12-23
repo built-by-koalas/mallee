@@ -311,6 +311,15 @@ pub(crate) fn closable_now(pane: &str, conv: Option<&str>) -> Result<(), NotSwit
     mux::try_all_panes().map_err(NotSwitched::Failed)?.iter().find(|p| p.id == pane).map_or(Ok(()), |p| closable(p, conv))
 }
 
+/// Whoever put `new` in the place of `old` ended in the middle of `replace`, and the old one goes on: a helper has its lead
+/// again, and those it started have it. (its tasks may stand with the new one, and are given again by hand)
+pub(crate) fn not_replaced(old: &str, new: &str) {
+    if tag(old, "parent") == mux::SWITCHING { mux::tag(old, "parent", &tag(old, "parent_was")); }
+    for (pane, parent) in mux::by_label("parent").unwrap_or_default() {
+        if parent == new { mux::tag(&pane, "parent", old); }
+    }
+}
+
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
 /// `conv`: what `new` was started again on. The old one is looked at once more, for it was there to be spoken to while the
 /// new one came up. A Stop pressed there from `since` on holds for the new one: handed over, that goes on with a person's
@@ -337,6 +346,8 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
         }
         mux::tag(new, "since", &now().to_string());
         mux::tag(new, "sent", &now().to_string());
+        // (for `not_replaced`)
+        mux::tag(old, "parent_was", &p.parent);
         // Only one pane should answer to the name, even while the two overlap.
         mux::tag(old, "parent", mux::SWITCHING);
         if tag(old, "parent") != mux::SWITCHING { return Err(format!("could not detach {}", p.name)); }

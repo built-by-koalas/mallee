@@ -275,6 +275,13 @@ pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// Every pane with this label, hidden ones too (a helper in the middle of its switch), and what it says.
+pub(crate) fn by_label(k: &str) -> Result<Vec<(String, String)>, String> {
+    let (mux, k) = (under(), key(k));
+    let all = mux.try_panes((mux != Mux::Tmux).then_some(("mallee", "1")), &[k.as_str()])?;
+    Ok(all.into_iter().filter_map(|p| p.labels.get(&k).filter(|v| !v.is_empty()).map(|v| (p.id.clone(), v.clone()))).collect())
+}
+
 /// Has this agent follow this mallee, or finds that it does. False where another, still running, has it.
 pub fn claim(pane: &str, project: Option<&std::path::Path>) -> Result<bool, String> {
     claim_locked(pane, project, false)
@@ -768,7 +775,7 @@ fn moved(was: &Option<String>, mut now: impl FnMut() -> Option<String>, wait: im
 /// Types a message into the agent and sends it.
 pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
-    say_locked(pane, agent, text)
+    say_locked(pane, agent, text, None)
 }
 
 /// As `say_to` (`say` where there is no owner), if it `may` still go once the lock is had: another mallee can have typed
@@ -781,7 +788,7 @@ pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, 
         None => panes.iter().find(|p| p.id == pane && p.agent == agent).ok_or("The agent changed or exited. Check Terminal.")?,
     };
     may(p)?;
-    say_to_locked(owner.unwrap_or(p), text)
+    say_to_locked(owner.unwrap_or(p), text, None)
 }
 
 /// Why words are not typed to an agent that left the conversation they were written for.
@@ -801,7 +808,7 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: b
     // a sub's first task goes first (`sub::give_held` types it, by `say_to`)
     if !tagged(pane, "pending").is_empty() { return Err("The agent doesn't have its first task yet. Nothing was sent.".into()); }
     if waited { crate::acts::may_go_unseen(&owner)?; }
-    say_to_locked(&owner, text)?;
+    say_to_locked(&owner, text, None)?;
     if !waited { crate::acts::goes_on(pane, sent_at); }
     Ok(())
 }
@@ -845,16 +852,16 @@ fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
-pub(crate) fn say_locked(pane: &str, agent: &str, text: &str) -> Result<(), String> {
-    if under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text); }
+pub(crate) fn say_locked(pane: &str, agent: &str, text: &str, by: Option<&crate::switching::Held>) -> Result<(), String> {
+    if under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text, by); }
     let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
-    say_to_locked(&owner, text)
+    say_to_locked(&owner, text, by)
 }
 
 pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
     let _input = input_lock(&owner.id, &owner.agent)?;
-    say_to_locked(owner, text)
+    say_to_locked(owner, text, None)
 }
 
 /// Sends words that were typed into the agent's box before, by the Enter they still wait for. False, and nothing pressed,
@@ -862,7 +869,7 @@ pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
 pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     let _input = input_lock(pane, agent)?;
-    crate::switching::may_type(pane)?;
+    crate::switching::may_type(pane, None)?;
     let asked = try_asked(pane)?;
     let screen = tmux::screen(pane, agent);
     if !takes_words(Some(owner.current(&try_all_panes()?)?), agent, &screen) { return Err(format!("{NO_PROMPT} Nothing was sent.")); }
@@ -875,10 +882,10 @@ pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
     }
 }
 
-fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
+fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
-    if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
-    crate::switching::may_type(pane)?;
+    if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by); }
+    crate::switching::may_type(pane, by)?;
     let asked = asked(pane);
     // refused, and whether that is only that tmux didn't answer, or its list came without the pane: no word on the agent
     let seen = || -> Result<(), (bool, String)> {
@@ -1007,10 +1014,10 @@ const HC_ASKS: &str = "The agent may still ask for something, and hc presses Ent
 /// A message typed and sent outside tmux, looked at before the paste and before Enter as there.
 // ponytail: hc pastes and presses Enter in one go (`hc send`; it has no paste alone), so there is no look between the two:
 // a question that comes up just then can still get it, and where the agent may be asking already nothing is sent
-fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> Result<(), String> {
+fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: Option<&crate::switching::Held>) -> Result<(), String> {
     let mux = under();
     can_look(mux)?;
-    crate::switching::may_type(pane)?;
+    crate::switching::may_type(pane, by)?;
     let asked = asked(pane);
     let ready = || {
         let panes = all_panes();
@@ -1565,12 +1572,12 @@ mod tests {
                 let owner = all_panes().remove(0);
                 for (screen, owner) in shells.iter().flat_map(|s| [(s, None), (s, Some(&owner))]) {
                     std::fs::write(dir.join("screen"), screen).unwrap();
-                    let said = say_elsewhere("t1", agent, owner, "go on");
+                    let said = say_elsewhere("t1", agent, owner, "go on", None);
                     assert!(said.as_ref().is_err_and(|e| e.contains("not at its prompt on lab") && !crate::sub::maybe_sent(e)), "{agent}: {said:?}\n{screen}");
                 }
                 assert_eq!(sent(), "");
                 std::fs::write(dir.join("screen"), prompt).unwrap();
-                assert_eq!((say_elsewhere("t1", agent, None, "go on"), sent().as_str()), (Ok(()), "go on\n"), "{agent}");
+                assert_eq!((say_elsewhere("t1", agent, None, "go on", None), sent().as_str()), (Ok(()), "go on\n"), "{agent}");
             }
         });
     }
@@ -1918,7 +1925,7 @@ esac
             let pane = there.id.as_str();
             let now = pid(pane).unwrap();
             let put = |at, pid, why| {
-                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), at, why, put_away: false };
+                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false };
                 switching::write(pane, Some(&s)).unwrap();
                 (switching::read(pane) == Ok(Some(s))).to_string()
             };
@@ -1932,9 +1939,9 @@ esac
             };
             let why = |said: Result<(), String>| said.err().unwrap_or_default();
             let all = || [crate::acts::may_go, crate::acts::may_go_unseen, crate::acts::may_report].map(|may| why(may(&there)));
-            let waits = (put(At::Waits, now, Some(Why::Draft)), all(), why(switching::may_type(pane)), browser(true));
+            let waits = (put(At::Waits, now, Some(Why::Draft)), all(), why(switching::may_type(pane, None)), browser(true));
             let going = (put(At::Going, now, None), all(), why(say(pane, "claude", "WORDS")), why(send_typed(&there, "WORDS").map(|_| ())), browser(true), browser(false));
-            let failed = (put(At::Failed, now, Some(Why::NotStarted)), all(), why(switching::may_type(pane)), browser(true));
+            let failed = (put(At::Failed, now, Some(Why::NotStarted)), all(), why(switching::may_type(pane, None)), browser(true));
             // closed by a person, it still holds what waited
             let away = switching::failed(pane).map(|s| switching::write(pane, Some(&Switch { put_away: true, ..s })));
             let away = (away, all());
@@ -1943,7 +1950,7 @@ esac
             // at its limit as well: a report would be lost there
             let limited = shown("limited", "claude", &format!("⏺ You've hit your limit · resets 4:59pm\n\n{0}\n❯ \n{0}\n  ? for shortcuts", "─".repeat(40)));
             tag(&limited, "state", "failed");
-            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), at: At::Failed, why: None, put_away: false };
+            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false };
             switching::write(&limited, Some(&s)).unwrap();
             let report = crate::acts::why_no_report(&limited).unwrap_or_default();
             // chosen for the agent that ran there before
@@ -1967,6 +1974,143 @@ esac
             assert_eq!(unread.0, [(); 3].map(|()| unread.1.clone()));
             assert!(unread.1.contains("can't read"), "{}", unread.1);
             assert_eq!(words, "");
+        });
+    }
+
+    /// Chosen at rest it is on its way before the call returns: words sent in that moment wait for it, and never reach the old model.
+    #[test]
+    fn words_sent_as_a_switch_is_typed_come_after_it() {
+        use crate::switching::{self, At, Switch};
+        apart("words_sent_as_a_switch_is_typed_come_after_it", || {
+            let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+            // claude's box: what is typed stands in it till Enter, and each line is written down
+            std::fs::write(dir.join("claude.py"), r#"
+import os, sys, tty
+tty.setraw(0)
+box = b""
+def draw():
+    rule = "─" * 40
+    os.write(1, ("\x1b[2J\x1b[H⏺ Done.\r\n%s\r\n❯ %s\r\n%s\r\n  ⏸ manual mode on" % (rule, box.decode(errors="ignore"), rule)).encode())
+draw()
+while True:
+    got = os.read(0, 4096)
+    if not got: break
+    box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
+    while b"\r" in box:
+        line, box = box.split(b"\r", 1)
+        with open("lines", "ab") as f: f.write(line + b"\n")
+    draw()
+"#).unwrap();
+            let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", "own", "cd \"$MALLEE_NO\"; exec python3 claude.py"]).unwrap().trim().to_string();
+            for (k, v) in [("agent", "claude"), ("state", "done"), ("started", "1"), ("session", "t1")] { tag(&pane, k, v); }
+            for _ in 0..250 {
+                if capture(&pane).contains("manual mode on") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let chosen = |id: String, model: &str, effort: &str, was: (&str, &str)| Switch {
+                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false,
+            };
+            let mut refused = 0;
+            for n in 0..5 {
+                let job = switching::choose(&pane, chosen(format!("s{n}"), &format!("model{n}"), "high", ("opus", "high"))).unwrap().expect("it rests");
+                refused += u32::from(say(&pane, "claude", &format!("words{n}")).is_err_and(|e| crate::acts::passes(&e)));
+                let runs = std::thread::spawn(move || job.run());
+                for _ in 0..200 {
+                    if say(&pane, "claude", &format!("words{n}")).is_ok() { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                runs.join().unwrap();
+            }
+            let last = switching::read(&pane).unwrap().map(|s| (s.id, s.at));
+            // the effort alone; a switch at work waits, one from before it is given up for it; and one with words in the box isn't begun
+            switching::choose(&pane, chosen("e".into(), "opus", "low", ("opus", "high"))).unwrap().unwrap().run();
+            tag(&pane, "state", "busy");
+            let waits = ["w1", "w2"].map(|id| switching::choose(&pane, chosen(id.into(), "haiku", "", ("opus", "low"))).unwrap().is_none());
+            let other = switching::take_back(&pane, "w1").is_err();
+            let back = switching::take_back(&pane, "w2").is_ok() && switching::read(&pane) == Ok(None);
+            tag(&pane, "state", "done");
+            tmux::run(&["send-keys", "-t", &pane, "-l", "half a thought"]).unwrap();
+            for _ in 0..100 {
+                if capture(&pane).contains("half a thought") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let draft = switching::choose(&pane, chosen("d".into(), "haiku", "", ("opus", "low"))).err();
+            let kept = switching::read(&pane);
+            let lines = std::fs::read_to_string(dir.join("lines")).unwrap();
+            let _ = tmux::run(&["kill-server"]);
+            let mut said: Vec<String> = (0..5).flat_map(|n| [format!("/model model{n}"), format!("words{n}")]).collect();
+            said.push("/effort low".into());
+            assert_eq!(lines.lines().collect::<Vec<_>>(), said);
+            assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));
+            assert_eq!((waits, other, back), ([true; 2], true, true));
+            assert!(matches!(draft, Some(crate::session::NotSwitched::Draft(_))), "{draft:?}");
+            assert_eq!(kept, Ok(None));
+        });
+    }
+
+    /// An agent that takes its model only as it starts: once by whoever comes first, and left in the middle never a second time.
+    #[test]
+    fn a_waiting_switch_is_carried_out_once() {
+        use crate::switching::{self, At, Switch, Why};
+        apart("a_waiting_switch_is_carried_out_once", || {
+            let here = std::env::var("HOME").unwrap();
+            let bin = std::path::Path::new(&here).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let program = bin.join("opencode");
+            let screen = "Done.\n  ┃\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀";
+            std::fs::write(&program, format!("#!/bin/sh\necho x >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "opencode", id: id.into(), cwd: folder.into(), ..Default::default() });
+            let put = |pane: &str, id: &str, at| switching::write(pane, Some(&Switch {
+                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false,
+            })).unwrap();
+            let is = |pane: &str| switching::read(pane).unwrap().map(|s| (s.at, s.why));
+            let made = |id: &str| by_label(switching::MADE_FOR).unwrap().into_iter().filter(|(_, of)| of == id).map(|(p, _)| p).collect::<Vec<_>>();
+            let starts = || std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap_or_default().lines().count();
+            let old = shown("old", "opencode", screen);
+            put(&old, "s1", At::Waits);
+            // in the middle of its turn, then with a question: it waits on, and says for what
+            tag(&old, "state", "busy");
+            switching::carry_with(&old, find).unwrap();
+            let busy = is(&old);
+            tag(&old, "state", "asks");
+            switching::carry_with(&old, find).unwrap();
+            let asks = (is(&old), starts());
+            tag(&old, "state", "done");
+            // stopped, and two mallees see in the same moment that it rests
+            crate::acts::hold(&old);
+            std::thread::scope(|s| for _ in 0..2 { s.spawn(|| switching::carry_with(&old, find).unwrap()); });
+            let new = made("s1");
+            let after = (alive(&old), starts(), new.iter().map(|p| is(p)).collect::<Vec<_>>());
+            let goes = (tagged(&new[0], "conv"), crate::acts::held(&new[0]), tagged(&new[0], "follower"));
+            // whoever carried it out ended before the new one had the old one's place: that one goes, and nobody else's
+            let (left, half, other) = (shown("left", "opencode", screen), shown("half", "opencode", screen), shown("other", "opencode", screen));
+            put(&left, "s2", At::Going);
+            tag(&half, switching::MADE_FOR, "s2");
+            tag(&other, switching::MADE_FOR, "s9");
+            switching::carry_with(&left, find).unwrap();
+            let middle = (is(&left), alive(&left), alive(&half), alive(&other));
+            // and right before it closed the old one: the rest is done
+            let last = shown("last", "opencode", screen);
+            put(&left, "s3", At::Going);
+            tag(&last, switching::MADE_FOR, "s3");
+            tag(&left, "replaced_by", &last);
+            switching::carry_with(&left, find).unwrap();
+            let end = (alive(&left), is(&last), tagged(&last, "conv"), starts());
+            // typed, nobody knows whether it arrived
+            let typed = resting("typed", "").id;
+            put(&typed, "s4", At::Going);
+            switching::carry_with(&typed, find).unwrap();
+            let typed = is(&typed);
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(busy, Some((At::Waits, None)));
+            assert_eq!(asks, (Some((At::Waits, Some(Why::Asks))), 0));
+            assert_eq!(after, (false, 1, vec![Some((At::Done, None))]));
+            assert_eq!(goes, ("ses_1".into(), true, String::new()));
+            assert_eq!(middle, (Some((At::Failed, Some(Why::NotStarted))), true, false, true));
+            assert_eq!(end, (false, Some((At::Done, None)), "ses_1".into(), 1));
+            assert_eq!(typed, Some((At::Failed, Some(Why::Maybe))));
         });
     }
 
