@@ -1711,16 +1711,70 @@ esac
         });
     }
 
+    const AGY: &str = "Done.\n────────\n>\n────────\n? for shortcuts";
+
+    /// An agent mallee started, with this on its screen, in a session of its own.
+    fn shown(name: &str, agent: &str, screen: &str) -> String {
+        let file = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(name);
+        std::fs::write(&file, screen).unwrap();
+        let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &format!("cat '{}'; exec sleep 60", file.display())]).unwrap().trim().to_string();
+        for (k, v) in [("agent", agent), ("started", "1")] { tag(&pane, k, v); }
+        let last = screen.lines().last().unwrap();
+        for _ in 0..250 {
+            if capture(&pane).contains(last) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        pane
+    }
+
+    /// Closed for another in its place, an agent takes with it what is written in its own box and seen by nobody here.
+    #[test]
+    fn an_agent_is_closed_for_another_only_with_nothing_to_lose() {
+        apart("an_agent_is_closed_for_another_only_with_nothing_to_lose", || {
+            let look = |pane: &str| crate::sub::closable_now(pane, None);
+            let grok = |words: &str| format!("Done.\n╭──────╮\n│ ❯ {words} │\n╰── Grok 4.7 ─╯\nShift+Tab:mode");
+            let opencode = |words: &str| format!("Done.\n  ┃ {words}\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀");
+            let boxes: Vec<_> = [
+                ("agy", AGY.to_string(), AGY.replace('>', "> And the plums")),
+                ("grok", grok(""), grok("And the plums")),
+                ("opencode", opencode(""), opencode("And the plums")),
+            ].into_iter().map(|(agent, empty, written)| (agent, look(&shown(&format!("{agent}-empty"), agent, &empty)), look(&shown(&format!("{agent}-written"), agent, &written)))).collect();
+            // claude at its limit: its words alone, and the menu it shows under them. The same menu for anything else is a question
+            let menu = "❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan\n\nEnter to confirm · Esc to cancel";
+            let rule = "─".repeat(40);
+            let limit = "⏺ You've hit your limit · resets 4:59pm";
+            let [said, asked, other] = [("said", format!("{limit}\n\n{rule}\n❯ \n{rule}\n  ? for shortcuts")), ("asked", format!("{limit}\n\n{menu}")), ("other", format!("⏺ Two ways to go on\n\n{menu}"))]
+                .map(|(name, screen)| { let pane = shown(name, "claude", &screen); tag(&pane, "state", if name == "said" { "failed" } else { "asks" }); look(&pane) });
+            // in the person's own tmux: a window beside mallee's, which is in front; then that agent's in front
+            tmux::run(&["new-session", "-d", "-s", "mine", "-x", "100", "-y", "20", "sleep 60"]).unwrap();
+            let agent = shown("moved", "agy", AGY);
+            tmux::run(&["move-window", "-d", "-s", "moved:", "-t", "mine:"]).unwrap();
+            tmux::run(&["new-session", "-d", "-s", "outside", "-x", "100", "-y", "24", "env -u TMUX tmux attach -t mine"]).unwrap();
+            for _ in 0..250 {
+                if tmux::run(&["list-clients", "-t", "mine"]).is_ok_and(|c| !c.trim().is_empty()) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let behind = look(&agent);
+            tmux::run(&["select-window", "-t", &agent]).unwrap();
+            let in_front = look(&agent);
+            let _ = tmux::run(&["kill-server"]);
+            for (agent, empty, written) in boxes {
+                assert_eq!(empty, Ok(()), "{agent}");
+                assert_eq!(written, Err(format!("Not switched: words may stand in {agent}'s own box. Finish or clear them there first.")));
+            }
+            assert_eq!((said, asked), (Ok(()), Ok(())), "a hand-over away from a limit");
+            assert_eq!(other, Err("Not switched: The agent is at work.".into()));
+            assert_eq!(behind, Ok(()));
+            assert_eq!(in_front, Err(format!("Not switched: {}", tmux::OWN_SCREEN)));
+        });
+    }
+
     /// The new agent takes up to 30 s to come up, and the old one can be spoken to meanwhile.
     #[test]
     fn an_agent_that_went_to_work_during_its_switch_is_kept() {
         apart("an_agent_that_went_to_work_during_its_switch_is_kept", || {
             let here = std::env::var("HOME").unwrap();
-            let pane = |name: &str| {
-                let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "sleep 60"]).unwrap().trim().to_string();
-                for (k, v) in [("agent", "agy"), ("started", "1")] { tag(&pane, k, v); }
-                pane
-            };
+            let pane = |name: &str| shown(name, "agy", AGY);
             let old = pane("old");
             tag(&old, "conv", "x1");
             let conv = Conversation { agent: "agy", id: "x1".into(), cwd: here.clone(), ..Default::default() };

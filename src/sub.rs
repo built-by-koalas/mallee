@@ -255,9 +255,35 @@ fn remember_board(pane: &str, root: &str) {
     }
 }
 
+/// Whether an agent may be closed for another in its place: nothing said to it or written there is lost with it. Not at
+/// work, asking, in another conversation than `conv`, with its own screen open, or with words in its own box, also where
+/// that can't be read.
+pub(crate) fn closable(p: &mux::Pane, conv: Option<&str>) -> Result<(), String> {
+    if p.alive == Some(false) { return Ok(()); }
+    let screen = mux::capture(&p.id);
+    // (at its limit it may ask what to do about that: no turn is lost, and that is when it is left for another)
+    let limit = crate::session::limit_said(&p.agent, &screen).is_some();
+    if !limit { crate::acts::at_rest(p).map_err(|e| format!("Not switched: {e}"))?; }
+    let has = crate::koala::Target::of(p).conv;
+    if conv.is_some_and(|c| !has.is_empty() && has != c) { return Err("Not switched: the agent is in another conversation now.".into()); }
+    let in_tmux = mux::under() == mallee_mux::Mux::Tmux;
+    if in_tmux { tmux::check_unattached(&p.id).map_err(|e| format!("Not switched: {e}"))?; }
+    if !p.stream.is_empty() || limit && asks::may_ask(&p.agent, &screen) { return Ok(()); }
+    match p.agent.as_str() {
+        "claude" | "codex" if in_tmux => tmux::check_draft(&p.id, &p.agent),
+        "claude" | "codex" => Ok(()),
+        _ => tmux::check_phone_input(&p.id, &p.agent, &screen),
+    }.map_err(|_| format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent))
+}
+
+/// `closable` before anything is started, by the panes as they are now. One that is gone has nothing to lose.
+pub(crate) fn closable_now(pane: &str, conv: Option<&str>) -> Result<(), String> {
+    mux::try_all_panes()?.iter().find(|p| p.id == pane).map_or(Ok(()), |p| closable(p, conv))
+}
+
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
 /// `conv`: what `new` was started again on. The old one is looked at once more, for it was there to be spoken to while the
-/// new one came up: at work, asking, with words in its box or in another conversation by now, it stays.
+/// new one came up.
 pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>) -> Result<(), String> {
     // (nothing is typed there from here on)
     let _input = mux::input(old)?;
@@ -267,11 +293,7 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
     let _claim = names::lock()?;
     let panes = mux::listed(None, Some(new))?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
-    if p.alive != Some(false) {
-        crate::acts::at_rest(p).and_then(|()| tmux::check_draft(old, &p.agent)).map_err(|e| format!("Not switched: {e}"))?;
-        let has = crate::koala::Target::of(p).conv;
-        if conv.is_some_and(|c| !has.is_empty() && has != c) { return Err("Not switched: the agent is in another conversation now.".into()); }
-    }
+    closable(p, conv)?;
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
         for key in ["from", "from_name", "forked", "base", "boards"] {

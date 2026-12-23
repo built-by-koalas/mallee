@@ -2558,11 +2558,14 @@ impl App {
             if failed && self.plan_line.is_none() {
                 self.plan_line = self.plan_sent.take();
             }
+            // (up, but not put in the old one's place: that was spoken to meanwhile)
+            let began = matches!(msg, Msg::Started(Ok(_)));
             let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             // (refused after its question had gone: there is nothing left to finish)
             let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
             let msg = self.session.take(msg);
+            if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }

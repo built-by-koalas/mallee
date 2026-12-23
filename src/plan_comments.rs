@@ -1741,6 +1741,37 @@ fn an_agent_picked_once_the_other_ended_has_the_next_message() {
     });
 }
 
+/// The new agent came up, and the old one had gone to work meanwhile: that one stays, and so do the words.
+#[test]
+fn words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box() {
+    alone("words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        app.session.model = "gpt-6.2-sol".into();
+        let pane = |name: &str, agent: &str| {
+            let pane = tmux(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "sleep 60"]);
+            for (k, v) in [("agent", agent), ("started", "1")] { mallee::mux::tag(&pane, k, v); }
+            pane
+        };
+        let (old, new) = (pane("old", "codex"), pane("new", "claude"));
+        app.session.target.lock().unwrap().pane = old.clone();
+        // (nothing can be started there)
+        app.session.root = std::env::current_dir().unwrap().join("gone");
+        app.session.hand("claude", None, None);
+        app.input.set("go on");
+        app.submit();
+        let starts = app.session.starting.is_some();
+        mallee::mux::tag(&old, "state", "busy");
+        hear(&mut app, &tx, Msg::Started(Ok(new.clone())));
+        let alive = (mallee::mux::alive(&old), mallee::mux::alive(&new));
+        tmux(&["kill-server"]);
+        assert!(starts, "{}", app.session.note);
+        assert_eq!(app.input.text, "go on", "{}", app.session.note);
+        assert_eq!((app.session.agent.as_str(), app.session.model.as_str(), app.session.note.as_str()), ("codex", "gpt-6.2-sol", "Not switched: The agent is at work."));
+        assert_eq!(alive, (true, false));
+    });
+}
+
 /// grok's turns have no time. The same words sent again: the old turn, read again as the thread is taken up, is not them.
 #[test]
 fn an_old_turn_read_again_does_not_take_a_draft_for_sent() {

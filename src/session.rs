@@ -687,6 +687,11 @@ pub(crate) fn rests_stopped(pane: &str, agent: &str, seen: &str, stood: bool) {
 /// What an agent says last, above its prompt, where that is that its limit is reached: its own words, with the time it goes
 /// on where it says one. No hook of codex's says so ("busy" stays); claude's says that the turn failed, not why.
 pub(crate) fn at_limit(agent: &str, screen: &str) -> Option<String> {
+    limit_said(agent, screen).filter(|_| !asks::may_ask(agent, screen))
+}
+
+/// `at_limit`, also while it asks what to do about it.
+pub(crate) fn limit_said(agent: &str, screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let (prompt, starts, own): (_, &[char], &[char]) = match agent {
         "codex" => (lines.iter().rposition(|l| l.starts_with('›'))?, &['■', '•', '›'], &['■']),
@@ -697,7 +702,7 @@ pub(crate) fn at_limit(agent: &str, screen: &str) -> Option<String> {
     let words = lines[from..prompt].iter().take_while(|l| !l.is_empty() && !l.starts_with('─')).copied().collect::<Vec<_>>().join(" ");
     let words = words.trim_start_matches(own).trim();
     let low = words.to_lowercase();
-    (low.contains("limit") && (low.contains("hit your") || low.contains("limit reached") || low.contains("reached your")) && !asks::may_ask(agent, screen))
+    (low.contains("limit") && (low.contains("hit your") || low.contains("limit reached") || low.contains("reached your")))
         .then(|| sentences(words, 320))
 }
 
@@ -1542,6 +1547,8 @@ pub struct Session {
     pi_said: bool,
     /// what the agent being started was started in, for its pane (`mode_of`)
     mode_next: String,
+    /// the agent, model and effort before the hand-over that is being started, shown again if it fails
+    hand_was: Option<(String, String, String)>,
     /// an agent is being started (or reads what it was handed) since then: the baton runs
     pub hand_started: Option<Instant>,
     pub agent: String,
@@ -2382,6 +2389,7 @@ impl Session {
             hand_next: None,
             pi_said: false,
             mode_next: String::new(),
+            hand_was: None,
             hand_started: None,
             agents: Vec::new(),
             before: Vec::new(),
@@ -3368,6 +3376,7 @@ impl Session {
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
                 // (its own one is closed for the new one)
                 let own = self.pane();
+                if !self.home() && let Err(e) = sub::closable_now(&own, Some(&conv.id)) { return self.note = e; }
                 let turn = match mux::resuming(&conv, |p| p.id == own || self.is_warm(p)) {
                     Ok(turn) => turn,
                     Err(e) => return self.note = e,
@@ -3717,7 +3726,7 @@ impl Session {
     /// An agent mallee started is ready (or not): it is the one in hand now.
     pub fn started(&mut self, result: Result<String, String>) {
         let Some(s) = self.starting.take() else { return };
-        let mode = std::mem::take(&mut self.mode_next);
+        let (mode, was) = (std::mem::take(&mut self.mode_next), self.hand_was.take());
         log(format!("started {} -> {result:?}", s.agent));
         if let Some(Warm::Ready(.., pane)) = self.warm.take() {
             mux::close(&pane);
@@ -3741,6 +3750,7 @@ impl Session {
             Err(e) => {
                 // the next message goes to the conversation that is here: its agent is the one shown
                 if s.replaces.is_some() || self.conv.is_some() { self.agent = self.target().agent; }
+                if let Some((_, model, effort)) = was.filter(|(agent, ..)| *agent == self.agent) { (self.model, self.effort) = (model, effort); }
                 self.pending = None;
                 self.hand_started = None;
                 self.handed.clear();
@@ -3842,6 +3852,12 @@ impl Session {
     /// What was said after a switch: the conversation written out, the agent
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
+        if !h.fork && !self.home() && let Err(e) = sub::closable_now(&self.pane(), None) {
+            // still to be handed over, as below
+            self.hand_next = Some(h);
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+            return;
+        }
         let root = self.root.to_string_lossy().to_string();
         let said = h.turns.iter().any(|t| t.kind == "asked" || t.kind == "said");
         let words = if said {
@@ -3883,6 +3899,7 @@ impl Session {
         // it may do no more than the one before, as that is now
         let may = if self.home() && !said { "" } else { self.may(&h.from) };
         self.mode_next = may.into();
+        self.hand_was = Some(h.was.clone());
         let argv = agents::held_to(&self.agent, may, &self.model, agents::argv(&self.agent, &self.model, &self.effort, &[]));
         self.launch_next(Starting {
             agent: self.agent.clone(),
