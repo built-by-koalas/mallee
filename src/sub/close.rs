@@ -114,7 +114,7 @@ pub(crate) fn resume(key: Option<&str>, asker: Option<&str>, helpers: bool) -> R
     let mut all = closed();
     if let Some(own) = asker { all.retain(|c| !own.is_empty() && c.lead == own); }
     let Some(key) = key else {
-        let rows: Vec<String> = all.iter().map(|c| format!("{:<16}  {:<8}  {}  [{}]  {}", c.name, c.agent, c.task, c.cwd, c.conv)).collect();
+        let rows: Vec<String> = all.iter().map(|c| format!("{:<16}  {:<8}  {}  [{}]  {}", super::back::plain(&c.name), c.agent, super::back::plain(&c.task), super::back::plain(&c.cwd), c.conv)).collect();
         return Ok(if rows.is_empty() { "no closed helpers".into() } else { rows.join("\n") });
     };
     let mut found = all.iter().filter(|c| c.name == key || c.conv == key);
@@ -169,6 +169,6 @@ pub(super) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
         None if c.name.is_empty() => String::new(),
         None => ", its lead isn't running, so it is nobody's helper now".into(),
     };
-    let unsent = if c.pending.is_empty() { String::new() } else { format!(" It had a task it was not told yet, and it was not sent: {}", c.pending) };
+    let unsent = if c.pending.is_empty() { String::new() } else { format!(" It had a task it was not told yet, and it was not sent: {}", super::back::plain(&c.pending)) };
     Ok(format!("{called} resumed{under}. Nothing was sent to it.{unsent}"))
 }

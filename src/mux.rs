@@ -1472,11 +1472,14 @@ mod tests {
             // at work when the tmux server went: offered once, leads first, and only a yes starts them
             for pane in [of(lead_conv).id, of(conv).id] { tag(&pane, "state", "busy"); }
             crate::sub::back::note(&listed());
-            assert!(crate::sub::back::take().is_empty(), "they still run");
+            assert!(crate::sub::back::take().0.is_empty(), "they still run");
             let _ = tmux::run(&["kill-server"]);
-            let lost = crate::sub::back::take();
+            // (a server on its way out answers neither way for a moment)
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let (lost, unlisted) = crate::sub::back::take();
+            assert!(!unlisted);
             assert_eq!(lost.iter().map(|c| c.conv.as_str()).collect::<Vec<_>>(), [lead_conv, conv]);
-            assert!(crate::sub::back::take().is_empty(), "asked once");
+            assert!(crate::sub::back::take().0.is_empty(), "asked once");
             assert!(all_panes().is_empty(), "nothing by itself");
             let said = crate::sub::back::go_on(&lost);
             assert_eq!(of(conv).parent, of(lead_conv).id, "{said:?}");
