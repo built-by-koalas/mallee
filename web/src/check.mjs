@@ -1237,7 +1237,8 @@ const rules = {
     const heard = [];
     p.on("console", (m) => m.text().startsWith("with") && heard.push(m.text()));
     await p.keyboard.press("Control+p");
-    assert.deepEqual((await panel.locator(".sw-row").allTextContents()).length, 2, "only what this mallee can do");
+    await panel.waitFor();
+    assert.deepEqual((await panel.locator(".sw-row").allTextContents()).map((t) => /^(Stop|Compact|New conversation|Fork to a helper|Review changes)/.exec(t)?.[0]), ["Stop", "Compact", "New conversation", "Fork to a helper", "Review changes"], "only what this mallee can do");
     // Refused by a rule of the person's that the list didn't have yet: said in its words, and closed again.
     await panel.getByRole("radio", { name: "Haiku" }).check();
     await panel.getByRole("button", { name: "Switch" }).click();
@@ -1310,12 +1311,56 @@ const rules = {
     await p.locator(".person", { hasText: "Count the bags" }).waitFor();
     await p.goBack();
     await p.waitForURL(/\/t\/till/);
+    await p.locator("[data-switch]").waitFor();
     assert.equal(await box(p).inputValue(), "", "the helper has them");
     await p.keyboard.press("Control+p");
     await row("New conversation").click();
     await p.waitForURL(/\/new\/shop/);
     await p.getByText("The old thread stays in the list, with claude in it. The new one knows nothing of it.").waitFor();
     assert.deepEqual([await p.getByLabel("Agent", { exact: true }).inputValue(), await p.getByLabel("Where it works").inputValue()], ["claude", "copy"]);
+    // (garden has a copy of that name too: it isn't the thread's)
+    await p.getByLabel("Project", { exact: true }).selectOption({ label: "garden" });
+    assert.equal(await p.getByLabel("Where it works").inputValue(), "own");
+  },
+  async "a new conversation stops nobody at work, and from a thread of another computer none begins on this one"() {
+    const p = await open("/t/hinges?sample=listed");
+    const row = (name) => p.locator(".sw-row", { hasText: new RegExp(`^${name}`) });
+    await p.locator(".top", { hasText: "on fedora" }).waitFor();
+    await box(p).fill("Count the bags");
+    await p.locator("[data-switch]").click();
+    for (const name of ["New conversation", "Fork to a helper"]) {
+      await row(name).getByText("only on fedora, where this thread is").waitFor();
+      await row(name).click({ force: true });
+    }
+    assert.match(p.url(), /\/t\/hinges/);
+    await p.goto(`${AT}/t/till?sample=listed`);
+    await stop(p).waitFor();
+    await p.locator("[data-switch]").click();
+    await row("New conversation").getByText("a new thread beside this one").waitFor();
+    await row("New conversation").click();
+    await p.waitForURL(/\/new\/shop/);
+    const both = p.getByText("claude is working in till too. Both would change the same files.");
+    await both.waitFor();
+    assert.equal(await p.getByLabel("Where it works").inputValue(), "copy", "nothing is chosen for the person");
+    await p.getByLabel("Where it works").selectOption("own");
+    await both.waitFor({ state: "detached" });
+    await p.goBack();
+    await stop(p).waitFor();
+  },
+  async "the agent chosen for a message is still chosen after the page is loaded again"() {
+    const p = await open("/t/paths?sample=listed");
+    await p.locator("[data-switch]").click();
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    await panel.getByRole("radio", { name: "agy" }).check();
+    await panel.getByRole("button", { name: "Choose agy" }).click();
+    await p.locator(".sw-chosen").getByText("agy takes over with this message").waitFor();
+    await p.reload();
+    await p.locator(".sw-chosen").getByText("agy takes over with this message").waitFor();
+    await p.getByRole("button", { name: "Stay with claude" }).click();
+    await p.locator(".sw-chosen").waitFor({ state: "detached" });
+    await p.reload();
+    await p.locator("[data-switch]").waitFor();
+    assert.equal(await p.locator(".sw-chosen").count(), 0);
   },
   async "in a narrow window all buttons under the message stand together at the right"() {
     const p = await open("/t/till?sample=shop");

@@ -4,16 +4,13 @@ import type { Link } from "../link.ts";
 import type { Agent, Row } from "../wire.ts";
 import type { Route } from "../route.ts";
 import type { Open } from "../world.ts";
-import { offered, type Choice, type Now } from "./logic.ts";
+import { actsOf, offered, type Choice, type Now } from "./logic.ts";
 import type { Above, Switcher } from "./Panel.tsx";
 
-export interface Around { row: Row | undefined; agents: readonly Agent[] | undefined; threads: readonly Row[] | undefined; go: (to: Route) => void }
-
-/** Those that take "/compact" as a message. */
-const COMPACTS: readonly string[] = ["claude", "codex", "opencode", "pi"];
+export interface Around { row: Row | undefined; agents: readonly Agent[] | undefined; threads: readonly Row[] | undefined; /** this computer */ host: string | undefined; go: (to: Route) => void }
 
 /** The panel over what mallee says. Missing where nothing can be switched: a helper, or a list without what the panel needs. */
-export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], { row, agents: told, threads, go }: Around): Switcher | undefined {
+export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], { row, agents: told, threads, host, go }: Around): Switcher | undefined {
   const [refused, setRefused] = useState<{ to: Choice; error: string }>();
   const { thread, state } = open;
   const agents = offered(told ?? []);
@@ -24,11 +21,12 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
     at: state.cut ? "two" : state.asks ? "asks" : state.sign_in ? "signs" : state.stopping ? "stops" : state.starting || state.switch?.at === "going" ? "starting" : !target ? "sleeps" : state.busy ? "works" : "rests",
     background: state.background, terminal: 0,
     ...(state.pending !== undefined && { sending: true as const }),
+    ...(row.machine !== host && { away: row.machine }),
     ...(box.text.trim() === "" && { empty: true as const }), ...(box.forks && { doing: "fork" as const }),
   };
   const above: Above | undefined = refused ? { to: refused.to, at: "failed", error: refused.error } : box.chosen && { to: box.chosen.to, at: "message" };
   return {
-    now, agents, commands: [], acts: ["stop", ...(COMPACTS.includes(state.agent) ? ["compact" as const] : []), ...(row.koala ? [] : ["fresh" as const, "fork" as const]), "review"],
+    now, agents, commands: [], acts: actsOf(state.agent, row.koala),
     threads: (threads ?? []).map((t) => ({ thread: t.thread, title: t.title || t.name, agent: t.agent, project: t.project })),
     ...(above && { above }),
     onSwitch: (from, to, plan, yes) => {
@@ -47,7 +45,7 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
       else if (act === "fork") void desk.fork(open);
       else if (act === "review") go({ at: "changes", thread });
       else if (act === "fresh") {
-        desk.startsBeside = { ...now.runs, worktree: row.worktree };
+        desk.startsBeside = { ...now.runs, thread: row.thread, project: row.project, worktree: row.worktree };
         go({ at: "new", project: row.project });
       }
     },
