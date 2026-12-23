@@ -5,7 +5,7 @@ import { CodeLine } from "./pieces/Cards.tsx";
 import { Copy } from "./Unsaid.tsx";
 
 /** An agent's words, each piece an element and each text a text. */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text, reply }: { text: string; /** the whole reply that ends with these words */ reply?: string | undefined }) {
   return (
     <div class="prose">
       {pieces(text).map((p, i) => {
@@ -45,6 +45,8 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
             return <div key={i}><Words of={p.of} /></div>;
         }
       })}
+      {/* (inside: the thread counts what stands in its column) */}
+      {reply !== undefined && <div class="told"><Copy text={reply} says="Copy reply" look="more" /></div>}
     </div>
   );
 });

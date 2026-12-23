@@ -897,6 +897,14 @@ const rules = {
       await p.close();
     }
   },
+  async "a whole reply is copied with one press"() {
+    const q = await open("/t/window?sample=shop");
+    await q.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
+    await q.getByRole("button", { name: "Copy reply" }).click();
+    await q.getByRole("button", { name: "Copied" }).waitFor();
+    assert.match(await q.evaluate(() => window.copied), /^There is no folder[\s\S]*mkdir beds/);
+    await q.close();
+  },
   async "news from a helper leads to its thread"() {
     const p = await open("/t/k?sample=shop");
     await p.getByRole("link", { name: "Open price-check" }).click();

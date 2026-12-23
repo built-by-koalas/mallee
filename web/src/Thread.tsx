@@ -16,7 +16,7 @@ import { RestPlan } from "./cards/Rest.tsx";
 import type { Link } from "./link.ts";
 import { Go } from "./Go.tsx";
 import type { AgentName, Row, Turn } from "./wire.ts";
-import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, toldOf, writingOf, type Block } from "./words.ts";
+import { blocks, command, fileOf, label, marker, sameBlock, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
@@ -37,11 +37,12 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
     return <div class="scroll"><div class="column">{sent.length > 0 && !open.coming ? going : <><Rows count={7} label="Reading the thread" /><p class="now late">Still opening. Words sent just before may still be on their way there.</p></>}</div></div>;
   }
   const last = all.at(-1);
+  const whole = replies(all, state?.busy === true);
   const folder = state?.cwd ?? "";
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
     <Helpers.Provider value={state?.helpers ?? []}>
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} reply={whole.get(b.id)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
@@ -327,10 +328,12 @@ interface BlockProps {
   folder: string;
   live: boolean;
   agent: AgentName;
+  /** the whole reply that ends here */
+  reply: string | undefined;
 }
 
 const BlockView = memo(
-  function BlockView({ block, folder, live, agent }: BlockProps) {
+  function BlockView({ block, folder, live, agent, reply }: BlockProps) {
     const t = block.turns[0];
     if (!t) return null;
     if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} />}<Plan turn={t} agent={agent} /></>;
@@ -338,7 +341,7 @@ const BlockView = memo(
       case "person":
         return <Person text={t.text} />;
       case "prose":
-        return <Markdown text={t.text} />;
+        return <Markdown text={t.text} reply={reply} />;
       case "edit":
         return <><Steps block={block} folder={folder} /><Diff turn={t} file={fileOf(t, folder)} /></>;
       case "command":
@@ -357,7 +360,7 @@ const BlockView = memo(
         return <p class="marker">{marker(t)}</p>;
     }
   },
-  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent,
+  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply,
 );
 
 /** Words of this window that no turn has yet, and what became of them. */

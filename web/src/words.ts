@@ -60,6 +60,19 @@ function kindOf(t: Turn): Kind | undefined {
 export const toldOf = (news: string, helpers: readonly Row[]): Row[] =>
   helpers.filter((h) => h.name !== "" && news.split("\n").some((line) => line.startsWith("[") && line.includes(`] ${h.name} ${h.agent} `)));
 
+/** All that was said in answer to one message, under the id of its last part. `open`: the last reply is still being written. */
+export function replies(all: readonly Block[], open: boolean): Map<string, string> {
+  const told = new Map<string, string>();
+  let parts: string[] = [], last: string | undefined;
+  const end = (): void => { if (last !== undefined) told.set(last, parts.join("\n\n")); parts = []; last = undefined; };
+  for (const b of all) {
+    if (b.kind === "person" || b.kind === "news") end();
+    else if (b.kind === "prose" && b.turns[0]) { parts.push(b.turns[0].text); last = b.id; }
+  }
+  if (!open) end();
+  return told;
+}
+
 export function blocks(entries: readonly Entry[]): Block[] {
   const all: { id: string; kind: Kind; turns: Turn[] }[] = [];
   for (const { id, turn } of entries) {
