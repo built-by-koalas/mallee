@@ -163,6 +163,8 @@ while ! test -f "$HOME/ready"; do sleep .05; done
 echo "? for shortcuts"
 while read line; do echo "$line" >> "$HOME/codex.log"; done
 ''')
+    # What the board just gave it isn't begun yet: for 3 seconds the program refuses to close it for another.
+    time.sleep(3.2)
     t.keys("/harness codex", "Enter")
     t.expect("starts with what")
     t.keys("Continue now", "Enter")

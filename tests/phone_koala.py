@@ -733,6 +733,9 @@ printf '\033[2J\033[HNew session\n──────────\n \n───�
 echo "$command" > "$HOME/slash.input"
 printf '\033[2J\033[HThinking high\n──────────\n \n──────────\n'; cat >> "$HOME/slash.input" """)
         assert phone.request("say", target=slash, text="/thinking high").get("result")
+        for _ in range(100):  # (drawn anew before the next one is typed there)
+            if "Thinking high" in mux("capture-pane", "-p", "-t", slash["pane"]): break
+            time.sleep(.05)
         assert phone.request("home").get("result")
         assert phone.request("select", target=slash).get("result")
         actual = phone.request("say", target=slash, text="First actual question")
