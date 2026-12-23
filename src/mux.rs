@@ -2659,7 +2659,7 @@ while True:
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, Msg::Ended(..)); window.take(msg); }
             }
             let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len(), window.live_from, window.note.clone());
-            let told: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
+            let marks: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
             // another one has it in hand: said as it is, and the next message starts nobody
             tag(&new, "follower", &std::os::unix::process::parent_id().to_string());
             late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
@@ -2686,7 +2686,7 @@ while True:
             assert_eq!((before, after), (None, [Some(new), None]));
             assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, "claude took over from agy, in the browser · codex is no longer picked".into()), "and nothing of the new conversation is hidden as old");
             let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
-            assert_eq!(told, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
+            assert_eq!(marks, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
             assert_eq!(late, (true, true, true));
         });
     }
