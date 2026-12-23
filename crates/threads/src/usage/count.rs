@@ -338,7 +338,8 @@ fn count(dir: &Path, mut sources: Vec<Source>, days: u32, now: i64, offset: &imp
     let mut files = files_kept(dir);
     let start = starts(days, now, offset);
     // what an earlier count left holds on where this one joins it
-    let (since, before) = ended(dir).filter(|e| e.1 >= start && e.0 < start).map_or((start, BTreeMap::new()), |e| (e.0, e.2));
+    // (one of all the days begins anew: it has looked at everything itself)
+    let (since, before) = ended(dir).filter(|e| days < DAYS && e.1 >= start && e.0 < start).map_or((start, BTreeMap::new()), |e| (e.0, e.2));
     let mut unread: BTreeMap<String, u32> = BTreeMap::new();
     sources.retain(|s| s.written >= start);
     sources.sort_by_key(|s| std::cmp::Reverse(s.written));
@@ -857,6 +858,12 @@ mod tests {
         count(&dir, two, 7, NOW, &|_| 0).unwrap();
         count(&dir, vec![], 1, NOW, &|_| 0).unwrap();
         assert_eq!(ended(&dir).unwrap().2, BTreeMap::from([("codex".to_string(), 1)]));
+        // a count of all the days looks at everything itself: a day later, all of it read, nothing is told any more
+        let bad = vec![Source { agent: "codex", path: h.0.join("p"), written: NOW }];
+        count(&dir, bad, DAYS, NOW, &|_| 0).unwrap();
+        assert_eq!(ended(&dir).unwrap().2.len(), 1);
+        count(&dir, vec![], DAYS, NOW + DAY, &|_| 0).unwrap();
+        assert_eq!(ended(&dir).unwrap().2, BTreeMap::new());
         // no usage.json there: as if never looked at
         let (gone, mut file) = (Source { agent: "grok", path: h.0.join("gone/usage.json"), written: NOW }, File::default());
         assert!(read_on(&gone, &mut file, &mut |_, _| panic!("nothing to keep")).is_err());
