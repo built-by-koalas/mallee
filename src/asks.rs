@@ -985,11 +985,11 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     a_box_drawn_again_after_a_blank_screen_still_asks(dir, asked);
 }
 
-/// The number goes, and half a second later its box is gone for a moment, and drawn again: that is no answer taken.
+/// The number goes, and a second later its box is gone for a moment, and drawn again: that is no answer taken.
 #[cfg(test)]
 fn a_box_drawn_again_after_a_blank_screen_still_asks(dir: &std::path::Path, asked: &str) {
     // (a frame each tenth of a second, from the third one on)
-    let frames: Vec<&str> = (0..60).map(|i| if (8..10).contains(&i) { "" } else { asked }).collect();
+    let frames: Vec<&str> = (0..60).map(|i| if (12..14).contains(&i) { "" } else { asked }).collect();
     let agent = Late::new(dir, "codex", json!({"asked": [asked], "blinks": frames}));
     agent.put("reads", "");
     agent.put("then", "blinks");
