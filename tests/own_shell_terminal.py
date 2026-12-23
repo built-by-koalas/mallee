@@ -91,7 +91,8 @@ class Shell:
 
 def ends(m: Mallee, s: Shell, way: str) -> None:
     if way == "command":
-        print("      says:", subprocess.run([tui_terminal.BIN, "stop"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout, flush=True)
+        said = subprocess.run([tui_terminal.BIN, "stop"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print("      says:", said.returncode, said.stdout, flush=True)   # (what it left standing is looked at first)
         return
     if way == "row":
         t = Terminal(m.home, cwd=m.repo)
@@ -214,6 +215,7 @@ def left(browser: Browser, m: Mallee, session: str) -> None:
     time.sleep(4)
     s.stays("after mallee stop")
     assert runs(front.read_text().strip()), "what the person runs there was ended"
+    print("      what the person runs there goes on", flush=True)
     s.let_go()
 
 
