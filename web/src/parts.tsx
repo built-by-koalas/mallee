@@ -25,14 +25,61 @@ const SCREENS: [string, [string, string][]][] = [
   ["Errors and empty", [["no connection", "/?sample=off"], ["no key", "/?sample=key"], ["thread gone", "/t/till?sample=gone"], ["taken elsewhere", "/t/till?sample=taken"], ["two agents, one cut off", "/t/paths?sample=cutOff"], ["start", "/start?sample=empty"]]],
 ];
 
-const Group = ({ title, children }: { title: string; children: ComponentChildren }) => (
-  <section style="margin:28px 0"><h2 style="font-size:13px;color:var(--t2);border-bottom:1px solid var(--line2)">{title}</h2>{children}</section>
+/** What is pressed in a frame once it is there: an element by selector and, of those, the one with these words; `type` goes into it. */
+type Step = { on: string; says?: string; type?: string };
+const BOX: Step = { on: ".box textarea" };
+const dots: Step = { on: '[data-menu="till"]' };
+const PRESSED: [string, string, Step[]][] = [
+  ["words in the box", "/t/shed?sample=shop", [{ ...BOX, type: "Water the beds\nand then the pots" }]],
+  ["words while it works", "/t/till?sample=shop", [{ ...BOX, type: "Also the tests" }]],
+  ["menu /", "/t/shed?sample=shop", [{ ...BOX, type: "/" }]],
+  ["files @", "/t/shed?sample=shop", [{ ...BOX, type: "@" }]],
+  ["model picker", "/t/shed?sample=shop", [{ on: '.box [aria-haspopup]:not(.mode)' }]],
+  ["modes", "/t/till?sample=modes", [{ on: ".box .mode" }]],
+  ["menu …", "/?sample=shop", [dots]],
+  ["delete", "/?sample=shop", [dots, { on: '[role^="menuitem"]', says: "Delete" }]],
+  ["Stop all", "/?sample=stops", [{ on: "button", says: "Stop all" }]],
+  ["Find", "/?sample=shop", [{ on: ".side button", says: "Find" }]],
+  ["comment on a plan", "/t/ask-plan?sample=cards", [{ on: ".ln-line, .ln button, [data-line]" }]],
+];
+
+function press(frame: HTMLIFrameElement, [step, ...rest]: Step[], tries = 40): void {
+  if (!step) return;
+  const all = [...(frame.contentDocument?.querySelectorAll<HTMLElement>(step.on) ?? [])];
+  const found = all.find((e) => step.says === undefined || e.textContent?.includes(step.says));
+  if (!found) {
+    if (tries > 0) setTimeout(() => press(frame, [step, ...rest], tries - 1), 250);
+    return;
+  }
+  if (step.type === undefined) found.click();
+  else {
+    found.focus();
+    (found as HTMLTextAreaElement).value = step.type;
+    found.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  setTimeout(() => press(frame, rest), 400);
+}
+
+const Frame = ({ name, to, wide, steps = [] }: { name: string; to: string; wide: number; steps?: Step[] }) => (
+  <figure style="margin:0"><figcaption style="font-size:12px;color:var(--t3)">{name}</figcaption><iframe loading="lazy" title={name} src={to} onLoad={(e) => press(e.currentTarget, steps)} style={`width:${wide}px;height:${wide > 720 ? 720 : 700}px;border:1px solid var(--line2);border-radius:8px`} /></figure>
+);
+
+const id = (title: string): string => title.toLowerCase().replace(/[^a-z]+/g, "-");
+/** `talk`: a part of the conversation, at the width and in the type it has there. */
+const Group = ({ title, talk, children }: { title: string; talk?: boolean; children: ComponentChildren }) => (
+  <section id={id(title)} style="margin:28px 0"><h2 style="font-size:13px;color:var(--t2);border-bottom:1px solid var(--line2)">{title}</h2>{talk ? <div class="column" style="margin:0;padding:12px 40px">{children}</div> : children}</section>
 );
 const Line = ({ children }: { children: ComponentChildren }) => <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:8px 0">{children}</div>;
 
+const TITLES = ["Colours", "Type", "Signs", "Buttons", "Reply, code with Copy", "Tool calls and changes (press to open)", "Answered, unsaid, empty, loading", ...SCREENS.map(([title]) => title), "After a press: typed, menus, dialogs, Find"];
+
 function Parts({ wide }: { wide: number }) {
   return (
-    <main style="padding:16px;height:100dvh;overflow:auto;box-sizing:border-box">
+    <div style="display:flex;height:100dvh">
+      <nav style="flex:none;width:210px;overflow:auto;padding:16px 12px;background:var(--side);border-right:1px solid var(--line)">
+        {TITLES.map((title) => <a href={`#${id(title)}`} style="display:block;padding:3px 0;color:var(--t2);text-decoration:none">{title}</a>)}
+      </nav>
+    <main style="flex:1;min-width:0;padding:16px;overflow:auto;box-sizing:border-box">
       <p>Parts of the page. Frames <a href="?sample=parts&w=390">390</a> · <a href="?sample=parts&w=1280">1280</a></p>
       <Group title="Colours">
         <Line>{["bg", "side", "pop", "sel", "line2", "t1", "t2", "t3", "tint", "tint-t", "pri", "wait", "fail", "addt", "delt", "add", "del", "code"].map((c) => (
@@ -53,16 +100,16 @@ function Parts({ wide }: { wide: number }) {
           <Copy text="npm test" says="Copy" />
         </Line>
       </Group>
-      <Group title="Reply, code with Copy">
+      <Group title="Reply, code with Copy" talk>
         <Markdown text={"Each row is rounded **before** it is added:\n\n- `total` in `till.ts`\n\n```sh\nmkdir beds\n```\n\n| Packet | Bed |\n|---|---|\n| Radish | long |"} />
       </Group>
-      <Group title="Tool calls and changes (press to open)">
+      <Group title="Tool calls and changes (press to open)" talk>
         <Diff turn={edit} file="src/till.ts" />
         <Terminal turn={ran("ok", "till: ok\n2 passed")} command="npm test" running={false} />
         <Terminal turn={ran("running", "till: three at 0.335 ... ok")} command="npm test" running />
         <Terminal turn={ran("error", "ls: beds: no such folder")} command="ls beds" running={false} />
       </Group>
-      <Group title="Answered, unsaid, empty, loading">
+      <Group title="Answered, unsaid, empty, loading" talk>
         <Answered turn={turn({ kind: "question", text: "Which bed comes first?", options: ["The long bed", "The round bed"] })} agent="claude" />
         <Unsaid of={{ text: "Water the beds", sure: true }} />
         <Unsaid of={{ text: "Water the beds", sure: false }} />
@@ -71,16 +118,23 @@ function Parts({ wide }: { wide: number }) {
       </Group>
       {SCREENS.map(([title, shown]) => (
         <Group title={title}>
-          <Line>{shown.map(([name, to]) => (
-            <figure style="margin:0"><figcaption style="font-size:12px;color:var(--t3)">{name}</figcaption><iframe title={name} src={to} style={`width:${wide}px;height:${wide > 720 ? 720 : 700}px;border:1px solid var(--line2);border-radius:8px`} /></figure>
-          ))}</Line>
+          <Line>{shown.map(([name, to]) => <Frame name={name} to={to} wide={wide} />)}</Line>
         </Group>
       ))}
-      <Group title="Not on this page yet"><p>Menus “/” and “…”, the model picker, Find, the dialogs Stop all and delete, file chips, comments on a plan: each opens only after a press.</p></Group>
+      <Group title="After a press: typed, menus, dialogs, Find">
+        <Line>{PRESSED.map(([name, to, steps]) => <Frame name={name} to={to} wide={wide} steps={steps} />)}</Line>
+      </Group>
     </main>
+    </div>
   );
 }
 
 export function parts(root: HTMLElement): void {
+  // A frame takes the keyboard as it loads and the browser scrolls to it: the page stays where it is until the person moves it.
+  let moved = false;
+  for (const e of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(e, () => { moved = true; }, { capture: true, passive: true });
+  addEventListener("scroll", (e) => {
+    if (!moved && e.target instanceof HTMLElement && e.target.tagName === "MAIN") e.target.scrollTop = 0;
+  }, true);
   render(<Parts wide={new URLSearchParams(location.search).get("w") === "1280" ? 1280 : 390} />, root);
 }
