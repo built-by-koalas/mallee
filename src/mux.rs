@@ -137,6 +137,9 @@ impl Pane {
         Ok(p)
     }
 
+    /// Found after a switch that was cut off: the agent it was to replace, or that was to replace it, may run too.
+    pub fn left_over(&self) -> bool { self.parent.is_empty() && self.task.ends_with(LEFT_OVER) }
+
     /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
     pub fn followed_elsewhere(&self) -> bool {
         followed_elsewhere(&self.follower)
@@ -516,6 +519,37 @@ pub fn try_all_panes() -> Result<Vec<Pane>, String> {
     listed(None, None)
 }
 
+/// Hidden while one of two agents makes room for the other, and the mallee that saw to it has ended: nobody else would ever
+/// show it. It is a thread of its own then.
+// ponytail: whose helper it was to be isn't known any more. One left in the moment before it is claimed stays hidden
+fn left_alone(pane: &str, follower: &str) -> bool {
+    if follower.is_empty() { return !tagged(pane, "starting").is_empty() && !starting(pane); }
+    follower != std::process::id().to_string() && !followed_elsewhere(follower)
+}
+
+const LEFT_OVER: &str = ", from a switch that was cut off";
+
+/// One `left_alone` becomes a thread of its own for good, whoever opens it next: its labels say so from now on. False where
+/// it isn't left alone after all, or just now one agent takes another's place (`sub::replace` hides one for that moment).
+fn found(pane: &str) -> bool {
+    let Some(_names) = crate::sub::names::try_lock() else { return false };
+    let Ok(_follower) = follower_lock() else { return false };
+    let parent = tagged(pane, "parent");
+    // (another mallee found it since this list was read)
+    if parent.is_empty() { return true; }
+    if parent != SWITCHING || !left_alone(pane, &tagged(pane, "follower")) { return false; }
+    // (one at rest that nobody ever sent anything is left out of the threads, but for this)
+    if tagged(pane, "since").is_empty() { tag(pane, "since", "0"); }
+    // what its row says it is
+    tag(pane, "task", &format!("{}{LEFT_OVER}", tagged(pane, "agent")));
+    // nothing goes to it by itself
+    crate::acts::hold(pane);
+    // the other one has the name, and works in that worktree: it isn't put away as this one is stopped
+    for k in ["name", "worktree"] { untag(pane, k); }
+    untag(pane, "parent");
+    true
+}
+
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
@@ -534,8 +568,12 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
             let space = l(6);
             let space = if space.is_empty() { p.place.clone() } else { space };
             if session.is_some_and(|s| s != space) { return None; }
-            let parent = l(3);
-            if parent == SWITCHING && replacement != Some(&p.id) { return None; }
+            let mut parent = l(3);
+            let lost = parent == SWITCHING && replacement != Some(&p.id);
+            if lost {
+                if !left_alone(&p.id, &l(4)) || !found(&p.id) { return None; }
+                parent.clear();
+            }
             let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
                 if crate::terminal_link::not_a_thread(&p.place) { return None; }
                 Some(tmux::terminal(&p.id)?)
@@ -560,7 +598,7 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 state: terminal.as_ref().map_or_else(|| l(2), |sh| sh.state.clone()),
                 watched: p.watched,
                 parent,
-                name: l(13),
+                name: if lost { String::new() } else { l(13) },
                 branch: l(14),
                 from: l(15),
                 stream: l(16),
@@ -568,13 +606,13 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 factory: l(18),
                 own: l(19),
                 turn: l(20),
-                task: l(21),
+                task: if lost { tagged(&p.id, "task") } else { l(21) },
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
-                worktree: l(7),
+                worktree: if lost { String::new() } else { l(7) },
                 machine: l(9),
-                since: l(10).parse().ok(),
+                since: l(10).parse().ok().or(lost.then_some(0)),
                 cwd: p.cwd,
                 alive: p.alive,
                 id: p.id,
@@ -895,15 +933,25 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     };
     let waited = || again.get().is_some_and(|left| left < AGAIN);
     if asked.1 { ready()?; std::thread::sleep(undrawn(&asked.0)); }
-    // after that wait: a person can have begun to type there meanwhile
-    while let Err(e) = tmux::check_draft(pane, agent) {
-        if !crate::acts::just_sent(pane) { return Err(e); }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
     crate::sub::at_prompt(owner)?;
-    // a terminal that takes whole lines echoes them, and has no editor to look in
-    let lines = !matches!(tmux::line_input(pane), Ok(false));
     let act = crate::acts::said_to(owner.current(&all_panes())?);
+    // The last thing before the paste, and after that wait: a person can have begun to type there meanwhile. Looked at for half
+    // a second, for an agent draws in pieces. A terminal that takes whole lines (`lines`) echoes them, and has no box to look in.
+    let look = || {
+        let lines = tmux::line_input(pane)?;
+        if lines { tmux::check_draft(pane, agent)?; } else { tmux::check_box(agent, &tmux::box_screen(pane, agent)?, true)?; }
+        Ok::<_, String>(lines)
+    };
+    let mut looks = 0;
+    let lines = loop {
+        match look() {
+            Ok(lines) => break lines,
+            Err(_) if crate::acts::just_sent(pane) => {}
+            Err(e) if looks == 5 => return Err(e),
+            Err(_) => looks += 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
     crate::acts::mark(pane, act);
     let said = mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
         // Someone can type there while it is waited for: the box is read after the last wait, and where it can't be read
@@ -931,6 +979,8 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
 /// Whether the words typed stand in the agent's message box, as far as that can be read. Seen there, a question answered
 /// before them is gone, however short a while ago: its key was read before they were, and where a message is written none
 /// stands. Its hold goes now, under the lock and before the Enter: the next question can be in the same words.
+/// Not to be read is no hindrance here, for the box was read before anything was typed, and was empty: a command or a word that
+/// opens a menu, words without a letter, a paste that the agent folds its own way, one taller than the box, codex's box without edges.
 fn stands(pane: &str, agent: &str, screen: &str, words: &str) -> bool {
     let seen = tmux::pasted(agent, screen, words);
     if seen == Some(true) { untag(pane, "tried"); }
@@ -1020,6 +1070,8 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> R
         None if !tagged(pane, "machine").is_empty() => return Err(NO_PROMPT.into()),
         None => {}
     }
+    // (no colours here)
+    tmux::check_box(agent, &crate::session::settled(|| capture(pane), |screen| tmux::check_box(agent, screen, false).is_ok()), false)?;
     // what fails from here on can have done its work first
     let partial = |why: String| format!("Text may already be in Terminal. Check it before retrying. {why}");
     if mux == Mux::Hc { return mux.say(pane, agent, text).map_err(partial); }
@@ -1187,6 +1239,61 @@ mod tests {
     }
 
     fn typed(name: &str) -> String { std::fs::read_to_string(std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join(format!("typed-{name}"))).unwrap() }
+
+    #[test]
+    fn nothing_is_typed_where_the_box_is_not_surely_empty() {
+        apart("nothing_is_typed_where_the_box_is_not_surely_empty", || {
+            let rule = "─".repeat(40);
+            let mut said = vec![];
+            for agent in AGENTS {
+                let known = |typed: &str| match *agent {
+                    "opencode" => format!("  ┃  {typed}\r\n  ┃\r\n  ┃  Build · Kimi\r\n  ╹▀▀▀▀▀▀▀▀\r\n"),
+                    "grok" => format!("  ╭{rule}╮\r\n  │ ❯ {typed}  │\r\n  ╰{rule} Grok 4.7 ─╯\r\n"),
+                    _ => format!("{rule}\r\n{} {typed}\r\n{rule}\r\n", match *agent { "claude" => "❯", "codex" => "›", "agy" => ">", _ => "" }),
+                };
+                for (what, screen) in [("unknown", "┏━━━┓\r\n  And the f\r\n┗━━━┛\r\n".into()), ("draft", known("And the f")), ("empty", known(""))] {
+                    let name = format!("{agent}-{what}");
+                    let p = resting(&name, "");
+                    tag(&p.id, "agent", agent);
+                    let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+                    std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}drawn")).unwrap();
+                    for _ in 0..100 {
+                        if capture(&p.id).contains("drawn") { break; }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    let p = all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+                    // (nobody draws the words here, so no Enter follows them)
+                    let told = say_to(&p, "WORDS");
+                    said.push((name.clone(), typed(&name).contains("WORDS"), what == "empty", told));
+                }
+            }
+            let _ = tmux::run(&["kill-server"]);
+            for (name, went, may, told) in said { assert_eq!(went, may, "{name}: {told:?}"); }
+        });
+    }
+
+    /// A program that takes whole lines: words go on an empty line, and never behind a line somebody has begun.
+    #[test]
+    fn nothing_is_typed_behind_a_half_written_line() {
+        apart("nothing_is_typed_behind_a_half_written_line", || {
+            let dir = std::env::var("MALLEE_NO").unwrap();
+            let said = ["", "And the f"].map(|half| {
+                let name = if half.is_empty() { "bare" } else { "half" };
+                let run = format!("cd '{dir}'; printf 'Welcome\\n❯ \\n'; exec cat >typed-{name}");
+                let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &run]).unwrap().trim().to_string();
+                for (k, v) in [("agent", "pi"), ("state", "done"), ("started", "1")] { tag(&pane, k, v); }
+                let shows = |what: &str| (0..100).any(|_| capture(&pane).contains(what) || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
+                assert!(shows("❯"));
+                if !half.is_empty() { tmux::run(&["send-keys", "-l", "-t", &pane, half]).unwrap(); assert!(shows(half)); }
+                let owner = all_panes().into_iter().find(|p| p.id == pane).unwrap();
+                let told = say_to(&owner, "WORDS");
+                (told, shows("WORDS"))
+            });
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(said[0], (Ok(()), true));
+            assert!(said[1].0.is_err() && !said[1].1, "{said:?}");
+        });
+    }
 
     /// As another process marks it that sent a message this moment.
     fn anothers_message() -> String {
@@ -1487,6 +1594,14 @@ mod tests {
             let lock = pane_lock(&own.id, "input").unwrap();
             told.push(("typed into", code(&own, here, "WORDS", false)));
             drop(lock);
+            // a pi without hooks, stopped before it replied: it is there, and nothing says whose conversation it has
+            let labels = |agent: &str, session: &str, state: &str| for (k, v) in [("agent", agent), ("session", session), ("state", state), ("conv", "t1")] { if v.is_empty() { untag(&own.id, k) } else { tag(&own.id, k, v) } };
+            labels("pi", "", "");
+            for (what, pid) in [("a stopped pi", here), ("another pi", here + 1)] {
+                let target = crate::session::Target { pane: own.id.clone(), agent: "pi".into(), conversation: "t1".into(), observing: Some((pid, "t1".into())), ..Default::default() };
+                told.push((what, target.check_phone().err().map(|e| e.reply(serde_json::Value::Null)["code"].as_str().unwrap_or("none").to_owned())));
+            }
+            labels("claude", "t1", "done");
             // (one that draws nothing counts as one that looks)
             let mut looks = std::process::Command::new("tmux").args(["-C", "attach", "-t", "own"])
                 .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
@@ -1501,7 +1616,7 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             let told: Vec<_> = told.iter().map(|(what, code)| (*what, code.as_deref())).collect();
             assert_eq!(told, [("a sign", Some("unsupported")), ("another agent", Some("gone")), ("a draft", Some("draft")), ("at work", Some("busy")),
-                ("another's message", Some("busy")), ("stopped, and it waited", Some("held")), ("typed into", Some("busy")), ("its own screen open", Some("own_screen"))]);
+                ("another's message", Some("busy")), ("stopped, and it waited", Some("held")), ("typed into", Some("busy")), ("a stopped pi", Some("unsupported")), ("another pi", Some("gone")), ("its own screen open", Some("own_screen"))]);
             assert_eq!(typed, (String::new(), String::new()));
         });
     }
@@ -1940,6 +2055,48 @@ esac
             for (line, model) in lines.iter().zip(["one", "two"]) {
                 assert!(line.contains(model) && line.contains(r#""resource":"shell:*""#) && !line.contains("--auto"), "{line}");
             }
+        });
+    }
+
+    /// The mallee that switched a helper was killed meanwhile: the new agent is in the list, though in nobody's place.
+    #[test]
+    fn an_agent_left_in_the_middle_of_a_switch_is_listed() {
+        apart("an_agent_left_in_the_middle_of_a_switch_is_listed", || {
+            let mut dead = std::process::Command::new("true").spawn().unwrap();
+            let gone = dead.id().to_string();
+            dead.wait().unwrap();
+            let new = shown("new", "agy", AGY);
+            let listed = || all_panes().into_iter().find(|p| p.id == new);
+            let is = |follower: &str, starting: i64| {
+                for (k, v) in [("parent", SWITCHING), ("name", "tests"), ("worktree", "/shop.tests")] { tag(&new, k, v); }
+                untag(&new, "since");
+                tag(&new, "follower", follower);
+                if starting == 0 { untag(&new, "starting"); } else { tag(&new, "starting", &(crate::session::now() - starting).to_string()); }
+                listed().map(|p| (p.parent, p.name, p.since))
+            };
+            let (me, other) = (std::process::id().to_string(), std::os::unix::process::parent_id().to_string());
+            // (up only by its box where another is closed for it, however long it takes)
+            let up = |pane: &str, replaces| crate::session::comes_up(pane, "agy", replaces, std::time::Duration::from_secs(3)).is_ok();
+            let stuck = shown("stuck", "agy", "Loading");
+            let ups = [up(&new, true), up(&stuck, true), up(&stuck, false)];
+            let hidden = [is(&me, 60), is(&other, 60), is("", 1), is("", 0)];
+            // (one takes another's place just now)
+            let names = crate::sub::names::lock().unwrap();
+            let replacing = is(&gone, 0);
+            drop(names);
+            let found = [is(&gone, 1), is(&gone, 0), is("", 60)];
+            // and it stays, whoever has it from then on
+            let claimed = claim(&new, None);
+            let stays = listed().map(|p| (p.left_over(), p.name.clone(), p.since, p.follower == me));
+            let says = (listed().map(|p| (p.task, p.worktree)), crate::acts::held(&new));
+            let target = crate::session::Target { pane: new.clone(), agent: "agy".into(), observing: Some((pid(&new).unwrap(), String::new())), opened: listed().map(std::sync::Arc::new), ..Default::default() };
+            let takes = target.check_input();
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(ups, [true, false, true]);
+            assert_eq!((hidden, replacing), ([None, None, None, None], None));
+            assert_eq!((claimed, stays, takes), (Ok(true), Some((true, String::new(), Some(0), true)), Ok(())));
+            assert_eq!(says, (Some(("agy, from a switch that was cut off".into(), String::new())), true));
+            assert_eq!(found, [(); 3].map(|()| Some((String::new(), String::new(), Some(0)))));
         });
     }
 

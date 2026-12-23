@@ -918,10 +918,13 @@ def paste_part(home, repo, phone):
     assert stopped.get("result") is True, stopped
     phone.state(lambda r: r.get("thread") == thread and not r["busy"] and not r["stopping"])
     assert [json.loads(l) for l in keys.read_text().splitlines()] == ["\x1b"] * 4 and len(said(pane)) == 9, keys.read_text()
-    # words already in the box: nothing is entered, whoever sends
+    # words already in the box: nothing is typed behind them, whoever sends
     mux(home, "send-keys", "-t", pane, "-l", "mine")
+    box = lambda: [l for l in mux(home, "capture-pane", "-pt", pane).splitlines() if "mine" in l]
+    wait_for(box, "the draft is not drawn")
+    draft = box()
     out = subprocess.run([binary, "sub", "ask", "plums", words[0]], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
-    assert out.returncode and "already be in Terminal" in out.stderr and len(said(pane)) == 9, out
+    assert out.returncode and "Unsent text in Terminal" in out.stderr and len(said(pane)) == 9 and box() == draft, (out, box())
     # the terminal app's session, which its composer sends by
     own = home / "own-plot"
     shutil.copytree(repo, own)

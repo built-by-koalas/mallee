@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "mallee"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "argon2",
  "base64 0.23.1",

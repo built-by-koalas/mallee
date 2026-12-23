@@ -113,20 +113,66 @@ pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result
 }
 
 fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
+    match empty_box(agent, screen, true) {
+        Some(true) => Ok(()),
+        None if !clipped(agent, screen) => Err(unread_box(agent)),
+        _ => Err("Finish or clear the draft in Terminal before sending.".into()),
+    }
+}
+
+/// A draft in claude's or codex's box whose upper edge has scrolled away.
+fn clipped(agent: &str, screen: &str) -> bool { matches!(agent, "claude" | "codex") && draft(screen).is_some() }
+
+fn unread_box(agent: &str) -> String { format!("{agent}'s message box can't be read, so nothing was typed. Look in Terminal · ⌃\\") }
+
+/// Whether nothing stands in the agent's message box. None where that box can't be read for sure: that is never "empty".
+/// `menus`: nor where a row under it begins as a menu's choice does.
+fn empty_box(agent: &str, screen: &str, menus: bool) -> Option<bool> {
     let lines: Vec<_> = screen.lines().collect();
-    let empty = editor(agent, &lines).is_some_and(|region| {
-        if region.is_empty() || (region.start == 0 && agent != "opencode") { return false; }
-        if selector(&lines[region.end..]) { return false; }
-        let body = &lines[region];
-        match agent {
-            "claude" | "codex" => occupied(body) == Some(false),
-            "pi" | "agy" => body.iter().all(|l| l.trim().is_empty() || (agent == "agy" && l.trim() == ">")),
-            "grok" => body.len() == 1 && body[0].trim().trim_matches('│').trim() == "❯",
-            "opencode" => body.iter().all(|l| l.trim_start().trim_start_matches('┃').trim().is_empty()),
-            _ => false,
-        }
-    });
-    if empty { Ok(()) } else { Err("Finish or clear the draft in Terminal before sending.".into()) }
+    let region = editor(agent, &lines).filter(|r| !r.is_empty() && (r.start > 0 || agent == "opencode") && !(menus && selector(&lines[r.end..])))?;
+    match agent {
+        "claude" | "codex" => occupied(&lines[region]).map(|draft| !draft),
+        // (opencode's hint, before a conversation has begun)
+        "pi" | "agy" | "grok" | "opencode" => boxed(agent, screen)
+            .map(|(typed, _)| typed.is_empty() || agent == "opencode" && ["Ask anything… \"", "Ask anything... \""].iter().any(|hint| typed.starts_with(hint))),
+        _ => None,
+    }
+}
+
+/// codex fills its box with a colour, and draws no edges, where it knows the terminal's own: then its dim hint says that it is
+/// empty. Not for the page and the phone: with words in it such a box can't be read (`boxed`), and they press Enter only on
+/// words they see there.
+/// Its sign is another at effort "ultra".
+fn codex_hints(screen: &str) -> bool { screen.lines().rev().find(|l| plain_start(l).starts_with(['›', '»'])).is_some_and(codex_hint) }
+
+fn codex_hint(line: &str) -> bool {
+    let line = &plain_start(line).replacen('»', "›", 1);
+    let mut parts = line.trim_start_matches('›').split("\x1b[");
+    let first = parts.next().unwrap_or("").to_owned();
+    let text = parts.fold(first, |text, part| text + part.split_once('m').map_or("", |(_, words)| words));
+    // (the hint begins right behind the sign: a dim arrow at the far edge says that a draft is scrolled up)
+    if text.trim().is_empty() || text.starts_with("  ") { return false; }
+    // (a screen without its colours has only the words)
+    (occupied(&[line]) == Some(false) || text.trim() == "Ask Codex to do anything")
+}
+
+/// The screen as `check_box` takes it: with its colours where a hint is told from a draft by them.
+pub(crate) fn box_screen(pane: &str, agent: &str) -> Result<String, String> {
+    if matches!(agent, "claude" | "codex") { run(&["capture-pane", "-p", "-e", "-t", pane]) } else { Ok(screen(pane, agent)) }
+}
+
+/// Before anything is typed: words go only into a box that is surely empty. Behind a draft they would be sent with it, and
+/// typed and not sent they would stand in the person's way.
+pub(crate) fn check_box(agent: &str, screen: &str, coloured: bool) -> Result<(), String> {
+    if !crate::mux::AGENTS.contains(&agent) || (agent == "codex" && codex_hints(screen)) { return Ok(()); }
+    // (the person's own status line under claude's box can begin with such a sign; a question there was looked for before)
+    match empty_box(agent, screen, agent != "claude") {
+        Some(true) => Ok(()),
+        // (without its colours claude's hint has only its words)
+        Some(false) if agent == "claude" && !coloured && boxed(agent, screen).is_some_and(|(typed, _)| typed.starts_with("Try \"")) => Ok(()),
+        None if !clipped(agent, screen) => Err(unread_box(agent)),
+        _ => Err(RETURNED.into()),
+    }
 }
 
 // A permission menu can appear below the editor one row at a time.
@@ -320,7 +366,7 @@ fn unnoticed(styled: &str) -> String {
                 rest = &rest[c.len_utf8()..];
             }
         }
-        let rule = rule.filter(|_| text.trim_end().chars().all(|c| c == '─'));
+        let rule = rule.filter(|_| text.trim_end().chars().all(|c| c == '─') || pi_edge(&text));
         rows.push((text, rule));
     }
     let mut rules = rows.iter().enumerate().rev().filter_map(|(i, (_, rule))| Some((i, rule.as_ref()?)));
@@ -349,11 +395,24 @@ fn foreground(sgr: &str, colour: &mut Option<String>) {
     }
 }
 
+/// The upper edge of pi's box while it works, its spinner in it (since 0.85): "── ⠹ Working ────".
+pub(crate) fn pi_edge(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with('─') && line.ends_with('─')
+        && line.trim_start_matches('─').trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c))
+}
+
 // The first visible row may already be inside a clipped editor.
 pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usize>> {
     if agent == "opencode" {
-        let end = lines.iter().rposition(|l| l.trim_start().strip_prefix('┃').is_some_and(|mode|
-            matches!(mode.split_whitespace().next(), Some("Build" | "Plan"))))?;
+        // its mode and model stand over the box's foot, under an empty row: a mode can be the person's own
+        let bar = |l: &str| l.trim_start().strip_prefix('┃').map(str::to_owned);
+        let named = lines.iter().rposition(|l| l.trim_start().starts_with("╹▀▀")).and_then(|foot| (foot.saturating_sub(3).max(1)..foot).rev().find(|&i|
+            bar(lines[i]).is_some_and(|l| l.contains(" · ")) && bar(lines[i - 1]).is_some_and(|l| l.chars().take(8).all(char::is_whitespace))));
+        // (over a foot, a draft's last row "Build the gate" is no mode's)
+        let foot = lines.iter().any(|l| l.trim_start().starts_with("╹▀▀"));
+        let end = named.or_else(|| lines.iter().rposition(|l| l.trim_start().strip_prefix('┃').is_some_and(|mode|
+            matches!(mode.split_whitespace().next(), Some("Build" | "Plan")) && (!foot || mode.contains('·') || matches!(mode.trim(), "Build" | "Plan")))))?;
         let start = lines[..end].iter().rposition(|l| !l.trim_start().starts_with('┃')).map_or(0, |n| n + 1);
         return Some(start..end);
     }
@@ -373,9 +432,14 @@ pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usiz
     };
     let end = lines.iter().rposition(|l| border(l).is_some())?;
     let bottom = border(lines[end]);
-    let start = lines[..end].iter().rposition(|l| border(l) == bottom).map_or(0, |n| n + 1);
+    // (one that says "↑ 2 more" has part of the draft over it: no top, as without a spinner)
+    // claude has a thread's name in it ("── garden ────"); a draft's own rows are set in
+    let named = |l: &str| matches!(agent, "claude" | "codex") && plain_start(l).starts_with('─') && l.matches('─').count() >= 20;
+    let top = |l: &str| border(l) == bottom || named(l) || agent == "pi" && pi_edge(l) && !l.contains('↑')
+        && bottom.is_some_and(|(indent, width, dash)| l.len() - l.trim_start().len() == indent && l.trim().chars().count() * dash.len_utf8() == width);
+    let start = lines[..end].iter().rposition(|l| top(l)).map_or(0, |n| n + 1);
     // Without a distinct prompt glyph an exact-width rule in a draft looks like its top edge.
-    if matches!(agent, "pi" | "agy") && lines[..start.saturating_sub(1)].iter().any(|l| border(l) == bottom) {
+    if matches!(agent, "pi" | "agy") && lines[..start.saturating_sub(1)].iter().any(|l| top(l)) {
         return None;
     }
     Some(start..end)
@@ -589,6 +653,108 @@ mod tests {
         let (before, after) = (unnoticed(&format!("{notice}{}", editor(""))), unnoticed(&format!("{notice}{}", editor("Go on"))));
         assert!(after_paste("pi", &before, &after, "Go on", false).is_some());
         assert!(after_paste("pi", &before, &after, "Go", false).is_none());
+    }
+
+    /// Every form of its box that a real agent is known to draw: at rest, at work, narrow, with a draft.
+    #[test]
+    fn words_go_only_into_a_box_that_is_surely_empty_and_into_each_usual_one() {
+        let wide = "─".repeat(100);
+        let (narrow, titled) = ("─".repeat(30), format!("── garden {}", "─".repeat(90)));
+        let codex = |typed: &str| format!("\x1b[1m›\x1b[0m Fix it\n\n• Done.\n\n\x1b[48;5;236m\n\x1b[1m›\x1b[0m\x1b[48;5;236m {typed}\n\n\x1b[49m  gpt-6 · ~/garden");
+        let hint = "\x1b[2mAsk Codex to do anything\x1b[0m";
+        let long = include_str!("testdata/opencode-long.screen");
+        let grok = |typed: &str| format!("  ╭{0}╮\n  │ ❯ {typed:<56}│\n  ╰{1} Grok 4.7 (high) ─╯\n  Shift+Tab:mode", "─".repeat(60), "─".repeat(41));
+        let open = |typed: &str, mode: &str| format!("  ┃\n  ┃  {typed}\n  ┃\n  ┃  {mode} · Kimi K3.1 Pro\n  ╹{}\n  ~/garden:main", "▀".repeat(60));
+        let empty = [
+            ("claude", format!("⏺ Done.\n{wide}\n❯ \n{wide}\n  ? for shortcuts")), ("claude", format!("{narrow}\n❯\u{a0}\x1b[2mTry \"fix it\"\x1b[0m\n{narrow}\n  ⏵⏵ auto mode on")),
+            ("claude", format!("✻ Smooshing… (4s · ↓ 186 tokens)\n\x1b[38;5;244m{titled}\x1b[39m\n❯ \n\x1b[38;5;244m{wide}\x1b[39m\n  esc to interrupt")),
+            ("codex", format!("{wide}\n› {hint}\n{wide}\n  gpt-6")), ("codex", format!("• Working (3s • esc to interrupt)\n{narrow}\n› \n{narrow}\n  gpt-6")), ("codex", codex(hint)),
+            ("codex", codex(hint).replace("• Done.", "• Working (3s • esc to interrupt)")),
+            ("pi", unnoticed(include_str!("testdata/pi-notices.screen"))), ("pi", format!("Done.\n── ⠹ Working {}\n\n{wide}\n0.0%/1.0M (auto)", "─".repeat(87))),
+            ("pi", format!("⠹ Working...\n\n{narrow}\n\n{narrow}\n0.0%/1.0M (auto)")),
+            ("agy", format!("{wide}\n> \n{wide}\n? for shortcuts        auto · Gemini 4 Neon · low")), ("agy", format!("⣻  Running command...\n{narrow}\n>\n{narrow}\nesc to cancel")),
+            ("grok", grok("")), ("grok", format!("   ⠧ Thinking… 2s   2.0s [stop]\n{}  │  Ctrl+c:cancel", grok(""))),
+            ("opencode", long.into()), ("opencode", include_str!("testdata/opencode-reply.screen").into()), ("opencode", open("", "Shopkeeper")),
+            ("opencode", open("Ask anything… \"Fix a TODO in the code\"", "Build")), ("opencode", open("", "Build").replace("~/garden:main", "⬝⬝■■ esc interrupt")),
+        ];
+        for (agent, screen) in &empty { assert_eq!(check_box(agent, screen, true), Ok(()), "{agent}:\n{screen}"); }
+        // from the page and the phone only where the words can be read once they stand there, or they would stay without Enter
+        for (agent, screen) in &empty {
+            if check_phone_prompt(agent, screen).is_err() { assert!(*agent == "codex" && !screen.contains(&narrow), "{agent}:\n{screen}"); continue; }
+            let mut lines: Vec<&str> = screen.lines().collect();
+            let region = editor(agent, &lines).unwrap();
+            lines[region.clone()].fill(if *agent == "opencode" { "  ┃" } else { "" });
+            lines[region.start] = match *agent { "claude" => "❯ Water the beds", "codex" => "› Water the beds", "agy" => "> Water the beds", "grok" => "  │ ❯ Water the beds │", "opencode" => "  ┃  Water the beds", _ => "Water the beds" };
+            assert!(after_paste(agent, screen, &lines.join("\n"), "Water the beds", false).is_some(), "{agent}:\n{}", lines.join("\n"));
+        }
+        // so not into a codex without edges, at rest, at work, and with two rules in the reply over it
+        for over in ["• Done.".to_string(), "• Working (3s • esc to interrupt)".into(), format!("{wide}\n• Done.\n{wide}")] {
+            assert_eq!(check_phone_prompt("codex", &codex(hint).replace("• Done.", &over)), Err(unread_box("codex")), "{over}");
+        }
+        let draft = [
+            ("claude", format!("{titled}\n❯ And the f\n{wide}\n  ? for shortcuts")), ("codex", format!("{wide}\n› And the f\n{wide}\n  gpt-6")), ("codex", codex("And the f")),
+            ("codex", codex("")), ("pi", format!("── ⠹ Working {}\nAnd the f\n{wide}", "─".repeat(87))), ("agy", format!("{wide}\n> And the f\n{wide}")), ("grok", grok("And the f")),
+            ("opencode", open("And the f", "Shopkeeper")), ("opencode", open("And the f", "Build")), ("opencode", open("Build it · now", "Shopkeeper")),
+        ];
+        for (agent, screen) in &draft { assert!(check_box(agent, screen, true).is_err(), "{agent}:\n{screen}"); }
+        // codex at effort "ultra" has another sign, in both forms of its box
+        for (typed, may) in [(hint, true), ("And the f", false), ("", false)] {
+            for screen in [codex(typed), format!("{wide}\n\x1b[1m›\x1b[0m {typed}\n{wide}\n  gpt-6")] {
+                let at = screen.rfind('›').unwrap();
+                let ultra = format!("{}»{}", &screen[..at], &screen[at + '›'.len_utf8()..]);
+                assert_eq!(check_box("codex", &ultra, true).is_ok(), may, "{ultra}");
+            }
+        }
+        // a long draft scrolled to an empty row of it: the arrow at its edge is dim, and no hint
+        for sign in ["›", "»"] {
+            let scrolled = codex(&format!("{}\x1b[2m↑\x1b[0m\x1b[48;5;236m\n  And the f", " ".repeat(90))).replace("\x1b[1m›\x1b[0m\x1b[48", &format!("\x1b[1m{sign}\x1b[0m\x1b[48"));
+            assert!(check_box("codex", &scrolled, true).is_err(), "{scrolled}");
+        }
+        // a status line of the person's own is no menu
+        assert_eq!(check_box("claude", &format!("{wide}\n❯ \n{wide}\n  ❯ garden main"), true), Ok(()));
+        // an opencode whose mode can't be told
+        assert!(check_box("opencode", "  ┃\n  ┃  And the f\n  ┃  Build the gate\n  ┃\n  ┃  Shopkeeper\n  ╹▀▀▀▀▀▀▀▀", true).is_err());
+        // a terminal that gives no colours
+        for (typed, may) in [("", true), ("Try \"fix it\"", true), ("And the f", false)] {
+            assert_eq!(check_box("claude", &format!("{wide}\n❯ {typed}\n{wide}\n  ? for shortcuts"), false).is_ok(), may, "{typed}");
+        }
+        assert!(check_box("codex", "› Ask Codex to do anything\n\n  gpt-6", false).is_ok() && check_box("codex", "› And the f\n\n  gpt-6", false).is_err());
+        // edges that nobody here knows, empty or not
+        for agent in crate::mux::AGENTS {
+            for typed in ["", "And the f"] {
+                let screen = format!("Done.\n┏━━ {agent} ━━┓\n  {typed}\n┗━━ ready ━━┛\n");
+                let said = check_box(agent, &screen, true);
+                assert!(said.as_ref().is_err_and(|why| why.contains("Look in Terminal")), "{agent}: {said:?}");
+                assert_eq!(check_phone_prompt(agent, &screen), said, "from the page");
+            }
+        }
+    }
+
+    #[test]
+    fn pis_box_is_read_with_its_spinner_in_the_upper_edge() {
+        const RULE: &str = "────────────";
+        const EDGE: &str = "\x1b[38;2;90;100;200m";
+        let notice = format!("\x1b[33m{RULE}\n\x1b[39m Update Available\n\x1b[33m{RULE}\n\x1b[39m\n");
+        let alike = notice.replace("\x1b[33m", EDGE);
+        let boxed = |top: &str, draft: &str| format!("{EDGE}{top}\n\x1b[39m{draft}\n{EDGE}{RULE}\n\x1b[39m~/src (main)\n");
+        for top in ["── ⠹ Work ──", "───⠹────────"] {
+            for above in ["", &notice, &alike] {
+                let screen = |draft: &str| unnoticed(&format!("{above}{}", boxed(top, draft)));
+                assert!(check_phone_prompt("pi", &screen("")).is_ok(), "{top}");
+                assert!(check_phone_prompt("pi", &screen("private")).is_err(), "{top}");
+                assert_eq!(pasted("pi", &screen("Go on"), "Go on"), Some(true), "{top}");
+                assert_eq!(pasted("pi", &screen("private Go on"), "Go on"), Some(false), "{top}");
+                assert!(after_paste("pi", &screen(""), &screen("Go on"), "Go on", false).is_some(), "{top}");
+                // such a line in the draft hides nothing over it
+                assert!(check_phone_prompt("pi", &screen(&format!("private\n{top}\n "))).is_err(), "{top}");
+                assert!(check_phone_prompt("pi", &screen(&format!("private\n{RULE}\n "))).is_err(), "{top}");
+            }
+            assert!(check_phone_prompt("pi", &unnoticed(&boxed(RULE, &format!("private\n{top}\n ")))).is_err(), "{top}");
+        }
+        // part of the draft is scrolled away: not read, and no notice is taken for its top
+        let more = unnoticed(&format!("{notice}{}", boxed("─ ⠹ ↑ 2 more ─", "")));
+        assert!(check_phone_prompt("pi", &more).is_err());
+        assert_eq!(pasted("pi", &more, "Go on"), None);
     }
 
     #[test]

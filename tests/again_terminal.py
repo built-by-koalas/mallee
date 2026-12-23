@@ -16,7 +16,8 @@ from web_long import begins_in_terminal, got, once, right_of
 from web_pages import with_mallee
 
 WORDS = "And the fence"
-WORKS = "is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or from the terminal."
+UNSURE = "pi is there, but Mallee can't tell whether it still shows this conversation. Nothing was sent. Send it in pi's own terminal."
+WORKS = "is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or in pi's own terminal."
 
 
 def changed(text: str, *pairs: tuple[str, str]) -> str:
@@ -99,11 +100,6 @@ def again(browser: Browser, m: Mallee, agent: str, how: Literal["same", "stopped
             print("      the line is back:", shows(w)[-260:], flush=True)
             if w.button("Try again").count(): w.button("Try again").click()
             w.wait(3)
-            if agent == "claude":
-                # KNOWN in 0.4.6, as in 0.4.5: the page repeats a send that never reached mallee by itself, and that one doesn't say how
-                # old its words are, so claude is told twice. Once it does, this is red: then demand them once, as of pi below.
-                assert told(m, agent) == ["Paint the gate", WORDS, WORDS], f"no longer told twice after a cut line? {told(m, agent)}"
-                return
             assert told(m, agent) == ["Paint the gate", WORDS], f"told twice, once from the terminal and once by the page: {told(m, agent)}"
             return finishes(w, m, ["Paint the gate", WORDS])
         try: w.until("never refused", lambda: "Not sent." in shows(w))
@@ -137,13 +133,17 @@ def again(browser: Browser, m: Mallee, agent: str, how: Literal["same", "stopped
             if agent == "pi":
                 w.until("the words never came back into the box", lambda: w.box.input_value() == WORDS)
                 w.box.press("Enter")
-                # KNOWN in 0.4.6, as in 0.4.5: stopped before its first word (a real one's file has an empty "aborted" entry then), a pi
-                # without hooks doesn't show whose conversation it has. The words are refused and kept, by a sentence that isn't true,
-                # for pi is there. thread-look's f97b68a4 says it truly: with it this is red, and is to demand its sentence.
-                w.until("no longer refused after a stop?", lambda: "Not sent. The saved agent is no longer available in that pane." in shows(w))
-                w.wait(3)
+                # (stopped before its first word, a real one's file has an empty "aborted" entry, and a pi without hooks doesn't show whose
+                # conversation it has: refused and kept, till it has replied to something from its own terminal: mallee's window waits there for
+                # the words that the stop dropped, "Delivery unconfirmed")
+                w.until("never refused by the true sentence", lambda: UNSURE in shows(w))
                 assert shows(w).count(WORDS) == 1 and took(m) == ["Paint the gate"], f"{took(m)}; {shows(w)[-300:]}"
-                return
+                mux(m.home, "send-keys", "-t", pane, "-l", "Mow the lawn")
+                mux(m.home, "send-keys", "-t", pane, "Enter")
+                w.until("the terminal's words never had an answer", lambda: took(m)[-1] == "Mow the lawn" and "Done with it." in shows(w))
+                w.wait(2)
+                w.button("Try again").click()
+                return finishes(w, m, ["Paint the gate", "Mow the lawn", WORDS])
             w.until("sent again, they never arrived", lambda: took(m) == ["Paint the gate", WORDS])
         finishes(w, m, ["Paint the gate", *([other] if how == "others" else []), WORDS])
 

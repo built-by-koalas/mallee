@@ -157,8 +157,9 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
         let on = stream;
         // (asked again on another stream, what is for the open thread waits until that is open there too: else mallee says that its agent is gone)
         const needs = opened === stream && "thread" in params && params.thread !== "new";
-        const post = async (): Promise<Told<M>> => {
-          const body: Ask<M> = { stream: on, method, params, ...(once && { key: once }) };
+        const began = Date.now();
+        const post = async (more: { again?: number } = {}): Promise<Told<M>> => {
+          const body: Ask<M> = { stream: on, method, params: { ...params, ...more }, ...(once && { key: once }) };
           const text = JSON.stringify(body);
           const headers = { "content-type": "application/json", "x-mallee-key": key };
           const size = new TextEncoder().encode(text).length;
@@ -184,7 +185,9 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
         // Whether it arrived isn't known. Under the same key it is done once: asked again, mallee gives the answer there was.
         for (let i = 0; i < AGAIN && (stream === undefined || i === 0 || (needs && opened !== stream)); i++) await new Promise((done) => setTimeout(done, 500));
         on = stream ?? on;
-        const told = await post().catch(() => undefined);
+        // (words that never arrived: the terminal can have sent the same ones while the line was down, see `again` in wire.ts)
+        const before = "again" in params && typeof params.again === "number" ? params.again : 0;
+        const told = await post(method === "say" && "text" in params ? { again: before + Date.now() - began } : {}).catch(() => undefined);
         // One that was started again since doesn't know the key, nor what was done.
         return told === undefined || ("code" in told && told.code === "key") ? { error: "The connection was lost on the way.", code: "maybe" } : told;
       },

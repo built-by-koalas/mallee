@@ -813,7 +813,7 @@ fn a_thread_that_is_refused_leaves_what_was_written_in_the_field() {
         app.take_up("c9", false);
         app.put_words_back();
         for name in ["a", "b"] { tmux(&["kill-session", "-t", name]); }
-        assert!(app.session.note.contains("ambiguous"), "{}", app.session.note);
+        assert!(app.session.note.contains("open in two places"), "{}", app.session.note);
         assert_eq!((app.input.text.as_str(), app.session.target().conversation.as_str()), ("one", "c1"));
         // one draft still, the field's
         assert!(app.draft.is_some() && drafts::available(&app.draft_path()).unwrap().is_empty());

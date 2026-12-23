@@ -353,7 +353,8 @@ export interface Calls {
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
    *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
    *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
-   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived */
+   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived;
+   *  but the page's own repeat of a `say`, under its key, has it too: the key alone says whether that one arrived */
   say: {
     params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
