@@ -2573,7 +2573,8 @@ impl Review {
         }
         if let Some(w) = self.writing.as_mut() {
             match key.code {
-                KeyCode::Esc => {
+                // ⌃C as Esc: never lost
+                _ if key.code == KeyCode::Esc || ctrl && key.code == KeyCode::Char('c') => {
                     let words = self.writing.take().unwrap_or_default();
                     let mode = std::mem::replace(&mut self.mode, Mode::Comment);
                     self.put_aside(mode, &words);
@@ -2639,7 +2640,10 @@ impl Review {
                 KeyCode::Backspace => {
                     w.pop();
                 }
-                KeyCode::Char(c) => w.push(c),
+                // as in the message box
+                KeyCode::Char('u') if ctrl => w.clear(),
+                KeyCode::Char('w') if ctrl => w.truncate(w.trim_end().char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())),
+                KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => w.push(c),
                 _ => {}
             }
             return Out::Stay;
@@ -4653,6 +4657,29 @@ mod tests {
                 assert!(r.side == Side::Diff && !r.issues, "the list put away gives the diff its keys");
             }
         }
+    }
+
+    #[test]
+    fn a_key_with_ctrl_writes_no_letter_in_a_comment() {
+        let mut r = Review::new(PathBuf::new(), "worktree");
+        r.files = vec![File { path: "a.rs".into(), ..Default::default() }];
+        r.rows = vec![Row { new: Some(1), text: "x".into(), kind: "add".into(), ..Default::default() }].into();
+        r.side = Side::Diff;
+        r.key(KeyCode::Char('c').into());
+        for c in "too much 米 here".chars() { r.key(KeyCode::Char(c).into()); }
+        for c in "ralk".chars() { r.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)); }
+        r.key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        assert_eq!(r.writing.as_deref(), Some("too much 米 here"));
+        let ctrl = |r: &mut Review, c: char| { r.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)); };
+        ctrl(&mut r, 'w');
+        assert_eq!(r.writing.as_deref(), Some("too much 米 "));
+        // a letter typed large is one with Shift
+        r.key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+        ctrl(&mut r, 'c');
+        assert_eq!((r.writing.as_deref(), r.held_comment.as_str()), (None, "too much 米 A"));
+        r.key(KeyCode::Char('c').into());
+        ctrl(&mut r, 'u');
+        assert_eq!(r.writing.as_deref(), Some(""));
     }
 
     #[test]
