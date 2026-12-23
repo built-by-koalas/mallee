@@ -12,7 +12,7 @@ export function Top(props: { title: string; back?: Route; pic?: ComponentChildre
       <Go class="back" to={props.back ?? { at: "list" }} label="Back"><Icon of="back" /></Go>
       {props.pic}
       <div class="title">
-        <h1 tabIndex={-1}>{props.title}</h1>
+        <h1 tabIndex={-1} title={props.title}>{props.title}</h1>
         {props.who !== undefined && <span class="who"><span class="wide">· </span>{props.who}</span>}
       </div>
       <span class="space" />
