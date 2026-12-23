@@ -2471,7 +2471,7 @@ impl App {
                 None => {}
             }
         } else {
-            self.session.hand(&agent, model.as_deref(), effort.as_deref());
+            self.hand(&agent, model.as_deref(), effort.as_deref());
         }
     }
 
@@ -3187,7 +3187,7 @@ impl App {
                     ["help" | "h"] => return self.help = Some(Help::default()),
                     // it ended here: its conversation goes to that one
                     ["agent" | "harness" | "switch", agent, rest @ ..] if self.session.disconnected() => {
-                        return self.session.hand(agent, rest.first().copied(), rest.get(1).copied());
+                        return self.hand(agent, rest.first().copied(), rest.get(1).copied());
                     }
                     ["agent" | "harness" | "switch", agent, rest @ ..] => {
                         self.session.agent = agent.to_string();
@@ -3229,7 +3229,7 @@ impl App {
                 ["own"] => return self.own_screen(),
                 ["help" | "h"] => return self.help = Some(Help::default()),
                 ["agent" | "harness" | "switch", agent, rest @ ..] => {
-                    return self.session.hand(agent, rest.first().copied(), rest.get(1).copied());
+                    return self.hand(agent, rest.first().copied(), rest.get(1).copied());
                 }
                 ["fork", rest @ ..] => return self.session.fork(rest.first().copied(), rest.get(1).copied(), rest.get(2).copied(), None),
                 ["model", model, rest @ ..] => return self.session.switch_model(model, rest.first().copied()),
@@ -3679,6 +3679,12 @@ impl App {
             return self.question.error = Some("Use Next or Reset before changing questions".into());
         }
         self.question.error = self.session.question_tab(i).err();
+    }
+
+    /// Another agent picked. The keys an arrow gave the card before are the message box's again (`box_has_keys`).
+    fn hand(&mut self, agent: &str, model: Option<&str>, effort: Option<&str>) {
+        self.question.given = false;
+        self.session.hand(agent, model, effort);
     }
 
     /// The message box keeps the keys it had as a question came, until the card is given them. So it does where another agent

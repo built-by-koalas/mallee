@@ -1796,7 +1796,9 @@ fn words_for_another_agent_go_past_the_menu_at_a_limit() {
         }
         *app.session.target.lock().unwrap() = Target { pane: pane.clone(), agent: "claude".into(), ..Default::default() };
         let asks = |options: [&str; 2]| Some(Asks { text: "What do you want to do?".into(), options: options.map(String::from).into(), ..Default::default() });
-        app.session.hand("codex", None, None);
+        // (an arrow gave claude's card the keys before)
+        app.question.given = true;
+        app.hand("codex", None, None);
         app.input.set("go on");
         // a question that is none of a limit
         app.session.state.asks = asks(["Yes", "No"]);
