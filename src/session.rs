@@ -2390,12 +2390,11 @@ impl Session {
                         self.ask_recap(recap::Kind::Back, &turns);
                     }
                 }
-                let (words, after) = (self.sent_words.trim().to_string(), self.sent_after);
-                let to_it = |t: &Turn| t.n > after && t.text.trim().ends_with(&words);
-                // The message sent last from here can be read late: stopped since, that is no going on from elsewhere.
-                // (the first turn with its words: the same words again are another's)
-                let mut own = !words.is_empty() && !self.live.range(after + 1..).any(|(_, t)| t.kind == "asked" && to_it(t));
-                let elsewhere = turns.iter().any(|t| t.n > last && t.kind == "asked" && !(to_it(t) && std::mem::take(&mut own)));
+                // Gone on from elsewhere since it was stopped: one said before that can be read late, whoever sent it.
+                // (its time is in seconds: one of the Stop's own second is taken for one before)
+                let stopped = self.stopped.map(|s| now() - s.elapsed().as_secs() as i64);
+                let elsewhere = turns.iter().any(|t| t.n > last && t.kind == "asked"
+                    && stopped.is_none_or(|stopped| types::seconds(&t.at).is_none_or(|at| at > stopped)));
                 if !self.state.interrupted && elsewhere && self.stopped.is_some_and(|s| s.elapsed() > Duration::from_secs(2)) {
                     self.stopped = None; // it writes again
                     self.note.clear();
@@ -2406,6 +2405,8 @@ impl Session {
                 // hook's word of a very short turn missed, nobody would hear that it worked. (Its words at the end:
                 // several messages can become one turn.) A wrong guess lasts as long as SENT_GRACE.
                 let just_sent = !self.sent_words.is_empty() && self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
+                let (words, after) = (self.sent_words.trim().to_string(), self.sent_after);
+                let to_it = |t: &Turn| t.n > after && t.text.trim().ends_with(&words);
                 let mut replies = !just_sent || turns.first().and_then(|f| self.live.range(..f.n).rev().find(|(_, t)| t.kind == "asked")).is_some_and(|(_, t)| to_it(t));
                 // a whole transcript come (to an empty thread, or over its end read first): its map built at once,
                 // its nodes full. Put in one by one they were left half empty (11 MB of a long thread's)
@@ -4576,29 +4577,32 @@ mod tests {
     }
 
     #[test]
-    fn a_message_of_ones_own_read_late_takes_no_stop_away() {
-        let turn = |n, kind: &str, text: &str| Turn { n, kind: kind.into(), text: text.into(), ..Default::default() };
+    fn a_message_said_before_a_stop_and_read_late_takes_it_not_away() {
+        let turn = |n, kind: &str, text: &str, ago| Turn { n, kind: kind.into(), text: text.into(), at: types::rfc3339(now() - ago), ..Default::default() };
         let banner = || WindowState { interrupted: true, ..Default::default() };
-        // the banner still there as the turn is read, or gone already (a menu opened there)
-        for gone in [false, true] {
+        // sent from here, or by the other side: the terminal's session and the browser's know nothing of each other's.
+        // The banner is still there as the turn is read, or gone already (a menu opened there).
+        for (here, gone) in [(true, false), (true, true), (false, false), (false, true)] {
             let (tx, rx) = std::sync::mpsc::channel();
             let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
             s.take(Msg::Pane(0, "done".into(), String::new()));
-            s.take(Msg::Turns(0, vec![turn(1, "asked", "Count the till"), turn(2, "said", "Forty.")]));
-            s.record_send("Sweep the shop", None, false);
-            s.sent = Some(Instant::now() - SENT_GRACE);
+            s.take(Msg::Turns(0, vec![turn(1, "asked", "Count the till", 60), turn(2, "said", "Forty.", 50)]));
+            if here {
+                s.record_send("Sweep the shop", None, false);
+                s.sent = Some(Instant::now() - SENT_GRACE);
+            }
             // Esc in its own terminal, more than 2 s before the message is read
             s.see(banner());
             assert!(s.stopped.is_some() && !s.busy);
-            s.stopped = Some(Instant::now() - Duration::from_secs(3));
+            s.stopped = Some(Instant::now() - Duration::from_secs(4));
             if gone { s.see(WindowState::default()); }
-            s.take(Msg::Turns(0, vec![turn(3, "asked", "Sweep the shop"), turn(4, "said", "I begin at the door.")]));
+            s.take(Msg::Turns(0, vec![turn(3, "asked", "Sweep the shop", 6), turn(4, "said", "I begin at the door.", 5)]));
             s.see(WindowState::default());
-            assert!(s.stopped.is_some() && !s.rested, "gone: {gone}");
-            // gone on from elsewhere, with the same words even
-            s.take(Msg::Turns(0, vec![turn(5, "asked", "Sweep the shop")]));
+            assert!(s.stopped.is_some() && !s.rested, "here: {here}, gone: {gone}");
+            // gone on since, with the same words even
+            s.take(Msg::Turns(0, vec![turn(5, "asked", "Sweep the shop", 0)]));
             s.see(WindowState::default());
-            assert!(s.stopped.is_none(), "gone: {gone}");
+            assert!(s.stopped.is_none(), "here: {here}, gone: {gone}");
         }
     }
 
