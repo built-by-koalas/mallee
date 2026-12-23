@@ -762,7 +762,7 @@ fn keep(pane: &str, task: &str) -> Result<(), String> {
 /// machine offline or an agent not up yet keeps it; by one mallee at a time, so it is told once. That it is being given
 /// is noted first: a mallee killed at it may have typed it, and then nobody types it again unseen. Typed and surely not
 /// sent (`typed`: a question came before the Enter), it is kept too, and only that Enter is given, never the words again.
-fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
+pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
     if tag(&p.id, "pending") != task { return Ok(()); }
     // one still coming up shows no question either: a claude or pi has to show its prompt
@@ -818,18 +818,31 @@ pub fn maybe_sent(e: &str) -> bool {
     e.contains(crate::remote::machine::MAYBE_SENT)
 }
 
-/// Told now, or held for when its machine is back.
-fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
+/// Told now, or held for when its machine is back. After the task before it, never while that one is being given: that one is
+/// settled whole (`give_held`), and what was joined to it meanwhile would go with it, though its lead was told it is kept.
+pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
     // (not held: nobody looks for the end of its limit)
     crate::acts::may_ask(p)?;
+    let unsettled = || format!("Whether {0} has the task before this one isn't settled yet. This one was neither sent nor kept: look there (mallee sub read {0}), then give it again.", p.name);
+    let began = Instant::now();
+    // (who gives one looks at its box for some 5 seconds before its Enter, and as long after it)
+    let _giving = loop {
+        if let Some(lock) = mux::pane_lock(&p.id, "held")? { break lock; }
+        if began.elapsed() > Duration::from_secs(20) { return Err(unsettled()); }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let held = tag(&p.id, "pending");
+    if !held.is_empty() {
+        // it stands in its box, or a mallee was killed at it: joined to that, neither would be known there again
+        if ["typed", "giving"].iter().any(|k| !tag(&p.id, k).is_empty()) { return Err(unsettled()); }
+        keep(&p.id, &format!("{held}\n\n{task}"))?;
+        return Err(format!("{0} doesn't have the task before this one yet. Nothing was sent. {0} is given both once it can be.", p.name));
+    }
     tell(p, task).map_err(|e| {
         if maybe_sent(&e) { return e; }
-        // its first task stands in its box: joined to that, neither would be known there again
-        if !tag(&p.id, "typed").is_empty() { return e; }
-        let held = tag(&p.id, "pending");
         // left by a mallee killed once that task was settled: not of this one
-        if held.is_empty() { mux::untag(&p.id, "giving"); }
-        match keep(&p.id, &if held.is_empty() { task.to_string() } else { format!("{held}\n\n{task}") }) {
+        mux::untag(&p.id, "giving");
+        match keep(&p.id, task) {
             Ok(()) => format!("{e} {} is given it once it can be.", p.name),
             Err(lost) => format!("{e} {lost}"),
         }

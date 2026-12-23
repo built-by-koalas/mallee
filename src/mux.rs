@@ -1832,6 +1832,59 @@ mod tests {
         });
     }
 
+    /// A lead's second task comes while the first is being given: its words are sent, and are looked for in the box still.
+    #[test]
+    fn a_second_task_comes_after_the_one_being_given_and_neither_is_lost() {
+        apart("a_second_task_comes_after_the_one_being_given_and_neither_is_lost", || {
+            use crate::sub::{give_held, tell_or_hold};
+            let p = resting("own", "");
+            let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+            let draw = |words: &str| std::fs::write(tty.trim(), format!("\x1b[3;3H{words}\x1b[K")).unwrap();
+            let until = |what: &str, is: &dyn Fn() -> bool| {
+                for _ in 0..500 {
+                    if is() { return; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("{what}: {:?}", typed("own"));
+            };
+            let enters = || typed("own").matches('\r').count();
+            tag(&p.id, "pending", "Paint the gate");
+            let (first, second) = std::thread::scope(|s| {
+                let first = s.spawn(|| give_held(&p, "Paint the gate"));
+                until("the first typed", &|| typed("own").contains("Paint the gate"));
+                draw("Paint the gate");
+                until("its Enter", &|| enters() == 1);
+                // it takes nothing for a moment, so the second can't be sent yet
+                tag(&p.id, "state", "asks");
+                let second = s.spawn(|| tell_or_hold(&p, "Mend the fence"));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                tag(&p.id, "state", "done");
+                draw("");
+                let first = first.join().unwrap();
+                // (without waiting it is over by now, and nobody has it)
+                until("the second typed", &|| second.is_finished() || typed("own").contains("Mend the fence"));
+                if !second.is_finished() { draw("Mend the fence"); }
+                (first, second.join().unwrap())
+            });
+            let (went, kept) = (typed("own"), tagged(&p.id, "pending"));
+            // a mallee killed at the first: whether that arrived nobody knows, so nothing is joined to it, and that is said
+            for (k, v) in [("pending", "Paint the gate"), ("giving", "7")] { tag(&p.id, k, v); }
+            let refused = tell_or_hold(&p, "Mend the fence");
+            let left = tagged(&p.id, "pending");
+            // the first only waits: the second waits behind it
+            untag(&p.id, "giving");
+            let waits = tell_or_hold(&p, "Mend the fence");
+            let both = tagged(&p.id, "pending");
+            let nothing_more = typed("own") == went;
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((&first, &second), (&Ok(()), &Ok(())), "{went:?}, kept: {kept:?}");
+            let at = ["Paint the gate", "Mend the fence"].map(|w| went.match_indices(w).map(|(i, _)| i).collect::<Vec<_>>());
+            assert!(at.iter().all(|a| a.len() == 1) && at[0] < at[1] && kept.is_empty(), "{went:?}, kept: {kept:?}");
+            assert!(refused.as_ref().is_err_and(|e| e.contains("neither sent nor kept")) && left == "Paint the gate", "{refused:?} {left}");
+            assert!(waits.as_ref().is_err_and(|e| e.contains("given both once it can be")) && both == "Paint the gate\n\nMend the fence" && nothing_more, "{waits:?} {both}");
+        });
+    }
+
     #[test]
     fn a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does() {
         apart("a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does", || {
