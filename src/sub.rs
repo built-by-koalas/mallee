@@ -191,7 +191,7 @@ pub fn stop_all() -> Result<(), String> {
         // (its helper runs on, and would have nobody)
         if stay.iter().any(|(lead, _)| *lead == p.id) { stay.push(("", format!("{} not stopped: a helper of its still runs", p.agent))); continue; }
         let over = over(p);
-        match end_agent(p) { Ok(()) => println!("{} {}", p.agent, if over { "had ended already" } else { "stopped" }), Err(e) => stay.push(("", format!("{} not stopped: {e}", p.agent))) }
+        match end_agent(p) { Ok(()) => println!("{} {}", p.agent, if over { "has already ended. Your shell stays open." } else { "stopped" }), Err(e) => stay.push(("", format!("{} not stopped: {e}", p.agent))) }
     }
     if !stay.is_empty() { return Err(stay.into_iter().map(|(_, e)| e).collect::<Vec<_>>().join("\n")); }
     if subs.is_empty() && mains.is_empty() {
