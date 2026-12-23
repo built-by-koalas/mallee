@@ -398,7 +398,9 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
     // (handed over: it has a conversation of its own, and whoever has the old one in hand goes along by this)
     if conv.is_none() && tag(new, "handed").is_empty() { mux::tag(new, "handed", "1"); }
     // Before the look at the Stop mark: one pressed after that look finds the new one by these (`acts::hold`)
-    mux::tag(new, "replaced", &format!("{old} {} {}", p.pid, crate::koala::Target::of(p).conv));
+    // (one that says no conversation has the one it was looked at for: without it no window that has it open goes along)
+    let has = Some(crate::koala::Target::of(p).conv).filter(|c| !c.is_empty()).unwrap_or_else(|| conv.unwrap_or_default().into());
+    mux::tag(new, "replaced", &format!("{old} {} {has}", p.pid));
     mux::tag(old, "replaced_by", new);
     crate::acts::carry_hold(old, new, since);
     // (before the old one goes, or for a moment nobody has the conversation, and another agent could be started on it)
