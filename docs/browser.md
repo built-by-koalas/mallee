@@ -98,6 +98,9 @@ These are in the terminal app:
 **Firefox on Ubuntu shows an error first**
 : Ubuntu's own Firefox is a snap, and it can't read the file mallee opens it with. Open the address that `mallee web` prints in the terminal.
 
+**A new tab stays empty in Safari**
+: This can happen when many mallee tabs are open. Close some, then load the empty one again. We recommend Chrome.
+
 **"Go on in the new page"**
 : Mallee was started again, or the address was used already. Run `mallee web`; your browser opens a new page, and you can close the old one. If you had written something, the old page shows it with **Copy the words**.
 
