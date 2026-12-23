@@ -332,15 +332,17 @@ fn a_start_at_claudes_box_is_for_the_plan_it_asks_about_and_no_earlier_one() {
     let back = line("user", serde_json::json!({"type": "tool_result", "tool_use_id": "p1", "is_error": true, "content": "Not yet"}));
     let first = call("p1", serde_json::json!({"plan": "# Beds"}));
     let beds = Plan { agent: "claude".into(), from: From::Turn("# Beds".into()), version: 1, started: false, asked: None, log: log.clone() };
-    let says = |text: String| { fs::write(&log, text).unwrap(); beds.is_asked() };
-    assert_eq!(says(first.clone()), Ok(()));
+    // (each in a transcript of its own: an agent only adds to one, and it is read on from where it ended)
+    let says = |name: &str, text: &str| { let log = dir.0.join(format!("{name}.jsonl")); fs::write(&log, text).unwrap(); Plan { log, ..beds.clone() }.is_asked() };
+    assert_eq!(says("first", &first), Ok(()));
     let sent_back = first + &back;
     fs::write(&log, &sent_back).unwrap();
     assert!(beds.current(), "no newer one is known: that look alone lets it go");
     for (what, more) in [("its call isn't read yet", String::new()), ("without its words", call("p2", serde_json::json!({}))), ("another plan's", call("p2", serde_json::json!({"plan": "# Sheds"})))] {
-        assert!(says(sent_back.clone() + &more).unwrap_err().contains("another version"), "{what}");
+        assert!(says(what, &(sent_back.clone() + &more)).unwrap_err().contains("another version"), "{what}");
     }
-    assert_eq!(says(sent_back + &call("p2", serde_json::json!({"plan": "# Beds\n"}))), Ok(()), "asked again in the same words");
+    fs::write(&log, sent_back + &call("p2", serde_json::json!({"plan": "# Beds\n"}))).unwrap();
+    assert_eq!(beds.is_asked(), Ok(()), "asked again in the same words");
     let file = write(&dir.0.join("p.md"), "# Beds\n", T);
     let filed = Plan { from: From::File(file.into()), ..beds.clone() };
     assert_eq!(filed.is_asked(), Ok(()), "with a file as well");
