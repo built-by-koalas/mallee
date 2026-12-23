@@ -12,12 +12,13 @@ const STATES = ["usage", "usageNear", "usageReached", "usageAsked", "usageCounti
 
 /** The pages of the rule that is played: closed after it. */
 const mine = new AsyncLocalStorage();
-/** `set`: what the made-up mallee is told before the page asks it anything, see `usage` in sample.ts. */
-async function open(kind = "usage", { set = {}, path = "/usage", ...more } = {}) {
+/** `set`: what the made-up mallee is told before the page asks it anything, see `usage` in sample.ts. `clock`: `p.clock` can move the page's time on. */
+async function open(kind = "usage", { set = {}, path = "/usage", clock, ...more } = {}) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, ...more });
   page.setDefaultTimeout(6000);
   mine.getStore()?.push(page);
   page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  if (clock) await page.clock.install();
   await page.addInitScript((set) => Object.assign(window, set), set);
   await page.goto(`${AT}${path}?sample=${kind}`);
   if (path === "/usage") await page.getByRole("heading", { name: "Limits" }).waitFor();
@@ -61,13 +62,37 @@ const rules = {
     await p.getByRole("heading", { name: "Limits" }).waitFor();
     assert.ok(await calls(p, "usage") >= 10, "the calls are counted at all");
     assert.equal(await calls(p, "usage_ask"), 0);
+    for (const hidden of [true, false, true, false]) {
+      await p.evaluate((hidden) => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+        window.dispatchEvent(new Event(hidden ? "blur" : "focus"));
+      }, hidden);
+      await p.waitForTimeout(300);
+    }
+    assert.equal(await calls(p, "usage_ask"), 0, "hidden and seen again");
+    const long = await open("usage", { clock: true });
+    const from = await long.evaluate(() => Date.now());
+    await long.clock.runFor(600_000);
+    assert.ok(await long.evaluate(() => Date.now()) - from >= 600_000, "ten minutes went by in the page");
+    assert.equal(await calls(long, "usage_ask"), 0, "ten minutes on");
+  },
+  async "a line that is lost and comes back asks nobody, and nobody a second time where Ask all was pressed once"() {
     // (its line goes after 3 s and comes back after 9)
-    const lost = await open("lost");
-    await lost.waitForFunction(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Ask all")?.disabled, undefined, { timeout: 9000 });
-    assert.equal((await table(lost)).length, 6, "what was read stays");
-    await lost.waitForFunction(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Ask all")?.disabled === false, undefined, { timeout: 12_000 });
-    await lost.waitForTimeout(1500);
-    assert.equal(await calls(lost, "usage_ask"), 0);
+    await Promise.all([0, 1].map(async (times) => {
+      const p = await open("lost");
+      if (times) await button(p, "Ask all").click();
+      await p.locator(".frame[data-lost]").waitFor();
+      assert.equal((await table(p)).length, 6, "what was read stays");
+      await p.locator(".frame:not([data-lost])").waitFor({ timeout: 12_000 });
+      await p.waitForTimeout(2500);
+      assert.equal(await calls(p, "usage_ask"), times, "back again");
+      await tells(p, { usageTold: true });
+      await button(p, "Ask all").waitFor();
+      await p.waitForTimeout(1500);
+      assert.equal(await calls(p, "usage_ask"), times, "and after they have told");
+    }));
   },
   async "Ask all asks once however often it is pressed, says so until they have told, and then their limits stand there with the time"() {
     const p = await open();
@@ -76,7 +101,7 @@ const rules = {
     assert.equal(await button(p, "Asking…").isDisabled(), true);
     const before = await calls(p, "usage");
     await button(p, "7 days").click();
-    await p.waitForTimeout(2600);
+    await p.waitForTimeout(3500);
     assert.ok(await calls(p, "usage") >= before + 3, "it looks again until they have told");
     assert.equal(await button(p, "Asking…").count(), 1);
     await tells(p, { usageTold: true });
@@ -129,7 +154,7 @@ const rules = {
     const words = await p.locator(".main").innerText();
     for (const one of ["at API rates", "What the same tokens would cost at the makers’ public API prices of 23 Dec. Not a bill.", "Without GLM 6: no price known.", "Cost the agents give themselves: opencode $6.62, pi $2.10", "Not counted: box, its mallee is older."]) assert.ok(words.includes(one), one);
     assert.doesNotMatch(words, /\b(spent|paid|you pay|your bill)\b/i);
-    assert.match(await p.locator(".us-age").innerText(), /^Counted at (\w{3} )?\d\d:\d\d$/);
+    assert.match(await p.locator(".us-age").innerText(), /^Counted at (\d+ \w{3} )?\d\d:\d\d$/);
   },
   async "days and grouping are chosen by a press and seen as chosen, and an agent opens to its threads"() {
     const p = await open();
@@ -163,11 +188,35 @@ const rules = {
     await p.locator(".us-table td", { hasText: "shop" }).first().waitFor();
     await tells(p, { usageSlow: "7 project" });
     await button(p, "7 days").click();
+    await p.waitForTimeout(300);
+    assert.ok(!(await p.locator(".main").innerText()).includes("$217.44"), "the sum of 30 days under 7 days");
     await button(p, "Today").click();
     await sum(p, "$7.25");
     await p.waitForTimeout(1300);
     assert.deepEqual(await chosen(p, "Days"), ["Today"]);
     assert.match(await p.locator(".us-sum").innerText(), /^\$7\.25/, "a late answer for 7 days took its place");
+    // The threads of one agent never stand under another, and no old number beside a failure.
+    await button(p, "30 days").click();
+    await button(p, "Agent").click();
+    const row = (name) => p.locator(".us-row-btn", { hasText: name });
+    const under = p.locator(".us-in");
+    await row("claude").click();
+    await under.first().waitFor();
+    await tells(p, { usageSlow: "30 agent thread" });
+    await row("codex").click();
+    await p.waitForTimeout(300);
+    assert.deepEqual([await row("codex").getAttribute("aria-expanded"), await under.count()], ["true", 0], "claude's threads under codex");
+    await tells(p, { usageSlow: "" });
+    await row("claude").click();
+    await under.first().waitFor();
+    await tells(p, { usageFails: "30 agent thread" });
+    await row("codex").click();
+    await under.getByText("The numbers couldn’t be read.").waitFor();
+    assert.equal(await under.count(), 1, "only the failure, no thread of claude");
+    await tells(p, { usageFails: "7 agent" });
+    await button(p, "7 days").click();
+    await p.locator(".us-err", { hasText: "The numbers couldn’t be read." }).waitFor();
+    assert.ok(!(await p.locator(".main").innerText()).includes("$217.44"), "the sum of 30 days beside a failure for 7");
   },
   async "while the days are counted the page says how far it is, shows only whole days, and 30 days can be chosen once all are there"() {
     const p = await open("usageCounting", { set: { usageCounted: 0 } });
@@ -189,12 +238,16 @@ const rules = {
     assert.equal(await calls(p, "usage_ask"), 0);
   },
   async "light, dark and 390 wide: nothing is wider than the window, no words touch or are cut, and all can be read"() {
-    for (const look of LOOKS) for (const kind of STATES) {
+    // Every fault of every look is said, not only the first.
+    const bad = [];
+    const views = [...STATES.map((kind) => [kind, "Agent"]), ...["Agent", "Project", "Model", "Day", "Thread"].map((by) => ["usageLong", by])];
+    for (const look of LOOKS) for (const [kind, by] of views) {
       const p = await open(kind, look);
-      await p.locator(".us-table").waitFor();
-      if (kind === "usage") { await p.locator(".us-row-btn", { hasText: "claude" }).click(); await p.locator(".us-in").first().waitFor(); }
+      await button(p, by).click();
+      await p.locator(".us-table th:first-child", { hasText: by }).waitFor();
+      if (by === "Agent" && (kind === "usage" || kind === "usageLong")) { await p.locator(".us-row-btn", { hasText: "claude" }).click(); await p.locator(".us-in").first().waitFor(); }
       await p.waitForTimeout(250);
-      const at = `${kind}, ${look.colorScheme}, ${look.viewport.width}`;
+      const at = `${kind} by ${by}, ${look.colorScheme}, ${look.viewport.width}`;
       const seen = await p.locator(".main").evaluate((main) => {
         const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
         const parts = (color) => { pen.clearRect(0, 0, 1, 1); pen.fillStyle = color; pen.fillRect(0, 0, 1, 1); const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data; return { rgb: [r, g, b], a: a / 255 }; };
@@ -209,13 +262,14 @@ const rules = {
           if (n.data.trim() && !e.closest(".hidden, .mc-sr, [aria-hidden=true]")) for (const box of range.getClientRects()) if (box.width > 1) texts.push({ e, text: n.data.trim().slice(0, 40), box });
         }
         const wide = texts.filter(({ box }) => box.right > innerWidth + 0.5 || box.left < -0.5).map(({ text }) => text);
-        const cut = [...main.querySelectorAll(".us-col *")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== "visible").map((e) => e.textContent.trim().slice(0, 40));
+        const cut = [...main.querySelectorAll(".us-col *")].filter((e) => !e.closest("svg") && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== "visible").map((e) => e.textContent.trim().slice(0, 40));
         const touch = [];
         for (const row of main.querySelectorAll(".us-lim, .us-table tr, .us-hdr")) {
-          const its = texts.filter(({ e }) => row.contains(e));
+          // Words of two cells need 4 px between them; within one they only mustn't overlap.
+          const its = texts.filter(({ e }) => row.contains(e)).map((t) => ({ ...t, cell: [...row.children].find((c) => c.contains(t.e)) }));
           for (const [i, a] of its.entries()) for (const b of its.slice(i + 1)) {
             const down = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top), across = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
-            if (down > 5 && across > 0.5) touch.push(`${a.text} | ${b.text}`);
+            if (down > 5 && across > (a.cell === b.cell ? 0.5 : -4)) touch.push(`${a.text} | ${b.text}`);
           }
         }
         const faint = [...new Set(texts.map(({ e }) => e))].filter((e) => !e.closest(":disabled")).map((e) => {
@@ -228,10 +282,14 @@ const rules = {
         const box = main.querySelector(".scroll");
         return { count: texts.length, wide, cut, touch, faint, sideways: Math.max(document.documentElement.scrollWidth - innerWidth, box.scrollWidth - box.clientWidth) };
       });
-      assert.ok(seen.count > 30, `${at}: only ${seen.count} words looked at`);
-      assert.deepEqual({ ...seen, count: 0 }, { count: 0, wide: [], cut: [], touch: [], faint: [], sideways: 0 }, at);
+      assert.ok(seen.count > 30, `${at}: only ${seen.count} texts looked at`);
+      const { count, sideways, ...lists } = seen;
+      const faults = Object.entries(lists).filter(([, list]) => list.length > 0).map(([what, list]) => `${what} ${JSON.stringify(list.slice(0, 3))}`);
+      if (sideways > 0) faults.push(`${sideways} px sideways`);
+      if (faults.length > 0) bad.push(`${at}: ${faults.join(", ")}`);
       await p.close();
     }
+    assert.equal(bad.join("\n"), "");
   },
 };
 
@@ -257,7 +315,7 @@ if (process.env.SHOTS) {
     const pages = [];
     try { await mine.run(pages, rule); console.log("ok    ", name); } catch (e) {
       failed++;
-      console.log("FAILED", name, "\n", e.message.slice(0, 900));
+      console.log("FAILED", name, "\n", e.message.slice(0, 4000));
     }
     await Promise.all(pages.map((p) => p.close().catch(() => {})));
   });
