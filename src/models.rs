@@ -8,7 +8,7 @@
 //! ```
 //!
 //! `"never"` is enforced everywhere mallee starts or switches an agent via [`may_start`]
-//! (and [`may_start_session`] / [`may_start_known`] on the terminal's thread).
+//! (and [`may_start_session`] on the terminal's thread).
 //! Note: a version-only pattern like `"claude:*-5-2" = "never"` does not match the short alias
 //! `"fable"` because it does not name a family; use `"claude:fable"` or `"claude:claude-fable*"`.
 //! Any other rule text is shown alongside the model, not enforced.
@@ -800,13 +800,6 @@ pub fn may_switch(agent: &str, model: &str, effort: &str, own: Option<&str>) -> 
     may_start_person_in(&rules, agent, &eff_model, effort, &list, None)
 }
 
-/// Checks a start/switch using cached/known models only (never runs an external agent).
-pub fn may_start_known(agent: &str, model: &str, effort: &str, last_used: Option<&str>) -> Result<Started, No> {
-    let rules = load_no()?;
-    let list = known_models_for(agent);
-    may_start_person_in(&rules, agent, model, effort, &list, last_used)
-}
-
 /// Checks an AGENT's or FILE's start (`sub start`, review pass, factory) with Rule 10.
 pub fn may_start_agent_in(
     rules: &[Rule],
@@ -825,7 +818,7 @@ pub fn may_start_agent_in(
 }
 
 /// THE question before any start or switch, with optional effort (CLI commands only; may run the
-/// agent for its list). On the terminal's own thread, use [`may_start_session`] or [`may_start_known`].
+/// agent for its list). On the terminal's own thread, use [`may_start_session`].
 pub fn may_start_effort(agent: &str, model: &str, effort: &str, anyway: bool) -> Result<Started, No> {
     let rules = load_no()?;
     if model.is_empty() {
@@ -836,7 +829,7 @@ pub fn may_start_effort(agent: &str, model: &str, effort: &str, anyway: bool) ->
 }
 
 /// THE question before any start or switch (CLI commands only; may run the agent for its list).
-/// On the terminal's own thread, use [`may_start_session`] or [`may_start_known`].
+/// On the terminal's own thread, use [`may_start_session`].
 pub fn may_start(agent: &str, model: &str, anyway: bool) -> Result<Started, No> {
     may_start_effort(agent, model, "", anyway)
 }
