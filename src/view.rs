@@ -455,12 +455,16 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         q.whole.set(false);
         q.read.set((w, 0));
         q.offset.set(0);
+        if was.is_none() { q.up.set(None); }
     } else if !q.whole.get() && (q.read.get().0 != w || q.shown.borrow().as_ref().is_some_and(|(_, was, _)| was.text != a.text)) {
         // (its agent's window can wrap the same words anew: as many rows are not the same rows)
         q.read.set((w, 0));
         q.offset.set(0);
     }
-    if was.is_none() { *q.plan.borrow_mut() = plan.map(String::from); }
+    if was.is_none() {
+        *q.plan.borrow_mut() = plan.map(String::from);
+        if q.up.get().is_none() { q.up.set(Some(Instant::now())); }
+    }
     q.page.set(if pinned { win - 1 } else { 4 });
     let mut skip = q.offset.get().min(max);
     let pick = q.pick.map_or(if there.is_some() { 1 } else { a.selected.max(1) }, |i| i as u64 + 1);
@@ -2934,18 +2938,32 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         let hint = |k, what| app.keys.questions.hint(&app.keys, k, what);
         let arrows = format!("{}{}", hint(KeyCode::Up, ""), hint(KeyCode::Down, ""));
         let submit = hint(KeyCode::Enter, "choose");
+        // (nothing is chosen yet: Enter alone sends nothing, and isn't named)
+        let unchosen = app.session.state.asks.as_ref().filter(|a| app.question.unchosen(a)).map(|a| match a.options.len().min(9) {
+            _ if app.there().is_some() => format!("{arrows} choose"),
+            1 => format!("1 or {arrows} choose"),
+            n => format!("1-{n} or {arrows} choose"),
+        });
         let note = app.session.state.asks.as_ref().filter(|a| crate::asks::takes_note(a))
             .map(|_| hint(KeyCode::Tab, if app.question.paused.is_some() { "resume note" } else { "add note" }));
         let mut help = if app.question.sending { "Sending answer…".into() }
             else if app.box_has_keys() { "↑ answer the question".into() }
+            else if app.question.words.is_some() && unchosen.is_some() { app.keys.hint("esc", "back") }
             else if app.question.words.is_some() { format!("{} · {} · {}", app.keys.hint("enter", "answer"), app.keys.hint("esc", "back"), app.keys.hint("ctrl-j", "newline")) }
+            else if unchosen.is_some() && app.session.state.asks.as_ref().is_some_and(|a| !a.ticked.is_empty()) { hint(KeyCode::Char(' '), "toggle") }
             else if app.session.state.asks.as_ref().is_some_and(|a| !a.ticked.is_empty()) { format!("{} · {}", hint(KeyCode::Char(' '), "toggle"), hint(KeyCode::Enter, "continue")) }
+            else if let Some(choose) = &unchosen {
+                if let Some(note) = &note { format!("{choose} · {note}") }
+                else if app.session.own_key().is_some() { format!("{choose} · or type your answer") } else { choose.clone() }
+            }
             else if let Some(note) = &note { format!("{arrows} or number · {submit} · {note}") }
             else if app.session.own_key().is_some() { format!("{arrows} or number · {submit} · or type your answer") }
             else if app.layout.questions.preview() { format!("{arrows} or number to preview · {submit}") }
             else { format!("{arrows} move · {submit} · or press a number") };
         if !app.question.sending && shown(&help) > w as usize {
-            help = if app.question.words.is_some() { format!("{} · {}", app.keys.hint("enter", "send"), app.keys.hint("esc", "back")) }
+            help = if app.question.words.is_some() && unchosen.is_some() { app.keys.hint("esc", "back") }
+                else if app.question.words.is_some() { format!("{} · {}", app.keys.hint("enter", "send"), app.keys.hint("esc", "back")) }
+                else if let Some(choose) = unchosen { choose }
                 else if let Some(note) = note { format!("{arrows} {submit} · {note}") }
                 else if app.layout.questions.preview() { format!("{arrows} preview · {submit}") }
                 else { format!("{arrows} move · {submit}") };
@@ -5541,7 +5559,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
     let held = Style::new().bg(Color::Indexed(236));
     // the line in hand stays in sight
     let covered = covered(app, frame.area().width);
-    if !covered { app.dash_shown.replace(None); }
+    let before = if covered { None } else { app.dash_shown.replace(None) };
     let at = app.held_at(&rows);
     let in_hand = at.map(|i| &rows[i]);
     let preview = app.inbox_pick.as_ref().and_then(|(key, expected, n)| {
@@ -5600,7 +5618,9 @@ fn dashboard(app: &App, frame: &mut Frame) {
                 Some(_) if app.sending_choice.contains(&r.key) => body.push(Line::styled("Sending answer…", grey())),
                 Some(a) => {
                     if let Some(lines) = &inline {
-                        if !covered { app.dash_shown.replace(Some((r.key.clone(), a.clone()))); }
+                        // (since when it stands here: drawn again it is the same one)
+                        let since = before.as_ref().filter(|(key, was, _)| *key == r.key && crate::asks::same(a, was)).map_or_else(Instant::now, |b| b.2);
+                        if !covered { app.dash_shown.replace(Some((r.key.clone(), a.clone(), since))); }
                         for (line, action) in lines {
                             if let Some(target) = match action {
                                 Some(Hit::Answer(n)) => Some(Hit::InboxAnswer(*n)),
@@ -5699,7 +5719,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         put(frame, x, 5, w, Line::styled(none, dim()));
     }
     if !card {
-        let hint = match app.dash_shown.borrow().as_ref().map_or(0, |(_, a)| a.options.len()) {
+        let hint = match app.dash_shown.borrow().as_ref().map_or(0, |(_, a, _)| a.options.len()) {
             0 => String::new(),
             count if marks => format!("1–{count} preview · "),
             1 => "1 answer · ".into(),
