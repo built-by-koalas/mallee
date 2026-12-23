@@ -527,7 +527,9 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     // a second one waits, also for another window, and goes once
     assert_eq!(web.press(&stream, "queue", json!({"thread": "claude:c1", "text": "Then the search", "target": target}), Some("wait-first")), json!({"result": {"id": "wait-first"}}));
     let kept = || web.call(&json!("any"), "kept", json!({"thread": "claude:c1"}))["result"].clone();
-    assert_eq!(kept(), json!({"draft": "", "queue": [{"id": "wait-first", "text": "Then the search"}], "sent": [
+    let mut now = kept();
+    assert!(now["sent"][0].as_object_mut().unwrap().remove("age").is_some_and(|age| age.is_u64()));
+    assert_eq!(now, json!({"draft": "", "queue": [{"id": "wait-first", "text": "Then the search"}], "sent": [
         {"key": "say-other", "text": "To another", "seen": 0, "failed": gone["error"]},
         {"key": "say-first", "text": "Fix the cart", "seen": 0, "through": first["result"]["through"]}]}));
     let at_rest = web.press(&stream, "say", json!({"thread": "claude:c1", "queued": "wait-first"}), Some("send-rest"));

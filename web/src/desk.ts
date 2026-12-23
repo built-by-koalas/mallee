@@ -23,8 +23,8 @@ export interface Sent {
   unsure?: true;
   /** Not sent, and mallee has it as that. */
   there?: true;
-  /** When it first surely didn't go, in ms: the terminal can have sent the same words since. */
-  refused?: number;
+  /** When its words were first sent, in ms: did that surely fail, the terminal can have sent the same ones since. */
+  left?: number;
   /** "Go on": the time of the turn it goes on from. Nobody wrote these words, so no draft gets them. */
   from?: string;
   /** It went by itself as its agent was done: nobody has to be taken to it. */
@@ -554,7 +554,7 @@ export class Desk {
       if (s.failed !== undefined) continue;
       setTimeout(() => void this.doubts(thread, s), LATE);
     }
-    return [...news.map(({ key, text, seen, through, failed, from }): Sent => ({ key, text, through: through ?? seen, ...(from !== undefined && { from }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
+    return [...news.map(({ key, text, seen, through, failed, from, age }): Sent => ({ key, text, through: through ?? seen, ...(age !== undefined && { left: Date.now() - age }), ...(from !== undefined && { from }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
   }
 
   /** One from another window that no turn has yet. That window heard no answer, but mallee may know by now. */
@@ -899,7 +899,7 @@ export class Desk {
   /** `old`: the one these words were sent as before, which goes in the same write as they are sent. */
   private async say(open: Open, text: string, old?: Sent, from = old?.from): Promise<void> {
     const { thread } = open;
-    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), ...(old?.refused !== undefined && { refused: old.refused }), ...(from !== undefined && { from }) };
+    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }) };
     this.note(thread, sent.key, text, sent.unsure, from);
     this.set(thread, { sent: [...this.kept(thread).sent, sent], ...this.goes(thread, sent.key) });
     await this.inLine(thread, () => this.says(open, sent, old));
@@ -919,7 +919,7 @@ export class Desk {
     const draft = this.leavesDraft(thread);
     const asked = Date.now();
     const done = [...box.done, ...(old ? [old.key] : [])];
-    const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(state?.busy && { steer: true as const }), ...(sent.refused !== undefined && { again: sent.refused }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
+    const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
     // (refused before it was kept as sent, the draft is still the one before)
     if ("result" in told) this.set(thread, { ...this.drafted(thread, draft), done: this.kept(thread).done.filter((k) => !done.includes(k)) });
     this.settle(thread, sent, told);
@@ -1030,7 +1030,7 @@ export class Desk {
   private mark(key: string, more: Partial<Sent>): void {
     for (const [thread, box] of this.boxes) {
       if (!box.sent.some((s) => s.key === key)) continue;
-      this.set(thread, { sent: box.sent.map((s) => (s.key === key ? { ...s, ...more, ...(more.at === "failed" && { refused: s.refused ?? Date.now() }) } : s)), ...(more.at === "failed" && { done: [...box.done, key], goes: box.goes?.filter((k) => k !== key) }) });
+      this.set(thread, { sent: box.sent.map((s) => (s.key === key ? { ...s, ...more } : s)), ...(more.at === "failed" && { done: [...box.done, key], goes: box.goes?.filter((k) => k !== key) }) });
       if (more.at === "failed") this.forget([key]); // (its words are the draft's again, and noted with it)
       this.save(thread, 0);
     }
