@@ -118,7 +118,7 @@ pub fn same_content(a: &Asks, b: &Asks) -> bool {
 
 pub fn quick_choice(a: &Asks, agent: &str, n: u64) -> bool {
     (1..=9).contains(&a.options.len()) && (1..=a.options.len() as u64).contains(&n)
-        && a.ticked.is_empty() && a.tabs.is_empty() && own_key(a, agent) != Some(n.to_string())
+        && a.ticked.is_empty() && a.tabs.is_empty() && own_key(a, agent) != Some(n.to_string()) && !crate::plan::claudes(agent, a)
 }
 
 // A permission hook identifies the same prompt through cosmetic redraws.

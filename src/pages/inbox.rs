@@ -154,9 +154,12 @@ enum Way { #[default] Here, Thread, Terminal }
 
 fn way(item: &Item, q: &sub::Question) -> Way {
     let unread = q.request.is_none() && asks::unread(&item.agent, &q.asks);
+    let plan = mallee::plan::claudes(&item.agent, &q.asks);
     match &item.at {
         At::There { .. } if unread || !q.verified() || !q.asks.tabs.is_empty() || !q.asks.ticked.is_empty() => Way::Terminal,
-        _ if !q.asks.tabs.is_empty() => Way::Thread,
+        At::There { .. } if plan => Way::Terminal,
+        // (the words of the plan are in its thread)
+        _ if plan || !q.asks.tabs.is_empty() => Way::Thread,
         _ if unread => Way::Terminal,
         // this list can't tell it from another in the same words
         _ if !q.verified() => Way::Thread,
@@ -1556,6 +1559,20 @@ mod tests {
             draw(&mut p, &mut app, 80, 24);
             types(&mut p, &mut app, "\n");
             assert!(p.sending.is_some());
+        });
+    }
+    #[test]
+    fn claudes_plan_is_answered_in_its_thread() {
+        alone("pages::inbox::tests::claudes_plan_is_answered_in_its_thread", || {
+            let (mut app, _tx) = app();
+            let mut p = page(sub::Question { asks: crate::plan_comments::claudes_plan(), request: None, custom: true });
+            let shown = draw(&mut p, &mut app, 80, 24);
+            assert!(!shown.contains("manually approve edits"), "{shown}");
+            assert_eq!(p.way, Way::Thread);
+            types(&mut p, &mut app, "2\n");
+            assert!(p.sending.is_none());
+            let there = Item { at: At::There { target: "box".into(), pane: "%9".into(), asks: None }, ..p.items[0].clone() };
+            assert_eq!(way(&there, &sub::Question { asks: crate::plan_comments::claudes_plan(), request: None, custom: true }), Way::Terminal);
         });
     }
 }

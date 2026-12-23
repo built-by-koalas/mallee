@@ -403,3 +403,21 @@ fn a_question_that_came_under_help_is_not_answered_in_the_inbox() {
         assert_eq!(sent(&app), ["near"]);
     });
 }
+
+/// Its words aren't in the row: a yes to claude's plan is given in its thread.
+#[test]
+fn claudes_plan_takes_no_yes_from_its_row() {
+    alone("claudes_plan_takes_no_yes_from_its_row", || {
+        let (mut app, tx) = dashboard();
+        let key = inbox_key("local", "/w/side", "%1");
+        let plan = Detail { pane: "%1".into(), asks: Some(super::plan_comments::claudes_plan()), ..Default::default() };
+        hear(&mut app, &tx, Msg::Details([(key.clone(), plan)].into()));
+        for (w, h) in [(140, 40), (80, 24)] {
+            let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+            t.draw(|f| super::view::draw(&mut app, f)).unwrap();
+            assert!(!t.backend().to_string().contains("manually approve edits"), "{w}");
+        }
+        for n in 1..=3 { assert!(app.answer_row(&key, n).unwrap_err().contains("Open this conversation"), "{n}"); }
+        assert!(sent(&app).is_empty());
+    });
+}
