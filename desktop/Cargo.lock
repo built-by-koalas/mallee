@@ -4087,7 +4087,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "mallee"
-version = "0.4.6"
+version = "0.4.5"
 dependencies = [
  "argon2",
  "base64 0.23.1",
