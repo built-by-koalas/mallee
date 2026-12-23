@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -492,7 +492,8 @@ class Host {
       const fails = this.kind === "changesFail";
       const many = this.kind === "changesMany";
       if (fails && this.reviews % 2 === 1) return { error: "Git didn’t answer." };
-      if ((fails || many || this.kind === "changes") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
+      if (this.kind === "changesBack" && this.more) return { result: { files: 0, added: 0, removed: 0, cut: false, stops: [] } } as Told<M>;
+      if ((fails || many || this.kind === "changes" || this.kind === "changesBack") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
     await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));

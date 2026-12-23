@@ -110,6 +110,16 @@ const rules = {
       await p.close();
     }
   },
+  async "with every file put back the head says so, over the rows that stay"() {
+    const p = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    await p.goto(`${AT}/t/till/changes?sample=changesBack`);
+    const head = p.locator(".ch-files-head");
+    await head.filter({ hasText: /^\d files? · / }).waitFor();
+    const rows = await p.locator(".ch-file-btn").count();
+    await head.filter({ hasText: /^No changes any more$/ }).waitFor();
+    assert.equal(await p.locator(".ch-file-btn", { hasText: "no longer changed" }).count(), rows);
+    await p.close();
+  },
   async "changes that can't be read say so and are asked for again, and what is there stays"() {
     const p = await browser.newPage({ viewport: { width: 390, height: 700 } });
     await p.goto(`${AT}/t/till/changes?sample=changesFail`);
@@ -118,8 +128,11 @@ const rules = {
     assert.equal(await p.getByText(/No changes/).count(), 0);
     const again = p.getByRole("button", { name: "Try again" });
     assert.ok((await again.boundingBox()).height >= 44);
-    await again.click();
+    const has = () => p.evaluate(() => document.activeElement.getAttribute("aria-label"));
+    await again.focus();
+    await p.keyboard.press("Enter");
     await p.locator(".ch-card").first().waitFor();
+    assert.equal(await has(), "Changed lines", "the keyboard, as the button went");
     const at = () => p.evaluate(() => document.getElementById("ch-file-src_2f_till_2e_ts").getBoundingClientRect().top);
     await p.locator(".ch-split").evaluate((e) => e.scrollTo(0, 850));
     await p.waitForTimeout(200);
@@ -131,8 +144,10 @@ const rules = {
     assert.ok(line.y > 0 && line.y + line.height <= 700, `told out of sight, at ${line.y}`);
     assert.ok(Math.abs((await at()) - before) <= 1, `failed again: from ${before} to ${await at()}`);
     assert.equal(await p.locator(".ch-card").count(), 6);
-    await again.click();
+    await again.focus();
+    await p.keyboard.press("Enter");
     await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
+    assert.equal(await has(), "Changed lines", "the keyboard, as the line at the edge went");
     assert.ok(Math.abs((await at()) - before) <= 1, `and as it was read: from ${before} to ${await at()}`);
     assert.equal(await p.getByText("Could not refresh changes.").count(), 0);
     await p.goto(`${AT}/t/shed/changes?sample=shop`);
