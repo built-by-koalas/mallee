@@ -185,16 +185,20 @@ pub(crate) fn check_box(agent: &str, screen: &str, coloured: bool) -> Result<(),
     }
 }
 
-/// claude's normal mode where it draws no name for it: its box surely empty, and under that a foot of its own, nothing more. A mode's
-/// name cut off is none, nor is a status line of the person's own: what mode it is in can't be told there.
+/// claude's normal mode where it draws no name for it, told by its box: surely empty, both its lines there, and no question's keys or
+/// choices under it. What else stands there is the person's own status line. A mode's name, cut off or not known, is another mode.
 pub(crate) fn claude_normal(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().collect();
     let Some(region) = editor("claude", &lines) else { return false };
-    let mut under = lines.iter().skip(region.end + 1).map(|l| l.trim()).filter(|l| !l.is_empty());
-    let (Some(foot), None) = (under.next(), under.next()) else { return false };
-    let vim = ["-- INSERT --", "-- NORMAL --"].iter().find_map(|v| foot.strip_prefix(v));
-    let says = vim.unwrap_or(foot).trim_start();
-    (vim.is_some() && says.is_empty() || ["? for shortcuts", "esc to interrupt"].iter().any(|own| says.starts_with(own))) && check_box("claude", screen, false).is_ok()
+    let under: Vec<&str> = lines.iter().skip(region.end + 1).map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let mode = |l: &str| ["-- INSERT --", "-- NORMAL --"].iter().find_map(|v| l.strip_prefix(v)).unwrap_or(l).trim_start().starts_with(['⏵', '⏸']);
+    // (a row "❯ garden main" alone can be the person's; with others it can be a list)
+    let choice = |l: &str| {
+        let words = l.trim_start_matches(['❯', '›', '>']).trim_start();
+        under.len() > 1 && words.len() < l.len() && !words.is_empty() || words.split_once(". ").is_some_and(|(n, _)| n.parse::<u8>().is_ok())
+    };
+    let keys = |l: &str| { let l = l.to_lowercase(); ["enter to ", "enter confirm", "esc to cancel", "to navigate", "shift+tab"].iter().any(|k| l.contains(k)) };
+    !under.iter().any(|l| mode(l) || choice(l) || keys(l)) && check_box("claude", screen, false).is_ok()
 }
 
 // A permission menu can appear below the editor one row at a time.
