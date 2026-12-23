@@ -205,14 +205,16 @@ impl RunPage {
 
     fn options(&self) -> &[factory::Choose] { self.shown.as_ref().map_or(&[], |a| &a.options) }
 
+    /// It hasn't stood in sight for a moment. Each key that comes so early begins the moment anew: one held down never counts.
+    fn too_soon(&mut self, app: &mut App) -> bool {
+        if self.since.is_some_and(|t| t.elapsed() >= STANDS) { return false; }
+        self.since = Some(Instant::now());
+        app.session.note = SOON.into();
+        true
+    }
+
     fn choose(&mut self, app: &mut App, i: usize) {
-        if !self.stood { return; }
-        if self.since.is_none_or(|t| t.elapsed() < STANDS) {
-            // (a key held down never gets through)
-            self.since = Some(Instant::now());
-            app.session.note = SOON.into();
-            return;
-        }
+        if !self.stood || self.too_soon(app) { return; }
         let Some((ask, option)) = self.shown.as_ref().and_then(|a| Some((a, a.options.get(i)?))) else { return };
         if self.pick == Some(option.pick) { return; }
         let file = option.needs_reason.then(|| words_file(ask, option.pick));
@@ -267,6 +269,8 @@ impl RunPage {
             }
             return;
         }
+        // (in sight again after something lay over it: an Enter was meant for that)
+        if self.stood && self.too_soon(app) { return; }
         let Some(ask) = &self.shown else { return };
         let picked = self.pick.and_then(|p| ask.options.iter().find(|o| o.pick == p));
         let stop = match picked {
@@ -462,7 +466,8 @@ impl Page for RunPage {
         }
         if !stand { return put(frame, x, at, w, Line::styled(cut("Make this window larger to answer", w as usize), AMBER)); }
         self.stood = !covered;
-        if self.stood && self.since.is_none() { self.since = Some(Instant::now()); }
+        if covered || app.overlay != crate::Overlay::None { self.since = None; }
+        else if self.stood && self.since.is_none() { self.since = Some(Instant::now()); }
         if self.stood && self.pick.is_some() && self.chosen.is_none() { self.chosen = Some(Instant::now()); }
         for (i, (line, does)) in answers.into_iter().enumerate() {
             put(frame, x, at + i as u16, w, line);
@@ -628,6 +633,14 @@ mod tests {
             stands(&mut p);
             types(&mut p, &mut app, "\n");
             assert!(p.sending.is_none() && app.session.note.contains("Choose"), "nothing is chosen for you");
+            types(&mut p, &mut app, "1");
+            app.overlay = crate::Overlay::Timeline;
+            draw(&mut p, &mut app, 24);
+            app.overlay = crate::Overlay::None;
+            draw(&mut p, &mut app, 24);
+            types(&mut p, &mut app, "\n");
+            assert!(p.sending.is_none() && app.session.note == SOON, "that Enter was for what lay over it");
+            stands(&mut p);
             types(&mut p, &mut app, "1");
             p.take(&mut app, run(2, "8b2d4aa", "It passes."));
             types(&mut p, &mut app, "\n");
