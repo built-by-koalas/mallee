@@ -1404,6 +1404,55 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_helper_comes_back_under_its_lead_and_once() {
+        apart("a_closed_helper_comes_back_under_its_lead_and_once", || {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap()).canonicalize().unwrap();
+            let shop = dir.join("shop");
+            let bin = dir.join("bin");
+            for d in [&shop, &bin] { std::fs::create_dir_all(d).unwrap(); }
+            let here = shop.to_string_lossy().into_owned();
+            let rule = "─".repeat(40);
+            // in place of claude: its message box at rest, and what it was started with and sent
+            std::fs::write(bin.join("claude"), format!("#!/bin/sh\necho \"$*\" > '{0}/args'\nprintf '{rule}\\n❯ \\n{rule}\\n  ⏸ manual mode on\\n'\nexec cat > '{0}/typed'\n", dir.display())).unwrap();
+            std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let (conv, lead_conv) = ("01a291a1-72c3-47f2-afca-e0f880ee42d8", "01a291a1-72c3-47f2-afca-e0f880ee42d9");
+            let (_, home) = crate::readers::homes("claude").remove(0);
+            assert!(home.starts_with(&dir) || home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
+            let slug: String = here.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            std::fs::create_dir_all(home.join("projects").join(&slug)).unwrap();
+            std::fs::write(home.join("projects").join(&slug).join(format!("{conv}.jsonl")), format!("{}\n", serde_json::json!({"type": "user", "uuid": "u1", "sessionId": conv, "cwd": here, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "Paint the shelf"}}))).unwrap();
+            let start = |name: &str| tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "claude"]).unwrap().trim().to_string();
+            let (lead, helper) = (start("lead"), start("helper"));
+            for (k, v) in [("agent", "claude"), ("conv", lead_conv)] { tag(&lead, k, v); }
+            for (k, v) in [("agent", "claude"), ("started", "1"), ("conv", conv), ("parent", &lead), ("name", "painter"), ("state", "done"), ("task", "Paint the shelf")] { tag(&helper, k, v); }
+            for _ in 0..250 {
+                if capture(&helper).contains("manual mode on") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let listed = || all_panes();
+            let p = listed().into_iter().find(|p| p.id == helper).unwrap();
+            // at work: left alone
+            tag(&helper, "pending", "Paint the door");
+            assert!(crate::sub::close::close(&here, &p).is_err() && there(&helper));
+            untag(&helper, "pending");
+            crate::sub::close::close(&here, &p).unwrap();
+            assert!(!there(&helper));
+            assert!(crate::sub::close::resume(None).unwrap().starts_with("painter "));
+            std::fs::remove_file(dir.join("typed")).unwrap();
+            let said = crate::sub::close::resume(Some("painter")).unwrap();
+            let back: Vec<_> = listed().into_iter().filter(|p| p.name == "painter").collect();
+            assert_eq!((back.len(), back[0].parent.as_str(), back[0].conv.as_str()), (1, lead.as_str(), conv), "{said}");
+            let args = std::fs::read_to_string(dir.join("args")).unwrap();
+            assert!(args.contains(&format!("--resume {conv}")), "{args}");
+            assert_eq!(std::fs::read_to_string(dir.join("typed")).unwrap(), "", "nothing is sent to it");
+            // no second agent on the conversation
+            assert!(crate::sub::close::resume(Some("painter")).is_err());
+            let _ = tmux::run(&["kill-server"]);
+        });
+    }
+
+    #[test]
     fn a_fork_for_the_browser_is_started_once_and_found_again() {
         apart("a_fork_for_the_browser_is_started_once_and_found_again", || {
             use std::os::unix::fs::PermissionsExt;
