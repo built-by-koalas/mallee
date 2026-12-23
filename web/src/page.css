@@ -251,6 +251,9 @@ th { font-weight: 600; }
   .dock { padding: 0 10px 10px; }
   .b, .tic, .plain, .lost .b { min-height: 44px; }
   .ideas button { min-height: 44px; }
+  /* Small words that are pressed: a finger finds them in 44 px, and nothing moves. */
+  .steps > button, .more, .link, .mc-toggle { position: relative; }
+  .steps > button::after, .more::after, .link::after, .mc-toggle::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; translate: 0 -50%; }
   .b.sq, .tic { width: 44px; }
   .picks select { height: 44px; }
   .under .hint { display: none; }
