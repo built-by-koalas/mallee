@@ -18,7 +18,7 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
   const { target } = state;
   const now: Now = {
     runs: { agent: state.agent, model: state.model, effort: state.effort },
-    at: state.cut ? "two" : state.asks ? "asks" : state.starting || state.sign_in || state.stopping || state.switch?.at === "going" ? "starting" : !target ? "sleeps" : state.busy ? "works" : "rests",
+    at: state.cut ? "two" : state.asks ? "asks" : state.sign_in ? "signs" : state.stopping ? "stops" : state.starting || state.switch?.at === "going" ? "starting" : !target ? "sleeps" : state.busy ? "works" : "rests",
     background: state.background, terminal: 0,
     ...(state.pending !== undefined && { sending: true as const }),
   };

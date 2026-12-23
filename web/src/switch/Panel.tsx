@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Logo } from "../Marks.tsx";
-import { find, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
+import { butKnow, find, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
 import "./switch.css";
 
 export interface PanelProps {
@@ -97,10 +97,13 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
     all[Math.max(0, Math.min(all.length - 1, at + by))]?.focus();
   };
 
-  const why = [
-    ...agents.map((a) => [a.name, whyNot(a, today)] as const),
-    ...(agent?.usable ? models.map((m) => [m.label, whyNot(m, today)] as const) : []),
-  ].flatMap(([name, not]) => (not === undefined ? [] : [`${name} (${not})`]));
+  // (what holds for an agent holds for its models, and is said once)
+  const said = (of: typeof whyNot): string[] => [
+    ...agents.map((a) => [a.name, of(a, today)] as const),
+    ...(agent && whyNot(agent, today) === undefined && of(agent, today) === undefined ? models.map((m) => [m.label, of(m, today)] as const) : []),
+  ].flatMap(([name, why]) => (why === undefined ? [] : [`${name} (${why})`]));
+  const why = said(whyNot);
+  const know = said(butKnow);
 
   return (
     <div
@@ -138,7 +141,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
           <div class="sw-found">
             <Group title="Models" more={found.more.models}>
               {found.models.map((m, i) => (
-                <Row key={`${m.agent.name} ${m.model.id}`} enter={top === "models" && i === 0} off={m.why !== undefined} says={m.why ?? m.agent.name} onPress={() => { choose(toModel(m.model, toAgent(m.agent, now.runs))); setWords(""); panel.current?.querySelector("input")?.focus(); }}>
+                <Row key={`${m.agent.name} ${m.model.id}`} enter={top === "models" && i === 0} off={m.why !== undefined} says={m.why ?? m.agent.name} onPress={() => { choose(toModel(m.model, toAgent(m.agent, now.runs, today))); setWords(""); panel.current?.querySelector("input")?.focus(); }}>
                   <Logo agent={m.agent.name} /><span class="cut">{m.model.label} <small>{m.model.rule ?? m.model.about}</small></span>
                 </Row>
               ))}
@@ -156,7 +159,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
           <>
             <fieldset disabled={now.closed !== undefined}>
               <legend>Agent</legend>
-              {agents.map((a) => <Pick key={a.name} name="agent" on={a.name === to.agent} runs={a.name === now.runs.agent} not={whyNot(a, today)} onPick={() => choose(toAgent(a, now.runs))}><Logo agent={a.name} />{a.name}</Pick>)}
+              {agents.map((a) => <Pick key={a.name} name="agent" on={a.name === to.agent} runs={a.name === now.runs.agent} not={whyNot(a, today)} onPick={() => choose(toAgent(a, now.runs, today))}><Logo agent={a.name} />{a.name}</Pick>)}
             </fieldset>
             <fieldset disabled={now.closed !== undefined}>
               <legend>Model</legend>
@@ -172,6 +175,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
             )}
             <p class="sw-about">{model?.rule ? `Your rule: ${model.rule}` : model?.about}</p>
             {why.length > 0 && <p class="sw-about">Can’t be chosen: {why.join(", ")}.</p>}
+            {know.length > 0 && <p class="sw-about">Can be tried: {know.join(", ")}.</p>}
             <div class="sw-go">
               <div role="status">
                 {plan.says !== "" && <p>{plan.says}</p>}

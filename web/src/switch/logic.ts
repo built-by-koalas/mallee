@@ -3,7 +3,8 @@ import type { Agent, AgentName, Calls, Choice, OpenState, Side } from "../wire.t
 
 export type { Choice, Side };
 
-/** Why one can't be chosen now; `until` as RFC 3339 where the end is known. */
+/** Why one can't be chosen now, in mallee's words; `until` as RFC 3339 where the end is known. Usable with a `why`: at a
+ *  limit whose end nobody knows, so it can be tried. */
 export interface Usable { usable: boolean; why?: string; until?: string }
 export interface ModelOf extends Usable {
   id: string;
@@ -43,7 +44,7 @@ export interface Now {
   runs: Choice;
   /** `rests` also where it was stopped. `sleeps`: no agent runs, a message starts it (the state has no `target`).
    *  `two`: two agents have the conversation, until a person chose one (right.md 18) */
-  at: "rests" | "works" | "asks" | "starting" | "sleeps" | "two";
+  at: "rests" | "works" | "asks" | "starting" | "stops" | "signs" | "sleeps" | "two";
   /** what the one that runs may do without the person, as the server has it (`may` in crates/driver/src/commands.rs): "auto"
    *  checks itself before what is risky, "" is held by nothing. The server demands the second yes by the same. Missing: not known, and pi always needs it */
   may?: "ask" | "plan" | "edits" | "auto" | "";
@@ -59,9 +60,9 @@ export interface Now {
 }
 
 /** The pick of one agent, where another was in hand: its default if it may be used, else the first that may. */
-export function toAgent(agent: AgentOf, runs: Choice): Choice {
+export function toAgent(agent: AgentOf, runs: Choice, today: Date): Choice {
   if (agent.name === runs.agent) return runs;
-  const free = agent.models.filter((m) => m.usable);
+  const free = agent.models.filter((m) => whyNot(m, today) === undefined);
   const model = free.find((m) => m.default) ?? free[0];
   return { agent: agent.name, model: model?.id ?? "", effort: model?.effort ?? "" };
 }
@@ -97,12 +98,22 @@ function clock(at: Date, now: Date): string {
   return `${at.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "")}, ${time}`;
 }
 
-/** "limit reached until 01:00" */
-export function whyNot({ usable, why, until }: Usable, now: Date): string | undefined {
-  if (usable) return undefined;
-  const end = until === undefined ? undefined : new Date(until);
-  if (!end || Number.isNaN(end.getTime()) || end <= now) return why ?? "can’t be used now";
-  return `${why ?? "can’t be used"} until ${clock(end, now)}`;
+/** The list comes once, as the page opens: a limit that ended since holds nothing any more. The server decides at the press. */
+const over = ({ until }: Usable, now: Date): boolean => until !== undefined && new Date(until) <= now;
+
+/** "limit reached: goes on 01:00" */
+export function whyNot(it: Usable, now: Date): string | undefined {
+  return it.usable || over(it, now) ? undefined : (it.why ?? "can’t be used now");
+}
+
+/** What to know of one that can be chosen all the same: "limit reached, end not known" */
+export function butKnow(it: Usable, now: Date): string | undefined {
+  return it.usable && !over(it, now) ? it.why : undefined;
+}
+
+/** Why its agent takes nothing for a moment. */
+function holdsUp({ at, runs: { agent } }: Now): string | undefined {
+  return at === "starting" ? `${agent} is starting` : at === "stops" ? `${agent} is stopping` : at === "signs" ? `sign in to ${agent} first` : undefined;
 }
 
 export interface Plan {
@@ -147,7 +158,9 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   if (modelNot !== undefined) return refused(`${model?.label} can’t be chosen (${modelNot}).`);
   if (now.at === "two") return refused("Choose first which of the two agents stays.");
   if (now.at === "asks") return refused("Answer the question first.");
-  if (now.at === "starting") return refused(`${runs.agent} is starting. Wait a moment.`);
+  if (now.at === "signs") return refused(`Sign in to ${runs.agent} first.`);
+  const held = holdsUp(now);
+  if (held !== undefined) return refused(`${held}. Wait a moment.`);
   if (other) {
     if (now.at === "works") return refused(`Stop ${runs.agent} first.`);
     const sleeps = now.at === "sleeps";
@@ -181,14 +194,14 @@ export interface RowOf { act: Act; label: string; says?: string; off?: true }
 
 /** What can be done with the conversation, and beside it why not now. Always the same rows: a turn that ends or begins as
  *  somebody presses must not put another one under the pointer. */
-export function rowsOf({ runs: { agent }, at, closed, sending, doing }: Now, usage?: string, chosen?: Choice): RowOf[] {
+export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
+  const { runs: { agent }, at, closed, sending, doing } = now;
   const first =
     closed !== undefined ? "only in the terminal"
     : at === "works" ? `stop ${agent} first`
     : at === "two" ? "choose first which agent stays"
     : at === "asks" ? "answer the question first"
-    : at === "starting" ? `${agent} is starting`
-    : undefined;
+    : holdsUp(now);
   const not = first === undefined ? undefined : { says: first, off: true as const };
   const its =
     at === "sleeps" ? `${agent} doesn’t run now`

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Cut, type Now, type Side } from "./logic.ts";
+import { butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Cut, type Now, type Side } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -33,6 +33,8 @@ test("no row can be pressed that the agent can't take now, and a fork says where
   assert.deepEqual(three({ at: "works" }), ["when claude is done", "off: stop claude first", "off: stop claude first"]);
   assert.deepEqual(three({ at: "asks" }), Array(3).fill("off: answer the question first"));
   assert.deepEqual(three({ at: "starting" }), Array(3).fill("off: claude is starting"));
+  assert.deepEqual([three({ at: "stops" })[0], three({ at: "signs" })[0]], ["off: claude is stopping", "off: sign in to claude first"]);
+  assert.deepEqual([plan({ at: "stops" }, { model: "sonnet" }).says, plan({ at: "signs" }, { model: "sonnet" }).says], ["claude is stopping. Wait a moment.", "Sign in to claude first."]);
   assert.deepEqual(three({ at: "sleeps" }), ["off: claude doesn’t run now", "off: claude doesn’t run now", "both work in the same folder"]);
   assert.deepEqual(three({ at: "works", closed: "By hand." }), Array(3).fill("off: only in the terminal"));
   assert.deepEqual([rows({}).stop, rows({ at: "works" }).stop, rows({ at: "works", closed: "By hand." }).stop], ["off: claude isn’t working", "", "off: only in the terminal"]);
@@ -88,7 +90,7 @@ test("of a long list the row has six and the one in hand, and the finder all", (
 
 test("a rule and a reached limit hold for the model and for its agent", () => {
   assert.deepEqual([plan({}, { model: "fable" }).does, plan({}, { model: "fable" }).says], ["refused", "Fable can’t be chosen (your rule: never)."]);
-  assert.match(plan({}, { agent: "codex", model: "gpt-6.2-sol" }).says, /^codex can’t be chosen \(limit reached until /);
+  assert.match(plan({}, { agent: "codex", model: "gpt-6.2-sol" }).says, /^codex can’t be chosen \(limit reached: goes on 01:00\)\.$/);
   assert.equal(plan({}, { model: "nobody-knows" }).does, "refused");
   assert.equal(plan({ closed: "Only in the terminal." }, { model: "sonnet" }).says, "Only in the terminal.");
 });
@@ -121,20 +123,26 @@ test("where no agent runs all goes with the message, another one asks, and pi wa
 });
 
 test("another agent begins with a model that may be used, and an effort stays where the model has it", () => {
-  assert.deepEqual(toAgent(agent("agy"), runs), { agent: "agy", model: "neon", effort: "" });
-  assert.equal(toAgent(agent("claude"), runs), runs);
+  assert.deepEqual(toAgent(agent("agy"), runs, today), { agent: "agy", model: "neon", effort: "" });
+  assert.equal(toAgent(agent("claude"), runs, today), runs);
   const [opus, , haiku] = agent("claude").models;
   assert.equal(toModel(opus!, { ...runs, effort: "low" }).effort, "low");
   assert.equal(toModel(haiku!, { ...runs, effort: "max" }).effort, "", "haiku has no max");
   assert.equal(modelsOf(agent("claude"), { ...runs, model: "claude-opus-4" })[0]?.id, "claude-opus-4");
 });
 
-test("the end of a limit is told with its day where that isn't plain, and one that is past not at all", () => {
-  const until = (at: Date) => whyNot({ usable: false, why: "limit reached", until: at.toISOString() }, today);
-  assert.equal(until(new Date(2026, 11, 23, 13, 0)), "limit reached until 13:00");
-  assert.equal(until(new Date(2026, 11, 26, 13, 0)), "limit reached until Sat 26 Dec, 13:00");
-  assert.equal(until(new Date(2026, 11, 23, 8, 0)), "limit reached");
-  assert.equal(whyNot({ usable: true, until: "x" }, today), undefined);
+test("a limit is said in mallee's words, and once it is over its model can be chosen, though the list is an old one", () => {
+  const why = "limit reached: goes on 13:00";
+  const until = (hour: number) => ({ usable: false, why, until: new Date(2026, 11, 23, hour).toISOString() });
+  assert.deepEqual([whyNot(until(13), today), whyNot(until(9), today), whyNot(until(8), today)], [why, undefined, undefined]);
+  assert.equal(whyNot({ usable: false, why: "your rule: never" }, today), "your rule: never", "without an end it stays");
+  assert.equal(whyNot({ usable: false }, today), "can’t be used now");
+  const list = (hour: number) => [{ ...agent("agy"), ...until(hour), models: agent("agy").models.map((m) => ({ ...m, ...until(hour) })) }];
+  const neon = { agent: "agy", model: "neon", effort: "" };
+  assert.deepEqual([13, 8].map((h) => planOf(now(), neon, list(h), today).does), ["refused", "message"]);
+  assert.deepEqual([13, 8].map((h) => toAgent(list(h)[0]!, runs, today).model), ["", "neon"]);
+  const open = { usable: true, why: "limit reached, end not known" };
+  assert.deepEqual([whyNot(open, today), butKnow(open, today), butKnow(until(13), today), butKnow({ usable: true }, today)], [undefined, open.why, undefined, undefined]);
 });
 
 test("typing finds every word, what can be chosen first, and says how many more there are", () => {

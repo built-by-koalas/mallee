@@ -6,7 +6,7 @@ import type { Switcher } from "./Panel.tsx";
 
 const model = (id: string, more: Partial<ModelOf> = {}): ModelOf => ({ id, label: id, efforts: ["low", "medium", "high"], usable: true, ...more });
 const tomorrow = (hour: number): string => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(hour, 0, 0, 0); return d.toISOString(); };
-const limit = { usable: false, why: "limit reached", until: tomorrow(1) };
+const limit = { usable: false, why: "limit reached: goes on 01:00", until: tomorrow(1) };
 const ALL = ["low", "medium", "high", "xhigh", "max"];
 
 export const AGENTS: AgentOf[] = [
@@ -18,7 +18,7 @@ export const AGENTS: AgentOf[] = [
   ] },
   { name: "codex", ...limit, switches: "typed", more: 8, models: [model("gpt-6.2-sol", { ...limit, effort: "low", about: "Fast, go-to model for coding and everyday work." }), model("gpt-6-luna", limit)] },
   { name: "agy", usable: true, switches: "restart", more: 0, models: [model("neon", { about: "Hard work in many steps, finished fast." }), model("carbon", { about: "Google's strongest at hard problems that need long thought." }), model("helium", { about: "Fast: everyday tasks, also complex ones, and many at once.", rule: "first choice for ordinary code" })] },
-  { name: "grok", usable: true, switches: "restart", more: 59, models: [model("grok-4.7", { default: true, effort: "high", about: "Hard, long work; checks its own results." }), model("grok-4.6", { about: "An older one. For most new work its maker advises 4.7." })] },
+  { name: "grok", usable: true, why: "limit reached, end not known", switches: "restart", more: 59, models: [model("grok-4.7", { default: true, effort: "high", about: "Hard, long work; checks its own results." }), model("grok-4.6", { about: "An older one. For most new work its maker advises 4.7." })] },
   { name: "pi", usable: true, switches: "typed", more: 505, models: [model("kimi-k2", { efforts: [] }), ...Array.from({ length: 8 }, (_, i) => model(`some-model-${i + 1}`, { efforts: [] }))] },
 ];
 

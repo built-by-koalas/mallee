@@ -1354,7 +1354,8 @@ const rules = {
     const panel = p.getByRole("dialog", { name: "Switch" });
     await p.keyboard.press("Control+p");
     assert.deepEqual([await panel.getByRole("radio", { name: "codex" }).isDisabled(), await panel.getByRole("radio", { name: "Fable" }).isDisabled()], [true, true]);
-    await panel.getByText(/Can’t be chosen: codex \(limit reached until .*Fable \(your rule: never\)/).waitFor();
+    await panel.getByText(/Can’t be chosen: codex \(limit reached: goes on 01:00\).*Fable \(your rule: never\)/).waitFor();
+    await panel.getByText("Can be tried: grok (limit reached, end not known).").waitFor();
     await p.keyboard.type("fable");
     await p.keyboard.press("Enter");
     assert.equal(await panel.getByRole("textbox").inputValue(), "fable", "nothing to choose");
