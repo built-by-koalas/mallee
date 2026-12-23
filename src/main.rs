@@ -9258,9 +9258,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
             // In another host, paint only Mallee's own cells and leave its tmux settings alone.
             if app.host_socket.is_none() && let Some(bg) = view::background(app.layout.background) {
-                for cell in &mut f.buffer_mut().content {
-                    if cell.bg == ratatui::style::Color::Reset { cell.set_bg(bg); }
-                }
+                view::fill_ground(f.buffer_mut(), bg);
             }
             if let Some(sel) = &app.selection && sel.start != sel.end {
                 let text = view::mouse_selection(f, &app.rows.borrow(), sel);

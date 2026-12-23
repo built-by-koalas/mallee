@@ -1008,6 +1008,18 @@ fn lit_ink(mut c: [u8; 3], ground: [u8; 3]) -> [u8; 3] {
 /// What marks a picture's cells for `lit`: an underline colour (nothing is underlined), taken off again there.
 pub const PICTURE: Color = Color::Rgb(1, 2, 3);
 
+/// `background` behind every cell with no ground of its own. A picture's is made light here under `theme
+/// light`: `lit` leaves its cells alone, and they would stand in a black box.
+pub fn fill_ground(buf: &mut ratatui::buffer::Buffer, bg: Color) {
+    let under = match channels(bg).filter(|_| LIGHT.get()).map(lit_ground) {
+        Some([r, g, b]) => Color::Rgb(r, g, b),
+        None => bg,
+    };
+    for cell in &mut buf.content {
+        if cell.bg == Color::Reset { cell.set_bg(if cell.underline_color == PICTURE { under } else { bg }); }
+    }
+}
+
 /// `theme light`: what was drawn for a dark terminal, made for a light one, once over the finished frame.
 pub fn lit(buf: &mut ratatui::buffer::Buffer) {
     let light = LIGHT.get();
@@ -6825,6 +6837,33 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(drawn(Color::Indexed(7), Color::Reset, "\u{10EEEE}").0, Color::Indexed(7));
+        super::use_theme(crate::tui::Theme::Dark);
+    }
+
+    #[test]
+    fn theme_light_puts_no_black_box_round_the_koala() {
+        use super::{Color, LOGO, Rect};
+        use ratatui::buffer::Buffer;
+        let size = LOGO.by_name("middle").unwrap();
+        let black = Color::from_u32(0);
+        for (theme, ground) in [(crate::tui::Theme::Dark, black), (crate::tui::Theme::Light, Color::Rgb(255, 255, 255))] {
+            super::use_theme(theme);
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.height)).unwrap();
+            term.draw(|f| LOGO.draw_frame(size, f, 0, 0, 0)).unwrap();
+            let drawn: Buffer = term.backend().buffer().clone();
+            let mut after = drawn.clone();
+            super::fill_ground(&mut after, black);
+            super::lit(&mut after);
+            let area = Rect::new(0, 0, size.width, size.height);
+            let mut bare = 0;
+            for (x, y) in (0..area.height).flat_map(|y| (0..area.width).map(move |x| (x, y))) {
+                let (a, b) = (&after[(x, y)], &drawn[(x, y)]);
+                if b.underline_color != super::PICTURE || b.bg != Color::Reset { continue; }
+                bare += 1;
+                assert_eq!((a.bg, a.fg), (ground, b.fg), "{theme:?} {x},{y}");
+            }
+            assert!(bare > 0, "the koala has cells with no ground of their own");
+        }
         super::use_theme(crate::tui::Theme::Dark);
     }
 
