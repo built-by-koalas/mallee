@@ -32,6 +32,9 @@ const WAITS = [300, 1000, 2000, 5000];
 /** A stream that ends sooner has not stood: one that says hello and fails each time is asked less and less often. */
 const STOOD = 10_000;
 
+/** What is written as the window closes still goes, but a browser allows 64 KiB for all that is on its way so, and refuses the rest. */
+const ALIVE = 60_000;
+
 /** How many half seconds a press waits for the connection to come back before it asks again. */
 const AGAIN = 20;
 
@@ -45,6 +48,9 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     let tries = 0;
     let wake = (): void => {};
     let full = false;
+    let alive = 0;
+    /** The stream on which mallee has answered an `open`: before that it knows of no open thread there. */
+    let opened: string | undefined;
     let name = tab(false);
     let letGo = false;
     /** Nothing is tried again but by a press, or with another key. */
@@ -149,15 +155,25 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
       async ask<M extends Method>(method: M, params: Calls[M]["params"], once?: string): Promise<Told<M>> {
         if (stream === undefined) return { error: "Not connected. Nothing was sent.", code: "stream" };
         let on = stream;
+        // (asked again on another stream, what is for the open thread waits until that is open there too: else mallee says that its agent is gone)
+        const needs = opened === stream && "thread" in params && params.thread !== "new";
         const post = async (): Promise<Told<M>> => {
           const body: Ask<M> = { stream: on, method, params, ...(once && { key: once }) };
           const text = JSON.stringify(body);
           const headers = { "content-type": "application/json", "x-mallee-key": key };
-          // (what is written as the window closes still goes: a browser allows that up to 64 KiB)
-          return read<Told<M>>(await (await fetch("/api/do", { method: "POST", headers, body: text, keepalive: text.length < 20_000 })).text());
+          const size = new TextEncoder().encode(text).length;
+          const keepalive = alive + size < ALIVE;
+          if (keepalive) alive += size;
+          try {
+            return read<Told<M>>(await (await fetch("/api/do", { method: "POST", headers, body: text, keepalive })).text());
+          } finally {
+            if (keepalive) alive -= size;
+          }
         };
         try {
-          return await post();
+          const told = await post();
+          if (method === "open") opened = on;
+          return told;
         } catch {
           // (it can have been saved)
           if (method === "draft" || method === "kept") return { error: "The connection was lost on the way.", code: "maybe" };
@@ -166,7 +182,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           if (method === "interrupt") return { error: "The connection was lost on the way.", code: "maybe" };
         }
         // Whether it arrived isn't known. Under the same key it is done once: asked again, mallee gives the answer there was.
-        for (let i = 0; i < AGAIN && (stream === undefined || i === 0); i++) await new Promise((done) => setTimeout(done, 500));
+        for (let i = 0; i < AGAIN && (stream === undefined || i === 0 || (needs && opened !== stream)); i++) await new Promise((done) => setTimeout(done, 500));
         on = stream ?? on;
         const told = await post().catch(() => undefined);
         // One that was started again since doesn't know the key, nor what was done.
