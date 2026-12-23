@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Row } from "../wire.ts";
+import type { FindAsk, Listed } from "./calls.ts";
+import { bits, lately, look, tidy, titled, when, type Sought } from "./find.ts";
+import { finds } from "./made-up.ts";
+import { heard, itemsOf, markOf, nextWaits, type Pressed } from "./menu.ts";
+
+const row = (thread: string, more: Partial<Row> = {}): Row => ({
+  thread, title: thread, name: "", machine: "laptop", project: "shop", worktree: "", branch: "", agent: "claude", model: "", effort: "",
+  state: "idle", doing: "", active: 100, koala: false, current: false, live: false, helpers: 0, ...more,
+});
+const listed = (thread: string): Listed => ({ thread, title: thread, agent: "claude", project: "shop", active: 1 });
+
+test("what was found is marked, whatever its letters, and the text stays whole", () => {
+  assert.deepEqual(bits("Two Kettles, one picture", "kettle"), [{ text: "Two ", hit: false }, { text: "Kettle", hit: true }, { text: "s, one picture", hit: false }]);
+  assert.deepEqual(bits("a kettles b", "kettle kettles").filter((b) => b.hit).map((b) => b.text), ["kettles"]);
+  for (const words of ["total(", ".*", "[a", "\\", "$1", "a|b", "", "  "]) assert.equal(bits("total(rows) [a .* \\ $1 a|b", words).map((b) => b.text).join(""), "total(rows) [a .* \\ $1 a|b");
+  assert.equal(tidy("  two   cups "), "two cups");
+});
+
+test("when it was goes by the calendar", () => {
+  const now = new Date(2026, 11, 23, 9, 0);
+  const at = (...d: [number, number, number, number, number]): string => when(new Date(...d).getTime() / 1000, now);
+  assert.deepEqual([at(2026, 11, 23, 8, 59), at(2026, 11, 23, 0, 1), at(2026, 11, 22, 23, 59), at(2026, 11, 10, 9, 0), at(2026, 11, 9, 9, 0), at(2026, 10, 18, 9, 0), at(2025, 10, 18, 9, 0)],
+    ["today", "today", "yesterday", "13 days ago", "2 weeks ago", "November", "November 2025"]);
+  assert.equal(when(now.getTime() / 1000 - 20, now), "now");
+  assert.equal(when(0, now), "");
+});
+
+test("lately: who waits stands first, and neither koala nor a helper stands there", () => {
+  const rows = [row("old", { active: 1 }), row("new", { active: 9 }), row("waits", { active: 2, state: "asks" }), row("k", { koala: true }), row("h", { parent: "new" })];
+  assert.deepEqual(lately(rows).map((r) => r.thread), ["waits", "new", "old"]);
+  assert.deepEqual(titled([row("a", { title: "Two Kettles" }), row("b", { title: "Kettle" })], "kettle two").map((r) => r.thread), ["a"]);
+  assert.deepEqual(titled(rows, ""), []);
+});
+
+test("the search asks on until all was looked through, and what stands there keeps its place", async () => {
+  const told: Sought[] = [];
+  await look(finds(() => {}, 0), "kettle", () => true, (s) => told.push(s));
+  assert.deepEqual(told.map((s) => [s.at, s.looked]), [["looks", 0], ["looks", 60], ["looks", 140], ["looks", 200], ["done", 243]]);
+  const last = told.at(-1)?.said.map((s) => s.thread) ?? [];
+  assert.equal(new Set(last).size, 12);
+  for (const s of told) assert.deepEqual(s.said.map((x) => x.thread), last.slice(0, s.said.length));
+});
+
+test("the search ends: as other words are typed, as it fails, and where it would never end", async () => {
+  let asked = 0;
+  const ask = (next: () => string | undefined): FindAsk => async (method) => {
+    asked++;
+    assert.equal(method, "search");
+    const more = next();
+    return { result: { threads: [listed("a")], said: [], looked: 1, of: 9, ...(more !== undefined && { next: more }) } } as never;
+  };
+  const told: Sought[] = [];
+  await look(ask(() => `${asked}`), "cup", () => asked < 3, (s) => told.push(s));
+  assert.deepEqual([asked, told.length], [3, 3]);
+  asked = 0;
+  await look(ask(() => "same"), "cup", () => true, (s) => told.push(s));
+  assert.deepEqual([asked, told.at(-1)?.at, told.at(-1)?.threads.length], [2, "done", 1]);
+  await look(finds(() => {}, 0), "fail", () => true, (s) => told.push(s));
+  assert.deepEqual([told.at(-1)?.at, told.at(-1)?.error], ["failed", "The threads can’t be read now."]);
+});
+
+test("the menu offers only what mallee keeps, and a press does what it said", () => {
+  const acts = (r: Row): string => itemsOf(r, "laptop").map((i) => i.key).join("");
+  assert.deepEqual([acts(row("a")), acts(row("h", { parent: "a", live: true })), acts(row("h", { parent: "a" })), acts(row("k", { koala: true })), acts(row("b", { machine: "box" }))], ["rpmha", "r", "", "", ""]);
+  assert.equal(itemsOf(row("a", { state: "asks" }), "laptop").find((i) => i.act === "hide")?.why, "it waits for you");
+  const says = (more: Partial<Row>): string | undefined => itemsOf(row("a", more), "laptop").find((i) => i.act === "archive")?.says;
+  assert.deepEqual([says({ state: "working" }), says({})], ["claude goes on working; it stands under Archived", undefined]);
+  assert.deepEqual(markOf("archive", row("a")), { archived: true });
+  assert.deepEqual([markOf("pin", row("a")), markOf("pin", row("a", { pinned: true })), markOf("mute", row("a")), markOf("hide", row("a"))], [{ pinned: true }, { pinned: false }, { muted: true }, { hidden: true }]);
+});
+
+test("the next one that waits: the longest first, round again, and never the open one", () => {
+  const rows = [row("a", { state: "asks", since: 5 }), row("b", { state: "asks", since: 3 }), row("c")];
+  assert.deepEqual([nextWaits(rows, "c"), nextWaits(rows, "b"), nextWaits(rows, "a"), nextWaits([row("a", { state: "asks" })], "a"), nextWaits([], "c")], ["b", "a", "b", undefined, undefined]);
+});
+
+test("keys: letters do nothing while somebody writes, and finding works everywhere", () => {
+  const key = (key: string, more: Partial<Pressed> = {}): Pressed => ({ key, ctrl: false, meta: false, alt: false, no: false, writes: false, ...more });
+  assert.deepEqual([heard(key("k", { meta: true, writes: true }), false, true), heard(key("k", { ctrl: true, writes: true }), false, false)], ["find", "find"]);
+  // (there it takes away the rest of the line)
+  assert.equal(heard(key("k", { ctrl: true, writes: true }), false, true), undefined);
+  assert.deepEqual([".", "?", "g"].map((k) => heard(key(k), false, true)), ["menu", "keys", "g"]);
+  assert.deepEqual(["i", "r", "n", "x"].map((k) => heard(key(k), true, true)), ["inbox", "changes", "waits", undefined]);
+  assert.equal(heard(key("i"), false, true), undefined);
+  for (const k of [".", "?", "g", "i"]) for (const more of [{ writes: true }, { no: true }, { ctrl: true }, { meta: true }, { alt: true }]) assert.equal(heard(key(k, more), true, false), undefined);
+});

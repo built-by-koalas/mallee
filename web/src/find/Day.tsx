@@ -1,0 +1,127 @@
+import { createContext, type ComponentChildren } from "preact";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
+import { nameOf } from "../list.ts";
+import { Icon } from "../Marks.tsx";
+import type { Route } from "../route.ts";
+import { resolveOs } from "../start/logic.ts";
+import type { Row, ThreadId } from "../wire.ts";
+import type { FindAsk, Mark } from "./calls.ts";
+import { Find } from "./Find.tsx";
+import { Keys } from "./Keys.tsx";
+import { heard, itemsOf, markOf, nextWaits, type Act } from "./menu.ts";
+import { Menu, Name } from "./Menu.tsx";
+
+type Where = "list" | "top";
+interface Keeping {
+  mac: boolean;
+  host: string | undefined;
+  /** whose name is being written, and where */
+  renames: { thread: ThreadId; where: Where } | undefined;
+  find: () => void;
+  keys: () => void;
+  menu: (row: Row, at: Element) => void;
+  rename: (row: Row, name: string) => Promise<string | undefined>;
+  renamed: () => void;
+}
+/** Missing where mallee can't do any of it: then nothing of it shows. */
+const Here = createContext<Keeping | undefined>(undefined);
+
+/** Finding a thread, the menu of each, and the keys, around the whole page. */
+export function Day({ ask, rows, host, open, switches, up, go, children }: { ask: FindAsk | undefined; rows: readonly Row[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
+  const [over, setOver] = useState<"find" | "keys" | { row: Row; at: Element }>();
+  const [renames, setRenames] = useState<Keeping["renames"]>();
+  const [note, setNote] = useState<{ says: string; undo?: () => void }>();
+  const mac = resolveOs(undefined); // (the computer the browser is on, not mallee's)
+  const close = (): void => setOver(undefined);
+
+  const mark = (row: Row, to: Mark, undo?: Mark): void => {
+    setNote(undefined);
+    void ask?.("mark", { thread: row.thread, ...to }, crypto.randomUUID()).then((told) => {
+      if ("error" in told) setNote({ says: `Nothing was changed. ${told.error}` });
+      else if (undo) setNote({ says: `“${nameOf(row)}” ${"archived" in to ? "is archived" : "is hidden until it replies"}.`, undo: () => mark(row, undo) });
+    });
+  };
+  const act = (what: Act, row: Row, at: Element): void => {
+    close();
+    if (what === "rename") setRenames({ thread: row.thread, where: at.closest(".side") ? "list" : "top" });
+    else mark(row, markOf(what, row), what === "hide" ? { hidden: false } : what === "archive" ? { archived: false } : undefined);
+  };
+
+  const latest = useRef<(e: KeyboardEvent) => void>(() => {});
+  const g = useRef(0);
+  latest.current = (e) => {
+    if (!ask || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+    const writes = e.target instanceof Element && e.target.closest("textarea, select, [contenteditable], .sw, input:not([type=radio], [type=checkbox])") !== null;
+    const goes = heard({ key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, alt: e.altKey, no: e.repeat || e.isComposing || e.keyCode === 229, writes }, e.timeStamp - g.current < 1500, mac === "mac");
+    // (Shift alone, on the way to a "?", is no key)
+    if (e.key !== "Shift") g.current = goes === "g" ? e.timeStamp : -Infinity;
+    if (goes === undefined || goes === "g") return;
+    e.preventDefault();
+    const row = rows?.find((r) => r.thread === open);
+    if (goes === "find" || goes === "keys") setOver(goes);
+    else if (goes === "inbox") go({ at: "inbox" });
+    else if (goes === "waits") {
+      const next = nextWaits(rows ?? [], open);
+      if (next !== undefined) go({ at: "thread", thread: next });
+    } else if (open !== undefined && goes === "changes") go({ at: "changes", thread: open });
+    else if (row && itemsOf(row, host).length > 0) {
+      const at = [...document.querySelectorAll("[data-menu]")].find((el) => el.getAttribute("data-menu") === row.thread && el.checkVisibility()) ?? document.querySelector(".top .title");
+      if (at) setOver({ row, at });
+    }
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent): void => latest.current(e);
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, []);
+
+  const keeping: Keeping | undefined = ask && {
+    mac: mac === "mac", host, renames,
+    find: () => setOver("find"),
+    keys: () => setOver("keys"),
+    menu: (row, at) => setOver({ row, at }),
+    rename: async (row, name) => {
+      const told = await ask("rename", { thread: row.thread, name }, crypto.randomUUID());
+      return "error" in told ? told.error : undefined;
+    },
+    renamed: () => setRenames(undefined),
+  };
+  return (
+    <Here.Provider value={keeping}>
+      {children}
+      {ask && over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
+      {over === "keys" && <Keys mac={mac === "mac"} switches={switches} onClose={close} />}
+      {typeof over === "object" && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
+      <div class="day-note" role="status">
+        {note && <><span>{note.says}</span>{note.undo && <button type="button" class="link" onClick={note.undo}>Undo</button>}<button type="button" class="tic" aria-label="Close" onClick={() => setNote(undefined)}><Icon of="close" /></button></>}
+      </div>
+    </Here.Provider>
+  );
+}
+
+/** Under Inbox, in the list. */
+export function FindRow() {
+  const here = useContext(Here);
+  return here ? <button type="button" class="row" aria-haspopup="dialog" onClick={here.find}><Icon of="find" /><span class="name">Find</span><kbd class="count">{here.mac ? "⌘K" : "Ctrl K"}</kbd></button> : null;
+}
+
+/** At the foot of the list. */
+export function KeysButton() {
+  const here = useContext(Here);
+  return here ? <button type="button" class="tic day-keys" aria-label="Keys" title="Keys" aria-haspopup="dialog" onClick={here.keys}><Icon of="keys" /></button> : null;
+}
+
+/** "…" on a thread's row, and in a narrow window at the head of its page. Nothing where nothing can be done with it. */
+export function Dots({ row }: { row: Row }) {
+  const here = useContext(Here);
+  if (!here || itemsOf(row, here.host).length === 0) return null;
+  const says = `What to do with “${nameOf(row)}”`;
+  return <button type="button" class="tic day-dots" data-menu={row.thread} aria-label={says} title="More" aria-haspopup="menu" onClick={(e) => here.menu(row, e.currentTarget)}><Icon of="dots" /></button>;
+}
+
+/** The field for a new name where this one's is being written, else what stands there always. */
+export function Named({ row, where, children }: { row: Row | undefined; where: Where; children: ComponentChildren }) {
+  const here = useContext(Here);
+  if (!here || !row || here.renames?.thread !== row.thread || here.renames.where !== where) return <>{children}</>;
+  return <Name name={nameOf(row)} onSave={(name) => here.rename(row, name)} onDone={here.renamed} />;
+}
