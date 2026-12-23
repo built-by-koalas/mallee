@@ -1073,7 +1073,9 @@ impl App {
         let mut selected = false;
         let rowless = rowless(&state.panes, &self.archived, &target);
         // (its agent may have ended: the pane is this thread's still, and one read before it said its conversation says none)
-        let front = mallee::session::Target { pane: self.session.in_hand(), ..target.clone() };
+        let mut front = mallee::session::Target { pane: self.session.in_hand(), ..target.clone() };
+        // (a terminal of your own can run another thread since)
+        if target.pane.is_empty() && state.panes.iter().any(|p| p.id == front.pane && p.terminal.is_some()) { front.pane.clear(); }
         for p in state.panes.iter().filter(|p| !rowless.contains_key(p.id.as_str())) {
             let current = p.id == front.pane;
             let history = heads.remove(&(p.agent.as_str(), thread_in(p, &front)));
@@ -2276,6 +2278,14 @@ mod tests {
             let rows: Vec<_> = app.left_tree().1.into_iter().flat_map(|p| p.threads).map(|t| (t.id().map(str::to_owned), t.row.selected)).collect();
             assert_eq!(rows, [(Some("c1".to_string()), true)], "{conv:?} {alive}");
         }
+        // a terminal of your own, where another thread asks something since: that one has its own row, and says so
+        let pane = &mut app.sidebar.panes[0];
+        pane.conv.clear();
+        (pane.alive, pane.terminal, pane.agent_session, pane.state) = (Some(true), Some(Default::default()), "c2".into(), "asks".into());
+        let mut rows: Vec<_> = app.left_tree().1.into_iter().flat_map(|p| p.threads).map(|t| (t.row.item, t.row.selected, t.row.glyph)).collect();
+        rows.sort_by_key(|r| !r.1);
+        assert!(matches!(&rows[..], [(Item::Thread { id, .. }, true, Some(sub::State::Failed)), (Item::Agent(pane), false, Some(sub::State::Waiting))]
+            if id == "c1" && pane == "%1"), "{rows:?}");
     }
 
     #[test]
