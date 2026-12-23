@@ -43,7 +43,7 @@ def patched(agent, *changes):
 # once, "deaf" doesn't read for five seconds once it asks; a "slow" turn takes two seconds, a "late" one shows nothing for
 # ten; a "mute" one is over without a word, its hook still busy; "deafer" is ten seconds; a "taker" reads its
 # keys at once and acts on them ten seconds later ("taker60": sixty), a spinner running all the while; a "thrower" loses
-# the first key; "run 1.5" wants to run the same command twice, 1.5 s apart ("run long 1.5": one of 200 lines), "tick" asks for several, "tick bar" with claude's bar and its review; "edit 1.5" to edit a file twice, in boxes taller than the window; "helpers": two ask at once, the hook of the second comes while the first one's box stands, for ten seconds; "sticky" words stand in its box
+# the first key; "run 1.5" wants to run the same command twice, 1.5 s apart ("run long 1.5": one of 200 lines; "run bare 1.5": the first one's result isn't written down), "tick" asks for several, "tick bar" with claude's bar and its review; "edit 1.5" to edit a file twice, in boxes taller than the window; "helpers": two ask at once, the hook of the second comes while the first one's box stands, for ten seconds; "sticky" words stand in its box
 # for two more; "plan" asks to start a plan, "plan older" in other words; a command begins no turn, and is in the conversation only with "sonnet";
 # an "unread" one, and its Stop, get into the conversation four seconds after that Stop, and what it says of the Stop leaves
 # its screen a second before, as when a menu opens there; a "broken" turn fails; "/compact" works for five seconds, and no hook tells of it.
@@ -80,7 +80,7 @@ words_terminal.CLAUDE = patched(
             asks, plan = True, words
             write("assistant", [dict(type="tool_use", id="p1", name="ExitPlanMode", input=dict(plan="# The shop\\n\\n1. Paint the gate"))], model="claude-opus-5-6", stop_reason="tool_use")
             hook("PermissionRequest", tool_name="ExitPlanMode")
-        elif words.startswith(("run", "edit")): runs, gap, edits = 2, float(words.split()[-1]), words.startswith("edit"); command = "\\n".join(f"echo step {n}" for n in range(1, 201)) if "long" in words else "cargo test"; leave()
+        elif words.startswith(("run", "edit")): runs, gap, edits = 2, float(words.split()[-1]), words.startswith("edit"); bare = "bare" in words; command = "\\n".join(f"echo step {n}" for n in range(1, 201)) if "long" in words else "cargo test"; leave()
         elif words.startswith("doors"):
             asks, plan, wall = True, "doors", ""
             write("assistant", [dict(type="tool_use", id="d1", name="AskUserQuestion", input=dict(questions=[dict(question=f"Which {w}?", header=w.title(), multiSelect=False, options=[dict(label=o, description="") for o in ("Red", "Green")]) for w in ("wall", "door")]))], model="claude-opus-5-6", stop_reason="tool_use")
@@ -128,14 +128,14 @@ def leave():
     more = dict(command=command, description="Run the tests")
     if edits: more = dict(file_path=cwd + "/seeds.txt", old_string="peas", new_string="\\n".join(f"bed {2 - runs} row {n}" for n in range(1, 91)))
     name = "Edit" if edits else "Bash"
-    write("assistant", [dict(type="tool_use", id=f"r{runs}", name=name, input=more)], model="claude-opus-5-6", stop_reason="tool_use")
+    write("assistant", [dict(type="tool_use", id=f"{'bare' if bare else 'r'}{runs}", name=name, input=more)], model="claude-opus-5-6", stop_reason="tool_use")
     hook("PermissionRequest", tool_name=name, tool_input=more)
 def ran(c):
     global asks, plan, due
     if c not in "12\\r\\x1b": return
     with (home / "ran").open("a") as f: f.write(c)
     asks, plan = False, ""
-    write("user", [dict(type="tool_result", tool_use_id=f"r{runs}", content="ok")])
+    if not (runs and bare): write("user", [dict(type="tool_result", tool_use_id=f"{'bare' if bare else 'r'}{runs}", content="ok")])
     if not runs: reply("Ran it twice")
     elif gap: due = time.time() + gap
     else: leave()
@@ -1302,15 +1302,24 @@ def after_held(g):
 
 
 def held_told(g):
-    """A held question: refused in the same words each time, for whoever presses; and what is known of it before a press."""
+    """A held question: refused in the same words each time, for whoever presses; and what is known of it before a press. It is
+    held as long as claude hasn't written down the result of the one before; with that there it is answered, once."""
     w, ran = g.window, g.home / "ran"
-    g.rest()
-    g.say("run it 0")
-    first = w.asked()
-    time.sleep(1.5)
+    def second(words):
+        g.rest()
+        g.say(words)
+        first = w.asked()
+        time.sleep(1.5)
+        assert w.answer(w.state["asks"], 1) == {"result": True}
+        until(lambda: (w.state.get("asks") or {}).get("request") not in (None, first["request"]), "the second box")
+        time.sleep(1.5)
+    had = g.keys()
+    second("run it 0")
     assert w.answer(w.state["asks"], 1) == {"result": True}
-    until(lambda: (w.state.get("asks") or {}).get("request") not in (None, first["request"]), "the second box")
-    time.sleep(1.5)
+    until(lambda: ran.read_text() == "11", "the second answer, with the first one's result there")
+    time.sleep(2.2)
+    assert ran.read_text() == "11" and g.keys()[len(had):].endswith(b"\r11"), g.keys()[len(had):]
+    second("run bare 0")
     before, says, asked = g.keys(), [], w.state["asks"]
     shown = {k: v for k, v in asked.items() if k not in ("request", "prompt")}
     # (the second window takes the thread over, as one opened later does)
@@ -1325,8 +1334,8 @@ def held_told(g):
     assert len(set(says)) == 1 and g.keys() == before, (says, g.keys()[len(before):])
     known = "terminal" in json.dumps(shown)
     g.agent("send-keys", "-t", "%0", "1")
-    until(lambda: ran.read_text() == "11", "its own terminal's answer")
-    print(f"PASS  held for 18 s, both windows are told each time: {says[0]!r}; known before a press: {known}, {sorted(k for k, v in shown.items() if v)}")
+    until(lambda: ran.read_text() == "1111", "its own terminal's answer")
+    print(f"PASS  with the result there one key each; without it held for 18 s, both windows are told each time: {says[0]!r}; known before a press: {known}, {sorted(k for k, v in shown.items() if v)}")
 
 
 def next_other(g):
@@ -1437,6 +1446,8 @@ def inbox_again(root, back=False):
         until(lambda: chosen() == ["Chosen 2"], lambda: f"the first answer, {gap}: {chosen()}\n{g.t.expect('')}")
         if back: g.t.keys("Escape")
         until(box, "the next question")
+        # (as long as mallee looks after the answer before, it takes no choice)
+        if not back: g.t.expect("Sent to claude")
         time.sleep(1)
         if back: g.t.keys("C-l")
         went, words = "", ""
