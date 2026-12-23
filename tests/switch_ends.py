@@ -19,7 +19,7 @@ import uuid
 from playwright.sync_api import Browser
 
 from phone_home import mux
-from switch_terminal import RESTARTED, SWITCHED, boxed, changed, feet, got, launched, panes, put_in, rests, screen, sends, whole
+from switch_terminal import RESTARTED, SWITCHED, boxed, changed, feet, got, launched, panes, put_in, rests, right_of, screen, sends, typed, whole
 import tui_terminal
 from tui_terminal import Terminal, ends_cleanly
 from web_harness import Mallee, main, until
@@ -438,6 +438,70 @@ def goes_over(m: Mallee, t: Terminal, how: str) -> str:
     return launched(m)[-1][0]
 
 
+def runs_on(m: Mallee, pane: str) -> tuple[str, str]: return label(m, pane, "model"), label(m, pane, "effort")
+
+
+def same_again(browser: Browser, m: Mallee, how: str) -> None:
+    """The model alone, then the effort alone: its pane says both ("marked"). Ended, and written to ("started"): it is started once more,
+    on its conversation, with both."""
+    t, pane, thread = begins(m, "claude")
+    sends(t, "/model opus")
+    until("the model was never marked", lambda: runs_on(m, pane)[0] == "opus")
+    time.sleep(2)
+    sends(t, "/effort high")
+    until("the effort was never marked", lambda: runs_on(m, pane)[1] == "high")
+    assert runs_on(m, pane) == ("opus", "high") and typed(m)[0] == "/model opus" and typed(m)[-1] == "/effort high", f"{runs_on(m, pane)} {typed(m)}"
+    if how == "marked": return
+    time.sleep(2)
+    os.kill(int(str(mux(m.home, "display", "-pt", pane, "#{pane_pid}"))), signal.SIGKILL)
+    t.expect("your next message goes on")
+    before = launched(m)
+    sends(t, "And the fence, quick")
+    until("it was never started again", lambda: len(launched(m)) > len(before))
+    time.sleep(3)
+    now = launched(m)
+    assert len(now) == len(before) + 1 and f"claude:{now[-1][1]}" == thread, f"not once more on its conversation: {now}"
+    assert "--model opus" in now[-1][2] and "--effort high" in now[-1][2], f"started again without what it was on: {now[-1][2]}"
+
+
+def own_effort_kept(browser: Browser, m: Mallee) -> None:
+    """One window, two threads: this one on high, then the other on low. Back in this one, at work, another model is chosen alone: its
+    effort is still high, on its pane too, and nothing is typed for it."""
+    t, other, _ = begins(m, "claude")
+    begins_beside(m, "claude", "Sort the nails, quick")
+    pane = launched(m)[-1][0]
+
+    def goes_to(title: str) -> None:
+        if title not in whole(t): t.click("main checkout")
+        t.click(title)
+        until(f"{title} never opened", lambda: title in right_of(t))
+        time.sleep(3)
+
+    def is_on(pane: str, model: str, effort: str) -> None:
+        sends(t, f"/model {model} {effort}")
+        until(f"never on {model} and {effort}", lambda: runs_on(m, pane) == (model, effort))
+        time.sleep(2)
+
+    goes_to("Sort the nails")
+    is_on(pane, "sonnet", "high")
+    goes_to("Paint the gate")
+    is_on(other, "sonnet", "low")
+    goes_to("Sort the nails")
+    sends(t, "Rake the leaves")
+    until("it never went to work", lambda: "Smooshing" in screen(m, pane))
+    time.sleep(4)   # (longer than a message is news)
+    lines = typed(m)
+    sends(t, "/model opus")
+    time.sleep(2)
+    assert typed(m) == lines, f"typed while it was at work: {typed(m)}"
+    (m.home / "go").touch()
+    until("the model never came", lambda: runs_on(m, pane)[0] == "opus")
+    time.sleep(2)
+    assert runs_on(m, pane) == ("opus", "high"), f"its pane says another effort than its own: {runs_on(m, pane)}, typed {typed(m)[len(lines):]}"
+    assert typed(m)[len(lines):] == ["/model opus"], f"more was typed than the model: {typed(m)[len(lines):]}"
+    assert runs_on(m, other) == ("sonnet", "low"), f"the other thread's was changed: {runs_on(m, other)}"
+
+
 def never_comes_up(browser: Browser, m: Mallee, how: str) -> None:
     """No clock closes the old agent. After half a minute with nothing on the new one's screen: the old one is there, the new one, told
     nothing, is closed, mallee says so, and the message is in the box again. An Enter sends it to the old one, once."""
@@ -575,8 +639,8 @@ def helper_found(browser: Browser, m: Mallee, how: str) -> None:
 
 if __name__ == "__main__":
     ends_cleanly()
-    main(once(each(never_comes_up, "model", "hand_over") | each(slow_but_up, "model", "hand_over") | each(works_meanwhile, "pi", "claude")
+    main(once(each(same_again, "marked", "started") | each(never_comes_up, "model", "hand_over") | each(slow_but_up, "model", "hand_over") | each(works_meanwhile, "pi", "claude")
               | each(helper_found, *(f"{way}_{end}" for way in ("model", "hand_over") for end in ("killed", "quit")))
               | each(refused_beside, "codex", "pi", "agy") | each(pi_picked_twice, "asks", "auto", "fork")
-              | {play.__name__: with_mallee(play) for play in (file_is_the_persons, left_for_another, ended_row_clicked, main_ended_too)}
+              | {play.__name__: with_mallee(play) for play in (own_effort_kept, file_is_the_persons, left_for_another, ended_row_clicked, main_ended_too)}
               | each(back_from_ended, *(f"{form}_{after}" for form in ("1_first", "2_first", "2_second", "1_own") for after in ("0.3", "0.8", "1.3", "2", "5")))))
