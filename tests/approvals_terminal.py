@@ -392,13 +392,15 @@ def from_normal(foot: str, line: str, mode: str, root: Path) -> None:
 
 
 def over_bypass(root: Path) -> None:
-    """Green on 0.4.6 as well: a claude that may be allowed everything never stops there on the way from plan."""
+    """A claude that may be allowed everything never stops there on the way from plan. Green on 0.4.6 as well; red on 912e017d,
+    which pressed no key in a mode it didn't know."""
     t, agent = claude_with_modes(root, "⏸ manual mode on (shift+tab to cycle)", bypass=True)
     for mode, keys in (("plan", 2), ("manual", 5)):
         choose(t, mode)
         t.keys("Enter")
         agent.gets(TAB * keys)
-        t.expect(f"claude in {mode}")
+        # (by the mode at mallee's own foot: "ask me" was never answered, and after a while that covers what mallee says there)
+        t.expect(f"{mode}   ✳ claude")
         time.sleep(4)
         agent.gets(TAB * keys)
     print("PASS  from plan to manual, past the mode that allows everything")
