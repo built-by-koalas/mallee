@@ -67,7 +67,7 @@ def sidebar_actions(root: Path):
     # The page commands run normally, but no browser leaves the test home.
     for name in ("open", "xdg-open"):
         stub = home / "bin" / name
-        stub.write_text('#!/bin/sh\necho "${1%%[?]*}" > "$HOME/page"\n')
+        stub.write_text('#!/bin/sh\necho "$1" > "$HOME/page"\n')
         stub.chmod(0o700)
     t = Terminal(home, cwd=repo)
     screen = t.expect("PROJECTS")
@@ -96,9 +96,12 @@ def sidebar_actions(root: Path):
     t.keys("C-q", "e", "G", "k", "Enter")
     t.expect("Mallee Design")
     for _ in range(60):
-        if (home / "page").exists(): break
+        if (home / "page").exists() and (home / "page").read_text().endswith("\n"): break
         time.sleep(.05)
-    assert (home / "page").read_text().strip().endswith("/design")
+    # The address has a key, and everybody sees a program's arguments: it is in a file only this person can read.
+    given = Path((home / "page").read_text().strip())
+    assert [p.stat().st_mode & 0o777 for p in (given, given.parent)] == [0o600, 0o700], given
+    assert re.search(r'url=http://127\.0\.0\.1:\d+/design\?k=\w+["&]', given.read_text()), given.read_text()
     t.keys("C-c")
     t.expect("PROJECTS")
     t.keys("C-q", "e", "Tab", "one", "C-q", "e", "C-l", "two")
