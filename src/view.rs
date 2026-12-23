@@ -21,7 +21,17 @@ use crate::{App, Go, Hit, Overlay, grid};
 
 const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/// An agent's colour for its name and what stands with it. Blue, magenta and red as terminals have them are
+/// under 4.5 to 1 on a dark ground, so the same hues lighter; the mark keeps the terminal's own (mark_color).
 pub fn color(agent: &str) -> Color {
+    match mallee::icons::of(agent).ansi {
+        4 => Color::Rgb(157, 184, 255),
+        5 => Color::Rgb(240, 160, 240),
+        9 => Color::Rgb(255, 156, 156),
+        n => Color::Indexed(n),
+    }
+}
+pub(super) fn mark_color(agent: &str) -> Color {
     Color::Indexed(mallee::icons::of(agent).ansi)
 }
 pub(super) fn dim() -> Style {
@@ -1632,7 +1642,7 @@ fn your_text(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
 /// first line (the model is the bar's to say).
 pub(crate) fn agent_mark(who: &str) -> Span<'static> {
     if let Some(mark) = crate::review::mark(who) { return mark; }
-    Span::styled(mallee::icons::of(who).mark, Style::new().fg(color(who)).bold())
+    Span::styled(mallee::icons::of(who).mark, Style::new().fg(mark_color(who)).bold())
 }
 
 /// The agent's line: its logo and name, then what is known of its agent, its machine and when it began.
@@ -6608,7 +6618,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn home_text_clears_normal_text_contrast_on_the_captured_dark_background() {
+    fn agent_names_and_home_text_clear_normal_text_contrast_on_dark_backgrounds() {
         use super::{Color, HOME_TEXT, HOME_META, HOME_SELECTED, LINK};
         fn luminance(rgb: [u8; 3]) -> f64 {
             let [r, g, b] = rgb.map(|v| {
@@ -6622,8 +6632,26 @@ pub(crate) mod tests {
             Color::Indexed(n @ 16..=231) => [(n - 16) / 36, (n - 16) / 6 % 6, (n - 16) % 6]
                 .map(|v| if v == 0 { 0 } else { 55 + 40 * v }),
             Color::Rgb(r, g, b) => [r, g, b],
+            // the terminal's own, as xterm has them
+            Color::Indexed(2) => [0, 205, 0],
+            Color::Indexed(3) => [205, 205, 0],
+            Color::Indexed(6) => [0, 205, 205],
+            Color::Indexed(15) => [255; 3],
             _ => panic!("Use a measurable foreground, got {color:?}"),
         };
+        let ratio = |fg: Color, bg: [u8; 3]| (luminance(rgb(fg)) + 0.05) / (luminance(bg) + 0.05);
+        for agent in crate::mux::AGENTS.iter().chain(&["mallee", "someone"]) {
+            let fg = super::color(agent);
+            for bg in [[0; 3], rgb(super::SOLID_BACKGROUND)] {
+                assert!(ratio(fg, bg) >= 4.5, "{agent}: {fg:?} on {bg:?}");
+            }
+            // the ones mallee mixes itself read on a picked row too
+            if matches!(fg, Color::Rgb(..)) {
+                for bg in [HOME_SELECTED, super::YOURS, super::MENU_BG] {
+                    assert!(ratio(fg, rgb(bg)) >= 4.5, "{agent}: {fg:?} on {bg:?}");
+                }
+            }
+        }
         let dark = [0x30, 0x34, 0x38];
         for fg in [HOME_TEXT.fg.unwrap(), HOME_META.fg.unwrap(), LINK] {
             assert!((luminance(rgb(fg)) + 0.05) / (luminance(dark) + 0.05) >= 4.5);
