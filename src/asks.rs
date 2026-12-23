@@ -910,6 +910,7 @@ while True:
     });
     one_answer_until_the_agent_took_it(&dir, &codex("colour", 1), &codex("colour", 2));
     ticks_and_a_notice_are_held_by_what_answers_them(&dir);
+    a_long_comment_on_claudes_plan_goes(&dir);
 }
 
 /// A made-up agent: it draws the frames of its `mode` in turn, reads its keys once there is a file `reads`, and a key moves
@@ -1346,6 +1347,36 @@ fn ticks_and_a_notice_are_held_by_what_answers_them(dir: &std::path::Path) {
     agent.put("reads", "");
     assert_eq!(agent.answer(&notice, 1), Err(ANSWERED.to_string()));
     agent.typed(&format!("{keys}\r"));
+}
+
+/// A comment takes as many rows in claude's field as it needs. Enter goes only where all of it stands there, the mark on its row.
+#[cfg(test)]
+fn a_long_comment_on_claudes_plan_goes(dir: &std::path::Path) {
+    let plan = |on: u64, rows: &[String]| {
+        let mark = |n| if n == on { "❯" } else { " " };
+        format!("{}\n   Ready to code?\n   Here is Claude's plan:\n\n   1. Dig the bed\n   2. Water it\n\n  ────────────\n   Would you like to proceed?\n\n   {} 1. Yes, and use auto mode\n   {} 2. Yes, manually approve edits\n   {} 3. {}\n        shift+tab to approve with this feedback\n\n   ctrl+g to edit in Nvim · ~/.claude/plans/shop.md · esc to cancel",
+            "▔".repeat(100), mark(1), mark(2), mark(3), rows.join("\n        "))
+    };
+    let empty = ["Tell Claude what to change".to_string()];
+    // its rows; the row marked once it stands there, and how many of its rows are missing
+    for (n, on, missing) in [(1, 3, 0), (3, 3, 0), (8, 3, 0), (8, 1, 0), (8, 3, 1)] {
+        let rows: Vec<String> = (1..=n).map(|i| format!("bed {i} first,")).collect();
+        let text = rows.join(" ");
+        let agent = Late::new(dir, "claude", json!({"asked": [plan(1, &empty)], "field": [plan(3, &empty)], "words": [plan(on, &rows[..n - missing])]}));
+        agent.hook("plan");
+        agent.put("then", "field");
+        agent.put("reads", "");
+        let asked = agent.asks();
+        let said = std::thread::scope(|t| {
+            let said = t.spawn(|| reply(&agent.pane, "claude", &asked, &Reply::Words(text.clone())));
+            while agent.own.join("then").exists() && !said.is_finished() { std::thread::sleep(Duration::from_millis(5)); }
+            agent.put("then", "words");
+            said.join().unwrap()
+        });
+        let goes = on == 3 && missing == 0;
+        assert_eq!(said.is_ok(), goes, "{n} {on} {missing}: {said:?}\n{}", crate::mux::capture(&agent.pane));
+        agent.typed(&format!("3{text}{}", if goes { "\r" } else { "" }));
+    }
 }
 
 fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
