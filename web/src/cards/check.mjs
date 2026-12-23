@@ -823,6 +823,27 @@ Object.assign(rules, {
     await lost.waitForTimeout(400);
     assert.equal((await pressed(lost)).length, before, "nothing goes by itself");
   },
+  async "who leaves a plan at rest and comes back isn't offered its start while a press is on its way, and is told of a refusal"() {
+    for (const comesBack of ["before the answer", "after it"]) {
+      const p = await rests("watering");
+      await p.waitForTimeout(STILL);
+      await p.evaluate(() => { window.planTakes = 2500; });
+      await p.getByRole("button", { name: "Start the plan" }).click();
+      await p.locator(".side a", { hasText: "Rake the paths" }).click();
+      await p.waitForURL(/\/t\/paths/);
+      await p.getByRole("button", { name: "Start the plan" }).waitFor();
+      assert.equal(await p.getByText("The plan changed.").count(), 0);
+      if (comesBack === "after it") await p.waitForTimeout(2700);
+      await p.goBack();
+      if (comesBack === "before the answer") {
+        await p.getByRole("button", { name: "Sending…" }).waitFor();
+        assert.equal(await p.getByRole("button", { name: "Start the plan" }).count(), 0);
+      }
+      await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
+      await p.getByRole("button", { name: "Start the plan" }).waitFor();
+      assert.equal((await pressed(p)).length, 1, comesBack);
+    }
+  },
   async "a long plan at rest starts only once all of it was in view"() {
     const p = await rests("labels");
     await p.waitForTimeout(STILL);

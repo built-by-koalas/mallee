@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answered, aside, begun, doubt, flies, going, hears, linesOf, looked, makes, margin, MOST, named, onto, pressed, readDoubts, readKept, renamed, room, takesOut, takesUp, types, went, type Comments } from "./comments.ts";
+import { answered, aside, begun, doubt, flies, going, hears, linesOf, looked, makes, margin, MOST, named, onto, pressed, readDoubts, readKept, refusal, renamed, room, takesOut, takesUp, types, went, type Comments } from "./comments.ts";
 
 const step = (n: number, line: string) => ({ n, line, text: line.slice(3) });
 const PLAN = "## Beds\n\n1. Dig\n2. Water\n```\n1. Dig\n```\n- By hand\n2. Water";
@@ -71,8 +71,22 @@ test("what became of a press is known under the name its thread has by then, and
   answered("k", { went: true });
   assert.deepEqual([doubt("is", "v1"), takesUp("is", "v1"), takesUp("is", "v2"), takesUp("was", "v1")], [undefined, true, false, false]);
   pressed("no", { version: "v1", says: "Nobody knows", key: "n" });
-  answered("n", { went: false });
+  answered("n", { no: "Changed" });
   assert.deepEqual([doubt("no", "v1"), takesUp("no", "v1")], [undefined, false], "a refusal is offered again");
+  renamed("no", "yes");
+  assert.deepEqual([refusal("no"), refusal("yes"), refusal("yes")], [undefined, "Changed", undefined], "and said once, under the new name");
+});
+
+test("a second start isn't offered again either, though the name is told at every drawing", () => {
+  const press = (thread: string, version: string): void => {
+    pressed(thread, { version, says: "Nobody knows", key: version });
+    answered(version, { went: true });
+  };
+  press("old", "v1");
+  renamed("old", "new");
+  press("new", "v2");
+  renamed("old", "new");
+  assert.equal(takesUp("new", "v2"), true);
 });
 
 test("to look again clears what was looked at: no press made since, and none that is still on its way", () => {
