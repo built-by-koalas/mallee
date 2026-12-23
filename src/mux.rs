@@ -1740,11 +1740,12 @@ esac
             tag(&old, "conv", "x2");
             let elsewhere = switch("second");
             tag(&old, "conv", "x1");
-            let rests = switch("third");
+            crate::acts::hold(&old);
+            let stopped = switch("third");
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(working, (true, false, "one".into(), "Not switched: The agent is at work.".into(), false));
             assert_eq!(elsewhere, (true, false, "one".into(), "Not switched: the agent is in another conversation now.".into(), false));
-            assert_eq!(rests, (false, true, "two".into(), "agy is on two".into(), false));
+            assert_eq!(stopped, (false, true, "two".into(), "agy is on two".into(), true), "a Stop holds for the new one too");
         });
     }
 

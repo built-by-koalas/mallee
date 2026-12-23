@@ -63,6 +63,9 @@ fn stopped(pane: &str) -> bool {
     !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
 }
 
+/// The agent started again in place of a stopped one is as stopped: what waits still waits for a person.
+pub(crate) fn carry_hold(old: &str, new: &str) { if stopped(old) { hold(new); } }
+
 /// Why nothing goes by itself to an agent.
 enum Hold { Stopped, Limit(String), Failed }
 

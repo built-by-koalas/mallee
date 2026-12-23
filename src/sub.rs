@@ -300,6 +300,8 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
         if pane.parent == old { mux::tag(&pane.id, "parent", new); }
         if pane.from == from { mux::tag(&pane.id, "from", &id_of(new)); }
     }
+    // (handed over, it goes on with a person's message)
+    if conv.is_some() { crate::acts::carry_hold(old, new); }
     mux::close(old);
     Ok(())
 }
