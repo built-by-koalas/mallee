@@ -1,5 +1,5 @@
 // Made-up older threads and answers for finding: for its tests and its looks in `?sample=shop`. In no built page.
-import type { Code, ThreadId } from "../wire.ts";
+import type { Code, Row, ThreadId } from "../wire.ts";
 import type { FindAsk, FindCalls, Listed, Mark, Said, Shelf } from "./calls.ts";
 
 const DAY = 86_400;
@@ -26,6 +26,8 @@ export interface Lists {
   /** out of the list, and what it was */
   out(thread: ThreadId): Listed | undefined;
   back(its: Listed): void;
+  runs(thread: ThreadId): { agent?: Row; helpers: Row[] };
+  ends(thread: ThreadId): void;
 }
 const put = (its: Mark): "archived" | "hidden" | undefined => ("archived" in its ? "archived" : "hidden" in its ? "hidden" : undefined);
 
@@ -56,7 +58,23 @@ export function finds(lists: Lists, wait = 500): FindAsk {
     if (method === "mark") return mark(params as FindCalls["mark"]["params"]);
     if (method === "thread_ends") {
       const { thread } = params as FindCalls["thread_ends"]["params"];
-      return { waiting: thread === "shed" ? 1 : 0, ...(thread === "shed" && { draft: true as const }), delete: thread === "labels" ? "grok keeps all its threads in one file. Archive this one instead." : true, stamp: `${thread} ${looks}` };
+      const { agent, helpers } = lists.runs(thread);
+      return {
+        ...(agent && { agent: { name: agent.agent, does: agent.state === "working" ? "works" as const : agent.state === "asks" ? "asks" as const : "rests" as const } }),
+        helpers: helpers.map((h) => ({ name: h.name ?? "", agent: h.agent, works: h.state === "working" })),
+        ...(thread === "till" && { own_box: true as const }),
+        waiting: thread === "shed" ? 1 : 0, ...(thread === "shed" && { draft: true as const }),
+        end: agent ? true : "Nothing runs in it.",
+        delete: agent ? `${agent.agent} is running in it. End it first.` : thread === "labels" ? "grok keeps all its threads in one file. Archive this one instead." : true,
+        stamp: `${thread} ${looks}`,
+      };
+    }
+    if (method === "thread_end") {
+      const { thread, stamp } = params as FindCalls["thread_end"]["params"];
+      const { agent, helpers } = lists.runs(thread);
+      if (!agent || !stamp.startsWith(thread)) return { error: "Something else runs there by now. Look again. Nothing was ended.", code: "changed" };
+      for (const r of [...helpers, agent]) lists.ends(r.thread);
+      return { ended: helpers.length + 1 };
     }
     if (method === "thread_delete") {
       const { thread, stamp } = params as FindCalls["thread_delete"]["params"];

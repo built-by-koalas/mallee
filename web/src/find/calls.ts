@@ -9,10 +9,17 @@ export type Shelf = "older" | "archived" | "hidden";
 export type Mark = { pinned: boolean } | { muted: boolean } | { hidden: boolean } | /** stops nobody, as in the terminal */ { archived: boolean };
 
 export interface Ends {
+  /** missing: none runs */
+  agent?: { name: AgentName; does: "works" | "asks" | "rests" };
+  /** what it started and what those started, all that run */
+  helpers: { name: string; agent: AgentName; works: boolean }[];
+  /** words may stand in the agent's OWN box: they are lost with it. Also where that box can't be read */
+  own_box?: true;
   /** messages kept for it that nobody was told, and whether words stand in its box here. Both stay kept, and nobody hears them */
   waiting: number;
   draft?: true;
-  /** a sentence: why not */
+  /** what may be done now; a sentence: why not */
+  end: true | string;
   delete: true | string;
   stamp: string;
 }
@@ -27,6 +34,8 @@ export interface FindCalls {
   mark: { params: { thread: ThreadId } & Mark; result: true };
   /** Only a look: what runs in it, and what may be done with it now */
   thread_ends: { params: { thread: ThreadId }; result: Ends };
+  /** With a key. Ends its agent and all that it started; every checkout stays. `ended`: how many. `stamp`: as below. `maybe`: a part of them may still run */
+  thread_end: { params: { thread: ThreadId; stamp: string }; result: { ended: number } };
   /** With a key. Its file goes into mallee's own bin; `kept`: where it lies there. `stamp`: of the look that was shown. Something else by now: `changed`, and nothing was done */
   thread_delete: { params: { thread: ThreadId; stamp: string }; result: { kept: string } };
 }

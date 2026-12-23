@@ -8,7 +8,7 @@ import { resolveOs } from "../start/logic.ts";
 import { Tell } from "../tells/Tell.tsx";
 import type { Row, ThreadId } from "../wire.ts";
 import type { FindAsk, Mark } from "./calls.ts";
-import { Delete } from "./Delete.tsx";
+import { Delete, End } from "./Delete.tsx";
 import { Find } from "./Find.tsx";
 import { Keys } from "./Keys.tsx";
 import { heard, itemsOf, markOf, nextWaits, type Act } from "./menu.ts";
@@ -34,7 +34,7 @@ const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
 
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
 export function Day({ ask, rows, host, open, switches, up, go, children }: { ask: FindAsk; rows: readonly Row[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
-  const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; deletes?: true }>();
+  const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; asks?: "end" | "delete" }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
   const [note, setNote] = useState<{ says: string; undo?: () => void }>();
   const [letters, setLetters] = useState(lettersOn);
@@ -52,7 +52,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     });
   };
   const act = (what: Act, row: Row, at: Element): void => {
-    if (what === "delete") return setOver({ row, at, deletes: true });
+    if (what === "delete" || what === "end") return setOver({ row, at, asks: what });
     close();
     if (what === "rename") setRenames({ thread: row.thread, where: at.closest(".side") ? "list" : "top" });
     else mark(row, markOf(what, row), what === "hide" ? { hidden: false } : what === "archive" ? { archived: false } : undefined);
@@ -94,6 +94,11 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     return () => removeEventListener("keydown", key, true);
   }, []);
 
+  /** One that was asked about is done. Another question can stand there by now. */
+  const done = (row: Row, says: string): void => {
+    setOver((is) => (typeof is === "object" && is.row.thread === row.thread ? undefined : is));
+    setNote({ says });
+  };
   const keeping: Keeping = {
     mac: mac === "mac", host, renames,
     find: () => setOver("find"),
@@ -112,22 +117,31 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
       {over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
       {over === "tell" && <Tell onClose={close} />}
       {over === "keys" && <Keys mac={mac === "mac"} switches={switches} letters={letters} onLetters={(on) => { keepLetters(on); setLetters(on); }} onClose={close} />}
-      {typeof over === "object" && over.deletes && (
+      {typeof over === "object" && over.asks === "delete" && (
         <Delete
           key={`delete ${over.row.thread}`}
           row={over.row}
           ask={ask}
           onArchive={() => act("archive", over.row, over.at)}
-          onDeleted={(kept) => {
-            setOver((is) => (typeof is === "object" && is.row.thread === over.row.thread ? undefined : is));
-            setNote({ says: `“${nameOf(over.row)}” is deleted. Its file is in ${kept}` });
+          onDone={({ kept }) => {
+            done(over.row, `“${nameOf(over.row)}” is deleted. Its file is in ${kept}`);
             if (now.current === over.row.thread) go({ at: "list" });
           }}
           onLate={(says) => setNote({ says })}
           onClose={close}
         />
       )}
-      {typeof over === "object" && !over.deletes && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
+      {typeof over === "object" && over.asks === "end" && (
+        <End
+          key={`end ${over.row.thread}`}
+          row={over.row}
+          ask={ask}
+          onDone={({ ended }) => done(over.row, `${over.row.agent} has ended in “${nameOf(over.row)}”${ended === 1 ? "" : ended === 2 ? ", with its helper" : `, with its ${ended - 1} helpers`}.`)}
+          onLate={(says) => setNote({ says })}
+          onClose={close}
+        />
+      )}
+      {typeof over === "object" && !over.asks && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
       <div class="day-note" role="status">
         {note && <><span>{note.says}</span>{note.undo && <button type="button" class="link" onClick={note.undo}>Undo</button>}<button type="button" class="tic" aria-label="Close" onClick={() => setNote(undefined)}><Icon of="close" /></button></>}
       </div>
