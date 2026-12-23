@@ -3,17 +3,31 @@
 
 use super::count::{folder, kept};
 use super::{DAY, Limit};
+use crate::clock;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// A window: its name, percent, end, whether reached, and the models it holds for.
 type Window = (String, Option<f64>, Option<i64>, bool, Vec<String>);
 
-/// One agent's last answer. No account, no path, and none of its words.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+/// Why an asking brought nothing. mallee's own words, never the agent's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Failed { NotInstalled, NoAnswer, Unreadable }
+
+impl Failed {
+    fn says(self) -> &'static str {
+        match self { Failed::NotInstalled => "not installed here", Failed::NoAnswer => "didn't answer", Failed::Unreadable => "its answer couldn't be read" }
+    }
+}
+
+/// What one agent told last. No account, no path, and none of its words.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Asked {
-    at: i64,
+    /// when it told these windows; None: it never did
+    at: Option<i64>,
     windows: Vec<Window>,
+    /// the last asking, where that brought no limits
+    failed: Option<(i64, Failed)>,
     /// how many tokens each of its models can hold, where it said that too, and when
     sizes: Vec<(String, u64, i64)>,
 }
@@ -22,30 +36,48 @@ fn file(dir: &Path, agent: &str) -> PathBuf { dir.join(format!("asked-{agent}.js
 
 fn read(dir: &Path, agent: &str) -> Option<Asked> { serde_json::from_slice(&std::fs::read(file(dir, agent)).ok()?).ok() }
 
-/// Keeps what this agent answered now, in place of what it did before. One that didn't answer isn't kept: the last one stands.
-/// So does the size of a model it leaves out: opencode names those loaded in the folder it is asked in.
-pub fn keep_asked(agent: &str, limits: &[Limit], sizes: &[(String, u64)]) -> std::io::Result<()> { keep(&kept(), agent, limits, sizes, super::now()) }
+/// Keeps what this agent answered now, in place of what it did before. What it didn't answer, its limits or its sizes, stands
+/// as it was, with its time. So does the size of a model it leaves out: opencode names those loaded in the folder it is asked in.
+pub fn keep_asked(agent: &str, limits: Result<&[Limit], Failed>, sizes: Option<&[(String, u64)]>) -> std::io::Result<()> { keep(&kept(), agent, limits, sizes, super::now()) }
 
-fn keep(dir: &Path, agent: &str, limits: &[Limit], sizes: &[(String, u64)], now: i64) -> std::io::Result<()> {
-    let windows = limits.iter().map(|l| (l.name.clone(), l.used_percent, l.resets_at, l.reached, l.models.clone())).collect();
-    let mut all: Vec<_> = sizes.iter().filter(|s| s.1 > 0).map(|(model, size)| (model.clone(), *size, now)).collect();
-    let before = read(dir, agent).map(|a| a.sizes).unwrap_or_default();
-    all.extend(before.into_iter().filter(|b| !sizes.iter().any(|s| s.0 == b.0 && s.1 > 0)));
+fn keep(dir: &Path, agent: &str, limits: Result<&[Limit], Failed>, sizes: Option<&[(String, u64)]>, now: i64) -> std::io::Result<()> {
+    let mut a = read(dir, agent).unwrap_or_default();
+    match limits {
+        Ok(limits) => {
+            // (an end that is past already is no end: a clock that is off, or a 0)
+            a.windows = limits.iter().map(|l| (l.name.clone(), l.used_percent, l.resets_at.filter(|at| *at > now), l.reached, l.models.clone())).collect();
+            (a.at, a.failed) = (Some(now), None);
+        }
+        Err(why) => a.failed = Some((now, why)),
+    }
+    for (model, size) in sizes.into_iter().flatten().filter(|s| s.1 > 0) {
+        a.sizes.retain(|s| s.0 != *model);
+        a.sizes.push((model.clone(), *size, now));
+    }
     folder(dir)?;
-    crate::save_cache(&file(dir, agent), &Asked { at: now, windows, sizes: all })
+    crate::save_cache(&file(dir, agent), &a)
 }
 
-/// What it answered last and still holds; None: it wasn't asked, or all of that is over. Empty: it was, and named no limit.
-pub(super) fn asked(agent: &str) -> Option<Vec<Limit>> { holds(&kept(), agent, super::now()) }
+/// What the page shows of an agent that is asked: its limits, why there are none, that the last asking failed; and whether it
+/// ever was asked.
+#[derive(Debug, PartialEq)]
+pub(super) struct Shown { pub limits: Vec<Limit>, pub why: Option<String>, pub failed: Option<String>, pub asked: bool }
 
-fn holds(dir: &Path, agent: &str, now: i64) -> Option<Vec<Limit>> {
+/// None: this agent isn't one that is asked.
+pub(super) fn shown(agent: &str, offset: &impl Fn(i64) -> i64) -> Option<Shown> { show(&kept(), agent, super::now(), offset) }
+
+fn show(dir: &Path, agent: &str, now: i64, offset: &impl Fn(i64) -> i64) -> Option<Shown> {
     let from = match agent { "agy" => "agy's own answer", "grok" => "grok's own answer", "opencode" => "opencode's own answer", _ => return None };
-    let a = read(dir, agent)?;
+    let a = read(dir, agent).unwrap_or_default();
+    let asked = a.at.is_some() || a.failed.is_some();
+    let failed = a.failed.map(|(at, why)| format!("asked {}: {}", clock(at, now, offset), why.says()));
+    let Some(at) = a.at else { return Some(Shown { why: Some(if asked { "not known yet" } else { "not asked yet" }.into()), failed, asked, limits: vec![] }) };
     // (one that names no end, or no limit at all, holds for a day)
-    let still = |end: Option<i64>| now < end.unwrap_or(a.at + DAY);
-    if a.windows.is_empty() { return still(None).then(Vec::new); }
-    let all: Vec<Limit> = a.windows.into_iter().filter(|w| still(w.2)).map(|(name, used_percent, resets_at, reached, models)| Limit { name, used_percent, resets_at, reached, models, account: String::new(), from, as_of: a.at }).collect();
-    (!all.is_empty()).then_some(all)
+    let still = |end: Option<i64>| now < end.unwrap_or(at + DAY);
+    let none = a.windows.is_empty() && still(None);
+    let limits: Vec<Limit> = a.windows.into_iter().filter(|w| still(w.2)).map(|(name, used_percent, resets_at, reached, models)| Limit { name, used_percent, resets_at, reached, models, account: String::new(), from, as_of: at }).collect();
+    let why = limits.is_empty().then(|| if none { "doesn't say".into() } else { format!("asked {}, out of date · ask again", clock(at, now, offset)) });
+    Some(Shown { limits, why, failed, asked })
 }
 
 /// How many tokens this model of the agent's can hold, by its last answer, and when that was. A model's size doesn't run out.
@@ -62,25 +94,42 @@ mod tests {
     const NOW: i64 = 1_796_000_000;
 
     #[test]
-    fn an_answer_is_kept_with_its_time_and_ends_with_its_limits() {
+    fn an_answer_is_kept_with_its_time_and_what_did_not_come_leaves_it() {
         let dir = std::env::temp_dir().join(format!("mallee-asked-{}", std::process::id()));
         let l = |name: &str, used, resets_at| Limit { name: name.into(), used_percent: used, resets_at, reached: used == Some(100.0), models: vec![], account: "bakery".into(), from: "", as_of: 0 };
-        let said = |agent: &str, now| holds(&dir, agent, now).map(|all| all.into_iter().map(|l| (l.name, l.used_percent, l.as_of)).collect::<Vec<_>>());
-        assert_eq!(said("agy", NOW), None, "not asked yet");
-        keep(&dir, "agy", &[l("5 hours", Some(100.0), Some(NOW + 60)), l("week", Some(40.0), None)], &[], NOW).unwrap();
-        keep(&dir, "grok", &[], &[], NOW).unwrap();
-        assert_eq!(said("agy", NOW + 59), Some(vec![("5 hours".into(), Some(100.0), NOW), ("week".into(), Some(40.0), NOW)]));
-        // each until its own end, and never 0 after it
-        assert_eq!(said("agy", NOW + 60), Some(vec![("week".into(), Some(40.0), NOW)]));
-        assert_eq!((said("agy", NOW + DAY), said("grok", NOW + 1), said("grok", NOW + DAY)), (None, Some(vec![]), None));
-        // an answer of another day takes the place of the whole one before; a size doesn't run out, and only the same model has it
-        keep(&dir, "opencode", &[l("week", Some(7.0), Some(NOW + 9))], &[("shop/sol".into(), 200_000), ("shop/old".into(), 0)], NOW).unwrap();
-        assert_eq!(size(&dir, "opencode", "shop/sol"), Some((200_000, NOW)));
-        assert_eq!((size(&dir, "opencode", "sol"), size(&dir, "opencode", "shop/old"), size(&dir, "agy", "shop/sol")), (None, None, None));
-        // asked again: a new size takes the old one's place, one left out stays with its own time
-        keep(&dir, "opencode", &[], &[("shop/luna".into(), 100_000)], NOW + 5).unwrap();
-        keep(&dir, "opencode", &[], &[("shop/luna".into(), 120_000), ("shop/sol".into(), 0)], NOW + 7).unwrap();
-        assert_eq!((size(&dir, "opencode", "shop/sol"), size(&dir, "opencode", "shop/luna")), (Some((200_000, NOW)), Some((120_000, NOW + 7))));
+        let utc = |_: i64| 0;
+        let at = |then: i64, now: i64| clock(then, now, utc);
+        let show = |agent: &str, now| { let s = show(&dir, agent, now, &utc).unwrap(); (s.limits.into_iter().map(|l| (l.name, l.used_percent, l.as_of)).collect::<Vec<_>>(), s.why, s.failed) };
+        let why = |w: &str| Some(w.to_string());
+        assert_eq!(show("agy", NOW), (vec![], why("not asked yet"), None));
+        assert!(super::show(&dir, "claude", NOW, &utc).is_none());
+
+        keep(&dir, "agy", Ok(&[l("5 hours", Some(100.0), Some(NOW + 60)), l("week", Some(40.0), Some(0))]), None, NOW).unwrap();
+        keep(&dir, "grok", Ok(&[]), None, NOW).unwrap();
+        let both = vec![("5 hours".to_string(), Some(100.0), NOW), ("week".to_string(), Some(40.0), NOW)];
+        assert_eq!(show("agy", NOW + 59), (both.clone(), None, None));
+        // asked again and failed: said, and what was known stays with its own time
+        keep(&dir, "agy", Err(Failed::NoAnswer), None, NOW + 30).unwrap();
+        assert_eq!(show("agy", NOW + 59), (both, None, Some(format!("asked {}: didn't answer", at(NOW + 30, NOW + 59)))));
+        // each until its own end, one without an end for a day; then its time is told, with the day, and not that nobody asked
+        assert_eq!(show("agy", NOW + 60).0, [("week".to_string(), Some(40.0), NOW)]);
+        assert_eq!((show("grok", NOW + 1).1, show("grok", NOW + DAY).1), (why("doesn't say"), Some(format!("asked {}, out of date · ask again", at(NOW, NOW + DAY)))));
+        assert_eq!(show("agy", NOW + DAY).1, Some(format!("asked {}, out of date · ask again", at(NOW, NOW + DAY))));
+        assert!(at(NOW, NOW).len() == 5 && at(NOW, NOW + DAY).len() > 5, "{}", at(NOW, NOW + DAY));
+        // an answer ends the failure; one that never came is not "not asked yet"
+        keep(&dir, "agy", Ok(&[]), None, NOW + 90).unwrap();
+        assert_eq!(show("agy", NOW + 91), (vec![], why("doesn't say"), None));
+        keep(&dir, "opencode", Err(Failed::NotInstalled), None, NOW).unwrap();
+        assert_eq!(show("opencode", NOW), (vec![], why("not known yet"), Some(format!("asked {}: not installed here", at(NOW, NOW)))));
+
+        // limits and sizes come by two askings, and each fails alone
+        let sizes = |all: &[(&str, u64)]| all.iter().map(|(m, n)| (m.to_string(), *n)).collect::<Vec<_>>();
+        keep(&dir, "opencode", Ok(&[l("week", Some(7.0), Some(NOW + 99))]), Some(&sizes(&[("shop/sol", 200_000), ("shop/old", 0)])), NOW).unwrap();
+        keep(&dir, "opencode", Ok(&[l("week", Some(8.0), Some(NOW + 99))]), None, NOW + 5).unwrap();
+        keep(&dir, "opencode", Err(Failed::Unreadable), Some(&sizes(&[("shop/luna", 120_000), ("shop/sol", 0)])), NOW + 7).unwrap();
+        assert_eq!(show("opencode", NOW + 8).0, [("week".to_string(), Some(8.0), NOW + 5)]);
+        assert_eq!(["shop/sol", "shop/luna", "shop/old", "sol"].map(|m| size(&dir, "opencode", m)), [Some((200_000, NOW)), Some((120_000, NOW + 7)), None, None]);
+        assert_eq!(size(&dir, "agy", "shop/sol"), None);
         let text = std::fs::read_to_string(file(&dir, "agy")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!text.contains("bakery"), "{text}");

@@ -4,8 +4,8 @@
 mod asked;
 mod count;
 mod prices;
-pub use asked::{keep_asked, size_asked};
-pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, Used, Why, answer, counting, so_far};
+pub use asked::{Failed, keep_asked, size_asked};
+pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, Used, answer, counting, so_far};
 
 use crate::{Value, homes, rfc3339, seconds};
 use serde::{Deserialize, Serialize, Serializer};

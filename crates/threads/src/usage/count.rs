@@ -71,22 +71,12 @@ pub struct Agent {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plans: Vec<super::Plan>,
     pub limits: Vec<Limit>,
-    /// why none is known, where none is
+    /// why none is known, where none is, ready to show; that is never 0
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub limits_why: Option<Why>,
-}
-
-/// Why something isn't known, which is never 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub enum Why {
-    /// only its own program knows, and that is asked on a key press alone
-    #[serde(rename = "not asked yet")]
-    NotAsked,
-    /// it says so with a reply, or when one is reached
-    #[serde(rename = "not known yet")]
-    NotYet,
-    #[serde(rename = "doesn't say")]
-    Never,
+    pub limits_why: Option<String>,
+    /// that it was asked last and didn't tell, and when, ready to show: beside its limits, which are from before then
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_failed: Option<String>,
 }
 
 /// What was used by one agent, project, model, day or thread: only what the rows are by is named.
@@ -313,16 +303,15 @@ fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64
     let there: HashSet<&str> = files.values().map(|f| f.agent.as_str()).collect();
     let agents = crate::AGENTS.iter().filter_map(|a| {
         let mut limits = limits(a);
-        // (these are only shown: `limits` is what refuses)
-        let asked = super::asked::asked(a);
-        if limits.is_empty() && asked.is_none() && !there.contains(a) { return None; }
-        let why = match *a {
-            "claude" | "codex" => Why::NotYet,
-            "agy" | "grok" | "opencode" if asked.is_none() => Why::NotAsked,
-            _ => Why::Never,
+        // (what was asked is only shown: `limits` is what refuses)
+        let asked = super::asked::shown(a, offset);
+        if limits.is_empty() && !asked.as_ref().is_some_and(|s| s.asked) && !there.contains(a) { return None; }
+        let (why, ask_failed) = match asked {
+            Some(s) => { limits.extend(s.limits); (s.why, s.failed) }
+            // (they say it with a reply, or when one is reached; pi says none)
+            None => (limits.is_empty().then(|| if *a == "pi" { "doesn't say" } else { "not known yet" }.into()), None),
         };
-        limits.extend(asked.into_iter().flatten());
-        Some(Agent { name: a.to_string(), plans: super::plans(a), limits_why: limits.is_empty().then_some(why), limits })
+        Some(Agent { name: a.to_string(), plans: super::plans(a), limits_why: why, ask_failed, limits })
     }).collect();
     let not_counted = ended(&kept()).into_iter().flat_map(|e| e.2).map(|(machine, n)| {
         NotCounted { machine, why: if n == 1 { "one of its files can't be read".into() } else { format!("{n} of its files can't be read") } }

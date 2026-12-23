@@ -482,29 +482,32 @@ pub fn sub_turns(id: &str) -> Vec<Turn> {
 /// opencode's answers to `opencode api GET /api/experimental/usage/limits` and `… GET /api/model`, asked at `now` (seconds since
 /// 1970): the limits of its Go plan, and how many tokens each model it has loaded holds, by "maker/model" as in `Usage`. The
 /// first asks opencode's own server with the person's sign-in: only on their key press. Without Go, or not signed in, no limits;
-/// what can't be read is left out. Null for an answer that didn't come.
+/// what can't be read is left out. Null for an answer that didn't come: None, as for one that isn't of this shape.
 // ponytail: a workspace's monthly budgets in dollars are passed over; they hold for some models or people only
-pub fn told(limits: &Value, models: &Value, now: i64) -> (Vec<Limit>, Vec<(String, u64)>) {
-    let go = &limits["data"]["go"];
-    let limits = [("rolling", "5 hours"), ("weekly", "week"), ("monthly", "month")].into_iter().filter_map(|(key, name)| {
-        let of = &go[key];
+pub fn told(limits: &Value, models: &Value, now: i64) -> (Option<Vec<Limit>>, Option<Vec<(String, u64)>>) {
+    let limits = limits.get("data").map(|data| [("rolling", "5 hours"), ("weekly", "week"), ("monthly", "month")].into_iter().filter_map(|(key, name)| {
+        let of = &data["go"][key];
+        let reached = of["limited"].as_bool()?;
+        let used_percent = of["percent"].as_f64().filter(|p| (0.0..=100.0).contains(p));
+        // (reached is told without its number too)
+        if used_percent.is_none() && !reached { return None; }
         Some(Limit {
             name: name.into(),
-            used_percent: Some(of["percent"].as_f64().filter(|p| (0.0..=100.0).contains(p))?),
+            used_percent,
             // (to the whole second after it: before, it isn't over)
             resets_at: Some(of["resetsAt"].as_f64().filter(|at| *at > 0.0).map(|at| (at / 1000.0).ceil() as i64)?),
-            reached: of["limited"].as_bool()?,
+            reached,
             // opencode goes on with every other maker's models
             models: vec!["opencode-go/".into()],
             account: String::new(),
             from: "opencode's own answer",
             as_of: now,
         })
-    }).collect();
-    let sizes = models["data"].as_array().into_iter().flatten().filter_map(|m| {
+    }).collect());
+    let sizes = models["data"].as_array().map(|all| all.iter().filter_map(|m| {
         let size = m["limit"]["context"].as_u64().filter(|n| *n > 0)?;
         Some((format!("{}/{}", m["providerID"].as_str()?, m["id"].as_str()?), size))
-    }).collect();
+    }).collect());
     (limits, sizes)
 }
 
@@ -634,17 +637,23 @@ mod tests {
         let models = answer(json!([model("opencode-go", "sol", 400_000), model("openai", "sol", 272_000), model("local", "unsaid", 0), {"id": "half"}]));
 
         let (limits, sizes) = told(&go(of(42.0, false, 60)), &models, NOW);
+        let (limits, sizes) = (limits.unwrap(), sizes.unwrap());
         assert_eq!(limits.iter().map(|l| (l.name.as_str(), l.used_percent, l.resets_at, l.reached, l.as_of)).collect::<Vec<_>>(),
             [("5 hours", Some(42.0), Some(NOW + 60), false, NOW), ("week", Some(18.5), Some(NOW + 90), false, NOW), ("month", Some(100.0), Some(NOW + 900), true, NOW)]);
         assert!(limits.iter().all(|l| l.models == ["opencode-go/"]), "never one of all its makers");
         assert_eq!(sizes, [("opencode-go/sol".to_string(), 400_000), ("openai/sol".to_string(), 272_000)]);
         // one window that can't be read takes no other with it
-        assert_eq!(told(&go(json!({"percent": "42"})), &models, NOW).0.len(), 2);
-        // not signed in; signed in without Go; no answer: nothing known, and the sizes all the same
-        for none in [answer(Value::Null), answer(json!({"workspace": {"id": "wrk_shop"}, "budgets": []})), Value::Null] {
-            assert_eq!(told(&none, &models, NOW), (vec![], sizes.clone()), "{none}");
+        assert_eq!(told(&go(json!({"percent": "42"})), &models, NOW).0.unwrap().len(), 2);
+        // reached is shown also without a number that can be one
+        let l = told(&go(json!({"percent": 104, "limited": true, "resetsAt": NOW * 1000})), &models, NOW).0.unwrap();
+        assert_eq!((l.len(), l[0].reached, l[0].used_percent), (3, true, None));
+        // not signed in; signed in without Go: it answered, and has no limits. The sizes all the same
+        for none in [answer(Value::Null), answer(json!({"workspace": {"id": "wrk_shop"}, "budgets": []}))] {
+            assert_eq!(told(&none, &models, NOW), (Some(vec![]), Some(sizes.clone())), "{none}");
         }
-        assert_eq!(told(&go(of(42.0, false, 60)), &Value::Null, NOW), (limits, vec![]));
+        // no answer, or one of another shape, is not "no limits"; each by itself
+        assert_eq!(told(&go(of(42.0, false, 60)), &Value::Null, NOW), (Some(limits), None));
+        for not in [Value::Null, json!({"error": "shop"})] { assert_eq!(told(&not, &models, NOW), (None, Some(sizes.clone())), "{not}"); }
     }
 
     #[test]
