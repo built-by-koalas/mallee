@@ -165,7 +165,7 @@ pub enum Hit {
     Effort(usize),
     Search,
     /// a row of the switch panel under its choices, or the choices taken
-    RibbonRow(usize),
+    RibbonRow(Row),
     /// an answer to what the agent asks
     Answer(u64),
     QuestionBody,
@@ -212,6 +212,11 @@ pub enum Overlay {
     /// ⌃⌥| (right, true) or ⌃⌥- (down): what a new pane of tmux's or Herdr's beside mallee holds
     Split(bool),
 }
+
+/// A row of the switch panel: a choice, or what can be done with the conversation, by its name. Those come and go while the
+/// panel is open, and a key or a click means the one that was seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row { Agent, Model, Effort, Does(&'static str) }
 
 /// The agent's terminal in a tmux pane beside mallee; its own screen where there is no tmux.
 const SPLIT_TERMINAL: &str = "Agent terminal in a split";
@@ -892,8 +897,7 @@ struct App {
     links: Option<Vec<(String, view::Link)>>,
     /// the ribbon's agent and model in hand
     ribbon: (usize, usize),
-    /// its row in hand: agent, model, effort, then what can be done with the conversation (`ribbon_does`)
-    ribbon_row: usize,
+    ribbon_row: Row,
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
     mode_pick: usize,
@@ -1148,7 +1152,7 @@ impl App {
             popup_choices: Vec::new(),
             links: None,
             ribbon: (0, 0),
-            ribbon_row: 1,
+            ribbon_row: Row::Model,
             ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
@@ -1560,9 +1564,14 @@ impl App {
         let s = &self.session;
         if s.home() { return vec![]; }
         let (works, now) = (s.working(), &s.agent);
+        // (a command is a message: it would go with the one on its way, or be the one another agent takes over with)
+        let not_now = if s.state.asks.is_some() { Some("answer the question first".to_string()) }
+            else if s.hand_next.is_some() { Some(format!("{now} starts with your next message")) }
+            else if s.sending() { Some("after your message".into()) }
+            else { None };
         let mut rows = if works { vec![("Stop", "esc", None)] } else { vec![] };
-        if slash::builtins(now).iter().any(|(n, _)| *n == "compact") { rows.push(("Compact", "", works.then(|| format!("when {now} is done")))); }
-        rows.push(("New conversation", "", works.then(|| format!("stop {now} first"))));
+        if slash::builtins(now).iter().any(|(n, _)| *n == "compact") { rows.push(("Compact", "", not_now.clone().or(works.then(|| format!("when {now} is done"))))); }
+        rows.push(("New conversation", "", not_now.or(works.then(|| format!("stop {now} first")))));
         rows.push(("Fork to a helper", "ctrl-f", None));
         rows.push(("Review changes", "ctrl-r", None));
         rows.push(("Commands and skills", "/", None));
@@ -1571,8 +1580,9 @@ impl App {
 
     /// ↑↓: the row before or after; one with nothing to choose is passed by.
     fn ribbon_step(&mut self, down: bool) {
-        let none = self.ribbon_efforts().is_empty();
-        let rows: Vec<usize> = (0..3 + self.ribbon_does().len()).filter(|r| *r != 2 || !none).collect();
+        let mut rows = vec![Row::Agent, Row::Model];
+        if !self.ribbon_efforts().is_empty() { rows.push(Row::Effort); }
+        rows.extend(self.ribbon_does().into_iter().map(|(what, ..)| Row::Does(what)));
         let at = rows.iter().position(|r| *r == self.ribbon_row).unwrap_or(1);
         self.ribbon_row = rows[if down { (at + 1).min(rows.len() - 1) } else { at.saturating_sub(1) }];
     }
@@ -1580,19 +1590,19 @@ impl App {
     /// ←→: the choice before or after in the row in hand.
     fn ribbon_turn(&mut self, right: bool) {
         match self.ribbon_row {
-            0 => {
+            Row::Agent => {
                 let n = self.ribbon_agents().len().max(1);
                 self.ribbon_agent((self.ribbon.0 + if right { 1 } else { n - 1 }) % n);
             }
-            1 => self.ribbon_family(right),
-            2 => {
+            Row::Model => self.ribbon_family(right),
+            Row::Effort => {
                 let last = self.ribbon_efforts().len().saturating_sub(1);
                 self.take_effort(match self.ribbon_effort_at() {
                     Some(at) => if right { (at + 1).min(last) } else { at.saturating_sub(1) },
                     None => if right { 0 } else { last },
                 });
             }
-            _ => {}
+            Row::Does(_) => {}
         }
     }
 
@@ -2318,7 +2328,7 @@ impl App {
         let agents = self.ribbon_agents();
         let ai = agents.iter().position(|a| *a == self.session.agent).unwrap_or(0);
         let mi = view::current_model(&self.session.models_of(&agents[ai]), &self.session.model).unwrap_or(0);
-        (self.ribbon, self.ribbon_row, self.ribbon_effort) = ((ai, mi), 1, None);
+        (self.ribbon, self.ribbon_row, self.ribbon_effort) = ((ai, mi), Row::Model, None);
         self.open_filter(Overlay::Ribbon);
     }
 
@@ -6337,10 +6347,16 @@ impl App {
                 }
             }
             (Overlay::Ribbon, KeyCode::Up | KeyCode::Down) => self.ribbon_step(key.code == KeyCode::Down),
-            (Overlay::Ribbon, KeyCode::Enter) if self.input.text.is_empty() && self.ribbon_row > 2 => {
-                let Some((what, _, None)) = self.ribbon_does().get(self.ribbon_row - 3).cloned() else { return };
-                self.close_filter();
-                self.ribbon_do(what);
+            (Overlay::Ribbon, KeyCode::Enter) if self.input.text.is_empty() && let Row::Does(what) = self.ribbon_row => {
+                match self.ribbon_does().into_iter().find(|(name, ..)| *name == what) {
+                    Some((_, _, None)) => {
+                        self.close_filter();
+                        self.ribbon_do(what);
+                    }
+                    Some(_) => {}
+                    // the turn ended this moment, and Stop with it: never what stands in its place now
+                    None => self.ribbon_row = Row::Model,
+                }
             }
             (Overlay::Ribbon, KeyCode::Enter) => {
                 // (the line under the models says why)
@@ -6784,11 +6800,11 @@ impl App {
             Some(Hit::Agent(i)) if self.input.text.is_empty() && self.ribbon.0 == i => self.overlay_key(enter),
             Some(Hit::Agent(i)) => {
                 self.input.clear();
-                self.ribbon_row = 0;
+                self.ribbon_row = Row::Agent;
                 self.ribbon_agent(i);
             }
             Some(Hit::Effort(i)) => {
-                self.ribbon_row = 2;
+                self.ribbon_row = Row::Effort;
                 self.take_effort(i);
             }
             Some(Hit::RibbonRow(k)) => {
@@ -6796,7 +6812,7 @@ impl App {
                 self.overlay_key(enter);
             }
             // (one that is in hand, or found by typing: taken)
-            Some(Hit::Model(k)) if self.input.text.is_empty() && self.ribbon.1 != k => (self.ribbon_row, self.ribbon.1) = (1, k),
+            Some(Hit::Model(k)) if self.input.text.is_empty() && self.ribbon.1 != k => (self.ribbon_row, self.ribbon.1) = (Row::Model, k),
             Some(Hit::Search) => if let Some((rect, _)) = target {
                 self.input.field_click(rect.width, m.column - rect.x, true);
             }
@@ -9337,7 +9353,8 @@ mod tests {
             for key in [KeyCode::Down, KeyCode::Right] { app.key(key.into()); }
             assert_eq!((app.ribbon, app.ribbon_effort.is_none()), ((1, 2), true));
             for key in [KeyCode::Up, KeyCode::Right, KeyCode::Down] { app.key(key.into()); }
-            assert_eq!((app.ribbon, app.ribbon_row), ((1, 3), 3), "past the row that isn't there");
+            assert_eq!(app.ribbon, (1, 3));
+            assert!(matches!(app.ribbon_row, super::Row::Does(_)), "past the row that isn't there");
         });
     }
 
@@ -9371,16 +9388,31 @@ mod tests {
             assert!(app.overlay == super::Overlay::Ribbon && app.later.is_none() && app.session.agent == "codex");
             assert_eq!(app.switch_line(), Some(Err("Stop codex first.".into())));
             // rows under it are walked with ↑↓, and one that can't be done now does nothing either
-            while app.ribbon_row < 3 { app.key(KeyCode::Down.into()); }
-            assert_eq!(app.ribbon_does()[0].0, "Stop");
-            app.ribbon_row = 3 + app.ribbon_does().iter().position(|r| r.0 == "New conversation").unwrap();
+            let stop = super::Row::Does("Stop");
+            for _ in 0..3 { if app.ribbon_row != stop { app.key(KeyCode::Down.into()); } }
+            assert_eq!(app.ribbon_row, stop);
+            app.ribbon_row = super::Row::Does("New conversation");
             app.key(KeyCode::Enter.into());
             assert!(app.overlay == super::Overlay::Ribbon);
+            // the turn ends as Stop is pressed: not what stands in its place now
+            app.ribbon_row = stop;
             app.session.busy = false;
-            app.ribbon_row = 1;
             app.key(KeyCode::Enter.into());
-            assert!(app.later.is_some());
+            assert!(app.overlay == super::Overlay::Ribbon && app.session.pending.is_none() && !app.session.sending());
+            assert_eq!(app.ribbon_row, super::Row::Model);
+            app.key(KeyCode::Enter.into());
+            assert!(app.later.take().is_some());
             assert_eq!(app.input.text, "keep this message");
+            // another agent starts with the next message: a command would be that message
+            app.session.hand("claude", None, None);
+            assert!(app.session.hand_next.is_some(), "{}", app.session.note);
+            app.key(ctrl_p);
+            for row in ["Compact", "New conversation"] {
+                assert!(app.ribbon_does().iter().any(|r| r.0 == row && r.2.as_deref() == Some("claude starts with your next message")), "{row}");
+                app.ribbon_row = super::Row::Does(row);
+                app.key(KeyCode::Enter.into());
+                assert!(app.overlay == super::Overlay::Ribbon && app.session.hand_next.is_some() && !app.session.sending(), "{row}");
+            }
         });
     }
 

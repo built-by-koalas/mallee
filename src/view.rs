@@ -2884,7 +2884,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (hints, vec![])
     } else if app.overlay == Overlay::Ribbon {
         let mut hints = vec![key("enter"), word(" choose  "), key("up down"), word(if app.input.text.is_empty() { " row" } else { " model" })];
-        if app.input.text.is_empty() && app.ribbon_row < 3 { hints.extend([word("  "), key("left right"), word(" choice")]); }
+        if app.input.text.is_empty() && !matches!(app.ribbon_row, crate::Row::Does(_)) { hints.extend([word("  "), key("left right"), word(" choice")]); }
         let back = if w >= 48 { vec![key("esc"), word(" back")] } else { vec![key("esc")] };
         (hints, back)
     } else if !menu.is_empty() {
@@ -3251,7 +3251,7 @@ fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
         put(frame, x + 2, y - 1, room, Line::styled(words, style));
         if len > 0 {
             put_right(frame, x, y - 1, w, Line::styled(does, home_key()));
-            hit(app, x + w - len, y - 1, len, 1, Hit::RibbonRow(1));
+            hit(app, x + w - len, y - 1, len, 1, Hit::RibbonRow(crate::Row::Model));
         }
     }
     app.input.draw_field(frame, Rect::new(x, y, w, 1));
@@ -3272,13 +3272,16 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
         (if name.is_empty() { "default".into() } else { name.clone() }, es.iter().any(|(_, i)| Some(*i) == runs), Hit::Model(at))
     }).collect();
     let mut rows = vec![
-        (0, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), *a == session.agent, Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
-        (1, "Model", models, Some(held)),
+        (crate::Row::Agent, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), *a == session.agent, Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
+        (crate::Row::Model, "Model", models, Some(held)),
     ];
     let efforts: Vec<_> = app.ribbon_efforts().into_iter().enumerate()
         .map(|(k, (e, i))| { let now = own && i.map_or(app.ribbon_stays() && e == session.effort, |i| Some(i) == runs); (e, now, Hit::Effort(k)) }).collect();
-    if !efforts.is_empty() { rows.push((2, "Effort", efforts, app.ribbon_effort_at())); }
+    if !efforts.is_empty() { rows.push((crate::Row::Effort, "Effort", efforts, app.ribbon_effort_at())); }
     let does = app.ribbon_does();
+    // (one that is gone: Model is in hand again)
+    let doing = does.iter().position(|(what, ..)| app.ribbon_row == crate::Row::Does(*what));
+    let in_hand = if doing.is_none() && matches!(app.ribbon_row, crate::Row::Does(_)) { crate::Row::Model } else { app.ribbon_row };
     let below = u16::from(says);
     let room = (y.saturating_sub(rows.len() as u16 + below + 2) as usize).min(does.len());
     let gap = u16::from(room > 0);
@@ -3286,18 +3289,18 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
     clear_menu(app, frame, x, top.saturating_sub(1), w, y);
     let mut at = top;
     for (row, name, choices, picked) in rows {
-        let on = app.ribbon_row == row;
+        let on = in_hand == row;
         put(frame, x, at, 10, Line::from(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(name, if on { HOME_TEXT.bold() } else { HOME_META })]));
         choices_row(app, frame, x + 10, at, w.saturating_sub(10), choices, picked, on);
         at += 1;
     }
-    let first = app.ribbon_row.saturating_sub(3).saturating_sub(room.saturating_sub(1)).min(does.len() - room);
+    let first = doing.unwrap_or(0).saturating_sub(room.saturating_sub(1)).min(does.len() - room);
     for (k, (name, key, why)) in does.iter().enumerate().skip(first).take(room) {
-        let (on, row) = (app.ribbon_row == k + 3, at + gap + (k - first) as u16);
+        let (on, row) = (doing == Some(k), at + gap + (k - first) as u16);
         let style = match (why, on) { (Some(_), _) => HOME_META, (_, true) => HOME_TEXT.bold(), _ => HOME_TEXT };
         let right = why.clone().unwrap_or_else(|| if key.is_empty() { String::new() } else { app.keys.shown(key) });
         put(frame, x, row, w, menu_line(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(*name, style)], &right, w, on));
-        hit(app, x, row, w, 1, Hit::RibbonRow(k + 3));
+        hit(app, x, row, w, 1, Hit::RibbonRow(crate::Row::Does(*name)));
     }
 }
 
