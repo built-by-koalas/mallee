@@ -37,7 +37,7 @@ test("what is news, as src/notify.rs has it", () => {
 test("what stands on a locked screen names the thread, never what is asked or said", () => {
   assert.deepEqual(wordsOf(row("a", "asks"), "asks"), { title: "codex asks you something", body: "About a · shop" });
   assert.deepEqual(wordsOf(row("k", "failed", { koala: true, project: "" }), "failed"), { title: "koala ended before it was done", body: "" });
-  for (const of of ["asks", "failed", "done"] as const) assert.doesNotMatch(JSON.stringify(wordsOf(row("a", "asks"), of)), /Secret|rm -r/);
+  for (const kind of ["asks", "failed", "done"] as const) assert.doesNotMatch(JSON.stringify(wordsOf(row("a", "asks"), kind)), /Secret|rm -r/);
 });
 
 test("the first list is no news, what changes then is told once, and goes as it is answered", () => {
