@@ -437,6 +437,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let claim = names::lock()?;
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
+            crate::acts::may_ask(p)?;
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
             remember_board(&p.id, root);
             drop(claim);
