@@ -925,6 +925,7 @@ struct App {
     ribbon_row: Row,
     /// what is found by typing, as drawn, and the row in hand there; None the first
     found_drawn: std::cell::RefCell<Vec<Go>>,
+    panel_shows: std::cell::Cell<view::PanelShows>,
     found_held: std::cell::RefCell<Option<Go>>,
     /// the models with their words and the person's rules, and what each agent starts on with none named, as the panel opened
     catalog: Vec<models::CatalogAgent>,
@@ -1191,6 +1192,7 @@ impl App {
             ribbon: (0, 0),
             ribbon_row: Row::Model,
             found_drawn: Default::default(),
+            panel_shows: Default::default(),
             found_held: Default::default(),
             catalog: vec![],
             unnamed: vec![],
@@ -1697,7 +1699,7 @@ impl App {
     fn ribbon_step(&mut self, down: bool) {
         let mut rows = vec![Row::Agent, Row::Model];
         if !self.ribbon_efforts().is_empty() { rows.push(Row::Effort); }
-        rows.extend(self.ribbon_does().into_iter().map(|(what, ..)| Row::Does(what)));
+        if self.panel_shows.get() == view::PanelShows::All { rows.extend(self.ribbon_does().into_iter().map(|(what, ..)| Row::Does(what))); }
         let at = rows.iter().position(|r| *r == self.ribbon_row).unwrap_or(1);
         self.ribbon_row = rows[if down { (at + 1).min(rows.len() - 1) } else { at.saturating_sub(1) }];
     }
@@ -2585,9 +2587,10 @@ impl App {
         let on = if same && !other { s.model_to_be() } else { &model };
         let back = s.hand_next.as_ref().is_some_and(|h| h.from == agent);
         if (other || !same || effort.is_some() && !on.is_empty()) && !back && let Some(why) = self.model_why(&agent, on) {
-            if self.limit_of(&agent, on) == Some(&why) {
+            // (the limit's own end: one without is held against nothing, see `acts::at_limit`)
+            if self.limit_of(&agent, on) == Some(&why) && let Some((_, ends)) = self.at_limit.get(&(agent.clone(), on.to_string())) {
                 let who = if on.is_empty() || self.limit_of(&agent, "").is_some() { agent } else { format!("{agent}'s {on}") };
-                let when = why.rsplit("goes on ").next().unwrap_or_default();
+                let when = readers::clock(*ends, mallee::session::now(), readers::offset);
                 // ("16:59" today, "Wed 01:00" another day)
                 let at = if when.len() == 5 { "at " } else { "" };
                 return Some(Err(format!("{who} has reached its limit. It goes on {at}{when}.")));
@@ -6421,6 +6424,15 @@ impl App {
 
     /// Keys while the timeline or the ribbon is open.
     fn overlay_key(&mut self, key: KeyEvent) {
+        // only what stands on the screen is reached
+        if self.overlay == Overlay::Ribbon {
+            let away = key.code == KeyCode::Esc || matches!(key.code, KeyCode::Char('p' | 'k')) && key.modifiers.contains(KeyModifiers::CONTROL);
+            match self.panel_shows.get() {
+                view::PanelShows::Nothing if !away => return,
+                view::PanelShows::Choice if matches!(self.ribbon_row, Row::Does(_)) => self.ribbon_row = Row::Model,
+                _ => {}
+            }
+        }
         match (self.overlay, key.code) {
             (Overlay::Modes | Overlay::Places | Overlay::Split(_) | Overlay::Subs | Overlay::NewWorktree, KeyCode::Esc) => self.overlay = Overlay::None,
             (Overlay::Stack, KeyCode::Esc) if !self.stack_pr.is_empty() => {

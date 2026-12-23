@@ -3246,23 +3246,30 @@ pub fn families(models: &[String]) -> Vec<(String, Vec<(String, usize)>)> {
     out
 }
 
+/// How much of the panel the window had room for as it was drawn last: nothing, no row of what can be done, or all of it.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum PanelShows { Nothing, Choice, #[default] All }
+
+pub const PANEL_LOW: &str = "The window is too small for this. Esc goes back.";
+
 /// The panel's place: the row its frame begins on, how many rows it has inside, and the person's own words under it.
 struct PanelAt { top: u16, inner: u16, words: Vec<String> }
 
 /// `base`: the last row of the message box. Every row inside is counted whether it says something now or not: nothing moves
-/// under a press.
+/// as the choice does.
 fn panel_at(app: &App, base: u16, w: u16, height: u16) -> PanelAt {
     let draft = app.picker_draft.as_ref().filter(|d| !d.text.trim().is_empty());
     let all = draft.map_or_else(Vec::new, |d| d.rows_at(w.saturating_sub(GUTTER as u16 + 2).max(1) as usize).0);
     let (some, shown) = (all.len(), if height >= 30 { 4 } else { 1 });
     let mut words: Vec<String> = all.into_iter().take(shown).map(|(_, row)| row).collect();
     if some > shown && let Some(last) = words.last_mut() { *last = format!("{} …", last.trim_end()); }
-    // (the tab line stays, where there is height for it)
-    let head = if height >= 12 { grid::RULE + 1 } else { 0 };
     let does = app.ribbon_does().len() as u16;
     let rows = 8 + does + u16::from(does > 0);
     let under = (words.len() as u16).max(1);
-    let inner = if app.input.text.is_empty() { rows } else { rows.max(14) }.min((base + 1).saturating_sub(under + head + 2));
+    // (the tab line stays, where a row of what can be done is in sight all the same)
+    let room = (base + 1).saturating_sub(under + 2);
+    let head = if room >= 8 + grid::RULE + 1 { grid::RULE + 1 } else { 0 };
+    let inner = if app.input.text.is_empty() { rows } else { rows.max(14) }.min(room - head);
     PanelAt { top: (base + 1).saturating_sub(under + inner + 2), inner, words }
 }
 
@@ -3272,10 +3279,12 @@ fn panel_at(app: &App, base: u16, w: u16, height: u16) -> PanelAt {
 fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     let PanelAt { top, inner, words } = panel_at(app, base, w, frame.area().height);
     let (x, w) = (x + 1, w.saturating_sub(2));
-    // too low for a frame: the search field alone
-    if inner < 5 || w < 12 {
+    // (and the keys reach no more than what stands there)
+    app.panel_shows.set(if inner < 5 || w < 12 { PanelShows::Nothing } else if inner < 8 { PanelShows::Choice } else { PanelShows::All });
+    if app.panel_shows.get() == PanelShows::Nothing {
         clear_menu(app, frame, x, base.saturating_sub(1), w, base + 1);
-        search_field(app, frame, x, base, w);
+        put(frame, x, base, w, Line::styled(PANEL_LOW, Style::new().fg(Color::Yellow)));
+        hit(app, x, base, w, 1, Hit::Back);
         return base;
     }
     clear_menu(app, frame, x, top, w, base + 1);
@@ -3307,7 +3316,7 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     if !app.input.text.is_empty() {
         let from = first + 1 + u16::from(inner >= 14);
         find(app, frame, Rect::new(x, from, w, last - from), matches!(says, Some(Err(_))));
-        says_line(app, frame, x, last, w, says);
+        says_line(app, frame, x, last, w, says, true);
         return top;
     }
     let does = app.ribbon_does();
@@ -3317,7 +3326,8 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     let at = first + 1 + u16::from(spare > 0);
     choose(app, frame, x, at, w, about > 0, matches!(says, Some(Err(_))));
     let at = at + 3 + about + u16::from(spare > 1);
-    says_line(app, frame, x, at, w, says);
+    // (with something to do in hand, Enter does that)
+    says_line(app, frame, x, at, w, says, room == 0 || !does.iter().any(|(what, ..)| app.ribbon_row == crate::Row::Does(*what)));
     if room == 0 { return top; }
     put(frame, left + 1, at + 1, outer.width.saturating_sub(2), Line::styled("─".repeat(outer.width.saturating_sub(2) as usize), Style::new().fg(Color::Indexed(240))));
     let doing = does.iter().position(|(what, ..)| app.ribbon_row == crate::Row::Does(*what));
@@ -3351,9 +3361,9 @@ fn search_field(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
 }
 
 /// What Enter does with the choice in hand, or why it does nothing.
-fn says_line(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: Option<Result<String, String>>) {
+fn says_line(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: Option<Result<String, String>>, enter: bool) {
     let Some(says) = says else { return };
-    let (says, style, does) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow), String::new()), |says| (says, HOME_TEXT, app.keys.hint("enter", "switch")));
+    let (says, style, does) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow), String::new()), |says| (says, HOME_TEXT, if enter { app.keys.hint("enter", "switch") } else { String::new() }));
     let len = (shown(&does) as u16).min(w);
     let room = w.saturating_sub(len + 3);
     // (its first sentence where both don't fit)
@@ -3389,7 +3399,7 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, about: bool, ref
         .map(|(k, (e, i))| { let now = own && i.map_or(app.ribbon_stays() && e == session.effort, |i| Some(i) == runs); (e, now, i.is_some_and(off), Hit::Effort(k)) }).collect();
     if !efforts.is_empty() { rows.push((crate::Row::Effort, "Effort", efforts, app.ribbon_effort_at())); }
     // (one that is gone: Model is in hand again)
-    let gone = matches!(app.ribbon_row, crate::Row::Does(what) if !app.ribbon_does().iter().any(|(name, ..)| *name == what));
+    let gone = matches!(app.ribbon_row, crate::Row::Does(what) if app.panel_shows.get() != PanelShows::All || !app.ribbon_does().iter().any(|(name, ..)| *name == what));
     let in_hand = if gone { crate::Row::Model } else { app.ribbon_row };
     let mut at = y;
     for (row, name, choices, picked) in rows {

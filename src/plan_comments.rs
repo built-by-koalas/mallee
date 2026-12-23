@@ -2049,10 +2049,14 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         app.ribbon_to("agy", "neon-low");
         assert!(app.switch_line().is_some_and(|l| l.is_ok()));
         // at its limit it can't be chosen until then, and an agent whose every model is can't be either; a rule is said first
-        let says = "limit reached: goes on 16:59";
+        // (the end is said from the time itself, whatever the words beside it are)
+        let says = "limit reached, end not known";
+        let ends = mallee::session::now() + 9000;
+        let clock = mallee::readers::clock(ends, mallee::session::now(), mallee::readers::offset);
+        let limit = format!("claude has reached its limit. It goes on {}{clock}.", if clock.len() == 5 { "at " } else { "" });
         let limits = |all: &[(&str, &str)], ends| Msg::AtLimit(all.iter().map(|(a, m)| ((a.to_string(), m.to_string()), (says.to_string(), ends))).collect());
-        hear(&mut app, &tx, limits(&[("claude", ""), ("claude", "fable"), ("claude", "sonnet")], i64::MAX));
-        for (model, why) in [("sonnet", "claude has reached its limit. It goes on at 16:59."), ("fable", "claude · fable: your rule: never"), ("", "claude has reached its limit. It goes on at 16:59.")] {
+        hear(&mut app, &tx, limits(&[("claude", ""), ("claude", "fable"), ("claude", "sonnet")], ends));
+        for (model, why) in [("sonnet", limit.as_str()), ("fable", "claude · fable: your rule: never"), ("", &limit)] {
             app.ribbon_to("claude", model);
             assert_eq!(app.switch_line(), Some(Err(why.into())));
             // said once
@@ -2083,6 +2087,47 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
             hear(&mut app, &tx, Msg::Refused(0, Some((7, said.into()))));
             app.open_ribbon();
             assert!(app.ribbon_row == row, "{said}");
+        }
+    });
+}
+
+/// In a low window too, the keys reach only what is drawn: the row in hand is always seen, and with no room for the panel
+/// Enter does nothing.
+#[test]
+fn enter_in_a_low_window_reaches_only_what_the_panel_shows() {
+    alone("enter_in_a_low_window_reaches_only_what_the_panel_shows", || {
+        for h in 6..=30 {
+            let (mut app, _tx) = app();
+            app.session.target.lock().unwrap().pane = "no such pane".into();
+            let draw = |app: &mut App| {
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
+                t.draw(|f| view::draw(app, f)).unwrap();
+                let b = t.backend().buffer();
+                (0..h).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>()
+            };
+            let hand = |rows: &[String], name: &str| rows.iter().any(|r| r.contains(&format!("› {name}")));
+            app.open_ribbon();
+            let low = draw(&mut app).iter().any(|r| r.contains(view::PANEL_LOW));
+            assert!(!low || h < 12, "{h}");
+            let was = (app.ribbon, app.session.agent.clone());
+            if low {
+                for key in [KeyCode::Right, KeyCode::Down, KeyCode::Char('c'), KeyCode::Char('o'), KeyCode::Enter] { app.key(key.into()); draw(&mut app); }
+                assert!(app.overlay == crate::Overlay::Ribbon && app.input.text.is_empty() && (app.ribbon, app.session.agent.clone()) == was, "{h}");
+                app.key(KeyCode::Esc.into());
+                assert!(app.overlay == crate::Overlay::None, "{h}");
+                continue;
+            }
+            for _ in 0..10 {
+                app.key(KeyCode::Down.into());
+                let rows = draw(&mut app);
+                let name = match app.ribbon_row { crate::Row::Agent => "Agent", crate::Row::Model => "Model", crate::Row::Effort => "Effort", crate::Row::Does(what) => what };
+                assert!(hand(&rows, name), "{h}, {name}: {rows:#?}");
+            }
+            assert!(h < 24 || matches!(app.ribbon_row, crate::Row::Does(_)), "{h}");
+            for c in "compact".chars() { app.key(KeyCode::Char(c).into()); }
+            let rows = draw(&mut app);
+            let Some(crate::Go::Does(name)) = app.found_row() else { panic!("{h}: {rows:#?}") };
+            assert!(hand(&rows, name), "{h}, {name}: {rows:#?}");
         }
     });
 }
