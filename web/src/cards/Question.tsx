@@ -14,7 +14,7 @@ import { begun, comments, going, keep, linesOf, MOST, onto, renamed, went, type 
 import { Exact } from "./Exact.tsx";
 import { Lines } from "./Lines.tsx";
 import { planFor, type Given } from "./plan.ts";
-import { useSeen } from "./seen.ts";
+import { MOVED, useSeen } from "./seen.ts";
 import { change, draft, listen, moved, settle } from "./drafts.ts";
 import "./question.css";
 
@@ -255,7 +255,7 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
     const repeat = e.detail === 0 && held.current;
     held.current = false;
     const mine = draft(thread);
-    if (repeat || !up || !state.target || version === undefined || !on || !mine || mine.id !== d.id || mine.flies) return;
+    if (!up || !state.target || version === undefined || !on || !mine || mine.id !== d.id || mine.flies || !counts(repeat, false)) return;
     if (line !== undefined && begun(on, line).trim() !== (on.made.find((m) => m.at === line)?.words ?? "")) return setUnsaid(true);
     const key = crypto.randomUUID();
     change(thread, () => flies(mine, key));
@@ -346,10 +346,11 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
         </div>
         {none ? <><Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.held ? "held" : q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} />{inbox?.there}</> : says ? (
           <div class="q-send">
-            <button type="button" key="comments" class="q-comments" aria-disabled={!up || d.flies !== undefined} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
+            <button type="button" key="comments" ref={send} class="q-comments" aria-disabled={!up || d.flies !== undefined} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
               {d.flies ? "Sending…" : goes.length === 1 ? "Send 1 comment" : `Send ${goes.length} comments`}
             </button>
-            <span id="q-hint" role={unsaid ? "alert" : undefined}>{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself."
+            <span id="q-hint" role={unsaid || early ? "alert" : undefined}>{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself."
+              : early ? MOVED
               : unsaid ? "Nothing was sent: a comment is still being written. Press Comment, or put it aside."
               : goes.length >= MOST ? `At most ${MOST} comments go at once.` : <><Exact of={who(q)} /> makes the plan again.<span class="q-wide"> Take your comments out to answer it instead.</span></>}</span>
             {inbox?.there}
@@ -384,7 +385,7 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
 function hint(q: Question, d: Draft, is: { up: boolean; ready: boolean; seen: boolean; early: boolean }): string {
   if (d.flies) return "";
   if (!is.up) return "Not connected. Your choice is kept, and nothing is sent by itself.";
-  if (is.early) return is.seen ? `Nothing was sent: this had just moved or changed. Look, then press again.` : "Nothing was sent. Scroll through the whole question first.";
+  if (is.early) return is.seen ? MOVED : "Nothing was sent. Scroll through the whole question first.";
   if (d.picks.length === 0 && !d.own) return "Nothing picked yet.";
   if (!is.ready) return d.own && d.text.trim() === "" ? "Write your answer first." : "This can’t be sent yet.";
   if (!is.seen) return "Scroll through the whole question first.";

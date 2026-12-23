@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aside, begun, going, linesOf, makes, margin, MOST, onto, room, readDoubts, readKept, takesOut, types, went, type Comments } from "./comments.ts";
+import { answered, aside, begun, doubt, doubted, going, linesOf, makes, margin, MOST, onto, readDoubts, readKept, renamed, room, takesOut, takesUp, types, went, type Comments } from "./comments.ts";
 
 const step = (n: number, line: string) => ({ n, line, text: line.slice(3) });
 const PLAN = "## Beds\n\n1. Dig\n2. Water\n```\n1. Dig\n```\n- By hand\n2. Water";
@@ -61,6 +61,18 @@ test("no more are written than go in one message", () => {
 test("what is kept of a press nobody knows of is read again, and what is none isn't", () => {
   assert.deepEqual([...readDoubts(JSON.stringify([["a", { version: "v1", says: "Nobody knows" }], ["b", { version: 2 }], "c"]))], [["a", { version: "v1", says: "Nobody knows" }]]);
   for (const none of [undefined, "", "{", "{}"]) assert.equal(readDoubts(none).size, 0);
+});
+
+test("what became of a press is known under the name its thread has by then, and the plan isn't offered again at once", () => {
+  doubted("was", { version: "v1", says: "Nobody knows", key: "k" });
+  renamed("was", "is");
+  assert.deepEqual([doubt("was", "v1"), doubt("is", "v1")], [undefined, "Nobody knows"]);
+  assert.equal(answered("another", { went: true }), undefined);
+  assert.equal(answered("k", { went: true }), "is");
+  assert.deepEqual([doubt("is", "v1"), takesUp("is", "v1"), takesUp("is", "v2"), takesUp("was", "v1")], [undefined, true, false, false]);
+  doubted("no", { version: "v1", says: "Nobody knows", key: "n" });
+  answered("n", { went: false });
+  assert.equal(takesUp("no", "v1"), false, "a refusal is offered again");
 });
 
 test("what the browser kept is taken only where it is comments", () => {

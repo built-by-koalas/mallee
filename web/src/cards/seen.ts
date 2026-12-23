@@ -79,12 +79,15 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
     return () => clearTimeout(timer);
   }, [early]);
 
-  /** Whether a press now is one; else it is said why not. `repeat`: by a key that is held. */
-  const counts = (repeat: boolean): boolean => {
+  /** Whether a press now is one; else it is said why not. `repeat`: by a key that is held. `whole`: only once all was seen, as for a
+   *  yes; comments ask only that all stood still. */
+  const counts = (repeat: boolean, whole = true): boolean => {
     look();
-    const does = steady.counts(shown, performance.now(), repeat);
+    const does = whole ? steady.counts(shown, performance.now(), repeat) : steady.still(shown, performance.now(), repeat);
     if (!does) setEarly(true);
     return does;
   };
   return { body, send, seen, early, counts };
 }
+
+export const MOVED = "Nothing was sent: this had just moved or changed. Look, then press again.";

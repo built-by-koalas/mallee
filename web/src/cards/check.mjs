@@ -672,6 +672,7 @@ Object.assign(rules, {
     await line("Add the rows first").click();
     await field.fill("Each row");
     await field.press("Enter");
+    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 2 comments" }).dblclick();
     await p.locator(".q-sent", { hasText: "Each row · Say why it broke" }).waitFor();
     const heard = JSON.parse(await p.evaluate(() => JSON.stringify(window.answers)));
@@ -702,6 +703,7 @@ Object.assign(rules, {
     };
     await says("Add the rows", "All of them");
     await says("Round the total", "Up");
+    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 2 comments" }).click();
     await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
     await p.getByText("This line is gone: “1. Add the rows first”").waitFor();
@@ -722,10 +724,12 @@ Object.assign(rules, {
     await field.press("Enter");
     await p.getByRole("button", { name: "Change: Round the total" }).click();
     await field.fill("Down");
+    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 1 comment" }).click();
     await p.locator("#q-hint", { hasText: "Nothing was sent: a comment is still being written." }).waitFor();
     assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
     await p.getByRole("button", { name: /^Comment/ }).click();
+    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 1 comment" }).click();
     await p.locator(".q-sent", { hasText: "Down" }).waitFor();
   },
@@ -734,6 +738,7 @@ Object.assign(rules, {
     await p.locator("[data-line]").click();
     await p.keyboard.type("All of them");
     await p.keyboard.press("Enter");
+    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 1 comment" }).click();
     await p.locator(".q-noted", { hasText: "Nobody knows whether your answer arrived." }).waitFor();
     await p.locator(".pl-made", { hasText: "All of them" }).waitFor();
@@ -768,6 +773,10 @@ Object.assign(rules, {
     await p.keyboard.type("Up");
     await p.keyboard.press("Enter");
     assert.equal(await p.getByRole("button", { name: "Start the plan" }).count(), 0);
+    // the button has just come: a press meant for something else is none
+    await p.evaluate(() => [...document.querySelectorAll(".q-send button")].at(-1).click());
+    await p.getByText("Nothing was sent: this had just moved or changed.").waitFor();
+    assert.deepEqual(await pressed(p), []);
     await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 1 comment" }).click();
     await p.getByText("Done: On the plan").waitFor();
@@ -801,8 +810,9 @@ Object.assign(rules, {
     await lost.getByText("Nobody knows whether that was done.").waitFor();
     assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
     const before = (await pressed(lost)).length;
-    await lost.getByRole("button", { name: "Look again" }).click();
+    await lost.getByRole("button", { name: "Look again" }).dblclick();
     await lost.getByRole("button", { name: "Start the plan" }).waitFor();
+    assert.equal(await lost.evaluate(() => document.activeElement.id), "plan-rests", "the keyboard is at the plan");
     assert.equal((await pressed(lost)).length, before, "nothing goes by itself");
   },
   async "a long plan at rest starts only once all of it was in view"() {

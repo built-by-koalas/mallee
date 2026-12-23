@@ -126,9 +126,9 @@ export function keep(thread: ThreadId, c: Comments): void {
   save();
 }
 
-/** What was pressed at a plan at rest without a word of what became of it: which version, and what is said. It outlives the box, and
- *  a reload, so that nothing offers the same press once more as if it had never been. */
-export interface Doubt { version: string; says: string }
+/** What was pressed at a plan at rest without a word of what became of it: which version, what is said, and by which press. It outlives
+ *  the box, and a reload, so that nothing offers the same press once more as if it had never been. */
+export interface Doubt { version: string; says: string; key?: string }
 const DOUBTS = "mallee-plan-doubts";
 const isDoubt = (v: unknown): v is Doubt => typeof v === "object" && v !== null && "version" in v && typeof v.version === "string" && "says" in v && typeof v.says === "string";
 export function readDoubts(text: string | undefined): Map<ThreadId, Doubt> {
@@ -148,6 +148,19 @@ export function doubted(thread: ThreadId, its?: Doubt): void {
   session.set(DOUBTS, JSON.stringify([...doubts]));
 }
 
+/** What became of a press, under the name its thread has now: `says` where nobody knows, `went` where it did. */
+export function answered(key: string, of: { says: string } | { went: boolean }): ThreadId | undefined {
+  const [thread, its] = [...doubts].find(([, d]) => d.key === key) ?? [];
+  if (thread === undefined || !its) return undefined;
+  doubted(thread, "says" in of ? { ...its, says: of.says } : undefined);
+  if ("went" in of && of.went) taken.set(thread, { version: its.version, until: Date.now() + TAKES });
+  return thread;
+}
+/** Its agent takes it up: so long the same plan isn't offered again, also to who comes back before that is seen. */
+const TAKES = 4000;
+const taken = new Map<ThreadId, { version: string; until: number }>();
+export const takesUp = (thread: ThreadId, version: string): boolean => { const its = taken.get(thread); return its?.version === version && Date.now() < its.until; };
+
 /** Its agent named the conversation. */
 export function renamed(was: ThreadId, thread: ThreadId): void {
   const its = doubts.get(was);
@@ -155,6 +168,8 @@ export function renamed(was: ThreadId, thread: ThreadId): void {
     doubted(was);
     doubted(thread, its);
   }
+  const up = taken.get(was);
+  if (up && was !== thread) taken.set(thread, up);
   const old = all.get(was);
   if (!old || was === thread) return;
   all.delete(was);
