@@ -210,6 +210,21 @@ mod tests {
                 assert!(!app.question.sending, "{key:?}");
                 app.key(KeyCode::Char('1').into());
                 assert!(app.question.sending, "{key:?} {:?}", app.question.error);
+                // the same words asked again in the same conversation, under the same id (tmux 3.4, no hooks): nothing but the
+                // standstill tells the two apart, whether the new one is taken in before the key or not
+                let asks = Asks { prompt: Some("one".into()), conv: "c1".into(), text: "Which fruit?".into(), options: vec!["Apple".into(), "Pear".into()],
+                    selected: 1, numbered: true, ..Default::default() };
+                for (agent, came) in ["claude", "codex", "grok"].into_iter().flat_map(|a| [(a, false), (a, true)]) {
+                    for (stood, goes) in [(3000, true), (5000, false)] {
+                        let (mut app, tx) = new();
+                        app.session.agent = agent.into();
+                        drawn(&mut app, asks.clone());
+                        app.goes_on(ago(stood));
+                        if came { hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asks.clone()), ..Default::default() })); }
+                        app.key(key.into());
+                        assert_eq!(app.question.sending, goes, "{agent} {came} {stood} {key:?} {:?}", app.question.error);
+                    }
+                }
             }
         });
     }
