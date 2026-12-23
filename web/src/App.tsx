@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Changes } from "./changes/Changes.tsx";
 import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
+import { Glance } from "./inbox/Glance.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
@@ -90,7 +91,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
-            : <Choose world={world} />}
+            : <Choose world={world} now={now} />}
         </main>
         <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
         <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />
@@ -115,11 +116,11 @@ function hears(open: Open, row: Row | undefined): string {
   return early ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
 }
 
-function Choose({ world }: { world: World }) {
+function Choose({ world, now }: { world: World; now: number }) {
   return (
     <>
       <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>
-      {world.threads && world.threads.length > 0 && <Empty title="Choose a thread" />}
+      {world.threads && world.threads.length > 0 && <div class="scroll"><div class="in-col"><Glance threads={world.threads} nowMs={now} host={world.host} /></div></div>}
     </>
   );
 }

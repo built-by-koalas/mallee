@@ -3,12 +3,15 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Field } from "../Composer.tsx";
 import { counts } from "../letters.ts";
 import { Icon } from "../Marks.tsx";
-import { aside, begun, makes, margin, room, takesOut, types, type Comment, type Comments, type Line } from "./comments.ts";
+import { aside, begun, makes, margin, room, takesOut, types, type Comment, type Comments, type Line, spans } from "./comments.ts";
 import { Exact } from "./Exact.tsx";
 import "./lines.css";
 
+const Words = ({ of }: { of: string }) => <>{spans(of).map((s, i) => (s.code ? <code key={i}><Exact of={s.text} /></code> : <Exact key={i} of={s.text} />))}</>;
+
 /** `can`: comments can be written. `at`: the line whose box is open. All of the plan stands there as it was written, not as Markdown: that leaves out where a
  *  link leads, or what stands behind a fence. */
+
 export function Lines({ lines, of, can, at, setAt, change }: { lines: readonly Line[]; of: Comments; can: boolean; at: number | undefined; setAt: (at: number | undefined) => void; change: (to: (was: Comments) => Comments) => void }) {
   const all = useRef<HTMLDivElement>(null);
   // One stop for the Tab key: the arrows go on from there.
@@ -62,7 +65,7 @@ export function Lines({ lines, of, can, at, setAt, change }: { lines: readonly L
       <div class="q-plan" ref={all} role="group" aria-label="The plan">
         {lines.map((l, i) => {
           const [mark, rest] = margin(l.text);
-          const says = <bdo dir="ltr">{mark !== "" && <span class="pl-mark">{mark}</span>}<Exact of={rest} />{"\n"}</bdo>;
+          const says = <bdo dir="ltr">{mark !== "" && <span class="pl-mark">{mark}</span>}{l.fenced ? <Exact of={rest} /> : <Words of={rest} />}{"\n"}</bdo>;
           const kind = `${l.heading ? "pl pl-head" : "pl"}${at === i ? " pl-on" : of.half.some((h) => h.at === i) ? " pl-half" : ""}`;
           const made = of.made.find((c) => c.at === i);
           return (
@@ -79,7 +82,7 @@ export function Lines({ lines, of, can, at, setAt, change }: { lines: readonly L
                   e.stopPropagation();
                   shuts((was) => aside(was, i), i);
                 }}>
-                  <p>On “<Exact of={rest.trim()} />”</p>
+                  <p>On “<Words of={rest.trim()} />”</p>
                   <div class="box">
                     <Field text={begun(of, i)} label="Your comment on this line" hint="" rows={2} focus onType={(words) => change((was) => types(was, i, l.text, words))} onEnter={() => shuts((was) => makes(was, i), i)} />
                     <div class="under">

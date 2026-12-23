@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Row } from "../wire.ts";
-import { groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere } from "./inbox.ts";
+import { glance, groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere } from "./inbox.ts";
 
 const NOW = 1_766_400_000_000;
 const ago = (minutes: number): number => NOW / 1000 - minutes * 60;
@@ -86,4 +86,11 @@ test("after an answer the next question opens that can be answered here, and nev
   assert.equal(nextHere(all, "c", "laptop")?.thread, "a", "round again");
   assert.equal(nextHere([asks("a")], "a", "laptop"), undefined);
   assert.equal(nextHere([asks("b")], "a", "laptop")?.thread, "b", "its row can be gone already");
+});
+
+test("the start page shows three that wait and says how many more, everyone at work, and five that are done", () => {
+  const rows = (state: string, many: number) => Array.from({ length: many }, (_, i) => ({ thread: `${state}${i}`, state, since: i, active: i }) as Row);
+  const its = glance([...rows("asks", 5), ...rows("working", 7), ...rows("unread", 6), ...rows("idle", 2)]);
+  assert.deepEqual([its.waiting.length, its.more, its.working.length, its.unread.length], [3, 2, 7, 5]);
+  assert.equal(its.waiting[0]?.thread, "asks4");
 });

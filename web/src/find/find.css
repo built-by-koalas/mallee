@@ -94,7 +94,8 @@
 
 /* In the list, and at the head of a page. */
 .line .day-dots { position: absolute; z-index: 1; top: 50%; right: 6px; translate: 0 -50%; }
-.line:has(> .day-dots) > .row { padding-right: 34px; }
+/* (the title has the whole width until the dots are shown; a finger's window always shows them, below) */
+@media (min-width: 721px) and (pointer: fine) { .line:has(> .day-dots):is(:hover, :focus-within, :has([aria-current])) > .row { padding-right: 34px; } }
 .line:not(:hover, :focus-within, :has([aria-current])) > .day-dots { opacity: 0; }
 .day-dots .icon { stroke-width: 3; }
 .day-note:empty { display: none; }

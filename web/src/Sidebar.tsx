@@ -3,6 +3,7 @@ import { useState } from "preact/hooks";
 import { holds, list, nameOf, olderOn, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { Dots, FindRow, KeysButton, Named, TellButton } from "./find/Day.tsx";
 import { StopRow } from "./stop/Stop.tsx";
+import { Glance } from "./inbox/Glance.tsx";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
@@ -43,6 +44,8 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             </Go>
             {some && <FindRow />}
             {some && <StopRow />}
+            {/* (a narrow window has no room beside the list: it stands over it) */}
+            {some && route.at === "list" && <div class="gl-narrow"><Glance threads={threads} nowMs={now.getTime()} host={host} /></div>}
             {first && koalas(first.koalas)}
           </div>
         )}
