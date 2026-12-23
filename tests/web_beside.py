@@ -1422,8 +1422,8 @@ def key_after(g):
         said = "choose again" if "Choose again" in foot else "another input" if "Another input" in foot else "nothing said"
         assert got in (b"1", b"12"), (wait, got)
         seen.append(f"{wait} s: {'went' if got == b'12' else 'not taken, ' + said}")
-        # (the terminal sees the next one a moment later than the agent has the key: up to 0.4 s nobody can have read it)
-        if got == b"12" and wait <= .4 or got == b"1" and (wait >= 2 or said != "choose again"): bad.append(seen[-1])
+        # (the terminal sees the next one a moment later than the agent has the key, and takes none for its first 0.7 s)
+        if got == b"12" and wait <= .6 or got == b"1" and (wait >= 2 or said != "choose again"): bad.append(seen[-1])
         pressing.join()
         if got == b"1":
             g.t.keys("2")
