@@ -155,3 +155,6 @@ export function diffRowSign(row: DiffRow): "" | " " | "-" | "+" {
   if (row.kind === "same") return " ";
   return "";
 }
+
+/** Whether a name in the conversation is this file: it can be the whole path or from the root of the folder. */
+export const sameFile = (said: string, file: string): boolean => said === file || said.endsWith(`/${file}`);

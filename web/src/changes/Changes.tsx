@@ -120,6 +120,8 @@ const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Elemen
 export const Changes = memo(function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Element {
   const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
   const [limit, setLimit] = useState(FILES_PAGE);
+  /** the list of files, where it is folded away */
+  const [listed, setListed] = useState(false);
   const inFlight = useRef(false);
   /** Try again was pressed, and hasn't helped yet. */
   const pressed = useRef(false);
@@ -238,6 +240,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
 
   const head = (
     <Top title="Changes" who={title !== "" ? title : undefined} back={{ at: "thread", thread }}>
+      <button type="button" class="b ch-fold" aria-pressed={listed} onClick={() => setListed(!listed)}>Files</button>
       <Go class="ch-close" to={{ at: "thread", thread }}>
         <CloseIcon />
         <span class="ch-close-word">Close</span>
@@ -298,7 +301,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
   return (
     <>
       {head}
-      <div class="ch-split" ref={splitRef}>
+      <div class="ch-split" data-files={listed || undefined} ref={splitRef}>
         <nav class="ch-files" aria-label="Changed files">
           <p class="ch-files-head">
             {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}<Counts added={changes.added} removed={changes.removed} /></>}

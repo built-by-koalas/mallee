@@ -11,7 +11,6 @@
 @media (max-width: 720px) {
   .gl-scroll { flex: none; overflow: visible; }
   .at-home { padding-top: 6px; }
-  .at-home h2 { font-size: 17px; }
 }
 /* (what waits is what calls; the rest is there to be seen) */
 .gl-quiet .in-headline { color: var(--t2); font-weight: 400; }
@@ -19,3 +18,10 @@
 .gl-nav > .row { flex: 1 1 0; justify-content: center; }
 .gl-nav > .row .name { flex: none; }
 .gl-nav > .row kbd { display: none; }
+/* (in the list's own frame its greyed headings are not the start page's) */
+.side .at-home h2 { padding: 0; color: var(--t1); font-size: 22px; line-height: 28px; }
+.side .at-home .in-section h2 { padding-bottom: 6px; color: var(--t3); font-size: 13px; line-height: 18px; }
+@media (max-width: 720px) {
+  .at-home .picks { flex-wrap: nowrap; overflow-x: auto; }
+  .at-home .picks > * { flex: none; width: auto; }
+}

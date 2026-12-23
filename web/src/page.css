@@ -281,3 +281,17 @@ th { font-weight: 600; }
 .own { margin-top: 8px; }
 .own p { margin: 0; }
 .own blockquote { margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; user-select: text; color: var(--t1); }
+/* The thread and what it changed, side by side (a window from 1200 wide). */
+.beside { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.beside-talk { display: flex; flex-direction: column; flex: none; width: 400px; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.beside-talk .column { padding-inline: 20px; }
+.beside-talk .top .nums { display: none; }
+.beside-files { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.mc-leads { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mc-leads:hover { text-decoration: underline; }
+.ch-fold { display: none; }
+@media (max-width: 1499px) {
+  .beside-files .ch-fold { display: inline-flex; margin-left: auto; }
+  .beside-files .ch-split:not([data-files]) { grid-template-columns: minmax(0, 1fr); }
+  .beside-files .ch-split:not([data-files]) .ch-files { display: none; }
+}

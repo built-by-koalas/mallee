@@ -4,6 +4,8 @@ import { Changes } from "./changes/Changes.tsx";
 import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
 import { Glance } from "./inbox/Glance.tsx";
+import { sameFile } from "./changes/changes.ts";
+import { FileLeads } from "./pieces/Cards.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
@@ -55,7 +57,9 @@ export interface Does {
 
 export function App({ world, status, route, projects, listed, came, now, does }: Shown & { does: Does }) {
   const [adds, setAdds] = useState(false);
-  const narrow = useNarrow();
+  const narrow = useMedia("(max-width: 720px)");
+  /** room for the thread and its changes side by side */
+  const wide = useMedia("(min-width: 1200px)");
   if (status.at === "key") {
     const terminal = terminalSteps(resolveOs(world.os));
     return (
@@ -96,6 +100,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         <Sidebar over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
+            : route.at === "changes" && wide ? <Beside talk={<Page {...{ world, now, does, up }} thread={route.thread} />} files={<Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
@@ -126,16 +131,35 @@ function hears(open: Open, row: Row | undefined): string {
   return early ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
 }
 
-/** Whether there is room for one column alone. */
-function useNarrow(): boolean {
-  const [narrow, set] = useState(() => matchMedia("(max-width: 720px)").matches);
+function useMedia(query: string): boolean {
+  const [is, set] = useState(() => matchMedia(query).matches);
   useEffect(() => {
-    const at = matchMedia("(max-width: 720px)");
+    const at = matchMedia(query);
     const to = (): void => set(at.matches);
+    to();
     at.addEventListener("change", to);
     return () => at.removeEventListener("change", to);
-  }, []);
-  return narrow;
+  }, [query]);
+  return is;
+}
+
+/** The thread at the left, what it changed at the right. A file's name in the thread leads to it. */
+function Beside({ talk, files }: { talk: VNode; files: VNode }) {
+  const right = useRef<HTMLDivElement>(null);
+  const to = (said: string): void => {
+    const card = [...right.current?.querySelectorAll<HTMLElement>(".ch-card") ?? []].find((c) => sameFile(said, c.getAttribute("aria-label") ?? ""));
+    card?.scrollIntoView({ block: "start" });
+    card?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+  };
+  return (
+    <div class="beside">
+      {/* (a name in the agent's own words is code) */}
+      <div class="beside-talk" onClick={(e) => { const code = e.target instanceof Element && e.target.closest("code"); if (code) to(code.textContent ?? ""); }}>
+        <FileLeads.Provider value={to}>{talk}</FileLeads.Provider>
+      </div>
+      <div class="beside-files" ref={right}>{files}</div>
+    </div>
+  );
 }
 
 function Page({ world, now, does, thread, up }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean }) {
