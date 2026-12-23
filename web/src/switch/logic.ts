@@ -1,5 +1,5 @@
 // What the panel offers, and what it says before anything is pressed. The server decides again at the press.
-import type { Agent, AgentName, Calls, Choice, OpenState, Side } from "../wire.ts";
+import type { Agent, AgentName, Calls, Choice, Model, OpenState, Side } from "../wire.ts";
 
 export type { Choice, Side };
 
@@ -27,8 +27,9 @@ export interface AgentOf extends Usable {
   more: number;
 }
 
-/** An agent as models-list tells it (SHAPE-models.md), over what every agent has today. */
-type Told = Agent & Partial<Pick<AgentOf, "usable" | "why" | "until" | "switches" | "more">> & { models: (Agent["models"][number] & Partial<ModelOf>)[] };
+/** An agent as the `agents` event tells it (`catalog_agents` in src/serve.rs): what isn't known is left out, and a mallee from
+ *  before the list has none of it. */
+type Told = Omit<Agent, "models"> & Partial<Omit<AgentOf, "name" | "models">> & { models: (Model & Partial<Omit<ModelOf, "id" | "label">>)[] };
 
 /** What the panel can offer of them. None before the list says how each is switched: then there is no panel. */
 export function offered(agents: readonly Told[]): AgentOf[] {
@@ -130,7 +131,7 @@ export interface Plan {
 }
 
 /** What is lost with pi, in place of this one: a yes to a sentence that is always the same is given unread. */
-const LOSES: Record<Exclude<Now["may"], "">, (agent: string) => string> = {
+const LOSES: Record<Exclude<Now["may"], "" | undefined>, (agent: string) => string> = {
   ask: (agent) => `${agent} asks you before changes and commands,`,
   edits: (agent) => `${agent} asks you before commands,`,
   plan: (agent) => `${agent} only plans now and asks before it changes anything,`,
