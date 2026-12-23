@@ -1572,7 +1572,7 @@ impl App {
                     _ if !up => "rest",
                     _ if seen.is_some_and(|d| d.asks.is_some() || d.sign_in) => "asks",
                     _ if seen.is_some_and(|d| d.working) => "working",
-                    _ if self.finished.contains(&key) => "done",
+                    _ if self.finished.contains(&key) || (mach == "local" && self.unread_pane(&id)) => "done",
                     Some(("asks you", _)) => "asks",
                     Some(("working", _)) => "working",
                     Some(("done", _)) => "done",
@@ -1746,16 +1746,20 @@ impl App {
     /// Local pane reads and remote inbox snapshots arrive independently. Replace only the
     /// polled set so a disconnected host loses its stale questions without losing local ones.
     fn update_details(&mut self, mut fresh: HashMap<String, Detail>, remote: bool) {
-        let unread_was = self.finished.clone();
+        let (mut begun, mut over) = (vec![], vec![]);
         for (key, now) in &fresh {
             if now.working {
                 self.was_working.insert(key.clone());
-                self.finished.remove(key);
-            } else if self.was_working.remove(key) && now.asks.is_none() && !now.sign_in {
-                self.finished.insert(key.clone());
+                if self.finished.contains(key) { begun.push(key.clone()); }
+            } else if self.was_working.remove(key) && now.asks.is_none() && !now.sign_in
+                && !self.helper(key, now) && (remote || self.sidebar.panes.iter().any(|p| p.id == now.pane && p.state.is_empty())) {
+                // (one of yours here, whose hooks say what it does, has it on its pane: `acts::turns`)
+                over.push(key.clone());
             }
         }
-        if self.finished != unread_was { self.keep_unread(); }
+        if !begun.is_empty() || !over.is_empty() {
+            self.change_unread(|all| { all.retain(|k| !begun.contains(k)); all.extend(over); });
+        }
         for r in self.dash_rows() {
             let polled = (r.machine != "local") == remote;
             if !polled && let Some(d) = self.details.remove(&r.key) {
@@ -1798,9 +1802,28 @@ impl App {
         Ok(())
     }
 
-    /// What finished unread is kept for the next mallee here.
-    fn keep_unread(&self) {
-        alone::keep_unread(&config_file("unread"), &self.checkout().to_string_lossy(), &self.finished);
+    /// What finished unread on other machines, as it is on disk: for the browser and the next mallee here too.
+    fn change_unread(&mut self, change: impl FnOnce(&mut std::collections::HashSet<String>)) {
+        self.finished = alone::change_unread(&config_file("unread"), &self.checkout().to_string_lossy(), change);
+    }
+
+    /// Whether another agent started it, here or on its machine: what it did its lead has read.
+    fn helper(&self, key: &str, now: &Detail) -> bool {
+        self.sidebar.panes.iter().any(|p| p.id == now.pane && p.helper())
+            || self.world.iter().flat_map(|w| &w.standing.machines).any(|m| m.worktrees.iter()
+                .any(|w| w.windows.iter().any(|x| x.parent.as_deref().is_some_and(|p| p != "-") && inbox_key(&m.name, &w.path, &x.pane) == key)))
+    }
+
+    /// Whether an agent here is done and nobody looked at it since.
+    fn unread_pane(&self, pane: &str) -> bool { self.sidebar.panes.iter().any(|p| p.id == pane && p.unread()) }
+
+    /// Looked at in the dashboard.
+    fn looked_at(&mut self, r: &DashRow) {
+        self.change_unread(|all| { all.remove(&r.key); });
+        if let Some(p) = self.sidebar.panes.iter_mut().find(|p| r.machine == "local" && p.id == r.pane && p.unread()) {
+            mallee::acts::read(&p.id);
+            p.turn.clear();
+        }
     }
 
     /// /auto: a worktree's agent is answered yes without you, each question once.
@@ -1874,10 +1897,7 @@ impl App {
                     else if matches!(key.code, KeyCode::Down | KeyCode::Char('j')) { (at + 1).min(rows.len().saturating_sub(1)) }
                     else { at.saturating_sub(1) };
                 // what finished has been looked at once it is left
-                if let Some(r) = held.filter(|_| to != at) {
-                    self.finished.remove(&r.key);
-                    self.keep_unread();
-                }
+                if let Some(r) = held.filter(|_| to != at) { self.looked_at(&r); }
                 self.hold(rows.get(to));
             }
             KeyCode::Char('a') => {
@@ -1918,8 +1938,7 @@ impl App {
                 }
                 Some(r) if r.foreign => self.session.note = format!("{} is on {}: mallee in that repository opens it", r.name, r.machine),
                 Some(r) => {
-                    self.finished.remove(&r.key);
-                    self.keep_unread();
+                    self.looked_at(&r);
                     self.go_there(&r.target);
                     self.leave_inbox();
                 }

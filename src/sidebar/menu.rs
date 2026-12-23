@@ -433,8 +433,11 @@ impl App {
                 o.place = match o.place { Place::Selected => Place::Every, Place::Every => Place::Never, Place::Never => Place::Selected };
             }),
             Act::MarkRead => {
-                self.finished.clear();
-                self.keep_unread();
+                self.change_unread(|all| all.clear());
+                for p in self.sidebar.panes.iter_mut().filter(|p| p.unread()) {
+                    mallee::acts::read(&p.id);
+                    p.turn.clear();
+                }
                 self.sidebar.returned.clear();
                 Ok("all read".into())
             }

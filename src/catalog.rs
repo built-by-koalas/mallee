@@ -183,8 +183,9 @@ impl Sources {
         sessions.get(&pane?.session).map(|&(path, i)| (path.to_owned(), i))
     }
 
-    /// The `(checkout, target)` lines on disk that say this finished thread was not looked at yet; `machine`
-    /// is "" for one here. The TUI keys a remote agent by its own machine's pane, which is never seen here.
+    /// What says that this finished thread was not looked at yet, for `alone::keep_read` to take away: its pane (after
+    /// "", for no checkout), and the `(checkout, target)` lines on disk; `machine` is "" for one here. The TUI keys a
+    /// remote agent by its own machine's pane, which is never seen here.
     pub fn unread_of(&self, machine: &str, cwd: &str, pane: &str) -> Vec<(String, String)> {
         let host = if machine.is_empty() { "local" } else { machine };
         self.unread
@@ -197,6 +198,7 @@ impl Sources {
                     .is_some_and(|(path, id)| path == cwd && (!machine.is_empty() || id == pane))
             })
             .cloned()
+            .chain(self.panes.iter().filter(|p| p.id == pane && p.unread()).map(|p| (String::new(), p.id.clone())))
             .collect()
     }
 }

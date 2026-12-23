@@ -676,7 +676,10 @@ pub(crate) fn rests_stopped(pane: &str, agent: &str, seen: &str, stood: bool) {
     let was = acted();
     if !stopped_short(agent, seen) || !busy() || (stood && crate::acts::just_sent(pane)) { return; }
     thread::sleep(Duration::from_millis(500));
-    if stopped_short(agent, &mux::capture(pane)) && busy() && acted() == was { mux::tag(pane, "state", "done"); }
+    if stopped_short(agent, &mux::capture(pane)) && busy() && acted() == was {
+        mux::tag(pane, "state", "done");
+        mux::untag(pane, "turn"); // stopped by a person: nothing to tell them of
+    }
 }
 
 /// What an agent says last, above its prompt, where that is that its limit is reached: its own words, with the time it goes
@@ -3471,7 +3474,10 @@ impl Session {
             // After a no it is only read as rest here: the pane's own mark may be of a request whose box isn't drawn yet)
             if matches!(self.hook.as_str(), "busy" | "asks") {
                 let ours = self.hook == "busy" || self.stopping.is_some();
-                if ours && !self.home() && (!self.phone() || self.stopping.is_some()) { mux::tag(&self.pane(), "state", "done"); }
+                if ours && !self.home() && (!self.phone() || self.stopping.is_some()) {
+                    mux::tag(&self.pane(), "state", "done");
+                    mux::untag(&self.pane(), "turn"); // as in `rests_stopped`
+                }
                 self.hook = "done".into();
             }
             if self.stopped.is_none() { self.confirm_stop(); }
