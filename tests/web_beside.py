@@ -819,25 +819,23 @@ def failed_there(g):
 
 
 def own_command(g):
-    """The agent's own command from the browser, while a message waits in the terminal after a Stop. It begins no usual turn.
-    Each goes once and in order, or is refused and then really didn't go. What waits may stay until the person sends it."""
+    """The agent's own command from the browser, while a message waits in the terminal after a Stop. It begins no usual turn:
+    it goes once, and what waits stays until the person sends it, then goes once."""
     stopped_there(g)
-    before = ["Plant the peas", "work on the pond"]
-    said = g.window.say("/compact")
-    went = "result" in said
-    if went: until(lambda: "/compact" in g.told(), lambda: f"mallee said that it went: {said}, {g.told()}")
-    else: assert said.get("error"), said
+    assert "result" in (said := g.window.say("/compact")), said
+    want = ["Plant the peas", "work on the pond", "/compact"]
+    until(lambda: g.told() == want, lambda: f"the command: {g.told()}")
     end = time.monotonic() + 20
-    while time.monotonic() < end and "then the reeds" not in g.told(): time.sleep(.2)
-    by_itself = "then the reeds" in g.told()
-    if not by_itself:
-        g.t.expect("waits")
-        g.t.keys("Enter")
-        until(lambda: "then the reeds" in g.told(), lambda: f"Enter on what waits: {g.told()}\n{g.t.expect('')}")
+    while time.monotonic() < end:
+        assert g.told() == want and g.steered() == [], f"what waited went after the command, or into it: {g.told()} {g.steered()}"
+        time.sleep(.2)
+    g.t.expect("waits")
+    g.t.keys("Enter")
+    until(lambda: "then the reeds" in g.told(), lambda: f"Enter on what waits: {g.told()}")
     time.sleep(3)
-    g.tells(*before, *(["/compact"] if went else []), "then the reeds")
+    g.tells(*want, "then the reeds")
     assert g.steered() == [], g.steered()
-    print("PASS  /compact from the browser while one waits in the terminal:", "it went once;" if went else f"refused ({said['error']});", "what waited went after it by itself" if by_itself else "what waited stayed until Enter, then went once")
+    print("PASS  /compact from the browser while one waits in the terminal: it went once; what waited stayed until Enter, then went once")
 
 
 def late_there(g):
