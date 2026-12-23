@@ -407,6 +407,8 @@ export interface Calls {
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
+  /** Read-only token and limit summary. Starts background counting once if none runs. */
+  usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
   /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
   answer: { params: { thread: ThreadId; target: Target; question: Question } & ({ n: number[] } | { text: string; ticked?: boolean[] }); result: true };
 }
@@ -456,6 +458,54 @@ export type Code =
   /** mallee was started again, or this window never had its key: the address it printed has to be opened */
   | "key";
 export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code };
+
+export type UsageBy = "agent" | "project" | "model" | "day" | "thread";
+export type UsageWhy = "not asked yet" | "not known yet" | "doesn't say";
+export interface UsageLimit {
+  name: string;
+  used_percent?: number;
+  /** RFC 3339 UTC; missing when not known */
+  resets_at?: string;
+  reached: boolean;
+  models?: string[];
+  account?: string;
+  from: string;
+  as_of: string;
+}
+export interface UsageAgent { name: AgentName; limits: UsageLimit[]; limits_why?: UsageWhy }
+export interface UsageCost { usd: number; from: string; replies: number }
+export interface UsageUsed {
+  agent?: AgentName;
+  project?: string;
+  model?: string;
+  day?: string;
+  thread?: string;
+  title?: string;
+  subs?: number;
+  input: number;
+  cache_read?: number;
+  cache_write?: number;
+  output: number;
+  replies: number;
+  at_api_rates?: number;
+  no_price_for?: string[];
+  cost?: UsageCost;
+  from?: string;
+}
+export interface UsageNotCounted { machine: string; why: string }
+export interface UsageAnswer {
+  as_of: string;
+  days: number;
+  by: UsageBy[];
+  counted?: number;
+  agents: UsageAgent[];
+  at_api_rates?: number;
+  no_price_for?: string[];
+  prices_of?: string;
+  own_cost?: UsageCost[];
+  used: UsageUsed[];
+  not_counted?: UsageNotCounted[];
+}
 
 /** The one place JSON comes in: the server's null is a missing field here. */
 export function read<T>(json: string): T {

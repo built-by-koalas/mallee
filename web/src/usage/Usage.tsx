@@ -1,0 +1,326 @@
+import { Fragment, type JSX } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { Link } from "../link.ts";
+import { Icon, Logo } from "../Marks.tsx";
+import { Rows } from "../pieces/Empty.tsx";
+import { Top } from "../Top.tsx";
+import type { AgentName, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "../wire.ts";
+import {
+  asOfText,
+  BY_OPTIONS,
+  cachedOf,
+  DAY_OPTIONS,
+  dayLabel,
+  fmtPricesDate,
+  fmtTokens,
+  fmtUsd,
+  hasMultipleAccounts,
+  isLimitHot,
+  limitPercent,
+  limitTimeText,
+  ownCostText,
+  rowDetail,
+  rowLabel,
+  sortAgents,
+  totalTokens,
+  withoutText,
+  whyLabel,
+  type UsageDays,
+} from "./usage.ts";
+import "./usage.css";
+
+export interface UsageProps {
+  ask: Link["ask"];
+  up: boolean;
+  now: Date;
+}
+
+const POLL_MS = 2000;
+
+function AgentNameCell({ name, account }: { name: AgentName; account?: string }): JSX.Element {
+  return (
+    <span class="us-agent">
+      <Logo agent={name} />
+      <span class="us-an">
+        <span>{name}</span>
+        {account && <small>{account}</small>}
+      </span>
+    </span>
+  );
+}
+
+function Limits({ agents, now }: { agents: readonly UsageAgent[]; now: Date }): JSX.Element {
+  const ordered = sortAgents(agents);
+  return (
+    <section aria-labelledby="us-limits">
+      <div class="us-hdr"><h2 id="us-limits">Limits</h2></div>
+      {ordered.map((agent) => {
+        if (agent.limits.length === 0) {
+          return (
+            <div key={agent.name} class="us-lim">
+              <AgentNameCell name={agent.name} />
+              <span class="us-none">{whyLabel(agent.limits_why)}</span>
+            </div>
+          );
+        }
+        const multi = hasMultipleAccounts(agent.limits);
+        return agent.limits.map((lim, idx) => {
+          const prev = idx > 0 ? agent.limits[idx - 1] : undefined;
+          const same = prev !== undefined && (prev.account ?? "") === (lim.account ?? "");
+          const pct = limitPercent(lim);
+          const hot = isLimitHot(lim);
+          const account = multi && lim.account ? lim.account : undefined;
+          const time = limitTimeText(lim, now);
+          return (
+            <div key={`${agent.name}-${lim.account ?? ""}-${lim.name}-${idx}`} class={`us-lim${hot ? " us-full" : ""}${same ? " us-same" : ""}`}>
+              {same ? <span class="us-agent" /> : <AgentNameCell name={agent.name} {...(account !== undefined && { account })} />}
+              <span class="us-w">{lim.name}</span>
+              {pct !== undefined ? (
+                <>
+                  <progress class="us-bar" max={100} value={pct} aria-label={`${agent.name}, ${lim.name}, used`} />
+                  <b>{lim.reached ? "Reached" : `${Math.round(pct)}%`}</b>
+                </>
+              ) : (
+                <>
+                  <span />
+                  <span />
+                </>
+              )}
+              <span class="us-t">{time}</span>
+            </div>
+          );
+        });
+      })}
+    </section>
+  );
+}
+
+function TokenCells({ row }: { row: UsageUsed }): JSX.Element {
+  return (
+    <>
+      <td>{fmtTokens(row.input)}</td>
+      <td class="us-opt">{fmtTokens(cachedOf(row))}</td>
+      <td>{fmtTokens(row.output)}</td>
+      <td>
+        {row.at_api_rates === undefined ? (
+          <span class="us-no">
+            <span class="us-long">no price known</span>
+            <span class="us-short">no price</span>
+          </span>
+        ) : (
+          fmtUsd(row.at_api_rates)
+        )}
+      </td>
+    </>
+  );
+}
+
+/** Token counts, plan limits and API-rate equivalents (never a bill). */
+export function Usage({ ask, up, now }: UsageProps): JSX.Element {
+  const [days, setDays] = useState<UsageDays>(30);
+  const [by, setBy] = useState<UsageBy>("agent");
+  const [data, setData] = useState<UsageAnswer>();
+  const [error, setError] = useState<string>();
+  const [openAgent, setOpenAgent] = useState<AgentName>();
+  const [threads, setThreads] = useState<UsageUsed[]>();
+  const seq = useRef(0);
+  const threadSeq = useRef(0);
+
+  const load = (wantDays: UsageDays, wantBy: UsageBy): void => {
+    const id = ++seq.current;
+    void ask("usage", { days: wantDays, by: [wantBy] }).then((told) => {
+      if (id !== seq.current) return;
+      if ("error" in told) {
+        setError(told.error);
+        return;
+      }
+      setError(undefined);
+      setData(told.result);
+    });
+  };
+
+  useEffect(() => {
+    if (!up) return;
+    load(days, by);
+  }, [up, days, by]);
+
+  const counting = data?.counted !== undefined && data.counted < 30;
+  // While counting, 30 days isn't whole yet: show 7 days so the sum matches what is ready.
+  useEffect(() => {
+    if (counting && days === 30) setDays(7);
+  }, [counting, days]);
+
+  // Poll while a background count runs so the progress and finished table update by themselves.
+  useEffect(() => {
+    if (!up || data?.counted === undefined) return;
+    const timer = setTimeout(() => load(days, by), POLL_MS);
+    return () => clearTimeout(timer);
+  }, [up, data, days, by]);
+
+  useEffect(() => {
+    if (!up || by !== "agent" || openAgent === undefined) {
+      setThreads(undefined);
+      return;
+    }
+    const id = ++threadSeq.current;
+    void ask("usage", { days, by: ["agent", "thread"] }).then((told) => {
+      if (id !== threadSeq.current || "error" in told) return;
+      setThreads(told.result.used.filter((r) => r.agent === openAgent));
+    });
+  }, [up, by, days, openAgent]);
+
+  const rows = data?.used ?? [];
+  const totals = totalTokens(rows);
+  const pricesDate = fmtPricesDate(data?.prices_of);
+  const without = withoutText(data?.no_price_for);
+  const own = ownCostText(data?.own_cost);
+  const byTitle = BY_OPTIONS.find((o) => o.value === by)?.label ?? "Agent";
+  const status = data
+    ? counting
+      ? `Counting, ${data.counted} of 30 days`
+      : asOfText(data.as_of, now)
+    : "";
+
+  return (
+    <>
+      <Top title="Usage" />
+      <div class="scroll" tabIndex={0} role="region" aria-label="Usage">
+        <div class="us-col">
+          {error !== undefined && (
+            <p class="us-err" role="alert">
+              {error}
+              <button type="button" class="plain" onClick={() => load(days, by)}>Try again</button>
+            </p>
+          )}
+          {data === undefined && error === undefined && <Rows count={6} label="Reading usage" />}
+          {data !== undefined && (
+            <>
+              <Limits agents={data.agents} now={now} />
+              <section aria-labelledby="us-used">
+                <div class="us-hdr">
+                  <h2 id="us-used">Used</h2>
+                  <div class="us-seg" role="group" aria-label="Days">
+                    {DAY_OPTIONS.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        aria-pressed={days === opt}
+                        disabled={counting && opt === 30}
+                        onClick={() => setDays(opt)}
+                      >
+                        {dayLabel(opt)}
+                      </button>
+                    ))}
+                  </div>
+                  <span class="us-age" role="status">{status}</span>
+                </div>
+                <div class="us-api">
+                  <div class="us-sum">
+                    {data.at_api_rates === undefined ? (
+                      "No price known"
+                    ) : (
+                      <>
+                        {fmtUsd(data.at_api_rates)}
+                        <small>at API rates</small>
+                      </>
+                    )}
+                  </div>
+                  <p>
+                    What the same tokens would cost at the makers’ public API prices{pricesDate ? ` of ${pricesDate}` : ""}. Not a bill.
+                  </p>
+                  {without && <p class="us-wo">{without}</p>}
+                </div>
+                <div class="us-seg" role="group" aria-label="Group by">
+                  {BY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={by === opt.value}
+                      onClick={() => {
+                        setBy(opt.value);
+                        if (opt.value !== "agent") setOpenAgent(undefined);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <table class="us-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">{byTitle}</th>
+                      <th scope="col">
+                        <span class="us-long">Tokens in</span>
+                        <span class="us-short">In</span>
+                      </th>
+                      <th scope="col" class="us-opt">Cached</th>
+                      <th scope="col">Out</th>
+                      <th scope="col">At API rates</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row, idx) => {
+                      const label = rowLabel(row, by, now);
+                      const rowAgent = by === "agent" ? row.agent : undefined;
+                      const expanded = rowAgent !== undefined && !counting && openAgent === rowAgent;
+                      const key = `${by}-${row.agent ?? ""}-${row.project ?? ""}-${row.model ?? ""}-${row.day ?? ""}-${row.thread ?? ""}-${idx}`;
+                      return (
+                        <Fragment key={key}>
+                          <tr>
+                            <td>
+                              {rowAgent !== undefined ? (
+                                <button
+                                  type="button"
+                                  class="us-row-btn"
+                                  aria-expanded={expanded}
+                                  disabled={counting}
+                                  onClick={() => setOpenAgent(expanded ? undefined : rowAgent)}
+                                >
+                                  <Icon of="right" />
+                                  <Logo agent={rowAgent} />
+                                  {label}
+                                </button>
+                              ) : (
+                                label
+                              )}
+                            </td>
+                            <TokenCells row={row} />
+                          </tr>
+                          {expanded && threads?.map((sub, si) => {
+                            const detail = rowDetail(sub);
+                            return (
+                              <tr key={`${key}-t-${sub.thread ?? si}`} class="us-in">
+                                <td>
+                                  {sub.title || sub.thread || "Untitled"}
+                                  {detail && <small> · {detail}</small>}
+                                </td>
+                                <TokenCells row={sub} />
+                              </tr>
+                            );
+                          })}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td>All</td>
+                      <td>{fmtTokens(totals.input)}</td>
+                      <td class="us-opt">{fmtTokens(totals.cached)}</td>
+                      <td>{fmtTokens(totals.output)}</td>
+                      <td>{data.at_api_rates === undefined ? <span class="us-no">no price known</span> : fmtUsd(data.at_api_rates)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+                {own && <p class="us-foot">Cost the agents give themselves: {own}</p>}
+                {data.not_counted?.map((item) => (
+                  <p key={item.machine} class="us-foot">Not counted: {item.machine}, {item.why}.</p>
+                ))}
+              </section>
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
