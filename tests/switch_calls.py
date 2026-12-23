@@ -509,7 +509,7 @@ def refused_now(said: Json) -> None:
     assert "error" in said and said.get("code") not in (None, "maybe"), f"it lost and wasn't told no: {said}"
 
 
-AHEAD = (0, .05, .15, .4, 1)
+AHEAD, BETWEEN = (0, .05, .15, .4, 1), (-.15, 0, .05, .15, 1)   # (the terminal before the page; window one before window two, once behind it)
 
 
 @tells_all
@@ -579,8 +579,8 @@ def old_one_in(w: Tab, state: Json) -> Json:
 def races(browser: Browser, m: Mallee, part: int) -> None:
     """9. Fifty times, in five parts, two choose at the same moment, each another model: two windows, in turn with the page and the
     terminal. Exactly one of the two switches goes through, the other one is told no, and one agent has the conversation.
-    At the same moment the page is before the terminal, and the second window before the first: those two get a head start, in steps of
-    AHEAD, and each side has to win. (never the page before the terminal: after a switch that is done the terminal's is a new one)"""
+    At the same moment the page is before the terminal, and of two windows now this one, now that: so they get a head start, in the steps
+    above, and each side has to win. (never the page before the terminal: after a switch that is done the terminal's is a new one)"""
     t, pane, thread = begins(m, "agy")
     cid, won = thread.split(":", 1)[1], []
     with tab(m) as one, tab(m) as two:
@@ -594,10 +594,11 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
             if on: assert now["model"] == on, f"round {n}: it runs on {on}, and the first window is told {now}"
             chose = dict(zip(("one", second), (model for model in LISTED[:3] if model != now["model"])))
             at_once, answers, said, takes, own = threading.Barrier(2), {}, [], [], []
-            ahead = AHEAD[n // 2 % len(AHEAD)]
+            ahead = (AHEAD if second == "terminal" else BETWEEN)[n // 2 % len(AHEAD)]
             def asks(who: str, w: Tab) -> None:
                 at_once.wait()
-                if who == "two" or second == "terminal": time.sleep(ahead)
+                if who == "two" or second == "terminal": time.sleep(max(ahead, 0))
+                else: time.sleep(max(-ahead, 0))
                 if who == "two": takes.append(w.ask("open", {"thread": thread, "take": True}))
                 # (each by its own window's state, as a page does. One that is late has the old agent on its screen still, never the new one)
                 shown = state if who == "one" else old_one_in(w, state)
