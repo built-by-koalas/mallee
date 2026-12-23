@@ -58,7 +58,7 @@ words_terminal.CLAUDE = patched(
      "        draw()\n"),
     ("    global busy\n    told(words);", "    global busy, began, unread\n    began = time.time(); unread = [] if 'unread' in words else unread; told(words);"),
     ('if busy and (not busy.startswith("work")', 'if busy and (not busy.startswith("slow") or time.time() > began + 2) and (not busy.startswith("/compact") or time.time() > began + 5) and (not busy.startswith("work")'),
-    ("            asks = True\n", "            pause = float(words.split()[-1]) if 'pause' in words else 0; asks, more, deaf = True, 'twice' in words, 10 if 'deafer' in words else 5 if 'deaf' in words else 0; helpers, other = 'helpers' in words, any(w in words for w in ('helpers', 'thrower', 'other')); second = False; deaf = 7 if helpers else deaf; more = more or helpers; taker = 60 if 'taker60' in words else 10 if 'taker' in words else 0; spins, thrower = taker, 'thrower' in words\n"),
+    ("            asks = True\n", "            call = 't1'; pause = float(words.split()[-1]) if 'pause' in words else 0; asks, more, deaf = True, 'twice' in words, 10 if 'deafer' in words else 5 if 'deaf' in words else 0; helpers, other = 'helpers' in words, any(w in words for w in ('helpers', 'thrower', 'other')); second = False; deaf = 7 if helpers else deaf; more = more or helpers; taker = 60 if 'taker60' in words else 10 if 'taker' in words else 0; spins, thrower = taker, 'thrower' in words\n"),
     ("        draw()\n    if not select.select(", "        draw()\n        if asks and deaf: time.sleep(3 if helpers else 0); hook('PermissionRequest', tool_name='AskUserQuestion') if helpers else None; time.sleep(deaf); deaf = 0\n    if tough and time.time() > tough: tough = 0; stop(True); draw()\n    if read_at and time.time() > read_at: rows, unread, read_at = unread, None, 0; [write(k, c, **m) for k, c, m in rows]\n    if read_at and time.time() > read_at - 1 and any('Interrupted' in x for x in said): said[:] = [x for x in said if 'Interrupted' not in x]; draw()\n    if late and time.time() > late[1]: words, late = late[0], None; begin(words); draw()\n    if due and time.time() > due: leave(); draw()\n    if anew and time.time() > anew: anew, asks = 0, True; again(); draw()\n    if sticky and time.time() > sticky: field, sticky = '', 0; draw()\n    if not select.select("),
     ('if c in "12\\r": asks = False; write(', 'if plan == "run": ran(c)\n                elif plan == "tick": tick(c)\n                elif plan == "doors": door(c)\n                elif thrower: thrower = False\n                elif c in "12\\r": asks, more = more, False; write('),
     ('            buf = b""\n            stop(); draw()', '            buf = b""\n            ran("\\x1b") if asks and plan == "run" else stop()\n            draw()'),
@@ -66,6 +66,8 @@ words_terminal.CLAUDE = patched(
     ("        if busy: draw()\n", "        if busy or asks and spins: draw()\n"),
     # (with another question to come the turn goes on: claude's hook is the tool's, not the turn's end)
     ('stop_reason="end_turn"); said.append("⏺ " + words); hook("Stop")', 'stop_reason="tool_use" if asks else "end_turn"); said.append("⏺ " + words); hook("PostToolUse" if asks else "Stop")'),
+    # (each result under its own call's name: one left without a result would stay open for the whole conversation)
+    ('tool_use_id="t1", content="User chose " + c)]);', 'tool_use_id=call, content="User chose " + c)]);'),
     ('reply("Chosen " + c)\n', 'reply("Chosen " + c); again() if asks else None; anew, pause = time.time() + pause if pause else 0, 0\n'),
     ("if words: steered.append(words) if busy else begin(words)", "if words: enter(words)"),
     ('            if (home / "limit").exists():\n', '            if "broken" in words: write("assistant", [dict(type="text", text="API Error: 500 Internal server error")], model="<synthetic>", stop_reason="stop_sequence", isApiErrorMessage=True); said.append("⏺ API Error: 500 Internal server error"); hook("StopFailure")\n            elif (home / "limit").exists():\n'),
@@ -156,9 +158,10 @@ def tick(c):
         with (home / "ticked").open("a") as f: f.write(",".join(sorted(ticks)) + "\\n")
         write("user", [dict(type="tool_result", tool_use_id="k1", content="User chose " + ", ".join(sorted(ticks)))]); reply("Chosen them")
     elif c in "123" and not (bar and at_end): ticks.symmetric_difference_update([FRUITS[int(c) - 1]])
+call = "t1"
 def again():
-    global second
-    second = other
+    global second, call
+    second, call = other, "t2"
     write("assistant", [dict(type="tool_use", id="t2", name="AskUserQuestion", input=dict(questions=[dict(question="Which bed comes next?" if second else "Which suite should I run?", header="Suite", multiSelect=False, options=[dict(label=o, description="") for o in ("Unit", "Integration")])]))], model="claude-opus-5-6", stop_reason="tool_use")
     if not helpers: hook("PermissionRequest", tool_name="AskUserQuestion")
 tty.setraw(0); os.write'''),
@@ -348,7 +351,10 @@ def one_answer(g):
 def next_alike(g, w, asked, n):
     """Answers the next question in the very same box. mallee may hold it, for it can't tell it from the one before: then
     it says so, and the agent's own terminal answers. Which it was is told, never hidden."""
-    told = w.answer(asked, n)
+    # (as the page does: with the question as it stands at the press. It may be shown twice, "custom" only the second time)
+    shown = w.state.get("asks") or {}
+    assert shown.get("request") == asked["request"], f"another question stands there now: {shown}, not {asked}"
+    told = w.answer(shown, n)
     if told == {"result": True}: return "the next one alike: free"
     assert told.get("code") == "answered" and told.get("error"), told
     g.agent("send-keys", "-t", "%0", str(n))
