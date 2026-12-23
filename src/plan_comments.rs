@@ -2028,6 +2028,24 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         app.session.model = "sol".into();
         app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
         assert!(screen(&mut app).join("\n").contains("Fast."));
+        // on its default already: nothing is asked for, though a rule wants a model named for every start
+        std::fs::write(&rules, "\"codex:terra\" = \"never\"\n").unwrap();
+        app.session.model.clear();
+        app.open_ribbon();
+        let rows = screen(&mut app);
+        assert!(!rows.iter().any(|r| r.contains("Name a model")), "{rows:#?}");
+        // and the box's upper rule doesn't stick out beside the panel's last row
+        let last = rows.iter().position(|r| r.contains("Commands and skills")).unwrap();
+        assert!(!rows[last].contains('─'), "{}", rows[last]);
+        // the command that begins with what is typed stands before one that only has it in a word
+        app.input.set("re");
+        let names: Vec<_> = app.panel_found().into_iter().filter_map(|g| if let Go::Do(name, _) = g { Some(name) } else { None }).collect();
+        let at = |name| names.iter().position(|n| *n == name).unwrap();
+        assert!(at("Review changes") < at("Conversations here"), "{names:?}");
+        app.input.set("");
+        std::fs::write(&rules, "\"claude:opus\" = \"first choice for the shop\"\n\"claude:fable\" = \"never\"\n\"agy:neon-high\" = \"never\"\n").unwrap();
+        app.session.model = "sol".into();
+        app.open_ribbon();
         let names = |app: &App| app.ribbon_families().0.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         app.ribbon_to("claude", "opus");
         assert_eq!(names(&app), ["", "opus", "sonnet", "fable"]);

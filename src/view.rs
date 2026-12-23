@@ -5842,7 +5842,11 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
         }
         // the canvas has no edges: the prompt alone
         None if app.layout.mode == crate::tui::Mode::Canvas => {}
-        None => card(frame, x, top, w, height),
+        None => {
+            card(frame, x, top, w, height);
+            // (the panel stands over the upper rule, whose ends would show beside it)
+            if app.overlay == Overlay::Ribbon { wipe(frame, top, top + 1); }
+        }
     }
     draw_chips(app, frame, Rect::new(x, top + 1, w, composer_chips(app)), 0, py);
     // a column of room inside the card on each side, so the icon and Send don't touch its edges

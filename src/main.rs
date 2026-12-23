@@ -1613,10 +1613,11 @@ impl App {
 
     /// The line about a model: why it can't be chosen, else the person's rule for it, else what it is for.
     pub fn model_says(&self, agent: &str, model: &str) -> String {
+        // (what runs already on its default needs no model named)
+        if model.is_empty() && agent == self.session.agent && !self.session.home() { return self.limit_of(agent, "").cloned().unwrap_or_default(); }
         if let Some(why) = self.model_why(agent, model) { return why; }
         if model.is_empty() {
-            let starts = agent != self.session.agent || self.session.home();
-            return match self.starts_on(agent) { Some(Ok(on)) if starts && !on.is_empty() => format!("{on}, the one used last"), _ => String::new() };
+            return match self.starts_on(agent) { Some(Ok(on)) if !on.is_empty() => format!("{on}, the one used last"), _ => String::new() };
         }
         match self.listed(agent, model) {
             Some((_, m)) if !m.rule.is_empty() => format!("your rule: {}", m.rule),
@@ -1707,6 +1708,7 @@ impl App {
         match self.ribbon_does().into_iter().find(|(n, ..)| *n == name) {
             Some((.., Some(why))) => why,
             Some(("Usage", ..)) => self.limits_known().first().cloned().unwrap_or_else(|| "no limit known".into()),
+            Some((_, key, _)) if name == "Fork to a helper" => format!("both work in the same folder  {}", self.keys.shown(key)),
             Some((_, key, _)) if !key.is_empty() => self.keys.shown(key),
             _ => String::new(),
         }
@@ -1794,6 +1796,10 @@ impl App {
             // (the row in hand is known by what it is: none stands there twice)
             if !rows[models..].contains(&row) { rows.push(row); }
         }
+        // (of the commands, those with a word that begins so stand first: "re" is Review before "here")
+        let begins = |label: &str| q.split_whitespace().all(|w| label.split_whitespace().any(|l| l.to_lowercase().starts_with(&w.to_lowercase())));
+        let commands = rows[models..].iter().take_while(|r| matches!(r, Go::Do(..) | Go::Does(_))).count();
+        rows[models..models + commands].sort_by_key(|r| !matches!(r, Go::Do(name, _) | Go::Does(name) if begins(name)));
         rows.extend(near);
         rows
     }
