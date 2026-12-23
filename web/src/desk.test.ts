@@ -428,6 +428,77 @@ test("words for another agent go with the choice and both yeses; refused, both a
   assert.equal(mallee.of("say").at(-1)?.["with"], undefined);
 });
 
+test("a fork takes the words in the box along only once it runs, and pressed again it is the same one", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  const from = { agent: "claude", model: "opus", effort: "high" };
+  const state = open({ ...from, background: 0, target });
+  desk.look(state);
+  await desk.fork(state);
+  assert.equal(mallee.of("fork").length, 0, "nobody told it what to do");
+  desk.type("a", "Count the bags");
+  const slow = later();
+  mallee.told = { fork: slow.answer };
+  const first = desk.fork(state);
+  void desk.fork(state);
+  assert.deepEqual([desk.send(state), desk.box("a").forks, desk.box("a").text], [false, true, "Count the bags"], "and they go nowhere else meanwhile");
+  slow.give({ error: "The connection was lost on the way.", code: "maybe" });
+  await first;
+  assert.deepEqual([desk.box("a").forks, desk.box("a").text, desk.box("a").moved], [undefined, "Count the bags", undefined]);
+  assert.match(desk.box("a").error ?? "", /Look for it in the list first/);
+  const again = later();
+  mallee.told = { fork: again.answer };
+  const second = desk.fork(state);
+  desk.type("a", "Count the bags\n\nAnd then this");
+  again.give({ result: { thread: "pane:9" } });
+  await second;
+  await pass(1000);
+  assert.deepEqual([desk.box("a").text, desk.box("a").moved, mallee.draft], ["And then this", "pane:9", "And then this"]);
+  const keys = mallee.asked.filter((a) => a.method === "fork").map((a) => a.key);
+  assert.deepEqual([keys.length, new Set(keys).size, mallee.of("say").length], [2, 1, 0]);
+  assert.deepEqual(mallee.of("fork")[0], { thread: "a", target, text: "Count the bags", from });
+});
+
+test("compact goes as a message, leaves the box alone, and is done as its agent rests, though no turn shows it", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  const at = (busy: boolean) => open({ agent: "codex", model: "gpt", effort: "", background: 0, busy, target });
+  desk.look(at(false));
+  desk.type("a", "Half a message");
+  desk.compact(at(false));
+  await pass(1000);
+  assert.deepEqual([mallee.of("say").map((s) => s["text"]), desk.box("a").text, desk.box("a").sent.length], [["/compact"], "Half a message", 1]);
+  desk.look(at(true));
+  desk.look(at(false));
+  assert.deepEqual(desk.box("a").sent, []);
+  desk.look(at(true));
+  desk.compact(at(true));
+  await pass(1000);
+  assert.deepEqual([mallee.queue.map((w) => w.text), desk.box("a").text, mallee.of("say").length], [["/compact"], "Half a message", 1]);
+});
+
+test("an agent chosen for the words in the box is still chosen after a reload, and not once they went", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  const kept = memory();
+  const chosen = { to: { agent: "agy", model: "neon", effort: "high" } };
+  const state = open({ agent: "claude", model: "opus", effort: "high", background: 0, target });
+  const pass = async (): Promise<void> => { for (let i = 0; i < 8; i++) { await new Promise(setImmediate); t.mock.timers.tick(1000); } };
+  const before = new Desk(mallee.ask, () => {}, kept);
+  await before.load("a");
+  before.type("a", "one");
+  before.choose("a", chosen);
+  await pass();
+  const desk = new Desk(mallee.ask, () => {}, kept);
+  assert.deepEqual(desk.box("a").chosen, chosen, "also before the words are read");
+  await desk.load("a"); // (as the page does once the thread is open)
+  desk.look(state);
+  assert.deepEqual([desk.box("a").text, desk.box("a").chosen], ["one", chosen]);
+  mallee.said = { result: { through: 0, thread: "pane:9" } };
+  desk.send(state);
+  await pass();
+  assert.deepEqual(mallee.of("say").at(-1)?.["with"], chosen.to);
+  assert.equal(new Desk(mallee.ask, () => {}, kept).box("a").chosen, undefined);
+});
+
 test("a choice isn't lost with words that couldn't leave, for what mallee has couldn't be read", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const mallee = Object.assign(new Mallee(), { told: { kept: { error: "Not connected.", code: "stream" } } });

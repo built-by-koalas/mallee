@@ -9,6 +9,9 @@ import type { Above, Switcher } from "./Panel.tsx";
 
 export interface Around { row: Row | undefined; agents: readonly Agent[] | undefined; threads: readonly Row[] | undefined; go: (to: Route) => void }
 
+/** Those that take "/compact" as a message. */
+const COMPACTS: readonly string[] = ["claude", "codex", "opencode", "pi"];
+
 /** The panel over what mallee says. Missing where nothing can be switched: a helper, or a list without what the panel needs. */
 export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], { row, agents: told, threads, go }: Around): Switcher | undefined {
   const [refused, setRefused] = useState<{ to: Choice; error: string }>();
@@ -21,10 +24,11 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
     at: state.cut ? "two" : state.asks ? "asks" : state.sign_in ? "signs" : state.stopping ? "stops" : state.starting || state.switch?.at === "going" ? "starting" : !target ? "sleeps" : state.busy ? "works" : "rests",
     background: state.background, terminal: 0,
     ...(state.pending !== undefined && { sending: true as const }),
+    ...(box.text.trim() === "" && { empty: true as const }), ...(box.forks && { doing: "fork" as const }),
   };
   const above: Above | undefined = refused ? { to: refused.to, at: "failed", error: refused.error } : box.chosen && { to: box.chosen.to, at: "message" };
   return {
-    now, agents, commands: [], acts: ["stop", "review"],
+    now, agents, commands: [], acts: ["stop", ...(COMPACTS.includes(state.agent) ? ["compact" as const] : []), ...(row.koala ? [] : ["fresh" as const, "fork" as const]), "review"],
     threads: (threads ?? []).map((t) => ({ thread: t.thread, title: t.title || t.name, agent: t.agent, project: t.project })),
     ...(above && { above }),
     onSwitch: (from, to, plan, yes) => {
@@ -37,7 +41,16 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
       });
     },
     onBack: () => { setRefused(undefined); desk.choose(thread, undefined); },
-    onAct: (act) => { if (act === "stop") void desk.stop(open); else if (act === "review") go({ at: "changes", thread }); },
+    onAct: (act) => {
+      if (act === "stop") void desk.stop(open);
+      else if (act === "compact") desk.compact(open);
+      else if (act === "fork") void desk.fork(open);
+      else if (act === "review") go({ at: "changes", thread });
+      else if (act === "fresh") {
+        desk.startsBeside = { ...now.runs, worktree: row.worktree };
+        go({ at: "new", project: row.project });
+      }
+    },
     onCommand: () => {},
     onThread: (to) => go({ at: "thread", thread: to }),
   };

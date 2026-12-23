@@ -87,7 +87,7 @@ const agent = (name: string, installed: boolean, models: string[], efforts: stri
 const PLACES: Places = {
   machines: [{
     name: "macbook", state: "ok",
-    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
+    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
     agents: [agent("claude", true, ["opus", "sonnet"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
@@ -566,6 +566,13 @@ class Host {
         this.rows = this.rows.map((r) => (r.thread === id ? { ...r, model: to.model, effort: to.effort } : r));
         this.after(100, () => this.state());
         return { at: "now", id: key };
+      }
+      case "fork": {
+        const thread = `new${this.rows.length}`;
+        this.rows = [row(thread, "A helper", { parent: id, agent: ask.params.from.agent, active: now(), live: true }), ...this.rows];
+        this.home();
+        this.take(thread, ask.params.text);
+        return { thread };
       }
       case "take_back":
         this.switches.delete(id);

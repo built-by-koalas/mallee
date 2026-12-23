@@ -33,11 +33,11 @@ type Told = Omit<Agent, "models"> & Partial<Omit<AgentOf, "name" | "models">> & 
 
 /** What the panel can offer of them. None before the list says how each is switched: then there is no panel. */
 export function offered(agents: readonly Told[]): AgentOf[] {
-  return agents.flatMap(({ name, installed, signed_in, switches, usable = true, why, until, more = 0, models }) => {
+  return agents.flatMap(({ name, installed, signed_in, switches, usable = true, why, until, more = 0, models, efforts }) => {
     if (!installed || !switches) return [];
     const its = signed_in === false ? { usable: false, why: "not signed in" } : { usable, ...(why !== undefined && { why }), ...(until !== undefined && { until }) };
-    // (one whose efforts aren't known gets none to choose: its own stays)
-    return [{ name, switches, more, ...its, models: models.map((m) => ({ ...m, efforts: m.efforts ?? [], usable: m.usable ?? true })) }];
+    // (a model that says nothing of its efforts has its agent's; one that says [] has none)
+    return [{ name, switches, more, ...its, models: models.map((m) => ({ ...m, efforts: m.efforts ?? efforts, usable: m.usable ?? true })) }];
   });
 }
 
@@ -56,6 +56,8 @@ export interface Now {
   closed?: string;
   /** a message is on its way to it */
   sending?: true;
+  /** nothing stands in the message box: a helper has to be told what to do */
+  empty?: true;
   /** a new conversation or a fork was asked for, and no answer is there yet: a second press would make a second one */
   doing?: "fresh" | "fork";
 }
@@ -147,7 +149,7 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   if (now.closed !== undefined) return refused(now.closed);
   const agent = agents.find((a) => a.name === to.agent);
   if (same(runs, to)) return chosen ? { does: "back", says: `Takes your choice back: ${runs.agent} stays with ${nameOf(runs, agent?.models)}.`, also: [] } : { does: "nothing", says: "", also: [] };
-  if (chosen && same(chosen, to)) return { does: "nothing", says: "Chosen already.", also: [] };
+  if (chosen && same(chosen, to)) return { does: "nothing", says: chosen.agent === runs.agent && (now.at === "works" || now.at === "asks") ? `Switches to ${nameOf(to, agent?.models)} when ${runs.agent} is done, or stopped.` : "Chosen already.", also: [] };
   const model = agent?.models.find((m) => m.id === to.model);
   const other = to.agent !== runs.agent;
   if (!agent) return refused(`${to.agent} isn’t on this computer.`);
@@ -196,7 +198,7 @@ export interface RowOf { act: Act; label: string; says?: string; off?: true }
 /** What can be done with the conversation, and beside it why not now. Always the same rows: a turn that ends or begins as
  *  somebody presses must not put another one under the pointer. */
 export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
-  const { runs: { agent }, at, closed, sending, doing } = now;
+  const { runs: { agent }, at, closed, sending, doing, empty } = now;
   const first =
     closed !== undefined ? "only in the terminal"
     : at === "works" ? `stop ${agent} first`
@@ -212,10 +214,10 @@ export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
   const none = its === undefined ? undefined : { says: its, off: true as const };
   const goes = { says: "on its way", off: true as const };
   return [
-    { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" ? not : at !== "works" && { says: `${agent} isn’t working`, off: true as const }) },
+    { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" || at === "asks" ? not : at !== "works" && { says: at === "stops" ? `${agent} is stopping` : `${agent} isn’t working`, off: true as const }) },
     { act: "compact", label: "Compact", ...(at === "works" && closed === undefined ? (none ?? { says: `when ${agent} is done` }) : (not ?? none)) },
     { act: "fresh", label: "New conversation", ...(doing === "fresh" ? goes : (not ?? none)) },
-    { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : not ?? { says: "both work in the same folder" }) },
+    { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : (not ?? none ?? { ...(empty ? { says: "Write its task in the message box first. Both work in the same folder.", off: true as const } : { says: "both work in the same folder" }) })) },
     { act: "review", label: "Review changes" },
     { act: "usage", label: "Usage", ...(usage !== undefined && { says: usage }) },
     { act: "commands", label: `${agent}’s commands and skills`, says: "/" },

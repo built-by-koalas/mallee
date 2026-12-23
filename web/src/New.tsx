@@ -10,12 +10,15 @@ import type { Places, Row } from "./wire.ts";
 
 const IDEAS = ["Explain to me what is in this folder", "Find something that doesn’t work, and tell me before you change it", "Start it, so I can look at it"];
 
-const whereOf = (s: Start): Where => ({ project: s.project ?? "", agent: s.agent, model: s.model, effort: s.effort, own: s.worktree === undefined });
+const whereOf = (s: Start): Where => ({ project: s.project ?? "", agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
 export function New(props: { project: string | undefined; rows: readonly Row[]; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void }) {
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
-  const [chosen, choose] = useState<Partial<Where>>({});
+  // From another thread: where that one works, and with its agent and model.
+  const [beside] = useState(() => desk.startsBeside);
+  desk.startsBeside = undefined;
+  const [chosen, choose] = useState<Partial<Where>>(beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
   useEffect(() => {
     let on = true;
@@ -47,6 +50,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const pick = (more: Partial<Where>): void => choose({ ...chosen, ...more });
   // (one that was just added is a whole path in the address)
   const name = at?.project?.name ?? (props.project && lastNameOf(props.project));
+  const copy = beside?.worktree && at?.project?.worktrees.some((w) => w.name === beside.worktree) ? beside.worktree : undefined;
   const none = typeof told === "string" ? told
     : at && at.projects.length === 0 ? "There is no project on this computer yet."
     : at && at.agents.length === 0 ? "There is no agent on this computer yet."
@@ -82,14 +86,15 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
             {at && (
               <>
                 <Pick label="Project" value={at.project?.id ?? ""} of={[...(at.project ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name])]} still={starting} onPick={(project) => pick({ project })} />
-                <Pick label="Agent" value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), agent })} />
+                <Pick label="Agent" value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
                 {at.agent && at.agent.models.length > 0 && <Pick label="Model" value={at.model} of={[["", at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string] => [m.id, m.label || m.id])]} still={starting} onPick={(model) => pick({ model })} />}
                 {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" value={at.effort} of={[["", "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
-                <Pick label="Where it works" value={at.where === undefined ? "own" : "folder"} of={[["own", "In its own copy"], ["folder", "In the folder itself"]]} still={starting} onPick={(own) => pick({ own: own === "own" })} />
+                <Pick label="Where it works" value={at.where === undefined ? "own" : at.where === "" ? "folder" : "copy"} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : "" })} />
               </>
             )}
           </div>
-          {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${name} right away.`}</p>}
+          {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : at.where === "" ? `Changes show up in ${name} right away.` : "The thread before works in that copy too."}</p>}
+          {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
           {at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
           {box.text === "" && !starting && (
             <div class="ideas">

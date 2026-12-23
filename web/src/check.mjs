@@ -1189,7 +1189,7 @@ const rules = {
     assert.equal(await p.evaluate(() => document.activeElement?.closest("label")?.textContent), "Sonnet", "the keyboard is where it was");
     await panel.focus(); // (as after a click in Safari)
     await p.keyboard.press("Enter");
-    await p.locator(".sw-chosen").getByText("Switch to Sonnet · high").waitFor();
+    await p.locator(".sw-chosen").getByText("Switches to Sonnet · high").waitFor();
     await p.keyboard.press("Control+p");
     await panel.getByRole("textbox").fill("some");
     const top = await panel.locator(".sw-row:has(kbd)").innerText();
@@ -1278,7 +1278,7 @@ const rules = {
   async "a switch that waits or failed, chosen in any window, stands over the message box and can be put away"() {
     const p = await open("/t/till?sample=switching");
     const line = p.locator(".sw-chosen");
-    await line.getByText("Switch to sonnet · high").waitFor();
+    await line.getByText("Switches to sonnet · high").waitFor();
     await line.getByText("when claude is done, or stopped").waitFor();
     await box(p).fill("Then the window");
     await p.getByRole("button", { name: "Send when done" }).click();
@@ -1293,6 +1293,30 @@ const rules = {
     await line.getByRole("button", { name: "Close" }).click();
     await line.waitFor({ state: "detached" });
   },
+  async "from a real thread a fork takes the words along, and a new conversation begins where the thread works, once each"() {
+    const p = await open("/t/till?sample=listed");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    const row = (name) => panel.getByRole("button", { name: new RegExp(`^${name}`) });
+    await stop(p).click();
+    await stop(p).waitFor({ state: "detached" });
+    await p.keyboard.press("Control+p");
+    await row("Fork to a helper").getByText("Write its task in the message box first. Both work in the same folder.").waitFor();
+    assert.equal(await row("Compact").getAttribute("aria-disabled"), null);
+    await p.keyboard.press("Escape");
+    await box(p).fill("Count the bags");
+    await p.keyboard.press("Control+p");
+    await row("Fork to a helper").click();
+    await p.waitForURL(/\/t\/new/);
+    await p.locator(".person", { hasText: "Count the bags" }).waitFor();
+    await p.goBack();
+    await p.waitForURL(/\/t\/till/);
+    assert.equal(await box(p).inputValue(), "", "the helper has them");
+    await p.keyboard.press("Control+p");
+    await row("New conversation").click();
+    await p.waitForURL(/\/new\/shop/);
+    await p.getByText("The old thread stays in the list, with claude in it. The new one knows nothing of it.").waitFor();
+    assert.deepEqual([await p.getByLabel("Agent", { exact: true }).inputValue(), await p.getByLabel("Where it works").inputValue()], ["claude", "copy"]);
+  },
   async "in a narrow window all buttons under the message stand together at the right"() {
     const p = await open("/t/till?sample=shop");
     await p.setViewportSize({ width: 390, height: 844 });
@@ -1302,6 +1326,11 @@ const rules = {
     assert.deepEqual([at.length, new Set(at.map((r) => r.top)).size], [3, 1], JSON.stringify(at));
     assert.ok(at[2].right > 350, JSON.stringify(at));
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    // Nor is a key named there, as on a phone.
+    await p.locator("[data-switch]").click();
+    await p.getByRole("textbox", { name: "Find a model, command or thread" }).fill("sonn");
+    await p.locator(".sw-row", { hasText: "Sonnet" }).waitFor();
+    assert.equal(await p.locator(".sw kbd").isVisible(), false);
   },
   async "to pi goes only with a second yes, which doesn't stay for another choice, and the message box says who gets it"() {
     const p = await open("/t/paths?sample=shop");

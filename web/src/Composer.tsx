@@ -116,9 +116,9 @@ export function Composer({ open, box, desk, ask, up, name, failed, switcher: mad
   const back = switcher?.above ? switcher.onBack : stands.onBack;
   // (another agent takes over at rest alone, and what waits is for the one before)
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
-  const may = up && mayWrite(open) && !two && !going && holds === undefined;
+  const may = up && mayWrite(open) && !two && !going && !box.forks && holds === undefined;
   const send = (): void => void (may && desk.send(open));
-  const wait = (): void => void (up && works && !two && other === undefined && state.target && desk.wait(open));
+  const wait = (): void => void (up && works && !two && !box.forks && other === undefined && state.target && desk.wait(open));
   const hint =
     two ? "Choose first which agent stays" :
     state?.asks ? "Answer the question first"
@@ -131,6 +131,7 @@ export function Composer({ open, box, desk, ask, up, name, failed, switcher: mad
     : !typed ? undefined
     : two ? "Kept here until you’ve chosen which agent stays."
     : going ? "Kept here until it has switched."
+    : box.forks ? "Kept here until the helper has started."
     : state?.asks ? "Kept here until you’ve answered."
     : holds !== undefined ? holds
     : works ? "Enter sends now, Option or Alt+Enter when it is done"
