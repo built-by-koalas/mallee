@@ -269,7 +269,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("mallee-pi-head-{}.jsonl", std::process::id()));
         let live = live_of(&path);
         let ask = json!({"type":"message","message":{"role":"user","content":"fix it"}});
-        let reply = |text: &str| json!({"type":"message","message":{"role":"assistant","content":text,"model":"fast","provider":"local","usage":{"output":1}}});
+        let reply = |text: &str| json!({"type":"message","timestamp":"1970-01-01T00:02:00Z","message":{"role":"assistant","content":text,"model":"fast","provider":"local","usage":{"output":1}}});
         std::fs::write(&live, format!("{}\n{ask}\n", json!({"size": -1}))).unwrap();
         assert_eq!(head(&path).unwrap().0.0, "fix it");
         let body = format!("{ask}\n");
@@ -280,7 +280,7 @@ mod tests {
         let find = |word: &str| crate::thread::search(std::slice::from_ref(&c), &[word.into()]);
         assert_eq!(find("working")[0].1[0].n, 2);
         std::fs::write(&path, format!("{body}{}\n", reply("done"))).unwrap();
-        assert_eq!(head(&path).unwrap().0, ("fix it".into(), "done".into(), 1, "local/fast".into()));
+        assert_eq!(head(&path).unwrap().0, ("fix it".into(), "done".into(), 1, "local/fast".into(), 120));
         assert!(find("working").is_empty());
         assert_eq!(find("done")[0].1[0].n, 2);
         std::fs::remove_file(live).unwrap();

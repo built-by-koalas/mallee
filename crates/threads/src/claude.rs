@@ -688,24 +688,25 @@ mod tests {
             json!({"type": "user", "cwd": "/w", "timestamp": "t1", "message": {"content": "fix   the retry"}}),
             json!({"type": "assistant", "timestamp": "t2", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "c1", "name": "Read", "input": {"file_path": "/w/a.go"}}]}}),
             json!({"type": "user", "timestamp": "t3", "message": {"content": [{"type": "tool_result", "tool_use_id": "c1", "content": "x"}]}}),
-            json!({"type": "assistant", "timestamp": "t4", "message": {"id": "m2", "content": [{"type": "text", "text": "Done."}]}}),
+            json!({"type": "assistant", "timestamp": "1970-01-01T00:04:00Z", "message": {"id": "m2", "model": "claude-opus-5-6", "usage": {"output_tokens": 1}, "content": [{"type": "text", "text": "Done."}]}}),
             json!({"type": "user", "timestamp": "t5", "message": {"content": "and test it"}}),
-            json!({"type": "assistant", "timestamp": "t6", "message": {"id": "m3", "content": [{"type": "text", "text": "Tested."}]}}),
+            json!({"type": "assistant", "timestamp": "1970-01-01T00:06:00Z", "message": {"id": "m3", "model": "claude-haiku-5-5", "usage": {"output_tokens": 1}, "content": [{"type": "text", "text": "Tested."}]}}),
         ];
         let path = std::env::temp_dir().join(format!("mallee-summary-{}.jsonl", std::process::id()));
         std::fs::write(&path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
         let whole = crate::head_of(&jsonl(&path, line).turns.into_vec());
-        let (a, s, n, _) = summary(&path, line, None).0.unwrap();
-        assert_eq!((a, s, n), whole.clone());
+        let (a, s, n, model, at) = summary(&path, line, None).0.unwrap();
+        assert_eq!(((a, s, n), model.as_str(), at), (whole.clone(), "claude-haiku-5-5", 360));
         assert_eq!(whole, ("fix the retry".to_string(), "Tested.".to_string(), 2));
         // read as it is had: its first lines, then on from there, a line still being written last
         let text = |ls: &[serde_json::Value]| ls.iter().map(|l| l.to_string() + "\n").collect::<String>();
         std::fs::write(&path, text(&lines[..4]) + "{\"type\":\"user\",\"mess").unwrap();
         let (h, read) = summary(&path, line, None);
         assert_eq!(read as usize, text(&lines[..4]).len(), "to the last whole line");
+        assert_eq!(h.as_ref().map(|h| (h.3.as_str(), h.4)), Some(("claude-opus-5-6", 240)));
         std::fs::write(&path, text(&lines)).unwrap();
         let (h, read) = summary(&path, line, Some((read, h.unwrap())));
-        assert_eq!((h.map(|(a, s, n, _)| (a, s, n)), read as usize), (Some(whole), text(&lines).len()), "as a whole read says");
+        assert_eq!((h.map(|(a, s, n, model, at)| ((a, s, n), model, at)), read as usize), (Some((whole, "claude-haiku-5-5".into(), 360)), text(&lines).len()), "as a whole read says");
         let _ = std::fs::remove_file(&path);
     }
 
