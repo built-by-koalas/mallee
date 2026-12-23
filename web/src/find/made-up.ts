@@ -31,7 +31,7 @@ export interface Lists {
 }
 const put = (its: Mark): "archived" | "hidden" | undefined => ("archived" in its ? "archived" : "hidden" in its ? "hidden" : undefined);
 
-/** Four parts, half a second each. "shed" has words nobody was told, "labels" can't be deleted, "window" only at the second press. "fail" can't be looked for, and "taken" is no name. */
+/** Four parts, half a second each. "shed" has words nobody was told, "labels" can't be deleted, "window" only at the second press; claude took "seeds" over from the agent in its row. "fail" can't be looked for, and "taken" is no name. */
 export function finds(lists: Lists, wait = 500): FindAsk {
   const all = shelves();
   let looks = 0;
@@ -59,13 +59,14 @@ export function finds(lists: Lists, wait = 500): FindAsk {
     if (method === "thread_ends") {
       const { thread } = params as FindCalls["thread_ends"]["params"];
       const { agent, helpers } = lists.runs(thread);
+      const name = thread === "seeds" ? "claude" : agent?.agent;
       return {
-        ...(agent && { agent: { name: agent.agent, does: agent.state === "working" ? "works" as const : agent.state === "asks" ? "asks" as const : "rests" as const } }),
+        ...(agent && { agent: { name: name ?? agent.agent, does: agent.state === "working" ? "works" as const : agent.state === "asks" ? "asks" as const : "rests" as const } }),
         helpers: helpers.map((h) => ({ name: h.name ?? "", agent: h.agent, works: h.state === "working" })),
         ...(thread === "till" && { own_box: true as const }),
         waiting: thread === "shed" ? 1 : 0, ...(thread === "shed" && { draft: true as const }),
         end: agent ? true : "Nothing runs in it.",
-        delete: agent ? `${agent.agent} is running in it. End it first.` : thread === "labels" ? "grok keeps all its threads in one file. Archive this one instead." : true,
+        delete: agent ? `${name} is running in it. End it first.` : thread === "labels" ? "grok keeps all its threads in one file. Archive this one instead." : true,
         stamp: `${thread} ${looks}`,
       };
     }
