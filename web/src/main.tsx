@@ -55,6 +55,8 @@ class Page implements Does {
   private route: Route = route(location.pathname);
   private readonly link: Link;
   readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
+  /** ponytail: only the made-up mallee has one, until the server's `switch` is there (P2). Then it is made here. */
+  switcher?: NonNullable<Does["switcher"]>;
   private readonly root: Element;
   private projects: readonly string[] = [];
   /** The list waits a moment for the folders without a thread: what can be pressed must not move as they come. */
@@ -66,8 +68,9 @@ class Page implements Does {
   /** Where a link was just followed from. */
   private left: string | undefined;
 
-  constructor(root: Element, connect: Connect) {
+  constructor(root: Element, connect: Connect, switches?: Made["switches"]) {
     this.root = root;
+    if (switches) this.switcher = switches(() => this.draw(), (thread) => this.go({ at: "thread", thread }));
     addEventListener("popstate", () => {
       // In a narrow window Back takes away the page that had the keyboard, as a link does.
       if (matchMedia("(max-width: 720px)").matches) this.left = href(this.route);
@@ -264,22 +267,24 @@ class Page implements Does {
 // The same tab given a new address changes only what is behind its "#".
 addEventListener("hashchange", () => location.hash.startsWith("#c=") && location.reload());
 
-async function made(): Promise<Connect | undefined> {
+interface Made { link: Connect; switches?: (draw: () => void, go: (thread: ThreadId) => void) => NonNullable<Does["switcher"]> }
+async function made(): Promise<Made | undefined> {
   if (!import.meta.env.DEV) return undefined;
   const { KINDS, sample } = await import("./sample.ts");
   const asked = new URLSearchParams(location.search).get("sample") ?? sessionStorage.getItem("sample");
   const kind = KINDS.find((k) => k === asked);
   if (!kind) return undefined;
   sessionStorage.setItem("sample", kind);
-  return sample(kind);
+  // (the panel only here: all others are as the page is without it)
+  return { link: sample(kind), ...(kind === "shop" && { switches: (await import("./switch/made-up.ts")).switches }) };
 }
 
 dresses();
 const root = document.getElementById("page");
 if (root) {
-  const start = (link: Connect): void => {
+  const start = (link: Connect, switches?: Made["switches"]): void => {
     root.replaceChildren();
-    new Page(root, link);
+    new Page(root, link, switches);
   };
-  void made().then(async (link) => start(link ?? connect(await keys(), tab, (good) => local.set(KEY, good))));
+  void made().then(async (its) => (its ? start(its.link, its.switches) : start(connect(await keys(), tab, (good) => local.set(KEY, good)))));
 }

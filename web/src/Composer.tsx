@@ -1,8 +1,14 @@
 import type { ComponentChildren, ComponentProps } from "preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { mayWrite, type Box, type Desk } from "./desk.ts";
+import type { Link } from "./link.ts";
+import { Going } from "./Go.tsx";
 import { Icon, Logo } from "./Marks.tsx";
 import { modeOf } from "./modes.ts";
+import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
+import { useSwitcher, type Around } from "./switch/switcher.ts";
+import { useStands } from "./switch/stands.ts";
+import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
 
 /** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
@@ -32,9 +38,10 @@ export function Field(props: { text: string; label: string; hint: string; rows?:
       onInput={(e) => props.onType(e.currentTarget.value)}
       onKeyDown={(e) => {
         // While a word is put together from several keys Enter only ends it (Safari says so by 229 alone), and a finger's keyboard has no Shift+Enter.
-        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || e.repeat || matchMedia("(pointer: coarse)").matches) return;
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || matchMedia("(pointer: coarse)").matches) return;
         e.preventDefault();
-        props.onEnter(e.altKey);
+        // (held: it was pressed for what stood here before, or in the panel, and is no new line either)
+        if (!e.repeat) props.onEnter(e.altKey);
       }}
     />
   );
@@ -48,7 +55,10 @@ function Fresh({ onPress, since, ...of }: { onPress: () => void; /** when they l
 const TAKING = "Taking it back. It may still be sent until Mallee answers.";
 const OFF = "Not taken back: not connected. It may still be sent.";
 
-export function Composer({ open, box, desk, up, name, failed }: { open: Open; box: Box; desk: Desk; up: boolean; name: string; /** its last turn failed */ failed: boolean }) {
+export function Composer({ open, box, desk, ask, up, name, failed, switcher: made, ...around }: { open: Open; box: Box; desk: Desk; ask: Link["ask"]; up: boolean; name: string; /** its last turn failed */ failed: boolean; switcher?: Switcher | undefined } & Omit<Around, "go">) {
+  const go = useContext(Going);
+  const real = useSwitcher(open, box, desk, ask, { ...around, go });
+  const switcher = made ?? real;
   const { state, thread } = open;
   const works = state?.busy === true;
   const turned = useRef({ works, at: -Infinity });
@@ -74,20 +84,55 @@ export function Composer({ open, box, desk, up, name, failed }: { open: Open; bo
     const now = document.activeElement;
     if ((now === document.body || now === e) && !matchMedia("(pointer: coarse)").matches) dock.current?.querySelector("textarea")?.focus();
   });
+  const [switches, setSwitches] = useState(false);
+  // Another agent was chosen for this message: it gets it, and nothing of it goes to the one that runs.
+  const other = switcher?.above?.at === "message" && switcher.above.to.agent !== switcher.now.runs.agent ? switcher.above.to.agent : undefined;
+  const told = other ?? name;
+  const can = switcher !== undefined;
+  useEffect(() => {
+    if (!can) return;
+    // The same in the terminal, also on a Mac. Print stays in the browser's menu.
+    const key = (e: KeyboardEvent): void => {
+      if (e.key.toLowerCase() !== "p" || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      if (!e.repeat) setSwitches((was) => !was);
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [can]);
+  // Another agent took these words, and goes on in a thread of its own. (Not for who comes back here later.)
+  const moved = useRef(box.moved);
+  useEffect(() => {
+    if (box.moved === moved.current) return;
+    moved.current = box.moved;
+    if (box.moved !== undefined) go({ at: "thread", thread: box.moved });
+  }, [box.moved]);
   const typed = box.text.trim() !== "";
-  const may = up && mayWrite(open);
+  const stands = useStands(open, ask, desk);
+  const { two } = stands;
+  const above = switcher?.above ?? stands.above;
+  // (nothing is said to an agent that is being replaced)
+  const going = above?.at === "going";
+  const back = switcher?.above ? switcher.onBack : stands.onBack;
+  // (another agent takes over at rest alone, and what waits is for the one before)
+  const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
+  const may = up && mayWrite(open) && !two && !going && holds === undefined;
   const send = (): void => void (may && desk.send(open));
-  const wait = (): void => void (up && works && state.target && desk.wait(open));
+  const wait = (): void => void (up && works && !two && other === undefined && state.target && desk.wait(open));
   const hint =
+    two ? "Choose first which agent stays" :
     state?.asks ? "Answer the question first"
     : state?.sign_in ? `Sign in to ${name} first`
-    : works ? `Tell ${name} more…`
+    : works && other === undefined ? `Tell ${name} more…`
     : name === "koala" ? "Ask koala…"
-    : `Tell ${name} what to do next…`;
+    : `Tell ${told} what to do next…`;
   const says =
     !up ? "Not connected. Your words are kept."
     : !typed ? undefined
+    : two ? "Kept here until you’ve chosen which agent stays."
+    : going ? "Kept here until it has switched."
     : state?.asks ? "Kept here until you’ve answered."
+    : holds !== undefined ? holds
     : works ? "Enter sends now, Option or Alt+Enter when it is done"
     : "Enter sends, Shift+Enter starts a new line";
   const mode = state && modeOf(state.agent, state.mode);
@@ -124,14 +169,19 @@ export function Composer({ open, box, desk, up, name, failed }: { open: Open; bo
           ))}
         </ul>
       )}
+      {two && <Two key={two.cut.id} {...two} agents={switcher?.agents ?? []} stopping={box.stops === true} />}
+      {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={back} />}
       <div class="box">
-        <Field text={box.text} label={`Message to ${name}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (alt && works ? wait() : send())} />
+        {switcher && switches && <Panel {...closing({ ...switcher, ...(above && { above }), ...(back && { onBack: back }) }, () => setSwitches(false))} />}
+        <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
-          {state && <Runs agent={state.agent} model={state.model} />}
-          {mode && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
+          {switcher
+            ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>
+            : state && <Runs agent={state.agent} model={state.model} />}
+          {mode && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
-          {works && typed && <button class="b" disabled={!up || !state.target} onClick={wait}>Send when done</button>}
-          {works && typed && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}
+          {works && typed && other === undefined && <button class="b" disabled={!up || !state.target || two !== undefined} onClick={wait}>Send when done</button>}
+          {works && typed && other === undefined && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}
           {works ? (
             <Fresh key="stop" since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onPress={() => void desk.stop(open)}><i /></Fresh>
           ) : (
@@ -141,6 +191,12 @@ export function Composer({ open, box, desk, up, name, failed }: { open: Open; bo
       </div>
     </div>
   );
+}
+
+/** All that is done in the panel closes it. */
+function closing({ above, ...of }: Switcher, onClose: () => void): ComponentProps<typeof Panel> {
+  const then = <A extends unknown[]>(does: (...a: A) => void) => (...a: A): void => { onClose(); does(...a); };
+  return { ...of, ...((above?.at === "waits" || above?.at === "message") && { chosen: above.to }), onClose, onSwitch: then(of.onSwitch), onBack: then(of.onBack), onAct: then(of.onAct), onCommand: then(of.onCommand), onThread: then(of.onThread) };
 }
 
 const Runs = ({ agent, model }: { agent: string; model: string }): ComponentChildren => (

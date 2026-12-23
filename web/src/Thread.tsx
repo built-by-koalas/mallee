@@ -7,7 +7,7 @@ import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
 import type { Desk, Sent } from "./desk.ts";
-import { goesFrom, mayWrite } from "./desk.ts";
+import { goesFrom, mayWrite, meantFor } from "./desk.ts";
 import { Answered } from "./cards/Answered.tsx";
 import { Plan } from "./cards/Plan.tsx";
 import { QuestionCard } from "./cards/Question.tsx";
@@ -343,7 +343,13 @@ const BlockView = memo(
 /** Words of this window that no turn has yet, and what became of them. */
 function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; desk: Desk }) {
   const agent = open.state?.agent ?? "The agent";
-  const again = (says: string) => <button disabled={!up || !mayWrite(open)} onClick={() => desk.again(open, sent.key)}>{says}</button>;
+  const other = meantFor(sent, open);
+  const again = (says: string) => (
+    <>
+      {other && `It was meant for ${other.meant}, and ${agent} runs ${other.runs} now. `}
+      <button disabled={!up || !mayWrite(open)} onClick={() => desk.again(open, sent.key, other !== undefined)}>{other ? `Send it to ${other.runs}` : says}</button>
+    </>
+  );
   const back = (says: string) => <button onClick={() => desk.back(open.thread, sent.key)}>{says}</button>;
   return (
     <Person

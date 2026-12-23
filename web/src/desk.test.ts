@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { Desk, goesFrom, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
-import { read, type Calls, type FromServer, type OpenState, type Waiting } from "./wire.ts";
+import { read, type Calls, type FromServer, type OpenState, type Target, type Waiting } from "./wire.ts";
 import { apply, ask, endedEarly, find, type Open, type World } from "./world.ts";
 
 /** A mallee that writes down what it was asked, and answers as it is told to. */
@@ -369,6 +369,78 @@ for (const [how, since] of [["never reached mallee", 0], ["refused, and the answ
   desk.again(open({ target }), desk.box("a").sent[0]?.key ?? "");
   await pass(1000);
   assert.equal(mallee.of("say").at(-1)?.["again"], since + 30_000);
+});
+
+test("words that were to start their agent on a chosen model keep it when they are sent again, and never go to another one unasked", async (t) => {
+  const to = { agent: "claude", model: "sonnet", effort: "high" };
+  const runs = (model: string, effort: string, target?: Target): Open => open({ agent: "claude", model, effort, ...(target && { target }) });
+  const again = async (state: Open, meant = to, anyway?: true) => {
+    t.mock.timers.reset();
+    const { desk, mallee, pass } = await setup(t, { keeps: Object.assign(new Keeps(), { sent: [{ key: "k1", text: "one", seen: 0, failed: "claude did not start.", with: meant }] }) });
+    desk.look(state);
+    await pass(1000);
+    desk.again(state, "k1", anyway);
+    await pass(1000);
+    const said = mallee.of("say").at(-1);
+    return said && [said["with"], said["from"], said["target"]];
+  };
+  // 1. Its agent rests: on that model again, from what the state says now.
+  assert.deepEqual(await again(runs("opus", "")), [to, { agent: "claude", model: "opus", effort: "" }, undefined]);
+  // 2. It came up on that model, and only the words didn't go.
+  assert.deepEqual(await again(runs("sonnet", "high", target)), [undefined, undefined, target]);
+  assert.deepEqual(await again(runs("sonnet", "low", target), { ...to, effort: "" }), [undefined, undefined, target], "no effort was named");
+  // 3. It runs another one: nothing goes before the person said so.
+  for (const state of [runs("opus", "high", target), runs("sonnet", "low", target), runs("", "", target)]) {
+    assert.equal(await again(state), undefined);
+    assert.deepEqual(await again(state, to, true), [undefined, undefined, target]);
+  }
+});
+
+test("words for another agent go with the choice and both yeses; refused, both are in the box again; taken, they leave the old thread", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  const pi = { agent: "pi", model: "kimi-k2", effort: "" };
+  const state = open({ agent: "claude", model: "opus", effort: "high", mode: "auto", background: 1, target });
+  const press = async (at = state): Promise<number> => { desk.send(at); await pass(1000); return mallee.of("say").length; };
+  desk.look(state);
+  desk.type("a", "Go on with the till");
+  // Something is another by now than it was as the person chose: nothing goes, and the choice is off.
+  for (const chosen of [{ to: pi, never_asks: true, mode: "ask", ends_programs: true }, { to: pi, never_asks: true, mode: "auto" }] as const) {
+    desk.choose("a", chosen);
+    assert.equal(await press(), 0);
+    assert.deepEqual([desk.box("a").chosen, desk.box("a").text, desk.box("a").error !== undefined], [undefined, "Go on with the till", true]);
+  }
+  const chosen = { to: pi, never_asks: true, mode: "auto", ends_programs: true } as const;
+  desk.choose("a", chosen);
+  // It takes over at rest alone.
+  assert.equal(await press(open({ agent: "claude", model: "opus", effort: "high", mode: "auto", background: 1, target, busy: true })), 0);
+  mallee.said = { error: "Words stand in claude’s own box.", code: "draft" };
+  assert.equal(await press(), 1);
+  assert.deepEqual([desk.box("a").text, desk.box("a").chosen, desk.box("a").sent.length, desk.box("a").error], ["Go on with the till", chosen, 0, "Words stand in claude’s own box."]);
+  mallee.said = { result: { through: 0, thread: "pane:9" } };
+  assert.equal(await press(), 2);
+  const said = mallee.of("say").at(-1);
+  assert.deepEqual([said?.["with"], said?.["from"], said?.["target"], said?.["never_asks"], said?.["ends_programs"]], [pi, { agent: "claude", model: "opus", effort: "high" }, target, true, true]);
+  assert.deepEqual([desk.box("a").text, desk.box("a").chosen, desk.box("a").sent.length, desk.box("a").moved], ["", undefined, 0, "pane:9"]);
+  // The next words are claude's again.
+  desk.type("a", "And you?");
+  mallee.said = { result: { through: 0 } };
+  assert.equal(await press(), 3);
+  assert.equal(mallee.of("say").at(-1)?.["with"], undefined);
+});
+
+test("a choice isn't lost with words that couldn't leave, for what mallee has couldn't be read", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = Object.assign(new Mallee(), { told: { kept: { error: "Not connected.", code: "stream" } } });
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  const chosen = { to: { agent: "agy", model: "neon", effort: "high" } };
+  desk.type("a", "one");
+  desk.choose("a", chosen);
+  desk.send(open({ agent: "claude", model: "opus", effort: "high", background: 0, target }));
+  for (let i = 0; i < 8; i++) {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(5000);
+  }
+  assert.deepEqual([mallee.of("say").length, desk.box("a").text, desk.box("a").chosen, desk.box("a").sent.length], [0, "one", chosen, 0]);
 });
 
 test("A3: one taken back is saved in the box as it leaves the queue", async (t) => {
