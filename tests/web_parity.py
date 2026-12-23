@@ -355,6 +355,8 @@ def own_commands(browser: Browser, m: Mallee) -> None:
     """What the terminal does itself reaches no agent, the words stay in the box, and the page says why. What begins with / and
     isn't mallee's goes."""
     pane, busy = m.agent("Count the pears"), m.agent("work")
+    # somebody signed in to claude, as far as mallee can tell on Linux (made up): else a new thread takes another agent first
+    (m.home / ".claude/.credentials.json").write_text('{"claudeAiOauth": {"accessToken": "made-up"}}')
     with window(browser, m) as w:
         rules = Rules(w)
         def why() -> bool: return WHY in w.page.get_by_role("main").inner_text()
@@ -388,21 +390,22 @@ def own_commands(browser: Browser, m: Mallee) -> None:
 
         log = m.home / "started"
         def agents() -> int: return len(log.read_text().splitlines())
-        def begin(words: str) -> Locator:
+        def begin(words: str, kept: str) -> Locator:
             w.page.goto(f"http://{m.host}/new/garden")
             box = w.page.get_by_role("textbox", name="What should be done")
+            expect(box).to_have_value(kept)   # (typed before the draft of the last time is there, both would stand in the box)
             box.fill(words)
             w.page.get_by_role("combobox", name="Where it works").select_option(label="In the folder itself")
             w.button("Start").click()
             return box
-        for words in OWN:
+        for kept, words in zip(("", *OWN), OWN):
             before = agents()
-            box = begin(words)
+            box = begin(words, kept)
             w.wait(4)
             rules.now(f"{words}, as the first message: the page says why", why())
             rules.now(f"{words}, as the first message: the words stay in the box", box.count() == 1 and box.input_value() == words)
             rules.now(f"{words}, as the first message: no agent began", agents() == before)
-        begin("/tmp/x")
+        begin("/tmp/x", OWN[-1])
         rules.comes("/tmp/x, as the first message: told the agent", lambda: w.conversation.count() and "Reply to /tmp/x" in w.conversation.inner_text())
         rules.end()
 

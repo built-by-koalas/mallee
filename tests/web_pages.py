@@ -21,6 +21,7 @@ import playwright
 from playwright.sync_api import APIResponse, Browser, Error, Locator, Route, expect
 
 import phone_home
+import tui_terminal
 from web_harness import PHONE, ROOT, WIDE, ZOOMED, Mallee, NotHere, Scene, Server, Window, between, main, mallee, pictures, sample, until, window
 
 
@@ -1351,17 +1352,119 @@ def inbox_has_what_the_terminal_left_unread(browser: Browser, m: Mallee) -> None
         expect(inbox(w)).to_contain_text("Nothing waits for you")
 
 
+def done(w: Window) -> Locator:
+    return w.page.get_by_role("region", name="Inbox").get_by_role("region", name="Done, not looked at yet")
+
+
+def finish(w: Window, m: Mallee, pane: str) -> None:
+    """Its turn ends, after mallee saw it at work: it looks every 2 s, and one between two looks is never unread."""
+    w.until("mallee didn't see it at work", lambda: tag(m, pane, "turn") == "ran")
+    types(m, pane, "finish")
+    w.until("it isn't done", lambda: tag(m, pane, "state") == "done")
+
+
 def inbox_has_what_was_done_meanwhile(browser: Browser, m: Mallee) -> None:
-    """"When an agent asks you something or is done, it shows here", with no terminal open: done while another thread was looked at."""
+    """"When an agent asks you something or is done, it shows here", with no terminal open: done while another thread was
+    looked at. Once it was opened it is gone for good, and what is done before the person's eyes never comes."""
     m.agent("Count the pears")
     pane = m.agent("work")
     with window(browser, m) as w:
         w.open("Count the pears")
-        types(m, pane, "finish")
-        w.until("it isn't done", lambda: tag(m, pane, "state") == "done")
+        finish(w, m, pane)
+        inbox(w)
+        expect(done(w)).to_contain_text("work \u00b7 claude \u00b7 garden")
+        w.picture("inbox-done")
+        done(w).get_by_role("link").click()
+        expect(w.conversation).to_contain_text("Finished")
+        w.wait(3)
+        expect(inbox(w)).to_contain_text("Nothing waits for you")
+        w.page.reload()
+        expect(w.thread("work")).to_be_visible()
+        w.wait(5)
+        expect(w.page.get_by_role("region", name="Inbox")).to_contain_text("Nothing waits for you")
+        w.open("work")
+        types(m, pane, "work")
+        expect(w.button("Stop claude")).to_be_enabled()
+        finish(w, m, pane)
+        w.until("mallee didn't take it as read", lambda: tag(m, pane, "turn") == "")
+        inbox(w)
+        w.wait(3)
+        expect(w.page.get_by_role("region", name="Inbox")).to_contain_text("Nothing waits for you")
+
+
+def inbox_has_what_was_done_beside_a_terminal(browser: Browser, m: Mallee) -> None:
+    """As before, and a terminal is open too, on another thread."""
+    m.agent("Count the pears")
+    pane = m.agent("work")
+    t = tui_terminal.Terminal(m.home, cwd=m.repo)
+    t.expect(tui_terminal.READY)
+    t.click("Count the pears")
+    t.expect("Count the pears \u00b7 claude")   # (its tab)
+    with window(browser, m) as w:
+        w.open("Count the pears")
+        finish(w, m, pane)
+        inbox(w)
+        expect(done(w)).to_contain_text("work \u00b7 claude \u00b7 garden")
+        t.expect(tui_terminal.READY)   # (it was open all the time)
+
+
+def inbox_leaves_out_a_helper_that_is_done(browser: Browser, m: Mallee) -> None:
+    """A helper with a lead is the lead's to look at when it is done. One that asks shows all the same, and the lead when it is done."""
+    m.agent("Count the pears")
+    lead = m.agent("work")
+    helper = m.agent("work", parent=lead, name="cart-tests", task="Test the cart")
+    m.agent("run make water", parent=lead, name="cart-water", task="Water the cart")
+    with window(browser, m) as w:
+        w.open("Count the pears")
+        w.until("the helper isn't at work", lambda: tag(m, helper, "state") == "busy")
+        w.wait(3)   # (a look of mallee's is every 2 s; a helper gets no mark of it)
+        types(m, helper, "finish")
+        w.until("the helper isn't done", lambda: tag(m, helper, "state") == "done")
+        w.wait(4)
+        finish(w, m, lead)
         them = inbox(w)
-        w.wait(3)   # (the list is up to 2 s behind)
-        expect(them.get_by_role("region", name="Done, not looked at yet")).to_contain_text("work \u00b7 claude \u00b7 garden")
+        expect(done(w)).to_contain_text("work \u00b7 claude \u00b7 garden")   # (it came later than the helper would have)
+        expect(done(w).get_by_role("listitem")).to_have_count(1)
+        expect(them.get_by_role("region", name="Waits for you").get_by_role("listitem")).to_have_count(1)
+        expect(them.get_by_role("region", name="Waits for you")).to_contain_text("make water")
+        expect(them).not_to_contain_text("Test the cart")
+        expect(them).not_to_contain_text("cart-tests")
+        w.picture("inbox-helper")
+
+
+def only(m: Mallee, *agents: str) -> None:
+    for name in ("claude", "codex", "pi", "opencode", "agy", "grok"):
+        if name not in agents: (m.home / "bin" / name).unlink()
+
+
+def welcome_where_it_is_not_known(browser: Browser, m: Mallee) -> None:
+    """Of codex mallee can't tell whether somebody signed in: it is on this computer, not ready, the steps stand there, and a
+    folder can be chosen all the same."""
+    only(m, "codex")
+    with window(browser, m, "/start") as w:
+        page = w.page.get_by_role("main")
+        expect(page.get_by_role("heading", name="codex is on this computer")).to_be_visible()
+        expect(page).to_contain_text("If it asks you to sign in, do that in its own terminal:")
+        expect(page.get_by_role("code")).to_have_text("codex")
+        expect(page).not_to_contain_text("ready")
+        expect(page).not_to_contain_text("not signed in")
+        expect(w.button("Choose a folder\u2026")).to_be_enabled()
+        w.picture("first-codex")
+
+
+def says_nothing_where_a_key_may_do(browser: Browser) -> None:
+    """Nobody signed in to claude, but there is a key in the environment: it isn't called not signed in, nowhere."""
+    with mallee({"ANTHROPIC_API_KEY": "made-up"}) as m:
+        only(m, "claude")
+        with window(browser, m, "/new/garden") as w:
+            expect(w.page.get_by_role("combobox", name="Agent").locator("option")).to_have_text(["claude"])
+            w.page.goto(f"http://{m.host}/start")
+            page = w.page.get_by_role("main")
+            expect(page.get_by_role("heading", name="claude is on this computer")).to_be_visible()
+            expect(page).not_to_contain_text("not signed in")
+            expect(page.get_by_role("heading", name="Sign in to claude")).to_have_count(0)
+            assert "made-up" not in w.page.content()
+            w.picture("first-key")
 
 
 def begins_with_no_agent(browser: Browser, m: Mallee) -> None:
@@ -1377,8 +1480,7 @@ def begins_with_no_agent(browser: Browser, m: Mallee) -> None:
         assert real is None, f"this machine has an agent of its own, {real}: the scene can't be played here"
     (m.home / "config/mallee/projects").unlink()
     shop_at_home(m)
-    signed_in = m.home / ".claude/.credentials.json"
-    assert not signed_in.exists()
+    assert not (m.home / ".claude/.credentials.json").exists()
     m.repo = m.home   # (not started from within a project)
     m.start()
     with window(browser, m) as w:
@@ -1389,14 +1491,13 @@ def begins_with_no_agent(browser: Browser, m: Mallee) -> None:
         expect(page.locator("a[href^='https://claude.com/']")).to_have_text(re.compile("How to get it"))
         expect(folder).to_have_count(0)
         said("none")
-        w.wait(9)   # (nobody has one within the first 5 s: what is there at mallee's first look is not told as new)
         claude.write_text(program)
         claude.chmod(0o700)
         expect(page.get_by_role("heading", name="Sign in to claude")).to_be_visible()
         expect(page.get_by_role("code")).to_have_text("claude")
         expect(folder).to_have_count(0)
         said("signin")
-        signed_in.write_text('{"claudeAiOauth": {"accessToken": "made-up"}}')
+        sign_in(m)
         expect(page.get_by_role("heading", name="claude is ready")).to_be_visible()
         said("ready")
         folder.click()
@@ -1429,9 +1530,16 @@ def one_agent_is_not_signed_in(browser: Browser, m: Mallee) -> None:
         expect(agent.locator("option:checked")).to_have_text("claude (not signed in)")
 
 
+def sign_in(m: Mallee) -> None:
+    """Somebody signed in to claude, as far as mallee can tell on Linux: nothing in it is anybody's. Without it another agent
+    is picked first."""
+    (m.home / ".claude/.credentials.json").write_text('{"claudeAiOauth": {"accessToken": "made-up"}}')
+
+
 def starts_a_thread(browser: Browser, m: Mallee) -> None:
     """One press starts one agent, in the folder that was chosen, with the words as they were written."""
     m.agent("Count the pears")
+    sign_in(m)
     before = started(m)
     with window(browser, m, "/new/garden") as w:
         words = w.page.get_by_role("textbox", name="What should be done")
@@ -1463,8 +1571,7 @@ def begins_with_no_project(browser: Browser, m: Mallee) -> None:
     m.child.wait(timeout=35)
     shop = shop_at_home(m)
     (m.home / "config/mallee/projects").unlink()
-    # somebody signed in to claude, as far as mallee can tell on Linux: nothing in it is anybody's
-    (m.home / ".claude/.credentials.json").write_text('{"claudeAiOauth": {"accessToken": "made-up"}}')
+    sign_in(m)
     m.repo = m.home   # (not started from within a project)
     m.start()
     before = started(m)
@@ -1692,7 +1799,8 @@ CUTS = tuple(cuts(act) for act in ("send", "send as it is named", "send when don
 REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission,
         a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, says_only_no_to_what_is_cut,
         ends_a_word_without_sending, composes_words, stops_by_its_button_alone, stops_once, waits_its_turn, waits_after_a_failed_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
-        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, begins_with_no_project, begins_with_no_agent, one_agent_is_not_signed_in, inbox_shows_what_waits, inbox_has_what_the_terminal_left_unread, inbox_has_what_was_done_meanwhile, says_that_it_is_gone, keeps_it_when_another_mallee_answers, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
+        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, begins_with_no_project, begins_with_no_agent, one_agent_is_not_signed_in, inbox_shows_what_waits, inbox_has_what_the_terminal_left_unread, inbox_has_what_was_done_meanwhile, inbox_has_what_was_done_beside_a_terminal,
+        inbox_leaves_out_a_helper_that_is_done, welcome_where_it_is_not_known, says_that_it_is_gone, keeps_it_when_another_mallee_answers, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
 
 if __name__ == "__main__":
-    main({s.__name__: s for s in ALONE} if sys.argv[1] == "sample" else {s.__name__: with_mallee(s) for s in REAL})
+    main({s.__name__: s for s in ALONE} if sys.argv[1] == "sample" else {**{s.__name__: with_mallee(s) for s in REAL}, says_nothing_where_a_key_may_do.__name__: says_nothing_where_a_key_may_do})
