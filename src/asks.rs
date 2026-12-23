@@ -1026,6 +1026,7 @@ fn an_agent_stopped_in_its_own_screen_is_said_to_rest(dir: &std::path::Path) {
     // at work again by the second look
     agent.put("mode", "works");
     assert_eq!(after("busy", false), "busy");
+    crate::acts::a_turn_that_ended_is_unread_once(&agent.pane);
 }
 
 /// Another stands there as the answer comes, and what names it is still the first one's: its words are looked for, and not found.

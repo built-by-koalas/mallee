@@ -57,6 +57,12 @@ pub fn hold(pane: &str) {
     if let Some(pid) = mux::pid(pane) { mux::tag(pane, "held", &pid.to_string()); }
 }
 
+/// Whether a person stopped the agent that is there now, and sent it nothing since.
+fn stopped(pane: &str) -> bool {
+    let by = mux::tagged(pane, "held");
+    !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
+}
+
 /// Why nothing goes by itself to an agent.
 enum Hold { Stopped, Limit(String), Failed }
 
@@ -64,8 +70,7 @@ enum Hold { Stopped, Limit(String), Failed }
 /// spent. The limit by its screen, for a codex whose hooks aren't trusted says it nowhere else.
 fn hold_of(pane: &str) -> Option<Hold> {
     if pane.is_empty() { return None; }
-    let by = mux::tagged(pane, "held");
-    if !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by) { return Some(Hold::Stopped); }
+    if stopped(pane) { return Some(Hold::Stopped); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
     failed.then_some(Hold::Failed)
@@ -239,6 +244,122 @@ pub(crate) fn rests_after_stop(p: &mux::Pane) {
         if last(&p.id).is_some_and(|m| m.act == Act::Stopped) && mux::tagged(&p.id, "state") == "busy" && !draws_work(p) { mux::tag(&p.id, "state", "done"); }
         return;
     }
+}
+
+/// A turn is at work, or it is over and nobody looked at it yet.
+const RAN: &str = "ran";
+pub(crate) const UNREAD: &str = "unread";
+/// How long whoever has a thread in sight has to say so once its turn is over: a look at the list, every 2 s, and some more.
+const IN_SIGHT: Duration = Duration::from_secs(3);
+
+type Over = std::collections::BTreeMap<String, std::time::Instant>;
+
+/// What finished and was not looked at yet, by the list of agents that the terminal, the browser and a phone each read
+/// every 2 s. It stands on the agent's pane, so it is marked once, whoever saw it work or end, and read for all of them.
+/// `front`: the pane in sight here, "" for none. Off the screen's thread.
+// ponytail: a turn that begins and ends between two looks is not seen; its hooks could write the sign themselves
+pub fn turns(panes: &mut [mux::Pane], front: &str) {
+    static OVER: Mutex<Over> = Mutex::new(Over::new());
+    looks(panes, front, &mut OVER.lock().unwrap_or_else(|e| e.into_inner()), IN_SIGHT);
+}
+
+fn looks(panes: &mut [mux::Pane], front: &str, over: &mut Over, in_sight: Duration) {
+    // (koala itself is always there to be spoken to, and what a helper did its lead has read)
+    let home = crate::tmux::session(&crate::config_file("agent").to_string_lossy());
+    let done = |p: &mux::Pane| sub::State::word(&p.state) == Some(sub::State::Done);
+    over.retain(|id, _| panes.iter().any(|p| p.id == *id && p.turn == RAN && done(p)));
+    for p in panes.iter_mut().filter(|p| !p.helper() && p.session != home) {
+        if sub::State::word(&p.state) == Some(sub::State::Working) {
+            if p.turn != RAN { mux::tag(&p.id, "turn", RAN); }
+        } else if !done(p) || p.turn.is_empty() {
+        } else if p.id == front {
+            ended(p, false);
+        } else if p.turn == RAN && over.entry(p.id.clone()).or_insert_with(std::time::Instant::now).elapsed() >= in_sight {
+            ended(p, true);
+        }
+    }
+}
+
+/// Says that its turn is over, if it still is as it was listed: another may have said so since, and somebody read it.
+fn ended(p: &mut mux::Pane, unread: bool) {
+    let Ok(Some(_turn)) = mux::pane_lock(&p.id, "turn") else { return };
+    let is = |k: &str, v: &str| mux::try_tagged(&p.id, k).is_ok_and(|now| now == v);
+    // (one started in a terminal of yours has its state elsewhere)
+    if !is("turn", &p.turn) || (p.terminal.is_none() && !is("state", "done")) { return; }
+    // ponytail: stopped by a person, that is no news to them; one that goes on in its own screen after it isn't told apart
+    if unread && !stopped(&p.id) {
+        mux::tag(&p.id, "turn", UNREAD);
+        p.turn = UNREAD.into();
+    } else {
+        mux::untag(&p.id, "turn");
+        p.turn.clear();
+    }
+}
+
+/// Somebody looked at it. A turn that began since keeps its sign.
+pub fn read(pane: &str) {
+    if mux::tagged(pane, "turn") == UNREAD { mux::untag(pane, "turn"); }
+}
+
+#[cfg(test)]
+pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
+    const SOON: Duration = Duration::from_millis(100);
+    let listed = || mux::all_panes().into_iter().filter(|p| p.id == pane).collect::<Vec<_>>();
+    let look = |over: &mut Over, front: &str| { let mut panes = listed(); looks(&mut panes, front, over, SOON); panes[0].unread() };
+    let state = |now: &str| mux::tag(pane, "state", now);
+    let waits = || std::thread::sleep(SOON * 2);
+    let (mut browser, mut terminal) = (Over::new(), Over::new());
+    mux::untag(pane, "held");
+    mux::untag(pane, "turn");
+    // done before anybody saw it work: no news
+    state("done");
+    for _ in 0..2 { assert!(!look(&mut browser, "")); waits(); }
+    // the browser alone
+    let turn = |browser: &mut Over| { state("busy"); look(browser, ""); assert_eq!(mux::tagged(pane, "turn"), RAN); state("done"); };
+    turn(&mut browser);
+    assert!(!look(&mut browser, ""), "whoever has it in sight says so first");
+    waits();
+    assert!(look(&mut browser, "") && listed()[0].unread());
+    // both: read in one, the other's older list brings it not back, nor do its later looks
+    turn(&mut browser);
+    let (mut old, _) = (listed(), (look(&mut browser, ""), look(&mut terminal, "")));
+    waits();
+    assert!(look(&mut browser, ""));
+    read(pane);
+    looks(&mut old, "", &mut terminal, SOON);
+    for _ in 0..2 { assert!(!look(&mut terminal, "") && !look(&mut browser, "") && mux::tagged(pane, "turn").is_empty()); waits(); }
+    // in sight in one of them
+    turn(&mut browser);
+    assert!(!look(&mut browser, "") && !look(&mut terminal, pane));
+    waits();
+    assert!(!look(&mut browser, "") && mux::tagged(pane, "turn").is_empty());
+    // opened later
+    turn(&mut browser);
+    look(&mut browser, "");
+    waits();
+    assert!(look(&mut browser, "") && !look(&mut terminal, pane) && !look(&mut browser, ""));
+    // stopped by a person; not when that was the agent before this one
+    for (held, unread) in [(listed()[0].pid, false), (1, true)] {
+        turn(&mut browser);
+        mux::tag(pane, "held", &held.to_string());
+        look(&mut browser, "");
+        waits();
+        assert_eq!((look(&mut browser, ""), mux::tagged(pane, "turn").as_str()), (unread, if unread { UNREAD } else { "" }));
+    }
+    mux::untag(pane, "held");
+    // read as the next turn begins: that one is told of too
+    turn(&mut browser);
+    read(pane);
+    assert_eq!(mux::tagged(pane, "turn"), RAN);
+    // a helper's is its lead's to read; one started from a shell has none
+    for (parent, sign) in [("%99999", ""), ("-", RAN)] {
+        mux::untag(pane, "turn");
+        mux::tag(pane, "parent", parent);
+        state("busy");
+        look(&mut browser, "");
+        assert_eq!(mux::tagged(pane, "turn"), sign, "{parent}");
+    }
+    mux::untag(pane, "parent");
 }
 
 #[cfg(test)]

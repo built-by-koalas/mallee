@@ -1343,26 +1343,27 @@ pub fn unread(file: &std::path::Path, root: &str) -> std::collections::HashSet<S
     std::fs::read_to_string(file).unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).filter(|(r, _)| *r == root).map(|(_, t)| t.to_string()).collect()
 }
 
-/// A repository's unread kept as it is now, the others' left as they were.
-pub fn keep_unread(file: &std::path::Path, root: &str, now: &std::collections::HashSet<String>) {
+/// A repository's unread changed as it is on disk now, and what it became: another mallee may have changed it since it was
+/// read. The others' stay as they were.
+pub fn change_unread(file: &std::path::Path, root: &str, change: impl FnOnce(&mut std::collections::HashSet<String>)) -> std::collections::HashSet<String> {
+    let _turn = crate::files::turn(file);
+    let mut now = unread(file, root);
+    let before = now.clone();
+    change(&mut now);
+    if now == before { return now; }
     let was = std::fs::read_to_string(file).unwrap_or_default();
     let mut lines: Vec<String> = was.lines().filter(|l| l.split_once('\t').is_some_and(|(r, _)| r != root)).map(String::from).collect();
     let mut mine: Vec<&String> = now.iter().collect();
     mine.sort();
     lines.extend(mine.into_iter().map(|t| format!("{root}\t{t}")));
-    let _ = file.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(file, lines.iter().map(|l| format!("{l}\n")).collect::<String>());
+    let _ = crate::files::write(file, &lines.iter().map(|l| format!("{l}\n")).collect::<String>());
+    now
 }
 
-/// Lines taken off the unread file, one caller at a time: Mark all read reads many threads at once.
+/// What said that a thread was unread, taken away (`Sources::unread_of`): from its pane, or off the file.
 pub fn keep_read(file: &std::path::Path, lines: Vec<(String, String)>) {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     for (root, target) in lines {
-        let mut now = unread(file, &root);
-        if now.remove(&target) {
-            keep_unread(file, &root, &now);
-        }
+        if root.is_empty() { crate::acts::read(&target); } else { change_unread(file, &root, |all| { all.remove(&target); }); }
     }
 }
 
@@ -1370,7 +1371,7 @@ pub fn keep_read(file: &std::path::Path, lines: Vec<(String, String)>) {
 fn threads_read_at_once_all_come_off_the_unread_file() {
     let file = std::env::temp_dir().join(format!("mallee-unread-many-{}", std::process::id()));
     let targets: Vec<String> = (0..64).map(|i| format!("local:/shop#%{i}")).collect();
-    keep_unread(&file, "/shop", &targets.iter().cloned().collect());
+    change_unread(&file, "/shop", |all| all.extend(targets.iter().cloned()));
     let start = std::sync::Barrier::new(targets.len());
     std::thread::scope(|s| {
         for t in &targets {
@@ -1908,12 +1909,15 @@ mod tests {
         let file = std::env::temp_dir().join(format!("mallee-unread-{}", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let set = |ts: &[&str]| ts.iter().map(|t| t.to_string()).collect::<std::collections::HashSet<_>>();
-        keep_unread(&file, "/src/shop", &set(&["bondi", "fitzroy@box"]));
-        keep_unread(&file, "/src/notes", &set(&["tamworth"]));
+        change_unread(&file, "/src/shop", |all| *all = set(&["bondi", "fitzroy@box"]));
+        change_unread(&file, "/src/notes", |all| *all = set(&["tamworth"]));
         assert_eq!(unread(&file, "/src/shop"), set(&["bondi", "fitzroy@box"]));
-        keep_unread(&file, "/src/shop", &set(&["fitzroy@box"]));
+        change_unread(&file, "/src/shop", |all| { all.remove("bondi"); });
         assert_eq!(unread(&file, "/src/shop"), set(&["fitzroy@box"]));
         assert_eq!(unread(&file, "/src/notes"), set(&["tamworth"]), "another repository's stays");
+        // read in the browser meanwhile: the terminal's next line brings it not back
+        keep_read(&file, vec![("/src/shop".into(), "fitzroy@box".into())]);
+        assert_eq!(change_unread(&file, "/src/shop", |all| { all.insert("perth@box".into()); }), set(&["perth@box"]));
         let _ = std::fs::remove_file(&file);
     }
 

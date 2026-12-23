@@ -887,6 +887,7 @@ impl App {
         }
         // a new tab has its session's focus from its first picture on
         if self.sidebar.polled.is_none() && self.sidebar.telling.is_none() { self.take_focus(host_focus()); }
+        let front = if mallee::attention::on() && !self.dash && self.page.is_none() { self.session.pane() } else { String::new() };
         let state = &mut self.sidebar;
         if state.reading.is_none() && state.polled.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
             state.polled = Some(Instant::now());
@@ -899,8 +900,15 @@ impl App {
             }
             // (one changed here and not told yet would be read as it was; nobody sees it while no one looks)
             let told = state.telling.is_none() && mallee::attention::on();
-            state.reading = Some(std::thread::spawn(move || (mux::all_panes(), told.then(host_focus).flatten())));
+            state.reading = Some(std::thread::spawn(move || {
+                let mut panes = mux::all_panes();
+                mallee::acts::turns(&mut panes, &front);
+                (panes, told.then(host_focus).flatten())
+            }));
             self.read_wt_folds();
+            // read in the browser since
+            let unread = mallee::alone::unread(&mallee::config_file("unread"), &self.checkout().to_string_lossy());
+            if unread != self.finished { (self.finished, self.session.dirty) = (unread, true); }
             if open { self.take_back_hidden(); }
         }
         // the thread names its machine and its subs from the panes; the rest is the sidebar's alone
@@ -1098,7 +1106,7 @@ impl App {
             else if let Some(glyph) = tab.and_then(|tab| sub::State::word(tab.state)) {
                 t.row.glyph = t.row.glyph.max(Some(glyph));
             } else if detail.is_some_and(|d| d.working) { t.row.glyph = Some(sub::State::Working); }
-            t.row.unread = self.finished.contains(&key);
+            t.row.unread = p.unread() || self.finished.contains(&key);
             if current {
                 self.selected_agent(&mut t.row, path, Some(p));
                 selected = true;

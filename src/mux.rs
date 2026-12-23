@@ -52,9 +52,18 @@ pub struct Pane {
     pub own: String,
     /// the factory run it belongs to, "" for none
     pub factory: String,
+    /// its last turn, as whoever follows the list saw it (`acts::turns`)
+    pub turn: String,
 }
 
 impl Pane {
+    /// Whether another agent started it, and reads what it did. "-" is one started from a shell (`mallee sub ask`): nobody's.
+    // ponytail: also once that agent has ended, for it can't be told here from one that is only not listed
+    pub fn helper(&self) -> bool { !matches!(self.parent.as_str(), "" | "-") }
+
+    /// Done, and nobody has looked at it since.
+    pub fn unread(&self) -> bool { self.turn == crate::acts::UNREAD && crate::sub::State::word(&self.state) == Some(crate::sub::State::Done) }
+
     /// Whether its machine can take a message now, else why not: never waits, as `machine::can_send`.
     pub fn can_send(&self) -> Result<(), crate::remote::machine::Offline> {
         if self.machine.is_empty() { return Ok(()); }
@@ -510,7 +519,7 @@ pub fn try_all_panes() -> Result<Vec<Pane>, String> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "turn", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -558,7 +567,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 ssh: l(17),
                 factory: l(18),
                 own: l(19),
-                task: l(20),
+                turn: l(20),
+                task: l(21),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,

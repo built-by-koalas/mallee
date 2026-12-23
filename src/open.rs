@@ -658,6 +658,7 @@ impl Home {
 
     /// Answers an `open` that can be by now. What it gives goes to the phone before anything of its session.
     pub(crate) fn tick(&mut self, s: &mut Session) -> (Vec<Value>, bool) {
+        *self.front.lock().unwrap() = self.in_sight(s.pane(), crate::attention::on());
         if let Some(w) = self.phone.waiting.take() {
             match self.try_open(s, &w) {
                 None => self.phone.waiting = Some(w),
