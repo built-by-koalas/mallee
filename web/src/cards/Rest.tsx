@@ -11,6 +11,7 @@ import { MOVED, useSeen } from "./seen.ts";
 import "./question.css";
 
 const NAME = "plan-rests";
+const READ = "Read to the end of the plan first, then Start.";
 const UNSURE = "Nobody knows whether that was done.";
 
 /** The same box as where it is asked about, at the end of the conversation, and one button: Start, or the comments. */
@@ -119,9 +120,9 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
           : early && says ? MOVED
           : goes.length >= MOST ? `At most ${MOST} comments go at once.`
           : says ? <><Exact of={state.agent} /> makes the plan again.<span class="q-wide"> Take your comments out to start it instead.</span></>
-          : early ? (seen ? MOVED : "Nothing was sent. Scroll through the whole plan first.")
+          : early ? (seen ? MOVED : `Nothing was sent. ${READ}`)
           : <>
-            {!seen && <span>Scroll through the whole plan first. </span>}
+            {!seen && <span>{READ} </span>}
             {/* (its Plan agent changes nothing: mallee takes it out of that first) */}
             {state.agent === "opencode" && state.mode !== "build" && <span>It goes into Build then: makes changes. </span>}
             <span class="q-wide">Press a line of the plan to comment on it, or {lettersOn() ? <><kbd>↑↓</kbd> and <kbd>c</kbd></> : <>choose it with <kbd>↑↓</kbd> and press <kbd>Enter</kbd></>}.</span><span class="q-narrow">Tap a line of the plan to comment on it.</span>

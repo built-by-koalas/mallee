@@ -828,9 +828,12 @@ Object.assign(rules, {
     await p.waitForTimeout(STILL);
     const start = p.getByRole("button", { name: "Start the plan" });
     await start.scrollIntoViewIfNeeded();
+    await p.getByText("Read to the end of the plan first, then Start.").waitFor();
+    if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/planrests-long-before.png` });
     await p.waitForTimeout(STILL);
     await start.click();
-    await p.getByText("Nothing was sent. Scroll through the whole plan first.").waitFor();
+    if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/planrests-long.png` });
+    await p.getByText("Nothing was sent. Read to the end of the plan first, then Start.").waitFor();
     assert.deepEqual(await pressed(p), []);
     await p.locator(".log .scroll, .scroll").last().evaluate(async (box) => {
       for (let y = box.scrollHeight; y >= 0; y -= 300) { box.scrollTop = y; await new Promise((r) => setTimeout(r, 40)); }
