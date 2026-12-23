@@ -1017,6 +1017,24 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
         .collect()
 }
 
+/// The catalog under the person's rules as they are now. A file that can't be read leaves nothing usable, and says why.
+pub fn catalog_now(agents: &[crate::agents::AgentInfo], recent: &[(String, String)]) -> Vec<CatalogAgent> {
+    let why = match load() {
+        Ok(rules) => return catalog(agents, &rules, recent),
+        Err(why) => why,
+    };
+    let mut entries = catalog(agents, &[], recent);
+    for a in &mut entries {
+        a.usable = false;
+        a.why = Some(why.clone());
+        for m in &mut a.models {
+            m.usable = false;
+            m.why = why.clone();
+        }
+    }
+    entries
+}
+
 /// Formats a single model's detail text (`about`, `default`, `retires`, `rule`).
 pub fn model_detail(m: &CatalogModel) -> String {
     let mut parts: Vec<String> = Vec::new();

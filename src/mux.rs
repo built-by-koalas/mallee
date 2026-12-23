@@ -54,6 +54,8 @@ pub struct Pane {
     pub factory: String,
     /// its last turn, as whoever follows the list saw it (`acts::turns`)
     pub turn: String,
+    /// that it is at its limit and until when, in words, where `acts::limits` looked; "" for one that isn't
+    pub limit: String,
 }
 
 impl Pane {
@@ -575,6 +577,7 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 factory: l(18),
                 own: l(19),
                 turn: l(20),
+                limit: String::new(),
                 task: l(21),
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
@@ -1315,11 +1318,35 @@ mod tests {
             // its last turn failed, on the screen in words nobody knows; the thread is new at the limit another was told of
             let lead = |name: &'static str| {
                 let p = resting(name, "");
-                for (k, v) in [("agent", "codex"), ("state", "failed"), ("conv", name)] { tag(&p.id, k, v); }
+                for (k, v) in [("agent", "codex"), ("state", "failed"), ("conv", name), ("session", name)] { tag(&p.id, k, v); }
                 p
             };
             file("other", told(60, now + 9000) + &ended(59));
             file("own", ended(30));
+            // at work by its hooks and its screen, its thread open nowhere
+            let at_work = lead("own");
+            tag(&at_work.id, "state", "busy");
+            let looks = || {
+                let mut p = vec![Pane { agent: "codex".into(), state: "busy".into(), agent_session: "own".into(), alive: Some(true), ..at_work.clone() }];
+                let state = crate::sub::state(&p[0]);
+                crate::acts::limits(&mut p);
+                (state, p.remove(0).limit)
+            };
+            let refused = looks();
+            // every way in for what no person sends this moment: the queue in front, the browser's and any other, a report, `mallee sub ask`
+            let listed = || all_panes().into_iter().find(|p| p.id == at_work.id).unwrap();
+            let ways: [fn(&Pane) -> Result<(), String>; 3] = [crate::acts::may_go, crate::acts::may_go_unseen, crate::acts::may_report];
+            let mut refusals = ways.map(|may| say_if(&at_work.id, "codex", None, "WORDS", may)).to_vec();
+            refusals.push(crate::sub::tell(&listed(), "WORDS"));
+            let nothing = typed("own");
+            // told to its lead at the second look, once, also after a Stop
+            tag(&at_work.id, "acted", &format!("{}000 1 stopped", now + 1));
+            let mut watch = crate::sub::Watch::default();
+            let told = [(); 3].map(|()| watch.step("/shop", &listed(), "own").map(|(key, _)| key));
+            tag(&at_work.id, "state", "busy");
+            tag(&at_work.id, "sent", &now.to_string());
+            let sent_since = looks();
+            let _ = tmux::run(&["kill-pane", "-t", &at_work.id]);
             let p = lead("own");
             let report = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_report);
             let (own, waits) = (typed("own"), crate::acts::why_held(&p.id));
@@ -1337,16 +1364,201 @@ mod tests {
                 if capture(&p.id).contains("resets Mon") { break; }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            for (k, v) in [("state", "failed"), ("conv", "late")] { tag(&p.id, k, v); }
+            for (k, v) in [("state", "failed"), ("conv", "late"), ("session", "late")] { tag(&p.id, k, v); }
             let held = crate::acts::why_held(&p.id);
+            let past = crate::acts::limited(&Pane { agent_session: "late".into(), ..p.clone() });
             draws_words(&p, "late", 3);
             let late = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
             let _ = tmux::run(&["kill-server"]);
+            assert!(refused.0 == crate::sub::State::Failed && refused.1.starts_with("limit reached: goes on "), "{refused:?}");
+            assert!(refusals.iter().all(|r| r.as_ref().is_err_and(|e| (e.contains("At its limit") || e.contains("limit reached: ")))), "{refusals:?}");
+            assert_eq!(nothing, "");
+            assert!(told[0].is_none() && told[1].as_ref().is_some_and(|k| k.ends_with(":limit")) && told[2] == told[1], "{told:?}");
+            assert_eq!(past.as_deref(), Some(crate::acts::OVER));
+            assert_eq!(sent_since, (crate::sub::State::Working, String::new()));
             assert!(held.is_some_and(|w| w.contains("resets Mon 3pm")));
             assert!(late.is_ok(), "{late:?}");
             assert!(report.as_ref().is_err_and(|e| e.contains("At its limit. It goes on ")), "{report:?}");
             assert_eq!(own, "");
             assert!(waits.is_some_and(|w| w.contains("At its limit: ")));
+        });
+    }
+
+    /// A claude refused at its limit by its own file, for two hours and more; its hooks say `state`.
+    fn refused_claude(name: &str, state: &str) -> Pane {
+        let now = crate::session::now();
+        let (_, home) = crate::readers::homes("claude").remove(0);
+        assert!(home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
+        std::fs::create_dir_all(home.join("projects/-shop")).unwrap();
+        std::fs::write(home.join(format!("projects/-shop/{name}.jsonl")), format!("{}\n", serde_json::json!({"timestamp": crate::types::rfc3339(now - 20), "type": "assistant",
+            "isApiErrorMessage": true, "apiError": "usage_limit_reached", "message": {"model": "<synthetic>", "content": []},
+            "apiErrorParams": {"rate_limit_info": {"rateLimitType": "five_hour", "resetsAt": now + 9000}}}))).unwrap();
+        let p = resting(name, "");
+        for (k, v) in [("state", state), ("session", name)] { tag(&p.id, k, v); }
+        all_panes().into_iter().find(|q| q.id == p.id).unwrap()
+    }
+
+    #[test]
+    fn what_an_agent_sends_waits_for_a_limit_whose_end_is_not_known_and_new_work_ends_it() {
+        apart("what_an_agent_sends_waits_for_a_limit_whose_end_is_not_known_and_new_work_ends_it", || {
+            let p = refused_claude("gate", "failed");
+            // one model's limit, in a thread that no model has replied in: nothing says which
+            let file = crate::readers::homes("claude").remove(0).1.join("projects/-shop/gate.jsonl");
+            let entry = std::fs::read_to_string(&file).unwrap().replace("five_hour", "seven_day_opus");
+            std::fs::write(&file, &entry).unwrap();
+            // a command begins no turn: as claude writes it into its file, and as mallee marks one it typed
+            let own = |more: serde_json::Value, text: &str| {
+                let mut e = serde_json::json!({"timestamp": crate::types::rfc3339(crate::session::now()), "type": "user", "message": {"role": "user", "content": text}});
+                e.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                format!("{e}\n")
+            };
+            let entry = entry + &own(serde_json::json!({"isMeta": true}), "<local-command-caveat>The command below was run</local-command-caveat>")
+                + &own(serde_json::json!({}), "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>")
+                + &own(serde_json::json!({}), "<local-command-stdout>Set model to Opus</local-command-stdout>");
+            std::fs::write(&file, &entry).unwrap();
+            tag(&p.id, "acted", &format!("{}000 1 began", crate::session::now()));
+            let asked = crate::sub::tell(&p, "WORDS");
+            let report = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
+            let nothing = typed("gate");
+            let asks = serde_json::json!({"timestamp": crate::types::rfc3339(crate::session::now()), "type": "user", "message": {"role": "user", "content": "Go on"}});
+            std::fs::write(&file, format!("{entry}{asks}\n")).unwrap();
+            let works = crate::acts::may_ask(&p);
+            // the report that waited goes, once that turn is over
+            tag(&p.id, "state", "done");
+            untag(&p.id, "acted");
+            draws_words(&p, "gate", 3);
+            let after = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
+            let once = typed("gate").matches("WORDS").count();
+            let _ = tmux::run(&["kill-server"]);
+            assert!(asked.as_ref().is_err_and(|e| e.contains("limit reached, end not known")), "{asked:?}");
+            assert!(report.as_ref().is_err_and(|e| e.contains("At its limit")), "{report:?}");
+            assert_eq!((nothing.as_str(), works), ("", Ok(())));
+            assert_eq!((after, once), (Ok(()), 1));
+        });
+    }
+
+    #[test]
+    fn a_persons_message_from_the_browser_goes_at_a_limit_over_a_dead_working() {
+        apart("a_persons_message_from_the_browser_goes_at_a_limit_over_a_dead_working", || {
+            let there = refused_claude("gate", "busy");
+            let rule = "─".repeat(40);
+            let tty = tmux::run(&["display-message", "-p", "-t", &there.id, "#{pane_tty}"]).unwrap();
+            let draw = |screen: &str, shows: &str| {
+                std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{screen}")).unwrap();
+                for _ in 0..100 {
+                    if capture(&there.id).contains(shows) { return; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                panic!("never drawn: {shows}");
+            };
+            let agent = pid(&there.id).unwrap();
+            let sends = |waited: bool| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: there.id.clone(), agent: "claude".into(), conversation: "gate".into(), observing: Some((agent, "gate".into())), ..Default::default()
+                };
+                s.phone_prompt("WORDS", false, waited).map_err(|e| e.reply(serde_json::Value::Null).to_string())
+            };
+            let working = |words: &str| format!("⏺ Sleeping\r\n✻ Coalescing… (3s)\r\n{rule}\r\n❯ {words}\r\n{rule}\r\n  esc to interrupt\r\n");
+            draw(&working("half a thought"), "half a thought");
+            let draft = sends(false);
+            draw(" Bash command\r\n\r\n   rm -rf build\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel\r\n", "Do you want");
+            let question = sends(false);
+            draw(&working(""), "Coalescing");
+            let waits = sends(true);
+            let nothing = typed("gate");
+            let dead = crate::session::detail_of("claude", &capture(&there.id)).working;
+            let own = std::thread::scope(|s| {
+                let sent = s.spawn(|| sends(false));
+                for _ in 0..500 {
+                    if typed("gate").contains("WORDS") { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                draw(&working("WORDS"), "❯ WORDS");
+                sent.join().unwrap()
+            });
+            let began = tagged(&there.id, "acted");
+            // again at its limit, and a turn begins in its own window while the next words are typed: no Enter into that
+            let file = crate::readers::homes("claude").remove(0).1.join("projects/-shop/gate.jsonl");
+            let refused = std::fs::read_to_string(&file).unwrap();
+            untag(&there.id, "acted");
+            tag(&there.id, "state", "busy");
+            draw(&working(""), "Coalescing");
+            let before = typed("gate").len();
+            let into = std::thread::scope(|s| {
+                let sent = s.spawn(|| sends(false));
+                for _ in 0..500 {
+                    if typed("gate").len() > before { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let asks = serde_json::json!({"timestamp": crate::types::rfc3339(crate::session::now()), "type": "user", "message": {"role": "user", "content": "Go on"}});
+                std::fs::write(&file, format!("{refused}{asks}\n")).unwrap();
+                draw(&working("WORDS"), "❯ WORDS");
+                sent.join().unwrap()
+            });
+            let grew = typed("gate").len() > before;
+            let _ = tmux::run(&["kill-server"]);
+            assert!(began.ends_with(" began"), "{began}");
+            assert!(grew && into.as_ref().is_err_and(|e| e.contains("didn't press Enter")), "{grew} {into:?}");
+            assert!(dead, "the stand-in's screen says that it works");
+            assert!(draft.is_err() && question.is_err() && waits.is_err(), "{draft:?} {question:?} {waits:?}");
+            assert_eq!(nothing, "");
+            assert!(own.is_ok(), "{own:?}");
+        });
+    }
+
+    #[test]
+    fn a_task_goes_to_a_helper_that_is_not_at_its_limit() {
+        apart("a_task_goes_to_a_helper_that_is_not_at_its_limit", || {
+            let shop = std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join("shop");
+            std::fs::create_dir_all(&shop).unwrap();
+            std::env::set_current_dir(&shop).unwrap();
+            let root = crate::sub::root().unwrap();
+            let helpers = [refused_claude("gate", "failed"), resting("fence", "")];
+            let space = tmux::session(&root);
+            for (p, name) in helpers.iter().zip(["gate", "fence"]) {
+                for (k, v) in [("name", name), ("space", space.as_str()), ("parent", "-")] { tag(&p.id, k, v); }
+            }
+            let board = |words: &[&str]| crate::sub::run(&[&["board"][..], words].concat().iter().map(|w| w.to_string()).collect::<Vec<_>>());
+            let added = board(&["add", "Paint the gate"]);
+            let given = board(&["give", "1", "gate"]);
+            let tasks = crate::board::read(&crate::board::file(&root));
+            let takes = || crate::sub::free(&root, "claude", "").unwrap().map(|(p, _)| p.id);
+            let first = takes();
+            let _ = tmux::run(&["kill-pane", "-t", &helpers[1].id]);
+            let (alone, nothing) = (takes(), typed("gate"));
+            let _ = tmux::run(&["kill-server"]);
+            assert!(added.is_ok(), "{added:?}");
+            assert!(given.as_ref().is_err_and(|e| e.contains("limit reached: goes on ")), "{given:?}");
+            assert!(tasks.len() == 1 && tasks[0].by.is_empty() && !tasks[0].done, "the task waits still, for another");
+            assert_eq!((first, alone), (Some(helpers[1].id.clone()), None), "a start takes the other, or none");
+            assert_eq!(nothing, "");
+        });
+    }
+
+    #[test]
+    fn a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does() {
+        apart("a_persons_own_message_goes_to_an_agent_at_its_limit_and_nothing_else_does", || {
+            let mut said = vec![];
+            // (both files there before one is looked for: the folders are looked through once in a while)
+            for (name, state, p) in [("queue", "failed"), ("ask", "busy")].map(|(name, state)| (name, state, refused_claude(name, state))) {
+                // one of the person's that waits, and what another agent sends
+                let waits = say_in(&p.id, "claude", name, "WORDS", true);
+                let asked = crate::sub::tell(&p, "WORDS");
+                let nothing = typed(name);
+                draws_words(&p, name, 3);
+                // and what they send now
+                let own = if state == "failed" { say_in(&p.id, "claude", name, "WORDS", false) } else { say_to(&p, "WORDS") };
+                said.push((waits, asked, nothing, own, typed(name)));
+            }
+            let _ = tmux::run(&["kill-server"]);
+            for (waits, asked, nothing, own, went) in said {
+                assert!(waits.as_ref().is_err_and(|e| e.contains("At its limit: ")), "{waits:?}");
+                assert!(asked.as_ref().is_err_and(|e| e.contains("limit reached: goes on ")), "{asked:?}");
+                assert_eq!(nothing, "");
+                assert!(own.is_ok() && went.contains("WORDS"), "{own:?} {went}");
+            }
         });
     }
 
@@ -2157,6 +2369,8 @@ while True:
             let was_pid = u64::from(pid(&old).unwrap());
             let mut window = shows(&old);
             window.queue.push("later".to_string().into());
+            // (it waited before this window opened: nobody knows where it was chosen)
+            window.take(crate::session::Msg::Switch(window.target().epoch, switching::read(&old).unwrap(), None));
             // claude is picked there to take over, and nothing is said yet
             window.hand("claude", Some("sonnet"), None);
             window.watch(false);
@@ -2340,7 +2554,7 @@ while True:
             assert!(at_work && others);
             assert_eq!(heard, [true, true]);
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
-            assert_eq!(window, (true, false, 1, "opencode was switched to two in another window of mallee".into()));
+            assert_eq!(window, (true, false, 1, "opencode is on two".into()));
             assert_eq!(queued, [true, true, false, false, false]);
             assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
             assert_eq!(runs_there, (true, "Its agent runs by now. Look at its model, then send this again.".to_string()));

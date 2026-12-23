@@ -508,22 +508,7 @@ pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Resul
 /// (per agent `usable`, `why`, `until`, `switches`, `more`; per model `rule`, `usable`, `why`,
 /// `until`, `efforts`), keeping `AgentInfo`'s existing fields and `missing` for uninstalled ones.
 pub(crate) fn catalog_agents(agents: &[agents::AgentInfo], machine: &str, recent: &[(String, String)]) -> Value {
-    let entries = match crate::models::load() {
-        Ok(rules) => crate::models::catalog(agents, &rules, recent),
-        Err(why) => {
-            let mut entries = crate::models::catalog(agents, &[], recent);
-            for a in &mut entries {
-                a.usable = false;
-                a.why = Some(why.clone());
-                for m in &mut a.models {
-                    m.usable = false;
-                    m.why = why.clone();
-                }
-            }
-            entries
-        }
-    };
-    let mut told = json!(entries);
+    let mut told = json!(crate::models::catalog_now(agents, recent));
     say_missing(&mut told, machine);
     told
 }

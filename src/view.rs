@@ -2960,6 +2960,13 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         let left = vec![Span::styled(says, Style::new().fg(c))];
         let right = if app.session.working() && !card_has_keys(app) { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
+    } else if let Some(says) = app.session.at_limit() {
+        // by the card, before anything is sent, whatever else is said there: a person's own message goes all the same
+        let mut left = vec![Span::styled(says.to_string(), if says == mallee::acts::OVER { grey() } else { Style::new().fg(Color::Red) })];
+        if app.session.state.background > 0 { left.push(Span::styled(format!(" · {} still running", app.session.state.background), Style::new().fg(Color::Yellow))); }
+        let whole = app.session.note.lines().count() > 1;
+        if !whole && !app.session.note.is_empty() { left.push(word(&format!(" · {}", app.session.note))); }
+        (left, if whole { vec![word(&app.keys.hint("esc", "close"))] } else { vec![] })
     } else if app.session.state.background > 0 && matches!(app.session.note.as_str(), "" | "Interrupted") {
         let prefix = if app.session.stopped.is_some() { "Turn stopped · " } else { "" };
         let terminal = app.keys.button("Terminal", "ctrl-\\");
@@ -3274,23 +3281,29 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
     let own = agents.get(ai) == Some(&session.agent) && session.runs() == session.agent;
     let (families, held) = app.ribbon_families();
     let runs = current_model(&session.models_of(&session.agent), &session.model).filter(|_| own);
+    let agent = agents.get(ai).cloned().unwrap_or_default();
+    let listed = session.models_of(&agent);
+    let off = |i: usize| listed.get(i).is_some_and(|m| app.model_why(&agent, m).is_some());
     let models = families.iter().map(|(name, es)| {
         // (the family in hand keeps its effort when it is clicked)
         let at = es.iter().map(|(_, i)| *i).find(|i| *i == app.ribbon.1).unwrap_or(es[0].1);
-        (if name.is_empty() { "default".into() } else { name.clone() }, es.iter().any(|(_, i)| Some(*i) == runs), Hit::Model(at))
+        (if name.is_empty() { "default".into() } else { name.clone() }, es.iter().any(|(_, i)| Some(*i) == runs), es.iter().all(|(_, i)| off(*i)), Hit::Model(at))
     }).collect();
     let mut rows = vec![
-        (crate::Row::Agent, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), a == session.runs(), Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
+        (crate::Row::Agent, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), a == session.runs(), app.limit_of(a, "").is_some(), Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
         (crate::Row::Model, "Model", models, Some(held)),
     ];
     let efforts: Vec<_> = app.ribbon_efforts().into_iter().enumerate()
-        .map(|(k, (e, i))| { let now = own && i.map_or(app.ribbon_stays() && e == session.effort, |i| Some(i) == runs); (e, now, Hit::Effort(k)) }).collect();
+        .map(|(k, (e, i))| { let now = own && i.map_or(app.ribbon_stays() && e == session.effort, |i| Some(i) == runs); (e, now, i.is_some_and(off), Hit::Effort(k)) }).collect();
     if !efforts.is_empty() { rows.push((crate::Row::Effort, "Effort", efforts, app.ribbon_effort_at())); }
     let does = app.ribbon_does();
     // (one that is gone: Model is in hand again)
     let doing = does.iter().position(|(what, ..)| app.ribbon_row == crate::Row::Does(*what));
     let in_hand = if doing.is_none() && matches!(app.ribbon_row, crate::Row::Does(_)) { crate::Row::Model } else { app.ribbon_row };
     let below = u16::from(says);
+    // the line about the model in hand, where there is room for it
+    let about = app.ribbon_chosen().map(|(a, m)| app.model_says(&a, &m)).filter(|s| !s.is_empty() && y >= rows.len() as u16 + below + 4);
+    let below = below + u16::from(about.is_some());
     let room = (y.saturating_sub(rows.len() as u16 + below + 2) as usize).min(does.len());
     let gap = u16::from(room > 0);
     let top = y.saturating_sub(rows.len() as u16 + below + room as u16 + gap);
@@ -3300,6 +3313,10 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
         let on = in_hand == row;
         put(frame, x, at, 10, Line::from(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(name, if on { HOME_TEXT.bold() } else { HOME_META })]));
         choices_row(app, frame, x + 10, at, w.saturating_sub(10), choices, picked, on);
+        at += 1;
+    }
+    if let Some(about) = about {
+        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(cut(&about, w.saturating_sub(11) as usize), HOME_META));
         at += 1;
     }
     let first = doing.unwrap_or(0).saturating_sub(room.saturating_sub(1)).min(does.len() - room);
@@ -3314,7 +3331,7 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
 
 /// Choices beside each other, from the first that leaves the one in hand in view; what doesn't fit is counted at the end.
 #[allow(clippy::too_many_arguments)]
-fn choices_row(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, choices: Vec<(String, bool, Hit)>, picked: Option<usize>, on: bool) {
+fn choices_row(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, choices: Vec<(String, bool, bool, Hit)>, picked: Option<usize>, on: bool) {
     let more = |n: usize| if n > 0 { format!(" +{n}") } else { String::new() };
     let wide = |name: &str| (shown(name) + 2).min(w as usize);
     let last = picked.unwrap_or(0).min(choices.len().saturating_sub(1));
@@ -3322,14 +3339,14 @@ fn choices_row(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, choices: Ve
     let mut start = 0;
     while start < last && choices[start..=last].iter().map(|(n, ..)| wide(n)).sum::<usize>() > room { start += 1; }
     let (all, mut at) = (choices.len(), 0);
-    for (k, (name, now, to)) in choices.into_iter().enumerate().skip(start) {
+    for (k, (name, now, off, to)) in choices.into_iter().enumerate().skip(start) {
         let len = wide(&name).min(room);
         if at + len > room {
             put(frame, x + at as u16, y, w - at as u16, Line::styled(more(all - k), HOME_META));
             break;
         }
         let held = picked == Some(k);
-        let mut style = if held { HOME_TEXT.bg(HOME_SELECTED) } else { HOME_META };
+        let mut style = if held { HOME_TEXT.bg(HOME_SELECTED) } else if off { dim() } else { HOME_META };
         if held && on { style = style.bold(); }
         if now { style = style.underlined(); }
         let pad = if held { Style::new().bg(HOME_SELECTED) } else { Style::new() };
@@ -3557,7 +3574,9 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16, rows:
                 l.extend(logo(agent));
                 l.push(Span::styled(sidebar_field(agent, 10), HOME_META));
                 let room = (w as usize).saturating_sub(l.iter().map(Span::width).sum::<usize>() + 12);
-                l.extend(lit_words(&middle(model, room), &q, text_style));
+                let (name, why, says) = (middle(model, room), app.model_why(agent, model), app.model_says(agent, model));
+                l.extend(lit_words(&name, &q, if why.is_some() { HOME_META } else { text_style }));
+                l.push(Span::styled(format!("{}{says}", " ".repeat(24usize.saturating_sub(shown(&name)).max(2))), if why.is_some() { Style::new().fg(Color::Yellow) } else { HOME_META }));
                 lines.push(Line::from(l));
             }
             Go::Connect(name) => {
@@ -4379,7 +4398,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                     "working" => format!("{} {}", spin(), if t.doing.is_empty() { "working".into() } else { t.doing.to_lowercase() }),
                     "asks" => "asks you".into(),
                     "done" => "✓ done".into(),
-                    "ended" => "ended".into(),
+                    "ended" => t.limit().unwrap_or("ended").into(),
                     _ => "at rest".into(),
                 };
                 if k > 0 {
@@ -5231,7 +5250,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
                     q
                 }
                 "done" => vec![Line::styled(cut(&format!("done · {}", t.said.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()), inner), Style::new().fg(Color::Green))],
-                "ended" => vec![Line::styled("ended", Style::new().fg(Color::Red))],
+                "ended" => vec![Line::styled(cut(t.limit().unwrap_or("ended"), inner), if t.limit() == Some(mallee::acts::OVER) { grey() } else { Style::new().fg(Color::Red) })],
                 _ => vec![Line::styled("at rest", dim())],
             };
             for child in &t.children {

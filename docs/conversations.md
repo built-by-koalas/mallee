@@ -9,6 +9,15 @@
 
 With an empty prompt, **Tab** opens the panel with agent, model and effort. **↑** **↓** go from row to row, **←** **→** choose, and typing searches the models of every agent, the commands, the conversations and the files. **Enter** applies it; **Esc** goes back to your draft.
 
+A line under the choices says what a model is for. To have your own word there, write it in `~/.config/mallee/models.toml`; a model marked `never` is not started or switched to:
+
+```toml
+"claude:opus" = "first choice for the shop"
+"*:*fable*" = "never"
+```
+
+A model at its limit can't be chosen in the panel until the limit is over.
+
 ## Write and send
 
 | Key | Does |

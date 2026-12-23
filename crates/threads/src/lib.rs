@@ -306,13 +306,18 @@ fn lacks_nothing(path: &Path, text: &str) -> Result<(), String> {
     Err(format!("The thread went on in {}: it {WENT_ON}. Nothing was overwritten.", path.parent().unwrap_or(path).display()))
 }
 
+/// What claude writes by itself: its notes and hooks' words, a reply it made without its model, a command of its own screen.
+fn claudes_own(row: &Value) -> bool {
+    row["isMeta"] == true || row["promptSource"] == "system" || row["message"]["model"] == "<synthetic>"
+        || row["message"]["content"].as_str().is_some_and(|t| ["<command-name>", "<command-message>", "<local-command-"].iter().any(|own| t.starts_with(own)))
+}
+
 /// What tells each turn of a transcript from the others: the id its agent gave it, else its whole line. Only what a person
 /// or the agent said or did: what claude writes by itself, as when it is opened again, is none (its notes and hooks'
 /// words, a reply it made without its model, a command of its own screen).
 fn turn_ids(text: &str) -> impl Iterator<Item = String> + '_ {
     text.lines().filter(|l| !l.trim().is_empty()).filter_map(|line| match serde_json::from_str::<Value>(line) {
-        Ok(row) if row["isMeta"] == true || row["promptSource"] == "system" || row["message"]["model"] == "<synthetic>"
-            || row["message"]["content"].as_str().is_some_and(|t| ["<command-name>", "<command-message>", "<local-command-"].iter().any(|own| t.starts_with(own))) => None,
+        Ok(row) if claudes_own(&row) => None,
         Ok(row) if matches!(row["type"].as_str(), Some("user" | "assistant" | "message" | "response_item")) => {
             Some(row["uuid"].as_str().or(row["id"].as_str()).unwrap_or(line).to_string())
         }
