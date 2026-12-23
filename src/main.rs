@@ -3129,7 +3129,12 @@ impl App {
         if self.next_taken.is_some() && first.starts_with('/') && !matches!(first, "/next" | "/all") {
             return self.session.note = "What you took back is still here: send it with /next or /all, or clear it first".into();
         }
-        if self.queue_waits_for_you() && !self.unqueue(0) { return; }
+        if self.queue_waits_for_you() {
+            let other = self.session.queue.first().filter(|q| self.for_another(q)).map(|q| q.to.clone());
+            if !self.unqueue(0) { return; }
+            // (in the box again, to be read before it goes)
+            if let Some(to) = other { return self.session.note = format!("Written for {to} · {}", self.keys.hint("enter", &format!("sends it to {} all the same", self.session.agent))); }
+        }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
         if !command && self.session.state.asks.is_some() && !self.session.leaves_limit() {
@@ -4714,6 +4719,10 @@ impl App {
             && s.pending.is_none() && s.starting.is_none() && s.first.is_none()
     }
 
+    /// A command that waits belongs to the agent it was written for: after a hand-over /clear would throw away what was
+    /// handed over.
+    pub fn for_another(&self, q: &drafts::Queued) -> bool { !q.to.is_empty() && q.to != self.session.agent }
+
     fn session_settles(&mut self) {
         self.session.settle();
         if !self.session.working() && self.session.refused_at_work() { self.session.note.clear(); }
@@ -4731,6 +4740,10 @@ impl App {
         let t = self.session.target();
         // stopped, here or in the browser: it goes once you go on (then a turn ends again)
         if let Some(why) = mallee::acts::why_held(&t.pane) { return self.session.note = why; }
+        // (what stands behind it was written to come after it, and waits too)
+        if self.for_another(&q) {
+            return self.session.note = format!("{} was written for {} and is not sent to {} · {}", q.words, q.to, t.agent, self.keys.hint("enter", "takes it back"));
+        }
         if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {
             return self.session.note = format!("opencode does not say which conversation it is in · {}", self.keys.hint("enter", "sends what waits"));
         }
@@ -7590,6 +7603,8 @@ impl App {
             KeyCode::Enter if alt => {
                 self.vim = false;
                 self.vim_ed.reset();
+                // (by what was typed: an image's path begins with a / too, once it is sent)
+                let command = self.input.text.trim_start().starts_with('/');
                 let text = std::mem::take(&mut self.input).sent().trim().to_string();
                 if !text.is_empty() {
                     if self.session.working() {
@@ -7598,6 +7613,7 @@ impl App {
                         let mut q = drafts::Queued::from(reply.zip(plan).map_or(text, |(r, p)| p.words(&r)));
                         // the field's own copy, till it goes
                         if let Some(draft) = self.draft.as_ref().filter(|d| !d.id().is_empty()) { q.id = draft.id(); }
+                        if command { q.to = self.session.runs().into(); }
                         self.session.queue.push(q);
                         // before the field's own copy goes
                         self.keep_queue();

@@ -1906,6 +1906,30 @@ fn the_panel_says_that_the_question_comes_first() {
     });
 }
 
+/// A command that waited for one agent never goes to another by itself, and neither does what was written after it. Enter
+/// only puts it in the box, to be read first.
+#[test]
+fn a_command_that_waits_does_not_go_to_the_agent_that_took_over() {
+    alone("a_command_that_waits_does_not_go_to_the_agent_that_took_over", || {
+        let (mut app, _tx) = app();
+        app.session.agent = "codex".into();
+        app.session.target.lock().unwrap().pane = "no such pane".into();
+        let clear = drafts::Queued { to: "claude".into(), ..drafts::Queued::from("/clear".to_string()) };
+        app.session.queue = vec![clear.clone(), "then go on".to_string().into()];
+        app.session.rested = true;
+        app.send_queued();
+        assert!(app.session.queue.len() == 2 && app.outgoing.is_none() && app.session.pending.is_none());
+        assert!(app.session.note.starts_with("/clear was written for claude and is not sent to codex"), "{}", app.session.note);
+        assert!(screen(&mut app).iter().any(|r| r.contains("waits, written for claude") && r.contains("/clear")));
+        app.submit();
+        assert_eq!((app.input.text.as_str(), app.session.queue.len()), ("/clear", 1));
+        assert!(app.session.pending.is_none() && app.session.note.starts_with("Written for claude"), "{}", app.session.note);
+        // the agent it was written for has it as ever
+        app.session.agent = "claude".into();
+        assert!(!app.for_another(&clear) && !app.for_another(&"go on".to_string().into()));
+    });
+}
+
 /// The panel's Usage row says the fullest limit of the agent that runs, never one of another.
 #[test]
 fn the_usage_row_says_the_fullest_limit_of_the_agent_that_runs() {
