@@ -241,15 +241,63 @@ pub fn delete(c: &Conversation) -> Result<(), String> {
     if c.id.is_empty() || !name.contains(&c.id) {
         return Err(format!("{} keeps its threads together: archive this one instead", c.agent));
     }
-    let dir = deleted_dir(c.agent)?;
+    delete_in(c, &name, &deleted_dir(c.agent)?)
+}
+
+fn delete_in(c: &Conversation, name: &str, dir: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
+    let (dest, mut mark, from) = (1u32..).find_map(|n| {
+        let candidate = if n == 1 { name.to_owned() } else { format!("{stem}-{n}{ext}") };
+        let dest = dir.join(&candidate);
+        if dest.symlink_metadata().is_ok() { return None; }
+        let from = dir.join(format!("{candidate}.from"));
+        match std::fs::File::options().write(true).create_new(true).open(&from) {
+            Ok(file) => Some(Ok((dest, file, from))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+            Err(e) => Some(Err(e.to_string())),
+        }
+    }).ok_or("too many deleted copies of this thread")??;
     // where it was, to be put back: kept first, so a delete that fails leaves the file where it is
-    std::fs::write(dir.join(format!("{name}.from")), c.file.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    std::fs::rename(&c.file, dir.join(&name)).map_err(|e| format!("{}: {e}", c.file.display()))
+    let wrote = mark.write_all(c.file.to_string_lossy().as_bytes()).map_err(|e| e.to_string());
+    drop(mark);
+    let kept = wrote.and_then(|()| std::fs::rename(&c.file, &dest).map_err(|e| format!("{}: {e}", c.file.display())));
+    if kept.is_err() {
+        let _ = std::fs::remove_file(&from);
+    }
+    kept
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_two_copies_of_a_thread_keeps_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c, deleted) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("c"), dir.path().join("deleted"));
+        for d in [&a, &b, &c, &deleted] { std::fs::create_dir_all(d).unwrap(); }
+        let make = |folder: &std::path::Path, text: &str| {
+            let file = folder.join("sess-1.jsonl");
+            std::fs::write(&file, text).unwrap();
+            Conversation { agent: "claude", id: "sess-1".into(), file, ..Default::default() }
+        };
+        let (first, second, third) = (make(&a, "from a"), make(&b, "from b"), make(&c, "from c"));
+        delete_in(&first, "sess-1.jsonl", &deleted).unwrap();
+        delete_in(&second, "sess-1.jsonl", &deleted).unwrap();
+        delete_in(&third, "sess-1.jsonl", &deleted).unwrap();
+        assert!(!first.file.exists() && !second.file.exists() && !third.file.exists());
+        assert_eq!(std::fs::read_to_string(deleted.join("sess-1.jsonl")).unwrap(), "from a");
+        assert_eq!(std::fs::read_to_string(deleted.join("sess-1.jsonl.from")).unwrap(), first.file.to_string_lossy());
+        assert_eq!(std::fs::read_to_string(deleted.join("sess-1-2.jsonl")).unwrap(), "from b");
+        assert_eq!(std::fs::read_to_string(deleted.join("sess-1-2.jsonl.from")).unwrap(), second.file.to_string_lossy());
+        assert_eq!(std::fs::read_to_string(deleted.join("sess-1-3.jsonl")).unwrap(), "from c");
+        assert_eq!(std::fs::read_to_string(deleted.join("sess-1-3.jsonl.from")).unwrap(), third.file.to_string_lossy());
+
+        let missing = Conversation { agent: "claude", id: "sess-1".into(), file: a.join("sess-1.jsonl"), ..Default::default() };
+        assert!(delete_in(&missing, "sess-1.jsonl", &deleted).is_err());
+        assert!(!deleted.join("sess-1-4.jsonl.from").exists());
+    }
 
     #[test]
     fn a_value_moves_last_or_comes_off_and_a_hidden_thread_returns_when_it_replies_or_asks() {
