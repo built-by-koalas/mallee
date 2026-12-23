@@ -529,7 +529,9 @@ fn without_chrome_it_is_said_once_and_the_rest_works() {
     assert_eq!((view.read_with(cx, |v, _| v.notice.clone()).as_deref(), cx.opened_url()), (Some("no browser for phone"), None));
     view.update(cx, |v, _| v.in_browser = |_, _| Ok(()));
     click(cx, "designs-in-browser");
-    assert_eq!(view.read_with(cx, |v, _| v.notice.clone()), None, "it opened this time");
+    // It opened this time; a snap browser on Linux may show nothing, so the other way is named there.
+    let said = view.read_with(cx, |v, _| v.notice.clone());
+    assert_eq!(said.is_some_and(|s| s.contains("mallee design open phone --no-browser")), cfg!(target_os = "linux"));
     // Installed since: seen on the next look.
     view.update(cx, |v, _| (v.draw, v.can_draw) = (drawn, || true));
     look(cx);

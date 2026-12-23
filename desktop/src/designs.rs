@@ -889,11 +889,19 @@ impl DesignsView {
         self.notice = None;
         cx.notify();
         let (root, open) = (self.place.1.clone(), self.in_browser);
+        let name = slug.clone();
         let opened = cx.background_spawn(async move { open(&root, &slug) });
         cx.spawn(async move |this, cx| {
-            let Err(why) = opened.await else { return };
+            let said = match opened.await {
+                Err(why) => why,
+                // ponytail: said to all on Linux; a snap browser can't read the file, and nothing tells
+                Ok(()) if cfg!(target_os = "linux") => {
+                    format!("If the browser shows nothing, run this in the project’s folder: mallee design open {name} --no-browser")
+                }
+                Ok(()) => return,
+            };
             this.update(cx, |v, cx| {
-                v.notice = Some(why);
+                v.notice = Some(said);
                 cx.notify();
             })
             .ok();
