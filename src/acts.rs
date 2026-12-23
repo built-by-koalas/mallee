@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 pub const BUSY: &str = "The agent is at work.";
 /// Another process typed a moment ago: at work on that, or done with it already.
 pub(crate) const JUST: &str = "Another message has just gone there.";
-pub const HELD: &str = "Stopped: it waits until you send something.";
+pub const HELD: &str = "Its last turn was stopped or failed: it waits until you send something.";
 pub(crate) const ANOTHER_TURN: &str = "Another message has just gone. Press Stop again to stop that.";
 /// Pressed soon after another Stop. (claude, stopped before it answers, counts as at work a moment longer) Said alone, without "Couldn't stop": the
 /// first one may well be stopping it.
@@ -55,8 +55,11 @@ pub fn hold(pane: &str) {
     if let Some(pid) = mux::pid(pane) { mux::tag(pane, "held", &pid.to_string()); }
 }
 
+/// Whether nothing goes by itself to it: a person stopped it, or its last turn failed (at its limit, signed out), where
+/// the next message would fail too and be spent. Every queue asks here, the terminal's and the browser's.
 pub fn held(pane: &str) -> bool {
     if pane.is_empty() { return false; }
+    if mux::tagged(pane, "state") == "failed" { return true; }
     let by = mux::tagged(pane, "held");
     !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
 }
