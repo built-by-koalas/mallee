@@ -113,7 +113,7 @@ To start a thread:
 
 The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had: show them as last seen. A thread’s ID can change once, from its pane’s to its conversation’s when the agent names that. Its row then has the earlier one as `was`, to move what you kept under it. Requests take either.
 
-The list holds every thread that runs, asks, failed or is unread, and what started it, plus the latest 100 at rest on each machine. `more` on a machine counts the ones left out.
+The list holds every thread that runs, asks, failed or is unread, and what started it, plus the latest 100 at rest on each machine, at most 60 of one folder. `more` on a machine counts the ones left out; `open` takes them too.
 
 The sessions stream excludes project windows and inbox actions. On earlier streams, a window’s `name` and legacy ID (such as `s42` for `%42`) can both identify the machine for a transcript step. Treat that match as local display metadata. An answer always needs the original pane and displayed prompt.
 

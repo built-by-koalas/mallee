@@ -78,6 +78,15 @@ impl Sources {
     }
 
     pub fn heads(&self, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
+        self.heads_of(session::list_heads, conversations, now)
+    }
+
+    /// As `heads`, also of the threads that are too many to list.
+    pub(crate) fn every_head(&self, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
+        self.heads_of(session::every_head, conversations, now)
+    }
+
+    fn heads_of(&self, list: fn(Vec<readers::Conversation>, Vec<mux::Pane>) -> Vec<ConversationHead>, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
         let mut panes = self.panes.clone();
         let mut subs: Vec<_> = panes
             .extract_if(.., |p| !p.parent.is_empty() && p.machine.is_empty())
@@ -89,7 +98,7 @@ impl Sources {
         }
         sub::place_sessions_with(&mut subs, &conversations);
         panes.extend(subs);
-        let mut heads = session::list_heads(conversations, panes);
+        let mut heads = list(conversations, panes);
         // A pane can have subs or be waiting before its first local transcript exists.
         let home_session = tmux::session(&self.home);
         for p in &self.panes {
