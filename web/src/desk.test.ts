@@ -481,17 +481,20 @@ test("an agent chosen for the words in the box is still chosen after a reload, a
   const kept = memory();
   const chosen = { to: { agent: "agy", model: "neon", effort: "high" } };
   const state = open({ agent: "claude", model: "opus", effort: "high", background: 0, target });
+  const pass = async (): Promise<void> => { for (let i = 0; i < 8; i++) { await new Promise(setImmediate); t.mock.timers.tick(1000); } };
   const before = new Desk(mallee.ask, () => {}, kept);
+  await before.load("a");
   before.type("a", "one");
   before.choose("a", chosen);
+  await pass();
   const desk = new Desk(mallee.ask, () => {}, kept);
-  assert.deepEqual(desk.box("a").chosen, chosen);
+  assert.deepEqual(desk.box("a").chosen, chosen, "also before the words are read");
+  await desk.load("a"); // (as the page does once the thread is open)
   desk.look(state);
-  for (let i = 0; i < 8; i++) { await new Promise(setImmediate); t.mock.timers.tick(1000); }
   assert.deepEqual([desk.box("a").text, desk.box("a").chosen], ["one", chosen]);
   mallee.said = { result: { through: 0, thread: "pane:9" } };
   desk.send(state);
-  for (let i = 0; i < 8; i++) { await new Promise(setImmediate); t.mock.timers.tick(1000); }
+  await pass();
   assert.deepEqual(mallee.of("say").at(-1)?.["with"], chosen.to);
   assert.equal(new Desk(mallee.ask, () => {}, kept).box("a").chosen, undefined);
 });
