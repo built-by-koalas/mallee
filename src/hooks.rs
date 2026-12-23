@@ -260,6 +260,8 @@ const PI: &str = r#"// mallee-state: written by `mallee hooks on`; `mallee hooks
 // Says on pi's own tmux pane what it does, as @mallee_state, for mallee to read:
 // busy from agent_start, asks while a dialog waits on you in a run, done once
 // pi has settled (agent_settled, or agent_end on a pi without it).
+// And how full its context is, as pi counts it, in @mallee_context: two numbers,
+// the tokens in it and how many it can hold. Nothing else, and only on the pane.
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
@@ -286,6 +288,20 @@ const say = (state: string) => {
 };
 
 export default function (pi: Pi): void {
+  let full = "";
+  const fill = (ctx: any) => {
+    let now = "";
+    // (0: pi doesn't know, as after it summed up what was said, until its next reply)
+    try { const u = ctx?.getContextUsage?.(); if (u) now = `${Math.round(u.tokens ?? 0)} ${Math.round(u.contextWindow)}`; } catch {}
+    if (!now || now === full) return;
+    const [cmd, args] = hc ? ["hc", ["label", hc, "mallee_context=" + now]] : ["tmux", ["set-option", "-p", "-t", pane ?? "", "@mallee_context", now]];
+    if (!hc && !pane) return;
+    full = now;
+    // (one that didn't arrive is said again at the next turn)
+    try { execFile(cmd as string, args as string[], { timeout: 3000 }, (e) => { if (e) full = ""; }); } catch {}
+  };
+  // (not turn_end: a pi with a handler for that one ends its turns another way)
+  for (const event of ["session_start", "turn_start", "agent_end", "agent_settled", "session_compact", "session_tree", "model_select"]) pi.on(event, (_, ctx) => fill(ctx));
   let running = false;
   let settles = false;
   let ending: ReturnType<typeof setTimeout> | undefined;

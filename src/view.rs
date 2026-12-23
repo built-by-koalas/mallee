@@ -815,6 +815,8 @@ pub fn memory(app: &App) -> Option<(u64, u64, f64)> {
             if u.message.is_empty() || seen.insert(&u.message) { cost += u.cost; }
         }
     }
+    // (pi's own count, where its extension says it: nothing while pi doesn't know)
+    if let Some((held, most)) = app.session.full { return (held > 0).then_some((held, most, cost)); }
     let model = if last.model.is_empty() { app.session.model.as_str() } else { last.model.as_str() };
     Some((last.input + last.cache_read + last.cache_write + last.out, window(model), cost))
 }

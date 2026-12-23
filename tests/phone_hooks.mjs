@@ -65,7 +65,22 @@ try {
   stop();
   console.log('PASS opencode 2 names the session its window shows, and none after /new');
   const pi = {};
-  (await import(join(home, '.pi/agent/extensions/mallee-state.ts'))).default({ on: (event, f) => pi[event] = f });
+  (await import(join(home, '.pi/agent/extensions/mallee-state.ts'))).default({ on: (event, f) => {
+    const before = pi[event];
+    pi[event] = before ? (...said) => { before(...said); return f(...said); } : f;
+  } });
+  const holds = (tokens, contextWindow) => ({ sessionManager: { getSessionId: () => 'pi-full' }, getContextUsage: () => ({ tokens, contextWindow, percent: null }) });
+  for (const [event, tokens, most, said] of [['session_start', 0, 200000, '0 200000'], ['turn_start', 96000, 200000, '96000 200000'], ['model_select', 96000, 400000, '96000 400000'],
+    ['session_compact', null, 400000, '0 400000'], ['agent_end', 1200.4, 400000, '1200 400000']]) {
+    pi[event]({}, holds(tokens, most));
+    await until(() => display('#{@mallee_context}') === said, 'pi did not say how full it is after ' + event);
+  }
+  // a pi that can't say it, or no longer: what it said last stays
+  pi.turn_start({}, {});
+  pi.turn_start({}, { getContextUsage: () => { throw new Error('gone'); } });
+  await delay(100);
+  assert.equal(display('#{@mallee_context}'), '1200 400000');
+  console.log('PASS pi says how full its context is, and 0 while it does not know');
   for (const id of ['pi-first', 'pi-switched']) {
     pi.session_start({}, { sessionManager: { getSessionId: () => id } });
     await until(() => display('#{@mallee_session}') === id, 'pi did not name the active session');

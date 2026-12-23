@@ -85,12 +85,11 @@ impl Opened {
         if let Some(jobs) = &self.jobs {
             state["jobs"] = jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started})).collect();
         }
-        // only where the agent says how much it can hold: codex. Once compacted, and when its window is full, it says 0 of
-        // each: not known until its next reply
-        if let Some(u) = s.live.values().rev().find_map(|t| t.usage.as_ref()).filter(|u| u.window > 0) {
-            let held = u.input + u.cache_read + u.cache_write + u.out;
-            if held > 0 { state["context"] = json!({"held": held, "most": u.window}); }
-        }
+        // only where the agent says how much it can hold: codex, and pi by its extension. Once compacted, and when codex's
+        // window is full, they say 0: not known until the next reply
+        let full = s.full.or_else(|| s.live.values().rev().find_map(|t| t.usage.as_ref()).filter(|u| u.window > 0)
+            .map(|u| (u.input + u.cache_read + u.cache_write + u.out, u.window)));
+        if let Some((held, most)) = full.filter(|f| f.0 > 0) { state["context"] = json!({"held": held, "most": most}); }
         // run on another machine from a pane here: its conversation is kept there
         if self.elsewhere().is_some() { state["transcript"] = json!(false); }
         // ponytail: counted again at each change; kept per turn if a thread of many thousand edits is slow to tell
@@ -1057,6 +1056,13 @@ mod tests {
         // one that doesn't say how much it can hold is not guessed at
         s.live.insert(3, said(3, 0));
         assert!(crate::serve::state(&s).get("context").is_none());
+        // pi's own count, from its pane; 0 once it summed up; and none of a thread that was here before
+        let epoch = s.target().epoch;
+        for (of, full, told) in [(epoch, Some((24_000, 200_000)), json!({"held": 24_000, "most": 200_000})), (epoch + 1, Some((9, 10)), json!({"held": 24_000, "most": 200_000})),
+            (epoch, Some((0, 200_000)), Value::Null), (epoch, None, Value::Null)] {
+            s.take(Msg::Full(of, full));
+            assert_eq!(crate::serve::state(&s)["context"], told, "{full:?}");
+        }
     }
 
     #[test]
