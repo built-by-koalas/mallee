@@ -556,6 +556,12 @@ fn refused(error: &str, code: &str) -> Value { json!({"error": error, "code": co
 const OPEN_AGAIN: &str = "Open it from Mallee again: its address is good once, for a few minutes.";
 const STOPPED: &str = "Mallee in the browser was stopped. Your agents go on.";
 
+/// A stop of all agents as the page is told it.
+pub(crate) fn halt_said(h: &crate::halt::Halt) -> Value {
+    if h.place == crate::halt::EVERYWHERE { json!({"place": EVERYWHERE, "at": h.at}) }
+    else { json!({"place": h.place, "name": crate::halt::named(&h.place), "at": h.at}) }
+}
+
 fn lost() -> Value { refused("The connection was lost. Nothing was sent.", "stream") }
 
 fn maybe() -> Value { refused("The connection was lost on the way. Look whether it was done before you do it again.", "maybe") }
@@ -758,7 +764,8 @@ impl Server {
     }
 
     /// "Stop all agents" from the page: `halt` does it all. The page names a place it was given, and nothing else.
-    // ponytail: the other machines aren't looked at for the question; they are stopped and lifted with the press
+    // ponytail: the other machines aren't looked at for the question; they are stopped and lifted with the press. The page
+    // then says nothing of them beforehand
     fn stops(&self, method: &str, p: &Value, who: crate::halt::Who) -> Result<Value, Value> {
         use crate::halt;
         let failed = |e: String| refused(&e, if e == halt::CHANGED || e == halt::ANOTHER { "changed" } else { "failed" });
@@ -786,13 +793,20 @@ impl Server {
         if method == "stop_look" {
             let projects: Vec<Value> = met.iter().map(|m| {
                 let asks: Vec<Value> = m.asks.iter().map(stood).collect();
-                let name = if m.place == halt::EVERYWHERE { "everything on this computer".into() } else { halt::named(&m.place) };
+                let name = if m.place == halt::EVERYWHERE { String::new() } else { halt::named(&m.place) };
                 let mut told = json!({"place": word(&m.place), "name": name, "agents": m.agents.len(), "works": m.works, "asks": asks,
-                    "messages": waiting(m).0, "boxes": waiting(m).1, "tasks": m.tasks, "runs": m.runs, "steps": m.steps, "stamp": stamp(m)});
-                if let Some(at) = m.stopped { told["stopped"] = m.broken_off.into(); told["at"] = at.into(); }
+                    "messages": waiting(m).0, "drafts": waiting(m).1, "tasks": m.tasks, "runs": m.runs, "stamp": stamp(m)});
+                if m.stopped.is_some() { told["stopped"] = m.broken_off.into(); told["goes_on"] = m.goes_on.into(); }
                 told
             }).collect();
-            return Ok(json!({"projects": projects}));
+            let mut told = json!({"places": projects});
+            // the open thread's project
+            if let Some(thread) = p["thread"].as_str().filter(|t| !t.is_empty()) {
+                let thread = self.words.now(thread);
+                let here = met.iter().filter(|m| m.place != halt::EVERYWHERE).find(|m| m.agents.iter().any(|a| !a.2.is_empty() && self.words.now(&a.2) == thread));
+                if let Some(here) = here { told["here"] = word(&here.place).into(); }
+            }
+            return Ok(told);
         }
         // missing, empty or not known: nothing is done
         let m = p["place"].as_str().and_then(|w| met.iter().find(|m| word(&m.place) == w))
@@ -826,11 +840,11 @@ impl Server {
             _ => {
                 let at = p["at"].as_u64().filter(|at| m.stopped == Some(*at)).ok_or_else(|| failed(halt::ANOTHER.into()))?;
                 let told = if p["go_on"] == true { halt::lift_and_go_on(&m.place, at, who) } else { halt::lift_shown(&m.place, at).map(|()| (0, vec![])) };
-                let (told, mut missed) = told.map(|(n, missed)| (n, missed.into_iter().map(|why| json!({"name": "", "why": why})).collect::<Vec<_>>())).map_err(failed)?;
-                for (name, did) in halt::lift_elsewhere(root.as_deref()).unwrap_or_default() {
-                    if let Err(no) = did { missed.push(undone(&no, &name)); }
-                }
-                Ok(json!({"told": told, "machines": missed}))
+                let (told, missed) = told.map_err(failed)?;
+                let unsure = missed.iter().filter(|why| crate::sub::maybe_sent(why)).count();
+                let machines: Vec<Value> = halt::lift_elsewhere(root.as_deref()).unwrap_or_default().iter()
+                    .filter_map(|(name, did)| did.as_ref().err().map(|no| undone(no, name))).collect();
+                Ok(json!({"told": told, "untold": missed.len() - unsure, "unsure": unsure, "machines": machines}))
             }
         }
     }
@@ -1970,16 +1984,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let of = |file: &'static str, begins: &str| file.split_once(begins).unwrap().1.split_once("\n}").unwrap().0;
-        let calls = [of(include_str!("../web/src/wire.ts"), "export interface Calls extends FindCalls {"), of(include_str!("../web/src/find/calls.ts"), "export interface FindCalls {")];
+        let calls = [of(include_str!("../web/src/wire.ts"), "export interface Calls extends FindCalls, StopCalls {"), of(include_str!("../web/src/find/calls.ts"), "export interface FindCalls {"), of(include_str!("../web/src/stop/calls.ts"), "export interface StopCalls {")];
         let names = calls.iter().flat_map(|c| c.lines()).filter_map(|l| l.strip_prefix("  ")?.split_once(':')).map(|l| l.0.trim_matches('"')).filter(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b"_-".contains(&b)));
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete"]);
-        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "usage", "older", "search", "thread_ends"]);
+        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift"]);
+        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "usage", "older", "search", "thread_ends", "stop_look"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
-        // off, a call is refused whatever comes with it; and one the page has can't be off
-        assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));
+        // off, a call is refused whatever comes with it. Only "Stop all" is, though the page has it: until its server side is read
+        assert!(OFF.iter().filter(|off| all.iter().any(|(n, _)| n == *off)).eq(["stop_look", "stop_work", "stop_close", "lift"].iter()));
         let server = Server { off: &["plan_start"], ..server };
         let told = server.ask(&Ask { stream: "closed".into(), key: Some("one-press".into()), method: "plan_start".into(), params: json!({"thread": "claude:c1"}) });
         assert_eq!(told["code"], "unsupported");

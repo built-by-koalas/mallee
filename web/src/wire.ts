@@ -2,6 +2,7 @@
  *  connect --koala --sessions`, docs/commands.md), so a name here is the name there. Nothing else in the page reads JSON. */
 
 import type { FindCalls } from "./find/calls.ts";
+import type { Halt, StopCalls } from "./stop/calls.ts";
 
 export type ThreadId = string;
 export type AgentName = "claude" | "codex" | "agy" | "grok" | "opencode" | "pi" | (string & {});
@@ -9,6 +10,8 @@ export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
 
 /** A thread in the list. `title` is display text, the name given in the terminal where there is one; `thread` alone identifies it. */
 export interface Row {
+  /** a stop of all agents is over it, and it wasn't written to since */
+  held?: true;
   thread: ThreadId;
   /** the id it was listed under until its agent named the conversation: what was kept under that moves here */
   was?: ThreadId;
@@ -226,6 +229,8 @@ export interface OpenState {
   cut?: { id: string; sides: [Side, Side] };
   /** missing at rest: a message then starts its agent again on this conversation */
   target?: Target;
+  /** a stop of all agents holds this one: it wasn't written to since. What waits for it waits on */
+  held?: Halt;
   /** its agent gave a plan that isn't started: `plan` has it */
   plan?: boolean;
   helpers?: Row[];
@@ -256,7 +261,7 @@ export type FromServer =
    *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
    *  hidden in the terminal, helpers not counted. Missing: none. One that asks, itself or a helper,
    *  is in the list for as long as it does and not in `away`; a hidden one is back as it replies too */
-  | { event: "home"; host: string; threads: Row[]; machines?: { name: string; more?: number; away?: number }[]; changes?: true; gone?: ThreadId[] }
+  | { event: "home"; host: string; threads: Row[]; machines?: { name: string; more?: number; away?: number }[]; /** the stops of all agents that stand, whole each time. Missing: none */ stopped?: Halt[]; changes?: true; gone?: ThreadId[] }
   /** all of them, and again when one was installed, signed in or out */
   | { event: "agents"; agents: Agent[] }
   /** `open` or `home` was done, here in the stream: all from here on is of this thread (missing: of none), all before it
@@ -388,7 +393,7 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
-export interface Calls extends FindCalls {
+export interface Calls extends FindCalls, StopCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
    *  or loaded again are still on their way there: after a second the page says "Still sending".
@@ -517,7 +522,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, fork, take_back, keep, mode, plan_start, plan_comment, rename, mark, thread_end and thread_delete. */
+ *  switch, fork, take_back, keep, mode, plan_start, plan_comment, rename, mark, thread_end, thread_delete, stop_work, stop_close and lift. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

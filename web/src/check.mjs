@@ -72,6 +72,30 @@ async function working() {
 }
 
 const rules = {
+  async "stop all asks first, names who works, stops them, and lifting frees them again; at 390 the question's buttons are high enough"() {
+    for (const width of [1280, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      p.setDefaultTimeout(6000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=stops`);
+      const row = p.getByRole("group", { name: "All agents" });
+      await row.getByRole("button", { name: "Stop all" }).click();
+      const asked = p.getByRole("dialog", { name: "Stop all agents" });
+      await asked.getByText("Every thread stays open.").waitFor();
+      await asked.locator('button[aria-disabled="false"]', { hasText: "Stop their work" }).waitFor();
+      if (width === 390) for (const b of await asked.locator(".dl-go button").all()) assert.ok((await b.boundingBox()).height >= 44, "44 px");
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/stop-${width}.png` });
+      await asked.getByRole("button", { name: "Stop their work" }).click();
+      await row.getByText("shop is stopped").waitFor();
+      assert.equal(await p.getByRole("dialog").count(), 0);
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/stopped-${width}.png` });
+      await row.getByRole("button", { name: "Lift the stop" }).click();
+      const lift = p.getByRole("dialog", { name: "Lift the stop?" });
+      await lift.locator('button[aria-disabled="false"]', { hasText: "Lift the stop" }).click();
+      await row.getByText("shop is stopped").waitFor({ state: "detached" });
+      await p.close();
+    }
+  },
   async "while the changes are open no row of the files moves: a new one comes below, one that is gone stays, and opened again all are in their places"() {
     for (const width of [1200, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });

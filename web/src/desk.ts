@@ -265,10 +265,10 @@ function holds(turn: string, text: string): boolean {
 
 const lastOf = (open: Open): number => open.entries?.findLast((e) => !e.before)?.turn.n ?? 0;
 
-/** At rest and nothing in the way: what waits can go. After a stop only where the person `pressed`. */
+/** At rest and nothing in the way: what waits can go. After a stop, its own or one of all agents, only where the person `pressed`. */
 function rests(open: Open, pressed = false): Target | undefined {
   const s = open.state;
-  if (!s || open.asked || open.refused || s.busy || s.stopping || (s.interrupted && !pressed) || s.starting || s.sign_in || s.asks || s.pending !== undefined) return undefined;
+  if (!s || open.asked || open.refused || s.busy || s.stopping || ((s.interrupted || s.held) && !pressed) || s.starting || s.sign_in || s.asks || s.pending !== undefined) return undefined;
   // (the switch goes first. One that failed holds what waited, till the person sends it to the agent as it is)
   if (s.cut || (s.switch && !(pressed && s.switch.at === "failed"))) return undefined;
   return s.target;
