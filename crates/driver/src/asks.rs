@@ -322,6 +322,22 @@ fn grok_plan(screen: &str) -> Option<Asks> {
     })
 }
 
+/// A question's own keys or choices ("4. Chat about this", "Enter to select · Esc to cancel") on these lines.
+fn asks_on(lines: &[&str]) -> bool {
+    lines.iter().any(|l| {
+        let low = l.to_lowercase();
+        listed(l).is_some() || ["enter to select", "enter to submit", "enter to confirm", "enter confirm", "esc to cancel"].iter().any(|k| low.contains(k))
+    })
+}
+
+/// Whether codex's box at effort "ultra" has the keys, drawn without rules too: nothing else of codex's begins with its sign.
+/// What it was sent stands above with "›", its second line set in as a choice is. Not that this is codex at all: a shell's own
+/// prompt can be the same sign.
+pub fn ultra_box(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    lines.iter().rposition(|l| l.starts_with('»')).is_some_and(|i| !asks_on(&lines[i + 1..]))
+}
+
 /// The screen as far as it can hold a question: None when the agent's message box has the keys, for a question
 /// takes the box's place. What is typed in a box, sent or not, is never a question, whatever it quotes.
 /// grok alone keeps its box beside its plan review: there only the box's words are left out.
@@ -333,12 +349,7 @@ pub fn beside_box(agent: &str, screen: &str) -> Option<String> {
         "claude" | "codex" | "pi" => {
             // the box is between two rules drawn from the screen's edge, a name in them or not; one in a draft is set in
             let rules: Vec<usize> = (0..lines.len()).filter(|&i| lines[i].starts_with('─') && lines[i].matches('─').count() >= 20).collect();
-            // a question's own keys under the second rule ("4. Chat about this", "Enter to select · Esc to cancel")
-            let asks_after = |i: usize| lines[i + 1..].iter().any(|l| {
-                let low = l.to_lowercase();
-                listed(l).is_some() || ["enter to select", "enter to submit", "enter to confirm", "enter confirm", "esc to cancel"].iter().any(|k| low.contains(k))
-            });
-            let boxed = rules.windows(2).rev().take(3).any(|w| !asks_after(w[1]) && match lines[w[0] + 1..w[1]].iter().find(|l| !l.trim().is_empty()) {
+            let boxed = rules.windows(2).rev().take(3).any(|w| !asks_on(&lines[w[1] + 1..]) && match lines[w[0] + 1..w[1]].iter().find(|l| !l.trim().is_empty()) {
                 // a question's panel begins with its title, set in from the edge; pi marks its box with nothing
                 Some(l) => match agent {
                     "claude" => l.starts_with(['❯', '!']),

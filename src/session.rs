@@ -625,7 +625,8 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
     let notice = |said: &str| ["Interrupted.", "Interrupted. Send a follow-up to continue."].contains(&said);
     let (mut prompt, mut under) = (false, String::new());
     for (whole, line) in screen.lines().rev().map(|l| (l, l.trim())).filter(|(_, l)| !l.is_empty()).take(14) {
-        if line.starts_with('›') {
+        // (its box's sign at effort "ultra", which is never a choice's)
+        if line.starts_with('›') || whole.starts_with('»') {
             if prompt || (choice(line) && mallee_driver::asks::beside_box("codex", screen).is_some()) { break; }
             prompt = true;
         } else if line.starts_with("■ Conversation interrupted") && prompt {
@@ -4480,6 +4481,10 @@ mod tests {
         assert_eq!(codex_status(&format!("{banner}• New reply\n›")), (false, false));
         assert_eq!(codex_status(&format!("{banner}• Working (7m 11s • esc to interrupt)\n───\n›")), (true, false));
         assert_eq!(codex_status("› ■ Conversation interrupted\n›"), (false, false));
+        // at effort "ultra": stopped just now, and an older stop above the last message
+        let ultra = "» Ask Codex to do anything\n\n  GPT-6.3-Astra ultra · ~/shop\n";
+        assert_eq!(codex_status(&format!("› 1. Water\n  2. Weed\n\n■ Conversation interrupted\n\n{ultra}")), (false, true));
+        assert_eq!(codex_status(&format!("■ Conversation interrupted\n\n› Go on\n\n{ultra}")), (false, false));
         // stopped while words steered into the turn waited for it; the second is wrapped
         for line in ["• Interrupted.", "• Interrupted. Send a follow-up to\n  continue.", "• Interrupted. Send a follow-up to continue."] {
             let stopped = format!("› run\n• Ran 4 commands\n{line}\n\n› next prompt\n");

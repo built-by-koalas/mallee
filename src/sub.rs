@@ -2453,6 +2453,7 @@ mod tests {
         assert!(!prompts_there("pi", "0.0%/128k   no-model\n"));
         let opencode = |model: &str| format!("  ┃\n  ┃\n  ┃  Build · {model}\n  ╹▀▀▀▀▀▀▀▀\n  ~/shop:main\n");
         assert!(prompts_there("opencode", &opencode("Kimi")) && !prompts_there("opencode", &opencode("No provider selected")), "its models are not there yet");
+        assert!(!prompts_there("codex", "Be kind to this machine\n\n» "), "a shell's own sign, as codex's is at effort \"ultra\"");
         assert!(prompts_there("codex", &pi("› Ask Codex to do anything", "gpt-6 · ~/shop")) && !prompts_there("codex", &pi("Be kind to this machine", "$ ")));
     }
 

@@ -1494,6 +1494,7 @@ pub fn manual_only(a: &Asks) -> bool {
 pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
     // codex's numbered question keeps a box for its note, and knows its own foot
     if agent == "codex" && let Some(a) = codex::on_screen(screen) { return Some(a); }
+    if agent == "codex" && mallee_driver::asks::ultra_box(screen) { return None; }
     let screen = &mallee_driver::asks::beside_box(agent, screen)?;
     if agent == "claude" && let Some((_, notice)) = screen.rsplit_once(AUTO_NOTICE) {
         let content = notice.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1521,6 +1522,19 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
 /// what surely is. A question drawn beside the message box counts. agy's lists do not: its chooser has its own keys.
 pub(crate) fn may_ask(agent: &str, screen: &str) -> bool {
     on_screen(agent, screen).is_some() || (agent != "agy" && mallee_driver::asks::on(screen).is_some())
+}
+
+#[test]
+fn a_message_sent_to_codex_at_ultra_is_no_question() {
+    // its box filled, no rules round it: a message of two lines, one that is a list, and a draft in the box
+    let at_work = |sent: &str, draft: &str| format!("{sent}\n\n• Working (3s • esc to interrupt)\n\n\n» {draft}\n\n  GPT-6.3-Astra ultra · ~/shop\n");
+    for screen in [at_work("› Water the beds\n  and the roses", "Ask Codex to do anything"), at_work("› 1. Water\n  2. Weed", "Ask Codex to do anything"), at_work("› 1. Water\n  2. Weed", "Then sweep")] {
+        assert!(mallee_driver::asks::by("codex", &screen).is_some(), "read alone it looks like one: {screen}");
+        assert_eq!(on_screen("codex", &screen), None, "{screen}");
+    }
+    // a line of its reply that begins as that box does hides no question
+    let asked = "» as said\n\n  Water which?\n\n› 1. Beds\n  2. Roses\n\n  tab to add notes | enter to submit answer | esc to interrupt\n";
+    assert_eq!(on_screen("codex", asked).unwrap().options.len(), 2);
 }
 
 #[test]
