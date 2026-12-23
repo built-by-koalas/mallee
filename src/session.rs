@@ -2680,11 +2680,15 @@ impl Session {
             self.dirty = true;
         }
         // its screen asks for a sign-in: it is not at work, and only you can do that, on its own screen
+        let sign_in = format!("{} needs you to sign in: ⌃\\ shows its own screen, and ⌃\\ again comes back", self.agent);
         if state.sign_in {
             self.sent = None;
             self.awaiting = false;
             self.hand_started = None;
-            self.note = format!("{} needs you to sign in: ⌃\\ shows its own screen, and ⌃\\ again comes back", self.agent);
+            self.note = sign_in;
+            self.dirty = true;
+        } else if self.note == sign_in {
+            self.note.clear();
             self.dirty = true;
         }
         self.state = state;
@@ -4076,6 +4080,21 @@ mod tests {
         (s.first, s.first_after) = (Some("from a phone".into()), Some(Instant::now()));
         s.see(WindowState::default());
         assert!(matches!(s.rx.recv_timeout(Duration::from_secs(20)), Ok(Msg::SendFailed(..))));
+    }
+
+    #[test]
+    fn that_it_needs_a_sign_in_is_said_only_until_somebody_did() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        s.see(WindowState { sign_in: true, ..Default::default() });
+        assert!(s.note.starts_with("claude needs you to sign in"), "{}", s.note);
+        s.see(WindowState::default());
+        assert_eq!(s.note, "");
+        // what was said since stays
+        s.see(WindowState { sign_in: true, ..Default::default() });
+        s.note = "mini is offline.".into();
+        s.see(WindowState::default());
+        assert_eq!(s.note, "mini is offline.");
     }
 
     #[test]
