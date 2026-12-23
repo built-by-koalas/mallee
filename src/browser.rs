@@ -225,7 +225,7 @@ mod tests {
                 // looked at since: Enter alone takes nothing for chosen, a choice goes
                 app.stood = Some(ago(1600));
                 app.key(KeyCode::Enter.into());
-                assert!(!app.question.sending, "{key:?}");
+                assert!(!app.question.sending && app.question.error.as_deref() == Some(crate::STOOD), "{key:?} {:?}", app.question.error);
                 app.key(KeyCode::Char('1').into());
                 assert!(app.question.sending, "{key:?} {:?}", app.question.error);
                 // the same words asked again in the same conversation, under the same id (tmux 3.4, no hooks): nothing but the

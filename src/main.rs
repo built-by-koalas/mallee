@@ -490,7 +490,7 @@ const CLOSED: Duration = Duration::from_millis(700);
 /// This long or longer from one step of its loop to the next, where a quarter second is usual: this window stood still
 /// (suspended, hung, or the computer slept). What it shows is from before, and another question can stand there by now, in the
 /// same words. A slow computer is slow at each step, and adds up to more without that.
-const STILL: Duration = Duration::from_secs(1);
+const PAUSE: Duration = Duration::from_secs(1);
 /// A step as long as this always counts. A shorter one doesn't within `AGAIN` of the last that did: over a slow line each drawing
 /// can take a second, and nothing could ever be answered.
 const HUNG: Duration = Duration::from_secs(4);
@@ -730,6 +730,8 @@ struct Question {
     given: bool,
     /// something was chosen, and then the question changed: nothing goes till something is chosen in this one
     stale: bool,
+    /// it was this window that stood still: the question needn't have changed
+    stood: bool,
     /// an answer to the question before is still on its way: refused, it leaves this one stale
     pending: bool,
     /// its answer came back: a key may have gone all the same, and be read late. None goes till something is chosen, or written, anew
@@ -1005,7 +1007,7 @@ struct App {
     address: Option<browser::Address>,
     /// when the question in front went by another's answer
     closed: Option<Instant>,
-    /// when this window went on after it had stood still (`STILL`)
+    /// when this window went on after it had stood still (`PAUSE`)
     stood: Option<Instant>,
     /// its loop's last step (`clocks`)
     step: (Instant, SystemTime),
@@ -3349,14 +3351,14 @@ impl App {
         let (at, clock) = std::mem::replace(&mut self.step, clocks());
         // (a clock set back says nothing)
         let still = at.elapsed().max(clock.elapsed().unwrap_or_default());
-        if still < STILL || still < HUNG && self.stood.is_some_and(|t| t.elapsed() < AGAIN) { return; }
+        if still < PAUSE || still < HUNG && self.stood.is_some_and(|t| t.elapsed() < AGAIN) { return; }
         self.stood = Some(Instant::now());
         self.inbox_pick = None;
         if self.question.pick.is_some() || self.question.ticks.is_some() { self.choose_anew(); }
     }
 
     fn choose_anew(&mut self) {
-        (self.question.pick, self.question.ticks, self.question.stale) = (None, None, true);
+        (self.question.pick, self.question.ticks, self.question.stale, self.question.stood) = (None, None, true, true);
         self.question.error = Some(STOOD.into());
     }
 
@@ -3447,9 +3449,7 @@ impl App {
         }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
-            // (after a standstill it needn't have changed)
-            if self.question.error.as_deref() != Some(STOOD) { self.question.error = Some(CHOOSE_AGAIN.into()); }
-            return;
+            return self.question.error = Some(if self.question.stood { STOOD } else { CHOOSE_AGAIN }.into());
         }
         if self.question.met && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_ONE.into());
