@@ -208,7 +208,8 @@ pub(crate) fn claude_normal(screen: &str) -> bool {
         let words = l.trim_start_matches(['❯', '›', '>']).trim_start();
         under.len() > 1 && words.len() < l.len() && !words.is_empty() || words.split_once(". ").is_some_and(|(n, _)| n.parse::<u8>().is_ok())
     };
-    let keys = |l: &str| { let l = l.to_lowercase(); ["enter to ", "enter confirm", "esc to cancel", "to navigate"].iter().any(|k| l.contains(k)) };
+    // ("Press Ctrl-C again to exit" stands where a mode's name was)
+    let keys = |l: &str| { let l = l.to_lowercase(); ["enter to ", "enter confirm", "esc to cancel", "to navigate", "again to "].iter().any(|k| l.contains(k)) };
     lines[region].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with('❯'))
         && !under.iter().any(|l| claude_mode_row(l) || choice(l) || keys(l)) && check_box("claude", screen, false).is_ok()
 }
