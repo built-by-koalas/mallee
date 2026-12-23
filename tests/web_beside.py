@@ -780,15 +780,17 @@ def esc_there_codex(g):
         assert words not in log.read_text(), "it was read before the stop, so this shows nothing"
         g.agent("send-keys", "-t", pane, "Escape")
         until(lambda: "Conversation interrupted" in screen(), "the stop")
-        start, late = time.monotonic(), None
+        start, late, rested = time.monotonic(), None, False
         while time.monotonic() < start + 14:
             if late is None and words in log.read_text():
                 late = time.monotonic() - start
                 assert "Conversation interrupted" not in screen(), "its screen still tells of the stop, which alone holds all back: this shows nothing"
+            rested = rested or late is not None and w.rests()
             if w.goes_on(): w.do("say", thread=w.thread, target=w.state["target"], queued=queued)
             assert told() == want, f"from the {sent}: stopped, and {time.monotonic() - start:.1f} s after it what waited went (read after {late}): {told()}"
             time.sleep(.2)
         assert late and late > 2, f"it was read after {late} s, so this shows nothing"
+        assert rested, f"told busy to the end, though it was stopped, so this shows nothing: {w.state}"
         took.append(f"{late:.1f}")
         assert "result" in (answer := w.do("say", thread=w.thread, target=w.state["target"], queued=queued, pressed=True)), answer
         want.append(["then " + words, False])
