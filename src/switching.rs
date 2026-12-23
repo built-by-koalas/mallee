@@ -501,12 +501,14 @@ pub(crate) fn not_cut(pane: &str) -> Result<(), String> {
     if matches!(stands(pane)?, Stands::Cut { .. }) { Err(CUT.into()) } else { Ok(()) }
 }
 
-/// The agent that has this one's place now, on the same conversation: started again by any mallee, for another model.
-// ponytail: one another mallee handed the conversation to isn't followed yet
+/// The agent in this pane had the conversation handed over to it, and has one of its own.
+pub(crate) fn handed(new: &str, conv: &str) -> bool { !mux::tagged(new, "handed").is_empty() && mux::tagged(new, "conv") != conv }
+
+/// The agent that has this one's place now: started again by any mallee, for another model, or handed the conversation.
 pub(crate) fn follows(old: &str, conv: &str) -> Option<String> {
     if conv.is_empty() { return None; }
     mux::by_label("replaced").ok()?.into_iter()
-        .find(|(new, said)| { let mut said = said.split(' '); said.next() == Some(old) && said.nth(1) == Some(conv) && mux::tagged(new, "conv") == conv && mux::alive(new) })
+        .find(|(new, said)| { let mut said = said.split(' '); said.next() == Some(old) && said.nth(1) == Some(conv) && (mux::tagged(new, "conv") == conv || handed(new, conv)) && mux::alive(new) })
         .map(|(new, _)| new)
 }
 

@@ -2502,6 +2502,55 @@ while True:
         });
     }
 
+    /// The browser hands a thread over that a terminal has in hand: that one goes along, and never wakes the old agent beside it.
+    #[test]
+    fn a_terminal_goes_along_with_a_hand_over_made_elsewhere() {
+        use crate::session::{Msg, Session, Target};
+        apart("a_terminal_goes_along_with_a_hand_over_made_elsewhere", || {
+            let here = std::env::var("HOME").unwrap();
+            let (old, new) = (shown("old", "agy", AGY), resting("new", "").id);
+            tag(&old, "conv", "x1");
+            let conv = || Conversation { agent: "agy", id: "x1".into(), cwd: here.clone(), ..Default::default() };
+            let shows = || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = Target { pane: old.clone(), agent: "agy".into(), conversation: "x1".into(), ..Default::default() };
+                let mut s = Session::new(here.clone().into(), "agy".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+                s.conv = Some(conv());
+                s.live.insert(1, Box::new(crate::types::Turn { n: 1, kind: "asked".into(), text: "Fix the cart".into(), ..Default::default() }));
+                s
+            };
+            let (mut window, mut late) = (shows(), shows());
+            window.queue.push("later".to_string().into());
+            window.hand("codex", None, None);
+            window.watch(false);
+            let before = crate::switching::follows(&old, "x1");
+            crate::sub::replace(&here, &old, &new, "", None, 0).unwrap();
+            let after = [crate::switching::follows(&old, "x1"), crate::switching::follows(&old, "x2")];
+            let mut ended = false;
+            for _ in 0..100 {
+                if window.pane() == new { break; }
+                if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, Msg::Ended(..)); window.take(msg); }
+            }
+            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len());
+            let shown: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
+            // another one has it in hand: said as it is, and the next message starts nobody
+            tag(&new, "follower", &std::os::unix::process::parent_id().to_string());
+            late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
+            late.goes_on_in(new.clone());
+            let told = late.rx.try_recv().unwrap();
+            late.take(told);
+            late.say("And the search");
+            let refused = matches!(late.rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.contains("Nothing was sent"));
+            let late = (refused, late.home(), late.starting.is_none());
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((before, after), (None, [Some(new), None]));
+            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1));
+            let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
+            assert_eq!(shown, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
+            assert_eq!(late, (true, true, true));
+        });
+    }
+
     /// The new agent takes up to 30 s to come up, and the old one can be spoken to meanwhile.
     #[test]
     fn an_agent_that_went_to_work_during_its_switch_is_kept() {

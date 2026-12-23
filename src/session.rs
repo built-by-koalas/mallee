@@ -1029,8 +1029,10 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
     });
     for tick in 0u64.. {
         let t = target.lock().unwrap().clone();
-        // (one opened on a phone or in the browser goes along too; a koala selected there by its pane doesn't)
-        let over = |last| match crate::switching::follows(&t.pane, t.address()).filter(|_| t.observing.is_none() || t.opened.is_some()) {
+        // (one opened on a phone or in the browser goes along too, but not to another conversation; a koala selected there by its
+        // pane doesn't)
+        let over = |last| match crate::switching::follows(&t.pane, t.address())
+            .filter(|new| t.observing.is_none() || t.opened.is_some() && !crate::switching::handed(new, t.address())) {
             Some(new) => Msg::Replaced(t.epoch, new),
             None => Msg::Ended(t.epoch, last),
         };
@@ -1917,6 +1919,11 @@ impl Session {
     pub fn say(&mut self, text: &str) {
         // (another agent picked since it ended: these words are for that one, below)
         if self.disconnected() && self.starting.is_none() && self.hand_next.is_none() {
+            // (another agent has its place: this one isn't woken beside it by a message meant for that)
+            if let (Some(old), Some(c)) = (&self.ended, &self.conv) && crate::switching::follows(old, &c.id).is_some() {
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, format!("{ELSEWHERE} Nothing was sent.")));
+                return;
+            }
             // its conversation taken up again, these words said to it once it runs
             if let Some(c) = self.conv.clone() { self.take_up(head(c, &[]), false); }
             if self.home() && self.starting.is_none() {
@@ -3454,6 +3461,10 @@ impl Session {
             let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into()));
             return;
         }
+        if let Some(old) = self.conv.as_ref().filter(|c| crate::switching::handed(&new, &c.id)) {
+            log(format!("handed over: {} -> {new}", old.id));
+            return self.goes_over_to(new);
+        }
         if !watches {
             let conv = self.conv.clone();
             // another agent may be picked to take over: the one followed there is still the one that runs
@@ -3473,6 +3484,20 @@ impl Session {
             Some((model, effort)) => self.is_on(model, Some(effort).filter(|e| !e.is_empty())),
             None => {}
         }
+    }
+
+    /// Another mallee handed the conversation in hand to this agent: what is on screen stays above, and its own comes below.
+    fn goes_over_to(&mut self, new: String) {
+        let from = self.runs().to_string();
+        // (one picked here to take over had this conversation from the agent that is gone)
+        if self.hand_next.take().is_some() && self.before.last().is_some_and(|t| t.kind == "switch") { self.edit_before().pop(); }
+        self.agent = mux::tagged(&new, "agent");
+        (self.model, self.effort) = (mux::tagged(&new, "model"), mux::tagged(&new, "effort"));
+        self.band(from.clone(), "context handed over");
+        self.live_from = Some(now() - 2);
+        self.skills = slash::skills(&self.agent, &self.root);
+        self.retarget(new);
+        self.note = format!("{} took over from {from}, in another window of mallee", self.agent);
     }
 
     /// Follows this pane's agent, claimed before (`mux::claim`: of two terminals one has it), or on a phone beside who has it.
