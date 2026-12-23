@@ -3320,6 +3320,8 @@ impl Session {
                 if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
                 // (what is on its way would go to the one that is closed, and a second start would lose the first)
                 if self.sending() { return self.note = format!("{} is about to get your message or to start: switch its model after that", self.agent); }
+                // (closed, its pane would take the person's shell with it)
+                if self.target().terminal.is_some() { return self.note = format!("{} was started in your own terminal: switch its model there", self.agent); }
                 if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
