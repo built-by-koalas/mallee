@@ -1012,7 +1012,7 @@ fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>) 
 /// before them is gone, however short a while ago: its key was read before they were, and where a message is written none
 /// stands. Its hold goes now, under the lock and before the Enter: the next question can be in the same words.
 /// Not to be read is no hindrance here, for the box was read before anything was typed, and was empty: a command or a word that
-/// opens a menu, words without a letter, a paste that the agent folds its own way, one taller than the box, codex's box without edges.
+/// opens a menu, words without a letter, a paste that the agent folds its own way, one taller than the box, a box in a form not known here.
 fn stands(pane: &str, agent: &str, screen: &str, words: &str) -> bool {
     let seen = tmux::pasted(agent, screen, words);
     if seen == Some(true) { untag(pane, "tried"); }
@@ -2280,6 +2280,9 @@ esac
                 ("grok", grok(""), grok("And the plums")),
                 ("opencode", opencode(""), opencode("And the plums")),
             ].into_iter().map(|(agent, empty, written)| (agent, look(&shown(&format!("{agent}-empty"), agent, &empty)), look(&shown(&format!("{agent}-written"), agent, &written)))).collect();
+            // codex's box filled with a colour, without edges
+            let filled = |words: &str| format!("• Done.\n\n\x1b[48;5;236m\x1b[K\n\x1b[1m›\x1b[0m\x1b[48;5;236m {words}\x1b[K\n\x1b[K\x1b[0m\n  ? for shortcuts");
+            let filled = [("filled-empty", "\x1b[2mAsk Codex to do anything\x1b[0m\x1b[48;5;236m"), ("filled-written", "And the plums")].map(|(name, words)| look(&shown(name, "codex", &filled(words))));
             // claude at its limit: its words alone, and the menu it shows under them. The same menu for anything else is a question
             let unread = look(&shown("unread", "claude", "Done."));
             let menu = "❯ 1. Stop and wait for limit to reset\n  2. Upgrade your plan\n\nEnter to confirm · Esc to cancel";
@@ -2319,6 +2322,7 @@ esac
             tmux::run(&["select-window", "-t", &agent]).unwrap();
             let in_front = look(&agent);
             let _ = tmux::run(&["kill-server"]);
+            assert!(filled[0].is_ok() && filled[1].is_err(), "{filled:?}");
             for (agent, empty, written) in boxes {
                 assert_eq!(empty, Ok(()), "{agent}");
                 assert_eq!(written.map_err(|e| e.to_string()), Err(format!("Not switched: words may stand in {agent}'s own box. Finish or clear them there first.")));

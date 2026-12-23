@@ -293,7 +293,9 @@ fn still(p: &mux::Pane, conv: Option<&str>, screen: &str, limit: bool) -> Result
     if conv.is_some_and(|c| !c.is_empty() && !has.is_empty() && has != c) { return Err(NotSwitched::Gone("Not switched: the agent is in another conversation now.".into())); }
     if mux::under() == mallee_mux::Mux::Tmux { tmux::check_unattached(&p.id).map_err(|e| NotSwitched::OwnScreen(format!("Not switched: {e}")))?; }
     if !p.stream.is_empty() || limit { return Ok(()); }
-    tmux::check_phone_input(&p.id, &p.agent, screen).map_err(|_| NotSwitched::Draft(format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent)))
+    // (surely empty, as before anything is typed there; and where a hint has no colour it can be a draft, which would be lost)
+    let look = if mux::under() == mallee_mux::Mux::Tmux { tmux::box_screen(&p.id, &p.agent) } else { Ok(screen.to_string()) };
+    look.and_then(|s| tmux::check_box(&p.agent, &s, true)).map_err(|_| NotSwitched::Draft(format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent)))
 }
 
 /// claude at its limit asks what to do: its own menu as the question on its screen, right under the words of the limit.
@@ -746,7 +748,6 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
 }
 
 /// Enter can leave words in the box they were typed in: after a \ it is a line break, after an @name it picks a file.
-// ponytail: codex's box is seen only where it draws rules around it; where it doesn't, Enter counts as taken
 fn left_its_box(p: &mux::Pane, words: &str) -> Result<(), String> {
     let stands = || match p.agent.as_str() {
         "claude" | "codex" => tmux::check_draft(&p.id, &p.agent).is_err(),

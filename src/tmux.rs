@@ -106,7 +106,7 @@ pub(crate) fn unread(pane: &str) -> Option<u64> {
 /// A draft can survive detaching the terminal. Dim suggestions need the styled capture.
 pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result<(), String> {
     if matches!(agent, "claude" | "codex") && crate::mux::under() == mallee_mux::Mux::Tmux {
-        check_phone_prompt(agent, &run(&["capture-pane", "-p", "-e", "-t", pane])?)
+        check_phone_prompt(agent, &box_screen(pane, agent)?)
     } else {
         check_phone_prompt(agent, screen)
     }
@@ -139,11 +139,17 @@ fn empty_box(agent: &str, screen: &str, menus: bool) -> Option<bool> {
     }
 }
 
-/// codex fills its box with a colour, and draws no edges, where it knows the terminal's own: then its dim hint says that it is
-/// empty. Not for the page and the phone: with words in it such a box can't be read (`boxed`), and they press Enter only on
-/// words they see there.
+/// codex's dim hint says that its box is empty, also where the box itself can't be read. Not for the page and the phone: they
+/// press Enter only on words they see there.
 /// Its sign is another at effort "ultra".
-fn codex_hints(screen: &str) -> bool { screen.lines().rev().find(|l| plain_start(l).starts_with(['›', '»'])).is_some_and(codex_hint) }
+/// Pictures of a message taken up again stand over it, and the hint is drawn all the same: that box is not empty.
+fn codex_hints(screen: &str) -> bool {
+    let rows: Vec<&str> = screen.lines().collect();
+    let Some(sign) = rows.iter().rposition(|l| plain_start(l).starts_with(['›', '»'])) else { return false };
+    codex_hint(rows[sign]) && !rows[..sign].iter().rev().map(|l| plain(l)).find(|l| !l.trim().is_empty()).is_some_and(|l| pictures(&l))
+}
+
+fn pictures(row: &str) -> bool { row.trim_start().starts_with("[Image #") }
 
 fn codex_hint(line: &str) -> bool {
     let line = &plain_start(line).replacen('»', "›", 1);
@@ -158,7 +164,11 @@ fn codex_hint(line: &str) -> bool {
 
 /// The screen as `check_box` takes it: with its colours where a hint is told from a draft by them.
 pub(crate) fn box_screen(pane: &str, agent: &str) -> Result<String, String> {
-    if matches!(agent, "claude" | "codex") { run(&["capture-pane", "-p", "-e", "-t", pane]) } else { Ok(screen(pane, agent)) }
+    match agent {
+        "claude" => run(&["capture-pane", "-p", "-e", "-t", pane]),
+        "codex" => run(&["capture-pane", "-p", "-e", "-t", pane]).map(|styled| edged(&styled)),
+        _ => Ok(screen(pane, agent)),
+    }
 }
 
 /// Before anything is typed: words go only into a box that is surely empty. Behind a draft they would be sent with it, and
@@ -282,7 +292,7 @@ fn boxed(agent: &str, after: &str) -> Option<(String, String)> {
         _ => line.trim(),
     }).collect::<Vec<_>>().join(" ");
     let prompt = match agent {
-        "claude" | "codex" | "grok" => text.trim().strip_prefix(['❯', '›'])?.trim(),
+        "claude" | "codex" | "grok" => text.trim().strip_prefix(['❯', '›', '»'])?.trim(),
         "agy" => text.trim().strip_prefix('>').unwrap_or(&text).trim(),
         _ => text.trim(),
     };
@@ -293,8 +303,7 @@ fn boxed(agent: &str, after: &str) -> Option<(String, String)> {
 // the cursor at column two. Read the attributes before pasting into the prompt.
 pub fn check_draft(pane: &str, agent: &str) -> Result<(), String> {
     if !matches!(agent, "claude" | "codex") { return Ok(()); }
-    let screen = run(&["capture-pane", "-p", "-e", "-t", pane])?;
-    if draft(&screen) == Some(true) {
+    if draft(&box_screen(pane, agent)?) == Some(true) {
         return Err("Unsent text in Terminal · ⌃\\ to finish or clear it".into());
     }
     Ok(())
@@ -337,35 +346,117 @@ fn plain_start(mut line: &str) -> &str {
 }
 
 /// A pane's screen, to look for its agent's editor on. pi's notices stand between rules as wide as its
-/// editor's, which its colours alone tell from one typed in a draft: those are left out (see unnoticed).
+/// editor's, which its colours alone tell from one typed in a draft: those are left out (see unnoticed). And codex's box has
+/// its edges, though it be only filled with a colour (see edged).
 pub(crate) fn screen(pane: &str, agent: &str) -> String {
-    if agent == "pi" && crate::mux::under() == mallee_mux::Mux::Tmux
-        && let Ok(styled) = run(&["capture-pane", "-p", "-e", "-J", "-t", pane]) { return unnoticed(&styled); }
+    if matches!(agent, "pi" | "codex") && crate::mux::under() == mallee_mux::Mux::Tmux
+        && let Ok(styled) = run(&["capture-pane", "-p", "-e", "-J", "-t", pane]) { return if agent == "pi" { unnoticed(&styled) } else { plain(&edged(&styled)) }; }
     crate::mux::capture(pane)
+}
+
+/// How a screen's text looks, after the codes before it; tmux says it only where it changes, also from row to row.
+#[derive(Default)]
+struct Look { text: Option<String>, fill: Option<String>, bold: bool, dim: bool }
+
+impl Look {
+    fn now(&mut self, sgr: &str) {
+        let mut codes = sgr.split(';');
+        while let Some(code) = codes.next() {
+            match code {
+                "" | "0" => *self = Self::default(),
+                "1" => self.bold = true,
+                "2" => self.dim = true,
+                "22" => (self.bold, self.dim) = (false, false),
+                "39" => self.text = None,
+                "49" => self.fill = None,
+                "38" | "48" | "58" => {
+                    let kind = codes.next().unwrap_or("");
+                    let value: Vec<&str> = codes.by_ref().take(if kind == "2" { 3 } else { 1 }).collect();
+                    let colour = Some(format!("{kind};{}", value.join(";")));
+                    match code { "38" => self.text = colour, "48" => self.fill = colour, _ => {} }
+                }
+                _ if code.starts_with("38:") || matches!(code.parse(), Ok(30..=37 | 90..=97)) => self.text = Some(code.into()),
+                _ if code.starts_with("48:") || matches!(code.parse(), Ok(40..=47 | 100..=107)) => self.fill = Some(code.into()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Each sign of a row, and how it looks.
+    fn along(&mut self, row: &str, mut each: impl FnMut(char, &Self)) {
+        let mut rest = row;
+        while let Some(c) = rest.chars().next() {
+            if let Some(tail) = rest.strip_prefix("\x1b[") {
+                let Some(end) = tail.find(|c: char| ('@'..='~').contains(&c)) else { return };
+                if tail[end..].starts_with('m') { self.now(&tail[..end]); }
+                rest = &tail[end + 1..];
+            } else if let Some(tail) = rest.strip_prefix("\x1b]") {
+                // a link
+                let Some(end) = tail.find("\x1b\\") else { return };
+                rest = &tail[end + 2..];
+            } else {
+                each(c, self);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+}
+
+fn plain(styled: &str) -> String {
+    let (mut look, mut out) = (Look::default(), String::new());
+    for row in styled.lines() { look.along(row, |c, _| out.push(c)); out.push('\n'); }
+    out
+}
+
+/// Where codex knows the terminal's own colour it draws no edges, but fills its box with another, an empty row over and under
+/// what is typed. Here those two rows are the rules it draws elsewhere, so that the box is read in one way. Its sign is bold; one
+/// that is dim too, or red, begins a message sent before, filled as the box is. Left as it is, and so not read: a sign with nothing
+/// behind it, for an empty box has its hint and a long draft can be scrolled to its empty rows; and a box with pictures in it.
+fn edged(styled: &str) -> String {
+    struct Row { text: String, fill: Option<String>, sign: bool }
+    let mut look = Look::default();
+    let rows: Vec<Row> = styled.lines().map(|line| {
+        let mut row = Row { text: String::new(), fill: None, sign: false };
+        let mut one = true;
+        look.along(line, |c, look| {
+            if row.text.is_empty() {
+                row.sign = matches!(c, '›' | '»') && look.bold && !look.dim && !matches!(look.text.as_deref(), Some("31" | "5;1"));
+                row.fill = look.fill.clone();
+            }
+            one &= row.fill == look.fill;
+            row.text.push(c);
+        });
+        // (of a row of spaces tmux may give only the colour)
+        if row.text.is_empty() { row.fill = look.fill.clone(); }
+        if !one { row.fill = None; }
+        row
+    }).collect();
+    let Some(sign) = rows.iter().rposition(|r| r.sign && r.fill.is_some()) else { return styled.into() };
+    let filled = |r: &Row| r.fill == rows[sign].fill;
+    let empty = |r: &Row| r.text.trim().is_empty();
+    // (that tmux tells the colour of a row that was only cleared isn't relied on over the sign)
+    let top = rows[..sign].iter().rposition(|r| !filled(r) || empty(r)).filter(|&i| empty(&rows[i]));
+    let end = sign + rows[sign..].iter().take_while(|r| filled(r)).count() - 1;
+    let Some(top) = top.filter(|_| end > sign && empty(&rows[end])) else { return styled.into() };
+    // (an arrow at the edge says that there is more of it)
+    let nothing = |text: &str| text.trim_matches([' ', '↑', '↓']).is_empty();
+    let bare = nothing(rows[sign].text.trim_start_matches(['›', '»'])) && rows[sign + 1..end].iter().all(|r| nothing(&r.text));
+    if bare || rows[..top].last().is_some_and(|r| pictures(&r.text)) { return styled.into(); }
+    let rule = "─".repeat(40);
+    styled.lines().enumerate().map(|(i, line)| format!("{}\n", if i == top || i == end { rule.as_str() } else { line })).collect()
 }
 
 /// A styled capture as plain text, without the rules of pi's notices: its editor lies between the last two rules of
 /// its borders' colour, and every coloured rule above those is a notice's, of that colour too in some themes.
 /// A rule with no colour, as one typed in a draft or written in a reply, stays wherever it is.
 fn unnoticed(styled: &str) -> String {
-    let (mut colour, mut rows) = (None, Vec::new());
+    let (mut look, mut rows) = (Look::default(), Vec::new());
     for line in styled.lines() {
-        let (mut text, mut rule, mut rest) = (String::new(), None, line);
-        while let Some(c) = rest.chars().next() {
-            if let Some(tail) = rest.strip_prefix("\x1b[") {
-                let Some(end) = tail.find(|c: char| ('@'..='~').contains(&c)) else { break };
-                if tail[end..].starts_with('m') { foreground(&tail[..end], &mut colour); }
-                rest = &tail[end + 1..];
-            } else if let Some(tail) = rest.strip_prefix("\x1b]") {
-                // a link
-                let Some(end) = tail.find("\x1b\\") else { break };
-                rest = &tail[end + 2..];
-            } else {
-                if c == '─' && text.is_empty() { rule = Some(colour.clone()); }
-                text.push(c);
-                rest = &rest[c.len_utf8()..];
-            }
-        }
+        let (mut text, mut rule) = (String::new(), None);
+        look.along(line, |c, look| {
+            if c == '─' && text.is_empty() { rule = Some(look.text.clone()); }
+            text.push(c);
+        });
         let rule = rule.filter(|_| text.trim_end().chars().all(|c| c == '─') || pi_edge(&text));
         rows.push((text, rule));
     }
@@ -376,23 +467,6 @@ fn unnoticed(styled: &str) -> String {
         }
     }
     rows.into_iter().map(|(text, _)| text + "\n").collect()
-}
-
-/// The text colour after these SGR parameters; tmux says it only where it changes, also from row to row.
-fn foreground(sgr: &str, colour: &mut Option<String>) {
-    let mut codes = sgr.split(';');
-    while let Some(code) = codes.next() {
-        match code {
-            "" | "0" | "39" => *colour = None,
-            "38" | "48" | "58" => {
-                let kind = codes.next().unwrap_or("");
-                let value: Vec<&str> = codes.by_ref().take(if kind == "2" { 3 } else { 1 }).collect();
-                if code == "38" { *colour = Some(format!("{kind};{}", value.join(";"))); }
-            }
-            _ if code.starts_with("38:") || matches!(code.parse(), Ok(30..=37 | 90..=97)) => *colour = Some(code.into()),
-            _ => {}
-        }
-    }
 }
 
 /// The upper edge of pi's box while it works, its spinner in it (since 0.85): "── ⠹ Working ────".
@@ -454,11 +528,12 @@ fn draft(screen: &str) -> Option<bool> {
 
 fn occupied(lines: &[&str]) -> Option<bool> {
     let body: Vec<_> = lines.iter().map(|line| plain_start(plain_start(line).trim()).trim()).collect();
-    let prompt = body.iter().find(|l| l.starts_with(['❯', '›']))?;
+    let prompt = body.iter().find(|l| l.starts_with(['❯', '›', '»']))?;
     let continuation = body.iter().filter(|l| !l.is_empty()).count() > 1;
-    let mut rest = prompt.strip_prefix(['❯', '›'])?.trim_start();
+    let mut rest = prompt.strip_prefix(['❯', '›', '»'])?.trim_start();
     while let Some((sgr, tail)) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
-        if matches!(sgr, "2" | "0;2") || sgr.starts_with("2;") { return Some(continuation); }
+        // (a dim "↑" alone is codex's sign that the draft goes on above, not its hint)
+        if matches!(sgr, "2" | "0;2") || sgr.starts_with("2;") { return Some(continuation || tail.split('\x1b').next().is_some_and(|t| t.trim() == "↑")); }
         rest = tail.trim_start();
     }
     Some(continuation || !rest.is_empty())
@@ -598,6 +673,7 @@ mod tests {
         assert!(!occupied("\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m"));
         assert!(!occupied("❯\u{a0}\x1b[2mTry editing the file\x1b[0m"));
         assert!(!occupied("❯\u{a0}"));
+        assert!(occupied("\x1b[1m›\x1b[0m      \x1b[2m↑\x1b[0m"));
         assert!(occupied("› Ask Codex to do anything"));
         assert!(occupied("› keep ──────── private"));
         assert!(occupied("❯ ━━━━━━━━"));
@@ -661,7 +737,7 @@ mod tests {
         let wide = "─".repeat(100);
         let (narrow, titled) = ("─".repeat(30), format!("── garden {}", "─".repeat(90)));
         let codex = |typed: &str| format!("\x1b[1m›\x1b[0m Fix it\n\n• Done.\n\n\x1b[48;5;236m\n\x1b[1m›\x1b[0m\x1b[48;5;236m {typed}\n\n\x1b[49m  gpt-6 · ~/garden");
-        let hint = "\x1b[2mAsk Codex to do anything\x1b[0m";
+        let hint = "\x1b[2mAsk Codex to do anything\x1b[0m\x1b[48;5;236m";
         let long = include_str!("testdata/opencode-long.screen");
         let grok = |typed: &str| format!("  ╭{0}╮\n  │ ❯ {typed:<56}│\n  ╰{1} Grok 4.7 (high) ─╯\n  Shift+Tab:mode", "─".repeat(60), "─".repeat(41));
         let open = |typed: &str, mode: &str| format!("  ┃\n  ┃  {typed}\n  ┃\n  ┃  {mode} · Kimi K3.1 Pro\n  ╹{}\n  ~/garden:main", "▀".repeat(60));
@@ -680,16 +756,50 @@ mod tests {
         for (agent, screen) in &empty { assert_eq!(check_box(agent, screen, true), Ok(()), "{agent}:\n{screen}"); }
         // from the page and the phone only where the words can be read once they stand there, or they would stay without Enter
         for (agent, screen) in &empty {
-            if check_phone_prompt(agent, screen).is_err() { assert!(*agent == "codex" && !screen.contains(&narrow), "{agent}:\n{screen}"); continue; }
+            let screen = &if *agent == "codex" { edged(screen) } else { screen.clone() };
+            assert_eq!(check_phone_prompt(agent, screen), Ok(()), "{agent}:\n{screen}");
             let mut lines: Vec<&str> = screen.lines().collect();
             let region = editor(agent, &lines).unwrap();
             lines[region.clone()].fill(if *agent == "opencode" { "  ┃" } else { "" });
             lines[region.start] = match *agent { "claude" => "❯ Water the beds", "codex" => "› Water the beds", "agy" => "> Water the beds", "grok" => "  │ ❯ Water the beds │", "opencode" => "  ┃  Water the beds", _ => "Water the beds" };
             assert!(after_paste(agent, screen, &lines.join("\n"), "Water the beds", false).is_some(), "{agent}:\n{}", lines.join("\n"));
         }
-        // so not into a codex without edges, at rest, at work, and with two rules in the reply over it
-        for over in ["• Done.".to_string(), "• Working (3s • esc to interrupt)".into(), format!("{wide}\n• Done.\n{wide}")] {
-            assert_eq!(check_phone_prompt("codex", &codex(hint).replace("• Done.", &over)), Err(unread_box("codex")), "{over}");
+        // a codex without edges: at rest, at work, with two rules in the reply over it, and right under a message sent before
+        let filled = |typed: &str| edged(&codex(typed));
+        let sent = |sign: &str, words: &str| format!("• Done.\n\x1b[48;5;236m\n{sign}›\x1b[0m\x1b[48;5;236m {words}\n\n\x1b[49m");
+        let before = sent("\x1b[1m\x1b[2m", "Water the beds");
+        for over in ["• Working (3s • esc to interrupt)", &format!("{wide}\n• Done.\n{wide}"), &before] {
+            let screen = |typed: &str| edged(&codex(typed).replace("• Done.", over));
+            assert_eq!((check_phone_prompt("codex", &screen(hint)), check_box("codex", &screen(hint), true)), (Ok(()), Ok(())), "{over}");
+            for typed in ["And the f", "\n  And the f", "And\n\n  the f"] {
+                assert!(check_phone_prompt("codex", &screen(typed)).is_err() && check_box("codex", &screen(typed), true).is_err(), "{over}\n{typed}");
+                assert_eq!(draft(&screen(typed)), Some(true), "{over}\n{typed}");
+            }
+            // short, broken at its edge, of many lines; whole, and nothing beside it
+            for (words, typed) in [("Water the beds", "Water the beds"), ("Water the beds, then the pots by the wall", "Water the beds, then the\n  pots by the wall"), ("Water:\n\n- the beds\n- the pots", "Water:\n\n  - the beds\n  - the pots")] {
+                let after = plain(&screen(typed));
+                assert!(after_paste("codex", "", &after, words, false).is_some(), "{over}\n{after}");
+                assert_eq!((pasted("codex", &after, words), pasted("codex", &after, "Mow the lawn")), (Some(true), Some(false)), "{over}\n{after}");
+                assert!(after_paste("codex", "", &plain(&screen(&format!("And the f{typed}"))), words, false).is_none(), "{over}\n{typed}");
+            }
+        }
+        // the same words where the box is gone: as they were sent, spoken, or a menu's choice. No Enter
+        for gone in [before.clone(), sent("\x1b[1m\x1b[38;5;1m", "Water the beds"), sent("\x1b[1m  ", "Water the beds"), format!("{before}\n› 1. Yes, proceed (y)"), codex("Water the beds").replace("\x1b[49m", "\x1b[49m› 1. Yes\n")] {
+            assert!(after_paste("codex", "", &plain(&edged(&gone)), "Water the beds", false).is_none(), "{gone}");
+        }
+        assert!(check_phone_prompt("codex", &filled("And the f")).is_err());
+        // its other sign, at effort "ultra": read in the same way
+        let ultra = |typed: &str| edged(&codex(typed).replace("\x1b[48;5;236m\n\x1b[1m›", "\x1b[48;5;236m\n\x1b[1m»"));
+        assert!(ultra(hint).contains('»') && check_phone_prompt("codex", &ultra(hint)).is_ok() && check_box("codex", &ultra(hint), true).is_ok());
+        assert!(check_phone_prompt("codex", &ultra("And the f")).is_err() && check_box("codex", &ultra("And the f"), true).is_err());
+        assert!(after_paste("codex", "", &plain(&ultra("Water the beds")), "Water the beds", false).is_some());
+        // no hint, so a long draft scrolled to its empty rows; and pictures over the hint
+        let edge = format!("{}\x1b[2m↑\x1b[0m\x1b[48;5;236m", " ".repeat(90));
+        let pictured = codex(hint).replace("\x1b[48;5;236m\n", "\x1b[48;5;236m\n  \x1b[36m[Image #1]\x1b[39m\n\n");
+        assert!(pictured.contains("[Image #1]"));
+        for screen in [codex(""), codex("\n\n"), codex(&edge), codex(&format!("{edge}\n")), pictured, format!("{wide}\n  [Image #1]\n\n› {hint}\n{wide}\n  gpt-6")] {
+            let screen = edged(&screen);
+            assert!(check_box("codex", &screen, true).is_err() && check_phone_prompt("codex", &screen).is_err(), "{screen}");
         }
         let draft = [
             ("claude", format!("{titled}\n❯ And the f\n{wide}\n  ? for shortcuts")), ("codex", format!("{wide}\n› And the f\n{wide}\n  gpt-6")), ("codex", codex("And the f")),
