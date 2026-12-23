@@ -1,10 +1,10 @@
 import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { lettersOn, setLetters as keepLetters } from "../letters.ts";
 import { nameOf } from "../list.ts";
 import { Icon, Logo } from "../Marks.tsx";
 import type { Route } from "../route.ts";
 import { resolveOs } from "../start/logic.ts";
-import { local } from "../store.ts";
 import { Tell } from "../tells/Tell.tsx";
 import type { Row, ThreadId } from "../wire.ts";
 import type { FindAsk, Mark } from "./calls.ts";
@@ -30,7 +30,6 @@ interface Keeping {
 const Here = createContext<Keeping | undefined>(undefined);
 
 /** One-letter keys, kept for this browser. */
-const LETTERS = "mallee-letters";
 
 const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
   [...document.querySelectorAll<HTMLElement>("[data-menu]")].find((el) => el.dataset["menu"] === thread && el.checkVisibility());
@@ -40,7 +39,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
   const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; deletes?: true }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
   const [note, setNote] = useState<{ says: string; undo?: () => void }>();
-  const [letters, setLetters] = useState(() => local.get(LETTERS) !== "off");
+  const [letters, setLetters] = useState(lettersOn);
   const mac = resolveOs(undefined); // (the computer the browser is on, not mallee's)
   const close = (): void => setOver(undefined);
   // (an answer can come long after the press, with another thread open)
@@ -92,8 +91,9 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
   };
   useEffect(() => {
     const key = (e: KeyboardEvent): void => latest.current(e);
-    addEventListener("keydown", key);
-    return () => removeEventListener("keydown", key);
+    // (before the page's own parts: the "n" after a "g" is not the review's)
+    addEventListener("keydown", key, true);
+    return () => removeEventListener("keydown", key, true);
   }, []);
 
   const keeping: Keeping = {
@@ -113,7 +113,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
       {children}
       {over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
       {over === "tell" && <Tell onClose={close} />}
-      {over === "keys" && <Keys mac={mac === "mac"} switches={switches} letters={letters} onLetters={(on) => { local.set(LETTERS, on ? "" : "off"); setLetters(on); }} onClose={close} />}
+      {over === "keys" && <Keys mac={mac === "mac"} switches={switches} letters={letters} onLetters={(on) => { keepLetters(on); setLetters(on); }} onClose={close} />}
       {typeof over === "object" && over.deletes && (
         <Delete
           key={`delete ${over.row.thread}`}

@@ -10,6 +10,7 @@ import "./find.css";
 export function Delete({ row, ask, onArchive, onDeleted, onLate, onClose }: { row: Row; ask: FindAsk; onArchive: () => void; onDeleted: (kept: string) => void; /** an answer that came once this was closed */ onLate: (says: string) => void; onClose: () => void }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const here = useRef(true);
+  const pressed = useRef(-Infinity);
   const [{ at, ends, says }, setStands] = useState<Deleting["stands"]>({ at: "looks" });
   const [its] = useState(() => new Deleting(row.thread, ask, setStands));
   useLayoutEffect(() => {
@@ -19,6 +20,7 @@ export function Delete({ row, ask, onArchive, onDeleted, onLate, onClose }: { ro
   useEffect(() => void its.look(), []);
 
   const press = async (): Promise<void> => {
+    pressed.current = performance.now();
     // What had the keyboard can't be pressed meanwhile.
     cancel.current?.focus();
     const told = await its.press();
@@ -45,7 +47,8 @@ export function Delete({ row, ask, onArchive, onDeleted, onLate, onClose }: { ro
       <p role="status">{at === "looks" ? "Looking whether something runs in it…" : at === "deletes" ? "Deleting…" : at === "long" ? "Still deleting. No other agent can be started until it is done." : ""}</p>
       {says !== undefined && <p class="dl-why" role="alert">{says}</p>}
       <div class="dl-go">
-        <button type="button" class="b" ref={cancel} onClick={onClose}>{goes ? "Close" : "Cancel"}</button>
+        {/* (alone, it stands where Delete was: the second press of a double click isn't for it) */}
+        <button type="button" class="b" ref={cancel} onClick={() => { if (performance.now() - pressed.current > 1000) onClose(); }}>{goes ? "Close" : "Cancel"}</button>
         {/* (it can come to stand where Delete was pressed) */}
         {!goes && <button type="button" class="b" disabled={!asks && at !== "stuck"} onClick={onArchive}>Archive</button>}
         {at === "stuck" ? <button type="button" class="b" onClick={() => { cancel.current?.focus(); void its.look(); }}>Look again</button>

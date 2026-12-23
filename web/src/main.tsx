@@ -3,7 +3,7 @@ import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { withAdded } from "./places.ts";
 import { comes, list, nothing } from "./list.ts";
-import { Laid } from "./find/find.ts";
+import { Laid, LIES } from "./find/find.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
@@ -109,7 +109,7 @@ class Page implements Does {
     const told = await this.link.ask(method, params, key);
     if (!("error" in told) && this.laid.lays(method, params, Date.now())) {
       this.draw();
-      setTimeout(() => this.draw(), 3100);
+      setTimeout(() => this.draw(), LIES + 100);
     }
     return told;
   }, () => this.world.host, ADDED);

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Row } from "../wire.ts";
 import type { FindAsk, Listed } from "./calls.ts";
 import { Deleting } from "./deleting.ts";
-import { bits, Laid, lately, look, tidy, titled, when, type Sought } from "./find.ts";
+import { bits, Laid, LIES, lately, look, tidy, titled, when, type Sought } from "./find.ts";
 import { finds, type Lists } from "./made-up.ts";
 import { heard, itemsOf, markOf, nextWaits, unheard, type Pressed } from "./menu.ts";
 
@@ -133,15 +133,15 @@ test("what mallee said yes to lies over its list, and never stays in it", () => 
   const laid = new Laid();
   assert.ok(laid.lays("mark", { thread: "a", archived: true }, 0));
   assert.equal(names(laid, rows, 1), "b", "with what it started");
-  assert.equal(names(laid, rows, 3000), "ahb", "mallee knows better by then");
+  assert.equal(names(laid, rows, LIES), "ahb", "mallee knows better by then");
   // Archive and Undo before mallee has looked: it has nothing to tell, and the thread is there.
-  laid.lays("mark", { thread: "a", archived: true }, 4000);
-  laid.lays("mark", { thread: "a", archived: false }, 4500);
-  assert.equal(names(laid, rows, 4600), "ahb");
+  laid.lays("mark", { thread: "a", archived: true }, 6000);
+  laid.lays("mark", { thread: "a", archived: false }, 6500);
+  assert.equal(names(laid, rows, 6600), "ahb");
   // A helper that asks keeps it in the list, also if it asks only now.
-  laid.lays("mark", { thread: "a", hidden: true }, 5000);
-  assert.equal(names(laid, rows, 5100), "b");
-  assert.equal(names(laid, rows.map((r) => (r.thread === "h" ? { ...r, state: "asks" as const } : r)), 5200), "ahb");
+  laid.lays("mark", { thread: "a", hidden: true }, 7000);
+  assert.equal(names(laid, rows, 7100), "b");
+  assert.equal(names(laid, rows.map((r) => (r.thread === "h" ? { ...r, state: "asks" as const } : r)), 7200), "ahb");
 });
 
 test("a name and a mark lie there the same way, on that thread alone", () => {
