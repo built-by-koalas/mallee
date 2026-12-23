@@ -1,15 +1,13 @@
-name: Check and package
+name: Package a release
 
+# Started by hand only, to build a release's packages. The tests run on our own machines.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Build review artifacts for this Cargo version on main (no v). Leave blank for checks only.'
+        description: "The Cargo version on main to package (no v)."
         type: string
-        required: false
+        required: true
 
 permissions:
   contents: read
@@ -17,13 +15,12 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check release request
-        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
         env:
           VERSION: ${{ inputs.version }}
         run: |
@@ -37,72 +34,8 @@ jobs:
             echo "::error::desktop/Cargo.lock is out of date: run (cd desktop && cargo metadata --format-version 1 >/dev/null) and commit it"
             exit 1
           }
-      - name: Run workspace and terminal checks
-        env:
-          MALLEE_MUX_TMUX_SOCKET: ${{ runner.temp }}/mallee.sock
-          TMUX_TMPDIR: ${{ runner.temp }}
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends tmux lsof
-          cargo test --workspace --locked
-          cargo build --bin mallee --locked
-          for suite in update review threads tui_terminal standalone_terminal projects_terminal words_terminal approvals_terminal grid; do
-            python3 "tests/$suite.py" target/debug/mallee
-          done
-          python3 tests/release_fallback.py
-
-  desktop:
-    # the gpui desktop app, its own workspace, on Linux; on pull requests and pushes
-    # only when something it builds from changed, still reporting a status when it doesn't
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Check what changed
-        id: changes
-        env:
-          EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          # a pull request's merge commit has the base as its first parent; a push compares with
-          # the commit before it; a manual run, a new branch or a lost before commit runs everything
-          case "$EVENT" in
-            pull_request) base=HEAD^1 ;;
-            push) base=$BEFORE ;;
-            *) base= ;;
-          esac
-          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
-            if git diff --name-only "$base" HEAD | grep -qE '^(desktop/|src/|crates/|Cargo\.(toml|lock)$|linux/(package-desktop\.sh|desktop-build-deps|mallee-desktop\..*)$|\.github/workflows/check\.yml$)'; then
-              run=true
-            else
-              run=false
-            fi
-          else
-            run=true
-          fi
-          echo "desktop checks: $run"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.changes.outputs.run == 'true'
-        with:
-          workspaces: desktop
-      - name: Lint and test the desktop app
-        if: steps.changes.outputs.run == 'true'
-        env:
-          MALLEE_MUX_TMUX_SOCKET: ${{ runner.temp }}/mallee.sock
-          TMUX_TMPDIR: ${{ runner.temp }}
-        run: |
-          sudo apt-get update
-          xargs sudo apt-get install -y --no-install-recommends tmux lsof < linux/desktop-build-deps
-          cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
-          cargo test --locked --manifest-path desktop/Cargo.toml
-          cargo run --locked --quiet --manifest-path desktop/Cargo.toml -- --version | grep -Fx "mallee-desktop $(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "mallee").version')"
 
   package:
-    if: github.event_name == 'workflow_dispatch' && inputs.version != ''
     needs: check
     timeout-minutes: 60
     strategy:
@@ -174,7 +107,6 @@ jobs:
 
   release:
     # every platform's assets, checked together, as a draft release v<version> for you to publish
-    if: github.event_name == 'workflow_dispatch' && inputs.version != ''
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -212,6 +144,11 @@ jobs:
             notes="$RUNNER_TEMP/notes.md"
           fi
           python3 tests/release_assets.py dist $without_desktop
+          # a trial of a version that is already out: the packages stay with the run
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::v$VERSION has a release already, nothing drafted"
+            exit 0
+          fi
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Mallee $VERSION" --notes-file "$notes" --draft
       - name: Fail when the desktop app is missing
