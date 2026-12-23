@@ -2426,7 +2426,19 @@ esac
             let behind = look(&agent);
             tmux::run(&["select-window", "-t", &agent]).unwrap();
             let in_front = look(&agent);
+            // words in its box right behind a message of mallee's can be that message: a new model waits, till they are a draft
+            let own = shown("on-its-way", "opencode", &opencode("And the plums"));
+            let choose = || crate::switching::choose(&own, crate::switching::Switch {
+                id: "s1".into(), pid: 0, conv: "t1".into(), model: "one".into(), effort: "high".into(), was: ("one".into(), "low".into()),
+                at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+            }).map(|job| job.is_none());
+            crate::acts::mark(&own, crate::acts::Act::Began);
+            let on_its_way = (choose(), crate::switching::read(&own).unwrap().map(|s| (s.at, s.why)));
+            untag(&own, "acted");
+            let draft = choose();
             let _ = tmux::run(&["kill-server"]);
+            assert_eq!(on_its_way, (Ok(true), Some((crate::switching::At::Waits, None))));
+            assert!(matches!(draft, Err(crate::session::NotSwitched::Draft(_))), "{draft:?}");
             assert!(filled[0].is_ok() && filled[1].is_err(), "{filled:?}");
             for (agent, empty, written) in boxes {
                 assert_eq!(empty, Ok(()), "{agent}");
