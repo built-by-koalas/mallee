@@ -1180,6 +1180,10 @@ def helper_kept(browser: Browser, m: Mallee, stays: str) -> None:
         state = w.told("state", lambda e: (e.get("switch") or {}).get("at") == "going" and not e.get(CUT))
         said = w.ask("say", {"thread": thread, "target": state["target"], "text": "Mow the lawn", "draft": "", "n": 1})
         assert said.get("code") == "busy", f"in the half minute: {said}, {state['switch']}"
+        # (the new one is in no list yet: End of the old one alone would leave it running)
+        ends = w.ask("thread_ends", {"thread": thread})["result"]
+        ended = w.ask("thread_end", {"thread": thread, "stamp": ends["stamp"]})
+        assert ends["end"] == "The agent is being switched." and "error" in ended and {old, new} <= set(panes(m)), f"End in the half minute: {ends}, {ended}, open {panes(m)}"
         print(f"      in the half minute: {state['switch']}, a message: {said}", flush=True)
         until(f"not both are the lead's: {listed()}", lambda: [listed().get("s" + pane[1:]) for pane in (old, new)] == [lead, lead], 45)
         assert "Mow the lawn" not in json.dumps(got(m, "agy")), f"refused, and typed all the same: {got(m, 'agy')}"

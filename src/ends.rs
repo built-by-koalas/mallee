@@ -18,7 +18,9 @@ struct Look { agent: Option<mux::Pane>, helpers: Vec<mux::Pane>,
     /// two agents have it
     two: bool,
     /// words may stand in the agent's own box, or its box can't be read
-    own_box: bool }
+    own_box: bool,
+    /// one of them is being switched, or that was cut off: who follows a helper is in no list yet, and would run on alone
+    switched: Option<String> }
 
 fn runs(p: &mux::Pane) -> bool { p.alive.unwrap_or_else(|| mux::alive(&p.id)) }
 
@@ -33,14 +35,15 @@ impl Look {
         }
         let mut agents = panes.iter().filter(own).filter(|p| runs(p));
         let agent = agents.next().cloned();
-        Self { two: agents.next().is_some() || agent.as_ref().is_some_and(mux::Pane::left_over), own_box: false, agent, helpers, free: kept::free(&t.head.conv, panes) }
+        Self { two: agents.next().is_some() || agent.as_ref().is_some_and(mux::Pane::left_over), own_box: false, switched: None, agent, helpers, free: kept::free(&t.head.conv, panes) }
     }
 
     /// As things are now, the agent's own box too. (Panes that can't be read are never taken for nobody there)
     fn now(t: &Thread) -> Result<Self, String> {
         let look = Self::at(t, &mux::try_all_panes()?);
         let own_box = look.agent.as_ref().is_some_and(|p| tmux::box_screen(&p.id, &p.agent).and_then(|screen| tmux::check_box(&p.agent, &screen, true)).is_err());
-        Ok(Self { own_box, ..look })
+        let switched = look.helpers.iter().chain(&look.agent).find_map(|p| crate::switching::may_type(&p.id, None).err());
+        Ok(Self { own_box, switched, ..look })
     }
 
     /// Of who runs there: the same at the press. (Whether it was written to is `kept::written`'s, looked at as it is moved.)
@@ -60,6 +63,7 @@ impl Look {
     fn end(&self) -> Result<&mux::Pane, String> {
         let p = self.agent.as_ref().ok_or("Nothing runs in it.")?;
         if self.two { return Err("Two agents have this thread. Choose first which one stays.".into()); }
+        if let Some(why) = &self.switched { return Err(why.clone()); }
         for one in self.helpers.iter().chain([p]) { sub::may_end(one)?; }
         Ok(p)
     }
