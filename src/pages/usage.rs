@@ -94,6 +94,8 @@ struct UsagePage {
     seq: u64,
     child_seq: u64,
     count_running: bool,
+    asking: bool,
+    claude_hint: Option<&'static str>,
     progress: Option<(u32, u32)>,
     last_poll: Instant,
     error: Option<String>,
@@ -118,6 +120,8 @@ pub fn open(_app: &mut App) -> Option<Box<dyn Page>> {
         seq: 0,
         child_seq: 0,
         count_running: usage::counting().is_some(),
+        asking: usage::asking(),
+        claude_hint: mallee::status_line::hint(),
         progress: usage::counting(),
         last_poll: Instant::now(),
         error: None,
@@ -162,6 +166,15 @@ impl UsagePage {
             let res = usage::so_far(days, &[by, By::Project, By::Thread]).map_err(|e| e.to_string());
             let _ = tx.send(Msg::Children { seq, days, by, answer: res });
         });
+    }
+
+    fn ask_all(&mut self) {
+        if self.asking || usage::asking() {
+            self.asking = true;
+            return;
+        }
+        usage::ask_all_aside();
+        self.asking = usage::asking();
     }
 
     fn count_again(&mut self) {
@@ -294,13 +307,19 @@ fn can_offer_ask(agents: &[Agent]) -> bool {
     })
 }
 
-fn draw_ask_hint(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) -> u16 {
-    let label = Line::from(vec![Span::styled("a", home_key().bold()), Span::styled(" ask all", HOME_META)]);
+fn draw_ask_hint(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, asking: bool) -> u16 {
+    let label = if asking {
+        Line::styled("asking…", home_key())
+    } else {
+        Line::from(vec![Span::styled("a", home_key().bold()), Span::styled(" ask all", HOME_META)])
+    };
     let lw = label.width() as u16;
     if lw + 2 > w { return 0; }
     let ax = x + w - lw;
     put(frame, ax, y, lw, label);
-    hit(app, ax, y, lw, 1, Hit::Page(HIT_ASK));
+    if !asking {
+        hit(app, ax, y, lw, 1, Hit::Page(HIT_ASK));
+    }
     lw + 2
 }
 
@@ -343,7 +362,7 @@ fn render_limits(
     let mut empty_groups: Vec<(String, Option<String>, Vec<&Agent>)> = Vec::new();
     let mut with_limits: Vec<&Agent> = Vec::new();
     for a in &ordered {
-        if a.limits.is_empty() && narrow {
+        if a.limits.is_empty() && narrow && !(a.name == "claude" && page.claude_hint.is_some()) {
             let why = a.limits_why.clone().unwrap_or_else(|| "not known yet".into());
             let failed = a.ask_failed.clone();
             if let Some(g) = empty_groups.iter_mut().find(|(gw, gf, _)| *gw == why && *gf == failed) {
@@ -374,14 +393,18 @@ fn render_limits(
             if let Some(failed) = &agent.ask_failed {
                 spans.push(Span::styled(format!(" · {failed}"), AMBER));
             }
-            let reserve = if offer_ask && !drew_ask && matches!(agent.name.as_str(), "agy" | "grok" | "opencode") && (why == "not asked yet" || why.contains("out of date")) {
+            let reserve = if (offer_ask || page.asking) && !drew_ask && matches!(agent.name.as_str(), "agy" | "grok" | "opencode") && (why == "not asked yet" || why.contains("out of date") || page.asking) {
                 drew_ask = true;
-                draw_ask_hint(app, frame, x, y, w)
+                draw_ask_hint(app, frame, x, y, w, page.asking)
             } else {
                 0
             };
             put(frame, x, y, w.saturating_sub(reserve), Line::from(spans));
             y += 1;
+            if agent.name == "claude" && let Some(hint) = page.claude_hint && y < max_y {
+                put(frame, x, y, w, Line::styled(cut(&format!("{:<agent_w$}  {hint}", ""), w as usize), HOME_META));
+                y += 1;
+            }
             continue;
         }
         for (account, limits) in by_account(&agent.limits) {
@@ -433,6 +456,10 @@ fn render_limits(
                 y += 1;
             }
         }
+        if agent.name == "claude" && let Some(hint) = page.claude_hint && y < max_y {
+            put(frame, x, y, w, Line::styled(cut(&format!("{:<agent_w$}  {hint}", ""), w as usize), HOME_META));
+            y += 1;
+        }
     }
 
     for (why, failed, group) in empty_groups {
@@ -452,9 +479,9 @@ fn render_limits(
         if let Some(failed) = failed {
             spans.push(Span::styled(format!(" · {failed}"), AMBER));
         }
-        let reserve = if offer_ask && !drew_ask && (why == "not asked yet" || why.contains("out of date")) && group.iter().any(|a| matches!(a.name.as_str(), "agy" | "grok" | "opencode")) {
+        let reserve = if (offer_ask || page.asking) && !drew_ask && (why == "not asked yet" || why.contains("out of date") || page.asking) && group.iter().any(|a| matches!(a.name.as_str(), "agy" | "grok" | "opencode")) {
             drew_ask = true;
-            draw_ask_hint(app, frame, x, y, w)
+            draw_ask_hint(app, frame, x, y, w, page.asking)
         } else {
             0
         };
@@ -731,7 +758,8 @@ impl Page for UsagePage {
             line.push_span(Span::styled((*k).to_string(), home_key().bold()));
             line.push_span(Span::styled(format!(" {does}"), HOME_META));
         }
-        (line, Line::default())
+        let right = if self.asking { Line::styled("asking…", home_key()) } else { Line::default() };
+        (line, right)
     }
 
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
@@ -790,9 +818,12 @@ impl Page for UsagePage {
                 Did::Kept
             }
             KeyCode::Enter => self.activate_selected(app),
-            // 'Ask all' is drawn only for now and does nothing until approved.
-            KeyCode::Char('a') => Did::Kept,
+            KeyCode::Char('a') => {
+                self.ask_all();
+                Did::Kept
+            }
             KeyCode::Char('r') => {
+                self.claude_hint = mallee::status_line::hint();
                 self.count_again();
                 self.load(false);
                 self.load_children();
@@ -807,8 +838,7 @@ impl Page for UsagePage {
             HIT_DAY_1 => { self.set_days(1); Did::Kept }
             HIT_DAY_7 => { self.set_days(7); Did::Kept }
             HIT_DAY_30 => { self.set_days(30); Did::Kept }
-            // 'Ask all' is drawn only for now and does nothing until approved.
-            HIT_ASK => Did::Kept,
+            HIT_ASK => { self.ask_all(); Did::Kept }
             n if (HIT_BY_BASE..HIT_BY_BASE + BY_ALL.len() as u32).contains(&n) => {
                 self.set_by(BY_ALL[(n - HIT_BY_BASE) as usize]);
                 Did::Kept
@@ -879,6 +909,16 @@ impl Page for UsagePage {
                 }
                 _ => {}
             }
+        }
+        let now_asking = usage::asking();
+        if now_asking != self.asking {
+            let finished = self.asking && !now_asking;
+            self.asking = now_asking;
+            if finished {
+                self.load(false);
+                self.load_children();
+            }
+            dirty = true;
         }
         let now_progress = usage::counting();
         if now_progress != self.progress {
@@ -998,6 +1038,8 @@ mod tests {
             seq: 1,
             child_seq: 0,
             count_running: false,
+            asking: false,
+            claude_hint: None,
             progress: None,
             last_poll: Instant::now(),
             error: None,
@@ -1076,6 +1118,20 @@ mod tests {
             assert!(s.contains("23%") && s.contains("40%") && s.contains("as of"));
             assert!(!s.contains("a ask all"));
 
+            let mut asking = blank_page(sample_answer(30, None, false, false, false));
+            asking.asking = true;
+            let s = draw_text(&mut asking, 80, 24);
+            assert!(s.contains("asking…") && !s.contains("a ask all"));
+
+            let hint = "claude's limits before they're reached: mallee status-line on";
+            let mut hinted = blank_page(sample_answer(30, None, false, false, false));
+            hinted.claude_hint = Some(hint);
+            let s = draw_text(&mut hinted, 120, 30);
+            let lines: Vec<&str> = s.lines().collect();
+            let claude_work = lines.iter().position(|l| l.contains("claude work")).unwrap();
+            assert!(lines[claude_work + 1].contains(hint));
+            assert!(!draw_text(&mut blank_page(sample_answer(30, None, false, false, false)), 120, 30).contains(hint));
+
             let mut no_model = blank_page(Answer {
                 by: vec![By::Model],
                 used: vec![Used { model: None, input: 1000, output: 500, at_api_rates: None, ..Default::default() }],
@@ -1089,13 +1145,10 @@ mod tests {
     }
 
     #[test]
-    fn keys_switch_groupings_and_days_and_ask_is_a_noop() {
-        crate::plan_comments::alone("pages::usage::tests::keys_switch_groupings_and_days_and_ask_is_a_noop", || {
+    fn keys_switch_groupings_and_days() {
+        crate::plan_comments::alone("pages::usage::tests::keys_switch_groupings_and_days", || {
             let (mut app, _tx) = crate::plan_comments::app();
             let mut page = blank_page(sample_answer(30, None, false, false, false));
-            assert_eq!(page.key(&mut app, KeyCode::Char('a').into()), Did::Kept);
-            assert_eq!(page.click(&mut app, HIT_ASK), Did::Kept);
-            assert!(!usage::asking());
             page.key(&mut app, KeyCode::Tab.into());
             assert_eq!(page.by, By::Project);
             page.key(&mut app, KeyCode::BackTab.into());

@@ -9,7 +9,7 @@ use usage::{Agent, Answer, By, Cost, Limit, NotCounted, Used};
 /// The order agents appear in the limits list, matching the approved design.
 pub(crate) const LIMIT_ORDER: &[&str] = &["claude", "codex", "agy", "grok", "opencode", "pi"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const HELP: &str = "mallee usage [--days N] [--by agent,project,model,day,thread] [--json]";
+const HELP: &str = "mallee usage [--days N] [--by agent,project,model,day,thread] [--ask] [--json]";
 pub(crate) const NO_PRICE: &str = "no price known";
 pub(crate) const NEAR_PERCENT: f64 = 80.0;
 
@@ -17,6 +17,7 @@ pub(crate) const NEAR_PERCENT: f64 = 80.0;
 struct Args {
     days: u32,
     by: Vec<By>,
+    ask: bool,
     json: bool,
 }
 
@@ -38,13 +39,13 @@ fn parse_by(raw: &str) -> Result<Vec<By>, String> {
 }
 
 fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
-    let mut args = Args { days: 30, by: vec![By::Agent], json: false };
+    let mut args = Args { days: 30, by: vec![By::Agent], ask: false, json: false };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" | "help" => return Ok(None),
             "--json" => args.json = true,
-            "--ask" => return Err("mallee usage: --ask isn't turned on yet".into()),
+            "--ask" => args.ask = true,
             "--days" => {
                 let value = it.next().ok_or_else(|| format!("mallee usage: --days needs a number\n{HELP}"))?;
                 let days = value.parse::<u32>().ok().filter(|n| (1..=usage::DAYS).contains(n))
@@ -66,6 +67,9 @@ pub fn run(raw: &[String]) -> Result<(), String> {
         println!("{HELP}");
         return Ok(());
     };
+    if args.ask {
+        usage::ask_all();
+    }
     let ans = usage::answer(args.days, &args.by).map_err(|e| format!("mallee usage: {e}"))?;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     if args.json {
@@ -80,7 +84,7 @@ pub fn run(raw: &[String]) -> Result<(), String> {
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    let text = render_table(&ans, now, offset, color);
+    let text = render_table(&ans, mallee::status_line::hint(), now, offset, color);
     if write!(out, "{text}").is_err() || out.flush().is_err() {
         return Ok(());
     }
@@ -246,7 +250,7 @@ fn paint(s: &str, code: &str, color: bool) -> String {
     if color { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
 }
 
-fn render_table(ans: &Answer, now: i64, offset: impl Fn(i64) -> i64, color: bool) -> String {
+fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl Fn(i64) -> i64, color: bool) -> String {
     let mut out = String::new();
     let mut limit_rows: Vec<(String, String)> = Vec::new();
     for agent in ordered_agents(&ans.agents) {
@@ -256,6 +260,9 @@ fn render_table(ans: &Answer, now: i64, offset: impl Fn(i64) -> i64, color: bool
                 why.push_str(&format!(" ({failed})"));
             }
             limit_rows.push((agent.name.clone(), why));
+            if agent.name == "claude" && let Some(hint) = claude_hint {
+                limit_rows.push((String::new(), hint.to_string()));
+            }
             continue;
         }
         for (i, (account, limits)) in by_account(&agent.limits).into_iter().enumerate() {
@@ -276,6 +283,9 @@ fn render_table(ans: &Answer, now: i64, offset: impl Fn(i64) -> i64, color: bool
                 line.push_str(&format!(" · {failed}"));
             }
             limit_rows.push((name, line));
+        }
+        if agent.name == "claude" && let Some(hint) = claude_hint {
+            limit_rows.push((String::new(), hint.to_string()));
         }
     }
     let name_w = limit_rows.iter().map(|(n, _)| n.chars().count()).max().unwrap_or(0).max(8);
@@ -327,15 +337,14 @@ mod tests {
     fn utc(_: i64) -> i64 { 0 }
 
     #[test]
-    fn parses_flags_and_refuses_ask() {
+    fn parses_flags_including_ask() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_args(&s(&[])).unwrap(), Some(Args { days: 30, by: vec![By::Agent], json: false }));
+        assert_eq!(parse_args(&s(&[])).unwrap(), Some(Args { days: 30, by: vec![By::Agent], ask: false, json: false }));
         assert_eq!(
-            parse_args(&s(&["--days", "7", "--by", "agent,project,model", "--json"])).unwrap(),
-            Some(Args { days: 7, by: vec![By::Agent, By::Project, By::Model], json: true })
+            parse_args(&s(&["--days", "7", "--by", "agent,project,model", "--ask", "--json"])).unwrap(),
+            Some(Args { days: 7, by: vec![By::Agent, By::Project, By::Model], ask: true, json: true })
         );
         assert_eq!(parse_args(&s(&["--help"])).unwrap(), None);
-        assert!(parse_args(&s(&["--ask"])).is_err());
         assert!(parse_args(&s(&["--days", "0"])).is_err());
         assert!(parse_args(&s(&["--days", "32"])).is_err());
         assert!(parse_args(&s(&["--by", "unknown"])).is_err());
@@ -369,6 +378,7 @@ mod tests {
             by: vec![By::Model],
             counted: None,
             agents: vec![
+                Agent { name: "claude".into(), plans: vec![], limits: vec![], limits_why: Some("not known yet".into()), ask_failed: None },
                 Agent { name: "pi".into(), plans: vec![], limits: vec![], limits_why: Some("doesn't say".into()), ask_failed: None },
                 Agent {
                     name: "codex".into(),
@@ -397,7 +407,12 @@ mod tests {
             ],
             not_counted: vec![NotCounted { machine: "box".into(), why: "its mallee is older".into() }],
         };
-        let table = render_table(&ans, now, utc, false);
+        let hint = "claude's limits before they're reached: mallee status-line on";
+        let table = render_table(&ans, Some(hint), now, utc, false);
+        let lines: Vec<&str> = table.lines().collect();
+        let claude_at = lines.iter().position(|l| l.starts_with("claude")).unwrap();
+        assert_eq!(lines[claude_at + 1].trim(), hint);
+        assert!(!render_table(&ans, None, now, utc, false).contains(hint));
         assert!(table.contains("codex     Plus: week 41%, resets"));
         assert!(table.contains("agy       asked 10:40, out of date · ask again (asked 12:10: didn't answer)"));
         assert!(table.contains(usage::NO_MODEL));
