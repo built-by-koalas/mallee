@@ -3341,9 +3341,12 @@ impl App {
     pub(crate) fn step_tab(&mut self, by: isize) {
         let n = self.session.tabs.len() as isize;
         if n < 2 { return; }
-        // (a sub that ended is no tab any more: from there it goes back to the main agent, never round to another sub)
-        let Some(at) = self.session.tabs.iter().position(|t| t.pane == self.session.in_hand()) else { return self.to_tab(0) };
-        self.to_tab((at as isize + by).rem_euclid(n) as usize);
+        // (from a sub that ended, heard of or not yet, it goes back to the main agent, never to another sub)
+        let front = self.session.in_hand();
+        match self.session.tabs.iter().position(|t| t.pane == front) {
+            Some(at) if at == 0 || !self.session.disconnected() && mux::alive(&front) => self.to_tab((at as isize + by).rem_euclid(n) as usize),
+            _ => self.to_tab(0),
+        }
     }
 
     /// Whether the question in hand takes no yes from here, and then the choice that is its no, where one can be sent. Its
