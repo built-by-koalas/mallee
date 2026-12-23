@@ -47,6 +47,9 @@ const WINDOWS: usize = 3;
 const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = false;
+/// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
+/// (`glance` is `open` from the inbox, where a question is answered)
+const OFF: &[&str] = &["mode", "plan_start", "plan_comment", "glance"];
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
 /// How often it is looked whether an agent was installed, signed in or out.
@@ -66,6 +69,8 @@ struct Server {
     key: String,
     /// `ADDS`
     adds: bool,
+    /// `OFF`
+    off: &'static [&'static str],
     /// 127.0.0.1 and its port, as the page's own requests name it
     host: String,
     streams: Mutex<HashMap<String, Arc<Stream>>>,
@@ -562,7 +567,7 @@ impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let folders = Folders { home: home.canonicalize().unwrap_or(home), projects: crate::config_file("projects"), known: Mutex::default() };
-        Self { key, adds: ADDS, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default() }
+        Self { key, adds: ADDS, off: OFF, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default() }
     }
 
     /// What a mallee of this person's asks, over the socket only they can reach.
@@ -719,7 +724,8 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        let Some(call) = Call::of(&ask.method) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
+        let off = self.off.contains(&&*ask.method) || !ask.params["glance"].is_null() && self.off.contains(&"glance");
+        let Some(call) = Call::of(&ask.method).filter(|_| !off) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
         if call.does() != Does::Acts { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
@@ -1885,7 +1891,17 @@ mod tests {
         assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "start", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete"]);
         assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "usage", "older", "search", "thread_ends"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
-        // (the page has these when its cards do)
+        // off, a call is refused whatever comes with it; and one the page has can't be off
+        for name in ["mode", "plan_start", "plan_comment"] {
+            let told = server.ask(&Ask { stream: "closed".into(), key: Some("one-press".into()), method: name.into(), params: json!({"thread": "claude:c1"}) });
+            assert_eq!((told["code"].as_str(), all.iter().any(|(n, _)| *n == name)), (Some("unsupported"), false), "{name}");
+        }
+        let open = |params: Value| server.ask(&Ask { stream: "closed".into(), key: None, method: "open".into(), params })["code"].clone();
+        assert_eq!([open(json!({"thread": "claude:c1", "glance": true})), open(json!({"thread": "claude:c1"}))], ["unsupported", "stream"]);
+        assert!(!include_str!("../web/src/wire.ts").contains("glance"));
+        // on, they want a key as the others do
+        let server = Server { off: &[], ..server };
+        let ask = |name: &str| server.ask(&Ask { stream: "closed".into(), key: None, method: name.into(), params: json!({}) });
         for name in acts.into_iter().chain(["mode", "plan_start", "plan_comment"]) { assert_eq!(ask(name)["error"], "Send a key of its own with each thing done.", "{name}"); }
         assert_eq!(ask("nobody_thought_of_it")["code"], "unsupported");
     }

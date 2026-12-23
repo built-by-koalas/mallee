@@ -1750,7 +1750,7 @@ def plan_older(g):
 
 
 def plan_file_written(g):
-    """Written to while claude asks: the page has the words of its call, and a Yes is to those. Its Start, which goes by the file, isn't taken."""
+    """Written to while claude asks: the page has the words of its call, and a Yes is to those."""
     asked, before = plan_shown(g, "plan file shop")
     file = g.home / ".claude/plans/shop.md"
     file.write_text("# The shop\n\n1. Burn the gate\n")
@@ -1758,8 +1758,6 @@ def plan_file_written(g):
     now, read = g.window.state["asks"], g.window.do("plan", thread=g.window.thread)["result"]
     assert "Paint the gate" in read["markdown"] and "Burn" not in read["markdown"], read
     assert read["version"] == now["plan_version"] == asked["plan_version"], (read["version"], now, asked)
-    start = g.window.do("plan_start", thread=g.window.thread, target=g.window.state["target"], version=read["version"])
-    assert start.get("code") == "asks" and g.keys() == before, start
     told = g.window.answer(now, 2)
     assert "result" in told, told
     until(lambda: g.keys() != before, "the Yes to the plan")
@@ -1776,6 +1774,24 @@ def plan_wordless(g):
     print("PASS  claude's plan without the words of its call takes no Yes:", told)
 
 
+def calls_off(g):
+    """What has no button in the page yet is refused, whoever sends it, and nothing is typed. (`OFF` in src/web.rs)"""
+    g.window.say("plan rests file shop")
+    until(lambda: g.window.state.get("plan"), "the plan in the browser")
+    g.quiet()
+    w, before = g.window, g.keys()
+    to = dict(thread=w.thread, target=w.state["target"])
+    version = w.do("plan", thread=w.thread)["result"]["version"]
+    for method, more in (("mode", dict(to, **{"from": "auto", "to": "plan"})), ("plan_start", dict(to, version=version)),
+            ("plan_comment", dict(to, version=version, comments=[dict(n=1, line="1. Paint the gate", words="Green")])), ("open", dict(thread=w.thread, glance=True))):
+        told = w.do(method, **more)
+        assert told.get("code") == "unsupported", (method, told)
+    time.sleep(1)
+    assert g.keys() == before, g.keys()[len(before):]
+    print("PASS  a call that no button uses is refused, and nothing is typed")
+
+
+# Into SCENES with the buttons for `plan_start` and `plan_comment`: until then both are off.
 def plan_replies(g):
     """A plan that waits, its agent at rest: comments and Start from a page."""
     w, file = g.window, g.home / ".claude/plans/shop.md"
@@ -2181,7 +2197,7 @@ def other_names(root):
     print("PASS  the browser follows the thread of a mallee with another name, and of one without a host of its own")
 
 
-SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, esc_there_codex, late_here, late_there, failed_there, own_command, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older, plan_file_written, plan_wordless, plan_replies,
+SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, esc_there_codex, late_here, late_there, failed_there, own_command, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older, plan_file_written, plan_wordless, calls_off,
           plain_claude, plain_codex, plain_codex_beside, plain_agy, plain_grok, plain_opencode,
           alike_codex, alike_agy, alike_grok, alike_opencode, agy_late_browser, agy_late_terminal, agy_late_sub, other_names]
 
