@@ -1627,6 +1627,39 @@ esac
         });
     }
 
+    /// While a model switch puts one agent in another's place, nobody else gets the turn to start one on that conversation.
+    #[test]
+    fn a_switched_agent_leaves_no_moment_for_another_on_its_conversation() {
+        apart("a_switched_agent_leaves_no_moment_for_another_on_its_conversation", || {
+            let here = std::env::var("HOME").unwrap();
+            let [old, new] = ["old", "new"].map(|name| {
+                let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "sleep 60"]).unwrap().trim().to_string();
+                for (k, v) in [("agent", "codex"), ("started", "1")] { tag(&pane, k, v); }
+                pane
+            });
+            tag(&old, "conv", "x1");
+            let conv = Conversation { agent: "codex", id: "x1".into(), cwd: here.clone(), ..Default::default() };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = crate::session::Target { pane: old.clone(), agent: "codex".into(), ..Default::default() };
+            let mut s = crate::session::Session::new(here.into(), "codex".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+            s.starting = Some(crate::session::Starting { agent: "codex".into(), model: String::new(), effort: String::new(), words: None, replaces: Some((old.clone(), String::new())), conv: Some(conv.clone()) });
+            // the switch waits in the middle, for the names
+            let names = crate::sub::names::lock().unwrap();
+            let other = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let turn = start_turn().map(drop);
+                drop(names);
+                turn
+            });
+            s.started(Ok(new.clone()));
+            let turn = other.join().unwrap();
+            let after = (alive(&old), tagged(&new, "conv"), unopened(&conv, |_| false).is_err());
+            let _ = tmux::run(&["kill-server"]);
+            assert!(turn.as_ref().is_err_and(|e| e.contains("is starting an agent")), "{turn:?}");
+            assert_eq!(after, (false, "x1".into(), true), "{}", s.note);
+        });
+    }
+
     /// Two begun in one folder from a browser, a phone or the desktop: whoever follows one labels it with what its own
     /// process has open, so that the list and every door know it.
     #[test]
