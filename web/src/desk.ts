@@ -668,8 +668,19 @@ export class Desk {
       const its = this.boxes.get(this.at(thread));
       if (its && taking.length > 0 && its.asked.at(-1) !== asked) {
         // (asked for again since: that one says how it stands. But that these are out of the queue is known)
-        const now = its.queue.filter((w) => taking.includes(w.id) && its.taking.includes(w.id));
-        if ("result" in told && told.result === true) this.set(thread, { taking: its.taking.filter((id) => !taking.includes(id)), text: words(its.text, ...now.map((w) => w.text)), queue: its.queue.filter((w) => !now.includes(w)) });
+        const out = its.taking.filter((id) => taking.includes(id));
+        if ("error" in told || told.result !== true || out.length === 0) return;
+        const now = its.queue.filter((w) => out.includes(w.id));
+        // (nor do they go into the box once more with what has no answer yet)
+        const less = ({ text, back = [], ids = [] }: Asked): Asked => {
+          const rest = ids.flatMap((id, i) => (out.includes(id) ? [] : [{ id, words: back[i] ?? "" }]));
+          return { text, ...(rest.length > 0 && { back: rest.map((r) => r.words), ids: rest.map((r) => r.id) }) };
+        };
+        this.set(thread, { taking: its.taking.filter((id) => !out.includes(id)), text: words(its.text, ...now.map((w) => w.text)), queue: its.queue.filter((w) => !now.includes(w)), asked: its.asked.map(less) });
+        // The later one may never be answered: what is typed from here on doesn't wait for it, and mallee refuses it after a newer one.
+        this.saving.delete(this.at(thread));
+        this.twice.delete(this.at(thread));
+        this.save(thread, 0);
         return;
       }
       if ("error" in told) {

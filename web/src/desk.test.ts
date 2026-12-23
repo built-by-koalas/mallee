@@ -1932,3 +1932,41 @@ test("a take-back hangs, and another is taken back and a message sent after it: 
   // (no last save)
   assert.deepEqual(has(mallee), ["First", "Second", "Typed"]);
 });
+
+test("the first take-back is answered late and the one after it never: what is typed from then on is saved, and nothing stands twice", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const red: string[] = [];
+  for (const second of ["never there", "never answered"]) for (const two of [false, true]) for (const closing of ["arrives", "dropped", "no"]) {
+    const mallee = new Mallee();
+    mallee.queue = [{ id: "q", text: "Waits" }, { id: "r", text: "Rests" }];
+    const told = later();
+    let [drafts, shut] = [0, false];
+    const ask: Link["ask"] = async (m, params, key) => {
+      if (shut && closing === "dropped") return new Promise(() => {});
+      if (m !== "draft") return mallee.ask(m, params, key);
+      const nth = ++drafts;
+      if (nth === 2 && second === "never there") return new Promise(() => {});
+      const its = await mallee.ask(m, params, key);
+      if (nth === 1) await told.answer;
+      return nth === 2 ? new Promise(() => {}) : its;
+    };
+    const desk = new Desk(ask, () => {}, memory());
+    const pass = async (ms: number): Promise<void> => { for (let i = 0; i < 20; i++) { await new Promise(setImmediate); t.mock.timers.tick(ms / 20); } await new Promise(setImmediate); };
+    await desk.load("a");
+    void desk.takeBack("a", "q");
+    await pass(20);
+    if (two) void desk.takeBack("a", "r");
+    await pass(700);
+    assert.equal(drafts, 2);
+    told.give({});
+    await pass(20);
+    desk.type("a", `${desk.box("a").text}\n\nTyped`);
+    await pass(1200);
+    if (closing !== "no") { shut = true; desk.closes(); await pass(20); }
+    const box = desk.box("a");
+    const kept = [mallee.draft, ...mallee.queue.map((w) => w.text)].join("\n\n").split("\n\n").sort().join();
+    const seen = [box.text, ...box.queue.map((w) => w.text)].join("\n\n").split("\n\n").sort().join();
+    if (kept !== "Rests,Typed,Waits" || seen !== kept) red.push(JSON.stringify({ second, two, closing, kept, seen }));
+  }
+  assert.deepEqual(red, []);
+});
