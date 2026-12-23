@@ -221,6 +221,9 @@ fn deleted_dir(agent: &str) -> Result<PathBuf, String> {
 /// Something was written to a thread after the look at it.
 pub const CHANGED: &str = "It was written to since you looked. Nothing was deleted.";
 
+/// opencode didn't say in its time what it holds.
+const SILENT: &str = "opencode did not answer. Nothing was deleted.";
+
 /// How long opencode may take for one step.
 const OPENCODE: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -242,7 +245,7 @@ pub fn written(c: &Conversation) -> Result<String, String> {
     if c.agent == "opencode" {
         deletable(c)?;
         let out = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
-        opencode(c, "export", out.reopen().map_err(|e| e.to_string())?.into(), OPENCODE)?.ok_or("opencode did not answer.")?;
+        opencode(c, "export", out.reopen().map_err(|e| e.to_string())?.into(), OPENCODE)?.ok_or(SILENT)?;
         return exported(out.path());
     }
     let of = |e: std::io::Error| format!("{}: {e}", c.file.display());
@@ -276,7 +279,7 @@ fn opencode(c: &Conversation, what: &str, out: std::process::Stdio, time: std::t
 
 /// opencode keeps its threads in a database: the session exported into the deleted folder first (`opencode
 /// import` takes it back), then deleted by opencode itself; never deleted unless the export was kept, and is what was `seen`.
-fn delete_opencode(c: &Conversation, seen: Option<&str>, dir: &std::path::Path, time: std::time::Duration) -> Result<PathBuf, String> {
+fn delete_opencode(c: &Conversation, seen: &str, dir: &std::path::Path, time: std::time::Duration) -> Result<PathBuf, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let (kept, file) = (1u32..).find_map(|n| {
         let path = dir.join(if n == 1 { format!("{}.json", c.id) } else { format!("{}-{n}.json", c.id) });
@@ -286,8 +289,8 @@ fn delete_opencode(c: &Conversation, seen: Option<&str>, dir: &std::path::Path, 
             Err(e) => Some(Err(format!("{}: {e}", path.display()))),
         }
     }).ok_or("too many deleted copies of this thread")??;
-    let copied = opencode(c, "export", file.into(), time).and_then(|done| done.ok_or_else(|| "opencode did not answer. Nothing was deleted.".into()))
-        .and_then(|()| exported(&kept)).and_then(|now| if seen.is_none_or(|seen| seen == now) { Ok(()) } else { Err(CHANGED.into()) });
+    let copied = opencode(c, "export", file.into(), time).and_then(|done| done.ok_or_else(|| SILENT.into()))
+        .and_then(|()| exported(&kept)).and_then(|now| if seen == now { Ok(()) } else { Err(CHANGED.into()) });
     if let Err(e) = copied {
         let _ = std::fs::remove_file(&kept);
         return Err(e);
@@ -330,13 +333,13 @@ pub fn free(c: &Conversation, panes: &[crate::mux::Pane]) -> Result<(), String> 
 
 /// A thread deleted: its file moved into `$XDG_DATA_HOME/mallee/deleted/<agent>/`, where it can be taken back from, never
 /// removed, and where it is now. `seen`: as `written` said when the person was asked; written to since, it stays. The search forgets it. Not while an agent has it, or may have; and none is started on it meanwhile.
-pub fn delete(c: &Conversation, seen: Option<&str>) -> Result<PathBuf, String> {
+pub fn delete(c: &Conversation, seen: &str) -> Result<PathBuf, String> {
     deletable(c)?;
     let _turn = crate::mux::start_turn()?;
     free(c, &crate::mux::try_all_panes()?)?;
     let dir = deleted_dir(c.agent)?;
     let kept = if c.agent == "opencode" { delete_opencode(c, seen, &dir, OPENCODE)? } else {
-        if let Some(seen) = seen && written(c)? != seen { return Err(CHANGED.into()); }
+        if written(c)? != seen { return Err(CHANGED.into()); }
         delete_in(c, &c.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &dir)?
     };
     mallee_threads::thread::forget(c);

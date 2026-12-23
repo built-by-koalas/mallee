@@ -2871,6 +2871,65 @@ def sidebar_agents(root: Path):
     print("PASS  Delete stops the thread it named and its subs only, and a waiting thread is not hidden")
 
 
+def sidebar_opencode(root: Path):
+    """opencode is asked for its messages beside the screen: Delete is off until it says them, refused where it doesn't in 20 s or where one came since."""
+    home, repo, data = root / "home", root / "orchard", root / "home/data/opencode"
+    repo.mkdir(parents=True)
+    data.mkdir(parents=True)
+    threads(home, repo, ("s-other", "Other thread", 0))
+    at, kept = int(time.time() * 1000), data / "ses_1.json"
+    info = dict(id="ses_1", title="", location=dict(directory=str(repo)), time=dict(created=at, updated=at, busy=at, idle=at))
+    says = lambda *words: kept.write_text(json.dumps(dict(info=info, messages=[dict(type="user", text=w, time=dict(created=at)) for w in words])))
+    says("Water the kettles")
+    (data / "opencode.db").write_text("1")
+    program = home / "bin/opencode"
+    program.parent.mkdir(exist_ok=True)
+    program.write_text(f"""#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+kept, hold = Path({str(kept)!r}), Path({str(home / "hold")!r})
+if sys.argv[1:2] == ["api"]: sys.exit(print(json.dumps(dict(data=[json.loads(kept.read_text())["info"]] if kept.exists() else [], cursor={{}}))))
+if sys.argv[1:3] == ["session", "export"]:
+    while hold.exists(): time.sleep(.05)
+    sys.exit(print(kept.read_text()))
+if sys.argv[1:3] == ["session", "delete"]: sys.exit(kept.unlink())
+sys.exit("not asked for here: " + " ".join(sys.argv[1:]))
+""")
+    program.chmod(0o755)
+    hold, bin = home / "hold", home / "data/mallee/deleted/opencode"
+    t = Terminal(home, cwd=repo)
+    t.expect("Water the kettles")
+    t.keys("C-q", "e")
+    to(t, "Water the kettles")
+    hold.touch()
+    t.keys(".", "d")
+    screen = t.expect("looking at opencode's messages")
+    assert "⏎ delete" not in screen and "keep it" in screen, screen
+    t.keys("Enter")
+    time.sleep(1)
+    assert "looking at opencode's messages" in t.expect("keep it") and kept.exists(), "Delete was on before it answered"
+    # no answer: it says so, and Enter deletes nothing
+    t.expect("opencode did not answer. Nothing was deleted.", absent="looking at", timeout=30)
+    t.keys("Enter")
+    t.expect("Water the kettles", absent="keep it")
+    assert kept.exists() and not list(bin.glob("*"))
+    # one that came after the look
+    hold.unlink()
+    t.keys(".", "d")
+    t.expect("⏎ delete", timeout=15)
+    says("Water the kettles", "And the pans")
+    t.keys("Enter")
+    t.expect("It was written to since you looked", timeout=15)
+    assert kept.exists() and not list(bin.glob("*"))
+    t.keys(".", "d")
+    t.expect("⏎ delete", timeout=15)
+    t.keys("Enter")
+    t.expect("Other thread", absent="Water the kettles", timeout=15)
+    [copy] = bin.glob("ses_1*.json")
+    assert not kept.exists() and "And the pans" in copy.read_text() and copy.stat().st_mode & 0o777 == 0o600
+    print("PASS  opencode is asked beside the screen before its thread is deleted, and one that it doesn't answer for stays")
+
+
 def sidebar_menu_mouse(root: Path):
     """A right-click opens the menu of the row under it; a section takes a pinned thread out of Pinned."""
     home, repo = root / "home", root / "orchard"
@@ -3437,7 +3496,7 @@ if __name__ == "__main__":
         run_check(lambda r: servers(r, "claude"), "servers claude"),
         run_check(lambda r: servers(r, "codex"), "servers codex"),
         *(run_check(check) for check in (
-            shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox,
+            shortcuts, sidebar_actions, sidebar_menus, sidebar_agents, sidebar_opencode, sidebar_menu_mouse, sidebar_delete, sidebar_hidden, sidebar_by_hand, sidebar_ungrouped, sidebar_overlay, home_button, one_worktree, palette, canvas, menus, stats, recovery, spacing, split_inbox,
         )),
         run_check(lambda r: split_inbox(r, True), "split_inbox True"),
         *(run_check(check) for check in (

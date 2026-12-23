@@ -92,6 +92,8 @@ Some questions have to be answered in the thread or in the agent's own terminal,
 
 To archive one, focus the sidebar (**Ctrl+Z** then **E**), select it and press **a**. Archived conversations fold into **Archived**; **Restore** brings one back. Archiving never stops an agent.
 
+**Delete…** in the menu of a conversation (**.**) moves its file to `~/.local/share/mallee/deleted`, and search forgets it. mallee refuses while an agent has the conversation open, or may have it open, and when something was written to it after you were asked. An agent that runs outside tmux isn't seen: mallee notices it only by what it writes, so close it before you delete.
+
 ## Subagents
 
 koala, or any agent with a shell, can start other agents as its **subs** with `mallee sub start <agent> "<task>"`. **Ctrl+S** shows them, **Ctrl+F** forks the current thread to a new sub, and **Ctrl+←** **→** moves between an agent and its subs. See `mallee sub` in [Commands](commands.md#subagents).

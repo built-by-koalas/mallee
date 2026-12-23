@@ -80,8 +80,6 @@ struct Asking {
     said: String,
     subs: Vec<mux::Pane>,
     own: Option<mux::Pane>,
-    /// its thread as it was written then (`kept::written`)
-    seen: Option<String>,
 }
 
 impl Asking {
@@ -251,8 +249,12 @@ impl App {
         }
         if let Some(asked) = menu.asking.take() {
             let item = menu.item.clone();
+            let yes = matches!(key.code, KeyCode::Enter | KeyCode::Char('d' | 'y'));
+            // not before opencode has said what it holds
+            if yes && self.deleting.as_ref().is_some_and(|d| d.menu && d.seen.is_none()) { return menu.asking = Some(asked); }
             self.sidebar.menu = None;
-            if matches!(key.code, KeyCode::Enter | KeyCode::Char('d' | 'y')) { self.delete_row(item, asked); }
+            let look = self.deleting.take().filter(|d| d.menu);
+            if yes { self.delete_row(item, asked, look.and_then(|d| d.seen)); }
             return;
         }
         let item = menu.item.clone();
@@ -418,7 +420,7 @@ impl App {
                 }
                 let Some(row) = row else { return };
                 match self.question(&item, row.label) {
-                    Ok(asking) => return self.set_menu(|m| m.asking = Some(asking)),
+                    Ok(asking) => return self.ask_delete(item, asking),
                     Err(e) => Err(e),
                 }
             }
@@ -503,8 +505,7 @@ impl App {
             n => format!("\nStops {n} running subs ({names})"),
         };
         let said = format!("Delete “{}”?{stops}", cut(&label, 32));
-        let seen = self.transcript(item, own.as_ref()).and_then(|h| crate::as_written(&h));
-        Ok(Asking { label, said, subs, own, seen })
+        Ok(Asking { label, said, subs, own })
     }
 
     /// The transcript of a thread, or of the agent in a pane.
@@ -515,28 +516,49 @@ impl App {
         }
     }
 
-    /// Delete…, answered yes: its transcript kept aside, and only then what the question named stopped, so a
-    /// refused delete stops nothing.
-    fn delete_row(&mut self, item: Item, asked: Asking) {
+    /// The question on the screen, and its thread looked at.
+    fn ask_delete(&mut self, item: Item, asking: Asking) {
+        self.deleting = None;
+        if let Some(h) = self.transcript(&item, asking.own.as_ref()) { self.look_before_delete(&h, true); }
+        self.sidebar.menu = Some(Menu { asking: Some(asking), ..Menu::new(item) });
+        self.session.dirty = true;
+    }
+
+    /// Delete…, answered yes. `seen`: its thread as it was written when that was asked; None: it had none.
+    fn delete_row(&mut self, item: Item, asked: Asking, seen: Option<Result<String, String>>) {
         let now = match self.question(&item, asked.label.clone()) {
             Ok(now) => now,
             Err(e) => return self.session.note = e,
         };
-        if now.stops() != asked.stops() || now.seen != asked.seen {
-            self.session.note = if now.seen != asked.seen { mallee::kept::CHANGED.into() } else { "what it runs has changed: look again".into() };
-            self.sidebar.menu = Some(Menu { asking: Some(now), ..Menu::new(item) });
-            return;
+        if now.stops() != asked.stops() {
+            self.session.note = "what it runs has changed: look again".into();
+            return self.ask_delete(item, now);
         }
-        let Asking { subs, own, seen, .. } = now;
-        match self.transcript(&item, own.as_ref()) {
-            Some(h) => if let Err(e) = self.delete_thread(&h, seen.as_deref()) { return self.session.note = e; }
-            None => self.session.note = "stopped".into(),
+        let head = self.transcript(&item, now.own.as_ref());
+        // (written to since, it is asked again with what stands there now)
+        if let (Some(h), Some(Ok(was))) = (&head, &seen) && h.conv.agent != "opencode" && mallee::kept::written(&h.conv).is_ok_and(|is| is != *was) {
+            self.session.note = mallee::kept::CHANGED.into();
+            return self.ask_delete(item, now);
         }
-        for p in &subs { sub::end(&sub::folder_of(p), p); }
-        if let Some(p) = &own {
-            if matches!(item, Item::Agent(_)) { sub::end(&sub::folder_of(p), p); } else { mux::close(&p.id); }
+        let own = now.own.map(|p| (p, matches!(item, Item::Agent(_))));
+        match (head, seen) {
+            (_, Some(Err(e))) => self.session.note = e,
+            (Some(head), Some(Ok(seen))) => self.delete_thread(crate::Leaving { head, subs: now.subs, own }, seen),
+            (Some(_), None) => self.session.note = "what it runs has changed: look again".into(),
+            (None, _) => {
+                self.session.note = "stopped".into();
+                self.stop_named(&now.subs, own.as_ref());
+            }
         }
-        self.sidebar.panes.retain(|p| own.as_ref().is_none_or(|o| o.id != p.id) && !subs.iter().any(|s| s.id == p.id));
+    }
+
+    /// What the question named, stopped.
+    pub(crate) fn stop_named(&mut self, subs: &[mux::Pane], own: Option<&(mux::Pane, bool)>) {
+        for p in subs { sub::end(&sub::folder_of(p), p); }
+        if let Some((p, agents)) = own {
+            if *agents { sub::end(&sub::folder_of(p), p); } else { mux::close(&p.id); }
+        }
+        self.sidebar.panes.retain(|p| own.is_none_or(|(o, _)| o.id != p.id) && !subs.iter().any(|s| s.id == p.id));
     }
 
     /// J or K: the thread (or section) under the cursor moved by hand, and the sort made Manual.
@@ -652,7 +674,13 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     }
     if let Some(ask) = &menu.asking {
         let mut said: Vec<_> = ask.said.lines().flat_map(|l| view::wrap(l, area.width.saturating_sub(4) as usize)).map(|l| Line::styled(format!(" {l} "), HOME_TEXT)).collect();
-        said.push(Line::from(vec![Span::raw(" "), Span::styled("⏎", home_key()), Span::styled(" delete · ", grey), Span::styled("esc", home_key()), Span::styled(" keep it", grey)]));
+        // it can be deleted only once it was looked at
+        let not = match app.deleting.as_ref().filter(|d| d.menu).map(|d| &d.seen) { Some(None) => Some(crate::LOOKING), Some(Some(Err(e))) => Some(e.as_str()), _ => None };
+        if let Some(why) = not { said.extend(view::wrap(why, area.width.saturating_sub(4) as usize).into_iter().map(|l| Line::styled(format!(" {l} "), grey))); }
+        let mut keys = vec![Span::raw(" ")];
+        if not.is_none() { keys.extend([Span::styled("⏎", home_key()), Span::styled(" delete · ", grey)]); }
+        keys.extend([Span::styled("esc", home_key()), Span::styled(" keep it", grey)]);
+        said.push(Line::from(keys));
         boxes = vec![(false, said, 0)];
     }
     let (edge, rightwards) = side;

@@ -277,12 +277,25 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Quit", "ctrl-d"),
 ];
 
-/// `kept::written`, for a question in the terminal.
-// ponytail: not opencode's, which has to be asked and would hold the screen for up to 20 s; ask it beside once that matters
-fn as_written(h: &ConversationHead) -> Option<String> {
-    if h.conv.agent == "opencode" { return None; }
-    mallee::kept::written(&h.conv).ok()
+/// The look at a thread that the person is asked whether to delete.
+struct DeleteLook {
+    thread: String,
+    n: u64,
+    /// the sidebar's question, else ⌥X
+    menu: bool,
+    /// `kept::written`; None: opencode is being asked for it, beside the screen
+    seen: Option<Result<String, String>>,
 }
+
+/// A thread being deleted, and what stops once it is.
+struct Leaving {
+    head: ConversationHead,
+    subs: Vec<mux::Pane>,
+    /// its agent's pane, and whether the row was an agent's own
+    own: Option<(mux::Pane, bool)>,
+}
+
+const LOOKING: &str = "looking at opencode's messages…";
 
 /// Another mallee is asked for this thread; the one in hand stays usable until it answers.
 struct Asking {
@@ -901,8 +914,10 @@ struct App {
     pub stack_naming: Option<bool>,
     pub stack_pr: Vec<String>,
     pub stack_out: Option<String>,
-    /// the thread, and as it was written then
-    deleting: Option<(String, Option<String>)>,
+    deleting: Option<DeleteLook>,
+    /// deleted beside the screen, which opencode is asked for
+    leaving: Option<Leaving>,
+    looks: u64,
     overlay: Overlay,
     draft: Option<drafts::Draft>,
     /// Keep the autosave locked while waiting for the agent's transcript.
@@ -1180,6 +1195,8 @@ impl App {
             stack: vec![],
             stack_page: Default::default(),
             deleting: None,
+            leaving: None,
+            looks: 0,
             overlay: Overlay::None,
             draft: None,
             outgoing: None,
@@ -1385,13 +1402,49 @@ impl App {
         self.set_apart_head(c, h);
     }
 
-    /// A thread's transcript kept aside, and the thread off every list here.
-    fn delete_thread(&mut self, h: &ConversationHead, seen: Option<&str>) -> Result<(), String> {
-        mallee::kept::delete(&h.conv, seen)?;
-        self.session.heads.retain(|x| x.id != h.id);
-        self.sidebar.forget(&h.id);
+    /// How a thread is written now, before the person says yes to deleting it.
+    fn look_before_delete(&mut self, h: &ConversationHead, menu: bool) {
+        self.looks += 1;
+        let (n, conv, tx) = (self.looks, h.conv.clone(), self.session.tx.clone());
+        let beside = conv.agent == "opencode";
+        let seen = (!beside).then(|| mallee::kept::written(&conv));
+        self.deleting = Some(DeleteLook { thread: h.id.clone(), n, menu, seen });
+        if beside { std::thread::spawn(move || { let _ = tx.send(Msg::Written(n, mallee::kept::written(&conv))); }); }
+    }
+
+    /// A thread's transcript kept aside; then what the question named is stopped, so a refused delete stops nothing.
+    /// opencode's beside the screen: it is asked twice more.
+    fn delete_thread(&mut self, leaving: Leaving, seen: String) {
+        if self.leaving.is_some() { return self.session.note = "another thread is being deleted: wait for it".into(); }
+        let (conv, tx) = (leaving.head.conv.clone(), self.session.tx.clone());
+        let beside = conv.agent == "opencode";
+        self.leaving = Some(leaving);
+        let delete = move || mallee::kept::delete(&conv, &seen).map(drop);
+        if !beside { return self.deleted(delete()); }
+        self.session.note = "opencode is deleting it…".into();
+        std::thread::spawn(move || { let _ = tx.send(Msg::Deleted(delete())); });
+    }
+
+    /// The delete is done, or was refused: the thread off every list here.
+    fn deleted(&mut self, done: Result<(), String>) {
+        let Some(Leaving { head, subs, own }) = self.leaving.take() else { return };
+        self.session.dirty = true;
+        if let Err(e) = done { return self.session.note = e; }
+        self.session.heads.retain(|x| x.id != head.id);
+        self.sidebar.forget(&head.id);
         self.session.note = "deleted: kept in ~/.local/share/mallee/deleted".into();
-        Ok(())
+        self.stop_named(&subs, own.as_ref());
+    }
+
+    /// What ⌥X says of its look.
+    fn looked(&mut self) {
+        let Some(d) = self.deleting.as_ref().filter(|d| !d.menu) else { return };
+        self.session.note = match &d.seen {
+            None => LOOKING.into(),
+            Some(Ok(_)) => "⌥X again deletes it (its file kept in ~/.local/share/mallee/deleted)".into(),
+            Some(Err(e)) => e.clone(),
+        };
+        if matches!(d.seen, Some(Err(_))) { self.deleting = None; }
     }
 
     /// set_apart on one thread, from this project or another the sidebar shows.
@@ -1401,17 +1454,17 @@ impl App {
             'p' => ("pinned", true, "pinned"),
             'a' if self.archived.contains(&h.id) => ("archived", false, "back from the archive"),
             'a' => ("archived", true, "archived · still searchable"),
-            'x' if self.deleting.as_ref().is_none_or(|(id, _)| *id != h.id) => {
-                self.deleting = Some((h.id.clone(), as_written(&h)));
-                return self.session.note = "⌥X again deletes it (its file kept in ~/.local/share/mallee/deleted)".into();
-            }
             'x' => {
-                let seen = self.deleting.take().and_then(|(_, seen)| seen);
-                if h.running {
-                    return self.session.note = "its agent is running: stop it first".into();
+                match self.deleting.take().filter(|d| !d.menu && d.thread == h.id) {
+                    None => self.look_before_delete(&h, false),
+                    Some(d) if d.seen.is_none() => self.deleting = Some(d),
+                    Some(_) if h.running => return self.session.note = "its agent is running: stop it first".into(),
+                    Some(d) => return match d.seen.unwrap_or_else(|| Err(LOOKING.into())) {
+                        Ok(seen) => self.delete_thread(Leaving { head: h, subs: vec![], own: None }, seen),
+                        Err(e) => self.session.note = e,
+                    },
                 }
-                if let Err(e) = self.delete_thread(&h, seen.as_deref()) { self.session.note = e; }
-                return;
+                return self.looked();
             }
             _ => return,
         };
@@ -3162,6 +3215,12 @@ impl App {
                         self.run_queue();
                     }
                 }
+                Msg::Written(n, seen) => if let Some(d) = self.deleting.as_mut().filter(|d| d.n == n) {
+                    d.seen = Some(seen);
+                    self.session.dirty = true;
+                    self.looked();
+                }
+                Msg::Deleted(done) => self.deleted(done),
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)

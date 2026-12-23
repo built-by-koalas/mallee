@@ -86,7 +86,7 @@ impl Home {
                 if who != look.stamp(&t) { return Err(Refusal::NotSwitched("changed", "Something else runs there by now. Look again. Nothing was deleted.".into())); }
                 look.delete(&t).map_err(failed)?;
                 // (whether its agent runs, and whether it was written to, is asked once more there, where none can be started meanwhile)
-                match kept::delete(&t.head.conv, Some(seen)) {
+                match kept::delete(&t.head.conv, seen) {
                     Ok(at) => Ok(json!({"kept": from_home(&at)})),
                     Err(e) if e == kept::UNSURE => Err(Refusal::Maybe(e)),
                     Err(e) if e == kept::CHANGED => Err(Refusal::NotSwitched("changed", e)),
