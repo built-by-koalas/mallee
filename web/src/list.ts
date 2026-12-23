@@ -66,5 +66,36 @@ export function list(rows: readonly Row[], now: Date, names: readonly string[] =
   return { koalas: koalas.filter((n) => n === first || n.row.live || wants(n) !== "idle").sort((a, b) => Number(b === first) - Number(a === first)), projects };
 }
 
+/** When each machine and folder first stood in the list that is drawn: 0 as it was drawn first, then 1, 2 … */
+export interface Came {
+  machines: Map<string, number>;
+  projects: Map<string, number>;
+  next: number;
+}
+
+/** Notes what is new. It gets a place below all that stands there, so nothing moves that somebody may be pressing. */
+export function comes(came: Came, { koalas, projects }: List, host: string | undefined): void {
+  const { machines, next } = came;
+  // (this computer's first thread is no latecomer)
+  if (host !== undefined && !machines.has(host)) machines.set(host, 0);
+  const nodes = [...koalas, ...projects.flatMap((p) => p.days.flatMap((d) => d.threads))];
+  for (const { row } of nodes) if (!machines.has(row.machine)) machines.set(row.machine, next);
+  for (const { name } of projects) if (!came.projects.has(name)) came.projects.set(name, next);
+  if (next === 0 || [...machines.values(), ...came.projects.values()].includes(next)) came.next = next + 1;
+}
+
+/** The list in the parts in which it came. A folder that stands there already comes again for the threads of a later machine. */
+export function parts({ koalas, projects }: List, came: Came): List[] {
+  const of = (n: Node): number => came.machines.get(n.row.machine) ?? 0;
+  return Array.from({ length: Math.max(1, came.next) }, (_, i) => ({
+    koalas: koalas.filter((n) => of(n) === i),
+    projects: projects.flatMap((p): Project[] => {
+      const its = came.projects.get(p.name) ?? 0;
+      const days = p.days.map((d) => ({ ...d, threads: d.threads.filter((n) => Math.max(its, of(n)) === i) })).filter((d) => d.threads.length > 0);
+      return its === i || days.length > 0 ? [{ name: p.name, days }] : [];
+    }),
+  }));
+}
+
 export const holds = (node: Node, thread: ThreadId | undefined): boolean =>
   node.row.thread === thread || node.subs.some((n) => holds(n, thread));

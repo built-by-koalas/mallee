@@ -1,5 +1,6 @@
+import { Fragment } from "preact";
 import { useState } from "preact/hooks";
-import { holds, list, nameOf, wants, type Node, type Project } from "./list.ts";
+import { holds, list, nameOf, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
@@ -10,12 +11,13 @@ import type { Row, ThreadId } from "./wire.ts";
 /** So many of the earlier threads are drawn at first, and with each press more. */
 const SOME = 50;
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; late: readonly string[]; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
+export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
   const { threads, open, host, now, route } = props;
   const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
   const all = threads && list(threads, now, props.projects);
-  const its = (late: boolean) => all?.projects.filter((p) => props.late.includes(p.name) === late)
-    .map((p) => <Its key={p.name} project={p} open={open} host={host} anew={route.at === "new" && route.project === p.name} />);
+  const [first, ...later] = all ? parts(all, props.came) : [];
+  const koalas = (of: Node[]) => of.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />);
+  const its = (of: Project[]) => of.map((p) => <Its key={p.name} project={p} open={open} host={host} anew={route.at === "new" && route.project === p.name} />);
   return (
     <nav class="side" aria-label="Threads">
       <div class="head">
@@ -30,15 +32,15 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
             </Go>
-            {all.koalas.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />)}
+            {first && koalas(first.koalas)}
           </div>
         )}
         {all && (
           <>
             <h2>Projects</h2>
-            {its(false)}
+            {first && its(first.projects)}
             <button type="button" class="row quiet" aria-haspopup="dialog" onClick={props.onAdd}><Icon of="plus" /><span class="name">Add a folder…</span></button>
-            {its(true)}
+            {later.map((l, i) => <Fragment key={i}>{koalas(l.koalas)}{its(l.projects)}</Fragment>)}
           </>
         )}
       </div>

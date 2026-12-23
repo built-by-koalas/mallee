@@ -2,7 +2,7 @@ import { render } from "preact";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { withAdded } from "./places.ts";
-import { list } from "./list.ts";
+import { comes, list, type Came } from "./list.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
@@ -57,10 +57,9 @@ class Page implements Does {
   readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
   private readonly root: Element;
   private projects: readonly string[] = [];
-  /** Those that came when the list stood there already. */
-  private late: readonly string[] = [];
   /** The list waits a moment for the folders without a thread: what can be pressed must not move as they come. */
-  private listed: "waits" | "soon" | "late" | "whole" = "waits";
+  private listed: "waits" | "soon" | "now" = "waits";
+  private readonly came: Came = { machines: new Map(), projects: new Map(), next: 0 };
   private drawing = false;
   private went = false;
   private looked = "";
@@ -134,11 +133,7 @@ class Page implements Does {
     void this.link.ask("places", {}).then((told) => {
       if ("error" in told) return;
       this.projects = told.result.machines.find((m) => m.name === this.world.host)?.projects.map((p) => p.name) ?? [];
-      if (this.listed === "late") {
-        const there = list(this.world.threads ?? [], new Date()).projects.map((p) => p.name);
-        this.late = this.projects.filter((name) => !there.includes(name));
-      }
-      this.listed = "whole";
+      this.listed = "now";
       this.draw();
     });
   }
@@ -182,8 +177,7 @@ class Page implements Does {
     if (this.listed === "waits" && this.world.threads) {
       this.listed = "soon";
       setTimeout(() => {
-        if (this.listed !== "soon") return;
-        this.listed = "late";
+        this.listed = "now";
         this.draw();
       }, 300);
     }
@@ -250,7 +244,9 @@ class Page implements Does {
   /** At once. `went`: to another page. It can be in the middle of a send, which goes on whatever goes wrong here. */
   private shows(went = false): void {
     try {
-      const shown: Shown = { world: this.world, status: this.status, route: this.route, projects: this.projects, late: this.late, listed: this.listed === "late" || this.listed === "whole", now: Date.now() };
+      const listed = this.listed === "now" ? this.world.threads : undefined;
+      if (listed) comes(this.came, list(listed, new Date(), this.projects), this.world.host);
+      const shown: Shown = { world: this.world, status: this.status, route: this.route, projects: this.projects, listed, came: this.came, now: Date.now() };
       document.title = titleOf(shown);
       drawn(() => render(<App {...shown} does={this} />, this.root), went);
       this.focus();

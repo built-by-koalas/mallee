@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { list, wants } from "./list.ts";
+import { comes, list, parts, wants, type Came } from "./list.ts";
 import type { Row } from "./wire.ts";
 
 const NOW = new Date(2026, 11, 22, 9);
@@ -37,6 +37,29 @@ test("another koala that runs or whose helpers want something is in the list too
 test("each project has its own threads, and those of no project stand last", () => {
   const got = list([row("a", { project: "" }), row("b"), row("c", { project: "garden" })], NOW);
   assert.deepEqual(got.projects.map((p) => p.name), ["garden", "shop", ""]);
+});
+
+test("B33, C56: what comes after the list was drawn stands below it, in the order in which it came", () => {
+  const came: Came = { machines: new Map(), projects: new Map(), next: 0 };
+  const seen = (rows: Row[], names: string[]): string[][] => {
+    const all = list(rows, NOW, names);
+    comes(came, all, "macbook");
+    return parts(all, came).map((l) => [...l.koalas.map((n) => n.row.thread), ...l.projects.map((p) => `${p.name}: ${p.days.flatMap((d) => d.threads.map((n) => n.row.thread)).join(" ")}`)]);
+  };
+  const here = [row("a"), row("k", { koala: true, live: true })];
+  const first = ["k", "shop: a"];
+  assert.deepEqual(seen(here, []), [first]);
+  assert.deepEqual(seen(here, ["shop", "garden"]), [first, ["garden: "]]);
+  const there = [row("b", { machine: "box" }), row("h", { machine: "box", parent: "a" }), row("c", { machine: "box", project: "attic" }), row("k2", { machine: "box", koala: true, live: true })];
+  const then = [first, ["garden: "], ["k2", "attic: c", "shop: b"]];
+  assert.deepEqual(seen([...here, ...there], ["shop", "garden"]), then);
+  assert.deepEqual(seen([...here, ...there], ["shop", "garden"]), then, "drawn again");
+  const none: Came = { machines: new Map(), projects: new Map(), next: 0 };
+  comes(none, list([], NOW, ["shop"]), "macbook");
+  comes(none, list([row("a")], NOW, ["shop"]), "macbook");
+  assert.equal(none.next, 1, "this computer's first thread stands in its folder");
+  // Two latecomers of its folder and its machine: its place is that of the later one.
+  assert.deepEqual(seen([...here, ...there, row("g", { machine: "box", project: "garden" })], ["shop", "garden"]), [first, ["garden: "], ["k2", "attic: c", "garden: g", "shop: b"]]);
 });
 
 test("B21: a project without a thread is in the list too, and one with threads only once", () => {

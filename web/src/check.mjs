@@ -488,6 +488,7 @@ const rules = {
       await p.mouse.move(at.x + 60, at.y + at.height / 2);
       await p.mouse.down();
       await p.locator(".side h3", { hasText: "bakery" }).waitFor();
+      if (kind === "folders") await p.locator(".side a", { hasText: "Count the crates" }).waitFor();
       await p.waitForTimeout(300);
       await p.mouse.up();
       await p.waitForTimeout(100);
@@ -495,7 +496,7 @@ const rules = {
       await p.close();
     }
   },
-  async "nothing in the list that can be pressed moves as the folders come, in time or late"() {
+  async "nothing in the list that can be pressed moves as folders and another machine's threads come, in time or late"() {
     for (const [kind, late] of [["shop", false], ["folders", true]]) {
       const p = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
       await p.addInitScript(() => {
@@ -519,6 +520,7 @@ const rules = {
       });
       await p.goto(`${AT}/?sample=${kind}`);
       await p.locator(".side h3", { hasText: "bakery" }).waitFor();
+      if (late) await p.locator(".side a", { hasText: "Count the crates" }).waitFor(); // (a linked machine's, B33)
       await p.waitForTimeout(400);
       const { moved, first, folders } = await p.evaluate(() => window.list);
       assert.deepEqual(moved, [], kind);

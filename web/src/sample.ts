@@ -150,6 +150,13 @@ class Host {
         this.state();
       });
     }
+    // A linked machine answers later still.
+    if (this.kind === "folders") {
+      this.after(2000, () => {
+        this.rows = [...this.rows, row("f1", "Sweep the attic", { machine: "fedora", project: "attic" }), row("f2", "Count the crates", { machine: "fedora", state: "unread" })];
+        this.home();
+      });
+    }
     if (this.kind === "goes") {
       this.after(2500, () => {
         this.up = false;
