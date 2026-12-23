@@ -897,6 +897,12 @@ const rules = {
       await p.close();
     }
   },
+  async "a thread's head says its branch, also in a narrow window"() {
+    const p = await open("/t/till?sample=shop");
+    await p.setViewportSize({ width: 390, height: 700 });
+    await p.locator(".top .who [title=Branch]", { hasText: "till" }).waitFor();
+    await p.close();
+  },
   async "a whole reply is copied with one press"() {
     const q = await open("/t/window?sample=shop");
     await q.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });

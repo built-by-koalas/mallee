@@ -14,7 +14,7 @@ const min = 60;
 const hour = 3600;
 
 const row = (thread: string, title: string, more: Partial<Row> = {}): Row => ({
-  thread, title, name: "", machine: "macbook", project: "shop", worktree: "", branch: "main", agent: "claude", model: "opus", effort: "high",
+  thread, title, name: "", machine: "macbook", project: "shop", worktree: "", branch: more.worktree || "main", agent: "claude", model: "opus", effort: "high",
   state: "idle", doing: "", active: now() - hour, koala: false, current: false, live: false, helpers: 0, ...more,
 });
 

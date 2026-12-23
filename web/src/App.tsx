@@ -135,7 +135,7 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
   const project = row ? (koala ? undefined : row.project) : (state?.project || undefined);
   return (
     <>
-      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
+      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row?.branch && <> · <span title="Branch">{row.branch}</span></>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
         {state?.review && (total && total.added + total.removed > 0
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
