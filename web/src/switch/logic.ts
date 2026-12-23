@@ -33,11 +33,11 @@ type Told = Omit<Agent, "models"> & Partial<Omit<AgentOf, "name" | "models">> & 
 
 /** What the panel can offer of them. None before the list says how each is switched: then there is no panel. */
 export function offered(agents: readonly Told[]): AgentOf[] {
-  return agents.flatMap(({ name, installed, signed_in, switches, usable = true, why, until, more = 0, models }) => {
+  return agents.flatMap(({ name, installed, signed_in, switches, usable = true, why, until, more = 0, models, efforts }) => {
     if (!installed || !switches) return [];
     const its = signed_in === false ? { usable: false, why: "not signed in" } : { usable, ...(why !== undefined && { why }), ...(until !== undefined && { until }) };
-    // (one whose efforts aren't known gets none to choose: its own stays)
-    return [{ name, switches, more, ...its, models: models.map((m) => ({ ...m, efforts: m.efforts ?? [], usable: m.usable ?? true })) }];
+    // (a model that says nothing of its efforts has its agent's; one that says [] has none)
+    return [{ name, switches, more, ...its, models: models.map((m) => ({ ...m, efforts: m.efforts ?? efforts, usable: m.usable ?? true })) }];
   });
 }
 

@@ -1035,7 +1035,78 @@ pub fn catalog_now(agents: &[crate::agents::AgentInfo], recent: &[(String, Strin
     entries
 }
 
-/// Formats a single model's detail text (`about`, `default`, `retires`, `rule`).
+/// Marks agents and models at their plan limit using `lookup(agent, model)` returning
+/// `(words, until_rfc3339, known_end)`.
+/// - A known-end limit sets `usable: false`, `why`, and `until`.
+/// - An unknown-end limit sets `why` (and leaves `until: None`) while keeping `usable: true`
+///   (marks without forbidding).
+/// - Uninstalled agents, broken `models.toml` entries, and `"never"` rules keep their own `why`.
+pub fn mark_limits_with(
+    entries: &mut [CatalogAgent],
+    mut lookup: impl FnMut(&str, &str) -> Option<(String, Option<String>, bool)>,
+) {
+    for a in entries.iter_mut() {
+        if !a.installed || a.why.as_deref().is_some_and(|w| w.starts_with("models.toml:")) {
+            continue;
+        }
+        let agent_limit = lookup(&a.name, "");
+        if let Some((words, until, known_end)) = &agent_limit {
+            a.why = Some(words.clone());
+            a.until = until.clone();
+            if *known_end {
+                a.usable = false;
+            }
+        }
+        for m in &mut a.models {
+            if !m.usable && m.why.starts_with("your rule:") {
+                continue;
+            }
+            let model_limit = lookup(&a.name, &m.id);
+            match (model_limit, &agent_limit) {
+                (Some((w, u, true)), _) => {
+                    m.usable = false;
+                    m.why = w;
+                    m.until = u;
+                }
+                (_, Some((w, u, true))) => {
+                    m.usable = false;
+                    m.why = w.clone();
+                    m.until = u.clone();
+                }
+                (Some((w, u, false)), _) => {
+                    m.why = w;
+                    m.until = u;
+                }
+                (_, Some((w, u, false))) => {
+                    m.why = w.clone();
+                    m.until = u.clone();
+                }
+                (None, None) => {}
+            }
+        }
+    }
+}
+
+/// Marks agents and models at their plan limit via [`crate::acts::at_limit`] (forbidding known-end
+/// limits) and `usage::limits` (marking unknown-end reached limits without forbidding), with no new
+/// file reader. Reads agent files: call off the terminal's screen thread.
+pub fn mark_limits(entries: &mut [CatalogAgent]) {
+    mark_limits_with(entries, |agent, model| {
+        if let Some((words, ends)) = crate::acts::at_limit(agent, "", model) {
+            return Some((words, Some(crate::types::rfc3339(ends)), true));
+        }
+        let base = model.split('[').next().unwrap_or("");
+        let has_unknown = mallee_threads::usage::limits(agent).into_iter().any(|l| {
+            l.reached
+                && l.resets_at.is_none()
+                && l.account.is_empty()
+                && (l.models.is_empty() || (!base.is_empty() && l.models.iter().any(|m| m.contains(base))))
+        });
+        has_unknown.then(|| (format!("{}, end not known", crate::sub::LIMIT), None, false))
+    });
+}
+
+/// Formats a single model's detail text (`about`, `default`, `retires`, `rule`, limit `why`).
 pub fn model_detail(m: &CatalogModel) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !m.about.is_empty() {
@@ -1054,6 +1125,9 @@ pub fn model_detail(m: &CatalogModel) -> String {
         } else {
             parts.push(format!("{} (your rule)", m.rule));
         }
+    }
+    if !m.why.is_empty() && !m.why.starts_with("your rule:") && m.why != "not installed" {
+        parts.push(m.why.clone());
     }
     parts.join("  · ")
 }
@@ -1088,10 +1162,16 @@ pub fn format_catalog(agents: &[CatalogAgent], only: Option<&str>, words: &str, 
                 if !a.installed {
                     out.push_str(&format!("{}: not installed\n", a.name));
                 } else {
-                    out.push_str(&format!("{:<9} (no models listed)\n", a.name));
+                    match a.why.as_deref() {
+                        Some(why) => out.push_str(&format!("{:<9} (no models listed)  {why}\n", a.name)),
+                        None => out.push_str(&format!("{:<9} (no models listed)\n", a.name)),
+                    }
                 }
             } else {
-                out.push_str(&format!("{}\n", a.name));
+                match a.why.as_deref() {
+                    Some(why) => out.push_str(&format!("{:<9} {why}\n", a.name)),
+                    None => out.push_str(&format!("{}\n", a.name)),
+                }
             }
             continue;
         }
@@ -1122,6 +1202,7 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     let all = crate::agents::all();
     let rules = load()?;
     let mut entries = catalog(&all, &rules, &[]);
+    mark_limits(&mut entries);
     if let Some(name) = only {
         if !entries.iter().any(|a| a.name == name) {
             return Err(format!("mallee agents: no agent {name} (one of {})", crate::agents::AGENTS.join(", ")));
@@ -2150,5 +2231,142 @@ mod tests {
         let (shown_all, more_none) = short(&cat[1]);
         assert_eq!(shown_all.len(), 3);
         assert_eq!(more_none, 0);
+    }
+
+    #[test]
+    fn mark_limits_forbids_known_end_and_only_marks_unknown_end() {
+        use crate::agents::{AgentInfo, Model};
+        let rules = parse_rules(r#""claude:fable" = "never""#).unwrap();
+        let infos = vec![
+            AgentInfo {
+                name: "claude".into(),
+                installed: true,
+                models: vec![
+                    Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+                    Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+                ],
+                ..Default::default()
+            },
+            AgentInfo {
+                name: "codex".into(),
+                installed: true,
+                models: vec![Model { id: "gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() }],
+                ..Default::default()
+            },
+            AgentInfo {
+                name: "pi".into(),
+                installed: false,
+                models: vec![Model { id: "shop/m".into(), label: "M".into(), ..Model::default() }],
+                ..Default::default()
+            },
+        ];
+        let mut entries = catalog(&infos, &rules, &[]);
+        mark_limits_with(&mut entries, |agent, model| match (agent, model) {
+            // Known-end limit on claude as a whole.
+            ("claude", "") => Some(("limit reached: goes on 16:59".into(), Some("2026-12-23T21:59:00Z".into()), true)),
+            // Unknown-end limit on codex as a whole: marks, does NOT forbid.
+            ("codex", "") => Some(("limit reached, end not known".into(), None, false)),
+            ("pi", "") => Some(("limit reached: goes on 16:59".into(), Some("2026-12-23T21:59:00Z".into()), true)),
+            _ => None,
+        });
+        // claude: agent and opus forbidden with until; fable keeps its "never" rule why.
+        assert!(!entries[0].usable);
+        assert_eq!(entries[0].why.as_deref(), Some("limit reached: goes on 16:59"));
+        assert_eq!(entries[0].until.as_deref(), Some("2026-12-23T21:59:00Z"));
+        let opus = entries[0].models.iter().find(|m| m.id == "opus").unwrap();
+        assert!(!opus.usable && opus.why == "limit reached: goes on 16:59" && opus.until.as_deref() == Some("2026-12-23T21:59:00Z"));
+        let fable = entries[0].models.iter().find(|m| m.id == "fable").unwrap();
+        assert!(!fable.usable && fable.why == "your rule: never" && fable.until.is_none());
+        // codex: marked with why, still usable, no until.
+        assert!(entries[1].usable);
+        assert_eq!(entries[1].why.as_deref(), Some("limit reached, end not known"));
+        assert!(entries[1].until.is_none());
+        assert!(entries[1].models[0].usable && entries[1].models[0].why == "limit reached, end not known" && entries[1].models[0].until.is_none());
+        // Uninstalled pi keeps "not installed".
+        assert!(!entries[2].usable && entries[2].why.as_deref() == Some("not installed") && entries[2].until.is_none());
+        // Text output carries the exact limit words.
+        let text = format_catalog(&entries, None, "", SHORT_LIMIT);
+        assert!(text.contains("limit reached: goes on 16:59"));
+        assert!(text.contains("limit reached, end not known"));
+        // Broken models.toml error is not overwritten by a limit.
+        let mut broken = catalog(&infos, &[], &[]);
+        broken[0].usable = false;
+        broken[0].why = Some("models.toml: parse error".into());
+        mark_limits_with(&mut broken, |agent, _| (agent == "claude").then(|| ("limit reached: goes on 16:59".into(), Some("2026-12-23T21:59:00Z".into()), true)));
+        assert_eq!(broken[0].why.as_deref(), Some("models.toml: parse error"));
+    }
+
+    #[test]
+    fn mark_limits_reads_known_and_unknown_end_from_agent_files() {
+        if std::env::var_os("MALLEE_MODELS_LIMIT_FILE_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "models::tests::mark_limits_reads_known_and_unknown_end_from_agent_files", "--nocapture"])
+                .env("MALLEE_MODELS_LIMIT_FILE_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env_remove("CODEX_HOME")
+                .env_remove("CLAUDE_CONFIG_DIR")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        use crate::agents::{AgentInfo, Model};
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let now = crate::session::now();
+        let future = now + 3600;
+        let codex_dir = home.join(".codex/sessions/2026/12/23");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        let entry = serde_json::json!({
+            "timestamp": crate::types::rfc3339(now - 10),
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "rate_limits": {
+                    "limit_id": "codex",
+                    "primary": {"used_percent": 100.0, "window_minutes": 10080, "resets_at": future}
+                }
+            }
+        });
+        std::fs::write(codex_dir.join("rollout-shop.jsonl"), format!("{entry}\n")).unwrap();
+        let claude_dir = home.join(".claude/projects/-shop");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let claude_entry = serde_json::json!({
+            "timestamp": crate::types::rfc3339(now - 10),
+            "type": "assistant",
+            "isApiErrorMessage": true,
+            "apiError": "usage_limit_reached",
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your limit"}]}
+        });
+        std::fs::write(claude_dir.join("shop.jsonl"), format!("{claude_entry}\n")).unwrap();
+        let infos = vec![
+            AgentInfo {
+                name: "codex".into(),
+                installed: true,
+                models: vec![Model { id: "gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() }],
+                ..Default::default()
+            },
+            AgentInfo {
+                name: "claude".into(),
+                installed: true,
+                models: vec![Model { id: "opus".into(), label: "Opus".into(), ..Model::default() }],
+                ..Default::default()
+            },
+        ];
+        let mut entries = catalog(&infos, &[], &[]);
+        mark_limits(&mut entries);
+        // codex: known reset time -> unusable with RFC 3339 until and acts::at_limit wording.
+        assert!(!entries[0].usable);
+        assert_eq!(entries[0].until.as_deref(), Some(crate::types::rfc3339(future).as_str()));
+        assert!(entries[0].why.as_deref().is_some_and(|w| w.starts_with("limit reached: goes on ")));
+        // claude: reached with unknown end -> marked, still usable, no until.
+        assert!(entries[1].usable);
+        assert_eq!(entries[1].why.as_deref(), Some("limit reached, end not known"));
+        assert!(entries[1].until.is_none());
     }
 }
