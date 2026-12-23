@@ -330,6 +330,7 @@ const rules = {
       return { ...out, words };
     });
     assert.ok(got.words > 390 && got.back === 0 && got.hidden === 0, JSON.stringify(got));
+    console.log("      ", JSON.stringify(got));
     // (a computer that draws seldom draws more at once, and further on)
     assert.ok((got.most <= 16 && got.jump < 60) || got.frames < 150, JSON.stringify(got));
   },

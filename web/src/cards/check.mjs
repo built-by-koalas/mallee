@@ -17,6 +17,8 @@ async function open(thread, more = {}, and = "") {
   mine.getStore()?.push(page);
   page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
   await page.goto(`${AT}/?sample=cards${and}`);
+  // The folders without a thread come a moment later and move the rows: a press across that is lost.
+  await page.locator(".side h3", { hasText: "garden" }).waitFor();
   await page.locator(".side a", { hasText: thread }).first().click();
   await page.locator(".q").waitFor();
   return page;
