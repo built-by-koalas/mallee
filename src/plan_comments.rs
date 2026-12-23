@@ -948,6 +948,39 @@ fn a_thread_not_gone_to_takes_no_words_and_is_not_kept() {
 }
 
 #[test]
+fn words_typed_while_a_worktree_is_made_are_the_first_of_its_thread() {
+    alone("words_typed_while_a_worktree_is_made_are_the_first_of_its_thread", || {
+        let made = std::env::current_dir().unwrap().join("shop.tidy");
+        std::fs::create_dir(&made).unwrap();
+        let begun = || {
+            let (mut app, tx) = app();
+            app.input.set("for here");
+            (app.overlay, app.new_wt.busy) = (super::Overlay::NewWorktree, true);
+            for c in "first".chars() { app.new_wt_key(KeyCode::Char(c).into()); }
+            app.new_wt.paste(" words");
+            (app, tx)
+        };
+        let comes = |app: &mut App, tx: &mpsc::Sender<Msg>, made: Result<String, String>| { tx.send(Msg::Worktree(made)).unwrap(); app.drain(); };
+        let (mut app, tx) = begun();
+        comes(&mut app, &tx, Ok(made.to_string_lossy().into_owned()));
+        let scope = App::path_of(&made.canonicalize().unwrap(), "terminal-drafts", "");
+        let kept = drafts::available(&scope).unwrap();
+        assert_eq!(kept.len(), 1, "{}", app.session.note);
+        assert_eq!((drafts::read(&scope, &kept[0]).unwrap().1.text.as_str(), app.input.text.as_str()), ("first words", "for here"));
+        // not made, and the card closed: they are in the message box here
+        let (mut app, tx) = begun();
+        comes(&mut app, &tx, Err("There is such a branch".into()));
+        app.new_wt_key(KeyCode::Esc.into());
+        assert_eq!(app.input.text, "first words\nfor here");
+        // one with an agent of its own has its task: here too
+        let (mut app, tx) = begun();
+        (app.new_wt.on, app.new_wt.on_i) = (vec!["Local".into(), "box".into()], 1);
+        comes(&mut app, &tx, Ok(made.to_string_lossy().into_owned()));
+        assert_eq!(app.input.text, "first words\nfor here");
+    });
+}
+
+#[test]
 fn a_mallee_with_something_on_its_way_does_not_end() {
     alone("a_mallee_with_something_on_its_way_does_not_end", || {
         let ends = |with: fn(&mut App)| { let (mut app, _tx) = app(); with(&mut app); app.can_end() };

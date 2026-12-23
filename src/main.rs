@@ -302,6 +302,8 @@ pub struct NewWt {
     pub branch: compose::Composer,
     pub task: compose::Composer,
     pub command: compose::Composer,
+    /// typed while it is made: the first message of the thread there
+    pub first: compose::Composer,
     /// the base, then the branch here (where it is another)
     pub from: Vec<String>,
     pub from_i: usize,
@@ -338,7 +340,7 @@ impl NewWt {
     }
 
     fn paste(&mut self, text: &str) {
-        if self.busy { return; }
+        if self.busy { return self.first.insert(&text.replace("\r\n", "\n").replace('\r', "\n")); }
         let text = text.trim_end_matches(['\r', '\n']);
         self.error.clear();
         if text.chars().any(char::is_control) {
@@ -2613,9 +2615,17 @@ impl App {
                     match result {
                         Err(e) => self.new_wt.error = e,
                         Ok(path) => {
-                            let w = std::mem::take(&mut self.new_wt);
+                            let mut w = std::mem::take(&mut self.new_wt);
                             self.overlay = Overlay::None;
                             self.session.note.clear();
+                            // kept as that thread's draft, which it opens with
+                            if w.on_i == 0 && w.with_i == 0 && !w.first.text.trim_start().starts_with('/') {
+                                let root = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
+                                match drafts::checkpoint(&mut None, &Self::path_of(&root, "terminal-drafts", ""), &w.first) {
+                                    Ok(()) => w.first.clear(),
+                                    Err(e) => log(format!("keep the first words of {path}: {e}")),
+                                }
+                            }
                             if w.on_i > 0 {
                                 let name = path.rsplit_once('.').map(|(_, name)| name.to_string()).unwrap_or_else(|| alone::worktree_name(&w.branch.text));
                                 self.open_remote(&format!("{name}@{}", w.on[w.on_i]), &w.checkout);
@@ -2624,6 +2634,7 @@ impl App {
                             } else {
                                 self.go_made(&path);
                             }
+                            self.keep_words(&w.first.text);
                         }
                     }
                 }
@@ -3668,7 +3679,7 @@ impl App {
         let written = |c: &compose::Composer| !c.text.trim().is_empty();
         let command = |c: &compose::Composer| c.text.trim().len() > 1 && c.text.trim_start().starts_with('/');
         let field = match self.overlay {
-            Overlay::NewWorktree => [&self.new_wt.branch, &self.new_wt.task, &self.new_wt.command].into_iter().any(written),
+            Overlay::NewWorktree => [&self.new_wt.branch, &self.new_wt.task, &self.new_wt.command, &self.new_wt.first].into_iter().any(written),
             Overlay::Stack => self.stack_naming.is_some() && written(&self.input),
             Overlay::Memory => written(&self.input),
             _ => written(&self.new_wt.task),
@@ -5235,13 +5246,16 @@ impl App {
 
     fn new_wt_key(&mut self, key: KeyEvent) {
         let w = &mut self.new_wt;
-        if w.busy { return; }
+        if w.busy {
+            if (key.modifiers - KeyModifiers::SHIFT).is_empty() { w.first.field_key(key.code); }
+            return;
+        }
         w.error.clear();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c')) {
             self.overlay = Overlay::None;
-            self.new_wt = NewWt::default();
-            return;
+            let w = std::mem::take(&mut self.new_wt);
+            return self.keep_words(&w.first.text);
         }
         if ctrl {
             if let Some(field) = w.field() {
