@@ -78,9 +78,9 @@ impl Sources {
     }
 
     /// Labels each agent that mallee began, and that nothing names yet, with the thread its own process says it has: begun from
-    /// a phone and never opened, it would be listed twice, and its named row as if at rest. Only once that thread is
+    /// a phone or the desktop and never opened, it would be listed twice, and its named row as if at rest. Only once that thread is
     /// written, for then its first message is in: a label that comes before would look like another agent to whoever sends it.
-    pub(crate) fn name_begun(&mut self, conversations: &[readers::Conversation]) {
+    pub fn name_begun(&mut self, conversations: &[readers::Conversation]) {
         for p in self.panes.iter_mut().filter(|p| p.managed && p.parent.is_empty() && p.machine.is_empty() && p.terminal.is_none()
             && p.alive != Some(false) && p.conversation().is_empty()) {
             if let Some(id) = crate::threads::session(&p.pid.to_string(), &p.agent) && conversations.iter().any(|c| c.agent == p.agent && c.id == id) {

@@ -238,8 +238,10 @@ impl Catalog {
             || Sources::read(cwd),
             |sources, conversations| {
                 let now = Zoned::now();
+                let mut sources = sources.clone();
+                sources.name_begun(&conversations);
                 let heads = sources.heads(conversations, now.timestamp().as_second());
-                publish(Self::group(sources, heads, &now))
+                publish(Self::group(&sources, heads, &now))
             },
         );
     }
@@ -247,9 +249,11 @@ impl Catalog {
     /// One whole reading, as `read` publishes them.
     #[cfg(test)]
     pub fn once(cwd: &Path) -> Self {
-        let (roots, sources) = Sources::read(cwd);
+        let (roots, mut sources) = Sources::read(cwd);
         let now = Zoned::now();
-        let heads = sources.heads(readers::list_all(&roots), now.timestamp().as_second());
+        let conversations = readers::list_all(&roots);
+        sources.name_begun(&conversations);
+        let heads = sources.heads(conversations, now.timestamp().as_second());
         Self::group(&sources, heads, &now)
     }
 
