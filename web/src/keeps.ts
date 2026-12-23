@@ -1,6 +1,6 @@
 // What mallee keeps of the words of one thread, by the rules `kept`, `draft`, `queue` and `say` have in wire.ts: for the
 // made-up shop, and for tests of the page.
-import type { Calls, Sent as Said, Waiting } from "./wire.ts";
+import type { Added, Calls, Sent as Said, Waiting } from "./wire.ts";
 
 type Refused = { error: string; code: "changed" };
 type Says = Extract<Calls["say"]["params"], { text: string }>;
@@ -36,6 +36,7 @@ export class Keeps {
   draft = "";
   queue: Waiting[] = [];
   sent: Said[] = [];
+  files: Added[] = [];
   /** Keys that were taken, or will never be. */
   private past = new Set<string>();
   private none = new Set<string>();
@@ -55,7 +56,7 @@ export class Keeps {
     const doubt = this.mark === undefined ? [] : mine.filter((k) => !this.past.has(k));
     const never = this.mark === undefined ? mine.filter((k) => !this.past.has(k)) : [];
     for (const k of never) this.none.add(k);
-    return { draft: this.draft, queue: [...this.queue], sent: [...this.sent], ...(never.length > 0 && { never }), ...(doubt.length > 0 && { doubt }), ...(this.mark !== undefined && { lost: this.mark }) };
+    return { draft: this.draft, queue: [...this.queue], sent: [...this.sent], ...(this.files.length > 0 && { files: [...this.files] }), ...(never.length > 0 && { never }), ...(doubt.length > 0 && { doubt }), ...(this.mark !== undefined && { lost: this.mark }) };
   }
 
   save({ text, done = [], unqueue = [], left = [], anyway, over, n = 0 }: Calls["draft"]["params"]): true | { draft: string } | Refused {

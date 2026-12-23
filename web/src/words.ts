@@ -87,6 +87,9 @@ export function atOf(box: string): { from: number; typed: string } | undefined {
   return found ? { from: box.length - (found[1]?.length ?? 0) - 1, typed: found[1] ?? "" } : undefined;
 }
 
+/** A file's size as it is said: whole bytes and kB, a tenth of a MB. */
+export const sizeOf = (bytes: number): string => (bytes < 1000 ? `${bytes} B` : bytes < 999_500 ? `${Math.round(bytes / 1000)} kB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
+
 export function blocks(entries: readonly Entry[]): Block[] {
   const all: { id: string; kind: Kind; turns: Turn[] }[] = [];
   for (const { id, turn } of entries) {

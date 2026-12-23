@@ -1,7 +1,7 @@
 // What the person writes, on its way: the message box of each thread, what was sent, and what waits for its agent.
 // The rule under all of it: words are never lost, and never sent twice. The terminal can write to the same agent.
 import type { Link } from "./link.ts";
-import type { Choice, OpenState, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
+import type { Added, Choice, OpenState, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
 import type { Open } from "./world.ts";
 
 /** Words that left the box, until a turn of the conversation has them. */
@@ -68,6 +68,8 @@ export interface Box {
   moved?: ThreadId;
   sent: readonly Sent[];
   queue: readonly Waiting[];
+  /** The pictures and files that mallee has in this box. */
+  files?: readonly Added[] | undefined;
   /** Stop was pressed, and not answered yet. */
   stops?: true | undefined;
   /** Why what waits doesn't go by itself now: a Stop, here or in the terminal, holds it, or it isn't sure that its agent is
@@ -472,6 +474,7 @@ export class Desk {
     // (what was said of not reading it is no longer so)
     if ([this.unread.get(thread), UNREAD].includes(this.kept(thread).error)) this.set(thread, { error: undefined });
     this.unread.delete(thread);
+    this.set(thread, { files: told.result.files });
     const box = this.kept(thread);
     const typed = before === undefined ? this.prior[thread] : undefined;
     const { draft, queue, never = [] } = told.result;
@@ -940,6 +943,13 @@ export class Desk {
     this.set(open.thread, { text: "", error: undefined, told: undefined, stays: [], chosen: undefined });
     void this.say(open, text, undefined, undefined, chosen);
     return true;
+  }
+
+  /** Takes one out of the box. It stays there until mallee has said so. */
+  async unadd(thread: ThreadId, id: string): Promise<void> {
+    const told = await this.ask("unadd", { thread: this.at(thread), id });
+    if ("error" in told) return this.set(thread, { error: told.error });
+    this.set(thread, { files: this.kept(thread).files?.filter((f) => f.id !== id) });
   }
 
   /** What the words in the box are to go to, or nothing else any more. */

@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -610,6 +610,8 @@ class Host {
   private does(ask: { [M in Method]: { method: M; params: Calls[M]["params"] } }[Method], key: string): unknown {
     const id = "thread" in ask.params ? ask.params.thread : "";
     const kept = this.kept.get(id) ?? new Keeps();
+    // (as if two files had been added here)
+    if (this.kind === "added" && !this.kept.has(id) && id === "window") kept.files = [{ id: "f1", name: "receipt.png", size: 48_200, type: "image/png" }, { id: "f2", name: "stock.csv", size: 612 }];
     this.kept.set(id, kept);
     switch (ask.method) {
       case "names":
@@ -628,6 +630,9 @@ class Host {
         return kept.save(ask.params);
       case "queue":
         return kept.wait(ask.params, key);
+      case "unadd":
+        kept.files = kept.files.filter((f) => f.id !== ask.params.id);
+        return true;
       case "unqueue": {
         const { id: one } = ask.params;
         kept.queue = kept.queue.filter((w) => w.id !== one);

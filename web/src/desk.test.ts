@@ -2652,3 +2652,18 @@ test("after a Stop and one sent since, the next goes too, however late mallee ta
     t.mock.timers.reset();
   }
 });
+
+test("the box has the files mallee keeps, and one is gone only once mallee has said so", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "f1", name: "a.png", size: 3 }, { id: "f2", name: "b.csv", size: 4 }];
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  await desk.load("a");
+  assert.deepEqual(desk.box("a").files?.map((f) => f.id), ["f1", "f2"]);
+  mallee.told["unadd"] = { error: "Another window has this thread now.", code: "changed" };
+  await desk.unadd("a", "f1");
+  assert.deepEqual([desk.box("a").files?.length, desk.box("a").error], [2, "Another window has this thread now."]);
+  delete mallee.told["unadd"];
+  await desk.unadd("a", "f1");
+  assert.deepEqual(desk.box("a").files?.map((f) => f.id), ["f2"]);
+});

@@ -1041,6 +1041,15 @@ const rules = {
     await stop(p).waitFor({ state: "detached" });
     await p.close();
   },
+  async "what was added to the box is said with its name and size, and can be taken out"() {
+    const p = await open("/t/window?sample=added");
+    const files = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await files.nth(1).waitFor();
+    assert.deepEqual(await files.allTextContents(), ["receipt.png48 kB", "stock.csv612 B"]);
+    await p.getByRole("button", { name: "Remove receipt.png" }).click();
+    await files.nth(1).waitFor({ state: "detached" });
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");
