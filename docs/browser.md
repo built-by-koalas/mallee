@@ -36,15 +36,16 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 - **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. Of a file that can hold secrets, such as `.env`, it shows the name and the counts, not the lines. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
-- **Start a plan, or comment on it.** **Start the plan** stands under a plan that waits for you. It counts only once you have seen all of the plan. To comment, press a line and write; all comments go as one message, and the agent makes the plan again.
-- **Find a thread.** Press **Ctrl+K**, on a Mac **Cmd+K**, and type a part of its name or of what was said in it. Older, archived and hidden threads are there too.
-- **Rename, pin, mute, hide or archive a thread** in its menu: press **…** in its row, or **.** with the thread open.
+- **Start a plan, or comment on it.** **Start the plan** stands under a plan that waits for you. If claude asks about its plan, pick one of its answers there instead. Either counts only once you have seen all of the plan. To comment, press a line and write; all comments go as one message, and the agent makes the plan again.
+- **Find a thread.** Press **Find** in the list, or **Ctrl+K**, on a Mac **Cmd+K**, and type a part of its name or of what was said in it. Older, archived and hidden threads are there too.
+- **Rename, pin, mute, hide or archive a thread** in its menu: point at its row and press **…**, or press **.** with the thread open.
 - **End an agent** in the same menu. Mallee first says what ends with it. The thread stays.
-- **Delete a thread** there too, if its agent doesn't run. Its file moves to mallee's own bin on this computer. An agent that runs outside tmux isn't seen, so close it first.
+- **Delete a thread** there too, if its agent doesn't run. Its file moves to mallee's own bin on this computer. An agent that runs outside tmux isn't seen, so close it first. Threads of agy, and most of grok, can't be deleted: archive them.
 - **Change the mode** of claude, agy, grok or opencode while it rests: press the mode at the message box.
-- **Be told when an agent asks.** Press the bell at the foot of the list and turn it on; your browser asks you first. It works only while a mallee page is open.
+- **Be told when an agent asks or ended early.** Press the bell at the foot of the list and turn it on; your browser asks you first. If you also want to hear when one is done, switch that on there. It works only while a mallee page is open.
+- **See how much of your plans is used.** Press **Usage** in the list.
 - **See the keys.** Press **?**. You can turn the one-letter keys off there.
-- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. You can answer there. A helper that is done isn't listed. For agy, grok and opencode 2, and for claude and codex without mallee's hooks, mallee reads "done" from the agent's screen: if you stop one, it can show as done too. pi shows it only with mallee's hooks. The browser tab's title shows a ◆ when someone waits.
+- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. You can answer there; a helper's question opens its thread instead. A helper that is done isn't listed. For agy, grok and opencode 2, and for claude and codex without mallee's hooks, mallee reads "done" from the agent's screen: if you stop one, it can show as done too. pi shows it only with mallee's hooks. The browser tab's title shows a ◆ when someone waits.
 - **Switch between light and dark** at the foot of the list.
 
 If you have no agent or no project yet, the page leads you through it.
