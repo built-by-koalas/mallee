@@ -341,7 +341,8 @@ impl Drop for Tells {
 
 /// Whether the new agent has the message, by what it says itself: its hook that a turn began (`before`: what it said till
 /// then), or a turn in a conversation there, asked since `began`, with all these words. Typed and gone from its box is not enough.
-fn taken(pane: &str, agent: &str, folders: &[String], words: &str, before: &str, began: i64) -> bool {
+/// `stops`: sees meanwhile to a Stop a person presses.
+fn taken(pane: &str, agent: &str, folders: &[String], words: &str, before: &str, began: i64, mut stops: impl FnMut()) -> bool {
     let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
     // (a short message can stand in another's conversation too: by its time, or with what came before, it is this one)
     let (all, from, since) = (flat(words), readers::rfc3339(began), Instant::now());
@@ -352,6 +353,7 @@ fn taken(pane: &str, agent: &str, folders: &[String], words: &str, before: &str,
         let has = |c: readers::Conversation| readers::Follower::new(c).changes().iter().any(|t| t.kind == "asked" && this(&t.at) && flat(&t.text).contains(&all));
         if readers::list(agent, folders).into_iter().filter(|c| c.active >= began).any(has) { return true; }
         if since.elapsed() >= TAKEN || !mux::alive(pane) { return false; }
+        stops();
         std::thread::sleep(Duration::from_millis(300));
     }
 }
@@ -623,20 +625,31 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
         s.says_first();
         crate::delivery::finish(&mut s)
     };
+    // a Stop pressed from here on is for the new one's turn, at whatever moment. (one that wasn't at work yet is asked again)
+    let mut seen = since;
+    let mut stops = || {
+        if old.is_none() || !crate::acts::stopped_since(&new, seen) { return; }
+        if mux::all_panes().iter().find(|p| p.id == new).is_some_and(|p| sub::stop_turn(p).is_ok()) { seen = crate::acts::held_at(&new) + 1; }
+    };
     let unsaid = match (old, told) {
         (None, told) => told.err().map(|why| { let sure = why.contains(crate::acts::STOPPED_FIRST); (words, why, sure) }),
         (Some(_), Err(why)) if why.contains("Nothing was sent") && !sub::maybe_sent(&why) => return back(why),
         (Some(old), told) => {
-            // (stopped while it was typed: that turn too)
-            if crate::acts::stopped_since(&new, since) && let Some(p) = mux::all_panes().iter().find(|p| p.id == new) { let _ = sub::stop_turn(p); }
-            if taken(&new, &over.agent, &[over.folder.clone(), mux::cwd(&new)], &all, &before, began) {
-                // (spoken to meanwhile, the old one isn't closed: both stand, and a person chooses)
-                match sub::replace(&over.folder, old, &new, &over.model, None, since) {
-                    Ok(()) => for k in [MADE_FOR, TOLD] { mux::untag(&new, k); },
-                    Err(why) => { crate::session::log(format!("switch: {why}")); sub::both_listed(old, &new); }
-                }
-                None
-            } else {
+            stops();
+            let has = taken(&new, &over.agent, &[over.folder.clone(), mux::cwd(&new)], &all, &before, began, &mut stops);
+            // (spoken to meanwhile, the old one isn't closed: both stand, and a person chooses)
+            let placed = has && match sub::replace(&over.folder, old, &new, &over.model, None, since) {
+                Ok(()) => { for k in [MADE_FOR, TOLD] { mux::untag(&new, k); } true }
+                Err(why) => { crate::session::log(format!("switch: {why}")); sub::both_listed(old, &new); false }
+            };
+            // told, and it ended: only the old one is left, and nothing is to be chosen. (no answer from tmux is no end)
+            let ended = |panes: Vec<mux::Pane>| panes.iter().find(|p| p.id == new).is_none_or(|p| p.alive == Some(false));
+            if !placed && mux::try_all_panes().is_ok_and(ended) {
+                if let Err(e) = sub::not_replaced(old, &new) { crate::session::log(format!("switch: {e}")); }
+                mux::close(&new);
+                return Err(NotSwitched::Maybe(format!("{} ended, and your message may already be in its conversation. {} is still here.", over.agent, over.from)));
+            }
+            if has { None } else {
                 let why = told.err().map_or(String::new(), |why| format!(" {why}"));
                 Some((words, format!("Nobody can say whether {} has your message, so {} stays too. Choose which one to keep.{why}", over.agent, over.from), false))
             }
@@ -645,6 +658,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
     let thread = mux::all_panes().into_iter().find(|p| p.id == new)
         .map_or_else(|| format!("pane:{}:{new}", mux::pid(&new).unwrap_or_default()), |p| crate::home::named(&p));
     mux::release(&new);
+    stops();
     Ok(HandedOver { pane: new, thread, words: all, unsaid })
 }
 

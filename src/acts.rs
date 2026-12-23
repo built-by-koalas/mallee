@@ -264,7 +264,7 @@ pub fn goes_on(pane: &str, since: u128) {
 }
 
 /// (one from a clock that was set back since is an older one, or nothing a person sends would end it)
-fn held_at(pane: &str) -> u128 { mux::tagged(pane, "held_at").parse().ok().filter(|at| *at <= now()).unwrap_or(0) }
+pub(crate) fn held_at(pane: &str) -> u128 { mux::tagged(pane, "held_at").parse().ok().filter(|at| *at <= now()).unwrap_or(0) }
 
 /// Refused for what passes by itself soon.
 pub fn passes(why: &str) -> bool { [BUSY, JUST, switching::FIRST, switching::GOING].iter().any(|w| why.contains(w)) }

@@ -105,13 +105,14 @@ pub(crate) fn forked(keys: &std::path::Path, key: &str) -> Option<Result<String,
     }
 }
 
-/// Pressed in two windows, a fork has two keys. These words of this thread are forked by one at a time: the lock, and the helper that
+/// Pressed in two windows, a fork has two keys. These words of this thread are forked to the same agent and model by one at a time: the lock, and the helper that
 /// is still coming up with them, which is the answer to a second press. Once it is up, the same again is a person's own wish.
 fn on_its_way(keys: &std::path::Path, key: &str, fork: &Fork, words: &str) -> Result<(std::fs::File, Option<Result<String, Refusal>>), String> {
     use std::{hash::{DefaultHasher, Hash, Hasher}, io::{Read, Seek, Write}};
     let failed = |e: std::io::Error| format!("{}: {e}", keys.display());
     let mut which = DefaultHasher::new();
-    (&fork.conv, words).hash(&mut which);
+    // (to another agent or model it is another helper: a person compares them)
+    (&fork.conv, words, &fork.agent, &fork.model, &fork.effort, &fork.mode).hash(&mut which);
     let mut file = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(keys.join(format!("same-{:016x}", which.finish()))).map_err(failed)?;
     let waits = file.try_lock().is_err();
     if waits { file.lock().map_err(failed)?; }

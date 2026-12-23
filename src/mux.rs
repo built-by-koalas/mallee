@@ -1294,10 +1294,15 @@ mod tests {
             // once it is up, the same again is another; a press that had its answer keeps that
             untag(&new.id, "starting");
             let again = (press("window-two"), press("window-one"), runs() - before, press("window-three"), runs() - before);
+            // the same words to another model, while that one starts: a person compares them
+            tag(&new.id, "starting", &crate::session::now().to_string());
+            let other = crate::threads::Fork { lead: lead.id.clone(), conv: "t1".into(), folder: dir.to_string_lossy().into_owned(), agent: "claude".into(), model: "sonnet".into(), effort: String::new(), mode: "ask".into() };
+            let compared = (crate::threads::fork_with(&mallee, &keys, "window-four", &other, words).is_ok(), runs() - before);
             let _ = tmux::run(&["kill-server"]);
             let same = || Ok("claude:t2".to_string());
             assert_eq!((both, one), ([same(), same()], 1));
             assert_eq!(again, (same(), same(), 1, same(), 2));
+            assert_eq!(compared, (true, 3));
             assert_eq!(failed, Err("no such model".into()));
             assert_eq!(forks, [Ok("claude:t2".into()), Ok("claude:t2".into())]);
             assert!(matches!(unsure, Err(crate::serve::Refusal::Maybe(_))), "{unsure:?}");
@@ -2981,11 +2986,15 @@ while True:
     while got:
         if got.startswith(b"\x1b[200~"): paste, got = True, got[6:]; continue
         if got.startswith(b"\x1b[201~"): paste, got = False, got[6:]; continue
+        if got.startswith(b"\x03"):
+            open("stops", "a").write("stop\n"); got = got[1:]; continue
         if got.startswith(b"\x1b") and len(got) < 6: break
         c, got = got[:1], got[1:]
         if c in b"\r\n" and paste: box += b"\n"
         elif c == b"\r":
             with open("told", "ab") as f: f.write(box.replace(b"\n", b" ") + b"\n")
+            if os.path.exists("goes"): os._exit(1)
+            if os.path.exists("late"): os.system("sleep 2")
             if not os.path.exists("mute"): os.system('tmux set-option -p -t "$TMUX_PANE" @mallee_state busy')
             box = b""
         else: box += c
@@ -3037,6 +3046,27 @@ while True:
             let both = switching::choice(&quiet).unwrap().map(|(_, sides)| sides.map(|s| (alive(&s.pane), s.untold)));
             let unsure = (matches!(&unsure, Ok(HandedOver { unsaid: Some((_, why, false)), .. }) if why.contains("claude stays too")), both, read_all("told").lines().count());
             for name in ["mute", "argv", "told"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            // told, and it ends: the old one is alone again, and whoever sent the words hears that they may have gone
+            let alone = resting("alone", "").id;
+            tag(&alone, "session", "x1");
+            std::fs::write(dir.join("goes"), "").unwrap();
+            let gone = switching::hand_over_with("h11", &Over { pane: alone.clone(), pid: pid(&alone).unwrap(), ..over.clone() }, "Go on", find);
+            let gone = (matches!(&gone, Err(NotSwitched::Maybe(why)) if crate::sub::maybe_sent(why)), read_all("told").lines().count(), alive(&alone),
+                tagged(&alone, "replaced_by"), switching::choice(&alone).unwrap().is_none(), switching::read(&alone).unwrap().map(|s| s.at));
+            for name in ["goes", "argv", "told"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            // stopped after the words went and before it says anything: its turn ends as it begins
+            let late = resting("late-old", "").id;
+            tag(&late, "session", "x1");
+            std::fs::write(dir.join("late"), "").unwrap();
+            let cut_short = std::thread::scope(|t| {
+                let goes = t.spawn(|| switching::hand_over_with("h12", &Over { pane: late.clone(), pid: pid(&late).unwrap(), ..over.clone() }, "Go on", find));
+                for _ in 0..200 { if !read_all("told").is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                crate::acts::hold(&late);
+                goes.join().unwrap()
+            });
+            let cut_short = (cut_short.map(|new| tagged(&new.pane, "state")), read_all("told").lines().count(), read_all("stops"));
+            for name in ["late", "argv", "told", "stops"] { let _ = std::fs::remove_file(dir.join(name)); }
             // mallee ended in the middle, then the old agent does: the new one has the place, and what waits is held
             let (left, half) = (shown("left", "agy", AGY), resting("half", "").id);
             tag(&left, "conv", "x1");
@@ -3080,6 +3110,8 @@ while True:
             assert_eq!(ended, (true, true, 1, String::new(), false), "it ended meanwhile");
             assert_eq!(stopped, (true, String::new(), true, true, false));
             assert_eq!(unsure, (true, Some([(true, false), (true, false)]), 1));
+            assert_eq!(gone, (true, 1, true, String::new(), true, Some(At::Failed)));
+            assert!(matches!(&cut_short, (Ok(state), 1, keys) if state == "done" && keys == "stop\n"), "{cut_short:?}");
             assert_eq!(cut, (Some([false, true]), true, "browser".to_string(), "sonnet".to_string(), String::new()));
             assert!(matches!(&said, Ok(HandedOver { thread, unsaid: None, .. }) if thread.starts_with("pane:")), "{said:?}");
             assert_eq!((argv.lines().count(), told.lines().count()), (1, 1), "{argv} {told}");
