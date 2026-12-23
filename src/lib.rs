@@ -40,6 +40,7 @@ mod home;
 pub use home::unnamed as pane_thread;
 mod open;
 mod phone_review;
+mod shut;
 mod start;
 pub mod kept;
 pub mod look;

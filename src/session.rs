@@ -1658,6 +1658,30 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, same_model: boo
     Ok(())
 }
 
+/// Shift+tab until the agent says that it is in `to`, once round at most: gives what it said last, and whether a key went.
+/// `press` gives None where no key may go.
+fn steps_mode(to: &str, was: Option<String>, most: usize, mut press: impl FnMut() -> Option<Option<String>>) -> (Option<String>, bool) {
+    let (mut now, mut pressed) = (was.clone(), false);
+    for _ in 0..=most {
+        if now.as_deref() == Some(to) { break; }
+        let Some(says) = press() else { break };
+        (now, pressed) = (says, true);
+        // once round without it: left in the mode it was in
+        if now == was { break; }
+    }
+    (now, pressed)
+}
+
+/// One shift+tab, for `steps_mode`.
+fn press_mode(t: &Target) -> Option<Option<String>> {
+    t.check_input().ok()?;
+    match mux::next_mode(&t.pane, &t.agent) {
+        Err(e) if e == mux::NO_MODE => None,
+        // (a key that failed may have gone)
+        said => Some(said.unwrap_or(None)),
+    }
+}
+
 /// An agent being started, and what to do once it is ready.
 pub struct Starting {
     pub agent: String,
@@ -3308,7 +3332,7 @@ impl Session {
             return self.refuse("Use mallee sub pass to hand work from a remote agent to another sub".into());
         }
         // (as in `switch_model`; a fork leaves it as it is)
-        if self.target().terminal.is_some() && !self.home() { return self.refuse(format!("{} was started in your own terminal, which would close with it: /fork leaves it open", self.agent)); }
+        if self.own_shell() && !self.home() { return self.refuse(format!("{} was started in your own terminal, which would close with it: /fork leaves it open", self.agent)); }
         if self.working() {
             return self.refuse(format!("{} is at work: esc stops it, then switch", self.agent));
         }
@@ -3882,7 +3906,7 @@ impl Session {
             Switch::Typing
         } else {
             // (closed, its pane would take the person's shell with it)
-            if self.target().terminal.is_some() { return Err(Unsupported(format!("{} was started in your own terminal: switch its model there", self.agent))); }
+            if self.own_shell() { return Err(Unsupported(format!("{} was started in your own terminal: switch its model there", self.agent))); }
             if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                 return Err(Unsupported("A remote agent cannot restart locally to switch models".into()));
             }
@@ -3947,11 +3971,9 @@ impl Session {
             self.note = if self.plan_next { "pi has no plan mode: your next message asks it for a plan to approve".into() } else { "your next message goes as it is".into() };
             return;
         }
+        if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
         // codex's own command: its modes are not read off its screen
-        if self.agent == "codex" && mode == "plan" {
-            if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
-            return self.send("/plan");
-        }
+        if self.agent == "codex" && mode == "plan" { return self.send("/plan"); }
         let target = self.target();
         let (pane, agent, mode) = (self.pane(), self.agent.clone(), mode.to_string());
         self.note = format!("{agent} goes into {mode}…");
@@ -3962,19 +3984,16 @@ impl Session {
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
             let was = live::mode(&agent, &mux::capture(&pane));
-            let mut now = was.clone();
-            for _ in 0..=live::modes(&agent).len() {
-                if now.as_deref() == Some(mode.as_str()) {
-                    let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
-                    let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
-                    return;
-                }
-                if target.check_input().is_err() { return; }
-                now = mux::next_mode(&pane, &agent).unwrap_or(None);
-                // once round without it: left in the mode it was in
-                if now == was { break; }
+            let (now, _) = steps_mode(&mode, was, live::modes(&agent).len(), || press_mode(&target));
+            if now.as_deref() == Some(mode.as_str()) {
+                let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
+                let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
+                return;
             }
-            let _ = tx.send(Msg::Failed(if agent == "claude" && mode == "plan" {
+            if target.check_input().is_err() { return; }
+            let _ = tx.send(Msg::Failed(if asks::may_ask(&agent, &mux::capture(&pane)) {
+                "Answer the question first".into()
+            } else if agent == "claude" && mode == "plan" {
                 "claude's plan mode cannot be set from here: ask it for a plan in words".into()
             } else {
                 format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")
@@ -4415,6 +4434,12 @@ impl Session {
                 && p.conversation().is_empty() && p.id != self.pane() && !self.left.contains(&p.id),
             None => false,
         }
+    }
+
+    /// Its agent was started by hand in a shell of the person's, whatever that session is called: never closed for another.
+    fn own_shell(&self) -> bool {
+        let t = self.target();
+        t.terminal.is_some() || !t.pane.is_empty() && mux::alive(&t.pane) && mux::try_tagged(&t.pane, "started").is_ok_and(|mark| mark != "1")
     }
 
     /// Whether the first message waits for the agent started as mallee opened.
@@ -5269,6 +5294,26 @@ mod tests {
         assert!(s.hand_next.is_none() && s.agent == "agy" && s.note.contains("your own terminal"), "{}", s.note);
         s.fork(Some("claude"), None, None, None);
         assert!(s.hand_next.is_some(), "a fork leaves it open: {}", s.note);
+    }
+
+    #[test]
+    fn a_mode_is_stepped_to_and_no_key_goes_into_a_question() {
+        let modes = ["manual", "accept edits", "plan", "auto"];
+        // (its screen after each key, and how many keys may go before it asks something)
+        let steps = |to: &str, asks_after: usize| {
+            let keys = std::cell::Cell::new(0);
+            let (now, pressed) = steps_mode(to, Some("manual".into()), modes.len(), || {
+                if keys.get() == asks_after { return None; }
+                keys.set(keys.get() + 1);
+                Some(Some(modes[keys.get() % modes.len()].into()))
+            });
+            (now.unwrap(), pressed, keys.get())
+        };
+        assert_eq!(steps("plan", 9), ("plan".into(), true, 2));
+        assert_eq!(steps("manual", 9), ("manual".into(), false, 0), "it is there");
+        assert_eq!(steps("plan", 0), ("manual".into(), false, 0), "it asks: no key");
+        assert_eq!(steps("plan", 1), ("accept edits".into(), true, 1), "it asks on the way: it stays where it is, and that is said");
+        assert_eq!(steps("no such mode", 9), ("manual".into(), true, 4), "once round, and no further");
     }
 
     #[test]
