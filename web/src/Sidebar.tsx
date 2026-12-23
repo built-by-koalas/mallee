@@ -2,6 +2,7 @@ import { Fragment } from "preact";
 import { useState } from "preact/hooks";
 import { holds, list, nameOf, olderOn, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { Dots, FindRow, KeysButton, Named, TellButton } from "./find/Day.tsx";
+import { StopRow } from "./stop/Stop.tsx";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
@@ -41,6 +42,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
               <Icon of="usage" /><span class="name">Usage</span>
             </Go>
             {some && <FindRow />}
+            {some && <StopRow />}
             {first && koalas(first.koalas)}
           </div>
         )}

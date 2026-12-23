@@ -8,6 +8,7 @@ import { modeOf } from "./modes.ts";
 import { ModeButton, ModeMenu, useModes } from "./Modes.tsx";
 import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
 import { useSwitcher, type Around } from "./switch/switcher.ts";
+import { StopBar } from "./stop/Stop.tsx";
 import { useStands } from "./switch/stands.ts";
 import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
@@ -127,6 +128,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     state?.asks ? "Answer the question first"
     : state?.sign_in ? `Sign in to ${name} first`
     : works && other === undefined ? `Tell ${name} more…`
+    : state?.held && other === undefined ? `Write to ${told}. Only ${told} goes on.`
     : name === "koala" ? "Ask koala…"
     : `Tell ${told} what to do next…`;
   const says =
@@ -175,6 +177,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
           ))}
         </ul>
       )}
+      {state?.held && <StopBar held={state.held} waits={box.queue.length} />}
       {two && <Two key={two.cut.id} {...two} agents={switcher?.agents ?? []} stopping={box.stops === true} />}
       {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={back} />}
       <div class="box">

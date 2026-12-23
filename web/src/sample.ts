@@ -1,4 +1,5 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
+import { EVERYWHERE, type Halt } from "./stop/calls.ts";
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, ModeOf, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "./wire.ts";
@@ -6,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -417,7 +418,26 @@ class Host {
 
   private home(): void {
     const machines = this.machines();
-    this.hears.line({ event: "home", host: "macbook", threads: this.rows, ...(machines !== undefined && { machines }) });
+    this.hears.line({ event: "home", host: "macbook", threads: this.rows, ...(machines !== undefined && { machines }), ...(this.halts.length > 0 && { stopped: this.halts }) });
+  }
+
+  /** The stops of all agents that stand. */
+  private halts: Halt[] = [];
+
+  private stops(method: string, params: { place?: string }): { result: unknown } {
+    const rows = this.rows.filter((r) => r.state === "working" || r.state === "asks");
+    if (method === "stop_look") {
+      return { result: { stamp: "s1", here: "shop", projects: [{ place: "shop", name: "shop", agents: this.rows.length, works: rows.filter((r) => r.state === "working").length, asks: rows.filter((r) => r.state === "asks").map((r) => ({ thread: r.thread, name: r.title })), messages: 2, tasks: 1, runs: 0, drafts: 0, goes_on: this.halts.length, stopped: this.halts.length }] } };
+    }
+    const all = params.place === EVERYWHERE;
+    if (method === "lift") this.halts = this.halts.filter((h) => h.place !== params.place);
+    else {
+      this.halts = [{ place: all ? EVERYWHERE : "shop", ...(!all && { name: "shop" }), at: Date.now() }];
+      this.rows = this.rows.map((r) => (r.state === "working" ? { ...r, state: "idle", held: true } : { ...r, held: true }));
+    }
+    if (method === "lift") this.rows = this.rows.map(({ held: _, ...r }) => r);
+    this.after(50, () => { this.home(); this.state(); });
+    return { result: method === "stop_work" ? { stood: rows.map((r) => ({ thread: r.thread, name: r.title, agent: r.agent, how: "rests" })) } : method === "stop_close" ? { closed: rows.length, left: [] } : {} };
   }
 
   /** What works goes on. */
@@ -448,6 +468,7 @@ class Host {
       agent: r.agent, model: r.model, effort: r.effort, mode: this.kind === "modes" ? this.modes.get(r.thread) ?? "" : this.kind === "planRests" && r.thread === "window" ? "plan" : r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
+      ...(r.held && this.halts[0] && { held: this.halts[0] }),
       ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
       ...(this.kind === "planRests" && { plan: !this.begun.has(r.thread) }),
       ...(this.kind === "modes" && {
@@ -671,6 +692,7 @@ class Host {
   async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
     const thread = "thread" in params ? params.thread : undefined;
+    if (method === "stop_look" || method === "stop_work" || method === "stop_close" || method === "lift") return this.stops(method, params as { place?: string }) as Told<M>;
     if (method === "older" || method === "search" || method === "rename" || method === "mark" || method === "thread_ends" || method === "thread_end" || method === "thread_delete") return (await this.finds(method, params as never)) as Told<M>;
     if (method === "read") {
       this.rows = this.rows.map((r) => (r.thread === thread && r.state === "unread" ? { ...r, state: "idle" } : r));

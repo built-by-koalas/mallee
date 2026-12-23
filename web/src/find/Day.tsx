@@ -5,6 +5,8 @@ import { nameOf } from "../list.ts";
 import { Icon, Logo } from "../Marks.tsx";
 import type { Route } from "../route.ts";
 import { resolveOs } from "../start/logic.ts";
+import type { Halt } from "../stop/calls.ts";
+import { Halting, StopDialog } from "../stop/Stop.tsx";
 import { Tell } from "../tells/Tell.tsx";
 import type { Row, ThreadId } from "../wire.ts";
 import type { FindAsk, Mark } from "./calls.ts";
@@ -33,8 +35,9 @@ const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
   [...document.querySelectorAll<HTMLElement>("[data-menu]")].find((el) => el.dataset["menu"] === thread && el.checkVisibility());
 
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
-export function Day({ ask, rows, host, open, switches, up, go, children }: { ask: FindAsk; rows: readonly Row[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
+export function Day({ ask, rows, stopped = [], host, open, switches, up, go, children }: { ask: FindAsk; rows: readonly Row[] | undefined; /** the stops of all agents that stand */ stopped?: readonly Halt[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
   const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; asks?: "end" | "delete" }>();
+  const [halts, setHalts] = useState<{ step: "stop" | "lift"; place?: string }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
   const [note, setNote] = useState<{ says: string; undo?: () => void }>();
   const [letters, setLetters] = useState(lettersOn);
@@ -115,6 +118,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
   };
   return (
     <Here.Provider value={keeping}>
+      <Halting.Provider value={{ stopped, works: rows?.filter((r) => r.state === "working").length ?? 0, stop: () => { close(); setHalts({ step: "stop" }); }, lift: (place) => { close(); setHalts({ step: "lift", place }); } }}>
       {children}
       {over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
       {over === "tell" && <Tell onClose={close} />}
@@ -144,6 +148,24 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
         />
       )}
       {typeof over === "object" && !over.asks && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
+      </Halting.Provider>
+      {halts && (
+        <StopDialog
+          key={halts.step}
+          first={halts}
+          thread={open}
+          stopped={stopped}
+          ask={ask}
+          onEnd={(thread) => {
+            const row = rows?.find((r) => r.thread === thread);
+            setHalts(undefined);
+            if (row) setOver({ row, at: document.body, asks: "end" });
+          }}
+          canEnd={(thread) => rows?.some((r) => r.thread === thread) === true}
+          onNote={(says) => setNote({ says })}
+          onClose={() => setHalts(undefined)}
+        />
+      )}
       <div class="day-note" role="status">
         {note && <><span>{note.says}</span>{note.undo && <button type="button" class="link" onClick={note.undo}>Undo</button>}<button type="button" class="tic" aria-label="Close" onClick={() => setNote(undefined)}><Icon of="close" /></button></>}
       </div>
