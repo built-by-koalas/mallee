@@ -1,0 +1,158 @@
+// What the panel offers, and what it says before anything is pressed. The server decides again at the press.
+import { modeOf } from "../modes.ts";
+import type { AgentName } from "../wire.ts";
+
+export interface Choice { agent: AgentName; model: string; effort: string }
+
+/** Why one can't be chosen now; `until` as RFC 3339 where the end is known. */
+export interface Usable { usable: boolean; why?: string; until?: string }
+export interface ModelOf extends Usable {
+  id: string;
+  label: string;
+  /** none: it has none, or nobody knows them */
+  efforts: string[];
+  /** its own default */
+  effort?: string;
+  default?: true;
+  about?: string;
+  /** the person's own words for it, from models.toml */
+  rule?: string;
+}
+export interface AgentOf extends Usable {
+  name: AgentName;
+  /** a restart closes the one that runs, and what it left running can end with it */
+  switches: "typed" | "restart";
+  models: ModelOf[];
+  /** how many more it has than are here */
+  more: number;
+}
+
+export interface Now {
+  runs: Choice;
+  /** `rests` also where it was stopped, or no agent runs */
+  at: "rests" | "works" | "asks" | "starting";
+  mode: string;
+  background: number;
+  /** messages that wait in the terminal: a switch from here can't go before them */
+  terminal: number;
+  /** why nothing can be switched in this thread from here */
+  closed?: string;
+}
+
+/** The pick of one agent, where another was in hand: its default if it may be used, else the first that may. */
+export function toAgent(agent: AgentOf, runs: Choice): Choice {
+  if (agent.name === runs.agent) return runs;
+  const free = agent.models.filter((m) => m.usable);
+  const model = free.find((m) => m.default) ?? free[0];
+  return { agent: agent.name, model: model?.id ?? "", effort: model?.effort ?? "" };
+}
+
+/** The effort stays where the model has it too. "": the model's own. */
+export function toModel(model: ModelOf, was: Choice): Choice {
+  return { ...was, model: model.id, effort: model.efforts.includes(was.effort) ? was.effort : (model.effort ?? "") };
+}
+
+/** Those of the panel's row. The one in hand is among them also where the list doesn't have it. */
+export function modelsOf(agent: AgentOf | undefined, inHand: Choice): ModelOf[] {
+  const models = agent?.models ?? [];
+  if (inHand.model === "" || models.some((m) => m.id === inHand.model)) return models;
+  return [{ id: inHand.model, label: inHand.model, efforts: inHand.effort === "" ? [] : [inHand.effort], usable: true }, ...models];
+}
+
+export const same = (a: Choice, b: Choice): boolean => a.agent === b.agent && a.model === b.model && a.effort === b.effort;
+export const nameOf = ({ model, effort }: Choice, models: readonly ModelOf[] = []): string =>
+  [models.find((m) => m.id === model)?.label ?? model, effort].filter(Boolean).join(" · ");
+
+/** "limit reached until 01:00", in the time of who reads it. */
+export function whyNot({ usable, why, until }: Usable, now: Date): string | undefined {
+  if (usable) return undefined;
+  const end = until === undefined ? undefined : new Date(until);
+  if (!end || Number.isNaN(end.getTime()) || end <= now) return why ?? "can’t be used now";
+  const time = end.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  // (some browsers put a comma after the weekday)
+  const day = end.toDateString() === now.toDateString() || end.getTime() - now.getTime() < 12 * 3600_000 ? "" : `${end.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" }).replace(",", "")}, `;
+  return `${why ?? "can’t be used"} until ${day}${time}`;
+}
+
+export interface Plan {
+  /** `message`: it goes with the message in this box, in one call; one from the terminal goes to the agent that is there */
+  does: "nothing" | "now" | "waits" | "message" | "refused";
+  says: string;
+  /** what else to know before the press */
+  also: string[];
+  /** a second yes, without which nothing goes: the new one asks for nothing, and the old one does */
+  yes?: string;
+}
+
+const refused = (says: string): Plan => ({ does: "refused", says, also: [] });
+
+export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: Date): Plan {
+  const { runs } = now;
+  if (now.closed !== undefined) return refused(now.closed);
+  if (same(runs, to)) return { does: "nothing", says: "", also: [] };
+  const agent = agents.find((a) => a.name === to.agent);
+  const model = agent?.models.find((m) => m.id === to.model);
+  const other = to.agent !== runs.agent;
+  if (!agent) return refused(`${to.agent} isn’t on this computer.`);
+  // (one the list doesn't have is only the one that runs: its effort alone can't be judged here)
+  const agentNot = whyNot(agent, today);
+  if (agentNot !== undefined) return refused(`${agent.name} can’t be chosen (${agentNot}).`);
+  if (!model && (other || to.model !== runs.model)) return refused("Choose a model.");
+  const modelNot = model && whyNot(model, today);
+  if (modelNot !== undefined) return refused(`${model?.label} can’t be chosen (${modelNot}).`);
+  if (now.at === "asks") return refused("Answer the question first.");
+  if (now.at === "starting") return refused(`${runs.agent} is starting. Wait a moment.`);
+  if (other) {
+    if (now.at === "works") return refused(`Stop ${runs.agent} first.`);
+    const asked = modeOf(runs.agent, now.mode)?.free !== modeOf("pi", "")?.free;
+    return {
+      does: "message",
+      says: `${agent.name} takes over with this message.`,
+      also: [`${agent.name} gets this conversation. A model sums it up first, which counts as usage. Thoughts and tool output stay with ${runs.agent}.`],
+      ...(agent.name === "pi" && asked && { yes: "pi never asks before it does something. Go on with it all the same." }),
+    };
+  }
+  const also: string[] = [];
+  const { background: n } = now;
+  if (agent.switches === "restart" && n > 0) also.push(n === 1 ? "The program it left running may end." : `The ${n} programs it left running may end.`);
+  // ponytail: until somebody has tried it with a real claude (right.md, "Not known"); then this line goes or says it for sure
+  if (agent.name === "claude" && to.model !== runs.model) also.push("It may also become claude’s default for new conversations.");
+  if (now.at === "works" && now.terminal > 0) also.push(now.terminal === 1 ? "A message that waits in the terminal can go before it." : "Messages that wait in the terminal can go before it.");
+  if (now.at === "works") return { does: "waits", says: `Switches when ${runs.agent} is done.`, also };
+  return { does: "now", says: agent.switches === "restart" ? `Starts ${agent.name} again on this conversation.` : `${agent.name} goes on with ${nameOf(to, agent.models)} from your next message.`, also };
+}
+
+export interface Command { name: string; about: string }
+export interface Listed { thread: string; title: string; agent: AgentName; project: string }
+export interface Found {
+  models: { agent: AgentOf; model: ModelOf; why?: string }[];
+  commands: Command[];
+  threads: Listed[];
+  /** how many more fit, of each */
+  more: { models: number; commands: number; threads: number };
+}
+
+const MOST = 6;
+
+/** Every word has to be there, whatever its case. What begins with the first one comes first, then the order they had. */
+export function find(words: string, agents: readonly AgentOf[], commands: readonly Command[], threads: readonly Listed[], today: Date): Found | undefined {
+  const all = words.toLowerCase().split(/\s+/).filter(Boolean);
+  const [first] = all;
+  if (first === undefined) return undefined;
+  const fits = <T,>(of: readonly T[], name: (t: T) => string, rest: (t: T) => string): T[] => {
+    const hits = of.filter((t) => { const text = `${name(t)} ${rest(t)}`.toLowerCase(); return all.every((w) => text.includes(w)); });
+    const begins = (t: T): boolean => name(t).toLowerCase().startsWith(first);
+    return [...hits.filter(begins), ...hits.filter((t) => !begins(t))];
+  };
+  const models = fits(agents.flatMap((agent) => agent.models.map((model) => ({ agent, model }))), ({ model }) => model.label, ({ agent, model }) => `${model.id} ${agent.name}`)
+    .map((m) => { const why = whyNot(m.agent, today) ?? whyNot(m.model, today); return { ...m, ...(why !== undefined && { why }) }; });
+  // (what can be chosen first)
+  const ordered = [...models.filter((m) => m.why === undefined), ...models.filter((m) => m.why !== undefined)];
+  const its = fits(commands, (c) => c.name.replace(/^\//, ""), (c) => c.name);
+  const rows = fits(threads, (t) => t.title, (t) => `${t.agent} ${t.project}`);
+  const over = (n: number): number => Math.max(0, n - MOST);
+  return {
+    models: ordered.slice(0, MOST), commands: its.slice(0, MOST), threads: rows.slice(0, MOST),
+    more: { models: over(ordered.length), commands: over(its.length), threads: over(rows.length) },
+  };
+}

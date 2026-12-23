@@ -1075,6 +1075,73 @@ const rules = {
       await p.close();
     }
   },
+  async "Ctrl+P opens the switch over a half written message, and only Enter or its button switches: Esc, arrows and a press beside it don't"() {
+    const p = await open("/t/till?sample=shop");
+    const message = p.getByRole("textbox", { name: /^Message to/ });
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    const above = p.locator(".sw-chosen");
+    await message.fill("Also show it in the search");
+    for (const leave of [() => p.keyboard.press("Escape"), () => p.keyboard.press("Control+p"), () => p.locator(".top").click()]) {
+      await p.keyboard.press("Control+p");
+      assert.equal(await panel.getByRole("radio", { name: "Opus" }).isChecked(), true, "what runs, and not what was only looked at before");
+      await panel.getByRole("radio", { name: "Opus" }).focus();
+      await p.keyboard.press("ArrowRight");
+      assert.equal(await panel.getByRole("radio", { name: "Sonnet" }).isChecked(), true);
+      await leave();
+      await panel.waitFor({ state: "detached" });
+      assert.deepEqual([await above.count(), await message.inputValue()], [0, "Also show it in the search"]);
+    }
+    await p.keyboard.press("Control+p");
+    await p.keyboard.press("Enter");
+    assert.deepEqual([await panel.count(), await above.count()], [1, 0], "nothing was chosen");
+    await panel.getByRole("radio", { name: "Sonnet" }).check();
+    await panel.getByText("Switches when claude is done.").waitFor();
+    await p.keyboard.press("Enter");
+    await above.getByText("when claude is done").waitFor();
+    assert.equal(await message.evaluate((e) => e === document.activeElement && e.value), "Also show it in the search");
+    assert.match(await p.locator("[data-switch]").innerText(), /opus/, "the old name, until the new one runs");
+    await above.getByRole("button", { name: "Take it back" }).click();
+    await above.waitFor({ state: "detached" });
+  },
+  async "to pi goes only with a second yes, which doesn't stay for another choice, and the message box says who gets it"() {
+    const p = await open("/t/paths?sample=shop");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    await p.locator("[data-switch]").click();
+    const go = panel.getByRole("button", { name: "Choose pi" });
+    const yes = panel.getByRole("checkbox");
+    await panel.getByRole("radio", { name: "pi", exact: true }).check();
+    assert.equal(await go.isDisabled(), true);
+    await panel.getByRole("radio", { name: "pi", exact: true }).press("Enter");
+    assert.equal(await p.locator(".sw-chosen").count(), 0);
+    await yes.check();
+    assert.equal(await go.isEnabled(), true);
+    await panel.getByRole("radio", { name: "some-model-1" }).check();
+    assert.deepEqual([await yes.isChecked(), await go.isDisabled()], [false, true]);
+    await yes.check();
+    await go.click();
+    await p.getByText("pi takes over with this message").waitFor();
+    await p.getByRole("textbox", { name: "Message to pi" }).waitFor();
+    await p.getByRole("button", { name: "Stay with claude" }).click();
+    await p.getByRole("textbox", { name: "Message to claude" }).waitFor();
+  },
+  async "what can't be chosen says why, a found one is only chosen, and a helper's agent can't be switched"() {
+    const p = await open("/t/till?sample=shop");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    await p.keyboard.press("Control+p");
+    assert.deepEqual([await panel.getByRole("radio", { name: "codex" }).isDisabled(), await panel.getByRole("radio", { name: "Fable" }).isDisabled()], [true, true]);
+    await panel.getByText(/Can’t be chosen: codex \(limit reached until .*Fable \(your rule: never\)/).waitFor();
+    await p.keyboard.type("fable");
+    await p.keyboard.press("Enter");
+    assert.equal(await panel.getByRole("textbox").inputValue(), "fable", "nothing to choose");
+    await panel.getByRole("textbox").fill("sonn");
+    await p.keyboard.press("Enter");
+    assert.equal(await panel.getByRole("radio", { name: "Sonnet" }).isChecked(), true);
+    assert.equal(await p.locator(".sw-chosen").count(), 0);
+    await p.goto(`${AT}/t/till1?sample=shop`);
+    await p.getByRole("textbox", { name: /^Message to/ }).waitFor();
+    await p.keyboard.press("Control+p");
+    assert.deepEqual([await p.locator("[data-switch]").count(), await panel.count()], [0, 0]);
+  },
 };
 
 const only = process.argv[2] ?? "";

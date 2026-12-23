@@ -1,0 +1,45 @@
+/* The panel stands on the message box; in a narrow window it is a sheet from below. */
+.dock .box:has(> .sw) { position: relative; border-color: var(--line2); }
+.sw { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: -1px; width: min(560px, calc(100% + 2px)); max-height: min(620px, calc(100dvh - 220px)); overflow: hidden auto; padding-bottom: 6px; border: 1px solid var(--line2); border-radius: 12px; background: var(--pop); box-shadow: 0 16px 48px rgb(0 0 0 / 34%); outline: 0; }
+.sw .sw-find { display: block; position: sticky; z-index: 1; top: 0; width: 100%; height: 44px; margin-bottom: 8px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); outline: 0; background: var(--pop); color: inherit; font: 15px/20px var(--sans); }
+.sw-find::placeholder { color: var(--t3); opacity: 1; }
+.sw fieldset { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; margin: 0; padding: 4px 16px 4px 74px; border: 0; position: relative; }
+.sw legend { position: absolute; left: 16px; top: 4px; padding: 0; color: var(--t3); line-height: 28px; }
+.sw-pick { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 9px; border-radius: 6px; color: var(--t2); cursor: pointer; }
+.sw-pick:hover { background: var(--hov); }
+.sw-pick input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
+.sw-pick:has(:checked) { background: var(--tint-s); box-shadow: inset 0 0 0 1px var(--tint); color: var(--t1); font-weight: 500; }
+.sw-pick:has(:focus-visible) { outline: 2px solid var(--tint); outline-offset: 1px; }
+.sw-pick:has(:disabled) { background: none; color: var(--t3); text-decoration: line-through; cursor: default; }
+.sw-pick:has(:disabled) .logo { opacity: .5; }
+.sw-more { align-self: center; padding: 0 9px; color: var(--t3); }
+.sw-about { margin: 0; padding: 2px 16px 0 83px; color: var(--t3); }
+.sw-about:empty { display: none; }
+.sw-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 54px; margin-bottom: 6px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.sw-go > div { flex: 1; min-width: 0; }
+.sw-go p { margin: 0; }
+.sw-also { color: var(--t3); }
+.sw-yes { display: flex; flex: 1 0 100%; align-items: baseline; gap: 8px; color: var(--wait); }
+.sw-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 0 16px; text-align: left; }
+.sw-row:hover, .sw-row:focus-visible { background: var(--sel); }
+.sw-row[aria-disabled] { color: var(--t3); cursor: default; }
+.sw-row small { color: var(--t3); font-size: 13px; }
+.sw-says { flex: none; margin-left: auto; color: var(--t3); }
+.sw-found h3 { margin: 0; padding: 8px 16px 4px; color: var(--t3); font-size: 12px; font-weight: 500; }
+.sw-none { margin: 0; padding: 4px 16px; color: var(--t3); }
+.sw-none:empty { display: none; }
+.sw-chosen { display: flex; align-items: center; gap: 8px; padding: 0 4px 8px 14px; color: var(--t2); }
+.sw-chosen .why { flex: 1; min-width: 0; color: var(--t3); font-size: 12px; }
+.sw-chosen .why.bad { color: var(--delt); }
+.runs[data-switch] { margin: -4px 0 -4px -7px; padding: 4px 7px; border-radius: 6px; }
+.runs[data-switch]:hover { background: var(--hov); }
+@media (max-width: 720px) {
+  .runs[data-switch] { min-height: 44px; }
+  .sw { position: fixed; inset: auto 0 0; width: auto; max-height: calc(100dvh - 60px); padding-bottom: calc(14px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 14px 14px 0 0; }
+  .sw-pick { min-height: 44px; padding: 0 11px; }
+  .sw legend { line-height: 44px; }
+  .sw-row { min-height: 44px; }
+  .sw-chosen { flex-wrap: wrap; }
+  .sw-chosen .cut { flex: 1; }
+  .sw-chosen .why:not(:empty) { order: 9; flex: 1 0 100%; }
+}
