@@ -1,7 +1,7 @@
 //! What was last done to an agent, on its pane, where every mallee that types there sees it: the terminal and the browser
 //! follow one thread at once, and an agent takes a moment to show what was typed. All of this is looked at and written with
 //! the pane's input lock held, but for `hold`.
-use crate::{mux, sub, switching};
+use crate::{mux, readers::usage, sub, switching};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -57,6 +57,9 @@ pub(crate) fn mark(pane: &str, act: Act) {
 
 fn last(pane: &str) -> Option<Mark> { Mark::read(&mux::tagged(pane, "acted")) }
 
+/// When mallee last did something to it, in seconds since 1970.
+pub(crate) fn last_at(pane: &str) -> Option<i64> { last(pane).map(|m| (m.at / 1000) as i64) }
+
 /// A person pressed Stop, whatever comes of it: nothing goes by itself to this agent until one sends something. Written
 /// before the wait for the lock, for a turn that ends meanwhile would let the next message go. Where another agent took this
 /// one's place just now, that one is stopped: `sub::replace` can have looked for this mark already.
@@ -103,6 +106,10 @@ fn hold_of(pane: &str) -> Option<Hold> {
     if stopped(pane) { return Some(Hold::Stopped); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
+    // in other words than those known, or none: its file says it
+    if failed && let Some(usage::Refused::Until(l)) = usage::refused(&agent, &mux::tagged(pane, "conv")) {
+        return Some(Hold::Limit(l.resets_at.map_or("It doesn't say until when.".into(), |at| format!("It goes on {}.", crate::readers::clock(at, crate::session::now(), crate::readers::offset)))));
+    }
     // (after the limit, which holds more: helpers' reports too)
     if let Some(s) = switching::failed(pane) { return Some(Hold::Switch(s)); }
     failed.then_some(Hold::Failed)
@@ -179,7 +186,7 @@ pub(crate) fn why_no_report(pane: &str) -> Option<String> {
 pub(crate) fn may_report(p: &mux::Pane) -> Result<(), String> { why_no_report(&p.id).map_or_else(|| switching::may_go(&p.id).and_then(|()| at_rest(p)), Err) }
 
 /// Whether the time has come that it named, counted from the turn that was refused: "4:59 PM" said at 2 PM is today's,
-/// whenever that is looked at. One that names no time is over once a person sends something.
+/// whenever that is looked at. Where the words name none, its file does; else it is over once a person sends something.
 // ponytail: typed straight into its window and refused in the very same words, it counts from the refusal before
 fn limit_over(pane: &str, words: &str) -> bool {
     let now = crate::session::now();
@@ -192,7 +199,8 @@ fn limit_over(pane: &str, words: &str) -> bool {
     if kept != seen { mux::tag(pane, "limit_seen", &seen); }
     // (how far this machine is from UTC, which std doesn't say)
     let zone = std::process::Command::new("date").arg("+%z").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    resets(words, &zone, from).is_some_and(|at| now >= at)
+    // ("resets Mon 3pm", or no time at all: its file has it to the second)
+    resets(words, &zone, from).map_or_else(|| usage::refused(&mux::tagged(pane, "agent"), &mux::tagged(pane, "conv")) == Some(usage::Refused::Over), |at| now >= at)
 }
 
 /// When a limit is over by its agent's words ("try again at Dec 26th, 2026 4:59 PM", "resets 4:59pm", "resets Dec 26 at
