@@ -3,7 +3,7 @@ import { Field } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
 import { Koala } from "./Marks.tsx";
 import type { Link } from "./link.ts";
-import { bothIn, inProject, places, repeats, type Where } from "./places.ts";
+import { bothIn, inProject, KOALA, places, repeats, type Where } from "./places.ts";
 import { lastNameOf } from "./start/logic.ts";
 import { offered, whyNotNamed } from "./switch/logic.ts";
 import { Top } from "./Top.tsx";
@@ -11,7 +11,7 @@ import type { Agent, Places, Row } from "./wire.ts";
 
 const IDEAS = ["Explain to me what is in this folder", "Find something that doesn’t work, and tell me before you change it", "Start it, so I can look at it"];
 
-const whereOf = (s: Start): Where => ({ project: s.project ?? "", agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
+const whereOf = (s: Start): Where => ({ project: s.project ?? KOALA, agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
 export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void }) {
   const { ask, up, desk, host } = props;
@@ -32,16 +32,17 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const starting = begin.at === "starting";
   // A start nobody knows of is pressed again as it was, but only here: in another project it is another one.
   const undecided = desk.undecided && whereOf(desk.undecided);
-  const again = typeof told === "object" && undecided !== undefined && repeats(told, host, props.project, undecided.project);
+  const again = typeof told === "object" && undecided !== undefined && (undecided.project === KOALA || repeats(told, host, props.project, undecided.project));
   /** With these words the next press is the same start. */
   const same = (text: string): boolean => again && desk.undecided?.text === text && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
   const at = typeof told === "object" ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }) : undefined;
-  const ready = up && !starting && box.text.trim() !== "" && at?.project !== undefined && at.agent !== undefined;
+  const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
+  const ready = up && !starting && box.text.trim() !== "" && (koala || at?.project !== undefined) && at?.agent !== undefined;
   const start = (): void => {
     // (what stands there now: Enter can come before the last key was drawn)
     const { text } = desk.box(NEW);
-    if (!up || desk.begin.at === "starting" || text.trim() === "" || !at?.project || !at.agent) return;
-    const params: Start = { machine: at.machine, project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), agent: at.agent.name, model: at.model, effort: at.effort, text };
+    if (!up || desk.begin.at === "starting" || text.trim() === "" || !(koala || at?.project) || !at?.agent) return;
+    const params: Start = { machine: at.machine, ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
     // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
     const { undecided: was } = desk;
     if (was && same(text)) return props.onStart(was);
@@ -59,7 +60,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const none = typeof told === "string" ? told
     : at && at.projects.length === 0 ? "There is no project on this computer yet."
     : at && at.agents.length === 0 ? "There is no agent on this computer yet."
-    : at && !at.project ? `${name ?? "This project"} is not in mallee’s list of projects.`
+    : at && !at.project && !koala ? `${name ?? "This project"} is not in mallee’s list of projects.`
     : undefined;
 
   return (
@@ -68,7 +69,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
       <div class="scroll">
         <div class="column first">
           <Koala thinks={starting} />
-          <h2>{name ? `What should we do in ${name}?` : "What should we do?"}</h2>
+          <h2>{koala ? "What should the koala see to?" : name ? `What should we do in ${name}?` : "What should we do?"}</h2>
           <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>
           <div class="box">
             <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus onType={(text) => desk.type(NEW, text)} onEnter={start} />
@@ -90,11 +91,11 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           <div class="picks" aria-busy={at === undefined}>
             {at && (
               <>
-                <Pick label="Project" value={at.project?.id ?? ""} of={[...(at.project ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name])]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
+                <Pick label="Project" value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
                 <Pick label="Agent" value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
                 {at.agent && at.agent.models.length > 0 && <Pick label="Model" value={at.model} of={[["", at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
                 {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" value={at.effort} of={[["", "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
-                <Pick label="Where it works" value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />
+                {!koala && <Pick label="Where it works" value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
               </>
             )}
           </div>

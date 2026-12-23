@@ -17,7 +17,7 @@ async function open(path) {
   if (path.startsWith("/t/")) await page.locator(".runs").waitFor();
   return page;
 }
-const box = (p) => p.getByRole("textbox");
+const box = (p) => p.locator("textarea");
 const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
@@ -944,6 +944,16 @@ const rules = {
     await box(p).fill("read @READ");
     await p.getByRole("group", { name: "Files to name" }).getByRole("button", { name: "README.md" }).click();
     await p.waitForFunction(() => document.querySelector("textarea").value === "read @README.md ");
+    await p.close();
+  },
+  async "New thread can start a koala"() {
+    const p = await open("/new?sample=shop");
+    await p.getByLabel("Project").selectOption({ label: "New koala: no project" });
+    await p.getByText("What should the koala see to?").waitFor();
+    assert.equal(await p.getByLabel("Where it works").count(), 0);
+    await box(p).fill("Mind the shop");
+    await p.getByRole("button", { name: "Start", exact: true }).click();
+    await p.waitForURL(/\/t\/new/);
     await p.close();
   },
   async "a new thread can work in a copy that is there already"() {
