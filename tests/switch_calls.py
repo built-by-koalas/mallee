@@ -3,6 +3,7 @@ socket and with no page. Scripted agents: python3 tests/switch_calls.py <mallee>
 A refusal counts only beside the same call that goes: else it would be green where there is no such call at all."""
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 import http.client
 import json
@@ -22,6 +23,7 @@ from playwright.sync_api import Browser
 
 from phone_home import mux
 import phone_home
+from switch_ends import named
 from switch_terminal import ASKS_OPENCODE, RESTARTED, SWITCHED, changed, got, launched, panes, put_in, rests, screen, sends, shows_mode, typed, whole
 import tui_terminal
 from tui_terminal import Terminal, ends_cleanly
@@ -32,7 +34,7 @@ from web_pages import with_mallee
 Json = dict[str, Any]
 
 # --- The names, as switch-web-calls.md has them. P2 settles them: they stand here and nowhere else
-SWITCH, FORK, FRESH = "switch", "fork", "fresh"
+SWITCH, FORK = "switch", "fork"
 KEEP, CUT = "keep", "cut"   # (a switch cut off in the middle: the call, and where the state shows the two)
 def chosen(agent: str, model: str, effort: str = "") -> Json: return {"agent": agent, "model": model, "effort": effort}
 def to_switch(now: Json, to: Json) -> Json: return {"from": now, "to": to, "ends_programs": True}
@@ -116,7 +118,8 @@ class Tab:
         """`runs`: its agent does, else nobody has the thread."""
         said = self.ask("open", {"thread": thread, **({"take": True} if take else {})})
         assert said.get("result") is True, said
-        return self.told("state", lambda e: bool(e.get("target")) == runs)
+        # (of this thread: the one before it was told last)
+        return self.told("state", lambda e: bool(e.get("target")) == runs and thread in (e.get("thread"), e.get("was")))
 
     def close(self) -> None:
         """As when its window is closed: the server sees the end of the line."""
@@ -138,7 +141,11 @@ class Phone(phone_home.Phone):  # type: ignore[misc]
 
     def __init__(self, home: Path, *words: str):
         real = subprocess.Popen
-        def begins(_: object, **how: Any) -> subprocess.Popen[str]: return real([tui_terminal.BIN, *words], **how)
+        # (what sshd hands to the phone's own key, as the phone asks for its folder: src/serve.rs, ASKED)
+        asked = re.findall(r'^    r#"(.*)"#,$', Path(__file__).parents[1].joinpath("src/serve.rs").read_text(), re.M)[1] + base64.b64encode(str(home).encode()).decode()
+        def begins(_: object, **how: Any) -> subprocess.Popen[str]:
+            return real([tui_terminal.BIN, *words], **how | {"env": how["env"] | ({"SSH_CONNECTION": "10.0.0.2 50000 10.0.0.1 22"} if "--phone" in words else {})
+                                                                       | ({"SSH_ORIGINAL_COMMAND": asked} if words == ("connect", "--phone") else {})})
         phone_home.subprocess.Popen = begins   # (its own list of words is fixed)
         try: super().__init__(home)
         finally: phone_home.subprocess.Popen = real
@@ -196,6 +203,21 @@ def ends_terminal(m: Mallee, t: Terminal) -> None:
 def runs(state: Json) -> Json: return chosen(state["agent"], state["model"], state["effort"])
 
 
+def settled(w: Tab, test: Callable[[Json], object] = lambda e: True) -> Json:
+    """The state as the page has it once nothing in it changes any more: right after a start or an end, what the agent runs on and its
+    conversation are read a moment later, and a press goes by the last that was told."""
+    end = time.monotonic() + 30
+    try: state = w.told("state", test)
+    except AssertionError as e: raise AssertionError(f"never as it should be: {w.told('state')}") from e
+    since = time.monotonic()
+    while time.monotonic() < end:
+        time.sleep(.3)
+        now = w.told("state")
+        if any(now.get(key) != state.get(key) for key in ("target", "agent", "model", "effort", "busy")): state, since = now, time.monotonic()
+        elif test(state) and time.monotonic() - since > 2: return state
+    raise AssertionError(f"never at rest: {state}")
+
+
 def refused(said: Json, *codes: str) -> None:
     """Surely nothing done, and not only for now: a code that says so, neither `maybe` nor `busy`; one of these where they are named."""
     assert "error" in said and said.get("code") not in (None, "maybe", "busy") and (not codes or said["code"] in codes), f"not refused{codes and f' as {codes}'}: {said}"
@@ -227,28 +249,36 @@ def told_once(m: Mallee, *words: str) -> dict[str, list[str]]:
     return {pane: said for panes_ in all_of_it.values() for pane, said in panes_.items()}
 
 
-def every_call(w: Tab | None, state: Json, thread: str, to: Json) -> list[tuple[str, Json]]:
+def to_fork(state: Json, to: Json | None = None, words: str = "Prune the roses, quick") -> Json:
+    """A fork goes with its first words; `to` left out: on what it runs on."""
+    return {"from": runs(state), "text": words, **({"to": to} if to else {})}
+
+
+def every_call(state: Json, thread: str, to: Json) -> list[tuple[str, Json]]:
+    """The hand-over goes to grok, on the model of `to`: to the same agent it would be none."""
     about, now = {"thread": thread, "target": state["target"]}, runs(state)
-    return [(SWITCH, about | to_switch(now, to)), (FORK, about | {"to": to}), (FRESH, about | {"to": to}), ("say", about | to_hand(now, to, "Water the beds"))]
+    return [(SWITCH, about | to_switch(now, to)), (FORK, about | to_fork(state, to)), ("say", about | to_hand(now, to | {"agent": "grok"}, "Water the beds"))]
 
 
 # --- right.md, "What tests must show", by its numbers
 
 def phones_are_refused(browser: Browser, m: Mallee) -> None:
-    """1. A child begun as a phone's, in each way a phone has, refuses all four, whatever it says of itself. The page's switch goes."""
+    """1. A child begun as a phone's, in each way a phone has, refuses all three, whatever it says of itself. The page's switch goes."""
     t, pane, thread = begins(m, "agy")
+    shop(m, "grok")
     for words in (("connect", "--koala", "--sessions"), ("connect", "--phone"), ("connect", "--koala", "--sessions", "--phone", "--web")):
         phone = Phone(m.home, *words)
         try:
             state = phone.opens(thread)
-            for method, params in every_call(None, state, thread, chosen("agy", "shop-one")):
+            for method, params in every_call(state, thread, chosen("agy", "shop-one")):
                 said = phone.ask(method, **params, web=True, key=str(uuid.uuid4()))
-                assert "error" in said and said.get("code") == UNSUPPORTED, f"{words}, {method}: {said}"
+                # (a phone has no call of that name at all: that is said without a code)
+                assert "error" in said and (said.get("code") == UNSUPPORTED or method == FORK and "no koala method" in said["error"]), f"{words}, {method}: {said}"
         finally: phone.close()
     assert len(launched(m)) == 1 and got(m, "agy")[pane] == ["Paint the gate, quick"], (launched(m), got(m, "agy"))
     with tab(m) as w:
         state = w.open(thread)
-        said = w.ask(*every_call(w, state, thread, chosen("agy", "shop-one"))[0])
+        said = w.ask(*every_call(state, thread, chosen("agy", "shop-one"))[0])
         assert said.get("result", {}).get("at") == "now", said
         went(m, w, thread, "shop-one", 1)
 
@@ -258,7 +288,7 @@ def own_shell_lives(browser: Browser, m: Mallee) -> None:
     (a typed one and a fork go on there: own_shell_terminal.py)"""
     agent = "agy"
     m.agent("Count the pears")
-    shop(m, agent)
+    shop(m, agent, "grok")
     # (as switch_terminal's own_shell: by its own name, with what the hooks of one begun by hand tell tmux)
     pane = mux(m.home, "new-session", "-d", "-x", "140", "-y", "45", "-s", "mallee-own", "-c", str(m.repo), "-P", "-F", "#{pane_id}", "bash", "--norc")
     shell = mux(m.home, "display", "-pt", pane, "#{pane_pid}")
@@ -278,8 +308,10 @@ def own_shell_lives(browser: Browser, m: Mallee) -> None:
         with tab(m) as w:
             w.lists(thread)
             state = w.open(thread)
-            for method, params in every_call(w, state, thread, chosen(agent, "shop-one")):
-                if method in (SWITCH, "say"): refused(w.ask(method, params), UNSUPPORTED)
+            for method, params in every_call(state, thread, chosen(agent, "shop-one")):
+                if method not in (SWITCH, "say"): continue
+                refused(said := w.ask(method, params), UNSUPPORTED)
+                assert "was started in your own terminal" in said["error"], f"{method}: refused for another reason: {said}"
             time.sleep(3)
         assert pane in panes(m) and mux(m.home, "display", "-pt", pane, "#{pane_pid} #{pane_current_command}").split() == [shell, agent], "the person's shell or its agent is gone"
         assert len(launched(m)) == 1 and not typed(m) and got(m, agent)[pane] == ["Paint the gate, quick"], (launched(m), typed(m))
@@ -289,23 +321,24 @@ def own_shell_lives(browser: Browser, m: Mallee) -> None:
 
 
 def wrong_names(browser: Browser, m: Mallee) -> None:
-    """3. "never", a model nobody lists, and names that would be a flag, two words or two lines: refused by all four calls and by
+    """3. "never", a model nobody lists, and names that would be a flag, two words or two lines: refused by all three calls and by
     `start`, with nothing typed and nothing begun. A right name goes."""
     t, pane, thread = begins(m, "agy")
-    (m.home / RULES).write_text(f'"agy:{NEVER}" = "never, it is too dear"\n')
+    shop(m, "grok")
+    (m.home / RULES).write_text("".join(f'"{agent}:{NEVER}" = "never, it is too dear"\n' for agent in ("agy", "grok")))
     with tab(m) as w:
         state = w.open(thread)
         folder = w.ask("places", {})["result"]["machines"][0]
         project = folder["projects"][0]
         for name in (NEVER, "shop-nine", "-x", "--model", "shop one", "shop-one\nrm", "shop-one\r", "shop-one\x1b", "shop-one;ls"):
-            for method, params in every_call(w, state, thread, chosen("agy", name)):
+            for method, params in every_call(state, thread, chosen("agy", name)):
                 said = w.ask(method, params)
                 refused(said)
                 if name == NEVER: assert "too dear" in said["error"], f"{method} doesn't say the person's own words: {said}"
             refused(w.ask("start", {"machine": folder["name"], "project": project["id"], "worktree": "", **chosen("agy", name), "text": "Mow the lawn"}))
         time.sleep(3)
         assert len(launched(m)) == 1 and not typed(m) and got(m, "agy")[pane] == ["Paint the gate, quick"], (launched(m), typed(m), got(m, "agy"))
-        assert w.ask(*every_call(w, state, thread, chosen("agy", "shop-one"))[0]).get("result"), "nothing goes at all: this shows nothing"
+        assert w.ask(*every_call(state, thread, chosen("agy", "shop-one"))[0]).get("result"), "nothing goes at all: this shows nothing"
         went(m, w, thread, "shop-one", 1)
 
 
@@ -317,7 +350,8 @@ def begun_asking(agent: str, said: str) -> bool:
 
 
 def still_asks(browser: Browser, m: Mallee, agent: str) -> None:
-    """4. One that asks before it acts asks after a switch and after a fork too; one that takes over from claude, which asks, does as well."""
+    """4. One that asks before it acts asks after a switch and after a fork too; one that takes over from claude, which asks, does as well,
+    and goes on asking after a switch and a fork of its own."""
     asking = {"agy": "ask", "grok": "default", "opencode": "build"}[agent]
     t, pane, thread = begins(m, agent)
     put_in(m, agent, pane, asking)
@@ -328,17 +362,34 @@ def still_asks(browser: Browser, m: Mallee, agent: str) -> None:
         assert "result" in said, said
         pane = went(m, w, thread, "shop-one", 1)
         assert shows_mode(agent, asking, screen(m, pane)), f"it doesn't ask any more: {launched(m)[-1]}\n{screen(m, pane)}"
-        state = w.told("state", lambda e: e["model"] == "shop-one" and e.get("target"))
-        said = w.ask(FORK, {"thread": thread, "target": state["target"]})
+        # (an opencode says itself what it shows, by mallee's plugin, which the stand-in hasn't)
+        if agent == "opencode": mux(m.home, "set-option", "-p", "-t", pane, "@mallee_session", thread.split(":", 1)[1])
+        state = settled(w, lambda e: e["model"] == "shop-one" and (e.get("target") or {}).get("pane") == pane and e["target"].get("conv") and not e["busy"])
+        said = w.ask(FORK, {"thread": thread, "target": state["target"], **to_fork(state)})
         assert said.get("result", {}).get("thread"), said
-        assert begun_asking(agent, launched(m)[-1][2]), f"its fork doesn't ask: {launched(m)[-1]}"
+        # (this opencode was begun with no setting that makes it ask: the one that takes over below is)
+        assert agent == "opencode" or begun_asking(agent, launched(m)[-1][2]), f"its fork doesn't ask: {launched(m)[-1]}"
         shop(m, "claude")
         claude = begins_beside(m, "claude", "Rake the leaves, quick")
-        state, before = w.open(claude), len(launched(m))
+        w.open(claude)
+        state, before = settled(w, lambda e: e["agent"] == "claude"), len(launched(m))
         said = w.ask("say", {"thread": claude, "target": state["target"], **to_hand(runs(state), chosen(agent, "shop-two"), "Water the beds, quick")})
         assert "result" in said, said
         until("nobody took over", lambda: len(launched(m)) > before, 40)
         assert begun_asking(agent, launched(m)[-1][2]), f"it took over and doesn't ask: {launched(m)[-1]}"
+        until("it never had its words", lambda: any("Water the beds" in words for told in got(m, agent).values() for words in told), 40)
+        for method in (SWITCH, FORK):   # (the switched one is forked)
+            pane, cid, _ = launched(m)[-1]
+            if agent == "opencode": mux(m.home, "set-option", "-p", "-t", pane, "@mallee_session", cid)
+            thread, before = f"{agent}:{cid}", len(launched(m))
+            w.lists(thread)
+            w.open(thread, take=True)
+            state = settled(w, lambda e: (e.get("target") or {}).get("pane") == pane and e["target"].get("conv") == cid and not e["busy"])
+            time.sleep(6)   # (right after a message nobody begins another turn)
+            said = w.ask(method, {"thread": thread, "target": state["target"], **(to_switch(runs(state), chosen(agent, "shop-one")) if method == SWITCH else to_fork(state))})
+            assert "result" in said, (method, said)
+            until(f"{method}: nobody was started", lambda: len(launched(m)) > before, 40)
+            assert begun_asking(agent, launched(m)[-1][2]), f"it asked, and after a {method} it doesn't: {launched(m)[-1]}"
 
 
 def begins_beside(m: Mallee, agent: str, words: str) -> str:
@@ -357,7 +408,8 @@ def begins_beside(m: Mallee, agent: str, words: str) -> str:
 def pi_wants_a_second_yes(browser: Browser, m: Mallee) -> None:
     """4. pi never asks: from an agent that does it is refused, words kept, until the page says that the person was told."""
     m.agent("Count the pears")
-    shop(m, "claude", "pi")
+    shop(m, "claude")
+    named(m, "pi")
     thread = begins_beside(m, "claude", "Rake the leaves, quick")
     with tab(m) as w:
         state, before = w.open(thread), len(launched(m))
@@ -367,7 +419,8 @@ def pi_wants_a_second_yes(browser: Browser, m: Mallee) -> None:
         assert len(launched(m)) == before, launched(m)
         said = w.ask("say", about | to_hand(runs(state), chosen("pi", "shop-one"), "Water the beds, quick", yes=True))
         assert "result" in said, said
-        until("nobody took over", lambda: any("Water the beds, quick" in " ".join(words) for words in got(m, "pi").values()), 40)
+        try: until("", lambda: any("Water the beds, quick" in " ".join(words) for words in got(m, "pi").values()), 40)
+        except AssertionError: raise AssertionError(f"pi never had the words: {said}, {w.told('state').get('cut')}\n" + "\n".join(screen(m, one) for one in panes(m))) from None
 
 
 def message_meanwhile(browser: Browser, m: Mallee) -> None:
@@ -397,10 +450,10 @@ def once_by_its_key(browser: Browser, m: Mallee) -> None:
     """8. The same key again, the line cut in between: one switch and one fork, and the same answer each time."""
     t, pane, thread = begins(m, "agy")
     with tab(m) as w:
-        state = w.open(thread)
-        for method, more in ((SWITCH, to_switch(runs(state), chosen("agy", "shop-one"))), (FORK, {})):
-            before, key = len(launched(m)), str(uuid.uuid4())
-            what = {"thread": thread, "target": w.told("state", lambda e: e.get("target"))["target"], **more}
+        w.open(thread)
+        for method in (SWITCH, FORK):
+            before, key, state = len(launched(m)), str(uuid.uuid4()), w.told("state", lambda e: e.get("target"))
+            what = {"thread": thread, "target": state["target"], **(to_switch(runs(state), chosen("agy", "shop-one")) if method == SWITCH else to_fork(state))}
             w.ask(method, what, key, cut=True)
             again = [w.ask(method, what, key) for _ in range(3)]
             assert "result" in again[0] and all(said == again[0] for said in again), f"{method}: {again}"
@@ -432,7 +485,7 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
             both = [threading.Thread(target=asks, args=("one", one)), threading.Thread(target=asks, args=("two", two)) if n % 2 else threading.Thread(target=types)]
             for each in both: each.start()
             for each in both: each.join(130)
-            until("nobody switched", lambda: any("result" in said for said in answers.values()) or len(launched(m)) > before or goes(list(answers.values())) and False, 40)
+            until("nobody switched", lambda: any("result" in said for said in answers.values()) or len(launched(m)) > before, 40)
             until(f"round {n}: not one agent on it", lambda: len(alive(m, cid)) == 1, 40)
             time.sleep(1.5)
             starts = len(launched(m)) - before
@@ -479,13 +532,42 @@ def goes_with_its_message(browser: Browser, m: Mallee) -> None:
     assert sum("Water the beds" in words for words in new) == 1 and "And the fence, quick" not in new, f"codex was told {new}"
 
 
+def first_words(browser: Browser, m: Mallee, how: str) -> None:
+    """13. A hand-over from the page, the old agent at rest or ended: its first words are entered at the new one, once, and none stand in its
+    box. (what a hand-over writes above them comes with them)"""
+    agent, old = how.split("_")
+    t, pane, thread = begins(m, "agy")
+    shop(m, agent)
+    if old == "ended":
+        ends_terminal(m, t)
+        mux(m.home, "kill-pane", "-t", pane)
+    with tab(m) as w:
+        w.open(thread, runs=old != "ended")
+        state, before = settled(w), len(launched(m))
+        to = chosen(agent, "sonnet" if agent == "claude" else "")
+        about = {"thread": thread, "draft": "", "n": 1, **({} if old == "ended" else {"target": state["target"]})}
+        said = w.ask("say", about | to_hand(runs(state), to, "Water the beds, quick"))
+        seen = lambda: f"{said}\n{got(m, agent)}\n" + "\n".join(screen(m, one) for one in panes(m))
+        assert "result" in said, seen()
+        try: until("", lambda: any("Water the beds, quick" in words for told in got(m, agent).values() for words in told), 40)
+        except AssertionError: raise AssertionError(f"never entered at {agent}: {seen()}") from None
+        time.sleep(3)
+        new = launched(m)[-1][0]
+        assert len(launched(m)) == before + 1 and sum("Water the beds, quick" in words for told in got(m, agent).values() for words in told) == 1, seen()
+        box = next((line for line in reversed(screen(m, new).splitlines()) if re.search("[❯›]", line)), "")
+        assert "Water the beds" not in box, f"they stand in its box still: {seen()}"
+        assert not any(e.get("event") == "send_failed" for e in w.events), w.events[-6:]
+        assert (pane in panes(m)) is False and not any("Water the beds" in words for told in got(m, "agy").values() for words in told), seen()
+
+
 def what_waited(browser: Browser, m: Mallee, fails: bool) -> None:
     """14. A message waits in the terminal and one in the page, the switch goes before them. Done: both reach the new process, once
     each. Failed: neither goes anywhere by itself, and both are still there."""
     t, pane, thread = begins(m, "agy", "Paint the gate")
     with tab(m) as w:
         state = w.open(thread)
-        sends(t, "And the fence, quick")   # (at work: it waits)
+        t.keys("-l", "And the fence, quick")
+        t.keys("M-Enter")   # (it waits for the turn's end)
         said = w.ask("queue", {"thread": thread, "target": state["target"], "text": "Water the beds, quick", "draft": "", "n": 1})
         assert "result" in said, said
         said = w.ask(SWITCH, {"thread": thread, "target": state["target"], **to_switch(runs(state), chosen("agy", "shop-one"))})
@@ -495,13 +577,14 @@ def what_waited(browser: Browser, m: Mallee, fails: bool) -> None:
         if fails: (m.home / "fails").touch()
         (m.home / "go").touch()
         until("the switch was never tried", lambda: len(launched(m)) > 1, 40)
+        answers: list[Json] = []
         def sends_what_waits(end: float) -> None:
             """As the page does it: the first that waits, whenever the agent rests."""
             while time.monotonic() < end:
                 now = w.told("state", lambda e: True)
                 left = w.ask("kept", {"thread": thread})["result"]["queue"]
                 if not left: return
-                if now.get("target") and not now["busy"] and not left[0].get("held"): w.ask("say", {"thread": thread, "target": now["target"], "queued": left[0]["id"]})
+                if now.get("target") and not now["busy"] and not left[0].get("held"): answers.append(w.ask("say", {"thread": thread, "target": now["target"], "queued": left[0]["id"]}))
                 time.sleep(1)
         sends_what_waits(time.monotonic() + 20)
         time.sleep(3)
@@ -511,7 +594,9 @@ def what_waited(browser: Browser, m: Mallee, fails: bool) -> None:
             return
         assert alive(m, thread.split(":", 1)[1]) == [pane] and got(m, "agy")[pane] == ["Paint the gate"], f"{launched(m)}, {got(m, 'agy')}"
         left = w.ask("kept", {"thread": thread})["result"]["queue"]
-        assert [(q["text"], bool(q.get("held"))) for q in left] == [("Water the beds, quick", True)], left
+        # (held there, or refused each time it is tried and left as it was)
+        assert [q["text"] for q in left] == ["Water the beds, quick"] and (left[0].get("held") or answers and all("error" in said for said in answers)), (left, answers)
+        print(f"      what waits: {left}, tried: {answers[-1:]}", flush=True)
         assert "And the fence, quick" in whole(t), f"the terminal's is lost:\n{whole(t)}"
 
 
@@ -688,7 +773,8 @@ def wakes_on_another(browser: Browser, m: Mallee) -> None:
         assert "error" in said and said.get("code") == UNSUPPORTED, f"taken from a phone: {said}"
     finally: phone.close()
     with tab(m) as w:
-        now, n = runs(w.open(thread, runs=False)), 0
+        w.open(thread, runs=False)
+        now, n = runs(settled(w)), 0
         def says(words: str, since: Json, to: Json) -> Json:
             nonlocal n
             n += 1
@@ -702,12 +788,14 @@ def wakes_on_another(browser: Browser, m: Mallee) -> None:
         said = says("Water the beds", now, chosen("agy", NEVER))
         stays("Water the beds", said, 1)
         assert "too dear" in said["error"], said
-        stays("Mow the lawn", says("Mow the lawn", chosen("agy", "shop-two"), chosen("agy", "shop-one")), 1, "changed", "gone")
+        said = says("Mow the lawn", chosen("agy", "shop-two"), chosen("agy", "shop-one"))
+        stays("Mow the lawn", said, 1, "gone")   # (not `changed`: to a page that means that mallee never had the words)
+        assert "another model" in said["error"], said
         woken = phone_home.agent(m.home, m.repo, resume=cid, program="agy")
         stays("Rake the leaves", says("Rake the leaves", now, chosen("agy", "shop-one")), 2, "gone")
         assert got(m, "agy")[woken] == [], f"typed into the one that was woken: {got(m, 'agy')}"
         mux(m.home, "kill-pane", "-t", woken)
-        now = runs(w.told("state", lambda e: not e.get("target")))
+        now = runs(settled(w, lambda e: not e.get("target")))
         said = says("Pick the plums, quick", now, chosen("agy", "shop-one"))
         assert "result" in said, said
         until("it never had the words", lambda: any("Pick the plums, quick" in told for told in got(m, "agy").values()), 40)
@@ -951,4 +1039,5 @@ if __name__ == "__main__":
     main(once({play.__name__: with_mallee(play) for play in alone} | failed
               | each(still_asks, *RESTARTED) | each(ended_in_the_middle, "going", "begun", "closing", "replaced")
               | each(races, *range(PARTS)) | each(closed_at_any_moment, *range(PARTS)) | each(no_second_agent, "restart", "hand_over")
+              | each(first_words, *(f"{agent}_{old}" for agent in ("claude", "codex") for old in ("rests", "ended")))
               | {name: scene for play in (person_chooses, one_ends_itself, helper_kept, stops_while_held) for name, scene in each(play, "old", "new").items()}))
