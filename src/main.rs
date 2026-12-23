@@ -6783,20 +6783,22 @@ impl App {
         if self.tabs_listed() { return self.tab_list_key(key); }
         if self.stop.is_some() { return self.stop_key(key); }
         if std::mem::take(&mut self.prefix) {
-            // CSI u can report the base key plus Shift instead of the printed symbol.
-            let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
-                (KeyCode::Char('5'), true) => KeyCode::Char('%'),
-                (KeyCode::Char(';'), true) => KeyCode::Char(':'),
-                (KeyCode::Char('\\'), true) => KeyCode::Char('|'),
-                (KeyCode::Char('\''), true) => KeyCode::Char('"'),
-                (KeyCode::Char(c), true) if c.is_ascii_lowercase() => KeyCode::Char(c.to_ascii_uppercase()),
-                _ => key.code,
-            };
-            if let Some(action) = self.keys.panes.action(code) { return self.pane_key(action); }
-            if matches!(code, KeyCode::Char('0'..='9')) { return self.pane_key(code); }
-            return;
-        }
-        if !self.leader && self.keys.starts_panes(key) {
+            if !self.keys.starts_panes(key) {
+                if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return; }
+                // CSI u can report the base key plus Shift instead of the printed symbol.
+                let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
+                    (KeyCode::Char('5'), true) => KeyCode::Char('%'),
+                    (KeyCode::Char(';'), true) => KeyCode::Char(':'),
+                    (KeyCode::Char('\\'), true) => KeyCode::Char('|'),
+                    (KeyCode::Char('\''), true) => KeyCode::Char('"'),
+                    (KeyCode::Char(c), true) if c.is_ascii_lowercase() => KeyCode::Char(c.to_ascii_uppercase()),
+                    _ => key.code,
+                };
+                if let Some(action) = self.keys.panes.action(code) { return self.pane_key(action); }
+                if matches!(code, KeyCode::Char('0'..='9')) { return self.pane_key(code); }
+                return;
+            }
+        } else if !self.leader && self.keys.starts_panes(key) {
             self.prefix = true;
             return;
         }
@@ -6829,11 +6831,12 @@ impl App {
             return self.key(key);
         }
         if self.leader {
+            self.leader = false;
+            if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return; }
             if let KeyCode::Char(c @ '1'..='9') = key.code { return self.leader_key(c); }
             if let Some(KeyCode::Char(c)) = self.keys.workspace.action(key.code) {
                 return self.leader_key(c);
             }
-            self.leader = false;
             return;
         }
         // an overlay over a file or diff tab has the keys, not the review behind it

@@ -1876,3 +1876,35 @@ fn searching_while_reading_on_a_fold_keeps_o_and_enter_for_the_search() {
         assert!(view::plain(&app.shown)[at].contains("error"));
     });
 }
+
+#[test]
+fn ctrl_c_after_ctrl_z_cancels_and_double_prefix_sends_literal_key() {
+    alone("ctrl_c_after_ctrl_z_cancels_and_double_prefix_sends_literal_key", || {
+        let (mut app, _tx) = app();
+        let mode = app.layout.mode;
+        app.key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(app.leader);
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(!app.leader && app.layout.mode == mode);
+
+        // Ctrl+Q twice does not run pane numbers (display-panes)
+        app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert!(app.prefix);
+        app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        assert!(!app.prefix && app.session.note.is_empty());
+
+        // Ctrl+Q then Ctrl+C cancels cleanly without opening a tab
+        app.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+        app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(!app.prefix && app.session.note.is_empty());
+
+        // Rebound prefix pressed twice sends the literal key to the composer
+        app.keys = crate::keys::Keys::from("prefix = \"ctrl-a\"").0;
+        app.input.set("hello");
+        assert_eq!(app.input.at, 5);
+        app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert!(app.prefix && app.input.at == 5);
+        app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert!(!app.prefix && app.input.at == 0);
+    });
+}
