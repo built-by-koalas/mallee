@@ -13,20 +13,33 @@ const DIR: &str = "claude-line";
 /// Not started in that folder for so long: its file goes.
 const OLD: Duration = Duration::from_secs(30 * 86_400);
 
-/// On unless turned off.
-fn on() -> bool { !kept::ids(LIST).iter().any(|l| l == "off") }
+/// What the person said of it. None, nothing yet: only a claude that shows a status line of their own is given mallee's, for
+/// what claude makes of the row under its box with a line that prints nothing is not known.
+fn said() -> Option<bool> { kept::ids(LIST).iter().find_map(|l| match l.as_str() { "on" => Some(true), "off" => Some(false), _ => None }) }
+
+/// Where claude keeps the person's settings.
+fn user() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")))
+}
+
+/// What the usage page says under claude's limits, where they are told only once one is reached and the person has not said
+/// they want that.
+pub fn hint() -> Option<&'static str> {
+    (said().is_none() && own(Path::new(""), user().as_deref()).is_none()).then_some("claude's limits before they're reached: mallee status-line on")
+}
 
 /// `mallee status-line`: what claude gives it, kept and passed on. `on` and `off`: whether claudes started from then on get it.
 pub fn run(args: &[String]) -> Result<(), String> {
     match args {
-        [] if std::io::stdin().is_terminal() => println!("mallee reads claude's limits from its status line: {}. mallee status-line on|off", if on() { "on" } else { "off" }),
+        [] if std::io::stdin().is_terminal() => println!("mallee reads claude's limits from its status line: {}. mallee status-line on|off", match said() { Some(true) => "on", Some(false) => "off", None => "only where you have one of your own" }),
         [] => {
             let mut given = vec![];
             let _ = std::io::stdin().lock().read_to_end(&mut given);
             // the person's own first, though one that reads to the end waits for the small file kept below. (It may read
             // nothing: that is no fault)
             let _ = std::io::stdout().lock().write_all(&given);
-            if on() { let _ = mallee_threads::usage::keep_line(&given); }
+            if said() != Some(false) { let _ = mallee_threads::usage::keep_line(&given); }
         }
         [word] if word == "on" || word == "off" => {
             kept::keep_ids(LIST, std::slice::from_ref(word))?;
@@ -41,10 +54,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// A claude's command with mallee's line in it. Any other command stays as it is: one on another machine or without a screen
 /// begins with ssh or sh, and one with settings of its own keeps them, for claude's docs don't say what two of them do.
 pub(crate) fn given(argv: Vec<String>, cwd: &str) -> Vec<String> {
-    if !on() { return argv; }
-    let user = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")));
-    with(argv, Path::new(cwd), user.as_deref(), |settings| {
+    let said = said();
+    if said == Some(false) { return argv; }
+    let user = user();
+    with(argv, Path::new(cwd), user.as_deref(), said.is_some(), |settings| {
         let whose = format!("{cwd}\0{}", user.as_deref().unwrap_or(Path::new("")).display());
         keep(&crate::local_http::private(DIR)?, &whose, settings)
     })
@@ -82,11 +95,14 @@ fn running() -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>, keep: impl FnOnce(&str) -> std::io::Result<PathBuf>) -> Vec<String> {
+/// `without`: also where the person has no line of their own.
+fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>, without: bool, keep: impl FnOnce(&str) -> std::io::Result<PathBuf>) -> Vec<String> {
     let Some(at) = argv.iter().position(|w| w != "env" && !w.contains('=')).filter(|at| argv[*at] == "claude") else { return argv };
     let end = argv.iter().position(|w| w == "--").unwrap_or(argv.len());
     if argv[at..end].iter().any(|w| w == "--settings" || w.starts_with("--settings=")) { return argv; }
-    let settings = json!({ "statusLine": line(own(cwd, user)) }).to_string();
+    let own = own(cwd, user);
+    if own.is_none() && !without { return argv; }
+    let settings = json!({ "statusLine": line(own) }).to_string();
     // (one that can't be kept: claude starts as it would without mallee)
     let Some(file) = keep(&settings).ok().and_then(|f| f.into_os_string().into_string().ok()) else { return argv };
     argv.splice(end..end, ["--settings".to_string(), file]);
@@ -99,8 +115,9 @@ fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>, keep: impl FnOnc
 /// https://code.claude.com/docs/en/statusline#workspace-trust-required
 // ponytail: read as claude starts; one changed after that shows at the next start
 fn own(cwd: &Path, user: Option<&Path>) -> Option<Value> {
-    let project = cwd.join(".claude");
-    [Some(project.join("settings.local.json")), Some(project.join("settings.json")), user.map(|u| u.join("settings.json"))].into_iter().flatten()
+    // (no folder: theirs alone)
+    let project = |file: &str| (!cwd.as_os_str().is_empty()).then(|| cwd.join(".claude").join(file));
+    [project("settings.local.json"), project("settings.json"), user.map(|u| u.join("settings.json"))].into_iter().flatten()
         .find_map(|file| serde_json::from_slice::<Value>(&std::fs::read(file).ok()?).ok()?.get_mut("statusLine").map(Value::take))
         .filter(|l| l["command"].is_string())
 }
@@ -123,12 +140,22 @@ mod tests {
     fn only_a_claude_started_here_is_given_the_line() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("line.json");
-        let with = |line: &str| with(words(line), dir.path(), None, |s| std::fs::write(&file, s).map(|()| file.clone()));
+        let with = |line: &str| with(words(line), dir.path(), None, true, |s| std::fs::write(&file, s).map(|()| file.clone()));
         let given = with("env MALLEE_KOALA_PROJECT=/src/shop claude --resume a -- --settings");
         assert_eq!((given[..6].join(" "), given[7..].join(" ")), ("env MALLEE_KOALA_PROJECT=/src/shop claude --resume a --settings".into(), "-- --settings".into()));
         assert_eq!(given[6], file.to_str().unwrap());
         assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap(), json!({"statusLine": {"type": "command", "command": "mallee status-line >/dev/null"}}));
         for other in ["ssh box claude", "sh -c claude", "codex --no-daemon", "claude --settings {}", "claude --settings={}"] { assert_eq!(with(other), words(other)); }
+    }
+
+    #[test]
+    fn who_has_no_line_of_their_own_is_given_none_before_they_want_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let given = |without: bool| with(words("claude"), dir.path(), None, without, |_| Ok("line.json".into())).len() > 1;
+        assert_eq!((given(false), given(true)), (false, true));
+        std::fs::create_dir(dir.path().join(".claude")).unwrap();
+        std::fs::write(dir.path().join(".claude/settings.json"), json!({"statusLine": {"type": "command", "command": "theirs"}}).to_string()).unwrap();
+        assert!(given(false));
     }
 
     #[test]
