@@ -180,6 +180,11 @@ def hard(browser: Browser, m: Mallee, how: str) -> None:
     time.sleep(8)
     print(f"      the agent {'runs' if runs(s.pid) else 'ended'}; the window:\n{whole(t)}", flush=True)
     s.stays("after its Stop")
+    if why == "other" and session != "work":
+        # (in a session of this name mallee goes by the process that is in front, never by the label: it knows the right one)
+        assert not runs(s.pid) and not runs(s.its), "what mallee said it stopped runs on"
+        s.answers()
+        return s.let_go()
     assert runs(s.pid), "it was killed"
     assert any(one in whole(t) for one in ("Not stopped", "still runs", *OWN)), "it runs, and mallee doesn't say so"
     assert label(m, s.pane, "agent") == "claude", "it runs, and mallee let it go"
