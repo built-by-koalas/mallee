@@ -98,6 +98,34 @@ test("writingOf keeps a reply until its turn arrives and matches letters and dig
   assert.equal(writingOf(liveState({ busy: false, writing: "See the handbook (https://shop.example/handbook)." }), linkSaid), undefined);
   assert.equal(writingOf(liveState({ busy: true, writing: "See the handbook (https://shop.example/handbook)." }), [...linkSaid, entry(3, "asked", "Next")]), undefined);
 
+  // claude emits a trailing `took` turn after each reply; look at the last turn that isn't `took`
+  assert.equal(
+    writingOf(
+      liveState({ busy: false, writing: "See a (https://shop.example/a) and b." }),
+      [entry(1, "asked", "Docs?"), entry(2, "said", "See [a](https://shop.example/a) and [b](https://shop.example/b)."), entry(3, "took", "")],
+    ),
+    undefined,
+  );
+  assert.equal(
+    writingOf(
+      liveState({ busy: false, writing: "Q & A notes" }),
+      [entry(1, "asked", "Notes?"), entry(2, "said", "Q &amp; A notes"), entry(3, "took", "")],
+    ),
+    undefined,
+  );
+  assert.equal(
+    writingOf(
+      liveState({ busy: false, writing: "Please check the till totals\nTwo cents off." }),
+      [entry(1, "asked", "Please check the till totals"), entry(2, "said", "Two cents off."), entry(3, "took", "")],
+    ),
+    undefined,
+  );
+  // trailing `took` after an `asked` turn does not hide live writing
+  assert.equal(
+    writingOf(liveState({ busy: false, writing: "Still coming." }), [entry(1, "said", "Old."), entry(2, "asked", "Next?"), entry(3, "took", "")]),
+    "Still coming.",
+  );
+
   // only the first 60 letters and digits of the screen are compared
   const sixty = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwx";
   assert.equal(

@@ -259,7 +259,7 @@ export function writingOf(state: OpenState, entries: readonly Entry[], extraSent
   const sent = normWords(`${state.pending ?? ""} ${extraSent} ${lastAsked}`);
   const text = notEcho(state.writing, sent);
   if (text === "") return undefined;
-  if (!state.busy && !state.starting && entries.at(-1)?.turn.kind === "said") return undefined;
+  if (!state.busy && !state.starting && entries.findLast((e) => e.turn.kind !== "took")?.turn.kind === "said") return undefined;
   const head = lettersAndDigits(plainWords(text)).slice(0, 60);
   if (head !== "" && entries.filter((e) => e.turn.kind === "said").slice(-3).some((e) => saidMatches(e.turn.text, head))) return undefined;
   return text;
