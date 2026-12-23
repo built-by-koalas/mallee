@@ -66,13 +66,21 @@ impl Plan {
     /// Whether a Start approves what the person was `shown`, and nothing else: the file could be read, says the same still, and is
     /// what claude asks about. A comment needs none of it.
     pub fn may_start(&self, shown: &str) -> Result<(), String> {
-        let unseen = || format!("This plan can't be approved from here: {} may be asking about another version. Answer it in the terminal.", self.agent);
-        let now = self.read().ok_or_else(unseen)?;
-        // (line by line: line breaks of another kind, or spaces before them, are no other plan)
-        let same = |a: &str| a.trim().lines().map(str::trim_end).eq(now.trim().lines().map(str::trim_end));
-        if self.asked.as_ref().is_some_and(|a| !same(a)) { return Err(unseen()); }
-        if !same(shown) { return Err(CHANGED.into()); }
+        let now = self.read().ok_or_else(|| self.unseen())?;
+        if self.asked.as_ref().is_some_and(|a| !same(a, &now)) { return Err(self.unseen()); }
+        if !same(shown, &now) { return Err(CHANGED.into()); }
         Ok(())
+    }
+
+    fn unseen(&self) -> String { format!("This plan can't be approved from here: {} may be asking about another version. Answer it in the terminal.", self.agent) }
+
+    /// Whether claude's box, seen on its screen just now, asks for a yes to this plan: its open call is in the transcript by then,
+    /// in these words. The box can stand there before its call was read, over a plan that was sent back.
+    fn is_asked(&self) -> Result<(), String> {
+        let turns = self.turns().unwrap_or_default();
+        let call = turns.iter().rev().take_while(|t| t.kind != "asked").find(|t| t.name == "ExitPlanMode").filter(|t| matches!(t.status.as_str(), "" | "running"));
+        let words = call.and_then(|t| t.plan.as_deref()).filter(|w| !w.trim().is_empty());
+        words.filter(|w| self.read().is_some_and(|now| same(w, &now))).map(|_| ()).ok_or_else(|| self.unseen())
     }
 
     /// `reply` about it as words, for an agent not at its own approval.
@@ -88,13 +96,21 @@ impl Plan {
     pub fn current(&self) -> bool {
         if let From::File(f) = &self.from && changed(f) != Some(self.version) { return false; }
         // nothing to read again where there is no transcript
-        let Some(agent) = crate::agents::AGENTS.iter().find(|a| **a == self.agent && !self.log.as_os_str().is_empty()) else { return true };
-        let id = self.log.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let turns = readers::read(&readers::Conversation { agent, id, file: self.log.clone(), ..Default::default() });
+        let Some(turns) = self.turns() else { return true };
         // a transcript on another machine, or one not read by its file alone, has nothing more to say
         find(&self.agent, &self.log, turns.iter()).is_none_or(|now| now.from == self.from && !now.started)
     }
+
+    /// Its transcript, read anew. None: there is none.
+    fn turns(&self) -> Option<Vec<Turn>> {
+        let agent = crate::agents::AGENTS.iter().find(|a| **a == self.agent && !self.log.as_os_str().is_empty())?;
+        let id = self.log.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        Some(readers::read(&readers::Conversation { agent, id, file: self.log.clone(), ..Default::default() }))
+    }
 }
+
+/// Line by line: line breaks of another kind, or spaces before them, are no other plan.
+fn same(a: &str, b: &str) -> bool { a.trim().lines().map(str::trim_end).eq(b.trim().lines().map(str::trim_end)) }
 
 /// The file opened once and checked as opened: one swapped after it was found, or a folder on the way to
 /// it, for a link, or for a pipe that would wait for a writer, is not read. Its path has no links (owned).
@@ -452,6 +468,7 @@ pub fn deliver(pane: &mux::Pane, plan: &Plan, reply: &Reply, say: impl FnOnce(&s
     let (id, agent) = (pane.id.as_str(), plan.agent.as_str());
     let screen = mux::capture(id);
     if let Some(a) = asks::on_pane(id, agent, &screen) {
+        if *reply == Reply::Start && claudes(agent, &a) { plan.is_asked()?; }
         return match prompt(agent, &a, reply).ok_or("Answer the pending question first. Nothing was sent.")? {
             Through::Prompt(r) => asks::reply(id, agent, &a, &r),
             Through::Away(r) => {

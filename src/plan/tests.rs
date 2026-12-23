@@ -321,3 +321,24 @@ fn only_a_plan_that_was_seen_and_is_what_claude_asks_about_may_be_started() {
         assert!(plan.may_start(&plan.text()).unwrap_err().contains(&format!("{agent} may be asking")));
     }
 }
+
+/// claude's box stands on the screen: its yes goes only to the plan its open call gives.
+#[test]
+fn a_start_at_claudes_box_is_for_the_plan_it_asks_about_and_no_earlier_one() {
+    let (dir, _) = session("earlier");
+    let log = dir.0.join("t.jsonl");
+    let line = |kind: &str, part: serde_json::Value| format!("{}\n", serde_json::json!({"type": kind, "uuid": part["id"], "timestamp": "2023-11-14T22:13:20Z", "message": {"role": kind, "content": [part]}}));
+    let call = |id: &str, input: serde_json::Value| line("assistant", serde_json::json!({"type": "tool_use", "id": id, "name": "ExitPlanMode", "input": input}));
+    let back = line("user", serde_json::json!({"type": "tool_result", "tool_use_id": "p1", "is_error": true, "content": "Not yet"}));
+    let first = call("p1", serde_json::json!({"plan": "# Beds"}));
+    let beds = Plan { agent: "claude".into(), from: From::Turn("# Beds".into()), version: 1, started: false, asked: None, log: log.clone() };
+    let says = |text: String| { fs::write(&log, text).unwrap(); beds.is_asked() };
+    assert_eq!(says(first.clone()), Ok(()));
+    let sent_back = first + &back;
+    fs::write(&log, &sent_back).unwrap();
+    assert!(beds.current(), "no newer one is known: that look alone lets it go");
+    for (what, more) in [("its call isn't read yet", String::new()), ("without its words", call("p2", serde_json::json!({}))), ("another plan's", call("p2", serde_json::json!({"plan": "# Sheds"})))] {
+        assert!(says(sent_back.clone() + &more).unwrap_err().contains("another version"), "{what}");
+    }
+    assert_eq!(says(sent_back + &call("p2", serde_json::json!({"plan": "# Beds\n"}))), Ok(()), "asked again in the same words");
+}
