@@ -426,6 +426,7 @@ static SEEN: Mutex<Option<Mark>> = Mutex::new(None);
 /// Stops its turn, or finds that it is being stopped. A message that was only just sent is waited for.
 pub(crate) fn stop(pane: &str, agent: &str) -> Result<(), String> {
     loop {
+        mux::may_key(pane, agent)?;
         let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or("The agent has ended")?;
         let last = last(pane);
         let seen = SEEN.lock().unwrap().clone();

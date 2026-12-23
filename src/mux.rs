@@ -802,8 +802,16 @@ pub(crate) fn last_said(pane: &str) -> String {
     said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string()
 }
 
+/// Whether a key of mallee's may go to this agent: none into agy's menu at its limit, where Enter buys.
+// ponytail: a menu drawn between this look and the key, some ms, still gets it
+pub(crate) fn may_key(pane: &str, agent: &str) -> Result<(), String> {
+    if agent == "agy" && mallee_threads::usage::menu_stands(agent, &capture(pane)) { return Err(format!("{agent} is {}. No key was pressed.", crate::sub::AT_LIMIT)); }
+    Ok(())
+}
+
 /// Presses keys, by tmux's names: Enter, Escape, C-c, Down.
 pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
+    may_key(pane, &tagged(pane, "agent"))?;
     under().keys(pane, keys)
 }
 
@@ -1594,8 +1602,8 @@ mod tests {
     }
 
     #[test]
-    fn agy_at_its_limit_says_so() {
-        apart("agy_at_its_limit_says_so", || {
+    fn agy_at_its_limit_says_so_and_gets_no_key_of_ours() {
+        apart("agy_at_its_limit_says_so_and_gets_no_key_of_ours", || {
             let p = resting("agy", "");
             tag(&p.id, "agent", "agy");
             untag(&p.id, "state");
@@ -1616,7 +1624,10 @@ mod tests {
             draws(&format!("Wait until quota resets {month} {} at 6:40 PM", day[8..10].trim_start_matches('0')), "high");
             let known = says();
             let state = crate::sub::state(&listed());
+            // sent a moment ago, as when a lead stops it: the menu came instead of a turn
+            crate::acts::mark(&p.id, crate::acts::Act::Began);
             let told = crate::sub::tell(&listed(), "WORDS");
+            let keys = [crate::sub::interrupt(&listed()), crate::acts::stop(&p.id, "agy"), super::keys(&p.id, &["Escape"]), super::keys(&p.id, &["C-c"])];
             let held = crate::acts::why_held(&p.id);
             draws("Wait until quota resets soon", "low");
             let unknown = says();
@@ -1625,6 +1636,7 @@ mod tests {
             assert!(known.0 == "failed" && known.1.starts_with("at its limit until ") && known.1.ends_with(" 18:40"), "{known:?}");
             assert_eq!((state, unknown.1.as_str()), (crate::sub::State::Failed, "at its limit, end not known"));
             assert!(told.as_ref().is_err_and(|e| e.contains("is at its limit until ") && e.ends_with("18:40. Nothing was sent.")), "{told:?}");
+            assert!(keys.iter().all(|k| k.as_ref().is_err_and(|e| e == "agy is at its limit. No key was pressed.")), "{keys:?}");
             assert!(held.as_ref().is_some_and(|h| h.starts_with("At its limit: ") && h.contains("18:40")), "{held:?}");
             assert_eq!(typed, "");
         });
