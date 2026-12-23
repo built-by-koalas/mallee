@@ -1029,7 +1029,7 @@ fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: imp
 }
 
 fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>, timeline: bool) {
-    let mut model = String::new();
+    let mut model = Default::default();
     use crate::switching::At;
     let mut switch: Option<(u64, Option<crate::switching::Switch>, Option<(String, [crate::switching::Side; 2])>)> = None;
     // A slow history provider must not hold up exit detection or following a new conversation.
@@ -1105,7 +1105,7 @@ fn label_watched(pane: &str, agent: &str, pid: u32) {
 }
 
 /// The conversation of `t`'s pane looked for: one found told, or its model when that changed.
-pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
+pub(crate) fn look(t: &Target, root: &str, model: &mut (String, i64), tx: &Sender<Msg>) {
     trace("find");
     let found = find(t, root);
     if found.is_none() && let Some((pid, _)) = &t.observing && t.address().is_empty() {
@@ -1125,11 +1125,12 @@ pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>)
                 let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));
                 return;
             }
-            *model = c.model.clone();
+            *model = (c.model.clone(), c.model_at);
             let _ = tx.send(Msg::Found(t.epoch, head(c, &[])));
         }
-        Some(c) if !c.model.is_empty() && c.model != *model => {
-            *model = c.model.clone();
+        // (a later reply on the same one too: the one before can have been older than a switch that then didn't hold)
+        Some(c) if !c.model.is_empty() && (&c.model, c.model_at) != (&model.0, model.1) => {
+            *model = (c.model.clone(), c.model_at);
             let _ = tx.send(Msg::Model(t.epoch, c.model, c.model_at));
         }
         _ => {}
@@ -5232,6 +5233,10 @@ mod tests {
             assert_eq!(s.model, "haiku");
             s.take(Msg::Model(s.target().epoch, "claude-opus-5-6".into(), at));
             assert_eq!(s.model, "haiku");
+            // the switch hadn't held, and the next reply is the old one's again
+            let mut same = opened("claude-opus-5-6", at);
+            same.take(Msg::Model(same.target().epoch, "claude-opus-5-6".into(), 200));
+            assert_eq!(same.model, "claude-opus-5-6");
             // the person typed /model there, or the switch had been refused and nothing was asked: the next reply says so
             s.take(Msg::Model(s.target().epoch, "claude-sonnet-5-6".into(), 200));
             assert_eq!(s.model, "claude-sonnet-5-6");
