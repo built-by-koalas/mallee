@@ -22,6 +22,6 @@
 .side .at-home h2 { padding: 0; color: var(--t1); font-size: 22px; line-height: 28px; }
 .side .at-home .in-section h2 { padding-bottom: 6px; color: var(--t3); font-size: 13px; line-height: 18px; }
 @media (max-width: 720px) {
-  .at-home .picks { flex-wrap: nowrap; overflow-x: auto; }
-  .at-home .picks > * { flex: none; width: auto; }
+  .at-home .picks { display: flex; flex-wrap: nowrap; overflow-x: auto; }
+  .at-home .picks > select { flex: none; width: auto; }
 }
