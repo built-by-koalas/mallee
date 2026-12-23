@@ -530,11 +530,15 @@ def typed_while_taking_back(browser: Browser, m: Mallee) -> None:
     """Words typed beside a take-back, before the press and after it, while it is still on its way: it hasn't arrived yet, or
     only its answer is missing, or it goes as it goes. Loaded again at a chance moment, all of them are there, once.
     Closed for good before the answer, what was typed after the press can be gone: known, and stays in 0.4.5 (koala,
-    2026-12-22). That is told on a line of its own and is not red; all else that is gone then is."""
+    2026-12-22). That is told on a line of its own and is not red; all else that is gone then is: what was typed before the
+    press is saved by then. "pressed at once": it is not, and 0a124173 saves nothing until the take-back is answered, so all
+    can be gone. So it is asked before the tab closes, 700 ms and more after the last word, whether it was saved since: red if
+    not, it holds 0.4.5. MALLEE_TEST_AT_ONCE=known tells it as known, for 0a124173 alone (koala)."""
     seed = int(os.environ.get("MALLEE_TEST_SEED") or time.time_ns() % 1_000_000_000)
     chance = random.Random(seed)
     rounds = [(way, moment, False) for way in ("not arrived", "answer missing", "as it goes") for moment in ((0, 120), (120, 900))]
     rounds += [(way, (0, 900), True) for way in ("not arrived", "answer missing")]
+    rounds += [("not arrived, pressed at once", (700, 900), True)] * 2
     chance.shuffle(rounds)
     reds: list[str] = []
     with between(m) as b, window(browser, b) as first:   # (it stays, and has no thread)
@@ -551,8 +555,13 @@ def typed_while_taking_back(browser: Browser, m: Mallee) -> None:
                 w.button("Send when done").click()
                 expect(w.page.get_by_role("list", name="Waiting to be sent")).to_contain_text(words)
                 w.wait(.7)   # (a button that came just now takes no press yet)
+                b.drafts.clear()
                 w.box.fill("Own words")
-                b.hold("answer" if way == "answer missing" else "request" if way == "not arrived" else None)
+                at_once = "at once" in way
+                if closed and not at_once:
+                    w.until("what was typed was never saved", lambda: "Own words" in b.drafts)
+                    w.wait(.1)
+                b.hold("answer" if way == "answer missing" else "request" if way.startswith("not arrived") else None)
                 w.button("Take it back into the message box").click()
                 if way != "as it goes": w.until("nothing was taken back", lambda: b.held)
                 b.drafts.clear()
@@ -561,15 +570,19 @@ def typed_while_taking_back(browser: Browser, m: Mallee) -> None:
                 w.wait(.05)
                 box, noted, path = w.box.input_value(), w.page.evaluate("sessionStorage.getItem('mallee-sent')"), urlsplit(w.page.url).path
                 try:
+                    unsaved = at_once and not any("Own words" in d for d in b.drafts)
+                    if unsaved:
+                        assert os.environ.get("MALLEE_TEST_AT_ONCE") == "known", "what was typed is not saved while the take-back has no answer"
+                        how += " (KNOWN on 0a124173, holds 0.4.5: not saved while the take-back has no answer)"
                     if closed:
                         shuts(w)
                         with window(browser, b, path, beside=first) as anew:
                             in_one_place(m, pane, anew, None, words, True)
-                            once_in_the_box(anew, "Own words")
+                            if not unsaved or any("Own words" in d for d in b.drafts): once_in_the_box(anew, "Own words")
                             later = anew.box.input_value().count("Later words")
                             assert later <= 1, f"typed once, there {later} times"
                             assert later or not any("Later words" in d for d in b.drafts), "what was typed last arrived, and is gone"
-                            if later == 0: how += " (KNOWN: what was typed after the press is gone)"
+                            if later == 0 and "KNOWN" not in how: how += " (KNOWN: what was typed after the press is gone)"
                     else:
                         w.page.reload()
                         in_one_place(m, pane, w, None, words, True)
@@ -582,6 +595,62 @@ def typed_while_taking_back(browser: Browser, m: Mallee) -> None:
                     reds.append(f"{how}: {'gone from the box BEFORE it was left; ' if gone else ''}{e}\nbefore it the box: {box!r}, sessionStorage: {noted}")
                     print(f"      {how}: RED", flush=True)
     assert not reds, f"MALLEE_TEST_SEED={seed}, {len(reds)} of {len(rounds)} red\n" + "\n".join(reds)
+
+
+def typed_beside_a_second_take_back(browser: Browser, m: Mallee) -> None:
+    """A take-back is answered late, and the one after it never: that is the same asked again, for the page does so with what
+    was typed since, or another message's. The window stays open. What is typed on is saved all the same, all words are there
+    in a new tab, and each message is in one place (b-review's case). Until mallee has answered it waits, and says that it is being taken back (koala)."""
+    one, two = "And the plums", "And the figs"
+    reds: list[str] = []
+    for other in (False, True):
+        title = f"Count the pears {'for two' if other else 'for one'}"
+        pane = m.agent(title)
+        types(m, pane, "work")
+        with between(m) as b, window(browser, b) as w:
+            w.open(title)
+            takes(w)
+            expect(w.button("Stop claude")).to_be_enabled()
+            waiting = w.page.get_by_role("list", name="Waiting to be sent")
+            def takes_back(words: str) -> None:
+                waiting.get_by_role("listitem").filter(has_text=words).get_by_role("button", name="Take it back into the message box").click()
+            for words in (one, two) if other else (one,):
+                w.box.fill(words)
+                w.button("Send when done").click()
+                expect(waiting).to_contain_text(words)
+            w.wait(.7)   # (a button that came just now takes no press yet)
+            def held(what: str) -> bool: return any(r[0] == what for r in b.ruled)
+            if other: b.rule = lambda text, n: "answer" if two not in text else None if held("request") else "request"
+            else: b.rule = lambda text, n: "request" if n else "answer"
+            takes_back(one)
+            w.until("the first was not taken back", lambda: held("answer"))
+            adds(w, "Middle words")
+            if other: takes_back(two)
+            w.wait(1.5)   # (it is asked again by then, where the page does so)
+            again = len(b.ruled) - 1
+            early = [x for x in ((one, two) if other else (one,)) if x in w.box.input_value() or not waiting.get_by_role("listitem").filter(has_text=x).filter(has_text="Taking it back.").count()]
+            b.answers()
+            if other: w.until("the second was not taken back", lambda: held("request"))
+            w.wait(.5)
+            b.saved.clear()
+            adds(w, "Later words")
+            how = f"{'another message' if other else 'the same'} taken back after it and never answered, the first asked again {again} times{'' if again else ', so this shows nothing of asking again'}"
+            try:
+                assert not early, f"mallee had not answered, and it is not shown as on its way back: {early}"
+                w.until("what was typed is not saved while the second take-back has no answer", lambda: any("Later words" in d for d in b.saved), 3)
+                w.wait(.5)
+                with window(browser, b, urlsplit(w.page.url).path, beside=w) as anew:
+                    takes(anew)
+                    anew.wait(1)
+                    once_in_the_box(anew, "Middle words", "Later words", one)
+                    in_one_place(m, pane, anew, None, one, True)
+                    # (asked again it arrived, or not: in the box, or it waited and is with the agent by now)
+                    if other: in_one_place(m, pane, anew, None, two, False)
+                print(f"      {how}: fine", flush=True)
+            except AssertionError as e:
+                reds.append(f"{how}: {e}")
+                print(f"      {how}: RED", flush=True)
+    assert not reds, "\n".join(reds)
 
 
 def another_writes_while(how: Literal["cut", "silent", "refused"], *lengths: int) -> Callable[[Browser, Mallee], None]:
@@ -753,19 +822,19 @@ def eight_tabs(browser: Browser, m: Mallee) -> None:
 def closed_for_good(browser: Browser, m: Mallee) -> None:
     """Sent, now or for when the agent is done, and no answer: it never arrived, or the answer was lost, or is still missing.
     More is typed, and the tab is closed at a chance moment, its memory with it. In a new tab what was sent is in one
-    place, and what was typed is in the box."""
+    place, and what was typed is in the box. The last half second of typing can be gone, if the browser never sent it: known."""
     seed = int(os.environ.get("MALLEE_TEST_SEED") or time.time_ns() % 1_000_000_000)
     chance = random.Random(seed)
     rounds = [(busy, way) for busy in (False, True) for way in ("never arrived", "answer lost", "answer missing")]
     chance.shuffle(rounds)
     reds: list[str] = []
-    with window(browser, m) as w:   # (it stays, and has no thread: the browser is not closed)
+    with between(m) as b, window(browser, b) as w:   # (it stays, and has no thread: the browser is not closed)
         for n, (busy, way) in enumerate(rounds):
             words, title, wait = f"And the plums {n}", f"Count the pears for {n}", chance.uniform(0, 900)
             pane = m.agent(title)
             if busy: types(m, pane, "work")
             sent: list[Route] = []
-            with window(browser, m, beside=w) as tab:
+            with window(browser, b, beside=w) as tab:
                 def through(route: Route) -> None:
                     if (route.request.post_data_json or {}).get("method") not in ("say", "queue") or sent: route.continue_(); return
                     if way != "never arrived": route.fetch()
@@ -779,17 +848,19 @@ def closed_for_good(browser: Browser, m: Mallee) -> None:
                 tab.wait(.7)
                 tab.button("Send when done" if busy else "Send").click()
                 tab.until("it was never sent", lambda: sent)
+                b.drafts.clear()
                 tab.box.fill("Later words")
                 tab.wait(wait / 1000)
                 path = urlsplit(tab.page.url).path
                 tab.page.unroute("**/api/do")   # (or its last words would stop here)
                 shuts(tab)
             how = f"{'Send when done' if busy else 'Send'}, {way}, closed {wait:.0f} ms after the last word"
-            with window(browser, m, path, beside=w) as anew:
+            with window(browser, b, path, beside=w) as anew:
                 try:
                     in_one_place(m, pane, anew, None, words, busy)
-                    once_in_the_box(anew, "Later words")
-                    print(f"      {how}: fine", flush=True)
+                    if wait < 500 and "Later words" not in anew.box.input_value() and not any("Later words" in d for d in b.drafts): how += " (KNOWN: the last half second is gone)"
+                    else: once_in_the_box(anew, "Later words")
+                    print(f"      {how}: {'not red' if 'KNOWN' in how else 'fine'}", flush=True)
                 except AssertionError as e:
                     reds.append(f"{how}: {e}")
                     print(f"      {how}: RED", flush=True)
@@ -1289,6 +1360,90 @@ def says_that_it_was_stopped(browser: Browser, m: Mallee) -> None:
     until("its agent ended with it", lambda: "And the plums" in m.words(pane))
 
 
+def reads_changes(browser: Browser, m: Mallee) -> None:
+    """An agent edited one file, and 44 more changed by its command: all are listed, the first 40 drawn, the others on asking.
+    (With no edit of its own the page offers no Changes.) It goes on changing files while one of them is read: what is new comes in, and the file that is read stays where it is. A read that fails says so, with the way to try
+    again, and keeps the list that was there; that there are no changes is said only where there are none."""
+    beds = [f"beds/bed-{n:02}.txt" for n in range(46)]
+    def git(*args: str) -> None: subprocess.run(["git", *args], cwd=m.repo, env=m.env, check=True, stdout=subprocess.DEVNULL)
+    def changes(bed: str, words: str) -> None:
+        with (m.repo / bed).open("a") as file: file.write("".join(f"{words} {n}\n" for n in range(8)))
+    def edits(bed: str, words: str) -> None:
+        """An edit of the agent's own: the file, and the turn that says so."""
+        changes(bed, words)
+        [told] = (m.home / ".claude/projects").glob(f"*/chat-{m.home.name}-{pane[1:]}.jsonl")
+        call = f"edit-{time.monotonic_ns()}"
+        turns: list[tuple[str, dict[str, object]]] = [("assistant", {"type": "tool_use", "id": call, "name": "Edit", "input": {"file_path": str(m.repo / bed), "old_string": "row 29", "new_string": f"row 29\n{words}"}}),
+            ("user", {"type": "tool_result", "tool_use_id": call, "content": "ok"})]
+        with told.open("a") as out:
+            for role, said in turns:
+                out.write(json.dumps({"type": role, "version": "2.1.355", "cwd": str(m.repo), "sessionId": told.stem, "message": {"role": role, "model": "opus", "content": [said]}}) + "\n")
+    (m.repo / "beds").mkdir()
+    for bed in beds: (m.repo / bed).write_text("".join(f"row {n}\n" for n in range(30)))
+    git("add", ".")
+    git("-c", "user.name=shop", "-c", "user.email=shop@example.com", "commit", "-qm", "beds")
+    pane = m.agent("Water the beds")
+    for bed in beds[1:45]: changes(bed, "Water the plums")
+    edits(beds[0], "Water the plums")
+    index = m.repo / ".git/index"
+    with between(m) as b, window(browser, b) as w:
+        # every word of the page, also one that stands there for a moment
+        w.page.context.add_init_script("""window.none = 0; new MutationObserver(() => { if (/No changes/.test(document.body?.innerText ?? "")) window.none++; }).observe(document, { subtree: true, childList: true, characterData: true });""")
+        w.page.reload()
+        w.open("Water the beds")
+        takes(w)
+        types(m, pane, "work")
+        w.page.get_by_role("link", name=re.compile("^Changes")).first.click()
+        files, cards = w.page.get_by_role("navigation", name="Changed files"), w.page.locator(".ch-card[id]")
+        expect(files).to_contain_text("45 files")
+        expect(files.get_by_role("listitem")).to_have_count(45)
+        expect(cards).to_have_count(40)
+        w.button("Show 5 more files").click()
+        expect(cards).to_have_count(45)
+        # one in the middle is read, as the agent changes one above it, one below it, and itself makes a new one
+        files.get_by_role("button", name=re.compile("bed-20")).click()
+        read = w.page.get_by_role("group", name=beds[20], exact=True)
+        w.wait(.5)
+        def top() -> float:
+            box = read.bounding_box()
+            assert box, "what is read is gone"
+            return box["y"]
+        stood, far, seen = top(), 0.0, 0
+        for n in range(5):
+            changes(beds[40], f"Pick the figs {n}")
+            if n == 2: changes(beds[45], "Sow the beans")
+            edits(beds[3], f"Pick the figs {n}")
+            end = time.monotonic() + 1.5
+            while time.monotonic() < end:
+                far = max(far, abs(top() - stood))
+                w.wait(.05)
+            seen += w.page.get_by_role("group", name=beds[3], exact=True).get_by_text(f"Pick the figs {n} 7", exact=True).count()
+        expect(files).to_contain_text("46 files")
+        expect(w.page.get_by_role("group", name=beds[3], exact=True)).to_contain_text("Pick the figs 4 7")
+        print(f"      what is read moved by {far:.0f} px at most, {seen} of 5 changes were there within 1.5 s", flush=True)
+        assert far <= 2, f"what is read moved by {far:.0f} px as the agent changed other files"
+        # git can't be read: with the list there it stays, and as the page is loaded now
+        kept = index.read_bytes()
+        index.write_bytes(b"broken")
+        edits(beds[3], "Pick the last figs")
+        expect(w.page.get_by_text("Could not refresh changes")).to_be_visible()
+        assert cards.count() >= 40, "the list that was there is gone"
+        assert w.page.evaluate("window.none") == 0, "it said that there are no changes"
+        w.page.reload()
+        expect(w.page.get_by_text("The changes can’t be read right now")).to_be_visible()
+        w.wait(1)
+        index.write_bytes(kept)
+        w.button("Try again").click()
+        expect(files).to_contain_text("46 files")
+        expect(w.page.get_by_role("group", name=beds[3], exact=True)).to_contain_text("Pick the last figs 7")
+        assert w.page.evaluate("window.none") == 0, "it said that there are no changes"
+        # and where there are none, it says so
+        git("checkout", "-q", "--", ".")
+        w.page.reload()
+        expect(w.page.get_by_text("No changes to show")).to_be_visible()
+        assert w.page.evaluate("window.none") > 0, "the watch for these words hears nothing"
+
+
 def types(m: Mallee, pane: str, words: str) -> None:
     phone_home.mux(m.home, "send-keys", "-t", pane, words, "Enter")
 
@@ -1317,9 +1472,9 @@ def started(m: Mallee) -> int:
 ALONE: tuple[Scene, ...] = (list_and_thread, by_keyboard, lost_and_back, long_thread, names, stands_still, cards, looks)
 CUTS = tuple(cuts(act) for act in ("send", "send as it is named", "send when done", "take back", "put back", "send again"))
 REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission,
-        a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, says_only_no_to_what_is_cut,
+        a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, says_only_no_to_what_is_cut,
         ends_a_word_without_sending, stops_by_its_button_alone, stops_once, waits_its_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
-        named_while_kept_is_on_its_way, typed_while_taking_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, begins_with_no_project, says_that_it_is_gone, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
+        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, begins_with_no_project, says_that_it_is_gone, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
 
 if __name__ == "__main__":
     main({s.__name__: s for s in ALONE} if sys.argv[1] == "sample" else {s.__name__: with_mallee(s) for s in REAL})

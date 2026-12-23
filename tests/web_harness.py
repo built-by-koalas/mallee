@@ -119,9 +119,13 @@ class Between(Server):
         self.m = m
         self.holds: Optional[Literal["answer", "request"]] = None
         self.held: list[socket.socket] = []
+        # what is held of each take-back, by its words and how many came before it. With their connections and answers
+        self.rule: Optional[Callable[[str, int], Optional[Literal["answer", "request"]]]] = None
+        self.ruled: list[tuple[Optional[Literal["answer", "request"]], socket.socket, bytes]] = []
         # each take-back that reached mallee, by its thread and number, and what mallee said
         self.arrived: list[tuple[str, int, str]] = []
-        self.drafts: list[str] = []   # the words of each draft that reached mallee
+        self.drafts: list[str] = []   # the words of each draft that came
+        self.saved: list[str] = []    # of these, those that weren't held before mallee had them
         self.says: list[str] = []     # and of each message
         # as the next message comes the line breaks, before mallee has it: at once, or without a word to either side
         self.breaks: Optional[Literal["cut", "silent"]] = None
@@ -138,6 +142,14 @@ class Between(Server):
         for page in self.held:
             with suppress(OSError): page.shutdown(socket.SHUT_RDWR)
         self.arrived, self.held, self.holds = [], [], what
+
+    def answers(self) -> None:
+        """The answers that `rule` held come now, late: each to the one who asked."""
+        for what, page, answer in self.ruled:
+            if what != "answer": continue
+            with suppress(OSError):   # (gone meanwhile)
+                page.sendall(answer)
+                page.shutdown(socket.SHUT_WR)
 
     def mend(self) -> None:
         self.broken = None
@@ -186,7 +198,10 @@ class Between(Server):
                 body, changed = re.subn(rb'("pid": ?)(\d)', lambda d: d[1] + (b"2" if d[2] == b"1" else b"1"), body)
                 if changed != 1: self.says.clear()   # (it names no agent: the scene hears that nothing was said)
             hold, self.holds = (self.holds, None) if back else (None, self.holds)
+            if back and self.rule: hold = self.rule(p["text"], len(self.ruled))
+            answer = b""
             if hold != "request":
+                if said.get("method") == "draft": self.saved.append(p["text"])
                 with socket.create_connection(("127.0.0.1", int(self.m.host.split(":")[1]))) as there:
                     there.sendall(head.replace(self.host.encode(), self.m.host.encode()) + b"\r\n\r\n" + body)
                     if back:
@@ -202,6 +217,7 @@ class Between(Server):
                             more = there.recv(65536)
                             if not more: break
                             page.sendall(more)
+            if back and self.rule: self.ruled.append((hold, page, answer))
             if hold:
                 self.held.append(page)
                 while page.recv(65536): pass   # until `hold` is called again: a browser can keep it longer than its tab
@@ -330,6 +346,19 @@ class Window:
         self.card.get_by_role("button", name="Send answer").click()
 
 
+def loads(page: Page, server: Server, url: str) -> None:
+    """WebKit has not loaded a page within 30 s now and then, nobody knows why: then what is known at that moment is told."""
+    try: page.goto(url)
+    except Error as e:
+        if "Timeout" not in str(e): raise
+        port, began = int(server.host.split(":")[1]), time.monotonic()
+        try: answer = f"{urllib.request.urlopen(f'http://{server.host}/', timeout=5).status} after {time.monotonic() - began:.2f} s"
+        except OSError as no: answer = repr(no)
+        lines = [line.split() for line in Path("/proc/net/tcp").read_text().splitlines()[1:]]
+        held = [line[3] for line in lines if line[2].endswith(f":{port:04X}")]   # (01: open, 08: the other end closed it)
+        raise AssertionError(f"{e}\nasked beside it, the server answers {answer}; connections to it, by state: { {state: held.count(state) for state in set(held)} }; the page: {page.url}, load {os.getloadavg()[0]:.0f}") from e
+
+
 @contextmanager
 def window(browser: Browser, server: Server, path: str = "/", size: tuple[int, int] = WIDE, theme: Theme = "dark", still: bool = False, beside: Optional[Window] = None, breaks: bool = False, visits: str = "data:") -> Iterator[Window]:
     """A new person's browser, at this address, or a second tab `beside` another. An error in the page, or a request to
@@ -338,7 +367,7 @@ def window(browser: Browser, server: Server, path: str = "/", size: tuple[int, i
         w = Window(beside.page.context.new_page(), server)   # (what goes wrong in it is told by the first)
         w.page.on("response", lambda r: w.asked.append(r) if r.url.endswith("/api/do") else None)
         try:
-            w.page.goto(f"http://{server.host}{path}")
+            loads(w.page, server, f"http://{server.host}{path}")
             yield w
         finally: w.page.close()
         return
@@ -361,7 +390,7 @@ def window(browser: Browser, server: Server, path: str = "/", size: tuple[int, i
     context.on("response", lambda r: came.append(f"{time.strftime('%X')} {urlsplit(r.url).path}, {'a' if r.request.headers.get('x-mallee-key') else 'no'} key: {r.status}")
                if r.url.endswith(("/api/enter", "/api/stream")) else None)
     try:
-        w.page.goto(server.url(path))
+        loads(w.page, server, server.url(path))
         yield w
         assert not w.wrong, "\n".join(w.wrong)
     except (AssertionError, Error) as e:

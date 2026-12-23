@@ -1389,6 +1389,8 @@ def too_early(root):
         went = keys.read_bytes()[before:]
         assert went in (b"1", b"12"), went
         assert not down or not swallowed or went == b"1", f"2, Down, and Enter at the next card sent an answer nobody chose: {went}"
+        # (red under load can be the picture alone: it shows the old card still, and the 2 is read once the next one is drawn, and
+        # chosen there. Play such a red alone before calling it a fault)
         assert down or not early or went == b"1", f"a 2 pressed before the next question stood was kept, and answered it: {went}"
         # (a kept 2 behind a swallowed Down would stand on 2 as well: only the words tell them apart)
         assert went == b"1" or stood == "next" or not down or told, f"the 2 was kept, or dropped without a word, and 2 was sent: {track}"
