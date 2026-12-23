@@ -16,15 +16,24 @@ pub(crate) struct Closed {
     pub cwd: String,
     /// its lead's conversation: a pane's number is another's after a restart
     pub lead: String,
-    model: String,
-    effort: String,
-    plan: bool,
+    pub model: String,
+    pub effort: String,
+    pub plan: bool,
     pub task: String,
     /// a task it was not told yet: said to the person, never sent
     pub pending: String,
-    worktree: String,
-    base: String,
-    branch: String,
+    /// koala's own: the project it was opened for
+    pub koala: String,
+    pub worktree: String,
+    pub base: String,
+    pub branch: String,
+}
+
+impl Closed {
+    /// By its name; koala, which has none on its pane, as koala.
+    pub(super) fn called(&self) -> &str {
+        if self.name.is_empty() && std::path::Path::new(&self.root) == session::config_file("agent") { "koala" } else { &self.name }
+    }
 }
 
 fn folder() -> PathBuf { session::config_file("closed-subs") }
@@ -47,8 +56,12 @@ pub(super) fn record(panes: &[mux::Pane], p: &mux::Pane, root: &str, conv: Strin
     // its own screen may have been put in plan since it started
     let started = tag(&p.id, "mode");
     let plan = started == "plan" || p.agent == "claude" && super::mode_again(&started, &mux::capture(&p.id)) == "plan";
+    // (koala's session goes by its home's path as mallee says it, not as the pane resolved it)
+    let home = session::config_file("agent").to_string_lossy().into_owned();
+    let root = if p.session == crate::tmux::session(&home) { home } else { root.into() };
     Closed {
-        name: if p.parent.is_empty() { String::new() } else { p.name.clone() }, agent: p.agent.clone(), conv, root: root.into(), cwd,
+        koala: tag(&p.id, "koala_project"),
+        name: if p.parent.is_empty() { String::new() } else { p.name.clone() }, agent: p.agent.clone(), conv, root, cwd,
         lead: panes.iter().find(|l| l.id == p.parent).map(|l| crate::koala::Target::of(l).conv).unwrap_or_default(),
         model: p.model.clone(), effort: p.effort.clone(), plan, task: p.task.clone(), pending: tag(&p.id, "pending"),
         worktree: tag(&p.id, "worktree"), base: tag(&p.id, "base"), branch: tag(&p.id, "branch"),
@@ -135,7 +148,8 @@ pub(crate) fn resume(key: Option<&str>, asker: Option<&str>, helpers: bool) -> R
 
 /// One of them, on its conversation, asking leave as before or more. Nothing is sent to it.
 pub(super) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
-    let called = if c.name.is_empty() { &c.agent } else { &c.name };
+    let called = c.called();
+    let called = if called.is_empty() { &c.agent } else { called };
     let not = |why: String| format!("{called} not resumed: {why}");
     if !std::path::Path::new(&c.cwd).is_dir() { return Err(not(format!("its folder {} is gone.", c.cwd))); }
     let conv = conversation(&c.agent, &c.conv, &c.cwd).ok_or_else(|| not("its conversation is gone.".into()))?;
@@ -149,11 +163,12 @@ pub(super) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
         let mode = if c.plan { "plan" } else { "ask" };
         let argv = agents::argv(conv.agent, &c.model, &c.effort, &readers::resume(&conv));
         let argv = agents::in_shown_mode(conv.agent, mode, "ask", &c.model, argv);
-        let argv = super::interactive_argv(argv, None, "", &c.cwd, "");
+        let mut argv = super::interactive_argv(argv, None, "", &c.cwd, "");
+        if !c.koala.is_empty() { argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", c.koala)]); }
         let parent = (!c.name.is_empty()).then(|| (lead.map_or("-", |l| &l.id), c.name.as_str()));
         let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, parent, who)?;
         mux::starts_up(&pane);
-        for (k, v) in [("conv", &c.conv), ("task", &c.task), ("model", &c.model), ("effort", &c.effort), ("worktree", &c.worktree), ("base", &c.base), ("branch", &c.branch)] {
+        for (k, v) in [("conv", &c.conv), ("task", &c.task), ("model", &c.model), ("effort", &c.effort), ("worktree", &c.worktree), ("base", &c.base), ("branch", &c.branch), ("koala_project", &c.koala)] {
             if !v.is_empty() { mux::tag(&pane, k, v); }
         }
         mux::tag(&pane, "mode", mode);
