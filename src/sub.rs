@@ -1739,7 +1739,7 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
 /// to a plan. A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
 /// ponytail: it stops mistakes and shortcuts, not an agent that sets out to get around it (docs/commands.md, Factory).
 pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: &asks::Reply) -> Result<(), String> {
-    if of_a_run(p) { return Err("An agent of a factory run asks this. Only the person can answer it, in mallee: open the Inbox. Nothing was sent.".into()); }
+    if of_a_run(p)? { return Err("An agent of a factory run asks this. Only the person can answer it, in mallee: open the Inbox. Nothing was sent.".into()); }
     if !asks_for_plan(p, a, request) { return Ok(()); }
     let no = match reply {
         asks::Reply::Choices(ns) => !ns.is_empty() && ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o) || o.starts_with("Tell Claude what to change"))),
@@ -1753,17 +1753,26 @@ pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: 
 
 /// Whether it works for a factory run, by its mark, the run's own record, or whoever started it: an agent can take a mark
 /// off its pane. One sign is enough.
-fn of_a_run(p: &mux::Pane) -> bool {
+fn of_a_run(p: &mux::Pane) -> Result<bool, String> {
     let panes = mux::all_panes();
     let mut at = Some(p);
     for _ in 0..8 {
         let Some(p) = at else { break };
-        let recorded = || [&p.worktree, &p.cwd].iter().filter(|d| !d.is_empty())
-            .any(|d| crate::factory::runs(std::path::Path::new(d.as_str())).is_ok_and(|all| all.iter().any(|r| crate::factory::names(r, &p.id))));
-        if !p.factory.is_empty() || recorded() { return true; }
+        if !p.factory.is_empty() { return Ok(true); }
+        for dir in [&p.worktree, &p.cwd].into_iter().filter(|d| !d.is_empty()) {
+            let named = crate::factory::has_agent(std::path::Path::new(dir), &p.id)
+                .map_err(|e| format!("A factory run here can't be read, so it isn't known whether this agent works for it: {e}. Answer it in mallee. Nothing was sent."))?;
+            if named { return Ok(true); }
+        }
         at = panes.iter().find(|q| !p.parent.is_empty() && q.id == p.parent);
     }
-    false
+    Ok(false)
+}
+
+/// Whether an agent runs this process, or a factory run: what it sends is a command's, whichever way it takes.
+pub(crate) fn by_an_agent() -> bool {
+    let pane = me();
+    mux::factory_run().is_some() || !pane.is_empty() && mux::all_panes().iter().any(|p| p.id == pane && !p.agent.is_empty())
 }
 
 fn asks_for_plan(p: &mux::Pane, a: &Asks, request: Option<&str>) -> bool {

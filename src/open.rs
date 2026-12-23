@@ -675,6 +675,7 @@ impl Home {
         if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
         let refused = |e: String| if e == CHANGED { Refusal::PlanChanged } else { e.into() };
+        if method == "plan-start" && crate::sub::by_an_agent() { return Err("Only the person can start a plan. Nothing was sent.".into()); }
         let reply = if method == "plan-start" { plan.may_start(&text).map_err(refused)?; Reply::Start } else {
             let line = p["line"].as_str().filter(|l| !l.trim().is_empty() && text.lines().any(|t| t == *l)).ok_or("Choose a line of the plan.")?;
             Reply::Comment { line: quote_line(line), words: crate::start::words(p)? }

@@ -301,6 +301,9 @@ fn only_the_persons_page_answers_a_run() {
             let name = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display().to_string();
             for _ in text.matches("factory::answer(").chain(text.matches("run::answer(")) { found.push(name.clone()); }
             // (nor under another name)
+            for list in text.split("factory::{").skip(1) {
+                assert!(!list.split('}').next().unwrap().split(',').any(|w| w.trim().split(' ').next() == Some("answer")), "{name}");
+            }
             assert!(!text.contains("factory::answer as") && !text.contains("factory::answer;") && !text.contains("factory::*"), "{name}");
         }
     }
@@ -345,6 +348,7 @@ fn no_command_answers_a_run_and_its_page_does() {
     shows("Open the run");
     press("Enter");
     assert!(shows("What is asked").contains("Plan v1"));
+    shows("The plan, in the agent's words");
     looks();
     press("Enter");
     shows("Choose an answer first");
@@ -531,7 +535,7 @@ fn a_blocker_sends_it_back_and_a_wontfix_does_not_clear_it() {
     let filed = std::fs::read_to_string(lab.dir.join("filed")).unwrap();
     assert_eq!((step(&run, "review")["attempts"][0]["evidence"][0]["blockers"].as_u64(), lab.launched("fix")), (Some(1), 2), "{filed}");
     assert_eq!(last(&run, "review")["evidence"][0]["findings"], 0, "a review of the new commit starts with nothing in it");
-    assert!(run["ask"]["question"].as_str().unwrap().contains("Not checked"), "the person confirms it is fixed");
+    assert!(run["ask"]["pieces"].to_string().contains("Not checked"), "the person confirms it is fixed");
 }
 
 #[test]
@@ -851,7 +855,7 @@ fn each_review_is_a_new_pass_and_a_warning_needs_a_reason() {
     let review = &last(&run, "review")["evidence"][0];
     assert_eq!((asks(&run), &review["commit"]), (("accept", "approve"), &run["head"]));
     assert_eq!((review["findings"].as_u64(), review["blockers"].as_u64(), review["warnings"].as_u64()), (Some(1), Some(0), Some(1)), "the same commit, a pass of its own");
-    assert!(run["ask"]["question"].as_str().unwrap().contains("Not checked"), "what the first found is not lost");
+    assert!(run["ask"]["pieces"].to_string().contains("Not checked"), "what the first found is not lost");
     assert!(lab.not_taken(&run, "approve", "").contains("Say why"));
     lab.answer(&run, "approve", "A later change renames it");
     let run = lab.until(&id, "end", |r| r["state"]["kind"] == "finished");

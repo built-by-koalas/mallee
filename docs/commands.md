@@ -70,6 +70,8 @@ What a run asks, only you answer, in Mallee in the terminal: **Ctrl+L** opens th
 
 **What Mallee can't make sure.** An agent runs as you, on your computer. Mallee refuses an answer that comes from a command, and that stops mistakes and shortcuts. It doesn't stop an agent that sets out to get around it. Such an agent can press keys in Mallee's own terminal through tmux, ask Mallee for a browser address, change the files a run is kept in, or do without Mallee and merge by itself.
 
+Mallee knows a plan's own question from claude, codex and grok. If opencode, agy or pi asks whether to start on a plan, Mallee takes it for any other question, and the agent that started it can answer. `mallee connect` and `mallee serve` started by an agent give only the answers a command may give; a browser address that an agent asked for is not held back.
+
 If that must not happen, the lock has to be somewhere the agent can't reach. Run agents as another user or on another machine, or protect the branch where it is hosted, with an approval whose login isn't on this computer.
 
 ## Conversations

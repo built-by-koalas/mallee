@@ -175,6 +175,7 @@ fn print_run(r: &Run) {
     if let Some(a) = &r.ask {
         println!("\n{}\n{}\n{}", a.title, a.question, a.why);
         if !a.bound.is_empty() { println!("About {}", a.bound.join(", ")); }
+        for p in &a.pieces { println!("\n{}:\n{}\n", p.what.title(), p.text); }
         if let Some(diff) = &a.diff { println!("\n{diff}\n"); }
         for o in &a.options {
             println!("  {}. {}{}{}", o.label, o.consequence, if o.needs_reason { " (needs a reason)" } else { "" }, if Some(o.pick) == a.recommend { " (recommended)" } else { "" });

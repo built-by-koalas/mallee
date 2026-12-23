@@ -1283,6 +1283,12 @@ mod tests {
         // an agent of a factory run: no command answers it, also not another machine's
         mux::tag(id, "factory", "0a1b2c3d");
         assert!(answer(now["prompt"].as_str().unwrap()).unwrap_err().contains("Only the person"));
+        // the phone's way, taken by an agent, is a command too
+        let phone = || crate::serve::inbox_answer(&repo, &json!({"worktree": "shop", "pane": id, "prompt": now["prompt"], "n": 1}));
+        // SAFETY: this process runs this test alone.
+        unsafe { std::env::set_var(mux::FACTORY, "0a1b2c3d"); }
+        assert!(phone().unwrap_err().contains("Only the person"));
+        unsafe { std::env::remove_var(mux::FACTORY); }
         assert_eq!(typed(), "xxx");
         mux::tag(id, "factory", "");
         answer(now["prompt"].as_str().unwrap()).unwrap();
