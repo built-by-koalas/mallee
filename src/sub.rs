@@ -378,7 +378,11 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
             if !v.is_empty() { mux::tag(new, k, v); }
         }
         mux::tag(new, "since", &now().to_string());
-        mux::tag(new, "sent", &now().to_string());
+        // (started again it was told nothing: what the old one had reported is not news once more)
+        // ponytail: an answer being typed to the lead in this very moment is marked on the old one only, and told once more
+        if conv.is_some() {
+            for key in ["sent", "reported"] { let had = tag(old, key); if !had.is_empty() { mux::tag(new, key, &had); } }
+        } else { mux::tag(new, "sent", &now().to_string()); }
         // (for `both_listed`)
         mux::tag(old, "parent_was", &p.parent);
         // Only one pane should answer to the name, even while the two overlap.
@@ -513,8 +517,8 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             remember_board(&p.id, root);
             drop(claim);
             assign(p, &t.what)?;
-            tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
-            println!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name);
+            let kept = tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
+            println!("{}", kept.unwrap_or_else(|| format!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name)));
         }
         "take" => {
             let me = me();
@@ -579,66 +583,6 @@ pub fn stop_turn(p: &mux::Pane) -> Result<(), String> {
     drop(input);
     if live.agent == "claude" { crate::acts::rests_after_stop(live); }
     Ok(())
-}
-
-/// Stops the turn of an agent at the question shown, for one that can't be answered where it is shown. Ok only once it
-/// rests: opencode's no can ask for a reason first, and another request can come next.
-// ponytail: that ⌃C is no yes at agy's and grok's own boxes was not tried.
-pub fn stop_asking(p: &mux::Pane, shown: &Question) -> Result<(), String> {
-    crate::acts::hold(&p.id);
-    let input = mux::queued_input(&p.id)?;
-    let panes = mux::all_panes();
-    let live = p.current(&panes)?;
-    let same = |q: &Question| if shown.verified() { shown.same(q) } else { q.request == shown.request && asks::same_content(&shown.asks, &q.asks) };
-    observe(live).1.filter(same).ok_or("The question changed or closed. Nothing was stopped.")?;
-    if !live.stream.is_empty() { return interrupt(live); }
-    crate::acts::stopping(&live.id, || mux::keys(&live.id, crate::slash::stop_keys_asking(&live.agent)))?;
-    drop(input);
-    let (began, mut rests, mut last) = (Instant::now(), None::<Instant>, String::new());
-    while began.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(100));
-        let Ok(panes) = mux::try_all_panes() else { continue };
-        let now = match p.current(&panes) {
-            Ok(now) => now,
-            Err(_) if !mux::alive(&p.id) => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        let screen = mux::capture(&p.id);
-        // by its screen: claude and codex say nothing to their hooks when a turn is stopped
-        let looks = screen_state(now, "", &screen, &crate::detail_of(&p.agent, &screen));
-        if looks != State::Idle || screen.trim().is_empty() || asking(&p.id, &p.agent, &screen).is_some() || wants_reason(&p.agent, &screen) {
-            rests = None;
-            continue;
-        }
-        let hook = State::word(&now.state);
-        let stale = matches!(hook, Some(State::Waiting | State::Working));
-        let says_so = hook.is_some() && !stale || match p.agent.as_str() {
-            "codex" => crate::session::codex_status(&screen).1,
-            "claude" => crate::session::claude_interrupted(&screen),
-            _ => false,
-        };
-        // not every sign of work is known: unless it says that it stopped, its screen must stand still too
-        let still = without_status(&p.agent, &screen);
-        if !says_so && still != last { rests = None; }
-        last = still;
-        let wait = Duration::from_millis(if says_so { 500 } else { 2000 });
-        if rests.get_or_insert_with(Instant::now).elapsed() < wait { continue; }
-        // else it would be taken to ask, or to work, for good; not over what a message typed meanwhile made it say
-        if stale && tag(&p.id, "state") == now.state { mux::tag(&p.id, "state", "done"); }
-        return Ok(());
-    }
-    Err(format!("{} hasn't stopped yet. It may be asking something else.", p.agent))
-}
-
-/// A screen without what stands under claude's message box: a clock in the person's own status line there never stands still.
-fn without_status(agent: &str, screen: &str) -> String {
-    let lines: Vec<&str> = screen.lines().collect();
-    // (between two rules, and marked: another rule on its screen is no box's)
-    let marked = |r: &std::ops::Range<usize>| r.start > 0 && lines[r.clone()].iter().find(|l| !l.trim().is_empty()).is_some_and(|l| l.starts_with('❯'));
-    match tmux::editor("claude", &lines).filter(|r| agent == "claude" && marked(r)) {
-        Some(r) => lines[..r.end].join("\n"),
-        None => screen.to_owned(),
-    }
 }
 
 /// opencode's page after a no to one of its own subagents' requests, where nothing is refused until it is sent; or a
@@ -720,9 +664,6 @@ pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String>
     may_end(live)?;
     for s in subs.iter().rev() { end_agent(s).map_err(|e| format!("{}: {e}", if s.name.is_empty() { &s.agent } else { &s.name }))?; }
     end_agent(live)?;
-    // each asks its machine, which can take seconds: not on the caller's time
-    let ended: Vec<_> = subs.iter().copied().chain([live]).cloned().collect();
-    std::thread::spawn(move || ended.iter().for_each(forget));
     Ok(Stopped::All)
 }
 
@@ -762,7 +703,7 @@ fn keep(pane: &str, task: &str) -> Result<(), String> {
 /// machine offline or an agent not up yet keeps it; by one mallee at a time, so it is told once. That it is being given
 /// is noted first: a mallee killed at it may have typed it, and then nobody types it again unseen. Typed and surely not
 /// sent (`typed`: a question came before the Enter), it is kept too, and only that Enter is given, never the words again.
-fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
+pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
     if tag(&p.id, "pending") != task { return Ok(()); }
     // one still coming up shows no question either: a claude or pi has to show its prompt
@@ -818,20 +759,43 @@ pub fn maybe_sent(e: &str) -> bool {
     e.contains(crate::remote::machine::MAYBE_SENT)
 }
 
-/// Told now, or held for when its machine is back.
-fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
+/// Told now, or held for when its machine is back. After the task before it, never while that one is being given: that one is
+/// settled whole (`give_held`), and what was joined to it meanwhile would go with it, though its lead was told it is kept.
+/// What to say of one that is kept: no failure, or its lead would give it again.
+pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, String> {
     // (not held: nobody looks for the end of its limit)
     crate::acts::may_ask(p)?;
-    tell(p, task).map_err(|e| {
-        if maybe_sent(&e) { return e; }
-        // its first task stands in its box: joined to that, neither would be known there again
-        if !tag(&p.id, "typed").is_empty() { return e; }
-        let held = tag(&p.id, "pending");
+    // one that doesn't come up loses all that is kept for it, mostly with its pane (`start`): nothing is joined there before that is known
+    mux::wait_started(&p.id, || false)?;
+    let unsettled = || format!("Not sent and not kept: it isn't clear yet whether {0} has the task before this one. Look there (mallee sub read {0}), then give this one again.", p.name);
+    let began = Instant::now();
+    // (who gives one looks at its box for some 5 seconds before its Enter, and as long after it)
+    let _giving = loop {
+        if let Some(lock) = mux::pane_lock(&p.id, "held")? { break lock; }
+        if began.elapsed() > Duration::from_secs(20) { return Err(unsettled()); }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // read anew: its hook can have named its conversation while it was waited for. One that ended is given nothing any more,
+    // though its pane can stand there still
+    let there = || mux::try_all_panes()?.into_iter().find(|now| (&now.id, now.pid, &now.agent) == (&p.id, p.pid, &p.agent) && now.alive.unwrap_or_else(|| mux::alive(&now.id)))
+        .ok_or_else(|| format!("Not sent and not kept: {} isn't running any more.", p.name));
+    let p = &there()?;
+    // (tmux not answering is no empty label: the task before it would be written over)
+    let held = mux::try_tagged(&p.id, "pending")?;
+    if !held.is_empty() {
+        // it stands in its box, or a mallee was killed at it: joined to that, neither would be known there again
+        if ["typed", "giving"].iter().any(|k| !tag(&p.id, k).is_empty()) { return Err(unsettled()); }
+        keep(&p.id, &format!("{held}\n\n{task}"))?;
+        return Ok(Some(format!("Kept, not sent yet: {} gets the task before this one first, then this one. Don't give it again.", p.name)));
+    }
+    tell(p, task).map(|()| None).or_else(|e| {
+        if maybe_sent(&e) { return Err(e); }
+        there()?;
         // left by a mallee killed once that task was settled: not of this one
-        if held.is_empty() { mux::untag(&p.id, "giving"); }
-        match keep(&p.id, &if held.is_empty() { task.to_string() } else { format!("{held}\n\n{task}") }) {
-            Ok(()) => format!("{e} {} is given it once it can be.", p.name),
-            Err(lost) => format!("{e} {lost}"),
+        mux::untag(&p.id, "giving");
+        match keep(&p.id, task) {
+            Ok(()) => Ok(Some(format!("Kept, not sent yet: {} is given it once it can be. Don't give it again.", p.name))),
+            Err(lost) => Err(format!("{e} {lost}")),
         }
     })
 }
@@ -920,21 +884,6 @@ fn said_there(p: &mux::Pane, line: &str) -> Option<String> {
     use crate::remote::machine as hosts;
     let m = hosts::Machine { name: p.machine.clone(), ssh: p.ssh.clone(), ..Default::default() };
     hosts::request(&m, line).ok()?.lines().find_map(|l| l.strip_prefix("mallee-own ")).map(String::from)
-}
-
-/// Takes off this disk what a sub on another machine was sent, once it was ended: its page in the desktop had no other
-/// copy. Only where it is certain that it ended: its terminal is gone here, and its machine says that its process is.
-// (A ps that says nothing of a process that is there says nothing at all.)
-// ponytail: an agent with no process noted there (opencode, agy, grok, headless), and one whose machine is away, leave theirs
-fn forget(p: &mux::Pane) {
-    if p.machine.is_empty() || p.own.is_empty() || crate::drafts::Unsent::read("", &crate::drafts::Unsent::elsewhere(p)) == Default::default() { return; }
-    if !mux::try_all_panes().is_ok_and(|all| all.iter().all(|now| now.id != p.id)) { return; }
-    let line = format!(r#"{}
-n=0; while runs && [ $n -lt 50 ]; do sleep .1; n=$((n + 1)); done
-if runs || {{ kill -0 "$p" 2>/dev/null && [ -z "$(ps -o stat= -p "$p")" ]; }}; then echo "mallee-own running"; else echo "mallee-own ended"; fi"#, process(p));
-    if said_there(p, &line).as_deref() == Some("ended") && let Err(e) = crate::drafts::Unsent::forget(p) {
-        crate::session::log(format!("what {} was sent stays on this disk: {e}", p.name));
-    }
 }
 
 /// Says the session a sub was in last on its machine, its agent there ended where it still runs: only once a session is
@@ -1622,9 +1571,7 @@ pub fn end(root: &str, p: &mux::Pane) -> Result<String, String> {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
     end_agent(p).map_err(|e| format!("Not stopped: {} {e}", if p.name.is_empty() { &p.agent } else { &p.name }))?;
-    let stopped = format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine));
-    forget(p);
-    Ok(stopped)
+    Ok(format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine)))
 }
 
 /// What git says in a folder, trimmed; "" when it fails.
@@ -1818,7 +1765,7 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
             return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
         give_held(p, &pending).map_err(|e| after_answer(asks::taken(&p.id), ANSWER_WENT, "Its task was not sent yet.", e))?;
-        return Ok(format!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name));
+        return Ok(format!("{} {} answered{}; mallee sub wait {}", p.name, p.agent, if tag(&p.id, "pending").is_empty() { ", and given its task" } else { "" }, p.name));
     }
     // (whether it has its task is as unsure as before)
     let unsure = tag(&p.id, "reported") == format!("{}:unsure", tag(&p.id, "sent"));
@@ -2562,8 +2509,10 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
             let w = watches.entry(p.id.clone()).or_default();
             // Delayed command hints must follow this pane even if its name is reused.
             let id = id_of(&p.id);
+            // (one of two after a switch that was cut off was told nothing: its last words are the old one's. Asked of the switch:
+            // the label alone can outlast it)
             if let Some((key, words)) = w.step(&root, p, &id)
-                && tag(&p.id, "reported") != key
+                && tag(&p.id, "reported") != key && crate::switching::made_for(&p.id).is_ok_and(|of| of.is_none())
             {
                 on(p.id.clone(), key, format!("[{id}] {words}"));
             }
@@ -2663,9 +2612,6 @@ mod tests {
     fn opencodes_page_for_a_reason_is_not_a_stopped_turn() {
         let page = "  ┃  △ Reject permission\n  ┃\n  ┃  Tell OpenCode what to do differently\n";
         assert!(wants_reason("opencode", page) && !wants_reason("codex", page) && !wants_reason("opencode", "Reject permission"));
-        assert_eq!(crate::slash::stop_keys_asking("opencode"), ["Escape"], "a second one goes back to the request");
-        assert_eq!(crate::slash::stop_keys_asking("codex"), ["Escape"]);
-        assert_eq!((crate::slash::stop_keys_asking("claude"), crate::slash::stop_keys("claude")), (["Escape"].as_slice(), ["C-c"].as_slice()));
     }
 
     #[test]

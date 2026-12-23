@@ -115,6 +115,7 @@ def long_question(browser: Browser) -> None:
                 w.until("the browser's Yes never left", lambda: held)
                 # (a command it can't show whole gets a no there, and no yes)
                 g.t.expect("Don't run it")
+                time.sleep(1)
                 g.t.keys("Down")
                 time.sleep(.5)
                 g.t.keys("Enter")
@@ -198,6 +199,7 @@ def held_words_end(browser: Browser) -> None:
                 w.pick("Integration")
                 w.wait(1)
                 before = g.keys()
+                time.sleep(1)
                 g.t.keys("1")
                 w.wait(.5)
                 g.t.keys("Enter")
@@ -606,7 +608,7 @@ while True:
         if now.startswith("/edit ") and agent == "codex":   # an earlier message said anew: the same thread in a new file, and the old one is closed
             log, now = log.with_name(f"rollout-2026-12-23T00-00-01-{cid}_{cid}1.jsonl"), now[6:]
         shown = [*(row for row in shown if "Welcome" not in row), {"claude": "❯ ", "codex": "› ", "agy": "> ", "grok": "  ❯ ", "pi": " ", "opencode": "  ┃  "}[agent] + now]
-        says("user", now)
+        says("user", now.replace("\r", "\n"))   # (a paste comes with carriage returns; claude's own file has line breaks)
         tell(session=cid, state="busy")
         asking = "ask" in now and agent in QUESTION
         if asking:
@@ -1204,9 +1206,10 @@ def answered_soon(browser: Browser, m: Mallee, agent: str, where: str) -> None:
         t.expect("asks you")
         time.sleep(1)
         label_comes(m, agent)
-        for again in (False, True):
-            if again: t.keys("1"); time.sleep(1)   # (it wants a fresh choice then)
-            if not pressed(m): t.keys("Enter")
+        for _ in range(2):
+            t.keys("1")
+            time.sleep(1)
+            if not pressed(m): t.keys("Enter")   # (Enter alone is no answer; for some the number is one)
             time.sleep(4)
             if pressed(m): break
             heard.append(" ".join(t.tmux("capture-pane", "-pt", t.target).split())[-400:])
@@ -1380,6 +1383,8 @@ def old_answer(browser: Browser, m: Mallee, agent: str, where: str) -> None:
             raise NotHere("known and accepted: a codex without hooks, on a tmux that doesn't count redraws; see LATER")
         t.expect("asks you")
         time.sleep(5)
+        t.keys("Down")   # (chosen before: Enter alone would send nothing anyway)
+        time.sleep(1)
         with frozen(t):
             t.keys("Enter")
             time.sleep(1)

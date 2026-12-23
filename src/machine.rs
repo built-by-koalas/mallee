@@ -115,13 +115,6 @@ pub(crate) fn known(machine: &str, ssh: &str) -> Result<(), Offline> {
     Err(off)
 }
 
-/// As `known`, for a page open on it: one that answered is looked at again too, 15 s after it last did.
-pub(crate) fn watched(machine: &str, ssh: &str) -> Result<(), Offline> {
-    let f = found(ssh);
-    look_again(ssh, f.seen.max(f.lost).unwrap_or(0) / 1000, Duration::from_secs(15));
-    offline(machine, ssh).map_or(Ok(()), Err)
-}
-
 /// Looks at a machine in the background when the last look (seconds since 1970) is `after` ago.
 fn look_again(ssh: &str, last: u64, after: Duration) {
     static LOOKED: std::sync::Mutex<BTreeMap<String, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());

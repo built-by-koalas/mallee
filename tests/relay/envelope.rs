@@ -293,3 +293,16 @@ fn locked_store_and_malformed_post_or_checkpoint_commands_fail_closed() {
     assert!(locked_session.post(s.ada.root(), "lab/l", &b"nope"[..]).is_err());
     assert!(locked_session.checkpoint(s.ada.root(), "lab/l").is_err());
 }
+
+#[test]
+fn an_old_clients_post_without_an_epoch_or_in_plain_text_is_refused() {
+    let s = Server::new();
+    for old in [
+        json!({"op":"append","log":"lab/l","id":"a","body":"AA=="}),
+        json!({"op":"append","log":"lab/l","id":"b","body":STANDARD.encode("plain"),"epoch":1}),
+    ] {
+        assert_eq!(s.serve(&format!("{old}\n")), [json!({"op":"invalid"})]);
+    }
+    let events: i64 = s.db().query_row("SELECT count(*) FROM thread_events", [], |r| r.get(0)).unwrap();
+    assert_eq!(events, 0);
+}

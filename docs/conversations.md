@@ -40,8 +40,8 @@ A model at its limit can't be chosen in the panel until the limit is over.
 
 When an agent asks something, the question appears in the conversation with its choices.
 
-- **↑** **↓** and **Enter** pick a choice; a number picks it directly. Where you can also type your own answer, the number marks the choice and **Enter** sends it; type on ("10 minutes") and it is your answer.
-- On a checklist, **Space** ticks options and **Enter** continues. **Backspace** resets them.
+- A new question comes with nothing chosen, and **Enter** alone doesn't answer it. **↑** **↓** choose, then **Enter** sends. A click answers at once, and so does a number, but only when the question has stood there for a moment. Where you can also type your own answer, the number marks the choice and **Enter** sends it; type on ("10 minutes") and it is your answer.
+- On a checklist, **Space** ticks options, then **Enter** continues. At least one has to be ticked. **Backspace** resets them.
 - To write your own answer, pick the write-in field and type.
 - Codex questions that offer **Add note**: highlight a choice, press **Tab**, type the note, **Enter**.
 
@@ -49,7 +49,7 @@ When an agent asks something, the question appears in the conversation with its 
 
 **Ctrl+L** opens the **Inbox**: every question waiting on you, across your projects and machines. The first one is shown in full and the others below it.
 
-- **↑** **↓** or a number picks an answer, and **Enter** sends it. **Space** ticks options on a checklist.
+- Nothing is chosen for you. **↑** **↓** or a number picks an answer, and **Enter** sends it. **Space** ticks options on a checklist.
 - To write your own answer, pick the row for it and type, where the question takes one. What you began is kept if you leave.
 - **PgDn** shows the rest of a long question. You can't say yes to one before you have seen all of it.
 - **Ctrl+L** again goes to the next question, **o** opens the thread and **Esc** goes back.

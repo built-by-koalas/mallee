@@ -51,7 +51,7 @@ pub fn from_branches(repo: &Repo, source: &Path) -> Result<(Vec<String>, Option<
     Ok((from, current_i))
 }
 
-/// Everything the TUI's new-worktree card and the desktop worktree sheet need for a checkout.
+/// Everything the new-worktree card needs for a checkout.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewWorktreeContext {
     pub root: String,

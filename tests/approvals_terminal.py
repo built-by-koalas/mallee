@@ -202,6 +202,7 @@ def left(screen: str) -> int:
 
 
 REFUSED = "shows the rest"
+STANDS = 1  # s. No choice counts at a question that came less than 0.7 s ago
 
 
 def card(root: Path) -> None:
@@ -216,15 +217,19 @@ def card(root: Path) -> None:
     t.expect("1  Yes")
     t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "24")
     sees(t, "'echo' and 'rm -rf ~' are not on two rows", lambda s: len(s.splitlines()) <= 24 and "1  Yes" in s and two_rows(s))
+    time.sleep(STANDS)
     t.keys("2")
     sent += b"2"
     agent.gets(sent)
     print("PASS  two lines of a command stand on two rows of the card")
 
-    ways: dict[str, Callable[[], None]] = {"digit": lambda: t.keys("1"), "click": lambda: click(t, "1  Yes"), "enter": lambda: t.keys("Enter")}
+    ways: dict[str, Callable[[], None]] = {"digit": lambda: t.keys("1"), "click": lambda: click(t, "1  Yes"), "enter": lambda: t.keys("Up", "Enter")}
+    # (Enter alone is no choice, wherever the agent's own mark stands: an arrow makes it)
 
     def cut(name: str) -> int:
-        return left(sees(t, f"the 30 lines of {name} are not cut", lambda s: f"echo {name} 01" in s and "1  Yes" in s and left(s)))
+        lines = left(sees(t, f"the 30 lines of {name} are not cut", lambda s: f"echo {name} 01" in s and "1  Yes" in s and left(s)))
+        time.sleep(STANDS)
+        return lines
 
     def refuses(way: Callable[[], None]) -> None:
         way()
@@ -251,7 +256,7 @@ def card(root: Path) -> None:
         take()
         sent += b"1"
         agent.gets(sent)
-    print("PASS  a digit, a click on Yes and Enter send nothing until the last of 30 lines was shown, then one key")
+    print("PASS  a digit, a click on Yes, and an arrow and Enter send nothing until the last of 30 lines was shown, then one key")
 
     agent.ask(long("again"))
     read("again", list(ways.values()))
@@ -276,6 +281,7 @@ def card(root: Path) -> None:
     # what came after the Esc, if anything did, stands before this
     agent.ask("echo last")
     t.expect("echo last")
+    time.sleep(STANDS)
     t.keys("2")
     agent.gets(sent + b"2")
     print("PASS  No and Esc go at once, with the lines unread")
@@ -293,6 +299,7 @@ def card(root: Path) -> None:
             t.keys("Enter")
             t.expect("Choose an answer first")
         assert agent.got() == sent, (agent.got(), sent)
+        time.sleep(STANDS)
         t.keys("1")
         sent += b"1"
         agent.gets(sent)
@@ -301,6 +308,7 @@ def card(root: Path) -> None:
     for name, slow, n in (("slow", "1", "1"), ("slower than mallee waits", "3", "2"), ("at once", "0", "1")):
         agent.ask(f"echo {name}")
         t.expect(f"echo {name}")
+        time.sleep(STANDS)
         (agent.box / "slow").write_text(slow)
         (agent.box / "then").write_text(agent.draw(f"echo {name}", "cancel"))
         agent.asked += 1
@@ -340,11 +348,13 @@ def codex_refused(root: Path) -> None:
     agent.gets(b"\x1b")
     agent.ask("echo refused-by-key")
     t.expect("echo refused-by-key")
+    time.sleep(STANDS)
     t.keys("Down", "Enter")
     agent.gets(b"\x1b\x1b")
     # a plain question (no approval) follows: any late key from above would stand before b"2"
     agent.ask_raw(codex_question())
     t.expect("Which colour?")
+    time.sleep(STANDS)
     t.keys("2")
     agent.gets(b"\x1b\x1b2")
     print("PASS  a codex approval sends nothing on a digit, and Escape alone for its no; a plain question takes 2")
@@ -521,6 +531,7 @@ def inbox(root: Path) -> None:
     digit, sent = (lambda: t.keys("1", "Enter")), (lambda: click(t, "Send answer"))
     # another question in the row that is drawn; the first one in the same words
     for n, way in ((1, digit), (2, digit), (3, sent)):
+        time.sleep(STANDS)
         if way is sent:
             click(t, "1  Yes")
             t.expect("Send answer")
@@ -534,21 +545,20 @@ def inbox(root: Path) -> None:
 
     # the keys right behind ⌃L are never for the question it left
     with frozen(t): t.keys("C-l", "1", "Enter")
-    # it may draw the other before it reads the digit: then that one was answered, as it stood on the screen
-    sees(t, "⌃L never went on", lambda s: other.got() or f"echo {other.name}-1" in s)
-    time.sleep(1)
-    assert first.got() == b"", first.got()
-    if not other.got():
-        t.expect(f"echo {other.name}-1")
-        t.keys("1")
-        t.expect("Send answer")
-        t.keys("Enter")
+    # nor for the other, which had only just come
+    t.expect(f"echo {other.name}-1")
+    time.sleep(STANDS)
+    nothing_sent()
+    t.keys("1")
+    t.expect("Send answer")
+    t.keys("Enter")
     other.gets(b"1")
     assert first.got() == b"", first.got()
-    print("PASS  a digit pressed together with ⌃L never answers the question left")
+    print("PASS  a digit pressed together with ⌃L answers neither the question left nor the next")
     # and nothing is chosen in the one that comes next (nor sent there, before it is known that this one went)
     t.expect("Sent to claude")
     t.expect(f"echo {first.name}-3", absent="Send answer")
+    time.sleep(STANDS)
     click(t, "1  Yes")
     t.expect("Send answer")
     sent()
@@ -567,6 +577,7 @@ def inbox(root: Path) -> None:
         first.asked += 1
         t.keys("C-l")
         t.expect("1  Yes", absent="is gone, ")
+        time.sleep(STANDS)
         t.keys(n)
         t.expect("Send answer")
         end = time.monotonic() + 6
@@ -586,6 +597,7 @@ def confirm(root: Path) -> None:
         assert (first.got(), other.got()) == (b"", b""), (first.got(), other.got())
 
     def chosen() -> None:
+        time.sleep(STANDS)
         # the digit itself clears what was said
         t.keys("1")
         t.expect("F4 Send answer", absent="changed")
@@ -616,6 +628,7 @@ def confirm(root: Path) -> None:
     first.gets(b"1")
     t.expect("Sent to claude")
     t.expect(f"echo {other.name}-1", absent="Send answer")
+    time.sleep(STANDS)
     t.keys("2")
     t.expect("F4 Send answer")
     click(t, "Send answer")

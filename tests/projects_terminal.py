@@ -443,7 +443,7 @@ def stats(root: Path):
     tall = t.expect("› auto")
     assert 0 <= tall.find("sample request 23") < tall.find("sample reply 23") < tall.find("draft row 59") < tall.find("› auto"), tall
     t.tmux("resize-window", "-t", t.target, "-x", "32", "-y", "9")
-    page = t.expect("Enter pick")
+    page = t.expect("Enter choose")
     t.keys("C-n")
     chat = t.expect("Send ↵")
     for tiny in (page, chat):
@@ -929,6 +929,7 @@ def split_inbox(root: Path, confirm=False):
     first, second = ("api", "web") if "api quick" in both else ("web", "api")
     t.keys("C-l")
     t.expect(f"{second} full")
+    time.sleep(1)  # (a choice counts once the question has stood there for 0.7 s)
     t.click(f"{second} full")
     t.expect(f"Send “{second} full”")
     # a choice counts only for the question it was made on
@@ -936,12 +937,18 @@ def split_inbox(root: Path, confirm=False):
     t.expect(f"{first} quick")
     assert not (repo / second).exists()
     t.keys("C-l")
-    t.expect(f"Send “{second} quick”")
+    # come to again, nothing is chosen in it: Enter alone sends nothing
+    t.expect(f"{second} quick", absent="Send “")
+    time.sleep(1)
+    t.keys(send)
+    t.expect("Choose an answer first")
+    assert not (repo / second).exists()
     t.keys("2")
     t.expect(f"Send “{second} full”")
     t.keys(send)
     t.expect(f"{first} quick", absent=f"{second} full")
     assert (repo / second).read_text() == "2" and not (repo / first).exists()
+    time.sleep(1)
     t.keys("1")
     t.expect(f"Send “{first} quick”")
     if confirm: t.click("Send answer")
@@ -1013,6 +1020,7 @@ exec /bin/sh -c "$*"
     if "api quick" not in t.expect(" quick"):
         t.keys("C-l")
     t.expect("api quick")
+    time.sleep(1)
     (home / "replace").touch()
     t.keys("2", "Enter")
     t.expect("question changed")
@@ -1022,6 +1030,7 @@ exec /bin/sh -c "$*"
     t.expect("is gone, ")
     t.click("updated full")
     assert "Send “" not in t.expect("updated full", absent="is gone, ")
+    time.sleep(1)
     t.click("updated full")
     t.expect("Send “updated full”")
     t.keys("Enter")
@@ -1856,7 +1865,7 @@ esac
         t.expect(READY)
         screen = t.expect("Ready thread")
         t.keys("C-q", "e", "Down")
-        t.expect("a Archive")
+        t.expect("a archive")
         assert "Late thread" not in screen and (home / "reading").exists()
     finally:
         (home / "release").touch()
@@ -1976,6 +1985,7 @@ exec sleep 60"""
     assert both.count(" suite?") == 1 and "claude asks" not in both, both
     first, other = repos if "apple full" in both else repos[::-1]
     # words of your own are typed there; a choice made after them is what goes
+    time.sleep(1)
     t.click("something else")
     t.expect("Your own answer to claude")
     # a paste goes to the page, not to the message box behind it
@@ -1988,6 +1998,7 @@ exec sleep 60"""
     t.keys("Enter")
     t.expect(f"{other.name} quick")
     assert (first / "selected").read_text() == "2" and not (other / "selected").exists()
+    time.sleep(1)
     t.click(f"{other.name} quick")
     t.expect(f"Send “{other.name} quick”")
     t.keys("Enter")

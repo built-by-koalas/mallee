@@ -160,6 +160,8 @@ pub enum Msg {
     Unsent(u64, u32, Held, String),
     /// a reply about a plan is no longer on its way; what came of it was said before
     PlanReplied,
+    /// the held Start of this plan (its key) went or was refused, and isn't tried again: said before that is
+    StartSettled((u64, String)),
     InterruptFailed(u64, Instant, String),
     /// Where a carried conversation went.
     Made(String),
@@ -1282,6 +1284,13 @@ impl Session {
         read.as_ref().and_then(|(_, p)| p.clone())
     }
 
+    /// While claude asks about its plan: the words of the call it asks for, `Some(None)` where that isn't in the transcript yet.
+    pub fn plan_question(&self) -> Option<Option<&str>> {
+        self.state.asks.as_ref().filter(|a| crate::plan::claudes(self.runs(), a))?;
+        let call = self.live.values().rev().take_while(|t| t.kind != "asked").find(|t| t.name == "ExitPlanMode");
+        Some(call.filter(|t| matches!(t.status.as_str(), "" | "running")).and_then(|t| t.plan.as_deref()))
+    }
+
     fn plan_now(&self) -> Option<crate::plan::Plan> {
         let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(std::path::Path::new(""));
         crate::plan::waiting(&self.agent, file, self.live.values().map(Box::as_ref)).map(|p| self.no_box(p))
@@ -1651,7 +1660,8 @@ impl std::fmt::Display for NotSwitched {
 pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str, alone: bool) {
     let screen = mux::capture(&t.pane);
     if !screen.trim().is_empty() && !asks::may_ask(&t.agent, &screen) {
-        crate::switching::names(&t.pane, model, effort, None);
+        // (a model nobody typed is only thought to be the one: it isn't marked anew over a reply that says another)
+        crate::switching::names(&t.pane, if alone { "" } else { model }, effort, None);
         crate::switching::chosen(&t.pane, &t.agent, &t.conversation, model, effort, alone);
     }
 }
@@ -1767,7 +1777,7 @@ pub struct Session {
     pub(crate) passing: bool,
     /// model and effort for the agent of the conversation taken up next, and for no agent that runs already
     pub(crate) wakes_on: Option<(String, String)>,
-    /// what the one being started again on its conversation is started on: the ended pane that says so, and the model and effort, or why
+    /// what the one being started again on its conversation is started on: that conversation, and the model and effort, or why
     /// they aren't sent. Set anew at each such start
     woken: Option<(String, Result<(String, String), String>)>,
     /// the model and effort shown as the agent ended: others by now were picked since
@@ -1802,6 +1812,8 @@ pub struct Session {
     /// a part read since from before)
     /// the version of the plan Start was sent for, until it fails
     plan_starting: Option<(u64, String)>,
+    /// that plan, while its Start is held for an agent that comes up: looked at again as the words go
+    start_held: Option<crate::plan::Plan>,
     /// what a phone answered last, whether its agent named it (asks::named), and when: its box can be read once more
     /// as it goes
     pub(crate) answered: Option<(types::Asks, bool, Instant)>,
@@ -1964,6 +1976,8 @@ impl Session {
     /// handed to the agent in hand, started with what is said next.
     pub fn take_up(&mut self, h: ConversationHead, hand_to_mine: bool) {
         self.withheld_context = None;
+        // (for this one alone, also where it isn't taken up)
+        let wakes_on = self.wakes_on.take();
         if hand_to_mine {
             if h.agent == self.agent {
                 return self.note = format!("it is {}'s already: enter takes it up", h.agent);
@@ -2009,7 +2023,7 @@ impl Session {
         }
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
         // (started from elsewhere since: what was said is for the chosen model, not for whatever that one is on)
-        if self.wakes_on.is_some() && runs { return self.note = "Its agent runs by now. Look at its model, then send this again.".into(); }
+        if wakes_on.is_some() && runs { return self.note = "Its agent runs by now. Look at its model, then send this again.".into(); }
         // said before the thread on screen is cleared for it
         if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
         if runs && (selected.is_empty() || self.phone_lease.is_none()) {
@@ -2044,7 +2058,7 @@ impl Session {
         self.note = format!("taking it up with {}…", h.agent);
         // (what was picked since it ended isn't known to fit: the choice from before is not put in its place)
         let picked = self.ended.is_some() && self.conv.as_ref().is_some_and(|c| c.id == h.conv.id) && (&self.model, &self.effort) != (&self.ended_on.0, &self.ended_on.1);
-        self.woken = match self.wakes_on.take() {
+        self.woken = match wakes_on {
             Some(to) => Some((String::new(), Ok(to))),
             None if picked => None,
             None => crate::switching::again_on(&h.conv),
@@ -2143,6 +2157,10 @@ impl Session {
         let words = plan.words(&reply);
         if reply == crate::plan::Reply::Start { self.plan_starting = Some(plan.key()); }
         if self.pane().is_empty() || self.home() || self.starting.is_some() || self.hand_next.is_some() || self.withheld_context.is_some() {
+            // ponytail: with what is handed over to another agent it isn't looked at again: refused there, the conversation it goes
+            // with would be lost. Better once that is held back for the next words
+            let alone = self.hand_next.is_none() && self.withheld_context.is_none();
+            if reply == crate::plan::Reply::Start { self.start_held = alone.then_some(plan); }
             self.say(&words);
             return Ok(());
         }
@@ -2284,6 +2302,9 @@ impl Session {
             return;
         }
         let line = text.to_string();
+        let start = self.start_held.clone().filter(|p| text.contains(&p.words(&crate::plan::Reply::Start)));
+        let key = start.as_ref().map(crate::plan::Plan::key);
+        let seen = move || if start.is_none_or(|p| p.current()) { Ok(()) } else { Err(crate::plan::CHANGED.to_string()) };
         let (tx, target, sent_at) = (self.tx.clone(), self.target(), crate::acts::now());
         // (first words are for an agent this mallee started itself, up by now)
         let waiting = (answer.is_none() && !owned && !matches!(held, Some(Held::First(_)))).then(|| self.waits_to_go());
@@ -2315,14 +2336,16 @@ impl Session {
         let replying = Replying(tx.clone());
         thread::spawn(move || {
             let _replying = replying;
-            if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| target.check_input()).and_then(|_| send()) {
+            let settled = || if let Some(key) = &key { let _ = tx.send(Msg::StartSettled(key.clone())); };
+            if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| seen()).and_then(|()| target.check_input()).and_then(|_| send()) {
                 let _ = tx.send(match held {
                     // (some of it typed: it is on its screen, not to be typed again)
-                    // (stopped, it isn't tried again by itself)
-                    Some(held) if !sub::maybe_sent(&e) && e != crate::acts::STOPPED_FIRST => Msg::Unsent(target.epoch, nth, held, e),
-                    _ => Msg::SendFailed(target.epoch, e),
+                    // (stopped, or a Start of a plan that changed since, it isn't tried again by itself)
+                    Some(held) if !sub::maybe_sent(&e) && e != crate::acts::STOPPED_FIRST && e != crate::plan::CHANGED => Msg::Unsent(target.epoch, nth, held, e),
+                    _ => { settled(); Msg::SendFailed(target.epoch, e) }
                 });
             } else {
+                settled();
                 if !by_itself { crate::acts::goes_on(&target.pane, sent_at); }
                 if let Some(Held::News(news)) = held { for (pane, key, _) in news { mux::tag(&pane, "reported", &key); } }
                 let _ = tx.send(Msg::Delivered(target.epoch));
@@ -2719,6 +2742,7 @@ impl Session {
             before_revision: 0,
             live: BTreeMap::new(),
             plan_starting: None,
+            start_held: None,
             answered: None,
             resting: Default::default(),
             plan_replies: 0,
@@ -2775,6 +2799,8 @@ impl Session {
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
+        // (not at any message's result: one sent earlier can be heard while a Start is held, which then went unlooked at)
+        if let Msg::StartSettled(key) = &msg { self.start_held.take_if(|p| p.key() == *key); return None; }
         let epoch = self.target().epoch;
         // a look at the agent's screen, its pane or its tabs that says what is known already lays nothing out
         // again: three times a second they laid a long thread out whole. (settle says when being at work changes.)
@@ -3466,16 +3492,6 @@ impl Session {
         true
     }
 
-    /// A passive client has a real pane observation but no TUI screen watcher.
-    pub fn observe_turn(&mut self, state: sub::State) {
-        self.busy = state == sub::State::Working;
-        if self.busy {
-            self.stopped = None;
-        } else if self.stopping.is_some() && state != sub::State::Failed {
-            self.confirm_stop();
-        }
-    }
-
     /// Busy by its pane, refused at its limit by its file: said on the pane, as claude's hook does, for codex's says nothing
     /// and its screen can be in other words. Only where it is read so twice and nothing was sent since: a turn just begun is
     /// busy a moment before its file has it.
@@ -3893,6 +3909,14 @@ impl Session {
         if let Err(why) = self.try_switch(model, effort) { self.refuse(why.to_string()); }
     }
 
+    /// The effort alone was chosen, for the agent thought to be on this `model`: the person can have set another in its own screen,
+    /// so none is typed. One on its way to it goes along; and codex takes both in one line.
+    pub fn switch_effort(&mut self, model: &str, effort: &str) {
+        let alone = model == self.model;
+        if (self.working() || self.told()) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, Some(effort)); }
+        if let Err(why) = self.try_to(model, Some(effort), alone) { self.refuse(why.to_string()); }
+    }
+
     /// A message is on its way to the agent that is there: a turn as well, before it is seen at work.
     pub fn told(&self) -> bool {
         self.pending.is_some() && self.starting.is_none() && self.first.is_none() && self.state.asks.is_none() && !self.home() && self.hand_next.is_none()
@@ -3930,7 +3954,10 @@ impl Session {
     /// Switches the agent in hand to another model: typed into it where it
     /// takes that, else it is started again on its conversation with it.
     /// Only at rest, for every agent. The name shown stays the one it runs on until it goes on with the other.
-    pub fn try_switch(&mut self, model: &str, effort: Option<&str>) -> Result<Switch, NotSwitched> {
+    pub fn try_switch(&mut self, model: &str, effort: Option<&str>) -> Result<Switch, NotSwitched> { self.try_to(model, effort, false) }
+
+    /// `alone`: nobody chose the model, only the effort.
+    fn try_to(&mut self, model: &str, effort: Option<&str>, alone: bool) -> Result<Switch, NotSwitched> {
         use NotSwitched::*;
         // (one that takes over with the next message isn't there yet: nothing is typed into the one that is)
         if self.hand_next.is_some() {
@@ -3955,7 +3982,8 @@ impl Session {
             self.model_next = Some((t.epoch, model.clone()));
             self.model_chosen = now();
             thread::spawn(move || {
-                let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or(""), ("", ""), None) {
+                let was = if alone { model.as_str() } else { "" };
+                let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or(""), (was, ""), None) {
                     Ok(()) => Msg::Switched(t.epoch, model, effort),
                     Err(why) => Msg::NotSwitched(t.epoch, t.agent.clone(), model, why),
                 });
@@ -4426,7 +4454,7 @@ impl Session {
         let pane = match result {
             Ok(pane) => pane,
             Err(e) => {
-                if let Some((ended, Ok(_))) = &woken && !ended.is_empty() { crate::switching::unchosen(ended); }
+                if let Some((conv, Ok(_))) = &woken && !conv.is_empty() { crate::switching::unchosen(conv); }
                 // the next message goes to the conversation that is here: its agent is the one shown
                 if s.replaces.is_some() || self.conv.is_some() { self.agent = self.target().agent; }
                 if let Some((_, model, effort)) = was.filter(|(agent, ..)| *agent == self.agent) { (self.model, self.effort) = (model, effort); }
@@ -4797,17 +4825,6 @@ mod tests {
         assert!(closes_with_esc("  ❯ Manage permissions\n    Turn off\n\n  ↑/↓ to navigate · enter to select · Esc to close\n\n"));
         assert!(!closes_with_esc("  ❯ 1. Yes\n    2. No\n  Esc to cancel"));
         assert!(!closes_with_esc("press esc to close it\none\ntwo\nthree\n● Working… (esc to interrupt)"));
-    }
-
-    #[test]
-    fn the_queue_goes_one_at_a_time_once_the_turn_ends_and_nothing_is_asked() {
-        let mut queue = vec!["first".to_string(), "second".to_string()];
-        assert_eq!(next_queued(&mut queue, true, false), None);
-        assert_eq!(next_queued(&mut queue, false, true), None);
-        assert_eq!(next_queued(&mut queue, false, false).as_deref(), Some("first"));
-        assert_eq!(queue, ["second"]);
-        assert_eq!(next_queued(&mut queue, false, false).as_deref(), Some("second"));
-        assert_eq!(next_queued(&mut queue, false, false), None);
     }
 
     use super::*;
@@ -5254,6 +5271,8 @@ mod tests {
         assert!(s.plan_starting.is_none() && s.rx.try_recv().is_err(), "nothing on its way");
         write("# Beds\n", 1_700_000_000);
         assert_eq!(s.start_plan(&drawn), Ok(()), "the file ends in a line break, the call's words don't");
+        // (what came of it is heard before the file changes again, or it is taken below for what came of another)
+        while !matches!(s.rx.recv_timeout(Duration::from_secs(20)).unwrap(), Msg::PlanReplied) {}
         // claude has ended, its call still open: the plan as it was seen may start, though it is another than it asked about, and
         // one changed since it was seen may not (koala). (Not started here: that would start a claude)
         (target.lock().unwrap().pane, s.plan_starting) = (String::new(), None);
@@ -5266,6 +5285,44 @@ mod tests {
             assert_eq!(s.start_plan(&seen), Err(crate::plan::CHANGED.into()));
         }
         assert!(s.plan_starting.is_none() && s.starting.is_none());
+        // held while a claude comes up, it is looked at once more as it goes: changed by then, it isn't sent, nor kept to be tried again
+        target.lock().unwrap().pane = "no such pane".into();
+        let words = seen.0.words(&crate::plan::Reply::Start);
+        // (one written anew counts as changed, in the same words too)
+        for (text, secs, changed) in [("# Beds and the table", 1_700_000_005, false), ("# Beds and the table", 1_700_000_010, true), ("# Beds, no table", 1_700_000_015, true)] {
+            write(text, secs);
+            s.start_held = Some(seen.0.clone());
+            // what came of a message sent before it is heard only now
+            s.take(if changed { Msg::SendFailed(0, "offline".into()) } else { Msg::Delivered(0) });
+            s.send_held(&words, Some(Held::First(words.clone())));
+            let came = loop {
+                let msg = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                if matches!(msg, Msg::StartSettled(_)) { s.take(msg); continue; }
+                if matches!(msg, Msg::SendFailed(..) | Msg::Unsent(..)) { break msg; }
+            };
+            let why = match &came { Msg::SendFailed(_, why) => format!("failed: {why}"), Msg::Unsent(_, _, _, why) => format!("unsent: {why}"), _ => String::new() };
+            assert_eq!(matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED), changed, "{text} {secs}: {why}");
+            assert_eq!(s.start_held.is_none(), changed, "to be tried again, it is looked at again");
+        }
+        // a comment said meanwhile goes with it, and it is looked at still
+        s.starting = Some(Starting { agent: "claude".into(), model: String::new(), effort: String::new(), words: Some(words.clone()), replaces: None, conv: None });
+        (s.plan_starting, s.start_held) = (None, Some(seen.0.clone()));
+        s.reply_plan(crate::plan::Reply::Comment { line: "Beds".into(), words: "Deeper".into() }).unwrap();
+        assert!(s.start_held.is_some() && s.starting.take().unwrap().words.is_some_and(|w| w.contains(&words) && w.contains("Deeper")));
+        // along with a conversation handed over it goes whole, changed or not: that one stands in the same words
+        s.withheld_context = Some("Read the file first.".into());
+        (s.plan_starting, s.start_held) = (None, Some(seen.0.clone()));
+        s.reply_plan(crate::plan::Reply::Start).unwrap();
+        assert!(s.start_held.is_none());
+        let first = s.first.take().unwrap();
+        assert!(first.starts_with("Read the file first.") && first.contains(&words), "{first}");
+        write("# Sheds", 1_700_000_020);
+        s.send_held(&first, Some(Held::First(first.clone())));
+        let came = loop {
+            let msg = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            if matches!(msg, Msg::SendFailed(..) | Msg::Unsent(..)) { break msg; }
+        };
+        assert!(!matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6131,12 +6188,6 @@ const SENT_GRACE: Duration = Duration::from_millis(1500);
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(6);
 const RESTS: Duration = Duration::from_millis(300);
 const STALLED: Duration = Duration::from_secs(10);
-
-/// What waits for the agent's turn to end (alt enter in the TUI, ⌥⏎ on the desktop) goes once the turn
-/// has ended and the agent asks nothing: the first queued, one at a time.
-pub fn next_queued(queue: &mut Vec<String>, busy: bool, asking: bool) -> Option<String> {
-    (!busy && !asking && !queue.is_empty()).then(|| queue.remove(0))
-}
 
 /// The agent and model last chosen, kept as two lines, for mallee started with none named.
 pub fn remember(agent: &str, model: &str) {

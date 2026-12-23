@@ -1,5 +1,5 @@
 //! Where every thread on this machine comes from: the projects, their checkouts, the agents' panes and what
-//! finished unread. The desktop app and the phone's home list both make their threads of it.
+//! finished unread. The browser's and the phone's home lists make their threads of it.
 use crate::{alone, config_file, mux, readers, session, sub::{self, State}, tmux, types::ConversationHead};
 use std::{collections::{HashMap, HashSet}, path::Path};
 
@@ -14,7 +14,7 @@ pub fn work_name(label: &str) -> Option<&str> {
 }
 
 /// Labels each agent that mallee began with the thread its own process says it has, where no label says one (begun from a
-/// phone or the desktop and never opened) or an older one (/clear in its own terminal, and nobody watched): that thread would
+/// phone or the browser and never opened) or an older one (/clear in its own terminal, and nobody watched): that thread would
 /// be listed as if at rest, and nothing written there would reach it. Only once it is written, for then its first message is
 /// in: a label that comes before would look like another agent to whoever sends it.
 pub(crate) fn name_begun(panes: &mut [mux::Pane], conversations: &[readers::Conversation]) {

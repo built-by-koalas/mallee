@@ -111,8 +111,7 @@ pub fn add_recap(file: &Path, recap: &str) -> Result<(), String> {
     keep(file, |out| write!(out, "{head}\n## Recap\n\n{recap}\n\n## The conversation\n{rest}")).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Between the handoff's words and what the person says with them.
-pub const SAID: &str = "\n\nWhat I say now:\n\n";
+pub use mallee_threads::{SAID, said};
 
 /// Where a repository keeps mallee's handoffs: its git folder's mallee/handoffs;
 /// a folder outside git, mallee's own config, under the folder's path.

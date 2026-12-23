@@ -1,6 +1,6 @@
 //! Each project's threads as this app last had them in hand, the last first, each with its tabs and the one in
 //! front: a file a project, written as they change. With two mallees on one project the last change wins, and
-//! neither moves the other. Not the desktop's, which can be open beside this one.
+//! neither moves the other.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

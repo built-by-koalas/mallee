@@ -1645,7 +1645,7 @@ impl Row {
         match self.item {
             Item::Koala => {
                 // (its sign also where pictures can be drawn: a logo is two columns wide, and the name would touch it)
-                at(grid::ICON, Span::styled(mallee::icons::of("mallee").mark, Style::new().fg(view::color("mallee")).bold()));
+                at(grid::ICON, Span::styled(mallee::icons::of("mallee").mark, Style::new().fg(view::mark_color("mallee")).bold()));
                 at(grid::ICON + 1, Span::raw(view::CLEAR));
             }
             Item::Search => at(grid::ICON, Span::styled("⌕", dim)),
@@ -1925,7 +1925,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let away = app.sidebar.drawn.iter().any(|r| r.away && Some(&r.item) == app.left_at.as_ref());
     let focus = local('f', if narrowed && !away { "show all" } else { "focus" });
     let close = local('q', "hide");
-    let archive = local('a', "Archive");
+    let archive = local('a', "archive");
     let menu = local('.', "menu");
     let options = local('o', "options");
     let hide = app.keys.hint("prefix b", "hide");

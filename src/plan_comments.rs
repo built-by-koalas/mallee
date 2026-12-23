@@ -44,6 +44,8 @@ pub(super) fn app() -> (App, mpsc::Sender<Msg>) {
     gives_plan(&mut app, 1);
     *app.plan_lines.borrow_mut() = vec!["Step one".into(), "Step two".into()];
     *app.plan_drawn.borrow_mut() = app.session.plan_and_text();
+    // (drawn whole, as it is short)
+    app.plan_seen.borrow_mut().whole = true;
     (app, tx)
 }
 
@@ -196,6 +198,38 @@ fn an_answer_of_your_own_is_not_made_a_comment_by_a_line_picked_before() {
     });
 }
 
+/// At rest too Start is only for a plan that was shown whole, however it was scrolled; another plan begins anew.
+#[test]
+fn a_start_beside_the_thread_waits_until_the_whole_plan_was_shown() {
+    alone("a_start_beside_the_thread_waits_until_the_whole_plan_was_shown", || {
+        let (mut app, _tx) = app();
+        let plan = |app: &mut App, n: u64, last: &str| {
+            let text = (1..=60).map(|i| format!("- bed {i}")).chain([last.to_string()]).collect::<Vec<_>>().join("\n");
+            app.session.live.insert(n, Box::new(Turn { n, kind: "said".into(), plan: Some(text.into()), ..Default::default() }));
+            app.session.take(Msg::Recapped); // any news: the plan is read again
+        };
+        let draw = |app: &mut App, down: usize| {
+            app.plan_scroll.set(down);
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 30)).unwrap();
+            t.draw(|f| view::draw(app, f)).unwrap();
+            app.plan_seen.borrow().whole
+        };
+        plan(&mut app, 5, "- the table");
+        assert!(!draw(&mut app, 0));
+        assert!(!draw(&mut app, 500), "its end alone, past what stands between");
+        click(&mut app, Hit::PlanStart);
+        assert_eq!(app.session.note, view::PLAN_UNSEEN);
+        assert!(app.session.plan_and_text().is_some_and(|(p, _)| !p.started));
+        assert!([10, 20, 30, 40, 50].into_iter().any(|down| draw(&mut app, down)));
+        assert!(draw(&mut app, 0), "read whole, it stays so");
+        app.session.note.clear();
+        click(&mut app, Hit::PlanStart);
+        assert_ne!(app.session.note, view::PLAN_UNSEEN);
+        plan(&mut app, 6, "- the shed");
+        assert!(!draw(&mut app, 500) && app.plan_scroll.get() == 0, "another plan, from its top");
+    });
+}
+
 #[test]
 fn a_comment_refused_at_once_comes_back_once() {
     alone("a_comment_refused_at_once_comes_back_once", || {
@@ -243,17 +277,125 @@ fn types(app: &mut App, keys: &str) {
     }
 }
 
-/// A question on the screen, its card with the keys.
+/// A question that has stood on the screen for a while, its card with the keys.
 pub(super) fn drawn(app: &mut App, asks: Asks) {
     app.question.given = true;
     app.question.whole.set(true);
     *app.question.shown.borrow_mut() = Some((app.session.pane(), asks.clone(), 0));
     app.session.state.asks = Some(asks);
+    app.question.up.set(Some(Instant::now() - Duration::from_secs(1)));
+}
+
+/// The question in front has stood there so long.
+fn stood(app: &App, ms: u64) { app.question.up.set(Some(Instant::now() - Duration::from_millis(ms))); }
+
+#[test]
+fn a_key_for_what_was_there_before_answers_no_question() {
+    alone("a_key_for_what_was_there_before_answers_no_question", || {
+        type Way = fn(&mut App);
+        // (at a plan a number only marks, as it could begin words of your own: Enter sends it)
+        let one: Way = |a| { types(a, "1"); if a.session.own_key().is_some() { types(a, "\n"); } };
+        let ways: [(&str, Way); 4] = [("1", one), ("enter", |a| types(a, "\n")), ("arrow, enter", |a| { a.key(KeyCode::Down.into()); types(a, "\n"); }),
+            ("click", |a| click(a, Hit::Answer(1)))];
+        let said = |way: &str| Some(if way == "1" { super::EARLY } else { super::CHOOSE_ONE });
+        let begun = |plan: bool| {
+            let (mut app, tx) = app();
+            if plan { at_its_plan(&mut app, Some("Dig the bed")); } else { app.session.state.asks = Some(runs("npm test")); }
+            app.question.given = true;
+            screen(&mut app);
+            (app, tx)
+        };
+        // no answer before it: a command, and claude's plan
+        for plan in [false, true] {
+            for (name, way) in ways {
+                let (mut app, _tx) = begun(plan);
+                stood(&app, 100);
+                way(&mut app);
+                assert!(!app.question.sending && app.question.error.as_deref() == said(name), "{plan} {name} {:?}", app.question.error);
+                // held down for two seconds
+                for _ in 0..66 {
+                    let up = app.question.up.get().unwrap();
+                    app.question.up.set(Some(up - Duration::from_millis(30)));
+                    way(&mut app);
+                    assert!(!app.question.sending, "{plan} {name} held");
+                }
+                // nor is Enter alone a choice later; one made then goes at once
+                stood(&app, 1000);
+                types(&mut app, "\n");
+                assert!(!app.question.sending, "{plan} {name}");
+                one(&mut app);
+                assert!(app.question.sending, "{plan} {name} {:?}", app.question.error);
+                // up for a while already, the first choice goes, and Enter alone still is none
+                let (mut app, _tx) = begun(plan);
+                stood(&app, 5000);
+                way(&mut app);
+                assert_eq!(app.question.sending, name != "enter", "{plan} {name} {:?}", app.question.error);
+            }
+        }
+        // drawn again it is the same one
+        let (mut app, _tx) = begun(false);
+        let up = app.question.up.get();
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| view::draw(&mut app, f)).unwrap();
+        assert!(up.is_some() && app.question.up.get() == up);
+    });
 }
 
 #[test]
-fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
-    alone("a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice", || {
+fn after_an_answer_the_next_question_has_nothing_chosen() {
+    alone("after_an_answer_the_next_question_has_nothing_chosen", || {
+        let tab = |tab: usize| Asks { tabs: vec![("Checks".into(), true), ("Runner".into(), false)], tab, ..runs(&format!("tab {tab}")) };
+        // another command, the very same one again, and the next of several questions in one
+        for (first, next) in [(runs("npm test"), runs("rm -rf build")), (runs("npm test"), runs("npm test")), (tab(0), tab(1))] {
+            // the next one there before word of the answer, right after it, and a while later
+            for way in 0..3 {
+                let come = || {
+                    let (mut app, tx) = app();
+                    drawn(&mut app, first.clone());
+                    types(&mut app, "1");
+                    assert!(app.question.sending, "{:?}", app.question.error);
+                    let looks = |app: &mut App, asks: Option<&Asks>| hear(app, &tx, Msg::State(0, WindowState { asks: asks.cloned(), working: asks.is_none(), ..Default::default() }));
+                    if way == 0 { looks(&mut app, Some(&next)); }
+                    hear(&mut app, &tx, Msg::Answered(0, Box::new(first.clone()), Ok(Some(1))));
+                    if way == 2 { looks(&mut app, None); }
+                    looks(&mut app, Some(&next));
+                    let rows = screen(&mut app);
+                    assert!(rows.iter().any(|r| r.contains("1-2 or ") && !r.contains("Enter")), "{rows:#?}");
+                    (app, tx)
+                };
+                for ms in [100, 800, 1200, 2000, 3000] {
+                    let (mut app, _tx) = come();
+                    stood(&app, ms);
+                    types(&mut app, "\n\n");
+                    assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{way} {ms} {:?}", app.question.error);
+                }
+                let (mut app, _tx) = come();
+                stood(&app, 100);
+                types(&mut app, "1");
+                assert!(!app.question.sending && app.question.error.as_deref() == Some(super::EARLY), "{way} {:?}", app.question.error);
+                for choice in ["1", "↓"] {
+                    let (mut app, _tx) = come();
+                    stood(&app, 1000);
+                    if choice == "1" { types(&mut app, "1"); } else { app.key(KeyCode::Down.into()); types(&mut app, "\n"); }
+                    assert!(app.question.sending, "{way} {choice} {:?}", app.question.error);
+                }
+            }
+        }
+        // boxes the agent ticked itself are no choice, nor is an arrow that only goes over them
+        let (mut app, _tx) = app();
+        drawn(&mut app, Asks { ticked: vec![true, false], ..runs("npm test") });
+        types(&mut app, "\n");
+        app.key(KeyCode::Down.into());
+        types(&mut app, "\n");
+        assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{:?}", app.question.error);
+        types(&mut app, " \n");
+        assert!(app.question.sending, "{:?}", app.question.error);
+    });
+}
+
+#[test]
+fn a_question_is_answered_only_by_a_choice() {
+    alone("a_question_is_answered_only_by_a_choice", || {
         // the Inbox, the sidebar, the palette and a tab all leave the thread before by this
         let come = || {
             let (mut app, tx) = app();
@@ -291,11 +433,12 @@ fn a_question_met_in_a_thread_come_to_is_answered_only_by_a_choice() {
             types(&mut app, "\n");
             assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{up}: {:?}", app.question.error);
         }
-        // one asked while its thread is in hand: enter answers it, as ever
+        // nor is one asked while its thread is in hand, however long it stands
         let (mut app, _tx) = self::app();
         drawn(&mut app, runs("npm test"));
+        stood(&app, 5000);
         types(&mut app, "\n");
-        assert!(app.question.sending, "{:?}", app.question.error);
+        assert!(!app.question.sending && app.question.error.as_deref() == Some(super::CHOOSE_ONE), "{:?}", app.question.error);
     });
 }
 
@@ -431,7 +574,7 @@ fn a_number_that_comes_too_soon_is_no_message_and_its_enter_no_yes() {
         let (mut app, _tx) = sending();
         types(&mut app, "2 more");
         assert_eq!((app.input.text.as_str(), app.early), (" more", true));
-        // no question came, and they wrote on: a later one takes Enter as ever
+        // no question came, and they wrote on: a later one says nothing of a number
         let (mut app, tx) = self::app();
         drawn(&mut app, runs("npm test"));
         closes(&mut app, &tx);
@@ -443,7 +586,7 @@ fn a_number_that_comes_too_soon_is_no_message_and_its_enter_no_yes() {
         comes(&mut app, &tx);
         drawn(&mut app, next.clone());
         types(&mut app, "\n");
-        assert!(app.question.sending, "{:?}", app.question.error);
+        assert_eq!(app.question.error.as_deref(), Some(super::CHOOSE_ONE));
         // a while later, in a message begun, and at a question without choices a number is typed
         for (gone, draft, open) in [(ago(), "", false), (Some(Instant::now()), "at ", false), (None, "", true)] {
             let (mut app, tx) = self::app();
@@ -657,6 +800,7 @@ fn no_key_or_click_answers_a_question_that_was_not_on_the_screen() {
         let mut screen = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         screen.draw(|f| view::draw(&mut app, f)).unwrap();
         assert!(app.question_drawn());
+        stood(&app, 1000);
         types(&mut app, "2\n");
         assert!(app.question.sending);
         assert_eq!(app.input.text, "");
@@ -1070,9 +1214,11 @@ fn words_for_an_agent_whose_folder_is_gone_stay_in_the_composer() {
 }
 
 /// The screen as 80x24 shows it, each row its words.
+/// The screen, a second after it was drawn.
 fn screen(app: &mut App) -> Vec<String> {
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     t.draw(|f| view::draw(app, f)).unwrap();
+    app.question.up.set(app.question.up.get().map(|t| t - Duration::from_secs(1)));
     let b = t.backend().buffer();
     (0..24).map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect::<String>()).collect()
 }
@@ -1496,8 +1642,10 @@ fn an_answer_refused_for_a_question_that_changed_leaves_no_yes_to_enter() {
             hear(&mut app, &tx, Msg::Answered(0, Box::new(asked("as first drawn")), result));
             screen(&mut app);
             types(&mut app, "\n");
-            // refused, it is chosen again; gone, this is the next question, answered as it is drawn
-            assert_eq!(app.question.sending, !refused);
+            // refused, it is chosen again; gone, this is the next question, and nothing is chosen in it
+            assert!(!app.question.sending, "{refused}");
+            types(&mut app, "1");
+            assert!(app.question.sending, "{refused} {:?}", app.question.error);
         }
     });
 }
@@ -1506,14 +1654,14 @@ fn an_answer_refused_for_a_question_that_changed_leaves_no_yes_to_enter() {
 fn an_answer_that_came_back_is_not_sent_again_by_enter_alone() {
     alone("an_answer_that_came_back_is_not_sent_again_by_enter_alone", || {
         let late = || Err("claude still asks this, or asks it again. Look before you answer.".to_string());
-        // by its number, by an arrow, by a click, and by enter alone on the agent's own mark
-        for way in 0..4 {
+        // by its number, by an arrow, by a click
+        for way in 0..3 {
             let (mut app, tx) = app();
             app.session.state.asks = Some(runs("npm test"));
             app.question.given = true;
             let chosen = |app: &mut App| {
                 screen(app);
-                match way { 0 => types(app, "1"), 1 => { app.key(KeyCode::Down.into()); types(app, "\n"); } 2 => click(app, Hit::Answer(1)), _ => types(app, "\n") }
+                match way { 0 => types(app, "1"), 1 => { app.key(KeyCode::Down.into()); types(app, "\n"); } _ => click(app, Hit::Answer(1)) }
             };
             chosen(&mut app);
             assert!(app.question.sending);
@@ -1526,7 +1674,7 @@ fn an_answer_that_came_back_is_not_sent_again_by_enter_alone() {
                 app.submit_question();
                 assert!(!app.question.sending);
             }
-            if way == 3 { types(&mut app, "1"); } else { chosen(&mut app); }
+            chosen(&mut app);
             assert!(app.question.sending, "{way}: chosen again, it goes: {:?}", app.question.error);
         }
         // its agent hasn't taken an answer yet: enter says the way out again
@@ -1551,6 +1699,7 @@ fn an_answer_that_came_back_is_not_sent_again_by_enter_alone() {
         assert!(!app.question.sending && field(&app) == Some("only the beds"));
         types(&mut app, "1 more");
         assert_eq!((field(&app), app.question.pick), (Some("only the beds1 more"), None));
+        stood(&app, 1000);
         types(&mut app, "\n");
         assert!(app.question.sending);
     });
@@ -2562,29 +2711,97 @@ fn help_and_status_line_name_the_keys_that_work() {
     });
 }
 
+/// claude's question about its plan, as its screen has it: the plan itself isn't in it.
+pub(super) fn claudes_plan() -> Asks {
+    Asks { prompt: Some("plan".into()), text: "Would you like to proceed?".into(), options: ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).into(),
+        selected: 1, numbered: true, ..Default::default() }
+}
+
+/// claude at that question, its call with these words, and a file that says another thing by now.
+fn at_its_plan(app: &mut App, call: Option<&str>) {
+    let file = std::env::current_dir().unwrap().canonicalize().unwrap().join("p.md");
+    std::fs::write(&file, "# Beds\n\nBurn the shed").unwrap();
+    app.session.agent = "claude".into();
+    app.session.conv = Some(mallee::readers::Conversation { agent: "claude", id: "c".into(), file: file.with_file_name("t.jsonl"), ..Default::default() });
+    app.session.live.clear();
+    if let Some(plan) = call {
+        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), file: file.display().to_string(), plan: Some(plan.into()), ..Default::default() }));
+    }
+    app.session.state.asks = Some(claudes_plan());
+    app.session.take(Msg::Recapped);
+    app.question.given = true;
+}
+
 /// The refusal of a Start sends people to claude's own question: over it stand the words it asks about, never its file's.
 #[test]
 fn claudes_question_about_its_plan_stands_under_the_words_of_its_call() {
     alone("claudes_question_about_its_plan_stands_under_the_words_of_its_call", || {
         let (mut app, _tx) = app();
-        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-card-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("p.md");
-        std::fs::write(&file, "# Beds\n\nBurn the shed").unwrap();
-        app.session.agent = "claude".into();
-        app.session.conv = Some(mallee::readers::Conversation { agent: "claude", id: "c".into(), file: dir.join("t.jsonl"), ..Default::default() });
-        app.session.live.clear();
-        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), file: file.display().to_string(), plan: Some("# Beds\n\nDig the bed".into()), ..Default::default() }));
-        app.session.state.asks = Some(Asks { text: "Would you like to proceed?".into(), options: ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).into(), numbered: true, ..Default::default() });
-        app.session.take(Msg::Recapped);
-        // beside it from 100 columns on, and in the thread at any width
+        at_its_plan(&mut app, Some("# Beds\n\nDig the bed"));
+        // beside it from 100 columns on, and in its card at any width
         assert_eq!(app.session.plan_and_text().unwrap().1, "# Beds\n\nDig the bed");
-        for cols in [80, 140] {
-            (app.cols, app.reading) = (cols, 60);
-            app.layout_thread();
-            let thread = view::plain(&app.shown).join("\n");
-            assert!(thread.contains("awaiting approval") && thread.contains("Dig the bed") && !thread.contains("Burn"), "{cols}: {thread}");
+        let card = screen(&mut app).join("\n");
+        assert!(["Dig the bed", "Would you like to proceed?", "1  Yes, and use auto mode", "3  Tell Claude what to change"].iter().all(|w| card.contains(w)) && !card.contains("Burn"), "{card}");
+        // another plan than the one drawn takes no yes
+        app.session.live.get_mut(&1).unwrap().plan = Some("# Beds\n\nDig two".into());
+        app.answer(2);
+        assert!(!app.question.sending && app.question.error.is_some());
+        screen(&mut app);
+        app.answer(2);
+        assert!(app.question.sending, "{:?}", app.question.error);
+    });
+}
+
+#[test]
+fn a_yes_to_a_long_plan_waits_until_all_of_it_was_on_the_screen() {
+    alone("a_yes_to_a_long_plan_waits_until_all_of_it_was_on_the_screen", || {
+        let (mut app, _tx) = app();
+        let plan: Vec<String> = (1..=60).map(|n| format!("- step-{n:02}")).collect();
+        at_its_plan(&mut app, Some(&plan.join("\n")));
+        let has = |rows: &[String], words: &str| rows.iter().any(|r| r.contains(words));
+        let choices = |rows: &[String]| ["1  Yes, and use auto mode", "2  Yes, manually approve edits", "3  Tell Claude what to change"].iter().all(|w| has(rows, w));
+        let first = screen(&mut app);
+        assert!(choices(&first) && has(&first, "step-01") && !has(&first, "step-60"), "{first:#?}");
+        app.answer(2);
+        assert!(!app.question.sending && app.question.error.is_some());
+        let mut seen = first;
+        for _ in 0..40 {
+            if app.question.whole.get() { break; }
+            app.question_key(KeyCode::PageDown);
+            let now = screen(&mut app);
+            assert!(choices(&now), "{now:#?}");
+            seen.extend(now);
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        for n in 1..=60 { assert!(has(&seen, &format!("step-{n:02}")), "step {n} was never shown"); }
+        // the question itself is at the end, and back at its beginning the plan is still read
+        assert!(has(&seen, "Would you like to proceed?"));
+        for _ in 0..40 { app.question_key(KeyCode::PageUp); }
+        assert!(has(&screen(&mut app), "step-01"));
+        app.answer(2);
+        assert!(app.question.sending, "{:?}", app.question.error);
+    });
+}
+
+#[test]
+fn a_plan_that_cant_be_read_yet_gets_no_yes() {
+    alone("a_plan_that_cant_be_read_yet_gets_no_yes", || {
+        let (mut app, _tx) = app();
+        at_its_plan(&mut app, None);
+        app.goes_on();
+        let card = screen(&mut app).join("\n");
+        assert!(card.contains("claude's plan can't be read here yet") && card.contains("Answer in Terminal") && !card.contains("Yes,"), "{card}");
+        types(&mut app, "12\n");
+        assert!(!app.question.sending);
+        // it comes: a click or an Enter meant for the row before is no yes, drawn anew or not
+        let call = Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), plan: Some("Dig the bed".into()), ..Default::default() };
+        app.session.live.insert(1, Box::new(call));
+        app.answer(1);
+        assert!(!app.question.sending);
+        app.goes_on();
+        screen(&mut app);
+        app.submit_question();
+        assert!(!app.question.sending, "nothing is chosen in it yet");
+        app.answer(2);
+        assert!(app.question.sending, "{:?}", app.question.error);
     });
 }

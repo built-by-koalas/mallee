@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Mallee
-Comment=Threads with your coding agents
-Exec=mallee-desktop
-Icon=mallee-desktop
-Terminal=false
-Categories=Development;
-StartupWMClass=mallee-desktop

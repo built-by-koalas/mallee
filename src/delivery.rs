@@ -1,5 +1,5 @@
 //! An agent started, or its conversation taken up again, and told the person's words: for a client that is not
-//! mallee's own screen (the desktop's composer, a phone).
+//! mallee's own screen (the browser, a phone).
 use crate::{
     mux::{self, Pane},
     session::{CALLED_OFF, Msg, Session, Target, resume_recipient},
