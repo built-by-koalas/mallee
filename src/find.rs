@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 const A_PAGE: usize = 40;
 /// How many conversations are looked through before the time is looked at: one on each of the search's threads.
 const AT_ONCE: usize = 4;
+/// More than one answer comes to in its time.
+const A_PIECE: usize = 400;
 const LOOKS: Duration = Duration::from_millis(400);
 
 pub(crate) fn no(why: &str) -> Refusal { Refusal::Unsupported(why.into()) }
@@ -138,20 +140,21 @@ impl Home {
         in_order(&mut all);
         let (from, of) = (after(&all, p)?, all.len());
         let titled: Vec<Value> = if from > 0 || words.is_empty() { vec![] } else { all.iter().filter(|t| contains(&t.row.title, &words)).take(20).map(|t| listed(t)).collect() };
-        let left: Vec<&Thread> = if words.is_empty() { vec![] } else { all.split_off(from) };
+        let (left, more) = if words.is_empty() { (&[][..], false) } else { (&all[from..(from + A_PIECE).min(of)], from + A_PIECE < of) };
         let rows: Vec<(Value, Value)> = left.iter().map(|t| (listed(t), next(t))).collect();
         let convs: Vec<Conversation> = left.iter().map(|t| t.head.conv.clone()).collect();
         let (tx, id, busy) = (s.tx.clone(), id.clone(), self.phone.searching.clone());
         self.phone.work.go(move || {
-            let _busy = busy;
             let (found, looked) = look(&convs, &words, LOOKS);
+            // (before it is answered: the next one can be asked at once)
+            drop(busy);
             let said: Vec<Value> = found.into_iter().map(|(n, place)| {
                 let mut row = rows[n].0.clone();
                 (row["who"], row["text"]) = (place["who"].clone(), place["text"].clone());
                 row
             }).collect();
             let mut told = json!({"threads": titled, "said": said, "looked": from + looked, "of": of});
-            if looked > 0 && looked < rows.len() { told["next"] = rows[looked - 1].1.clone(); }
+            if looked > 0 && (looked < rows.len() || more) { told["next"] = rows[looked - 1].1.clone(); }
             let _ = tx.send(Msg::Home(News::Answered(json!({"id": id, "result": told}))));
         });
         Ok(())

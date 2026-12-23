@@ -2,6 +2,7 @@
 name, marks; and that the terminal's own files have it. Scripted agents: python3 tests/web_find.py <mallee> --browser=chromium [scene ...]"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -10,6 +11,7 @@ from typing import Any
 
 from playwright.sync_api import Browser
 
+from phone_home import mux
 from switch_ends import Tab, tab
 from switch_terminal import panes
 from tui_terminal import ends_cleanly
@@ -48,7 +50,7 @@ def pages(w: Tab, method: str, **params: Any) -> list[Json]:
     found = [asked(w, method, **params)]
     while "next" in found[-1]:
         assert len(found) < 200, "it never ends"
-        found.append(asked(w, method, **params, next=found[-1]["next"]))
+        found.append(asked(w, method, **{**params, "next": found[-1]["next"]}))
     return found
 
 
@@ -113,25 +115,43 @@ def found(browser: Browser, m: Mallee) -> None:
         assert asked(w, "search", words="k")["said"] == []
 
 
+def beside(browser: Browser, m: Mallee) -> None:
+    """Two windows search at once, and each is told all, never to wait; and a thread written to between two pages takes no other one with it."""
+    all = [saved(m, n, "Watered the kettles, all of them." if n % 13 == 0 else "") for n in range(130)]
+    with tab(m) as one, tab(m) as two:
+        for w in (one, two): until("not all were read", lambda: asked(w, "search", words="kettle")["of"] >= 130, 20)
+        with ThreadPoolExecutor(2) as both:
+            for answers in both.map(lambda w: pages(w, "search", words="kettle"), (one, two)):
+                assert len({row["thread"] for page in answers for row in page["said"]}) == 10, [page["looked"] for page in answers]
+        first = asked(one, "older", of="older")
+        moved = all[-1]
+        [file] = (m.home / ".claude/projects").rglob(moved.split(":")[1] + ".jsonl")
+        with file.open("a") as f: f.write(file.read_text().splitlines()[0].replace("Bed number", "And bed") + "\n")
+        until("mallee never saw that it was written to", lambda: total(one, "older") != first["total"] or asked(one, "older", of="older")["threads"][0] != first["threads"][0], 20)
+        left = [row["thread"] for page in pages(one, "older", of="older", next=first["next"]) for row in page["threads"]]
+        shown = [row["thread"] for row in first["threads"]]
+        assert not set(left) & set(shown), "one came twice"
+        assert first["total"] - len(shown) - len(left) <= 1, f"{first['total']} there were, {len(shown)} and {len(left)} told"
+
+
 def goes_on(browser: Browser, m: Mallee) -> None:
     """Archived while it works: its agent works on. While it asks it can't be hidden, and archived it stays in the list."""
     pane = m.agent("count slowly")
     asks = m.agent("ask once")
     with tab(m) as w:
         def row(state: str) -> Json:
-            has = lambda e: e.get("event") == "home" and any(r["state"] == state for r in e["threads"])
+            """As soon as its conversation is known: before that it has no marks."""
+            is_it = lambda r: r["state"] == state and r["thread"].startswith("claude:")
+            has = lambda e: e.get("event") == "home" and any(is_it(r) for r in e["threads"])
             home = next((e for e in reversed(w.events) if has(e)), None) or w.until(has)
-            return next(r for r in home["threads"] if r["state"] == state)
+            return next(r for r in home["threads"] if is_it(r))
         waits, works = row("asks")["thread"], row("working")["thread"]
-        if works.startswith("pane:"): refused(w, "mark", "unsupported", thread=works, archived=True)
-        else:
-            asked(w, "mark", thread=works, archived=True)
-            until("it isn't archived", lambda: total(w, "archived") == 1, 8)
-        if not waits.startswith("pane:"):
-            refused(w, "mark", "failed", thread=waits, hidden=True)
-            asked(w, "mark", thread=waits, archived=True)
-            time.sleep(5)
-            assert waits not in [r["thread"] for r in asked(w, "older", of="archived")["threads"]], "nobody sees that it asks"
+        asked(w, "mark", thread=works, archived=True)
+        until("it isn't archived", lambda: total(w, "archived") == 1, 8)
+        refused(w, "mark", "failed", thread=waits, hidden=True)
+        asked(w, "mark", thread=waits, archived=True)
+        time.sleep(5)
+        assert waits not in [r["thread"] for r in asked(w, "older", of="archived")["threads"]], "nobody sees that it asks"
         print("      works:", works, " asks:", waits, flush=True)
         assert {pane, asks} <= set(panes(m)), f"archiving ended one: {panes(m)}"
 
@@ -147,14 +167,19 @@ def deleted(browser: Browser, m: Mallee) -> None:
         until("its words aren't found", lambda: asked(w, "search", words="kettles")["said"], 20)
         words = [f for f in m.home.rglob("said-3/*.json") if "kettles" in f.read_text()]
         assert words, "no index of it: this shows nothing"
+        until("the other one never rests", lambda: asked(w, "thread_ends", thread=live)["agent"]["does"] == "rests", 20)
         look = asked(w, "thread_ends", thread=live)
         assert look["agent"]["name"] == "claude" and look["delete"] is not True, look
         refused(w, "thread_delete", "failed", thread=live, stamp=look["stamp"])
         refused(w, "thread_delete", "changed", thread=thread, stamp=look["stamp"])
         look = asked(w, "thread_ends", thread=thread)
-        assert look["delete"] is True and "agent" not in look and look["waiting"] == 0, look
+        assert look["delete"] is True and "agent" not in look and look["waiting"] == 0 and "draft" not in look, look
+        asked(w, "draft", thread=thread, text="And the pans")
+        refused(w, "thread_delete", "changed", thread=thread, stamp=look["stamp"])
+        look = asked(w, "thread_ends", thread=thread)
+        assert look["draft"] is True, "nobody is told of the words in its box"
         with file.open("a") as f: f.write(file.read_text().splitlines()[0].replace("Bed number", "And bed") + "\n")
-        until("mallee never saw that it went on", lambda: asked(w, "thread_ends", thread=thread)["stamp"] != look["stamp"], 20)
+        # (at once: the list has not seen it)
         refused(w, "thread_delete", "changed", thread=thread, stamp=look["stamp"])
         assert file.exists() and pane in panes(m)
         kept_at = asked(w, "thread_delete", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])["kept"]
@@ -166,6 +191,27 @@ def deleted(browser: Browser, m: Mallee) -> None:
         assert pane in panes(m)
 
 
+def silent(browser: Browser, m: Mallee) -> None:
+    """A claude in the same folder doesn't say which thread it shows: Delete is refused by its name and folder, Archive is not; closed, it is deleted."""
+    thread = saved(m, 1)
+    pane = m.agent("Count the pears")
+    pid = mux(m.home, "display", "-pt", pane, "#{pane_pid}")
+    for key in ("session", "conv"): mux(m.home, "set-option", "-pu", "-t", pane, f"@mallee_{key}")
+    (m.home / f".claude/sessions/{pid}.json").unlink(missing_ok=True)
+    says = f"A claude in {m.repo.name} doesn't say which thread it shows. Close it first, then delete."
+    with tab(m) as w:
+        w.lists(thread)
+        until("it says which one it shows", lambda: asked(w, "thread_ends", thread=thread)["delete"] == says, 10)
+        said = w.ask("thread_delete", {"thread": thread, "stamp": asked(w, "thread_ends", thread=thread)["stamp"]})
+        assert (said.get("code"), said.get("error")) == ("failed", says), said
+        asked(w, "mark", thread=thread, archived=True)
+        until("it isn't archived", lambda: total(w, "archived") == 1, 8)
+        mux(m.home, "kill-pane", "-t", pane)
+        until("it is still refused", lambda: asked(w, "thread_ends", thread=thread)["delete"] is True, 10)
+        asked(w, "thread_delete", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])
+        assert not list((m.home / ".claude/projects").rglob(thread.split(":")[1] + ".jsonl"))
+
+
 if __name__ == "__main__":
     ends_cleanly()
-    main({play.__name__: with_mallee(play) for play in (older, found, goes_on, deleted)})
+    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent)})

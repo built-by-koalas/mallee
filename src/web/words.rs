@@ -432,8 +432,13 @@ impl Words {
     /// Whether a message waits there, by the name it has now. One can, where that can't be read.
     pub fn waits(&self, thread: &str) -> bool { read(&self.file(thread)).map_or(true, |k| !k.queue.is_empty()) }
 
-    /// How many messages wait for it, and whether words stand in its box; can they not be read, some may.
-    pub fn left(&self, thread: &str) -> (usize, bool) { read(&self.file(thread)).map_or((0, true), |k| (k.queue.len(), !k.draft.trim().is_empty())) }
+    /// How many messages wait for it, whether words stand in its box, and a mark that is another once either is; can they not
+    /// be read, some may.
+    pub fn left(&self, thread: &str) -> (usize, bool, String) {
+        let Ok(k) = read(&self.file(thread)) else { return (0, true, "unread".into()) };
+        let all = json!([k.draft, k.queue.iter().map(|w| (&w.id, &w.text)).collect::<Vec<_>>()]);
+        (k.queue.len(), !k.draft.trim().is_empty(), Sha256::digest(all.to_string()).iter().take(8).map(|b| format!("{b:02x}")).collect())
+    }
 
     fn sets_aside(&self, thread: &str) -> Result<(), String> {
         if thread.is_empty() { return Ok(()); }
@@ -652,7 +657,11 @@ mod tests {
         let ask = |method: &str, p: Value, key: &str| words.asked(method, &p, key, "", ANY).unwrap().unwrap();
         let wait = |thread: &str, id: &str| ask("queue", json!({"thread": thread, "text": id, "target": {"pane": "%1", "pid": 7, "agent": "claude"}}), id);
         ask("draft", json!({"thread": "pane:7:%1", "text": "Is the cart"}), "");
+        let one = words.left("pane:7:%1");
         wait("pane:7:%1", "older-one");
+        let two = words.left("pane:7:%1");
+        assert_eq!(((one.0, one.1), (two.0, two.1)), ((0, true), (1, true)));
+        assert!(one.2 != two.2 && two == words.left("pane:7:%1") && words.left("claude:none").0 == 0);
         ask("draft", json!({"thread": "claude:c1", "text": "And the search"}), "");
         wait("claude:c1", "newer-one");
         for _ in 0..2 { words.moved("pane:7:%1", "claude:c1").unwrap(); }

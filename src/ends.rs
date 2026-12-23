@@ -13,7 +13,9 @@ use crate::{
 use serde_json::{Value, json};
 
 /// Who runs in a thread, as its panes are now: its agent, and all that it started and those started.
-struct Look { agent: Option<mux::Pane>, helpers: Vec<mux::Pane> }
+struct Look { agent: Option<mux::Pane>, helpers: Vec<mux::Pane>,
+    /// whether nobody has its conversation open, or may have
+    free: Result<(), String> }
 
 fn runs(p: &mux::Pane) -> bool { p.alive.unwrap_or_else(|| mux::alive(&p.id)) }
 
@@ -26,14 +28,14 @@ impl Look {
         for p in panes.iter().filter(own).flat_map(|p| sub::under(panes, &p.id)).filter(|p| runs(p)) {
             if helpers.iter().all(|h| h.id != p.id) { helpers.push(p.clone()); }
         }
-        Self { agent: panes.iter().filter(own).find(|p| runs(p)).cloned(), helpers }
+        Self { agent: panes.iter().filter(own).find(|p| runs(p)).cloned(), helpers, free: kept::free(&t.head.conv, panes) }
     }
 
-    /// Of all that has to be the same at the press.
+    /// Of who runs there: the same at the press. (Whether it was written to is `kept::written`'s, looked at as it is moved.)
     fn stamp(&self, t: &Thread) -> String {
         use sha2::{Digest, Sha256};
         let who = |p: &mux::Pane| json!([p.id, p.pid, crate::koala::Target::of(p).conv, sub::state(p) == sub::State::Working]);
-        let all = json!([t.row.thread, conv(t), t.head.conv.file, t.head.conv.active, self.agent.as_ref().map(who), self.helpers.iter().map(who).collect::<Vec<_>>()]);
+        let all = json!([t.row.thread, conv(t), t.head.conv.file, self.agent.as_ref().map(who), self.helpers.iter().map(who).collect::<Vec<_>>()]);
         Sha256::digest(all.to_string()).iter().take(16).map(|b| format!("{b:02x}")).collect()
     }
 
@@ -41,17 +43,20 @@ impl Look {
     fn delete(&self, t: &Thread) -> Result<(), String> {
         if helper(t) { return Err("A helper's thread belongs to the one that started it.".into()); }
         if conv(t).is_empty() { return Err("Nothing was said there yet.".into()); }
-        if self.agent.is_some() { return Err(format!("{} is running in it: end it first.", t.row.agent)); }
-        if let [one, ..] = &self.helpers[..] { return Err(format!("{} still runs under it: end it first.", if one.name.is_empty() { &one.agent } else { &one.name })); }
-        kept::deletable(&t.head.conv)
+        if self.agent.is_some() { return Err(format!("{} is running in it. Stop it in the terminal first.", t.row.agent)); }
+        if let [one, ..] = &self.helpers[..] { return Err(format!("{} still runs under it. Stop it in the terminal first.", if one.name.is_empty() { &one.agent } else { &one.name })); }
+        kept::deletable(&t.head.conv)?;
+        self.free.clone()
     }
 
     fn told(&self, t: &Thread) -> Value {
         let works = |p: &mux::Pane| sub::state(p) == sub::State::Working;
-        let may = |said: Result<(), String>| said.map_or_else(|why| json!(why), |()| json!(true));
+        // (asked only where it may be deleted: opencode takes a moment for it)
+        let written = self.delete(t).and_then(|()| kept::written(&t.head.conv));
         let mut told = json!({
             "helpers": self.helpers.iter().map(|p| json!({"name": p.name, "agent": p.agent, "works": works(p)})).collect::<Vec<_>>(),
-            "end": "It can't be ended from here yet. Stop it in the terminal.", "delete": may(self.delete(t)), "stamp": self.stamp(t),
+            "end": "It can't be ended from here yet. Stop it in the terminal.", "delete": written.as_ref().map_or_else(|why| json!(why), |_| json!(true)),
+            "stamp": format!("{}.{}", self.stamp(t), written.as_deref().unwrap_or("")),
         });
         if let Some(p) = &self.agent {
             told["agent"] = json!({"name": p.agent, "does": match sub::state(p) { sub::State::Working => "works", sub::State::Waiting => "asks", _ => "rests" }});
@@ -77,12 +82,14 @@ impl Home {
                 // (not read is never taken for nobody there)
                 let look = Look::at(&t, &mux::try_all_panes().map_err(failed)?);
                 let Some(stamp) = stamp else { return Ok(look.told(&t)) };
-                if stamp != look.stamp(&t) { return Err(Refusal::NotSwitched("changed", "Something else runs there by now. Look again. Nothing was deleted.".into())); }
+                let (who, seen) = stamp.split_once('.').unwrap_or_default();
+                if who != look.stamp(&t) { return Err(Refusal::NotSwitched("changed", "Something else runs there by now. Look again. Nothing was deleted.".into())); }
                 look.delete(&t).map_err(failed)?;
-                // (whether its agent runs is asked once more there, where none can be started meanwhile)
-                match kept::delete(&t.head.conv) {
+                // (whether its agent runs, and whether it was written to, is asked once more there, where none can be started meanwhile)
+                match kept::delete(&t.head.conv, Some(seen)) {
                     Ok(at) => Ok(json!({"kept": from_home(&at)})),
                     Err(e) if e == kept::UNSURE => Err(Refusal::Maybe(e)),
+                    Err(e) if e == kept::CHANGED => Err(Refusal::NotSwitched("changed", e)),
                     Err(e) => Err(failed(e)),
                 }
             };
@@ -100,6 +107,7 @@ mod tests {
         let mut t = Thread::default();
         (t.row.thread, t.row.agent) = ("claude:c1".into(), "claude".into());
         (t.head.conv.id, t.head.conv.agent, t.head.conv.file) = ("c1".into(), "claude", "/x/c1.jsonl".into());
+        t.head.conv.cwd = "/src/shop".into();
         t
     }
 
@@ -111,7 +119,9 @@ mod tests {
     fn a_thread_is_deleted_only_where_nothing_runs() {
         let t = thread();
         assert!(Look::at(&t, &[pane("%7", 7, "other", "")]).delete(&t).is_ok());
-        assert!(Look::at(&t, &[pane("%1", 1, "c1", "")]).delete(&t).unwrap_err().contains("end it first"));
+        let silent = mux::Pane { cwd: "/src/shop".into(), session: "work".into(), ..pane("%99999991", 99_999_991, "", "") };
+        assert!(Look::at(&t, &[silent]).delete(&t).unwrap_err().contains("doesn't say which thread it shows"));
+        assert!(Look::at(&t, &[pane("%1", 1, "c1", "")]).delete(&t).unwrap_err().contains("is running in it"));
         // ended, with a helper of a helper that still runs
         let mut gone = pane("%1", 1, "c1", "");
         gone.alive = Some(false);
@@ -128,14 +138,12 @@ mod tests {
     }
 
     #[test]
-    fn a_stamp_is_another_for_another_process_helper_or_word() {
+    fn a_stamp_is_another_for_another_process_or_helper() {
         let t = thread();
         let stamp = |t: &Thread, panes: &[mux::Pane]| Look::at(t, panes).stamp(t);
         let was = stamp(&t, &[pane("%1", 1, "c1", "")]);
         assert_eq!(was, stamp(&t, &[pane("%1", 1, "c1", ""), pane("%9", 9, "c9", "")]), "another's agent is no matter");
-        let mut later = thread();
-        later.head.conv.active = 5;
-        for (t, panes) in [(&t, vec![]), (&t, vec![pane("%1", 2, "c1", "")]), (&t, vec![pane("%1", 1, "c1", ""), pane("%2", 2, "", "%1")]), (&later, vec![pane("%1", 1, "c1", "")])] {
+        for (t, panes) in [(&t, vec![]), (&t, vec![pane("%1", 2, "c1", "")]), (&t, vec![pane("%1", 1, "c1", ""), pane("%2", 2, "", "%1")])] {
             assert_ne!(was, stamp(t, &panes));
         }
     }

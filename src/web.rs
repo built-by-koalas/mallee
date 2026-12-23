@@ -664,11 +664,19 @@ impl Server {
             "thread_ends" => {
                 let mut told = stream.ask(method, params, None, false);
                 if told["result"].is_object() {
-                    let (waiting, draft) = self.words.left(&self.words.now(thread));
+                    let (waiting, draft, mark) = self.words.left(&self.words.now(thread));
                     told["result"]["waiting"] = json!(waiting);
+                    told["result"]["stamp"] = json!(format!("{}.{mark}", told["result"]["stamp"].as_str().unwrap_or("")));
                     if draft { told["result"]["draft"] = json!(true); }
                 }
                 told
+            }
+            // the words that wait here are no longer those that the look named: nobody would hear them
+            "thread_delete" => {
+                let (stamp, mark) = p["stamp"].as_str().unwrap_or("").rsplit_once('.').unwrap_or_default();
+                if mark != self.words.left(&self.words.now(thread)).2 { return refused("Words were written for it since you looked. Nothing was deleted.", "changed"); }
+                params["stamp"] = json!(stamp);
+                stream.ask(method, params, None, true)
             }
             // one piece at a time, of all windows: each reads on several threads
             "search" => {

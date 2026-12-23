@@ -80,6 +80,8 @@ struct Asking {
     said: String,
     subs: Vec<mux::Pane>,
     own: Option<mux::Pane>,
+    /// its thread as it was written then (`kept::written`)
+    seen: Option<String>,
 }
 
 impl Asking {
@@ -501,7 +503,8 @@ impl App {
             n => format!("\nStops {n} running subs ({names})"),
         };
         let said = format!("Delete “{}”?{stops}", cut(&label, 32));
-        Ok(Asking { label, said, subs, own })
+        let seen = self.transcript(item, own.as_ref()).and_then(|h| crate::as_written(&h));
+        Ok(Asking { label, said, subs, own, seen })
     }
 
     /// The transcript of a thread, or of the agent in a pane.
@@ -519,14 +522,14 @@ impl App {
             Ok(now) => now,
             Err(e) => return self.session.note = e,
         };
-        if now.stops() != asked.stops() {
-            self.session.note = "what it runs has changed: look again".into();
+        if now.stops() != asked.stops() || now.seen != asked.seen {
+            self.session.note = if now.seen != asked.seen { mallee::kept::CHANGED.into() } else { "what it runs has changed: look again".into() };
             self.sidebar.menu = Some(Menu { asking: Some(now), ..Menu::new(item) });
             return;
         }
-        let Asking { subs, own, .. } = now;
+        let Asking { subs, own, seen, .. } = now;
         match self.transcript(&item, own.as_ref()) {
-            Some(h) => if let Err(e) = self.delete_thread(&h) { return self.session.note = e; }
+            Some(h) => if let Err(e) = self.delete_thread(&h, seen.as_deref()) { return self.session.note = e; }
             None => self.session.note = "stopped".into(),
         }
         for p in &subs { sub::end(&sub::folder_of(p), p); }

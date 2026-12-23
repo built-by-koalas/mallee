@@ -277,6 +277,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Quit", "ctrl-d"),
 ];
 
+/// `kept::written`, for a question in the terminal.
+// ponytail: not opencode's, which has to be asked and would hold the screen for up to 20 s; ask it beside once that matters
+fn as_written(h: &ConversationHead) -> Option<String> {
+    if h.conv.agent == "opencode" { return None; }
+    mallee::kept::written(&h.conv).ok()
+}
+
 /// Another mallee is asked for this thread; the one in hand stays usable until it answers.
 struct Asking {
     thread: String,
@@ -894,7 +901,8 @@ struct App {
     pub stack_naming: Option<bool>,
     pub stack_pr: Vec<String>,
     pub stack_out: Option<String>,
-    deleting: Option<String>,
+    /// the thread, and as it was written then
+    deleting: Option<(String, Option<String>)>,
     overlay: Overlay,
     draft: Option<drafts::Draft>,
     /// Keep the autosave locked while waiting for the agent's transcript.
@@ -1378,8 +1386,8 @@ impl App {
     }
 
     /// A thread's transcript kept aside, and the thread off every list here.
-    fn delete_thread(&mut self, h: &ConversationHead) -> Result<(), String> {
-        mallee::kept::delete(&h.conv)?;
+    fn delete_thread(&mut self, h: &ConversationHead, seen: Option<&str>) -> Result<(), String> {
+        mallee::kept::delete(&h.conv, seen)?;
         self.session.heads.retain(|x| x.id != h.id);
         self.sidebar.forget(&h.id);
         self.session.note = "deleted: kept in ~/.local/share/mallee/deleted".into();
@@ -1393,16 +1401,16 @@ impl App {
             'p' => ("pinned", true, "pinned"),
             'a' if self.archived.contains(&h.id) => ("archived", false, "back from the archive"),
             'a' => ("archived", true, "archived · still searchable"),
-            'x' if self.deleting.as_deref() != Some(&h.id) => {
-                self.deleting = Some(h.id.clone());
+            'x' if self.deleting.as_ref().is_none_or(|(id, _)| *id != h.id) => {
+                self.deleting = Some((h.id.clone(), as_written(&h)));
                 return self.session.note = "⌥X again deletes it (its file kept in ~/.local/share/mallee/deleted)".into();
             }
             'x' => {
-                self.deleting = None;
+                let seen = self.deleting.take().and_then(|(_, seen)| seen);
                 if h.running {
                     return self.session.note = "its agent is running: stop it first".into();
                 }
-                if let Err(e) = self.delete_thread(&h) { self.session.note = e; }
+                if let Err(e) = self.delete_thread(&h, seen.as_deref()) { self.session.note = e; }
                 return;
             }
             _ => return,

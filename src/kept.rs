@@ -218,6 +218,38 @@ fn deleted_dir(agent: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Something was written to a thread after the look at it.
+pub const CHANGED: &str = "It was written to since you looked. Nothing was deleted.";
+
+/// How long opencode may take for one step.
+const OPENCODE: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn marked(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The messages of an export, as a mark that is another once one is written. (What it says of the session beside them isn't
+/// the conversation's.)
+fn exported(file: &std::path::Path) -> Result<String, String> {
+    let whole: serde_json::Value = std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    whole["messages"].is_array().then(|| marked(whole["messages"].to_string().as_bytes())).ok_or_else(|| "opencode could not export it. Nothing was deleted.".into())
+}
+
+/// A thread as it was last written, for `delete` to see that nothing came since: its own file's size and time, not those of
+/// a list, which is some seconds behind. opencode has no file for it, and is asked for what it holds, which takes a moment.
+pub fn written(c: &Conversation) -> Result<String, String> {
+    if c.agent == "opencode" {
+        deletable(c)?;
+        let out = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        opencode(c, "export", out.reopen().map_err(|e| e.to_string())?.into(), OPENCODE)?.ok_or("opencode did not answer.")?;
+        return exported(out.path());
+    }
+    let of = |e: std::io::Error| format!("{}: {e}", c.file.display());
+    let file = std::fs::metadata(&c.file).map_err(of)?;
+    Ok(marked(format!("{} {:?}", file.len(), file.modified().map_err(of)?).as_bytes()))
+}
+
 /// opencode was told to delete one, and nobody knows whether it did.
 pub const UNSURE: &str = "opencode did not answer. It may be deleted: look before you try again.";
 
@@ -243,8 +275,8 @@ fn opencode(c: &Conversation, what: &str, out: std::process::Stdio, time: std::t
 }
 
 /// opencode keeps its threads in a database: the session exported into the deleted folder first (`opencode
-/// import` takes it back), then deleted by opencode itself; never deleted unless the export was kept.
-fn delete_opencode(c: &Conversation, dir: &std::path::Path, time: std::time::Duration) -> Result<PathBuf, String> {
+/// import` takes it back), then deleted by opencode itself; never deleted unless the export was kept, and is what was `seen`.
+fn delete_opencode(c: &Conversation, seen: Option<&str>, dir: &std::path::Path, time: std::time::Duration) -> Result<PathBuf, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let (kept, file) = (1u32..).find_map(|n| {
         let path = dir.join(if n == 1 { format!("{}.json", c.id) } else { format!("{}-{n}.json", c.id) });
@@ -254,12 +286,13 @@ fn delete_opencode(c: &Conversation, dir: &std::path::Path, time: std::time::Dur
             Err(e) => Some(Err(format!("{}: {e}", path.display()))),
         }
     }).ok_or("too many deleted copies of this thread")??;
-    let exported = opencode(c, "export", file.into(), time).and_then(|done| done.ok_or_else(|| "opencode did not answer. Nothing was deleted.".into()))
-        .and_then(|()| if std::fs::metadata(&kept).is_ok_and(|m| m.len() > 0) { Ok(()) } else { Err(format!("opencode could not export {}", c.id)) });
-    if let Err(e) = exported {
+    let copied = opencode(c, "export", file.into(), time).and_then(|done| done.ok_or_else(|| "opencode did not answer. Nothing was deleted.".into()))
+        .and_then(|()| exported(&kept)).and_then(|now| if seen.is_none_or(|seen| seen == now) { Ok(()) } else { Err(CHANGED.into()) });
+    if let Err(e) = copied {
         let _ = std::fs::remove_file(&kept);
         return Err(e);
     }
+    // (does this fail the copy stays: a failure doesn't surely mean that it is still there)
     opencode(c, "delete", std::process::Stdio::null(), time)?.ok_or(UNSURE)?;
     Ok(kept)
 }
@@ -278,16 +311,32 @@ pub fn deletable(c: &Conversation) -> Result<(), String> {
 /// Why one whose agent runs is not deleted.
 pub const RUNS: &str = "its agent is running: stop it first";
 
-/// A thread deleted: its file moved into `$XDG_DATA_HOME/mallee/deleted/<agent>/`, where it can be taken back from, never
-/// removed, and where it is now. The search forgets it. Not while an agent has it; and none is started on it meanwhile.
-pub fn delete(c: &Conversation) -> Result<PathBuf, String> {
+/// Whether nobody has this conversation open, by the panes as they are now, else why it isn't deleted. One of the same kind in
+/// its folder that doesn't say which it shows may have this one. One that mallee started ahead of any message, or that is on
+/// its start page, shows none.
+pub fn free(c: &Conversation, panes: &[crate::mux::Pane]) -> Result<(), String> {
     use crate::mux;
+    for p in panes.iter().filter(|p| p.agent == c.agent && p.machine.is_empty() && p.alive.unwrap_or_else(|| mux::alive(&p.id))) {
+        let has = crate::koala::Target::of(p).conv;
+        if has == c.id { return Err(RUNS.into()); }
+        if has.is_empty() && p.in_directory(&c.cwd) && mux::tagged(&p.id, "ahead").is_empty() && !mux::followed_elsewhere(&mux::tagged(&p.id, "start")) {
+            let folder = std::path::Path::new(&c.cwd).file_name().map_or_else(|| c.cwd.clone(), |n| n.to_string_lossy().into_owned());
+            let a = if c.agent.starts_with(['a', 'o']) { "An" } else { "A" };
+            return Err(format!("{a} {} in {folder} doesn't say which thread it shows. Close it first, then delete.", c.agent));
+        }
+    }
+    Ok(())
+}
+
+/// A thread deleted: its file moved into `$XDG_DATA_HOME/mallee/deleted/<agent>/`, where it can be taken back from, never
+/// removed, and where it is now. `seen`: as `written` said when the person was asked; written to since, it stays. The search forgets it. Not while an agent has it, or may have; and none is started on it meanwhile.
+pub fn delete(c: &Conversation, seen: Option<&str>) -> Result<PathBuf, String> {
     deletable(c)?;
-    let _turn = mux::start_turn()?;
-    let has = |p: &mux::Pane| p.agent == c.agent && p.alive.unwrap_or_else(|| mux::alive(&p.id)) && crate::koala::Target::of(p).conv == c.id;
-    if mux::try_all_panes()?.iter().any(has) { return Err(RUNS.into()); }
+    let _turn = crate::mux::start_turn()?;
+    free(c, &crate::mux::try_all_panes()?)?;
     let dir = deleted_dir(c.agent)?;
-    let kept = if c.agent == "opencode" { delete_opencode(c, &dir, std::time::Duration::from_secs(20))? } else {
+    let kept = if c.agent == "opencode" { delete_opencode(c, seen, &dir, OPENCODE)? } else {
+        if let Some(seen) = seen && written(c)? != seen { return Err(CHANGED.into()); }
         delete_in(c, &c.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &dir)?
     };
     mallee_threads::thread::forget(c);
@@ -347,6 +396,38 @@ mod tests {
         let missing = Conversation { agent: "claude", id: "sess-1".into(), file: a.join("sess-1.jsonl"), ..Default::default() };
         assert!(delete_in(&missing, "sess-1.jsonl", &deleted).is_err());
         assert!(!deleted.join("sess-1-4.jsonl.from").exists());
+    }
+
+    #[test]
+    fn one_that_an_agent_beside_it_may_have_open_is_not_deleted() {
+        let c = Conversation { agent: "claude", id: "c1".into(), cwd: "/src/shop".into(), ..Default::default() };
+        // (no such process or pane: nothing else says what it has)
+        let pane = |agent: &str, says: &str, cwd: &str| crate::mux::Pane { id: "%99999991".into(), pid: 99_999_991, agent: agent.into(), agent_session: says.into(), session: "work".into(), cwd: cwd.into(), alive: Some(true), ..Default::default() };
+        let silent = pane("claude", "", "/src/shop");
+        assert_eq!(free(&c, std::slice::from_ref(&silent)).unwrap_err(), "A claude in shop doesn't say which thread it shows. Close it first, then delete.");
+        assert_eq!(free(&c, &[pane("claude", "c1", "/elsewhere")]).unwrap_err(), RUNS);
+        let gone = crate::mux::Pane { alive: Some(false), ..silent };
+        for p in [gone, pane("claude", "c2", "/src/shop"), pane("codex", "", "/src/shop"), pane("claude", "", "/src/shop.cart")] { assert_eq!(free(&c, &[p]), Ok(())); }
+        let own = Conversation { agent: "opencode", ..c };
+        assert!(free(&own, &[pane("opencode", "", "/src/shop")]).unwrap_err().starts_with("An opencode in shop"));
+    }
+
+    #[test]
+    fn a_thread_that_was_written_to_is_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Conversation { agent: "claude", id: "c1".into(), file: dir.path().join("c1.jsonl"), ..Default::default() };
+        assert!(written(&c).is_err(), "one that isn't there is never the same");
+        std::fs::write(&c.file, "one\n").unwrap();
+        let was = written(&c).unwrap();
+        assert_eq!(written(&c).unwrap(), was);
+        std::fs::write(&c.file, "one\ntwo\n").unwrap();
+        assert_ne!(written(&c).unwrap(), was);
+        // opencode's
+        let says = |text: &str| { std::fs::write(&c.file, text).unwrap(); exported(&c.file) };
+        let one = says(r#"{"info": {"id": "s", "time": 1}, "messages": [{"id": "m1"}]}"#).unwrap();
+        assert_eq!(says(r#"{"info": {"id": "s", "time": 2}, "messages": [{"id": "m1"}]}"#).unwrap(), one);
+        assert_ne!(says(r#"{"info": {"id": "s", "time": 2}, "messages": [{"id": "m1"}, {"id": "m2"}]}"#).unwrap(), one);
+        assert!(says("").is_err() && says("{}").is_err());
     }
 
     #[test]
