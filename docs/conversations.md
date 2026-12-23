@@ -49,7 +49,7 @@ When an agent asks something, the question appears in the conversation with its 
 
 **Ctrl+L** opens the **Inbox**: every question waiting on you, across your projects and machines. The first one is shown in full and the others below it.
 
-- **↑** **↓** or a number picks an answer, and **Enter** sends it. **Space** ticks options on a checklist.
+- Nothing is chosen for you. **↑** **↓** or a number picks an answer, and **Enter** sends it. **Space** ticks options on a checklist.
 - To write your own answer, pick the row for it and type, where the question takes one. What you began is kept if you leave.
 - **PgDn** shows the rest of a long question. You can't say yes to one before you have seen all of it.
 - **Ctrl+L** again goes to the next question, **o** opens the thread and **Esc** goes back.
