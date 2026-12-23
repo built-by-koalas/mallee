@@ -32,6 +32,9 @@ const WAITS = [300, 1000, 2000, 5000];
 /** A stream that ends sooner has not stood: one that says hello and fails each time is asked less and less often. */
 const STOOD = 10_000;
 
+/** What is written as the window closes still goes, but a browser allows 64 KiB for all that is on its way so, and refuses the rest. */
+const ALIVE = 60_000;
+
 /** How many half seconds a press waits for the connection to come back before it asks again. */
 const AGAIN = 20;
 
@@ -45,6 +48,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     let tries = 0;
     let wake = (): void => {};
     let full = false;
+    let alive = 0;
     let name = tab(false);
     let letGo = false;
     /** Nothing is tried again but by a press, or with another key. */
@@ -153,8 +157,14 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           const body: Ask<M> = { stream: on, method, params, ...(once && { key: once }) };
           const text = JSON.stringify(body);
           const headers = { "content-type": "application/json", "x-mallee-key": key };
-          // (what is written as the window closes still goes: a browser allows that up to 64 KiB)
-          return read<Told<M>>(await (await fetch("/api/do", { method: "POST", headers, body: text, keepalive: text.length < 20_000 })).text());
+          const size = new TextEncoder().encode(text).length;
+          const keepalive = alive + size < ALIVE;
+          if (keepalive) alive += size;
+          try {
+            return read<Told<M>>(await (await fetch("/api/do", { method: "POST", headers, body: text, keepalive })).text());
+          } finally {
+            if (keepalive) alive -= size;
+          }
         };
         try {
           return await post();
