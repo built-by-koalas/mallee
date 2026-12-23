@@ -1774,23 +1774,6 @@ def plan_wordless(g):
     print("PASS  claude's plan without the words of its call takes no Yes:", told)
 
 
-def calls_off(g):
-    """What has no button in the page yet is refused, whoever sends it, and nothing is typed. (`OFF` in src/web.rs)"""
-    g.window.say("plan rests file shop")
-    until(lambda: g.window.state.get("plan"), "the plan in the browser")
-    g.quiet()
-    w, before = g.window, g.keys()
-    to = dict(thread=w.thread, target=w.state["target"])
-    version = w.do("plan", thread=w.thread)["result"]["version"]
-    for method, more in (("plan_start", dict(to, version=version)),):
-        told = w.do(method, **more)
-        assert told.get("code") == "unsupported", (method, told)
-    time.sleep(1)
-    assert g.keys() == before, g.keys()[len(before):]
-    print("PASS  a call that no button uses is refused, and nothing is typed")
-
-
-# Into SCENES with the buttons for `plan_start` and `plan_comment`: until then the first is off.
 def plan_replies(g):
     """A plan that waits, its agent at rest: comments and Start from a page."""
     w, file = g.window, g.home / ".claude/plans/shop.md"
@@ -2196,7 +2179,7 @@ def other_names(root):
     print("PASS  the browser follows the thread of a mallee with another name, and of one without a host of its own")
 
 
-SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, esc_there_codex, late_here, late_there, failed_there, own_command, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older, plan_file_written, plan_wordless, calls_off,
+SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, esc_there_codex, late_here, late_there, failed_there, own_command, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older, plan_file_written, plan_wordless, plan_replies,
           plain_claude, plain_codex, plain_codex_beside, plain_agy, plain_grok, plain_opencode,
           alike_codex, alike_agy, alike_grok, alike_opencode, agy_late_browser, agy_late_terminal, agy_late_sub, other_names]
 

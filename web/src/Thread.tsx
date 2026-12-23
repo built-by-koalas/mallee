@@ -11,6 +11,7 @@ import { goesFrom, mayWrite, meantFor } from "./desk.ts";
 import { Answered } from "./cards/Answered.tsx";
 import { Plan } from "./cards/Plan.tsx";
 import { QuestionCard } from "./cards/Question.tsx";
+import { RestPlan } from "./cards/Rest.tsx";
 import type { Link } from "./link.ts";
 import type { AgentName, Turn } from "./wire.ts";
 import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, writingOf, type Block } from "./words.ts";
@@ -43,6 +44,8 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {writing !== undefined && <Writing text={writing} />}
       {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
+      {state?.plan && state.target && !open.asked && !open.refused && !state.asks && !state.busy && !state.starting && !state.stopping && state.pending === undefined && sent.length === 0
+        && <RestPlan thread={open.thread} state={state} target={state.target} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
       {failed && state?.busy === false && !open.refused && (
         <div class="ending">

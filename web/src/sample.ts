@@ -6,7 +6,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -289,6 +289,8 @@ class Host {
     { pane: "%2", pid: 9, agent: "agy", model: "", effort: "", works: true },
   ] };
   private writing = "";
+  /** `planRests`: whose plan was started. watering's changed since it was read, and of seeds' nobody knows */
+  private begun = new Set<string>();
   private planned = false;
   private replanned = false;
   private usageAsked = false;
@@ -322,6 +324,7 @@ class Host {
     this.hears = hears;
     this.rows = kind === "empty" ? [] : shop();
     if (kind === "listed") this.rows.push(row("hinges", "Oil the hinges", { machine: "fedora", active: now() - 30 * min, live: true }));
+    if (kind === "planRests") this.rows = this.rows.map((r) => ({ ...r, state: "idle", live: true }));
     if (kind === "cards") {
       this.rows = CARDS.map((c, i) => row(c.thread, c.title, { state: "asks", asks: c.asks.text, live: true, active: now() - i * min }));
       this.asked = new Map(CARDS.map((c) => [c.thread, c.asks]));
@@ -442,10 +445,11 @@ class Host {
     const modes = MODES[r.agent];
     const state: OpenState = {
       event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
-      agent: r.agent, model: r.model, effort: r.effort, mode: this.kind === "modes" ? this.modes.get(r.thread) ?? "" : r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
+      agent: r.agent, model: r.model, effort: r.effort, mode: this.kind === "modes" ? this.modes.get(r.thread) ?? "" : this.kind === "planRests" && r.thread === "window" ? "plan" : r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
       ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
+      ...(this.kind === "planRests" && { plan: !this.begun.has(r.thread) }),
       ...(this.kind === "modes" && {
         target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread }, ...(modes && { modes }),
         ...(r.state === "working" && { mode_why: `${r.agent} is at work. Its mode can be changed once it rests.` }),
@@ -672,6 +676,7 @@ class Host {
       this.rows = this.rows.map((r) => (r.thread === thread && r.state === "unread" ? { ...r, state: "idle" } : r));
       this.after(50, () => this.home());
     }
+    if (this.kind === "planRests" && thread !== undefined && (method === "plan" || method === "plan_start" || method === "plan_comment")) return (await this.rests(method, thread, params)) as Told<M>;
     if (method === "plan") {
       const card = CARDS.find((c) => c.thread === thread);
       const early = card?.late && !this.planned;
@@ -775,6 +780,24 @@ class Host {
     const result = sampleUsage(told && this.kind !== "usageSilent" ? "usageAsked" : this.kind, days, by, typeof counted === "number" ? counted : undefined);
     if (told && this.kind === "usageSilent") result.agents = result.agents.map((a) => (a.name === "agy" ? { ...a, ask_failed: "asked 12:10: didn't answer" } : a));
     return { result: { ...result, ...(this.usageAsked && !told && { asking: true }) } };
+  }
+
+  /** A plan that waits, its agent at rest. Each press that came, for a test in the page: `window.answers`. */
+  private async rests(method: "plan" | "plan_start" | "plan_comment", thread: string, params: unknown): Promise<Told<"plan"> | Told<"plan_start">> {
+    const other = thread === "watering" && this.replanned;
+    const version = other ? "v2" : "v1";
+    if (method === "plan") {
+      const all = ["1. Add the rows first", "2. Round the total", "3. Mend the test in `till.test.ts`", ...(other ? ["4. Say it in the notes"] : [])];
+      return { result: { version, agent: "claude", started: this.begun.has(thread), title: "Round once", markdown: `# Round once\n\n${all.join("\n")}`, steps: all.map((line, i) => ({ n: i + 1, line, text: line.slice(3) })) } };
+    }
+    const came: unknown[] = Reflect.get(globalThis, "answers") ?? [];
+    Reflect.set(globalThis, "answers", [...came, { method, ...(params as object) }]);
+    await new Promise((done) => setTimeout(done, 300));
+    if (thread === "watering" && !this.replanned) return (this.replanned = true), { error: "The plan changed. Look at it again first. Nothing was sent.", code: "changed" };
+    if (thread === "seeds") return { error: "The connection was lost on the way.", code: "maybe" };
+    if (method === "plan_start") this.begun.add(thread);
+    this.take(thread, method === "plan_start" ? "Start the plan" : "On the plan");
+    return { result: true };
   }
 
   /** Each answer that came, for a test in the page: `window.answers`. */

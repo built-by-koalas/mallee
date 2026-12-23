@@ -36,6 +36,17 @@ async function inbox(at = "", more = {}) {
   await page.goto(`${AT}/inbox${at}?sample=cards`);
   return page;
 }
+/** A plan that waits, its agent at rest. */
+async function rests(thread, more = {}) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
+  page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.goto(`${AT}/t/${thread}?sample=planRests`);
+  await page.locator("[data-line]").first().waitFor();
+  return page;
+}
+const pressed = async (p) => JSON.parse(await p.evaluate(() => JSON.stringify(window.answers ?? [])));
 const send = (p) => p.locator(".q-send button");
 const option = (p, name) => p.locator(".q-option", { hasText: name }).first();
 const picked = (p) => p.locator(".q-option input:checked").count();
@@ -728,6 +739,73 @@ Object.assign(rules, {
     await p.locator(".pl-made", { hasText: "All of them" }).waitFor();
     await p.waitForTimeout(1500);
     assert.equal(await p.evaluate(() => window.answers.length), 1, "never sent again by itself");
+  },
+  async "a plan at rest starts by one press, of the version that was shown, and then its box is gone"() {
+    const p = await rests("paths");
+    assert.equal(await p.getByText("It goes into Build then").count(), 0);
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).dblclick();
+    await p.locator("[data-line]").first().waitFor({ state: "detached" });
+    await p.getByText("Done: Start the plan").waitFor();
+    assert.equal(await p.locator("[data-line]").count(), 0);
+    assert.deepEqual((await pressed(p)).map((a) => [a.method, a.version, a.target.conv]), [["plan_start", "v1", "paths"]]);
+  },
+  async "a plan at rest isn't started by a press as it comes, nor by a key that is held"() {
+    const p = await rests("paths");
+    await p.evaluate(() => [...document.querySelectorAll(".q-send button")].at(-1).click());
+    await p.getByText("Nothing was sent: this had just moved or changed.").waitFor();
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).evaluate((b) => {
+      b.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true }));
+      b.click();
+    });
+    await p.waitForTimeout(400);
+    assert.deepEqual(await pressed(p), []);
+  },
+  async "comments on a plan at rest go instead of its start, and the plan is there again after"() {
+    const p = await rests("paths");
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await p.keyboard.type("Up");
+    await p.keyboard.press("Enter");
+    assert.equal(await p.getByRole("button", { name: "Start the plan" }).count(), 0);
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Send 1 comment" }).click();
+    await p.getByText("Done: On the plan").waitFor();
+    await p.getByRole("button", { name: "Start the plan" }).waitFor();
+    assert.equal(await p.locator(".pl-made").count(), 0);
+    assert.deepEqual((await pressed(p)).map((a) => [a.method, a.comments]), [["plan_comment", [{ n: 2, line: "2. Round the total", words: "Up" }]]]);
+  },
+  async "a plan at rest that changed is shown anew, and one nobody knows of isn't offered again by itself"() {
+    const p = await rests("watering");
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).click();
+    await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
+    await p.locator("[data-line]", { hasText: "Say it in the notes" }).waitFor();
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).click();
+    await p.getByText("Done: Start the plan").waitFor();
+    assert.deepEqual((await pressed(p)).map((a) => a.version), ["v1", "v2"]);
+    const lost = await rests("seeds");
+    await lost.waitForTimeout(STILL);
+    await lost.getByRole("button", { name: "Start the plan" }).click();
+    await lost.getByText("Nobody knows whether that was done.").waitFor();
+    assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
+    await lost.getByRole("button", { name: "Look again" }).click();
+    await lost.getByRole("button", { name: "Start the plan" }).waitFor();
+    assert.equal((await pressed(lost)).length, 1);
+  },
+  async "looks: a plan at rest, light and dark, wide and 390, nothing cut off and buttons a finger can hit"() {
+    for (const thread of ["paths", "window"]) for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
+      const p = await rests(thread, { colorScheme, viewport: { width, height: 844 } });
+      if (thread === "window") await p.getByText("It goes into Build then: makes changes.").waitFor();
+      const off = await p.locator(".q").evaluate((q) => [...q.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return !e.closest(".cut, .icon, .hidden, .logo") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
+      }).map((e) => e.className || e.tagName));
+      assert.deepEqual(off, [], `${thread} ${width} ${colorScheme}`);
+      if (width === 390) for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+      if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/planrests-${thread}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+    }
   },
   async "looks: comments on a plan, light and dark, wide and 390, nothing cut off and all of it 44 high there"() {
     for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {

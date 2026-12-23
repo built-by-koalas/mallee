@@ -226,6 +226,8 @@ export interface OpenState {
   cut?: { id: string; sides: [Side, Side] };
   /** missing at rest: a message then starts its agent again on this conversation */
   target?: Target;
+  /** its agent gave a plan that isn't started: `plan` has it */
+  plan?: boolean;
   helpers?: Row[];
   files?: ChangedFile[];
   /** when this turn began, seconds since 1970 */
@@ -485,6 +487,9 @@ export interface Calls extends FindCalls {
   stop: { params: Record<string, never>; result: true };
   /** 4. The plan the open thread's agent gave last, whole */
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
+  /** Tells its agent, at rest, to begin with that plan, of the `version` that was shown and no other. `asks`: its agent asks about it, and
+   *  is answered instead. `failed`: nothing went. `maybe`: something may have */
+  plan_start: { params: { thread: ThreadId; target: Target; version: string }; result: true };
   /** 1 to 20 comments on that plan, as one message: all of them or none. `version` as `plan` gave it, else `changed`. `line` is one of
    *  its lines, whole, and `n` its number where it is one of the `steps`. While its agent asks about the plan, or at rest */
   plan_comment: { params: { thread: ThreadId; target: Target; version: string; comments: { n?: number; line: string; words: string }[] }; result: true };
@@ -512,7 +517,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, fork, take_back, keep, mode, plan_comment, rename, mark, thread_end and thread_delete. */
+ *  switch, fork, take_back, keep, mode, plan_start, plan_comment, rename, mark, thread_end and thread_delete. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

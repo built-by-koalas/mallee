@@ -11,6 +11,9 @@ export function planFor(q: Question, told: Told<"plan">): string | undefined {
 
 export type Given = Calls["plan"]["result"];
 
+/** Whether it can be started: not one that was, and none without words. */
+export const waits = (given: Given): boolean => !given.started && given.markdown.trim() !== "";
+
 /** claude gives its plan in a call, whose result is the person's word. In a reply (codex) the words after it say it. */
 export function became(turn: Turn): "approved" | "not approved" | undefined {
   if (turn.name !== "ExitPlanMode" || turn.status === "" || turn.status === "running") return undefined;
