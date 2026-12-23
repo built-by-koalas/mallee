@@ -33,9 +33,10 @@ export function Field(props: { text: string; label: string; hint: string; rows?:
       onInput={(e) => props.onType(e.currentTarget.value)}
       onKeyDown={(e) => {
         // While a word is put together from several keys Enter only ends it (Safari says so by 229 alone), and a finger's keyboard has no Shift+Enter.
-        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || e.repeat || matchMedia("(pointer: coarse)").matches) return;
+        if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229 || matchMedia("(pointer: coarse)").matches) return;
         e.preventDefault();
-        props.onEnter(e.altKey);
+        // (held: it was pressed for what stood here before, or in the panel, and is no new line either)
+        if (!e.repeat) props.onEnter(e.altKey);
       }}
     />
   );
@@ -76,8 +77,9 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
     if ((now === document.body || now === e) && !matchMedia("(pointer: coarse)").matches) dock.current?.querySelector("textarea")?.focus();
   });
   const [switches, setSwitches] = useState(false);
-  // (chosen for this message: it goes to that one)
-  const told = switcher?.above?.at === "message" ? switcher.above.to.agent : name;
+  // Another agent was chosen for this message: it gets it, and nothing of it goes to the one that runs.
+  const other = switcher?.above?.at === "message" && switcher.above.to.agent !== switcher.now.runs.agent ? switcher.above.to.agent : undefined;
+  const told = other ?? name;
   const can = switcher !== undefined;
   useEffect(() => {
     if (!can) return;
@@ -97,13 +99,14 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
   const hint =
     state?.asks ? "Answer the question first"
     : state?.sign_in ? `Sign in to ${name} first`
-    : works ? `Tell ${name} more…`
+    : works && other === undefined ? `Tell ${name} more…`
     : name === "koala" ? "Ask koala…"
     : `Tell ${told} what to do next…`;
   const says =
     !up ? "Not connected. Your words are kept."
     : !typed ? undefined
     : state?.asks ? "Kept here until you’ve answered."
+    : works && other !== undefined ? `Waits until ${name} is done, then ${other} gets it`
     : works ? "Enter sends now, Option or Alt+Enter when it is done"
     : "Enter sends, Shift+Enter starts a new line";
   const mode = state && modeOf(state.agent, state.mode);
@@ -139,18 +142,18 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
           ))}
         </ul>
       )}
-      {switcher?.above && <Chosen {...switcher.above} from={switcher.now.runs.agent} models={switcher.agents.find((a) => a.name === switcher.above?.to.agent)?.models ?? []} onBack={switcher.onBack} />}
+      {switcher?.above && <Chosen {...switcher.above} works={works} from={switcher.now.runs.agent} models={switcher.agents.find((a) => a.name === switcher.above?.to.agent)?.models ?? []} onBack={switcher.onBack} />}
       <div class="box">
         {switcher && switches && <Panel {...closing(switcher, () => setSwitches(false))} />}
-        <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (alt && works ? wait() : send())} />
+        <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && (alt || other !== undefined) ? wait() : send())} />
         <div class="under">
           {switcher
-            ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> {[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}<Icon of="updown" /></button>
+            ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>
             : state && <Runs agent={state.agent} model={state.model} />}
-          {mode && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
+          {mode && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
-          {works && typed && <button class="b" disabled={!up || !state.target} onClick={wait}>Send when done</button>}
-          {works && typed && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}
+          {works && typed && <button class={other === undefined ? "b" : "b pri"} disabled={!up || !state.target} onClick={wait}>Send when done</button>}
+          {works && typed && other === undefined && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}
           {works ? (
             <Fresh key="stop" since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onPress={() => void desk.stop(open)}><i /></Fresh>
           ) : (
@@ -163,9 +166,9 @@ export function Composer({ open, box, desk, up, name, failed, switcher }: { open
 }
 
 /** All that is done in the panel closes it. */
-function closing({ above, onBack: _, ...of }: Switcher, onClose: () => void): ComponentProps<typeof Panel> {
+function closing({ above, ...of }: Switcher, onClose: () => void): ComponentProps<typeof Panel> {
   const then = <A extends unknown[]>(does: (...a: A) => void) => (...a: A): void => { onClose(); does(...a); };
-  return { ...of, ...(above && above.at !== "failed" && { chosen: above.to }), onClose, onSwitch: then(of.onSwitch), onAct: then(of.onAct), onCommand: then(of.onCommand), onThread: then(of.onThread) };
+  return { ...of, ...((above?.at === "waits" || above?.at === "message") && { chosen: above.to }), onClose, onSwitch: then(of.onSwitch), onBack: then(of.onBack), onAct: then(of.onAct), onCommand: then(of.onCommand), onThread: then(of.onThread) };
 }
 
 const Runs = ({ agent, model }: { agent: string; model: string }): ComponentChildren => (

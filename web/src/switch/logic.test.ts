@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { find, modelsOf, planOf, toAgent, toModel, whyNot, type Choice, type Now } from "./logic.ts";
+import { find, modelsOf, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Now } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
 const runs: Choice = { agent: "claude", model: "opus", effort: "high" };
-const now = (more: Partial<Now> = {}): Now => ({ runs, at: "rests", mode: "default", background: 0, terminal: 0, ...more });
+const now = (more: Partial<Now> = {}): Now => ({ runs, at: "rests", may: "ask", background: 0, terminal: 0, ...more });
 const plan = (more: Partial<Now>, to: Partial<Choice>) => planOf(now(more), { ...(more.runs ?? runs), ...to }, AGENTS, today);
 const agent = (name: string) => AGENTS.find((a) => a.name === name)!;
 
@@ -16,6 +16,26 @@ test("a switch never cuts a turn off, and nothing is switched under a question",
   assert.equal(plan({ at: "starting" }, { model: "sonnet" }).does, "refused");
   assert.equal(plan({ at: "works" }, { agent: "agy", model: "helium" }).says, "Stop claude first.");
   assert.equal(plan({ at: "works" }, {}).does, "nothing", "what runs already");
+});
+
+test("what runs now, chosen again, takes back what was chosen before, also while a question is open", () => {
+  const sonnet = { ...runs, model: "sonnet" };
+  const again = (at: Now["at"], to: Choice) => planOf(now({ at }), to, AGENTS, today, sonnet);
+  for (const at of ["works", "asks", "rests", "sleeps"] as const) assert.deepEqual([again(at, runs).does, again(at, runs).says], ["back", "Takes your choice back: claude stays with Opus · high."]);
+  assert.equal(again("works", sonnet).does, "nothing", "chosen already");
+  assert.equal(again("works", { ...runs, model: "haiku" }).does, "waits", "it takes the place of the other");
+});
+
+test("no row can be pressed that the agent can't take now, and a fork says where both work", () => {
+  const rows = (more: Partial<Now>) => Object.fromEntries(rowsOf(now(more)).map((r) => [r.act, `${r.off ? "off: " : ""}${r.says ?? ""}`]));
+  const three = (more: Partial<Now>) => { const { compact, fresh, fork } = rows(more); return [compact, fresh, fork]; };
+  assert.deepEqual(three({}), ["", "", "both work in the same folder"]);
+  assert.deepEqual(three({ at: "works" }), ["when claude is done", "off: stop claude first", "off: stop claude first"]);
+  assert.deepEqual(three({ at: "asks" }), Array(3).fill("off: answer the question first"));
+  assert.deepEqual(three({ at: "starting" }), Array(3).fill("off: claude is starting"));
+  assert.deepEqual(three({ at: "sleeps" }), ["off: claude doesn’t run now", "off: claude doesn’t run now", "both work in the same folder"]);
+  assert.deepEqual(three({ at: "works", closed: "By hand." }), Array(3).fill("off: only in the terminal"));
+  assert.deepEqual([rows({}).stop, rows({ at: "works" }).stop], [undefined, ""]);
 });
 
 test("a rule and a reached limit hold for the model and for its agent", () => {
@@ -35,11 +55,21 @@ test("what a restart ends, and what goes to another company, is said before the 
   assert.match(plan({ at: "works", terminal: 2 }, { effort: "low" }).also.join(" "), /in the terminal can go before it/);
 });
 
-test("pi wants a second yes from every agent that asks, also from one whose mode nobody knows", () => {
+test("pi wants a second yes wherever something held the one before, and says what is lost", () => {
   const pi = { agent: "pi", model: "kimi-k2", effort: "" };
-  for (const mode of ["default", "accept edits", "", "something new"]) assert.ok(plan({ mode }, pi).yes, mode);
-  assert.equal(plan({ mode: "bypass permissions" }, pi).yes, undefined);
+  const yes = (["ask", "edits", "plan", "auto"] as const).map((may) => plan({ may }, pi).yes);
+  assert.equal(new Set(yes).size, 4);
+  assert.equal(yes[3], "claude stops before what is risky, pi never does. Go on with pi all the same.");
+  assert.equal(plan({ may: "" }, pi).yes, undefined, "nothing held it");
   assert.equal(plan({}, { agent: "agy", model: "helium" }).yes, undefined);
+});
+
+test("where no agent runs all goes with the message, another one asks, and pi wants its yes whatever was allowed", () => {
+  assert.deepEqual(plan({ at: "sleeps" }, { model: "sonnet" }), { does: "message", says: "claude goes on with Sonnet · high from this message.", also: [] });
+  const over = plan({ at: "sleeps", may: "" }, { agent: "agy", model: "helium" });
+  assert.deepEqual([over.does, over.also[0]], ["message", "It asks you before changes and commands, whatever claude was allowed."]);
+  assert.ok(plan({ at: "sleeps", may: "" }, { agent: "pi", model: "kimi-k2", effort: "" }).yes);
+  assert.equal(plan({ at: "sleeps" }, { model: "fable" }).does, "refused");
 });
 
 test("another agent begins with a model that may be used, and an effort stays where the model has it", () => {

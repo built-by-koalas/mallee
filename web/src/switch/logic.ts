@@ -1,5 +1,4 @@
 // What the panel offers, and what it says before anything is pressed. The server decides again at the press.
-import { modeOf } from "../modes.ts";
 import type { AgentName } from "../wire.ts";
 
 export interface Choice { agent: AgentName; model: string; effort: string }
@@ -29,9 +28,11 @@ export interface AgentOf extends Usable {
 
 export interface Now {
   runs: Choice;
-  /** `rests` also where it was stopped, or no agent runs */
-  at: "rests" | "works" | "asks" | "starting";
-  mode: string;
+  /** `rests` also where it was stopped. `sleeps`: no agent runs, a message starts it (the state has no `target`) */
+  at: "rests" | "works" | "asks" | "starting" | "sleeps";
+  /** what the one that runs may do without the person, as the server has it (`may` in crates/driver/src/commands.rs): "auto"
+   *  checks itself before what is risky, "" is held by nothing. The server demands the second yes by the same */
+  may: "ask" | "plan" | "edits" | "auto" | "";
   background: number;
   /** messages that wait in the terminal: a switch from here can't go before them */
   terminal: number;
@@ -75,8 +76,9 @@ export function whyNot({ usable, why, until }: Usable, now: Date): string | unde
 }
 
 export interface Plan {
-  /** `message`: it goes with the message in this box, in one call; one from the terminal goes to the agent that is there */
-  does: "nothing" | "now" | "waits" | "message" | "refused";
+  /** `message`: it goes with the message in this box, in one call; one from the terminal goes to the agent that is there.
+   *  `back`: what runs now was chosen again, so what was chosen before is taken back */
+  does: "nothing" | "now" | "waits" | "message" | "back" | "refused";
   says: string;
   /** what else to know before the press */
   also: string[];
@@ -84,13 +86,22 @@ export interface Plan {
   yes?: string;
 }
 
+/** What is lost with pi, in place of this one: a yes to a sentence that is always the same is given unread. */
+const LOSES: Record<Exclude<Now["may"], "">, (agent: string) => string> = {
+  ask: (agent) => `${agent} asks you before changes and commands,`,
+  edits: (agent) => `${agent} asks you before commands,`,
+  plan: (agent) => `${agent} only plans now and asks before it changes anything,`,
+  auto: (agent) => `${agent} stops before what is risky,`,
+};
+
 const refused = (says: string): Plan => ({ does: "refused", says, also: [] });
 
-export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: Date): Plan {
+export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: Date, chosen?: Choice): Plan {
   const { runs } = now;
   if (now.closed !== undefined) return refused(now.closed);
-  if (same(runs, to)) return { does: "nothing", says: "", also: [] };
   const agent = agents.find((a) => a.name === to.agent);
+  if (same(runs, to)) return chosen ? { does: "back", says: `Takes your choice back: ${runs.agent} stays with ${nameOf(runs, agent?.models)}.`, also: [] } : { does: "nothing", says: "", also: [] };
+  if (chosen && same(chosen, to)) return { does: "nothing", says: "Chosen already.", also: [] };
   const model = agent?.models.find((m) => m.id === to.model);
   const other = to.agent !== runs.agent;
   if (!agent) return refused(`${to.agent} isn’t on this computer.`);
@@ -104,14 +115,21 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   if (now.at === "starting") return refused(`${runs.agent} is starting. Wait a moment.`);
   if (other) {
     if (now.at === "works") return refused(`Stop ${runs.agent} first.`);
-    const asked = modeOf(runs.agent, now.mode)?.free !== modeOf("pi", "")?.free;
+    const sleeps = now.at === "sleeps";
     return {
       does: "message",
       says: `${agent.name} takes over with this message.`,
-      also: [`${agent.name} gets this conversation. A model sums it up first, which counts as usage. Thoughts and tool output stay with ${runs.agent}.`],
-      ...(agent.name === "pi" && asked && { yes: "pi never asks before it does something. Go on with it all the same." }),
+      also: [
+        // (nobody knows any more what the one before was allowed)
+        ...(sleeps && agent.name !== "pi" ? [`It asks you before changes and commands, whatever ${runs.agent} was allowed.`] : []),
+        `${agent.name} gets this conversation. A model sums it up first, which counts as usage. Thoughts and tool output stay with ${runs.agent}.`,
+      ],
+      ...(agent.name === "pi" && (sleeps ? { yes: "pi never asks before it does something. Go on with pi all the same." }
+        : now.may !== "" && { yes: `${LOSES[now.may](runs.agent)} pi never does. Go on with pi all the same.` })),
     };
   }
+  // Nothing runs that a switch could wait for or be typed into: it goes with the message that starts the agent.
+  if (now.at === "sleeps") return { does: "message", says: `${agent.name} goes on with ${nameOf(to, agent.models)} from this message.`, also: [] };
   const also: string[] = [];
   const { background: n } = now;
   if (agent.switches === "restart" && n > 0) also.push(n === 1 ? "The program it left running may end." : `The ${n} programs it left running may end.`);
@@ -120,6 +138,30 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   if (now.at === "works" && now.terminal > 0) also.push(now.terminal === 1 ? "A message that waits in the terminal can go before it." : "Messages that wait in the terminal can go before it.");
   if (now.at === "works") return { does: "waits", says: `Switches when ${runs.agent} is done.`, also };
   return { does: "now", says: agent.switches === "restart" ? `Starts ${agent.name} again on this conversation.` : `${agent.name} goes on with ${nameOf(to, agent.models)} from your next message.`, also };
+}
+
+export type Act = "stop" | "compact" | "fresh" | "fork" | "review" | "usage" | "commands";
+export interface RowOf { act: Act; label: string; says?: string; off?: true }
+
+/** What can be done with the conversation, and beside it why not now. */
+export function rowsOf({ runs: { agent }, at, closed }: Now, usage?: string): RowOf[] {
+  const first =
+    closed !== undefined ? "only in the terminal"
+    : at === "works" ? `stop ${agent} first`
+    : at === "asks" ? "answer the question first"
+    : at === "starting" ? `${agent} is starting`
+    : undefined;
+  const not = first === undefined ? undefined : { says: first, off: true as const };
+  const asleep = at === "sleeps" ? { says: `${agent} doesn’t run now`, off: true as const } : undefined;
+  return [
+    ...(at === "works" ? [{ act: "stop" as const, label: "Stop" }] : []),
+    { act: "compact", label: "Compact", ...(at === "works" && closed === undefined ? { says: `when ${agent} is done` } : (not ?? asleep)) },
+    { act: "fresh", label: "New conversation", ...(not ?? asleep) },
+    { act: "fork", label: "Fork to a helper", ...(not ?? { says: "both work in the same folder" }) },
+    { act: "review", label: "Review changes" },
+    { act: "usage", label: "Usage", ...(usage !== undefined && { says: usage }) },
+    { act: "commands", label: `${agent}’s commands and skills`, says: "/" },
+  ];
 }
 
 export interface Command { name: string; about: string }

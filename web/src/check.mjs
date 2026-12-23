@@ -1096,12 +1096,70 @@ const rules = {
     assert.deepEqual([await panel.count(), await above.count()], [1, 0], "nothing was chosen");
     await panel.getByRole("radio", { name: "Sonnet" }).check();
     await panel.getByText("Switches when claude is done.").waitFor();
+    const lines = await panel.locator(".sw-pick").evaluateAll((all) => all.filter((l) => getComputedStyle(l).textDecorationLine.includes("underline")).map((l) => l.textContent));
+    assert.deepEqual(lines, ["Opus, runs now"], "what runs is marked, for the eye and for the ear");
     await p.keyboard.press("Enter");
     await above.getByText("when claude is done").waitFor();
     assert.equal(await message.evaluate((e) => e === document.activeElement && e.value), "Also show it in the search");
     assert.match(await p.locator("[data-switch]").innerText(), /opus/, "the old name, until the new one runs");
+    // Taken back beside it, or by choosing what runs now.
+    await p.keyboard.press("Control+p");
+    await panel.getByRole("radio", { name: "Opus" }).check();
+    await panel.getByText("Takes your choice back: claude stays with Opus · high.").waitFor();
+    await p.keyboard.press("Enter");
+    await above.waitFor({ state: "detached" });
+    await p.keyboard.press("Control+p");
+    await panel.getByRole("radio", { name: "Haiku" }).check();
+    await p.keyboard.press("Enter");
     await above.getByRole("button", { name: "Take it back" }).click();
     await above.waitFor({ state: "detached" });
+  },
+  async "Enter in the finder is for the row at the top alone, and held it doesn't go on to switch"() {
+    const p = await open("/t/till?sample=shop");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    const heard = [];
+    p.on("console", (m) => heard.push(m.text()));
+    await p.keyboard.press("Control+p");
+    await p.keyboard.type("fable");
+    await panel.getByRole("button", { name: /tell-a-fable/ }).waitFor();
+    assert.equal(await panel.locator("kbd").count(), 0, "the top one is grey: Enter is for none");
+    await p.keyboard.press("Enter");
+    assert.deepEqual([await panel.count(), heard.filter((t) => t.startsWith("command"))], [1, []]);
+    await panel.getByRole("textbox").fill("sonn");
+    assert.match(await panel.locator(".sw-row:has(kbd)").innerText(), /^Sonnet/);
+    for (let i = 0; i < 4; i++) await p.keyboard.down("Enter"); // (held)
+    await p.waitForTimeout(200);
+    assert.deepEqual([await panel.getByRole("radio", { name: "Sonnet" }).isChecked(), await p.locator(".sw-chosen").count()], [true, 0]);
+    await p.keyboard.up("Enter");
+    await p.keyboard.press("Enter");
+    await p.locator(".sw-chosen").getByText("when claude is done").waitFor();
+  },
+  async "after a Stop the switch that waited goes, and the message that waited stays; a held Enter leaves no lines in the box"() {
+    const p = await open("/t/till?sample=shop");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    await box(p).fill("Then the window");
+    await p.getByRole("button", { name: "Send when done" }).click();
+    await box(p).fill("Half a message");
+    await p.keyboard.press("Control+p");
+    await panel.getByRole("radio", { name: "Sonnet" }).check();
+    for (let i = 0; i < 5; i++) await p.keyboard.down("Enter"); // (held)
+    await p.keyboard.up("Enter");
+    await p.locator(".sw-chosen").getByText("when claude is done, or stopped").waitFor();
+    assert.equal(await box(p).inputValue(), "Half a message");
+    await stop(p).click();
+    await p.locator(".sw-chosen").getByText("Switching to Sonnet").waitFor();
+    await p.locator("[data-switch]", { hasText: "sonnet" }).waitFor();
+    await p.locator(".queue li", { hasText: "Then the window" }).getByText("Stopped: it waits until you send something").waitFor();
+    assert.equal(await box(p).inputValue(), "Half a message");
+  },
+  async "in a narrow window all buttons under the message stand together at the right"() {
+    const p = await open("/t/till?sample=shop");
+    await p.setViewportSize({ width: 390, height: 844 });
+    await box(p).fill("Half a message");
+    const at = await p.locator(".under > .b").evaluateAll((all) => all.map((b) => b.getBoundingClientRect()).map((r) => ({ top: r.top, right: r.right })));
+    assert.deepEqual([at.length, new Set(at.map((r) => r.top)).size], [3, 1], JSON.stringify(at));
+    assert.ok(at[2].right > 350, JSON.stringify(at));
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   },
   async "to pi goes only with a second yes, which doesn't stay for another choice, and the message box says who gets it"() {
     const p = await open("/t/paths?sample=shop");
@@ -1111,6 +1169,7 @@ const rules = {
     const yes = panel.getByRole("checkbox");
     await panel.getByRole("radio", { name: "pi", exact: true }).check();
     assert.equal(await go.isDisabled(), true);
+    await panel.getByText("claude stops before what is risky, pi never does.").waitFor();
     await panel.getByRole("radio", { name: "pi", exact: true }).press("Enter");
     assert.equal(await p.locator(".sw-chosen").count(), 0);
     await yes.check();
@@ -1121,8 +1180,30 @@ const rules = {
     await go.click();
     await p.getByText("pi takes over with this message").waitFor();
     await p.getByRole("textbox", { name: "Message to pi" }).waitFor();
+    await p.locator(".sw-chosen").getByText("never asks").waitFor();
+    // claude begins to work meanwhile: the message waits for pi, and can't go into claude's turn.
+    await box(p).fill("Water them");
+    await box(p).press("Enter");
+    await stop(p).waitFor();
+    await box(p).fill("Then sweep");
+    await p.getByText("Waits until claude is done, then pi gets it").waitFor();
+    await p.locator(".sw-chosen").getByText("when claude is done").waitFor();
+    assert.deepEqual([await p.getByRole("button", { name: "Send now" }).count(), await p.getByRole("button", { name: "Send when done" }).count()], [0, 1]);
     await p.getByRole("button", { name: "Stay with claude" }).click();
     await p.getByRole("textbox", { name: "Message to claude" }).waitFor();
+  },
+  async "in a thread whose agent doesn't run the choice goes with the message, and can be taken back"() {
+    const p = await open("/t/labels?sample=shop");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    await box(p).fill("Print them again");
+    await p.keyboard.press("Control+p");
+    await panel.getByRole("radio", { name: "grok-4.6" }).check();
+    await panel.getByText("grok goes on with grok-4.6 · high from this message.").waitFor();
+    await panel.getByRole("button", { name: "Choose grok-4.6" }).click();
+    await p.locator(".sw-chosen").getByText("from this message").waitFor();
+    assert.equal(await box(p).inputValue(), "Print them again");
+    await p.getByRole("button", { name: "Take it back" }).click();
+    await p.locator(".sw-chosen").waitFor({ state: "detached" });
   },
   async "what can't be chosen says why, a found one is only chosen, and a helper's agent can't be switched"() {
     const p = await open("/t/till?sample=shop");
