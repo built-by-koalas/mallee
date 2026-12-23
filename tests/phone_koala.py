@@ -412,6 +412,7 @@ fi
 
         desktop.keys("raw-again", "Enter")
         desktop.expect("Which build?")
+        time.sleep(1)  # (a choice counts once the question has stood there for 0.7 s)
         desktop.keys("Up", "Enter")
         desktop_keys = home / (old + ".keys")
         for _ in range(100):
