@@ -157,8 +157,12 @@ export function close(world: World): World {
 export const endedEarly = (open: Open, row: Row | undefined): boolean | undefined => open.state?.failed ?? (row && row.state === "failed");
 
 /** What stands at the first that waits, its agent at rest: `holds`, mallee's own reason, where it said one. `failed`: `endedEarly`. */
-export const whyWaits = (open: Open, failed: boolean, holds: string | undefined): string =>
-  holds ?? (open.state?.interrupted ? "Stopped: it waits until you send something" : failed ? "Its last turn failed: it waits until you send something" : "Waits for you");
+export function whyWaits({ state }: Open, failed: boolean, holds: string | undefined): string {
+  const to = state?.switch?.at === "failed" ? state.switch.to : undefined;
+  return holds ?? (state?.interrupted ? "Stopped: it waits until you send something"
+    : to ? `The switch to ${to.agent === state?.agent ? to.model : to.agent} didn’t happen: it waits until you send something`
+    : failed ? "Its last turn failed: it waits until you send something" : "Waits for you");
+}
 
 export function find(threads: readonly Row[] | undefined, id: ThreadId): Row | undefined {
   return threads?.find((t) => t.thread === id || t.was === id);

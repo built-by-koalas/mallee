@@ -88,7 +88,7 @@ const PLACES: Places = {
   machines: [{
     name: "macbook", state: "ok",
     projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
-    agents: [agent("claude", true, ["opus", "sonnet"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
+    agents: [agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
 function reviewOf(thread: string | undefined): Changes {

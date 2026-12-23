@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Cut, type Now, type Side } from "./logic.ts";
+import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -8,6 +8,16 @@ const runs: Choice = { agent: "claude", model: "opus", effort: "high" };
 const now = (more: Partial<Now> = {}): Now => ({ runs, at: "rests", may: "ask", background: 0, terminal: 0, ...more });
 const plan = (more: Partial<Now>, to: Partial<Choice>) => planOf(now(more), { ...(more.runs ?? runs), ...to }, AGENTS, today);
 const agent = (name: string) => AGENTS.find((a) => a.name === name)!;
+
+test("a new thread names each effort of an agy model as a model of its own, and those a rule forbids can't be chosen", () => {
+  const of = (name: string, models: object[]) => offered([{ name, installed: true, switches: "restart", model: "", efforts: [], models: models as never }])[0];
+  const claude = of("claude", [{ id: "opus", label: "Opus" }, { id: "fable", label: "Fable", usable: false, why: "your rule: never" }]);
+  const agy = of("agy", [{ id: "helium", label: "Helium", efforts: ["high"] }, { id: "neon", label: "Neon", efforts: [], usable: false, why: "your rule: never" }]);
+  const said = (agent: typeof agy, ...ids: string[]) => ids.map((id) => whyNotNamed(agent, id, new Date()));
+  assert.deepEqual(said(claude, "opus", "fable", "opus-high", ""), [undefined, "your rule: never", undefined, undefined]);
+  assert.deepEqual(said(agy, "helium", "helium-high", "helium-low", "neon-high", "argon-high"), [undefined, undefined, "your rule: never", "your rule: never", undefined]);
+  assert.equal(whyNotNamed(undefined, "opus", new Date()), undefined);
+});
 
 test("a switch never cuts a turn off, and nothing is switched under a question", () => {
   assert.equal(plan({}, { model: "sonnet" }).does, "now");

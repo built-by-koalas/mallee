@@ -496,6 +496,14 @@ const rules = {
     await box(p).press("Enter");
     await p.getByText(/may or may not have arrived/).waitFor();
   },
+  async "a new thread isn't offered a model that a rule of the person's forbids"() {
+    const p = await open("/new/shop?sample=listed");
+    const fable = p.getByLabel("Model", { exact: true }).locator('option[value="fable"]');
+    await p.waitForFunction(() => document.querySelector('option[value="fable"]')?.disabled);
+    assert.equal(await fable.textContent(), "fable (your rule: never)");
+    assert.equal(await p.getByLabel("Model", { exact: true }).locator('option[value="opus"]').isDisabled(), false);
+    await p.close();
+  },
   async "a new thread begins at a quick Enter, and no project that isn't there is taken for another"() {
     let p = await open("/new/shop?sample=shop");
     await p.getByLabel("Agent").waitFor();

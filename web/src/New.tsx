@@ -5,14 +5,15 @@ import { Koala } from "./Marks.tsx";
 import type { Link } from "./link.ts";
 import { bothIn, inProject, places, repeats, type Where } from "./places.ts";
 import { lastNameOf } from "./start/logic.ts";
+import { offered, whyNotNamed } from "./switch/logic.ts";
 import { Top } from "./Top.tsx";
-import type { Places, Row } from "./wire.ts";
+import type { Agent, Places, Row } from "./wire.ts";
 
 const IDEAS = ["Explain to me what is in this folder", "Find something that doesn’t work, and tell me before you change it", "Start it, so I can look at it"];
 
 const whereOf = (s: Start): Where => ({ project: s.project ?? "", agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
-export function New(props: { project: string | undefined; rows: readonly Row[]; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void }) {
+export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void }) {
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
   // From another thread: where that one works, and with its agent and model.
@@ -53,6 +54,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   // (over a reload only the start nobody knows of has it)
   const its = beside?.worktree || undecided?.worktree;
   const copy = at?.project?.worktrees.some((w) => w.name === its) ? its : undefined;
+  const rules = offered(props.agents ?? []).find((a) => a.name === at?.agent?.name);
   const both = at && bothIn(beside, at, props.rows);
   const none = typeof told === "string" ? told
     : at && at.projects.length === 0 ? "There is no project on this computer yet."
@@ -90,7 +92,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
               <>
                 <Pick label="Project" value={at.project?.id ?? ""} of={[...(at.project ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name])]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
                 <Pick label="Agent" value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
-                {at.agent && at.agent.models.length > 0 && <Pick label="Model" value={at.model} of={[["", at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string] => [m.id, m.label || m.id])]} still={starting} onPick={(model) => pick({ model })} />}
+                {at.agent && at.agent.models.length > 0 && <Pick label="Model" value={at.model} of={[["", at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
                 {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" value={at.effort} of={[["", "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
                 <Pick label="Where it works" value={at.where === undefined ? "own" : at.where === "" ? "folder" : "copy"} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : "" })} />
               </>
@@ -112,10 +114,10 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   );
 }
 
-function Pick(props: { label: string; value: string; of: [value: string, name: string][]; still: boolean; onPick: (value: string) => void }) {
+function Pick(props: { label: string; value: string; of: [value: string, name: string, not?: string | undefined][]; still: boolean; onPick: (value: string) => void }) {
   return (
     <select aria-label={props.label} title={props.label} value={props.value} disabled={props.still} onChange={(e) => props.onPick(e.currentTarget.value)}>
-      {props.of.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      {props.of.map(([value, name, not]) => <option key={value} value={value} disabled={not !== undefined}>{not === undefined ? name : `${name} (${not})`}</option>)}
     </select>
   );
 }

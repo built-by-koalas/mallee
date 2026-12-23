@@ -113,6 +113,15 @@ export function whyNot(it: Usable, now: Date): string | undefined {
   return it.usable || over(it, now) ? undefined : (it.why ?? "can’t be used now");
 }
 
+/** The same by the id a new thread names it with. There each effort of an agy model is a model of its own, "helium-high":
+ *  those a rule forbids are left out of its efforts. Undefined also where the list doesn't have it: the server decides. */
+export function whyNotNamed(agent: AgentOf | undefined, id: string, now: Date): string | undefined {
+  const its = agent?.models.find((m) => m.id === id);
+  if (its) return whyNot(its, now);
+  const base = agent?.name === "agy" ? agent.models.find((m) => id === `${m.id}-${id.slice(id.lastIndexOf("-") + 1)}`) : undefined;
+  return base && (whyNot(base, now) ?? (base.efforts.includes(id.slice(base.id.length + 1)) ? undefined : "your rule: never"));
+}
+
 /** What to know of one that can be chosen all the same: "limit reached, end not known" */
 export function butKnow(it: Usable, now: Date): string | undefined {
   return it.usable && !over(it, now) ? it.why : undefined;
