@@ -915,6 +915,13 @@ fn model_line(p: &mux::Pane, session: &str) -> String {
     format!(r#"c=$(find "{dir}" -type f -name '{name}' 2>/dev/null | head -n 1); [ -f "$c" ] && l=$(cat "$c" | {says} | tail -n 1) && printf 'mallee-own %s %s\n' "$(date +%s)" "$l""#)
 }
 
+/// The model of a reply made after the mark, where that is another one.
+fn later_model(p: &mux::Pane, ask: impl FnOnce() -> Option<String>) -> Option<String> {
+    // (before it is asked: a slow answer makes a reply older than it is, never newer, and the person's own choice stands)
+    let now = crate::session::now();
+    replied_on(&p.agent, &ask()?, now).filter(|(model, at)| *at > p.marked_at() && !same_model(&p.agent, &p.model, model)).map(|(model, _)| model)
+}
+
 /// The model that line names, and when, by this computer's clock. (`now`; the other's can be off)
 fn replied_on(agent: &str, said: &str, now: i64) -> Option<(String, i64)> {
     let (there, line) = said.split_once(' ')?;
@@ -996,8 +1003,7 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let resume = match p.agent.as_str() { "codex" => "resume", "pi" => "--session", _ => "--resume" };
     let session = last_session(p)?;
     // (what was seen last is true: a reply made there after the mark. Its effort was the other model's)
-    let other = said_there(p, &model_line(p, &session)).and_then(|said| replied_on(&p.agent, &said, crate::session::now()))
-        .filter(|(model, at)| *at > p.marked_at() && !same_model(&p.agent, &p.model, model)).map(|(model, _)| model);
+    let other = later_model(p, || said_there(p, &model_line(p, &session)));
     let (model, effort) = other.as_deref().map_or((p.model.as_str(), p.effort.as_str()), |model| (model, ""));
     let then = [p.agent.clone(), resume.into(), session];
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
@@ -2781,6 +2787,15 @@ mod tests {
         assert_eq!(pi, Some(("local/fast".into(), 60)));
         // the other computer's clock is an hour fast
         assert_eq!(replied_on("codex", r#"3660 {"timestamp":"1970-01-01T01:00:50.000Z","payload":{"model":"x"}}"#, 60), Some(("x".into(), 50)));
+        // an answer that takes long makes no reply newer than the mark
+        let now = crate::session::now();
+        let p = mux::Pane { agent: "codex".into(), model: "gpt-6-luna".into(), model_at: now - 10, ..Default::default() };
+        let asked = |ago: i64| later_model(&p, || {
+            let there = crate::session::now();
+            std::thread::sleep(Duration::from_secs(3));
+            Some(format!(r#"{there} {{"timestamp":"{}","payload":{{"model":"gpt-6-astra"}}}}"#, crate::readers::rfc3339(now - ago)))
+        });
+        assert_eq!((asked(11), asked(1)), (None, Some("gpt-6-astra".into())));
         // the family that was chosen, with its window, stays as it was chosen
         assert!(same_model("claude", "opus[1m]", "claude-opus-5-6") && same_model("claude", "opusplan", "claude-sonnet-5-6") && same_model("pi", "fast", "local/fast"));
         assert!(!same_model("claude", "opus", "claude-sonnet-5-6") && !same_model("codex", "gpt-6", "gpt-6-luna"));

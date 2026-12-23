@@ -3109,7 +3109,7 @@ while True:
             std::thread::sleep(std::time::Duration::from_millis(500));
             let labels = panes.each_ref().map(|pane| {
                 let t = crate::session::Target { pane: pane.clone(), agent: "agy".into(), observing: Some((pid(pane).unwrap(), String::new())), ..Default::default() };
-                crate::session::look(&t, "/shop", &mut String::new(), &std::sync::mpsc::channel().0);
+                crate::session::look(&t, "/shop", &mut Default::default(), &std::sync::mpsc::channel().0);
                 tagged(pane, "conv")
             });
             // the first goes on to another by /clear, watched all the while
