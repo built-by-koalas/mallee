@@ -1094,6 +1094,17 @@ mod tests {
         assert_eq!(code(&mut home, "keep", &json!({"thread": "claude:b", "id": "s1", "pane": "%1", "sides": two})), "gone");
         // (it has no agent in hand)
         assert_eq!(code(&mut home, "take_back", &back), "gone");
+        // its agent ended in the middle of a switch: what is said next wakes it, and isn't refused as to one being switched
+        // (there is nothing to wake here, which is said instead)
+        s.cut = None;
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "opus".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Going, why: None, put_away: false });
+        s.opened.as_mut().unwrap().t.head.conv.file = Default::default();
+        let says = json!({"thread": "claude:a", "text": "Go on"});
+        let error = |home: &mut Home, s: &mut Session| ask(home, s, 3, "say", says.clone())[0]["error"].clone();
+        assert_eq!(error(&mut home, &mut s), crate::switching::GOING);
+        let epoch = s.target().epoch;
+        s.take(Msg::Ended(epoch, String::new()));
+        assert_eq!(error(&mut home, &mut s), "There is no conversation to resume.");
     }
 
     /// Only what stands in the list, for the agent and the model the window was shown. (No name goes from here to a command line)

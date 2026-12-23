@@ -2218,12 +2218,14 @@ while True:
             let mut late = shows(&old);
             // (also after a Stop at rest, when an end says nothing)
             late.stopped = Some(std::time::Instant::now());
+            late.switch = switching::read(&new[0]).unwrap().map(|s| Switch { at: At::Going, ..s });
+            assert!(late.switch.is_some());
             late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
             late.goes_on_in(new[0].clone());
             let told = late.rx.try_recv().unwrap();
             let by_channel = matches!(told, crate::session::Msg::Ended(..));
             late.take(told);
-            let late = (by_channel, late.pane(), late.note.clone());
+            let late = (by_channel, late.switch.is_none(), late.pane(), late.note.clone());
             tag(&new[0], "follower", &std::process::id().to_string());
             // whoever carried it out ended in the middle: both live, and nothing is closed however often it is looked at
             let cut = |n: u32| {
@@ -2347,7 +2349,7 @@ while True:
             assert_eq!(queued, [true, true, false, false, false]);
             assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
             assert_eq!(names, ["opencode", "claude", "sonnet", "two"]);
-            assert_eq!(late, (true, String::new(), "It goes on in another window of mallee.".to_string()));
+            assert_eq!(late, (true, true, String::new(), "It goes on in another window of mallee.".to_string()));
             assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
             assert_eq!((listed, up), (2, Ok(())));
             assert_eq!(back, (true, true, false, true, true, true, true));

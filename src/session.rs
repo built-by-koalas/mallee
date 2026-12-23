@@ -2791,6 +2791,8 @@ impl Session {
                 self.dirty = true;
             }
             Msg::Ended(e, last) if e == epoch => {
+                // (whatever is said below: one that stood at `Going` would refuse every message here from now on)
+                let switch = self.switch.take();
                 self.plan_not_sent();
                 if self.sessions { self.phone_lease = None; }
                 {
@@ -2804,7 +2806,7 @@ impl Session {
                 self.cut = None;
                 // it is not at work: it is gone; what it last said is why
                 if last == ELSEWHERE { self.note = last; } else if self.stopped.is_none() || self.busy {
-                    let not = if self.switch.take().is_some_and(|s| s.at == crate::switching::At::Waits) { "Not switched: " } else { "" };
+                    let not = if switch.is_some_and(|s| s.at == crate::switching::At::Waits) { "Not switched: " } else { "" };
                     self.note = format!("{not}{} ended · your next message goes on", self.agent);
                     if !last.is_empty() { self.note += &format!(" · {last}"); }
                 }
@@ -3435,7 +3437,9 @@ impl Session {
     pub(crate) fn goes_on_in(&mut self, new: String) {
         let watches = self.opened.is_some();
         // (the old one, where a person kept that, is on what it was on)
-        let on = crate::switching::read(&new).ok().flatten().map(|s| if s.at == crate::switching::At::Done { (s.model, s.effort) } else { s.was });
+        let on = crate::switching::read(&new).ok().flatten().map(|s| if s.at == crate::switching::At::Done { (s.model, s.effort) } else { s.was })
+            // (a terminal started it again by itself: no record, but maybe a name)
+            .or_else(|| Some((mux::tagged(&new, "model"), mux::tagged(&new, "effort"))).filter(|(model, _)| !model.is_empty()));
         if !(if watches { crate::open::goes_along(self, &new) } else { mux::claim(&new, None).unwrap_or(false) }) {
             // (whoever started it lets go of it in a moment)
             if self.replaced.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(10) { return self.note = format!("Switching {}", self.runs()); }
