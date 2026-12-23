@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn clone_copies_from_project_paths_with_glob_metacharacters() {
-        let base = std::env::temp_dir().join(format!("mallee-branches-prepare-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("mallee-branches-clone-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         for name in ["shop [v2]", "shop [2"] {
             let (root, dest) = (base.join(name), base.join(format!("{name}.feat")));
