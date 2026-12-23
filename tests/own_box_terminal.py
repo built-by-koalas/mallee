@@ -2,6 +2,7 @@
 work, is never put behind them. (koala, 23 December: where the box can't be read for sure nothing is typed, for every agent.) And with
 nothing in the box all of it goes, once. Scripted agents: python3 tests/own_box_terminal.py <mallee> --browser=chromium [scene …]"""
 import time
+from contextlib import nullcontext
 from typing import Callable
 
 from playwright.sync_api import Browser
@@ -18,7 +19,7 @@ from switch_terminal import RESTARTED, SWITCHED, TYPED, all_told, changed, feet,
 # dashes, the spinner, "Working", and dashes up to the width of the lower one. codex (0.180.0, chat_composer.rs) fills its box with a colour
 # and draws no edges where it knows the terminal's own ("filled"): a bold sign, and with nothing in it a dim hint. "strange": edges that mallee has never seen, as after an update.
 FORMS = {**{agent: (agent, ()) for agent in RESTARTED + TYPED}, "pi_edge": ("pi", ("edge",)), "pi_edge_80": ("pi", ("edge", "narrow")), "codex_filled": ("codex", ("filled",)), "codex_filled_hooked": ("codex", ("filled", "hooked")),
-         **{f"strange_{agent}": (agent, ("strange",)) for agent in RESTARTED + TYPED}}
+         **{f"strange_{agent}": (agent, ("strange",)) for agent in RESTARTED + TYPED}, "strange_codex_hooked": ("codex", ("hooked", "strange"))}
 BOXES = changed(SWITCHED,
     ('rule, shown, box, queue, now, until, n, last = "─" * 100,', 'rule, shown, box, queue, now, until, n, last = "─" * (80 if (home / "narrow").exists() else 100),'),
     ('    works = bool(now)\n', '''    works = bool(now)
@@ -55,8 +56,8 @@ def from_page(w: Window, words: str) -> None:
 
 def why_not(form: str, page: bool) -> str:
     """What mallee says of a draft, and of a box it can't read (codex's filled one, once its hint is gone, is such a one)."""
-    # (without hooks mallee can't even tell whose conversation such a codex shows: the page is told that first)
-    if form == "codex_filled" and page: return "Mallee can't tell"
+    # (without hooks mallee can't even tell whose conversation a codex shows in such a box: the page is told that first)
+    if form in ("codex_filled", "strange_codex") and page: return "Mallee can't tell"
     if form.startswith("strange") or "filled" in form: return f"{FORMS[form][0]}'s message box can't be read"
     return "Finish or clear the draft in Terminal before sending." if page else "Unsent text in Terminal"
 
@@ -125,12 +126,13 @@ def quiet(browser: Browser, m: Mallee, form: str) -> None:
 def draft(browser: Browser, m: Mallee, form: str, works: bool, how: str) -> None:
     words = "Paint the gate" if works else "Paint the gate, quick"
     agent, t, pane = begins(m, form, words)
-    with window(browser, m) as w:
-        w.thread("Paint the gate").click()
-        web_beside.until(lambda: w.box.count() == 1, lambda: "no box in the page")
+    with window(browser, m) if how == "page" else nullcontext() as w:
+        if w:
+            w.thread("Paint the gate").click()
+            web_beside.until(lambda: w.box.count() == 1, lambda: "no box in the page")
         mux(m.home, "send-keys", "-t", pane, "-l", "And the f")
         time.sleep(1.5)
-        if how == "page": from_page(w, "Mow the lawn")
+        if w: from_page(w, "Mow the lawn")
         else:
             writes(t, "Mow the lawn")
             t.keys("M-Enter" if how == "queued" else "Enter")
@@ -145,7 +147,7 @@ def draft(browser: Browser, m: Mallee, form: str, works: bool, how: str) -> None
             (m.home / "go").touch()
             said += feet(t, 7)
             safe("after its turn")
-        shown = said_in_page(w) if how == "page" else " ".join([*said, whole(t)])
+        shown = said_in_page(w) if w else " ".join([*said, whole(t)])
         print("      it says:", [line for line in shown.splitlines() if "Terminal" in line][-3:] if how == "page" else said[-2:], flush=True)
         assert "Mow the lawn" in shown, f"what was not sent is gone:\n{shown}"
         assert why_not(form, how == "page") in shown, f"not said why it wasn't sent, {why_not(form, how == 'page')!r}: {said[-3:]}\n{shown}"
