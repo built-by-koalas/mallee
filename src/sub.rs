@@ -19,6 +19,7 @@ const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--mod
     Specify models as claude:opus,codex:gpt-6-luna.
     --worktree creates a separate branch and checkout. --on runs it on a
     machine Mallee reaches, reusing and keeping a checkout already there.
+    Which model: mallee agents.
 
 Names are exact across folders on this server. Use 1–16 lowercase letters,
 digits and single internal hyphens, starting with a letter. IDs and koala
@@ -679,6 +680,7 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 
 /// Says words to a sub as its next turn, and when.
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
+    crate::models::check_slash_model(&p.agent, words)?;
     p.current(&mux::all_panes())?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
@@ -1054,6 +1056,31 @@ fn shows(screen: &str, words: &str) -> usize {
     if begins.chars().count() < 8 { 0 } else { bare(screen).matches(&begins).count() }
 }
 
+/// Shared model/rule check for both single `sub start` and comparisons.
+fn check_sub_model(
+    rules: &[crate::models::Rule],
+    agent: &str,
+    model: &str,
+    effort: &str,
+    from_thread: Option<&crate::readers::Conversation>,
+) -> Result<(String, Option<crate::models::Started>), String> {
+    if model.is_empty()
+        && let Some(c) = from_thread.filter(|c| c.agent == agent && !c.model.is_empty())
+    {
+        let effective = crate::models::agy_with_effort(agent, &c.model, effort);
+        crate::models::allow_own_model(rules, agent, &effective).map_err(|e| format!("mallee sub start: {e}"))?;
+        return Ok((effective, None));
+    }
+    let list = if crate::models::needs_model_list(rules, agent, model) {
+        crate::agents::models_for(agent)
+    } else {
+        Vec::new()
+    };
+    let started = crate::models::may_start_agent_in(rules, agent, model, effort, &list)
+        .map_err(|e| format!("mallee sub start: {e}"))?;
+    Ok((started.model.clone(), Some(started)))
+}
+
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
 pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
@@ -1065,6 +1092,49 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let names: Vec<&str> = agent.split(',').filter(|a| !a.is_empty()).collect();
         if names.len() > 1 && rest.iter().any(|a| ["--model", "-m", "--worktree", "-w"].contains(&a.as_str())) {
             return Err("mallee sub start: with several agents, name each one's model as agent:model; --worktree takes one (one branch each would be several worktrees: start them one by one)".into());
+        }
+        // Check every member's model and rule side by side before starting any pane in a comparison.
+        if names.len() > 1 {
+            let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
+            for n in &names {
+                let (a, _) = n.split_once(':').unwrap_or((n, ""));
+                if !mux::AGENTS.contains(&a) { return Err(format!("mallee sub: no agent {a}")); }
+            }
+            let cmp_effort = rest
+                .iter()
+                .position(|a| a == "--effort" || a == "-e")
+                .and_then(|i| rest.get(i + 1))
+                .map(String::as_str)
+                .unwrap_or("");
+            let cmp_from = rest
+                .iter()
+                .position(|a| a == "--from")
+                .and_then(|i| rest.get(i + 1))
+                .map(String::as_str)
+                .unwrap_or("");
+            let cmp_thread = (!cmp_from.is_empty() && names.iter().any(|n| !n.contains(':')))
+                .then(|| -> Result<crate::readers::Conversation, String> {
+                    let threads = crate::threads::all();
+                    Ok(crate::threads::find(&threads, cmp_from)?.clone())
+                })
+                .transpose()?;
+            let checks: Vec<Result<(), String>> = std::thread::scope(|sc| {
+                let handles: Vec<_> = names
+                    .iter()
+                    .map(|n| {
+                        let rules = &rules;
+                        let cmp_thread = cmp_thread.as_ref();
+                        sc.spawn(move || {
+                            let (a, m) = n.split_once(':').unwrap_or((n, ""));
+                            check_sub_model(rules, a, m, cmp_effort, cmp_thread).map(|_| ())
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("mallee sub start: model check panicked".into()))).collect()
+            });
+            for res in checks {
+                res?;
+            }
         }
         // Refuse a conflicting set before starting any member. Hold the claim until
         // every pane has its name, not while waiting for agents to answer.
@@ -1170,10 +1240,25 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     crate::trace("sub args");
+    let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
     let named = model.clone();
-    model = crate::agents::resolve_model(agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
-    if model != named {
-        let _ = writeln!(out, "{agent}: {named} is {model}");
+    let from_thread = (!from.is_empty() && model.is_empty())
+        .then(|| -> Result<crate::readers::Conversation, String> {
+            let threads = crate::threads::all();
+            Ok(crate::threads::find(&threads, &from)?.clone())
+        })
+        .transpose()?;
+    let (resolved, started) = check_sub_model(&rules, agent, &model, &effort, from_thread.as_ref())?;
+    model = resolved;
+    if let Some(started) = started && !model.is_empty() {
+        if !started.checked {
+            let _ = writeln!(out, "{agent}: {model} (not checked)");
+        } else if model != named {
+            let _ = writeln!(out, "{agent}: {named} is {model}");
+        }
+        if let Some(rule) = started.rule {
+            let _ = writeln!(out, "{agent} {model}: {rule}");
+        }
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
@@ -1223,8 +1308,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (mut then, mut forked) = (Vec::new(), String::new());
     let mut shown = headline(&task);
     if !from.is_empty() {
-        let threads = crate::threads::all();
-        let c = crate::threads::find(&threads, &from)?;
+        let fetched;
+        let c = match from_thread.as_ref() {
+            Some(c) => c,
+            None => {
+                fetched = crate::threads::all();
+                crate::threads::find(&fetched, &from)?
+            }
+        };
         if resume && !c.asked.is_empty() { shown = headline(&c.asked); }
         forked = c.id.clone();
         match crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
