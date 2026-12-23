@@ -1445,7 +1445,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
         }
         let sub = replaces.as_ref().filter(|(_, helper)| *helper).map(|_| (mux::SWITCHING, ""));
         let (turn, conv) = match resumes { Some((turn, conv)) => (Ok(Some(turn)), conv), None => (mux::starts(&agent), String::new()) };
-        let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub, pressed)?, turn))).and_then(|(pane, turn)| {
+        let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub, &made_for, pressed)?, turn))).and_then(|(pane, turn)| {
             // (first of all: whoever finds its switch left in the middle knows it by this)
             if !made_for.is_empty() { mux::tag(&pane, crate::switching::MADE_FOR, &made_for); }
             // before anyone can find it by its conversation: what they say waits for `ready`

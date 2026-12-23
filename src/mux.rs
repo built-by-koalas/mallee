@@ -392,7 +392,7 @@ fn cli_dir() -> Option<std::path::PathBuf> {
 
 /// Starts an agent in a new terminal of the worktree's, in `cwd`: which terminal it is in.
 pub fn open(root: &str, cwd: &str, agent: &str, argv: &[String], who: Who) -> Result<String, String> {
-    open_with_parent(root, cwd, agent, argv, None, who)
+    open_with_parent(root, cwd, agent, argv, None, "", who)
 }
 
 /// Starts an agent in a new terminal, in `cwd`, counted among the agents of `root`'s worktree.
@@ -435,7 +435,7 @@ pub fn folder(dir: &str) -> Result<(), String> {
     if std::path::Path::new(dir).is_dir() { Ok(()) } else { Err(format!("The folder {dir} is gone. Nothing was started.")) }
 }
 
-pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>, who: Who) -> Result<String, String> {
+pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>, made_for: &str, who: Who) -> Result<String, String> {
     folder(cwd)?;
     crate::halt::may_start(cwd, who)?;
     let mux = under();
@@ -469,6 +469,15 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
         labels.push((&parent_key, parent));
     }
     labels.push((&agent_key, agent));
+    let made_key = key(crate::switching::MADE_FOR);
+    // A switch's new one says itself what it is, before it becomes the agent: a mallee that ends right after it opened the
+    // pane has not said it yet, and nothing would tie that agent to the switch: two on one conversation, and nobody told.
+    if mux == Mux::Tmux && !made_for.is_empty() {
+        let mine = labels.iter().copied().chain([(made_key.as_str(), made_for)]).collect::<Vec<_>>();
+        let said = r#"n=$1; shift; while [ "$n" -gt 0 ]; do [ -n "$TMUX" ] && tmux set-option -p -t "$TMUX_PANE" "@$1" "$2" 2>/dev/null; shift 2; n=$((n-1)); done; exec "$@""#;
+        let first = ["/bin/sh", "-c", said, "sh"].map(String::from).into_iter().chain([mine.len().to_string()]);
+        env = first.chain(mine.iter().flat_map(|(k, v)| [k.to_string(), v.to_string()])).chain(env).collect();
+    }
     mux.open(&place, &name, cwd, &labels, &env)
 }
 
@@ -1390,6 +1399,20 @@ mod tests {
         let out = run.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn a_new_one_started_for_a_switch_says_itself_what_it_is() {
+        apart("a_new_one_started_for_a_switch_says_itself_what_it_is", || {
+            let here = std::env::var("HOME").unwrap();
+            // nothing after the opening is run here, as when mallee ends right then: only the pane itself can say it
+            let pane = super::open_with_parent(&here, &here, "shell", &["sleep".into(), "60".into()], None, "s1", Who::now()).unwrap();
+            let began = std::time::Instant::now();
+            while tagged(&pane, crate::switching::MADE_FOR) != "s1" && began.elapsed() < std::time::Duration::from_secs(5) { std::thread::sleep(std::time::Duration::from_millis(20)); }
+            let said = tagged(&pane, crate::switching::MADE_FOR);
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(said, "s1");
+        });
     }
 
     #[test]
