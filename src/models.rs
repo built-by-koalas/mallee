@@ -546,9 +546,19 @@ pub fn check_slash_model(agent: &str, text: &str) -> Result<(), String> {
     may_start_known(agent, model, None).map(|_| ())
 }
 
+/// At most [`SHORT_LIMIT`] models of one agent, in [`catalog`] order (with a rule of the person's,
+/// the default, used last with the latest first, the agent's own order, `"never"` ones last),
+/// and how many are left out.
+pub fn short(agent: &CatalogAgent) -> (Vec<&CatalogModel>, usize) {
+    let cap = SHORT_LIMIT.min(agent.models.len());
+    (agent.models.iter().take(cap).collect(), agent.models.len() - cap)
+}
+
 /// Builds catalog entries with rules applied and models ordered: ruled usable, default,
-/// ruled never, recently used, then the agent's own order. For `agy`, splits `<name>-<effort>`
-/// variants into one `<name>` entry whose `efforts` exclude any single effort blocked by `"never"`.
+/// recently used (latest first; `recent` is oldest first, as in `Session::recent`), the agent's
+/// own order, then ruled never. For `agy`, splits `<name>-<effort>` variants into one `<name>`
+/// entry whose `efforts` exclude any single effort blocked by `"never"`, and matches full ids in
+/// `recent` against `<name>`.
 pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(String, String)]) -> Vec<CatalogAgent> {
     agents
         .iter()
@@ -595,19 +605,27 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                     } else {
                         (true, String::new(), None)
                     };
-                    let recent_pos = recent.iter().position(|(ra, rm)| ra == &a.name && rm == &m.id);
-                    let bucket = if !rule_text.is_empty() && !never {
+                    let recent_pos = recent.iter().rev().position(|(ra, rm)| {
+                        if ra != &a.name {
+                            return false;
+                        }
+                        if rm == &m.id {
+                            return true;
+                        }
+                        is_agy && crate::agents::split_agy_effort(rm).is_some_and(|(base, _)| base == m.id)
+                    });
+                    let bucket = if never {
+                        4
+                    } else if !rule_text.is_empty() {
                         0
                     } else if m.default {
                         1
-                    } else if never {
-                        2
                     } else if recent_pos.is_some() {
-                        3
+                        2
                     } else {
-                        4
+                        3
                     };
-                    let secondary = recent_pos.unwrap_or(idx);
+                    let secondary = if bucket == 2 { recent_pos.unwrap_or(idx) } else { idx };
                     let (about, about_from, about_on) = if !m.about.is_empty() {
                         (m.about.clone(), m.about_from.clone(), m.about_on.clone())
                     } else if let Some((text, date)) = mallee_about(&a.name, &m.id) {
@@ -1165,10 +1183,10 @@ mod tests {
             },
         ];
         let entries = catalog(&infos, &rules, &[]);
-        // claude order: opus (ruled usable), fable (ruled never), sonnet (other).
-        assert_eq!(entries[0].models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["opus", "fable", "sonnet"]);
+        // claude order: opus (ruled usable), sonnet (other), fable (ruled never last).
+        assert_eq!(entries[0].models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["opus", "sonnet", "fable"]);
         assert!(entries[0].models[0].usable && entries[0].models[0].why.is_empty());
-        assert!(!entries[0].models[1].usable && entries[0].models[1].why == "your rule: never");
+        assert!(!entries[0].models[2].usable && entries[0].models[2].why == "your rule: never");
         // grok default comes first.
         assert_eq!(entries[1].models[0].id, "grok-def");
         // Short output caps at 6 and names how many more.
@@ -1195,12 +1213,12 @@ mod tests {
         assert!(json.get("why").is_none());
         assert!(json.get("until").is_none());
         assert_eq!(json["switches"], "typed");
-        assert!(json["models"][2].get("efforts").is_none());
-        assert_eq!(json["models"][2]["about"], "Lighter tasks that are clearly described.");
-        assert_eq!(json["models"][2]["about_from"], "mallee");
-        assert_eq!(json["models"][2]["about_on"], "2026-12-23");
-        assert!(json["models"][2].get("context").is_none());
-        assert!(json["models"][2].get("why").is_none());
+        assert!(json["models"][1].get("efforts").is_none());
+        assert_eq!(json["models"][1]["about"], "Lighter tasks that are clearly described.");
+        assert_eq!(json["models"][1]["about_from"], "mallee");
+        assert_eq!(json["models"][1]["about_on"], "2026-12-23");
+        assert!(json["models"][1].get("context").is_none());
+        assert!(json["models"][1].get("why").is_none());
         // No date in `mallee agents` text output.
         assert!(!short.contains("2026-12-23") || short.contains("retires 2026-12-23"));
         assert!(!full.contains("2026-12-23") || full.contains("retires 2026-12-23"));
@@ -1244,5 +1262,122 @@ mod tests {
         let fable_off = off_cat[0].models.iter().find(|m| m.id == "fable").unwrap();
         assert!(!opus_off.usable && opus_off.why == "not installed");
         assert!(!fable_off.usable && fable_off.why == "your rule: never");
+    }
+
+    #[test]
+    fn catalog_recent_puts_latest_first() {
+        use crate::agents::{AgentInfo, Model};
+        let infos = vec![AgentInfo {
+            name: "claude".into(),
+            installed: true,
+            model: String::new(),
+            efforts: vec![],
+            models: vec![
+                Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+                Model { id: "sonnet".into(), label: "Sonnet".into(), ..Model::default() },
+                Model { id: "haiku".into(), label: "Haiku".into(), ..Model::default() },
+            ],
+        }];
+        // Session::recent keeps the oldest first, so haiku was used before sonnet.
+        let recent = vec![("claude".into(), "haiku".into()), ("claude".into(), "sonnet".into())];
+        let cat = catalog(&infos, &[], &recent);
+        assert_eq!(cat[0].models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["sonnet", "haiku", "opus"]);
+    }
+
+    #[test]
+    fn catalog_agy_recent_matches_full_id() {
+        use crate::agents::{AgentInfo, Model};
+        let infos = vec![AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            model: String::new(),
+            efforts: vec!["low".into(), "high".into()],
+            models: vec![
+                Model { id: "gemini-4-plain".into(), label: "Gemini 4 Plain".into(), ..Model::default() },
+                Model { id: "gemini-4-neon-low".into(), label: "Gemini 4 Neon (Low)".into(), ..Model::default() },
+                Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Model::default() },
+                Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Model::default() },
+            ],
+        }];
+        // Full ids stored in Session::recent match the grouped base names, latest first.
+        let recent = vec![
+            ("agy".into(), "gemini-4-neon-low".into()),
+            ("agy".into(), "gemini-4-carbon-high".into()),
+        ];
+        let cat = catalog(&infos, &[], &recent);
+        assert_eq!(
+            cat[0].models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["gemini-4-carbon", "gemini-4-neon", "gemini-4-plain"]
+        );
+    }
+
+    #[test]
+    fn catalog_never_comes_last_even_after_used_and_default() {
+        use crate::agents::{AgentInfo, Model};
+        let rules = parse_rules(
+            r#"
+            "claude:opus" = "first choice for shop code"
+            "claude:fable" = "never"
+            "claude:blocked-def" = "never"
+            "#,
+        )
+        .unwrap();
+        let infos = vec![AgentInfo {
+            name: "claude".into(),
+            installed: true,
+            model: String::new(),
+            efforts: vec![],
+            models: vec![
+                Model { id: "other".into(), label: "Other".into(), ..Model::default() },
+                Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+                Model { id: "blocked-def".into(), label: "Blocked Default".into(), default: true, ..Model::default() },
+                Model { id: "used-old".into(), label: "Used Old".into(), ..Model::default() },
+                Model { id: "def".into(), label: "Default".into(), default: true, ..Model::default() },
+                Model { id: "used-new".into(), label: "Used New".into(), ..Model::default() },
+                Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+            ],
+        }];
+        let recent = vec![
+            ("claude".into(), "fable".into()),
+            ("claude".into(), "used-old".into()),
+            ("claude".into(), "used-new".into()),
+        ];
+        let cat = catalog(&infos, &rules, &recent);
+        assert_eq!(
+            cat[0].models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["opus", "def", "used-new", "used-old", "other", "fable", "blocked-def"]
+        );
+    }
+
+    #[test]
+    fn short_returns_six_and_left_out_count() {
+        use crate::agents::{AgentInfo, Model};
+        let infos = vec![
+            AgentInfo {
+                name: "grok".into(),
+                installed: true,
+                model: String::new(),
+                efforts: vec![],
+                models: (0..8)
+                    .map(|i| Model { id: format!("grok-{i}"), label: format!("Grok {i}"), ..Model::default() })
+                    .collect(),
+            },
+            AgentInfo {
+                name: "claude".into(),
+                installed: true,
+                model: String::new(),
+                efforts: vec![],
+                models: (0..3)
+                    .map(|i| Model { id: format!("m-{i}"), label: format!("M {i}"), ..Model::default() })
+                    .collect(),
+            },
+        ];
+        let cat = catalog(&infos, &[], &[]);
+        let (shown, more) = short(&cat[0]);
+        assert_eq!(shown.len(), 6);
+        assert_eq!(more, 2);
+        let (shown_all, more_none) = short(&cat[1]);
+        assert_eq!(shown_all.len(), 3);
+        assert_eq!(more_none, 0);
     }
 }
