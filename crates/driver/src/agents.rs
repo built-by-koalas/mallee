@@ -386,24 +386,90 @@ fn listed(found: impl Fn(&str) -> Result<bool, String> + Sync, models: impl Fn(&
     })
 }
 
-/// The model a name means for an agent: an id it has, or the first whose id or label has the name in
-/// it ("neon" is agy's gemini-4-neon-…); a name in none of them goes as it is where the agent takes
-/// ids not listed here (claude, codex, pi), and is refused where its list is the agent's own.
-pub fn resolve_model(agent: &str, name: &str) -> Result<String, String> {
-    // (none named: the agent isn't run for its list, which can take long, or never come)
-    if name.is_empty() { return Ok(String::new()); }
-    let list = models_for(agent);
+/// Levenshtein edit distance (in characters) for suggesting close model ids.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, &ac) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(curr[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+/// Resolves `name` against `list`. Returns `(model_id, unchecked)` where `unchecked` is true when
+/// the name was allowed without being in `list` (claude full names like `claude-opus-5-6`, or an
+/// empty list when the agent couldn't be queried).
+pub fn resolve_in_list(agent: &str, name: &str, list: &[Model]) -> Result<(String, bool), String> {
+    if name.is_empty() {
+        return Ok((String::new(), false));
+    }
+    if list.is_empty() {
+        return Ok((name.to_string(), true));
+    }
     if list.iter().any(|m| m.id == name) {
-        return Ok(name.to_string());
+        return Ok((name.to_string(), false));
     }
     let n = name.to_lowercase();
-    if let Some(m) = list.iter().find(|m| m.id.to_lowercase().contains(&n) || m.label.to_lowercase().contains(&n)) {
-        return Ok(m.id.clone());
+    let matches: Vec<&Model> = list
+        .iter()
+        .filter(|m| m.id.to_lowercase().contains(&n) || m.label.to_lowercase().contains(&n))
+        .collect();
+    match matches.as_slice() {
+        [one] => return Ok((one.id.clone(), false)),
+        many if many.len() > 1 => {
+            let ids: Vec<&str> = many.iter().map(|m| m.id.as_str()).collect();
+            return Err(format!("\"{name}\" is several of {agent}'s: {}. Name one.", ids.join(", ")));
+        }
+        _ => {}
     }
-    if matches!(agent, "opencode" | "agy" | "grok") && !list.is_empty() {
-        return Err(format!("{agent} has no model {name}: one of {}", list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", ")));
+    // claude's full names (such as claude-opus-5-6) aren't in mallee's short list.
+    if agent == "claude" && n.starts_with("claude-") {
+        return Ok((name.to_string(), true));
     }
-    Ok(name.to_string())
+    let max_dist = (n.chars().count() / 2).clamp(2, 4);
+    let mut near: Vec<(usize, usize, &str)> = list
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            let d = edit_distance(&n, &m.id.to_lowercase());
+            (d <= max_dist).then_some((d, i, m.id.as_str()))
+        })
+        .collect();
+    near.sort_by_key(|(d, i, _)| (*d, *i));
+    let near: Vec<&str> = near.into_iter().take(3).map(|(_, _, id)| id).collect();
+    if near.is_empty() {
+        Err(format!("{agent} has no model \"{name}\"."))
+    } else {
+        Err(format!("{agent} has no model \"{name}\". Near: {}.", near.join(", ")))
+    }
+}
+
+/// The model a name means for an agent, plus whether it went through unchecked (claude full names
+/// or when no catalog is available). Ambiguous substrings and unknown names are refused.
+pub fn resolve_model_checked(agent: &str, name: &str) -> Result<(String, bool), String> {
+    // (none named: the agent isn't run for its list, which can take long, or never come)
+    if name.is_empty() {
+        return Ok((String::new(), false));
+    }
+    resolve_in_list(agent, name, &models_for(agent))
+}
+
+/// The model a name means for an agent. See [`resolve_model_checked`].
+pub fn resolve_model(agent: &str, name: &str) -> Result<String, String> {
+    resolve_model_checked(agent, name).map(|(id, _)| id)
 }
 
 /// opencode's full interface on a model, as an agent (plan, build): it takes
@@ -576,6 +642,31 @@ mod tests {
         assert!(list[1].about.is_empty() && list[1].context.is_none());
         assert_eq!(date_of(0), "1970-01-01");
         assert_eq!(date_of(1_766_448_000), "2025-12-23");
+    }
+
+    #[test]
+    fn resolve_checks_exact_ambiguous_near_and_unchecked() {
+        let codex = [
+            Model { id: "gpt-6.2-sol".into(), label: "GPT-6.2 Sol".into(), ..Model::default() },
+            Model { id: "gpt-6.1-sol".into(), label: "GPT-6.1 Sol".into(), ..Model::default() },
+            Model { id: "gpt-6-sol".into(), label: "GPT-6 Sol".into(), ..Model::default() },
+            Model { id: "gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() },
+            Model { id: "gpt-5.6-luna".into(), label: "GPT-5.6 Luna".into(), ..Model::default() },
+        ];
+        assert_eq!(resolve_in_list("codex", "gpt-6-luna", &codex), Ok(("gpt-6-luna".into(), false)));
+        assert_eq!(resolve_in_list("codex", "luna", &codex), Err("\"luna\" is several of codex's: gpt-6-luna, gpt-5.6-luna. Name one.".into()));
+        assert_eq!(resolve_in_list("codex", "sol", &codex), Err("\"sol\" is several of codex's: gpt-6.2-sol, gpt-6.1-sol, gpt-6-sol. Name one.".into()));
+        assert_eq!(resolve_in_list("codex", "6.2-sol", &codex), Ok(("gpt-6.2-sol".into(), false)));
+        assert_eq!(resolve_in_list("codex", "gpt-6-lunar", &codex), Err("codex has no model \"gpt-6-lunar\". Near: gpt-6-luna, gpt-5.6-luna.".into()));
+        assert_eq!(resolve_in_list("codex", "shop-unknown", &codex), Err("codex has no model \"shop-unknown\".".into()));
+        let claude = [
+            Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+            Model { id: "sonnet".into(), label: "Sonnet".into(), ..Model::default() },
+            Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+        ];
+        assert_eq!(resolve_in_list("claude", "claude-opus-5-6", &claude), Ok(("claude-opus-5-6".into(), true)));
+        assert_eq!(resolve_in_list("claude", "opsu", &claude), Err("claude has no model \"opsu\". Near: opus.".into()));
+        assert_eq!(resolve_in_list("opencode", "shop/model", &[]), Ok(("shop/model".into(), true)));
     }
 
     #[test]

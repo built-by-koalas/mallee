@@ -18,6 +18,7 @@ const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--mod
     Specify models as claude:opus,codex:gpt-6-luna.
     --worktree creates a separate branch and checkout. --on runs it on a
     machine Mallee reaches, reusing and keeping a checkout already there.
+    Which model: mallee agents.
 
 Names are exact across folders on this server. Use 1–16 lowercase letters,
 digits and single internal hyphens, starting with a letter. IDs and koala
@@ -1065,11 +1066,24 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     crate::trace("sub args");
-    let named = model.clone();
-    model = crate::agents::resolve_model(agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
-    crate::models::allow(agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
-    if model != named {
-        let _ = writeln!(out, "{agent}: {named} is {model}");
+    let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
+    if model.is_empty() {
+        if crate::models::agent_has_never(&rules, agent) {
+            return Err(format!("mallee sub start: {agent} has a \"never\" rule in models.toml; name a model with --model (mallee agents {agent})"));
+        }
+    } else {
+        let named = model.clone();
+        let (resolved, unchecked) = crate::agents::resolve_model_checked(agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
+        model = resolved;
+        crate::models::allow_with(&rules, agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
+        if unchecked {
+            let _ = writeln!(out, "{agent}: {model} (not checked)");
+        } else if model != named {
+            let _ = writeln!(out, "{agent}: {named} is {model}");
+        }
+        if let Some(rule) = crate::models::rule_for(&rules, agent, &model) && !rule.is_never() {
+            let _ = writeln!(out, "{agent} {model}: {}", rule.text);
+        }
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
