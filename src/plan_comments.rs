@@ -1887,6 +1887,26 @@ fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
     });
 }
 
+/// A switch chosen at work stands with what waits, with what it waits for, until it is taken back; one that failed says why,
+/// until that is put away. alt ↑ takes the message first, which stands nearer.
+#[test]
+fn a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back() {
+    alone("a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back", || {
+        use mallee::switching::{At, Switch, Why};
+        let (mut app, tx) = app();
+        let switch = |at, why, put_away| Msg::Switch(0, Some(Switch { id: "s1".into(), pid: 7, conv: "c1".into(), model: "luna".into(), effort: "high".into(), was: Default::default(), at, why, put_away }), None);
+        let says = |app: &mut App, msg| { hear(app, &tx, msg); screen(app).into_iter().find(|r| r.contains("luna") && r.contains('(')).map(|r| r.trim().to_string()).unwrap_or_default() };
+        assert!(says(&mut app, switch(At::Waits, None, false)).contains("switches to luna · high when codex is done  alt ↑ ×"));
+        assert!(app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));
+        assert!(says(&mut app, switch(At::Waits, Some(Why::Draft), false)).contains("later: words stand in its own box"));
+        assert!(says(&mut app, switch(At::Failed, Some(Why::NotStarted), false)).contains("not switched to luna · high: it couldn't be started with it"));
+        // on its way it can't be taken back, and no other is chosen
+        assert!(says(&mut app, switch(At::Going, None, false)).contains("switching to luna"));
+        assert!(!app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));
+        for gone in [switch(At::Failed, None, true), switch(At::Done, None, false), Msg::Switch(0, None, None)] { assert_eq!(says(&mut app, gone), ""); }
+    });
+}
+
 /// Two agents have the conversation: both are named, only the one an arrow chose is kept, and never another that came to
 /// stand in its row. The words in the box stay, whatever comes of it.
 #[test]
