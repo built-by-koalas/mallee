@@ -4284,14 +4284,14 @@ fn mood(app: &App) -> (String, String, Color) {
             return ("ʕ•ᴥ•ʔ".into(), format!("No new output for {} · check Terminal", took(quiet as i64)), Color::Yellow);
         }
         if app.session.pending.is_some() && !app.session.state.working && app.session.hook != "busy" {
-            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.running_name()), Color::Blue);
+            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.running_name()), BLUE);
         }
         if let Some(t) = tool.filter(|t| app.session.pending.is_none() || t.n > app.session.sent_after) {
-            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), Color::Blue);
+            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), BLUE);
         }
         let live = &app.session.state.live;
         if crate::live::TOOL_VERBS.iter().any(|v| live.doing.starts_with(v)) {
-            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", live.doing), Color::Blue);
+            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", live.doing), BLUE);
         }
         if !live.writing.is_empty() && app.session.screen_moved.elapsed().as_secs() < 5 {
             return ("ʕ•ᴗ•ʔ".into(), format!("Writing reply{long}"), Color::Green);
@@ -4302,7 +4302,7 @@ fn mood(app: &App) -> (String, String, Color) {
         // the agent's own word for it where its screen says one (Synthesizing…), as it says it
         let what = if live.doing.is_empty() { "Working".to_string() } else { format!("{}…", live.doing) };
         let long = if live.detail.is_empty() { long } else { format!("{long}  ·  {}", live.detail.replace(" · ", "  ·  ")) };
-        return ("ʕ•ᴥ•ʔ".into(), format!("{what}{long}"), Color::Blue);
+        return ("ʕ•ᴥ•ʔ".into(), format!("{what}{long}"), BLUE);
     }
     if app.session.recap_writing {
         return (["ʕ•ᴥ•ʔ✎", "ʕ•ᴥ•ʔ ✎"][(ms / 500 % 2) as usize].into(), "writing the recap".into(), Color::Gray);
@@ -5342,7 +5342,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
             row.push(Span::styled(format!(" {}", model_name(&model)), dim()));
             put(frame, x, y, w as u16, Line::from(row));
             let now = if !shown { app.keys.hint("ctrl-left", "back to it") } else if app.session.working() { "working".into() } else { "at rest".into() };
-            put(frame, x, y + 1, w as u16, Line::from(vec![bar.clone(), Span::styled(now, if shown && app.session.working() { Style::new().fg(Color::Blue) } else { dim() })]));
+            put(frame, x, y + 1, w as u16, Line::from(vec![bar.clone(), Span::styled(now, if shown && app.session.working() { Style::new().fg(BLUE) } else { dim() })]));
             y += 2;
             // its subagents, while it is the one shown: each at work or done, a click opens its thread
             let subagents: Vec<&Turn> = if shown { app.session.before.iter().chain(app.session.live.values().map(|t| &**t)).filter(|t| t.kind == "sub").collect() } else { vec![] };
@@ -5406,7 +5406,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
             put(frame, x, y, w as u16, Line::from(head));
             let inner = w.saturating_sub(4);
             let mut rows: Vec<Line> = match t.state {
-                "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(Color::Blue))],
+                "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(BLUE))],
                 // its question, in two lines at most, and how to answer it
                 "asks" => {
                     let mut q = wrap(&format!("asks: {}", crate::sub::on_one_row(&t.said)), inner);
