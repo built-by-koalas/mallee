@@ -1842,21 +1842,19 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let footer = rows.len() - 3;
     let tall = full.height >= 16;
     let top = if tall { grid::RULE + 1 } else { 1 };
-    // over the foot: what is stopped, else who works and how to stop them all
-    let halt = crate::stop_all::line(app, rows.iter().filter(|r| r.glyph == Some(sub::State::Working) && r.item != Item::Inbox).count());
-    let end = bottom - 3 - u16::from(tall) - u16::from(halt.is_some());
+    // over the projects: what is stopped, else who works and how to stop them all
+    let mut halt = crate::stop_all::line(app, rows.iter().filter(|r| r.glyph == Some(sub::State::Working) && r.item != Item::Inbox).count());
+    let end = bottom - 3 - u16::from(tall);
     let room = (end - top) as usize;
-    if let Some((line, word)) = halt {
-        let at = end + u16::from(tall);
-        put(frame, x, at, w, line);
-        put(frame, x + w.saturating_sub(word.len() as u16 + 1), at, word.len() as u16, Line::styled(word, home_key()));
-        hit(app, x, at, w, 1, Hit::HaltOpen);
-    }
     let at = rows.iter().position(|r| Some(&r.item) == app.left_at.as_ref());
     let anchor = at.filter(|&i| i < footer).or_else(|| rows.iter().position(|r| r.selected)).unwrap_or(0);
     // the blank row over PROJECTS: kept unless the window is too short to spare it
     let gap = usize::from(tall || room > rows[..footer].iter().map(Row::height).sum::<usize>());
-    let start = scroll(&rows, if app.left_at.is_some() { app.sidebar.start } else { 0 }, anchor, room - gap);
+    let taken = if halt.is_some() { 1 + gap } else { 0 };
+    let start = scroll(&rows, if app.left_at.is_some() { app.sidebar.start } else { 0 }, anchor, room.saturating_sub(gap + taken));
+    // (it stays in sight where the list is scrolled past the projects' title)
+    let said_at = rows.iter().position(|r| matches!(r.item, Item::Projects | Item::Only(_))).unwrap_or(0).max(start);
+    let mut said = false;
     app.sidebar.start = start;
     let search = app.keys.shown("ctrl-k");
     let rule = || Line::styled("─".repeat(w as usize), branch());
@@ -1871,8 +1869,18 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         if i >= footer {
             y = bottom - (rows.len() - i) as u16;
         } else if y >= end { continue; }
-        if row.item == Item::Projects {
+        if i == said_at && let Some((line, word)) = halt.take() {
             if i > start { y += gap as u16; }
+            if y < end {
+                put(frame, x, y, w, line);
+                put(frame, x + w.saturating_sub(word.chars().count() as u16 + 1), y, word.len() as u16, Line::styled(word, home_key()));
+                hit(app, x, y, w, 1, Hit::HaltOpen);
+                y += 1;
+                said = true;
+            }
+        }
+        if row.item == Item::Projects {
+            if i > start || said { y += gap as u16; }
             if y >= end { continue; }
             let grey = Style::new().fg(Color::Indexed(245));
             // ≡ the list options: teal when one isn't the default, or while they are open.

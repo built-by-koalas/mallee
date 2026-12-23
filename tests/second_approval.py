@@ -23,8 +23,9 @@ signal.signal(signal.SIGWINCH, draw)
 draw()
 while key := os.read(0, 1):
     log.write(key)
-    if key in b"1\n\r\x1b":
-        now = next(asked, None)
+    # (a plan's no closes it too: codex stays in Plan mode, without the question)
+    if key in b"1\n\r\x1b" or mode == "plan" and key == b"2":
+        now = None if mode == "plan" else next(asked, None)
         if now is None: break
         draw()
 print("\033[2J\033[Hdone", flush=True)
