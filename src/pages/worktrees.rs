@@ -284,6 +284,9 @@ fn highlight_spans(text: &str, query: &str, base: Style) -> Vec<Span<'static>> {
     }
     let words: Vec<&str> = q.split_whitespace().collect();
     let lower = text.to_lowercase();
+    if lower.len() != text.len() || text.char_indices().zip(lower.char_indices()).any(|((a, _), (b, _))| a != b) {
+        return vec![Span::styled(text.to_owned(), base)];
+    }
     let mut hits = vec![false; text.len()];
     for w in words {
         let mut from = 0;
@@ -963,5 +966,18 @@ mod tests {
         assert!(page.unsaved());
         assert_eq!(page.key(&mut app, KeyCode::Up.into()), Did::Kept);
         assert_eq!(page.key(&mut app, KeyCode::Down.into()), Did::Kept);
+    }
+
+    #[test]
+    fn highlight_spans_never_panics_or_drops_letters_when_case_changes_length() {
+        let joined = |text, query| -> String {
+            highlight_spans(text, query, Style::default()).into_iter().map(|s| s.content.into_owned()).collect()
+        };
+        assert_eq!(joined("DENİZ-İZİN", "n"), "DENİZ-İZİN");
+        assert_eq!(joined("DENİZ-İZİN", "i"), "DENİZ-İZİN");
+        assert_eq!(joined("İa", "i"), "İa");
+        let spans = highlight_spans("alpha-beta", "beta", Style::default());
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[1].content.as_ref(), "beta");
     }
 }
