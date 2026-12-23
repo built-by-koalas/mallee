@@ -22,7 +22,7 @@ If you already have mallee, `mallee update` works too. On Debian, Ubuntu or Fedo
 
 ## Good to know
 
-- **The browser doesn't show when agy or grok is done**, nor any agent without mallee's hooks. When they ask you to choose or allow something, it does.
+- **The browser shows who is done for claude, codex, opencode and pi**, with mallee's hooks on; agy and grok show only when they work or ask.
 - **A very short turn may not show as done.** This can happen if it took less than about 2 seconds.
 - **We recommend Chrome.** In Safari a new mallee tab may stay empty. Load it again.
 - [Docs](https://github.com/built-by-koalas/mallee/blob/main/docs/index.md) · [Troubleshooting](https://github.com/built-by-koalas/mallee/blob/main/docs/troubleshooting.md) · [MIT license](https://github.com/built-by-koalas/mallee/blob/main/LICENSE)
