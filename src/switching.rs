@@ -52,6 +52,9 @@ pub struct Switch {
     pub at: At,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<Why>,
+    /// failed, and a person closed the word of it: no longer shown, while what waited is held by it still
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub put_away: bool,
 }
 
 /// The one of the agent that runs in this pane now. No answer, or one that can't be read, is not "none".

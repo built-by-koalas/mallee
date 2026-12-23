@@ -1806,7 +1806,7 @@ esac
             let pane = there.id.as_str();
             let now = pid(pane).unwrap();
             let put = |at, pid, why| {
-                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), at, why };
+                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), at, why, put_away: false };
                 switching::write(pane, Some(&s)).unwrap();
                 (switching::read(pane) == Ok(Some(s))).to_string()
             };
@@ -1823,8 +1823,17 @@ esac
             let waits = (put(At::Waits, now, Some(Why::Draft)), all(), why(switching::may_type(pane)), browser(true));
             let going = (put(At::Going, now, None), all(), why(say(pane, "claude", "WORDS")), why(send_typed(&there, "WORDS").map(|_| ())), browser(true), browser(false));
             let failed = (put(At::Failed, now, Some(Why::NotStarted)), all(), why(switching::may_type(pane)), browser(true));
+            // closed by a person, it still holds what waited
+            let away = switching::failed(pane).map(|s| switching::write(pane, Some(&Switch { put_away: true, ..s })));
+            let away = (away, all());
             crate::acts::goes_on(pane);
             let after = (switching::read(pane), all());
+            // at its limit as well: a report would be lost there
+            let limited = shown("limited", "claude", &format!("⏺ You've hit your limit · resets 4:59pm\n\n{0}\n❯ \n{0}\n  ? for shortcuts", "─".repeat(40)));
+            tag(&limited, "state", "failed");
+            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), at: At::Failed, why: None, put_away: false };
+            switching::write(&limited, Some(&s)).unwrap();
+            let report = crate::acts::why_no_report(&limited).unwrap_or_default();
             // chosen for the agent that ran there before
             let other = (put(At::Going, now + 1, None), switching::read(pane), all());
             // from a later mallee
@@ -1837,7 +1846,10 @@ esac
             assert_eq!(waits, ("true".into(), three(switching::FIRST), String::new(), some("busy")));
             assert_eq!(going, ("true".into(), three(switching::GOING), switching::GOING.into(), switching::GOING.into(), some("busy"), some("busy")));
             let held = "The switch to opus $5 didn't happen, it couldn't be started with it: it waits until you send something.";
-            assert_eq!(failed, ("true".into(), three(held), String::new(), some("held")));
+            let held = [held.to_string(), held.to_string(), String::new()];
+            assert_eq!(failed, ("true".into(), held.clone(), String::new(), some("held")), "a helper's report goes");
+            assert_eq!(away, (Some(Ok(())), held));
+            assert!(report.contains("limit"), "{report}");
             assert_eq!(after, (Ok(None), three("")));
             assert_eq!(other, ("false".into(), Ok(None), three("")));
             assert_eq!(unread.0, [(); 3].map(|()| unread.1.clone()));

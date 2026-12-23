@@ -74,9 +74,10 @@ enum Hold { Stopped, Limit(String), Failed, Switch(switching::Switch) }
 fn hold_of(pane: &str) -> Option<Hold> {
     if pane.is_empty() { return None; }
     if stopped(pane) { return Some(Hold::Stopped); }
-    if let Some(s) = switching::failed(pane) { return Some(Hold::Switch(s)); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
+    // (after the limit, which holds more: helpers' reports too)
+    if let Some(s) = switching::failed(pane) { return Some(Hold::Switch(s)); }
     failed.then_some(Hold::Failed)
 }
 
@@ -131,13 +132,12 @@ pub(crate) fn no_news(p: &mux::Pane, own: bool) -> Result<(), String> {
 pub(crate) fn at_rest(p: &mux::Pane) -> Result<(), String> { rests(p, false) }
 
 /// Why a helper's report doesn't go to its lead now: a person stopped that, or it is at its limit, until the time it said
-/// itself. After another failure it goes: a lead that failed once would else wait for a person all night.
+/// itself. After another failure, of a turn or a switch, it goes: a lead that failed once would else wait for a person all night.
 // ponytail: one that goes into a turn that fails is told all the same; it stands in the lead's thread
 pub(crate) fn why_no_report(pane: &str) -> Option<String> {
     match hold_of(pane)? {
         Hold::Stopped => Some(HELD.into()),
         Hold::Limit(words) if !limit_over(pane, &words) => Some(format!("At its limit. {words}")),
-        Hold::Switch(_) => why_held(pane),
         _ => None,
     }
 }
