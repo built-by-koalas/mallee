@@ -820,7 +820,8 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+        let limit = crate::acts::menu_says(&t.pane, &t.agent, || seen.clone());
+        let state = WindowState { working: working && limit.is_none(), limit, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
             // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
             draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
@@ -2452,6 +2453,8 @@ impl Session {
                 // the call it stopped at still stands above, as if it did that
                 && !screen.trim().is_empty() && (steer || limited || refused || interrupted || !detail_of(&self.agent, screen).working)
                 && !asks::may_ask(self.runs(), screen)
+                // (its box stands above the menu, and looks empty)
+                && !mallee_threads::usage::menu_stands(&self.agent, screen)
                 && !live::sign_in(screen) && (self.agent != "codex" || !codex_locked(screen))
         };
         // the question just answered can still be what was last read: the screen looked at now says whether it is there
@@ -2459,6 +2462,7 @@ impl Session {
         if (self.busy && !steer && !limited) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
             return Err(Busy(CHECK.into()));
         }
+        mux::may_key(&target.pane, &self.agent).map_err(Busy)?;
         let read = || tmux::screen(&target.pane, &self.agent);
         if let Some(request) = permission.as_ref().filter(|_| ready(&read())) { thread::sleep(mux::undrawn(request)); }
         let empty = |screen: &str| tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok();
@@ -3556,7 +3560,7 @@ impl Session {
     }
 
     /// That it is at its limit and until when, or that this is over, in words, while its last turn has ended so.
-    pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().filter(|_| self.hook != "busy") }
+    pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().or(self.state.limit.as_deref()).filter(|_| self.hook != "busy") }
 
     /// A stop it has not followed for a while, so that it is said and can be tried again.
     pub fn stop_failed(&mut self) -> bool {
@@ -4960,6 +4964,11 @@ mod tests {
         s.state.working = true;
         assert!(read(&mut s) && !read(&mut s));
         assert_eq!((s.hook.as_str(), s.at_limit()), ("failed", Some("limit reached: goes on 16:59")));
+        // (agy: by its screen alone, for as long as it stands there)
+        (s.limit, s.state.limit) = (None, Some("at its limit until Sun 18:40".into()));
+        assert_eq!(s.at_limit(), Some("at its limit until Sun 18:40"));
+        s.state.limit = None;
+        assert_eq!(s.at_limit(), None);
         s.take(Msg::Refused(e, None));
         assert!(read(&mut s), "another turn");
     }
