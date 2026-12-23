@@ -71,10 +71,13 @@ function Limits({ agents, now }: { agents: readonly UsageAgent[]; now: Date }): 
         const multi = new Set(agent.limits.map((l) => l.account ?? "")).size > 1;
         return agent.limits.map((lim, idx) => {
           const prev = idx > 0 ? agent.limits[idx - 1] : undefined;
-          const same = prev !== undefined && (prev.account ?? "") === (lim.account ?? "");
+          const same =
+            prev !== undefined &&
+            (prev.account ?? "") === (lim.account ?? "") &&
+            (prev.models?.join(",") ?? "") === (lim.models?.join(",") ?? "");
           const pct = limitPercent(lim);
           const hot = isLimitHot(lim);
-          const subtitle = agentSubtitle(agent, lim.account, multi);
+          const subtitle = agentSubtitle(agent, lim.account, multi, lim.models);
           const time = limitTimeText(lim, now);
           return (
             <div key={`${agent.name}-${lim.account ?? ""}-${lim.name}-${idx}`} class={`us-lim${hot ? " us-full" : ""}${same ? " us-same" : ""}`}>

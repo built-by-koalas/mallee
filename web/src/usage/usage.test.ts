@@ -49,6 +49,15 @@ test("limitTimeText matches approved wording for resets, goes on and unknown end
   assert.equal(limitTimeText({ name: "week", reached: false, resets_at: laterDay, from: "t", as_of: sameDay }, now), "resets Fri 09:00");
   assert.equal(limitTimeText({ name: "week", reached: true, resets_at: laterDay, from: "t", as_of: sameDay }, now), "goes on Fri 09:00");
   assert.equal(limitTimeText({ name: "week", reached: true, from: "t", as_of: sameDay }, now), "end not known");
+  const askedAt = new Date(2026, 11, 23, 12, 4).toISOString();
+  assert.equal(
+    limitTimeText({ name: "week", reached: false, resets_at: laterDay, from: "opencode's own answer", as_of: askedAt }, now),
+    "resets Fri 09:00, as of 12:04",
+  );
+  assert.equal(
+    limitTimeText({ name: "week", reached: false, from: "grok's own answer", as_of: askedAt }, now),
+    "as of 12:04",
+  );
 });
 
 test("agentSubtitle formats account and plan name cleanly", () => {
@@ -57,6 +66,7 @@ test("agentSubtitle formats account and plan name cleanly", () => {
   assert.equal(agentSubtitle({ name: "claude", limits: [] }, "work", false), undefined);
   assert.equal(agentSubtitle({ name: "codex", limits: [], plans: [{ account: "work", name: "pro" }] }, "work", true), "work · Pro");
   assert.equal(agentSubtitle({ name: "codex", limits: [], plans: [{ account: "work", name: "pro" }] }, "other", true), "other");
+  assert.equal(agentSubtitle({ name: "opencode", limits: [] }, undefined, false, ["opencode-go/"]), "OpenCode Go");
 });
 
 test("sortAgents follows approved order", () => {

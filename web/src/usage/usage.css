@@ -9,7 +9,7 @@
 .us-hdr:first-child { margin-top: 0; }
 .us-hdr h2 { font-size: 15px; font-weight: 600; margin: 0; color: var(--t1); }
 .us-age { color: var(--t3); margin-left: auto; font-size: 13px; }
-.us-lim { display: grid; grid-template-columns: 150px 70px minmax(60px, 1fr) 74px 150px; align-items: center; column-gap: 14px; min-height: 36px; border-top: 1px solid var(--line); }
+.us-lim { display: grid; grid-template-columns: 150px 70px minmax(60px, 1fr) 74px minmax(150px, max-content); align-items: center; column-gap: 14px; min-height: 36px; border-top: 1px solid var(--line); }
 .us-lim.us-same { border-top: 0; min-height: 28px; margin-top: -6px; }
 .us-agent { display: flex; gap: 8px; align-items: center; font-weight: 500; min-width: 0; color: var(--t1); }
 .us-an { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }

@@ -711,12 +711,20 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAns
       ],
     },
     asked
-      ? { name: "agy", limits: [{ name: "week", used_percent: 23, resets_at: later(72), reached: false, from: "agy", as_of: asOf }] }
+      ? { name: "agy", limits: [{ name: "week", used_percent: 23, resets_at: later(72), reached: false, from: "agy's own answer", as_of: asOf }] }
       : { name: "agy", limits: [], limits_why: "not asked yet" },
     asked
-      ? { name: "grok", limits: [{ name: "week", used_percent: 40, reached: false, from: "grok", as_of: asOf }] }
+      ? { name: "grok", limits: [{ name: "week", used_percent: 40, reached: false, from: "grok's own answer", as_of: asOf }] }
       : { name: "grok", limits: [], limits_why: "not asked yet" },
-    { name: "opencode", limits: [], limits_why: "not asked yet" },
+    asked
+      ? {
+          name: "opencode",
+          limits: [
+            { name: "5 hours", used_percent: 42, resets_at: later(2), reached: false, models: ["opencode-go/"], from: "opencode's own answer", as_of: asOf },
+            { name: "week", used_percent: 18, resets_at: later(96), reached: false, models: ["opencode-go/"], from: "opencode's own answer", as_of: asOf },
+          ],
+        }
+      : { name: "opencode", limits: [], limits_why: "not asked yet" },
     { name: "pi", limits: [], limits_why: "doesn't say" },
   ];
   const scale = days === 1 ? 1 / 30 : days === 7 ? 1 / 3.6 : 1;

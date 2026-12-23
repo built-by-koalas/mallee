@@ -70,12 +70,25 @@ export function sortAgents(agents: readonly UsageAgent[]): UsageAgent[] {
   });
 }
 
-/** Display subtitle under an agent name: account (when several) and/or plan name (`"plus"` -> `"Plus"`). */
-export function agentSubtitle(agent: UsageAgent, account?: string, showAccount = false): string | undefined {
+/** Display name for a limit's model scope (`"opencode-go/"` -> `"OpenCode Go"`, never raw). */
+export function limitModelLabel(models: readonly string[] | undefined): string | undefined {
+  if (!models || models.length === 0) return undefined;
+  return models.map((m) => (m === "opencode-go/" ? "OpenCode Go" : m)).join(", ");
+}
+
+/** Display subtitle under an agent name: account (when several), plan name, and/or model scope. */
+export function agentSubtitle(
+  agent: UsageAgent,
+  account?: string,
+  showAccount = false,
+  models?: readonly string[],
+): string | undefined {
   const plan = agent.plans?.find((p) => (p.account ?? "") === (account ?? ""))?.name;
   const parts: string[] = [];
   if (showAccount && account) parts.push(account);
   if (plan) parts.push(plan.slice(0, 1).toUpperCase() + plan.slice(1));
+  const scope = limitModelLabel(models);
+  if (scope) parts.push(scope);
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
@@ -89,10 +102,17 @@ export function limitPercent(l: UsageLimit): number | undefined {
 export const isLimitHot = (l: UsageLimit): boolean =>
   l.reached || (l.used_percent !== undefined && l.used_percent >= 80);
 
+export const isAskedLimit = (l: UsageLimit): boolean => l.from.endsWith("'s own answer");
+
 export function limitTimeText(l: UsageLimit, now: Date): string {
   const when = l.resets_at ? fmtClock(l.resets_at, now) : "";
-  if (l.reached) return when ? `goes on ${when}` : "end not known";
-  return when ? `resets ${when}` : "";
+  const base = l.reached
+    ? when ? `goes on ${when}` : "end not known"
+    : when ? `resets ${when}` : "";
+  if (!isAskedLimit(l)) return base;
+  const asked = fmtClock(l.as_of, now);
+  if (!asked) return base;
+  return base ? `${base}, as of ${asked}` : `as of ${asked}`;
 }
 
 export function whyLabel(why: UsageWhy | undefined): string {
