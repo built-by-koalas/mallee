@@ -230,10 +230,41 @@ fn render(n: &Note) -> String {
         n.id, one(&n.title), one(&n.summary), n.links.join(", "), n.version, n.by, n.at, n.body.trim_end())
 }
 
+/// Mallee's own frontmatter block, or one holding only title, summary and links (LF or CRLF).
+fn frontmatter(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n"))?;
+    let mut at = 0;
+    for raw in rest.split_inclusive('\n') {
+        if raw.trim_end_matches(['\r', '\n']) == "---" {
+            let head = &rest[..at];
+            return is_frontmatter(head).then_some((head, &rest[at + raw.len()..]));
+        }
+        at += raw.len();
+    }
+    None
+}
+
+fn is_frontmatter(head: &str) -> bool {
+    let (mut any, mut own) = (false, [false; 4]);
+    for line in head.lines() {
+        let Some((k, _)) = line.split_once(':') else { return false };
+        any = true;
+        match k.trim() {
+            "title" | "summary" | "links" => {}
+            "id" => own[0] = true,
+            "version" => own[1] = true,
+            "updated_by" => own[2] = true,
+            "updated_at" => own[3] = true,
+            _ => return false,
+        }
+    }
+    any && (own == [false; 4] || own == [true; 4])
+}
+
 /// What a file says: its title, summary and links (frontmatter, any of them may be missing), and its body.
 fn parse(text: &str) -> (String, String, Vec<String>, String) {
     let (mut title, mut summary, mut links) = (String::new(), String::new(), Vec::new());
-    let body = match text.strip_prefix("---\n").and_then(|r| r.split_once("\n---\n")) {
+    let body = match frontmatter(text) {
         Some((head, body)) => {
             for line in head.lines() {
                 let Some((k, v)) = line.split_once(':') else { continue };
@@ -249,7 +280,7 @@ fn parse(text: &str) -> (String, String, Vec<String>, String) {
         }
         None => text,
     };
-    let body = body.trim_start_matches('\n').trim_end().to_string();
+    let body = body.trim_start_matches(['\r', '\n']).trim_end().replace("\r\n", "\n");
     if title.is_empty() {
         title = body.lines().find_map(|l| l.strip_prefix("# ")).unwrap_or("").trim().to_string();
     }
@@ -649,7 +680,7 @@ fn save(tx: &Transaction<'_>, dir: &Path, slug: &str, title: String, summary: St
 pub fn shown(file: &Path) -> Option<(String, String, String)> {
     let text = std::fs::read_to_string(file).ok()?;
     let (title, _, _, body) = parse(&text);
-    let head = text.strip_prefix("---\n").and_then(|r| r.split_once("\n---\n")).map_or("", |(h, _)| h);
+    let head = frontmatter(&text).map_or("", |(h, _)| h);
     let field = |k: &str| head.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).unwrap_or_default();
     // the title is the panel's: a heading at the top saying it again is left out
     let body = body_without_title(&body, &title).to_string();
@@ -845,29 +876,40 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         Some("sync") => {
             let machine = args.get(1).cloned().ok_or(HELP)?;
-            let ssh = crate::threads::machines().into_iter().find(|(n, _)| *n == machine).map(|(_, s)| s).ok_or(format!("mallee reaches no machine {machine}"))?;
-            // the same repository there: at the path given, else where it is here
-            let there = take(&mut args, "--in").or_else(|| repo_dir().and_then(|d| d.parent().and_then(Path::parent).map(|p| p.to_string_lossy().into_owned())));
-            let on = |sub: &[&str]| {
+            let ssh = crate::remote::machine::target(&machine)?.ssh;
+            // the same repository there: at the path given, else the mapped or home-relative folder
+            let there = match take(&mut args, "--in") {
+                Some(p) => Some(p),
+                None if !mine => repo_dir()
+                    .and_then(|d| d.parent().and_then(Path::parent).map(|p| p.to_string_lossy().into_owned()))
+                    .map(|root| crate::remote::machine::folder(&root, &machine))
+                    .transpose()?,
+                None => None,
+            };
+            let on = |sub: &[&str]| -> Result<String, String> {
                 let mut argv = vec!["mallee", "notes"];
                 argv.extend(sub);
                 if mine { argv.push("--mine"); }
                 let line = mallee_machines::run::shell_join(&argv);
-                match (&there, mine) { (Some(p), false) => format!("cd {} && {line}", mallee_machines::run::shell_join(&[p.as_str()])), _ => line }
+                let body = match (&there, mine) {
+                    (Some(p), false) => format!("{}; {}; {line}", crate::remote::machine::PATH, crate::remote::machine::cd(p)?),
+                    _ => format!("{}; {line}", crate::remote::machine::PATH),
+                };
+                Ok(mallee_machines::run::shell_join(&["sh", "-c", &body]))
             };
             let run = |line: String, input: Option<String>| -> Result<String, String> {
-                let mut c = std::process::Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", &ssh, &line])
+                let mut c = std::process::Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", &ssh, &line])
                     .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
                 if let Some(i) = input { std::io::Write::write_all(&mut c.stdin.take().ok_or("no stdin")?, i.as_bytes()).map_err(|e| e.to_string())?; }
                 drop(c.stdin.take());
                 let out = c.wait_with_output().map_err(|e| e.to_string())?;
                 if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(format!("{machine}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
             };
-            let theirs: Vec<Carried> = serde_json::from_str(&run(on(&["export"]), None)?).map_err(|e| format!("{machine} said no notes: {e}"))?;
+            let theirs: Vec<Carried> = serde_json::from_str(&run(on(&["export"])?, None)?).map_err(|e| format!("{machine} said no notes: {e}"))?;
             let (send, said_) = notes.merge(theirs, &machine)?;
             if !send.is_empty() {
                 let here = crate::places::host_name().unwrap_or_default();
-                run(on(&["import", "--from", &here]), Some(serde_json::to_string(&send).map_err(|e| e.to_string())?))?;
+                run(on(&["import", "--from", &here])?, Some(serde_json::to_string(&send).map_err(|e| e.to_string())?))?;
             }
             if said_.is_empty() { println!("the notes here and on {machine} are the same"); }
             for s in said_ { println!("{s}"); }
@@ -902,6 +944,48 @@ mod tests {
         let d = std::env::temp_dir().join(format!("mallee-notes-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn parse_keeps_foreign_frontmatter_and_rules_and_reads_crlf_headers() {
+        let rule = "---\n## Section 1\nKeep payments idempotent.\n\n---\n## Section 2\nFollow-up.\n";
+        let (title, summary, links, body) = parse(rule);
+        assert_eq!((title.as_str(), summary.as_str(), links.len()), ("", "", 0));
+        assert_eq!(body, rule.trim_end());
+
+        let foreign = "---\nname: api\nowner: team\nstatus: draft\n---\n# API\nBody\n";
+        let (_, _, _, body) = parse(foreign);
+        assert!(body.contains("name: api") && body.contains("owner: team") && body.contains("status: draft"), "{body}");
+
+        let partial = "---\ntitle: API\nversion: 2.0\n---\nBody\n";
+        let (_, _, _, body) = parse(partial);
+        assert!(body.contains("version: 2.0") && body.contains("title: API"), "{body}");
+
+        let simple = "---\ntitle: Plan\nsummary: Short\nlinks: file:a.rs, file:b.rs\n---\n\nBody\n";
+        let (title, summary, links, body) = parse(simple);
+        assert_eq!((title.as_str(), summary.as_str(), body.as_str()), ("Plan", "Short", "Body"));
+        assert_eq!(links, vec!["file:a.rs", "file:b.rs"]);
+
+        let d = tempfile::tempdir().unwrap();
+        let mut n = Notes::open(d.path()).unwrap();
+        n.write("plan", Some("Payment plan".into()), None, rule.trim_end().into(), None, "you", None).unwrap();
+        let path = n.file("plan");
+        let edited = fs::read_to_string(&path).unwrap().replace("Follow-up.", "Follow-up 2.");
+        fs::write(&path, edited).unwrap();
+        let kept = Notes::open(d.path()).unwrap().read("plan").unwrap().unwrap();
+        assert_eq!(kept.title, "Payment plan");
+        assert!(kept.body.contains("Keep payments idempotent.") && kept.body.contains("Follow-up 2."), "{}", kept.body);
+
+        n.write("spec", Some("Spec".into()), Some("Short".into()), "Hello\nWorld".into(), Some(vec!["file:a.rs".into()]), "you", None).unwrap();
+        let spec = n.file("spec");
+        let crlf = fs::read_to_string(&spec).unwrap().replace('\n', "\r\n") + "Edited\r\n";
+        fs::write(&spec, crlf).unwrap();
+        let (shown_title, shown_meta, shown_body) = shown(&spec).unwrap();
+        assert_eq!((shown_title.as_str(), shown_meta.as_str()), ("Spec", "v1 by you"));
+        assert_eq!(shown_body, "Hello\nWorld\nEdited");
+        let taken = Notes::open(d.path()).unwrap().read("spec").unwrap().unwrap();
+        assert_eq!((taken.title.as_str(), taken.summary.as_str(), taken.body.as_str()), ("Spec", "Short", "Hello\nWorld\nEdited"));
+        assert_eq!(taken.links, vec!["file:a.rs"]);
     }
 
     #[test]
@@ -1229,5 +1313,61 @@ mod tests {
         ]);
         // Identical bodies have no passage changes.
         assert!(diff_passages(old, old).is_empty());
+    }
+
+    #[test]
+    fn sync_uses_mapped_folder_and_path() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("MALLEE_TEST_NOTES_SYNC").is_some() {
+            let log = PathBuf::from(std::env::var_os("MALLEE_TEST_NOTES_SYNC_LOG").unwrap());
+            let sh_body = || {
+                let raw = fs::read_to_string(&log).unwrap_or_default();
+                let line = raw.trim();
+                let inner = line.strip_prefix("'sh' '-c' '").and_then(|s| s.strip_suffix('\''))
+                    .unwrap_or_else(|| panic!("expected sh -c wrapper: {line}"));
+                inner.replace("'\\''", "'")
+            };
+
+            run(&["sync".into(), "box".into()]).unwrap();
+            let mapped = sh_body();
+            assert!(mapped.contains(crate::remote::machine::PATH), "missing PATH: {mapped}");
+            assert!(mapped.contains("'/srv/shop'"), "ignored mapped folder: {mapped}");
+
+            fs::write(&log, "").unwrap();
+            run(&["sync".into(), "box".into(), "--mine".into()]).unwrap();
+            let mine = sh_body();
+            assert!(mine.contains(crate::remote::machine::PATH), "missing PATH for --mine: {mine}");
+            assert!(mine.contains("--mine") && !mine.contains("'/srv/shop'"), "{mine}");
+
+            fs::remove_file(PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("mallee/machine-roots.json")).unwrap();
+            fs::write(&log, "").unwrap();
+            run(&["sync".into(), "box".into()]).unwrap();
+            let home_rel = sh_body();
+            assert!(home_rel.contains("\"$HOME\"/'shop'"), "expected ~/shop expansion: {home_rel}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let (cfg, data, bin, shop, log) = (home.join("cfg"), home.join("data"), home.join("bin"), home.join("shop"), home.join("ssh.log"));
+        for d in [cfg.join("mallee"), data.clone(), bin.clone(), shop.clone()] { fs::create_dir_all(d).unwrap(); }
+        let g = std::process::Command::new("git").current_dir(&shop).args(["init", "-q", "-b", "main"]).output().unwrap();
+        assert!(g.status.success());
+        fs::write(cfg.join("mallee/runtimes.json"), r#"[{"name":"box","ssh":"me@box"}]"#).unwrap();
+        fs::write(cfg.join("mallee/machine-roots.json"), serde_json::json!({ shop.to_string_lossy().as_ref(): { "box": "/srv/shop" } }).to_string()).unwrap();
+        let ssh = bin.join("ssh");
+        fs::write(&ssh, format!("#!/bin/sh\nfor last; do :; done\nprintf '%s\\n' \"$last\" >> '{}'\nprintf '[]\\n'\n", log.display())).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .current_dir(&shop)
+            .env("MALLEE_TEST_NOTES_SYNC", "1")
+            .env("MALLEE_TEST_NOTES_SYNC_LOG", &log)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &cfg)
+            .env("XDG_DATA_HOME", &data)
+            .env("PATH", path)
+            .output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 }
