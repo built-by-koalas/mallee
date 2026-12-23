@@ -20,9 +20,9 @@ const A_PAGE: usize = 40;
 const AT_ONCE: usize = 4;
 const LOOKS: Duration = Duration::from_millis(400);
 
-fn no(why: &str) -> Refusal { Refusal::Unsupported(why.into()) }
+pub(crate) fn no(why: &str) -> Refusal { Refusal::Unsupported(why.into()) }
 
-fn failed(why: String) -> Refusal { Refusal::NotSwitched("failed", why) }
+pub(crate) fn failed(why: String) -> Refusal { Refusal::NotSwitched("failed", why) }
 
 /// A text on one line, without what a screen hides or what turns the direction of what follows.
 fn plain(text: &str) -> String {
@@ -88,9 +88,9 @@ fn look(all: &[Conversation], words: &[String], time: Duration) -> (Vec<(usize, 
 }
 
 /// By which a thread's marks are kept, as `home::Marks` reads them.
-fn conv(t: &Thread) -> &str { if t.head.conv.id.is_empty() { &t.head.id } else { &t.head.conv.id } }
+pub(crate) fn conv(t: &Thread) -> &str { if t.head.conv.id.is_empty() { &t.head.id } else { &t.head.conv.id } }
 
-fn helper(t: &Thread) -> bool { t.row.parent.is_some() || t.pane.as_ref().is_some_and(|p| !p.parent.is_empty()) }
+pub(crate) fn helper(t: &Thread) -> bool { t.row.parent.is_some() || t.pane.as_ref().is_some_and(|p| !p.parent.is_empty()) }
 
 /// Back in the list, whichever way it was put away.
 fn back(id: &str) -> Result<(), String> {
@@ -158,7 +158,7 @@ impl Home {
     }
 
     /// A thread of a person's own on this machine, or a helper on it.
-    fn mine(&self, p: &Value) -> Result<&Thread, Refusal> {
+    pub(crate) fn mine(&self, p: &Value) -> Result<&Thread, Refusal> {
         const FAR: &str = "That is on another machine. Use Mallee in a terminal for it.";
         let thread = p["thread"].as_str().unwrap_or("");
         if self.elsewhere(thread).is_some() { return Err(no(FAR)); }

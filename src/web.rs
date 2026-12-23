@@ -335,7 +335,8 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         t => json!({"pane": t["pane"], "pid": t["pid"], "agent": t["agent"], "conv": t["conv"], "machine": t["machine"]}),
     };
     Some(match method {
-        "open" | "read" | "review" | "plan" => json!({"thread": p["thread"]}),
+        "open" | "read" | "review" | "plan" | "thread_ends" => json!({"thread": p["thread"]}),
+        "thread_delete" => json!({"thread": p["thread"], "stamp": p["stamp"]}),
         "home" | "places" => json!({}),
         "older" => json!({"of": p["of"], "next": p["next"]}),
         "search" => json!({"words": p["words"], "next": p["next"]}),
@@ -589,7 +590,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep" | "rename" | "mark") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep" | "rename" | "mark" | "thread_delete") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -660,6 +661,15 @@ impl Server {
                 stream.ask(method, params, Some(json!({"event": "opened", "thread": thread})), false)
             }
             "home" => stream.ask(method, params, Some(json!({"event": "opened"})), false),
+            "thread_ends" => {
+                let mut told = stream.ask(method, params, None, false);
+                if told["result"].is_object() {
+                    let (waiting, draft) = self.words.left(&self.words.now(thread));
+                    told["result"]["waiting"] = json!(waiting);
+                    if draft { told["result"]["draft"] = json!(true); }
+                }
+                told
+            }
             // one piece at a time, of all windows: each reads on several threads
             "search" => {
                 let _turn = self.searches.lock().unwrap_or_else(|e| e.into_inner());
@@ -743,7 +753,7 @@ impl Server {
                 if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
                 stream.ask(method, params, None, true)
             }
-            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "rename" | "mark")),
+            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "rename" | "mark" | "thread_delete")),
         }
     }
 
@@ -1592,6 +1602,7 @@ mod tests {
         assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
             json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
         assert_eq!(passed("mark", &json!({"thread": "claude:c1", "pinned": true, "sections": "x", "id": "c2"})).unwrap(), json!({"thread": "claude:c1", "pinned": true}));
+        assert_eq!(passed("thread_delete", &json!({"thread": "claude:c1", "stamp": "a1", "file": "/x"})).unwrap(), json!({"thread": "claude:c1", "stamp": "a1"}));
         assert_eq!(passed("rename", &json!({"thread": "claude:c1", "name": "Till", "pane": "%1"})).unwrap(), json!({"thread": "claude:c1", "name": "Till"}));
         assert_eq!(passed("search", &json!({"words": "kettle", "folders": ["/x"]})).unwrap(), json!({"words": "kettle", "next": null}));
         assert_eq!(passed("older", &json!({"of": "hidden", "next": "5 claude:c1"})).unwrap(), json!({"of": "hidden", "next": "5 claude:c1"}));

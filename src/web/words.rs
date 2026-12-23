@@ -432,6 +432,9 @@ impl Words {
     /// Whether a message waits there, by the name it has now. One can, where that can't be read.
     pub fn waits(&self, thread: &str) -> bool { read(&self.file(thread)).map_or(true, |k| !k.queue.is_empty()) }
 
+    /// How many messages wait for it, and whether words stand in its box; can they not be read, some may.
+    pub fn left(&self, thread: &str) -> (usize, bool) { read(&self.file(thread)).map_or((0, true), |k| (k.queue.len(), !k.draft.trim().is_empty())) }
+
     fn sets_aside(&self, thread: &str) -> Result<(), String> {
         if thread.is_empty() { return Ok(()); }
         let names = self.names.lock().unwrap();

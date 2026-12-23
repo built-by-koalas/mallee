@@ -136,6 +136,36 @@ def goes_on(browser: Browser, m: Mallee) -> None:
         assert {pane, asks} <= set(panes(m)), f"archiving ended one: {panes(m)}"
 
 
+def deleted(browser: Browser, m: Mallee) -> None:
+    """Looked at, then deleted: its file is moved, the search forgets its words, and one that runs, or was written to since the look, stays."""
+    thread = saved(m, 1, "Watered the kettles, all of them.")
+    cid = thread.split(":")[1]
+    [file] = (m.home / ".claude/projects").rglob(f"{cid}.jsonl")
+    pane = m.agent("Count the pears")
+    with tab(m) as w:
+        live = next(row["thread"] for row in w.told("home", lambda e: {thread} < {row["thread"] for row in e["threads"]})["threads"] if row["thread"] != thread)
+        until("its words aren't found", lambda: asked(w, "search", words="kettles")["said"], 20)
+        words = [f for f in m.home.rglob("said-3/*.json") if "kettles" in f.read_text()]
+        assert words, "no index of it: this shows nothing"
+        look = asked(w, "thread_ends", thread=live)
+        assert look["agent"]["name"] == "claude" and look["delete"] is not True, look
+        refused(w, "thread_delete", "failed", thread=live, stamp=look["stamp"])
+        refused(w, "thread_delete", "changed", thread=thread, stamp=look["stamp"])
+        look = asked(w, "thread_ends", thread=thread)
+        assert look["delete"] is True and "agent" not in look and look["waiting"] == 0, look
+        with file.open("a") as f: f.write(file.read_text().splitlines()[0].replace("Bed number", "And bed") + "\n")
+        until("mallee never saw that it went on", lambda: asked(w, "thread_ends", thread=thread)["stamp"] != look["stamp"], 20)
+        refused(w, "thread_delete", "changed", thread=thread, stamp=look["stamp"])
+        assert file.exists() and pane in panes(m)
+        kept_at = asked(w, "thread_delete", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])["kept"]
+        assert kept_at.startswith("~/") and "/deleted/claude/" in kept_at, kept_at
+        at = m.home / kept_at[2:]
+        assert not file.exists() and at.exists() and (at.parent.parent.stat().st_mode & 0o777) == 0o700
+        assert not any("kettles" in f.read_text() for f in m.home.rglob("said-3/*.json")), "the search still keeps its words"
+        until("it is still found", lambda: not asked(w, "search", words="kettles")["said"], 15)
+        assert pane in panes(m)
+
+
 if __name__ == "__main__":
     ends_cleanly()
-    main({play.__name__: with_mallee(play) for play in (older, found, goes_on)})
+    main({play.__name__: with_mallee(play) for play in (older, found, goes_on, deleted)})

@@ -209,42 +209,92 @@ impl ListOptions {
 
 fn deleted_dir(agent: &str) -> Result<PathBuf, String> {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share"));
-    let dir = data.join("mallee/deleted").join(agent);
+    let all = data.join("mallee/deleted");
+    let dir = all.join(agent);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // (whole conversations: for nobody else who uses this computer)
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&all, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", all.display()))?;
     Ok(dir)
+}
+
+/// opencode was told to delete one, and nobody knows whether it did.
+pub const UNSURE: &str = "opencode did not answer. It may be deleted: look before you try again.";
+
+/// Whether opencode did this within its time, its output in `out`; None: it was ended, unfinished.
+fn opencode(c: &Conversation, what: &str, out: std::process::Stdio, time: std::time::Duration) -> Result<Option<()>, String> {
+    use std::process::{Command, Stdio};
+    let failed = |e: std::io::Error| format!("opencode: {e}");
+    let mut child = Command::new("opencode").args(["session", what, &c.id]).current_dir(if c.cwd.is_empty() { "/" } else { c.cwd.as_str() })
+        .stdin(Stdio::null()).stdout(out).stderr(Stdio::null()).spawn().map_err(failed)?;
+    let began = std::time::Instant::now();
+    loop {
+        match child.try_wait().map_err(failed)? {
+            Some(how) if how.success() => return Ok(Some(())),
+            Some(_) => return Err(format!("opencode could not {what} {}", c.id)),
+            None if began.elapsed() > time => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
 }
 
 /// opencode keeps its threads in a database: the session exported into the deleted folder first (`opencode
 /// import` takes it back), then deleted by opencode itself; never deleted unless the export was kept.
-fn delete_opencode(c: &Conversation) -> Result<(), String> {
-    let run = |args: &[&str]| std::process::Command::new("opencode").args(args).current_dir(if c.cwd.is_empty() { "/" } else { c.cwd.as_str() }).output().map_err(|e| format!("opencode: {e}"));
-    let out = run(&["session", "export", &c.id])?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return Err(format!("opencode could not export {}: {}", c.id, String::from_utf8_lossy(&out.stderr).trim()));
+fn delete_opencode(c: &Conversation, dir: &std::path::Path, time: std::time::Duration) -> Result<PathBuf, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (kept, file) = (1u32..).find_map(|n| {
+        let path = dir.join(if n == 1 { format!("{}.json", c.id) } else { format!("{}-{n}.json", c.id) });
+        match std::fs::File::options().write(true).create_new(true).mode(0o600).open(&path) {
+            Ok(file) => Some(Ok((path, file))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+            Err(e) => Some(Err(format!("{}: {e}", path.display()))),
+        }
+    }).ok_or("too many deleted copies of this thread")??;
+    let exported = opencode(c, "export", file.into(), time).and_then(|done| done.ok_or_else(|| "opencode did not answer. Nothing was deleted.".into()))
+        .and_then(|()| if std::fs::metadata(&kept).is_ok_and(|m| m.len() > 0) { Ok(()) } else { Err(format!("opencode could not export {}", c.id)) });
+    if let Err(e) = exported {
+        let _ = std::fs::remove_file(&kept);
+        return Err(e);
     }
-    std::fs::write(deleted_dir("opencode")?.join(format!("{}.json", c.id)), &out.stdout).map_err(|e| e.to_string())?;
-    let out = run(&["session", "delete", &c.id])?;
-    if !out.status.success() {
-        return Err(format!("opencode could not delete {}: {}", c.id, String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(())
+    opencode(c, "delete", std::process::Stdio::null(), time)?.ok_or(UNSURE)?;
+    Ok(kept)
 }
 
-/// A thread deleted: its file moved into `$XDG_DATA_HOME/mallee/deleted/<agent>/`, where it can be taken back
-/// from, never removed. Only a file of its own (its name says its id); an agent that keeps every thread in one
-/// file (a database) is refused, as moving that would take them all.
-pub fn delete(c: &Conversation) -> Result<(), String> {
-    if c.agent == "opencode" {
-        return delete_opencode(c);
-    }
-    let name = c.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if c.id.is_empty() || !name.contains(&c.id) {
-        return Err(format!("{} keeps its threads together: archive this one instead", c.agent));
-    }
-    delete_in(c, &name, &deleted_dir(c.agent)?)
+/// Whether this one can be deleted, else why never. Only a file of its own (its name says its id); an agent that keeps every
+/// thread in one file (a database) is refused, as moving that would take them all.
+pub fn deletable(c: &Conversation) -> Result<(), String> {
+    let name = c.file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    // (opencode is told its id on a command line)
+    let plain = !c.id.starts_with('-') && c.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    let own = if c.agent == "opencode" { plain } else { name.contains(&c.id) };
+    if own && !c.id.is_empty() { return Ok(()); }
+    Err(format!("{} keeps its threads together: archive this one instead", c.agent))
 }
 
-fn delete_in(c: &Conversation, name: &str, dir: &std::path::Path) -> Result<(), String> {
+/// Why one whose agent runs is not deleted.
+pub const RUNS: &str = "its agent is running: stop it first";
+
+/// A thread deleted: its file moved into `$XDG_DATA_HOME/mallee/deleted/<agent>/`, where it can be taken back from, never
+/// removed, and where it is now. The search forgets it. Not while an agent has it; and none is started on it meanwhile.
+pub fn delete(c: &Conversation) -> Result<PathBuf, String> {
+    use crate::mux;
+    deletable(c)?;
+    let _turn = mux::start_turn()?;
+    let has = |p: &mux::Pane| p.agent == c.agent && p.alive.unwrap_or_else(|| mux::alive(&p.id)) && crate::koala::Target::of(p).conv == c.id;
+    if mux::try_all_panes()?.iter().any(has) { return Err(RUNS.into()); }
+    let dir = deleted_dir(c.agent)?;
+    let kept = if c.agent == "opencode" { delete_opencode(c, &dir, std::time::Duration::from_secs(20))? } else {
+        delete_in(c, &c.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), &dir)?
+    };
+    mallee_threads::thread::forget(c);
+    Ok(kept)
+}
+
+fn delete_in(c: &Conversation, name: &str, dir: &std::path::Path) -> Result<PathBuf, String> {
     use std::io::Write;
     let (stem, ext) = name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s, format!(".{e}"))).unwrap_or((name, String::new()));
     let (dest, mut mark, from) = (1u32..).find_map(|n| {
@@ -265,7 +315,7 @@ fn delete_in(c: &Conversation, name: &str, dir: &std::path::Path) -> Result<(), 
     if kept.is_err() {
         let _ = std::fs::remove_file(&from);
     }
-    kept
+    kept.map(|()| dest)
 }
 
 #[cfg(test)]
@@ -297,6 +347,13 @@ mod tests {
         let missing = Conversation { agent: "claude", id: "sess-1".into(), file: a.join("sess-1.jsonl"), ..Default::default() };
         assert!(delete_in(&missing, "sess-1.jsonl", &deleted).is_err());
         assert!(!deleted.join("sess-1-4.jsonl.from").exists());
+    }
+
+    #[test]
+    fn only_a_thread_with_a_file_of_its_own_can_be_deleted() {
+        let conv = |agent, id: &str, file: &str| Conversation { agent, id: id.into(), file: file.into(), ..Default::default() };
+        assert!(deletable(&conv("claude", "c1", "/x/c1.jsonl")).is_ok() && deletable(&conv("opencode", "ses_4f2b-1", "ses_4f2b-1")).is_ok());
+        for c in [conv("claude", "c1", "/x/all.db"), conv("claude", "", "/x/c1.jsonl"), conv("opencode", "--all", ""), conv("opencode", "a b", ""), conv("opencode", "", "")] { assert!(deletable(&c).is_err(), "{c:?}"); }
     }
 
     #[test]
