@@ -66,6 +66,10 @@ def begins(m: Mallee, form: str, words: str) -> tuple[str, Terminal, str]:
     for file in files: file == "strange" or (m.home / file).touch()
     t = begins_in_terminal(m, agent, words, stay=True)
     if "strange" in files: (m.home / "strange").touch()   # (its first words are typed too: into a box that is known)
+    # (mallee keeps a message's file as sent until it has seen it arrive; until then it takes no other one)
+    kept = lambda: [file for folder in m.home.rglob("terminal-drafts") for file in folder.glob("*.sent-*")]
+    assert any(m.home.rglob("terminal-drafts")), "mallee keeps its drafts elsewhere"
+    web_beside.until(lambda: all_told(m, agent) == [words] and not kept(), lambda: f"never arrived: {got(m, agent)}, {kept()}\n{whole(t)}")
     time.sleep(2 if "quick" not in words else 7)
     return agent, t, launched(m)[0][0]
 
