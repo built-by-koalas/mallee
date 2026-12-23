@@ -4344,7 +4344,8 @@ impl Session {
         }
         self.hand_began = Some(crate::acts::now());
         // (one the browser hands over: its own switch stands there, and it was looked at under that)
-        let goes = || if !self.made_for.is_empty() { Ok(()) } else { crate::switching::may_type(&self.pane(), None).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string())) };
+        // (one that has ended, with its tmux too, has no switch to wait for)
+        let goes = || if !self.made_for.is_empty() { Ok(()) } else { (if mux::alive(&self.pane()) { crate::switching::may_type(&self.pane(), None) } else { Ok(()) }).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string())) };
         if !h.fork && !self.home() && let Err(e) = goes() {
             // still to be handed over, as below
             self.hand_next = Some(h);

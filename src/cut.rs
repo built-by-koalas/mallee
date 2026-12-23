@@ -203,7 +203,7 @@ impl App {
         out.push(match (&self.cut.keeps, &self.cut.said, pick) {
             (Some(_), ..) => (Line::from(Span::styled("  Closing the other one…", view::grey())), None),
             (_, Some(why), _) => (Line::from(Span::styled(format!("  {why}"), amber)), None),
-            (.., Some(i)) if untold => (Line::from(vec![Span::styled("  Enter keeps it", view::home_key()), Span::styled(if i == 0 { " and closes the other, which was told nothing yet." } else { " and closes the other. The one you keep was told nothing yet." }, view::grey())]), Some(Hit::Stays(None))),
+            (.., Some(i)) if untold => (Line::from(vec![Span::styled("  Enter keeps it", view::home_key()), Span::styled(if i == 0 { " and closes the other, which was told nothing yet." } else { " and closes the other. The one kept was told nothing yet." }, view::grey())]), Some(Hit::Stays(None))),
             (.., None) if untold => (Line::from(vec![Span::styled("  ↑↓ choose", view::home_key()), Span::styled(" · the new one was told nothing yet", view::grey())]), None),
             (.., Some(_)) => (Line::from(vec![Span::styled("  Enter keeps it", view::home_key()), Span::styled(" and closes the other. It may not know what was said to that one.", view::grey())]), Some(Hit::Stays(None))),
             (.., None) => (Line::from(vec![Span::styled("  ↑↓ choose", view::home_key()), Span::styled(" · the one that stays may not know what was said to the other", view::grey())]), None),
