@@ -91,12 +91,10 @@ impl Opened {
         if let Some(jobs) = &self.jobs {
             state["jobs"] = jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started})).collect();
         }
-        // only where the agent says how much it can hold: codex. Its input counts what was cached, and what it wrote there.
-        // Once compacted, and when its window is full, it says 0 of each: not known until its next reply
-        if let Some(u) = s.live.values().rev().find_map(|t| t.usage.as_ref()).filter(|u| u.window > 0) {
-            let held = u.input + u.cache_read + u.out;
-            if held > 0 { state["context"] = json!({"held": held, "most": u.window}); }
-        }
+        // only where the agent says how much it can hold: codex, claude to its status line, and pi by its extension. Once
+        // compacted, and when its window is full, it says 0: not known until its next reply
+        let full = s.full.or_else(|| s.live.values().rev().find_map(|t| t.usage.as_ref()).and_then(|u| Some((u.input + u.cache_read + u.cache_write + u.out, s.holds(u)?))));
+        if let Some((held, most)) = full.filter(|f| f.0 > 0) { state["context"] = json!({"held": held, "most": most}); }
         // run on another machine from a pane here: its conversation is kept there
         if self.elsewhere().is_some() { state["transcript"] = json!(false); }
         // ponytail: counted again at each change; kept per turn if a thread of many thousand edits is slow to tell
@@ -191,14 +189,14 @@ pub(crate) fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, Stri
 
 /// The version of the plan its agent's own approval is about. None: not known, or not in the transcript yet.
 fn plan_asked(s: &Session) -> Option<String> {
-    let (plan, _, version) = s.phone_plan()?;
+    let (plan, text, version) = s.phone_plan()?;
     // claude's call for the approval is open as long as it asks: one that has ended was of the plan before
     let since = s.live.values().rev().find(|t| t.kind == "asked").map(|t| t.n);
     // the others can ask before their plan is in the transcript: one from before the person's last words is not it
     let log = s.conv.as_ref().map_or(Path::new(""), |c| c.file.as_path());
     crate::plan::find(&s.agent, log, s.live.values().map(Box::as_ref).filter(|t| since.is_none_or(|n| t.n > n)))?;
     let ended = s.agent == "claude" && s.live.values().rev().find(|t| t.name == "ExitPlanMode").is_some_and(|t| !t.status.is_empty());
-    (!plan.started && !ended).then_some(version)
+    (!plan.started && !ended && plan.may_start(&text).is_ok()).then_some(version)
 }
 
 /// Whether the transcript says that what is asked approves no plan, however its box words it: no plan was given for approval
@@ -676,7 +674,8 @@ impl Home {
         let (plan, text, version) = s.phone_plan().ok_or(Refusal::PlanChanged)?;
         if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
-        let reply = if method == "plan-start" { Reply::Start } else {
+        let refused = |e: String| if e == CHANGED { Refusal::PlanChanged } else { e.into() };
+        let reply = if method == "plan-start" { plan.may_start(&text).map_err(refused)?; Reply::Start } else {
             let line = p["line"].as_str().filter(|l| !l.trim().is_empty() && text.lines().any(|t| t == *l)).ok_or("Choose a line of the plan.")?;
             Reply::Comment { line: quote_line(line), words: crate::start::words(p)? }
         };
@@ -684,7 +683,7 @@ impl Home {
             if !plan.current() { return Err(Refusal::PlanChanged); }
             self.resume(s, plan.words(&reply), Some((plan, reply)), None)?;
         } else {
-            s.phone_reply_plan(&plan, &reply).map_err(|e| if e == CHANGED { Refusal::PlanChanged } else { e.into() })?;
+            s.phone_reply_plan(&plan, &reply).map_err(refused)?;
         }
         Ok(json!(true))
     }
@@ -1432,7 +1431,7 @@ mod tests {
         away.pane = Some(mux::Pane { machine: "box".into(), ..Default::default() });
         assert!(home.jobs_of(&away).is_none());
 
-        let said = |n, window| Box::new(types::Turn { n, kind: "said".into(), usage: Some(Box::new(types::Usage { input: 700, cache_read: 95_000, cache_write: 200, out: 300, window, ..Default::default() })), ..Default::default() });
+        let said = |n, window| Box::new(types::Turn { n, kind: "said".into(), usage: Some(Box::new(types::Usage { input: 500, cache_read: 95_000, cache_write: 200, out: 300, window, ..Default::default() })), ..Default::default() });
         s.live.insert(1, said(1, 258_000));
         s.live.insert(2, Box::new(types::Turn { n: 2, kind: "asked".into(), ..Default::default() }));
         assert_eq!(crate::serve::state(&s)["context"], json!({"held": 96_000, "most": 258_000}));
@@ -1452,6 +1451,13 @@ mod tests {
         // one that doesn't say how much it can hold is not guessed at
         s.live.insert(3, said(3, 0));
         assert!(crate::serve::state(&s).get("context").is_none());
+        // pi's own count, from its pane; 0 once it summed up; and none of a thread that was here before
+        let epoch = s.target().epoch;
+        for (of, full, told) in [(epoch, Some((24_000, 200_000)), json!({"held": 24_000, "most": 200_000})), (epoch + 1, Some((9, 10)), json!({"held": 24_000, "most": 200_000})),
+            (epoch, Some((0, 200_000)), Value::Null), (epoch, None, Value::Null)] {
+            s.take(Msg::Full(of, full));
+            assert_eq!(crate::serve::state(&s)["context"], told, "{full:?}");
+        }
     }
 
     #[test]

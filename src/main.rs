@@ -33,6 +33,7 @@ mod tabs;
 mod terminals;
 mod tui;
 mod update;
+mod usage_cmd;
 mod view;
 
 use next::{Queued, Telling};
@@ -254,6 +255,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Open folder", "/open"),
     ("Recover private draft", "ctrl-z d"),
     ("Inbox · agents needing attention", "ctrl-l"),
+    ("Usage", "ctrl-z %"),
     ("Links and bookmarked files", "/links"),
     ("Terminal", "/terminal"),
     ("Split right: a pane beside", "/split"),
@@ -1125,6 +1127,8 @@ struct App {
     plan_scroll: std::cell::Cell<usize>,
     /// the plan's lines as drawn, and the one picked to comment on (with the plan's version)
     plan_lines: std::cell::RefCell<Vec<String>>,
+    /// the plan over its Start as it was drawn last, and its words
+    plan_drawn: std::cell::RefCell<Option<(mallee::plan::Plan, String)>>,
     memory_drawn: std::cell::RefCell<(PathBuf, Vec<(bool, memory::Fact)>)>,
     plan_line: Option<((u64, String), String)>,
     /// the line a comment on its way is on, picked again when it is not delivered
@@ -1338,6 +1342,7 @@ impl App {
             plan_closed: None,
             plan_scroll: std::cell::Cell::new(0),
             plan_lines: Default::default(),
+            plan_drawn: Default::default(),
             memory_drawn: Default::default(),
             plan_line: None,
             plan_sent: None,
@@ -5292,6 +5297,7 @@ impl App {
             '$' => self.terminal(None),
             '/' => self.native_menu("/".into()),
             'y' => self.tool(Hit::TurnStats),
+            '%' => { self.open_page(&pages::Kind::Usage); }
             ':' => self.open_palette(),
             's' => self.open_stack(),
             'v' => self.tool(Hit::Control('r')),
@@ -6350,6 +6356,7 @@ impl App {
                 "Terminal" => self.terminal(None),
                 "Recover private draft" => self.recover_draft(),
                 "Inbox · agents needing attention" => if !self.dash { self.toggle_dash(); },
+                "Usage" => { self.open_page(&pages::Kind::Usage); }
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
@@ -7045,7 +7052,8 @@ impl App {
             // what you were writing kept, and the line it comments on
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
                 (self.plan_sent, self.plan_words) = (None, None);
-                match self.session.reply_plan(Reply::Start) {
+                let drawn = self.plan_drawn.borrow().clone();
+                match drawn.ok_or_else(|| mallee::plan::CHANGED.to_string()).and_then(|drawn| self.session.start_plan(&drawn)) {
                     Ok(()) => self.wave_next = true,
                     Err(why) => self.session.note = why,
                 }
@@ -7392,8 +7400,12 @@ impl App {
         if self.leader {
             self.leader = false;
             if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return; }
-            if let KeyCode::Char(c @ '1'..='9') = key.code { return self.leader_key(c); }
-            if let Some(KeyCode::Char(c)) = self.keys.workspace.action(key.code) {
+            let code = match (key.code, key.modifiers.contains(KeyModifiers::SHIFT)) {
+                (KeyCode::Char('5'), true) => KeyCode::Char('%'),
+                _ => key.code,
+            };
+            if let KeyCode::Char(c @ '1'..='9') = code { return self.leader_key(c); }
+            if let Some(KeyCode::Char(c)) = self.keys.workspace.action(code) {
                 return self.leader_key(c);
             }
             return;
@@ -7916,7 +7928,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
-                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee web [<thread> | stop] [--no-open]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
+                     mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee web [<thread> | stop] [--no-open]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee usage [--days N] [--by …] [--ask] [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
                      mallee relay …  ·  team threads over a relay, experimental (mallee relay --help)\n\
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
@@ -7985,6 +7997,12 @@ fn main() {
             Ok(out) => return if !out.is_empty() { println!("{out}") },
             Err(e) => { eprintln!("mallee review: {e}"); std::process::exit(1) }
         }
+    }
+    // (claude waits for it with each reply: before all that a mallee reads as it starts)
+    if std::env::args().nth(1).as_deref() == Some("status-line") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        if let Err(e) = mallee::status_line::run(&args) { eprintln!("{e}"); std::process::exit(1) }
+        return;
     }
     trace("began");
     if let Err(e) = run() {
@@ -8463,6 +8481,9 @@ fn run() -> Result<(), String> {
     }
     if all.first().is_some_and(|a| a == "thread" || a == "threads") {
         return threads::run(&all[1..]);
+    }
+    if all.first().is_some_and(|a| a == "usage") {
+        return usage_cmd::run(&all[1..]);
     }
     // the session with no screen, in JSON lines: for any other interface to be built on
     if all.first().is_some_and(|a| a == "serve") {

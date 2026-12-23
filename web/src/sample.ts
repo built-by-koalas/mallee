@@ -1,11 +1,11 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
-import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
+import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -278,6 +278,7 @@ class Host {
   ] };
   private writing = "";
   private planned = false;
+  private usageAsked = false;
   /** `changes`: its agent changed two more files */
   private more = false;
   /** `changesFail`: each other time the changes are read it fails */
@@ -666,6 +667,7 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "usage" || method === "usage_ask") return (await this.usage(method, params)) as Told<M>;
     if (this.cut && method === "kept") return { error: "Not connected. Nothing was sent.", code: "stream" };
     const back = this.kind === "takesBack" && method === "draft" && "unqueue" in params ? params.unqueue?.[0] : undefined;
     const kept = back === undefined || thread === undefined ? undefined : this.kept.get(thread);
@@ -682,6 +684,27 @@ class Host {
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);
     if (method === "switch" && typeof result === "object" && result !== null && "error" in result) return result as Told<M>;
     return (result === undefined ? { error: "The connection was lost on the way.", code: "maybe" } : { result }) as Told<M>;
+  }
+
+  /** For a test in the page: `window.usageCalls` has each call. The test says when what: `usageCounted` how many days are
+   *  counted, `usageTold` that those who were asked have told, `usageSlow` ("7 agent") which answer takes a second,
+   *  `usageFails` which one doesn't come. */
+  private async usage(method: "usage" | "usage_ask", params: unknown): Promise<Told<"usage"> | Told<"usage_ask">> {
+    const calls: unknown[] = Reflect.get(globalThis, "usageCalls") ?? [];
+    Reflect.set(globalThis, "usageCalls", [...calls, { method, ...(params as object) }]);
+    if (method === "usage_ask") {
+      if (this.kind === "usageRefused") return { error: "Mallee couldn’t ask them now." };
+      this.usageAsked = true;
+      return { result: true };
+    }
+    const { days, by } = params as Calls["usage"]["params"];
+    await new Promise((done) => setTimeout(done, Reflect.get(globalThis, "usageSlow") === `${days} ${by.join(" ")}` ? 1000 : 40));
+    if (Reflect.get(globalThis, "usageFails") === `${days} ${by.join(" ")}`) return { error: "The numbers couldn’t be read." };
+    const told = this.usageAsked && Reflect.get(globalThis, "usageTold") === true;
+    const counted: unknown = Reflect.get(globalThis, "usageCounted");
+    const result = sampleUsage(told && this.kind !== "usageSilent" ? "usageAsked" : this.kind, days, by, typeof counted === "number" ? counted : undefined);
+    if (told && this.kind === "usageSilent") result.agents = result.agents.map((a) => (a.name === "agy" ? { ...a, ask_failed: "asked 12:10: didn't answer" } : a));
+    return { result: { ...result, ...(this.usageAsked && !told && { asking: true }) } };
   }
 
   /** Each answer that came, for a test in the page: `window.answers`. */
@@ -736,4 +759,116 @@ class Host {
     for (const t of turns) this.hears.line({ event: "turn", turn: t });
     this.state();
   }
+}
+
+/** Made-up usage numbers matching usage2_web.py / usage-words2.md (project "shop" only). */
+function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[], counted = kind === "usageCounting" ? 12 : undefined): UsageAnswer {
+  const near = kind === "usageNear";
+  const reached = kind === "usageReached";
+  const asked = kind === "usageAsked";
+  const asOf = new Date(Date.now() - 60_000).toISOString();
+  const later = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString();
+  const agents: UsageAgent[] = [
+    {
+      name: "claude",
+      limits: [
+        { name: "5 hours", used_percent: 34, resets_at: later(2), reached: false, from: "claude", as_of: asOf },
+        { name: "week", used_percent: 58, resets_at: later(48), reached: false, from: "claude", as_of: asOf },
+        { name: "week", used_percent: 12, resets_at: later(120), reached: false, account: "work", from: "claude", as_of: asOf },
+      ],
+    },
+    {
+      name: "codex",
+      plans: [{ name: "plus" }],
+      limits: [
+        {
+          name: "week",
+          used_percent: near ? 92 : reached ? 100 : 41,
+          resets_at: later(18),
+          reached,
+          from: "codex",
+          as_of: asOf,
+        },
+      ],
+    },
+    asked
+      ? { name: "agy", limits: [{ name: "week", used_percent: 23, resets_at: later(72), reached: false, from: "agy's own answer", as_of: asOf }] }
+      : { name: "agy", limits: [], limits_why: "not asked yet" },
+    { name: "grok", limits: [], limits_why: "not asked yet" },
+    asked
+      ? {
+          name: "opencode",
+          limits: [
+            { name: "5 hours", used_percent: 42, resets_at: later(2), reached: false, models: ["opencode-go/"], from: "opencode's own answer", as_of: asOf },
+            { name: "week", used_percent: 18, resets_at: later(96), reached: false, models: ["opencode-go/"], from: "opencode's own answer", as_of: asOf },
+          ],
+        }
+      : { name: "opencode", limits: [], limits_why: "not asked yet" },
+    { name: "pi", limits: [], limits_why: "doesn't say" },
+  ];
+  const scale = days === 1 ? 1 / 30 : days === 7 ? 1 / 3.6 : 1;
+  const s = (n: number) => Math.round(n * scale);
+  const usd = (n: number) => Math.round(n * scale * 100) / 100;
+  const byAgent: UsageUsed[] = [
+    { agent: "claude", input: s(5_900_000), cache_read: s(68_000_000), output: s(1_400_000), replies: s(180), at_api_rates: usd(150.48) },
+    { agent: "codex", input: s(3_300_000), cache_read: s(26_300_000), output: s(760_000), replies: s(95), at_api_rates: usd(51.12) },
+    { agent: "agy", input: s(864_000), cache_read: s(6_800_000), output: s(209_000), replies: s(40), at_api_rates: usd(6.84) },
+    { agent: "pi", input: s(324_000), cache_read: s(2_200_000), output: s(72_000), replies: s(18), at_api_rates: usd(5.4) },
+    { agent: "grok", input: s(216_000), cache_read: s(1_400_000), output: s(54_000), replies: s(12), at_api_rates: usd(3.6) },
+    { agent: "opencode", input: s(346_000), cache_read: s(1_800_000), output: s(112_000), replies: s(20) },
+  ];
+  const claudeThreads: UsageUsed[] = [
+    { agent: "claude", thread: "t1", title: "Checkout in one step", project: "shop", subs: 3, input: s(4_000_000), cache_read: s(44_600_000), output: s(868_000), replies: s(110), at_api_rates: usd(100.2) },
+    { agent: "claude", thread: "t2", title: "Empty search returns nothing", project: "shop", input: s(1_400_000), cache_read: s(16_600_000), output: s(353_000), replies: s(50), at_api_rates: usd(35.28) },
+    { agent: "claude", thread: "t3", title: "Print receipt labels", project: "shop", input: s(540_000), cache_read: s(6_800_000), output: s(169_000), replies: s(20), at_api_rates: usd(15.0) },
+  ];
+  // `usageLong`: names as long as a person's can be, one with places to break it and two without.
+  const long = kind === "usageLong";
+  if (long) claudeThreads.push({ agent: "claude", thread: "t4", title: "Move the orders, the customers and all of their old receipts to the new table without closing the shop for one single minute", project: "shop", input: s(4000), output: s(900), replies: s(2), at_api_rates: usd(0.3) });
+  let used: UsageUsed[] = byAgent;
+  if (by.includes("agent") && by.includes("thread")) {
+    used = claudeThreads;
+  } else if (by[0] === "project") {
+    used = [{ project: long ? "shop-with-every-label-receipt-and-order-of-the-last-ten-years" : "shop", input: s(10_950_000), cache_read: s(106_500_000), output: s(2_607_000), replies: s(365), at_api_rates: usd(217.44) }];
+  } else if (by[0] === "model") {
+    used = [
+      { model: "Opus 5.6", input: s(5_900_000), cache_read: s(68_000_000), output: s(1_400_000), replies: s(180), at_api_rates: usd(150.48) },
+      { model: "GPT-6.2-Sol", input: s(3_300_000), cache_read: s(26_300_000), output: s(760_000), replies: s(95), at_api_rates: usd(51.12) },
+      { model: "Gemini 4 Neon", input: s(864_000), cache_read: s(6_800_000), output: s(209_000), replies: s(40), at_api_rates: usd(6.84) },
+      { model: long ? "pi-default-with-a-name-that-goes-on-and-on-and-has-no-space-in-it" : "pi-default", input: s(324_000), cache_read: s(2_200_000), output: s(72_000), replies: s(18), at_api_rates: usd(5.4) },
+      { model: "grok-4.7", input: s(216_000), cache_read: s(1_400_000), output: s(54_000), replies: s(12), at_api_rates: usd(3.6) },
+      { model: "GLM 6", input: s(346_000), cache_read: s(1_800_000), output: s(112_000), replies: s(20) },
+    ];
+  } else if (by[0] === "day") {
+    const today = new Date();
+    const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const d1 = new Date(today.getTime() - 86_400_000);
+    const d2 = new Date(today.getTime() - 2 * 86_400_000);
+    used = [
+      { day: fmt(today), input: 390_000, cache_read: 3_800_000, output: 94_000, replies: 16, at_api_rates: 7.6 },
+      { day: fmt(d1), input: 620_000, cache_read: 6_000_000, output: 148_000, replies: 24, at_api_rates: 12.1 },
+      { day: fmt(d2), input: 540_000, cache_read: 5_200_000, output: 130_000, replies: 20, at_api_rates: 10.7 },
+    ];
+  } else if (by[0] === "thread") {
+    used = claudeThreads;
+  }
+  return {
+    as_of: asOf,
+    days,
+    by: [...by],
+    ...(counted !== undefined && counted < days ? { counted } : {}),
+    agents,
+    at_api_rates: usd(217.44),
+    no_price_for: ["GLM 6"],
+    without: "Without GLM 6: no price known.",
+    prices_of: "2026-12-23",
+    ...(kind === "usagePlan" && days === 30 && { plan_times: [{ agent: "claude", times: "about 1.5" }, { agent: "codex", times: "about 2.6" }] }),
+    ...(kind === "usagePlan" && { own_prices: "Your own price for glm-6.", own_wrong: "prices.toml: the price of dear (line 7) can't be read and is left out." }),
+    own_cost: [
+      { from: "opencode", usd: usd(6.62), replies: s(20) },
+      { from: "pi", usd: usd(2.1), replies: s(18) },
+    ],
+    used,
+    not_counted: [{ machine: "box", why: "its mallee is older" }],
+  };
 }

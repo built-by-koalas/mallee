@@ -85,7 +85,7 @@ fn groks_plan_is_its_words_then_the_file_it_revises_until_it_is_approved() {
     // its plans folder is the person's: the file rule is tried on the folder itself
     assert_eq!(waiting("grok", &log, [&given].into_iter()).unwrap().from, From::Turn("# Add mul".into()));
     let file = write(&dir.0.join("a.plan.md"), "---\nname: Add\ntodos:\n  []\n---\n\n# Add mul, revised\n", T);
-    let revised = Plan { agent: "grok".into(), from: From::File(owned(&file, std::slice::from_ref(&dir.0)).unwrap()), version: 1, started: false, log: PathBuf::new() };
+    let revised = Plan { agent: "grok".into(), from: From::File(owned(&file, std::slice::from_ref(&dir.0)).unwrap()), version: 1, started: false, asked: None, log: PathBuf::new() };
     assert_eq!(revised.text(), "# Add mul, revised\n", "its fields over it left out");
     let edit = tool(2, "StrReplace", &file, "");
     assert_eq!(named("grok", &edit), Some(file.as_str()));
@@ -202,7 +202,7 @@ fn a_plan_replaced_or_started_since_it_was_shown_is_not_replied_to() {
     let log = dir.0.join("t.jsonl");
     let line = |role: &str, text: &str| format!("{}\n", serde_json::json!({"type": "response_item", "timestamp": "2023-11-14T22:13:20Z", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}));
     let one = line("assistant", "<proposed_plan>\n# One\n</proposed_plan>");
-    let shown = Plan { agent: "codex".into(), from: From::Turn("# One".into()), version: 1, started: false, log: log.clone() };
+    let shown = Plan { agent: "codex".into(), from: From::Turn("# One".into()), version: 1, started: false, asked: None, log: log.clone() };
     fs::write(&log, &one).unwrap();
     assert!(shown.current());
     fs::write(&log, one.clone() + &line("assistant", "<proposed_plan>\n# Two\n</proposed_plan>")).unwrap();
@@ -234,7 +234,7 @@ fn claudes_other_accounts_keep_their_plans_in_their_own_home() {
 fn a_changed_or_started_plan_is_not_replied_to() {
     let (dir, _) = session("stale");
     let file = write(&dir.0.join("p.md"), "x", T);
-    let plan = Plan { agent: "pi".into(), from: From::File(file.clone().into()), version: T * 1_000_000_000, started: false, log: PathBuf::new() };
+    let plan = Plan { agent: "pi".into(), from: From::File(file.clone().into()), version: T * 1_000_000_000, started: false, asked: None, log: PathBuf::new() };
     let never = |_: &str| -> Result<(), String> { panic!("sent") };
     assert!(deliver(&mux::Pane::default(), &Plan { started: true, ..plan.clone() }, &Reply::Start, never).is_err());
     write(Path::new(&file), "y", T + 1);
@@ -283,4 +283,41 @@ fn a_comment_given_at_the_agents_own_approval_reads_as_the_others_do() {
     assert_eq!(said(&sent), Some(Said::Comment { line: line.into(), words: "Why?\nOnce will do." }));
     assert_eq!(shown(&sent), format!("On the plan, “{line}”:\nWhy?\nOnce will do."));
     for own in ["On the line 4: why?", "On the line \"x\" why?", "On the line \"x\": "] { assert_eq!(said(own), None, "{own}"); }
+}
+
+#[test]
+fn only_a_plan_that_was_seen_and_is_what_claude_asks_about_may_be_started() {
+    let (dir, _) = session("unseen");
+    let log = dir.0.join("t.jsonl");
+    let path = dir.0.join("p.md");
+    let file = write(&path, "# Beds\n", T);
+    let mut call = gives(1, "ExitPlanMode", &file, "# Beds");
+    let found = |t: &Turn| waiting("claude", &log, [t].into_iter()).unwrap();
+    let plan = found(&call);
+    assert_eq!(plan.may_start(&plan.text()), Ok(()), "alike but for the empty line at its end");
+    let lines = gives(1, "ExitPlanMode", &file, "# Beds\n\n1. Dig");
+    write(&path, "# Beds  \r\n\r\n1. Dig\r\n", T);
+    assert_eq!(found(&lines).may_start(&found(&lines).text()), Ok(()), "other line breaks, and spaces before them");
+    write(&path, "# Beds\n1. Dig\n", T);
+    assert!(found(&lines).may_start(&found(&lines).text()).is_err(), "a line less is another plan");
+    write(&path, "# Beds\n", T);
+    // written to after claude asked: the file is what is shown, and its box can stand on the words before
+    write(&path, "# Beds and the table\n", T + 1);
+    assert!(plan.may_start("# Beds\n").unwrap_err().contains("another version"));
+    assert_eq!(Plan { asked: None, ..plan }.may_start("# Beds\n"), Err(CHANGED.into()), "nobody asks: it is only not what was seen");
+    let plan = found(&call);
+    assert_eq!(plan.text(), "# Beds and the table\n");
+    assert!(plan.may_start(&plan.text()).unwrap_err().contains("claude may be asking about another version"));
+    // sent back with changes, it asks about nothing: the file is the plan
+    call.status = "error".into();
+    let plan = found(&call);
+    assert_eq!(plan.may_start(&plan.text()), Ok(()));
+    // there, and not to be read (a link in its place, for root too): what is shown is no plan, whoever's it is
+    fs::rename(&path, dir.0.join("q.md")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join("q.md"), &path).unwrap();
+    assert!(plan.text().ends_with("is gone"));
+    for agent in ["claude", "agy"] {
+        let plan = Plan { agent: agent.into(), ..plan.clone() };
+        assert!(plan.may_start(&plan.text()).unwrap_err().contains(&format!("{agent} may be asking")));
+    }
 }

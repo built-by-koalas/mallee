@@ -225,7 +225,7 @@ pub fn at_limit(agent: &str, conversation: &str, model: &str) -> Option<(String,
 }
 
 /// How an agent stands whose last turn was refused at its limit, in words: until when, or that it is over.
-pub(crate) fn until(agent: &str, conversation: &str) -> String { said(usage::refused(agent, conversation, 60).as_ref()) }
+pub(crate) fn until(agent: &str, conversation: &str) -> String { said(usage::refused(agent, conversation, 300).as_ref()) }
 
 /// `until`, where its file says that its last turn ended so and nothing was sent since, whatever its hooks and its screen still
 /// say. For every list: nobody need have it open.

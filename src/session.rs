@@ -169,6 +169,8 @@ pub enum Msg {
     NoReply(u64, u32, String),
     /// what the agent's pane says: mallee's hooks' @mallee_state, and its title
     Pane(u64, String, String),
+    /// how full pi's context is, as mallee's extension says on its pane: see `Session::full`
+    Full(u64, Option<(u64, u64)>),
     /// an agent mallee started is ready in this pane, or did not start
     Started(Result<String, String>),
     /// the agent started as mallee opened (`Warm`) is ready, or failed
@@ -1076,6 +1078,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
             if let Some((state, title)) = mux::state_and_title(&t.pane) {
                 let _ = tx.send(Msg::Pane(t.epoch, state, title));
             }
+            if t.agent == "pi" && let Ok(said) = mux::try_tagged(&t.pane, "context") { let _ = tx.send(Msg::Full(t.epoch, full(&said))); }
             // its conversation, looked for at once while there is none, then
             // every few seconds: /clear, /new or a resume open another
             if t.conversation.is_empty() || tick % 3 == 0 {
@@ -1095,6 +1098,17 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// "96000 200000": what is in pi's context, and how much it can hold.
+fn full(said: &str) -> Option<(u64, u64)> {
+    let (held, most) = said.split_once(' ')?;
+    Some((held.parse().ok()?, most.parse().ok().filter(|n| *n > 0)?))
+}
+
+#[test]
+fn how_full_pis_context_is_takes_two_numbers() {
+    assert_eq!(["96000 200000", "0 200000", "", "96000", "96000 0", "many 200000", "1 2 3"].map(full), [Some((96_000, 200_000)), Some((0, 200_000)), None, None, None, None, None]);
 }
 
 /// One who only watches a pane labels it with what its agent says, never with what the label said: another may have written
@@ -1259,18 +1273,24 @@ impl Session {
         self.plan_and_text().map(|(p, _)| p)
     }
 
-    /// That plan with its markdown: a draw asks several times, so read at most four times a second, and after any news.
+    /// That plan with its markdown, while claude asks about it in the words of its call, whatever its file says by now: a draw asks several times, so read at most four times a second, and after any news.
     pub fn plan_and_text(&self) -> Option<PlanText> {
         let mut read = self.plan_read.borrow_mut();
         if read.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_millis(250)) {
-            *read = Some((Instant::now(), self.plan_now().map(|p| { let text = p.text(); (p, text) })));
+            *read = Some((Instant::now(), self.plan_now().map(|p| { let text = p.asked.clone().unwrap_or_else(|| p.text()); (p, text) })));
         }
         read.as_ref().and_then(|(_, p)| p.clone())
     }
 
     fn plan_now(&self) -> Option<crate::plan::Plan> {
         let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(std::path::Path::new(""));
-        crate::plan::waiting(&self.agent, file, self.live.values().map(Box::as_ref))
+        crate::plan::waiting(&self.agent, file, self.live.values().map(Box::as_ref)).map(|p| self.no_box(p))
+    }
+
+    /// A call left open by an agent that has ended asks nobody: a Start goes as words that name the file.
+    fn no_box(&self, mut plan: crate::plan::Plan) -> crate::plan::Plan {
+        if self.pane().is_empty() { plan.asked = None; }
+        plan
     }
 
     /// Whether the transcript has more before what is read of it.
@@ -1855,6 +1875,8 @@ pub struct Session {
     /// what the agent's pane says: mallee's hooks' state, and its title
     pub hook: String,
     pub title: String,
+    /// tokens in its context, 0 where it doesn't know, and how many it can hold: pi's own count. None: it doesn't say
+    pub full: Option<(u64, u64)>,
     pub worked: bool,
     pub last_said: u64,
     pub sent_after: u64,
@@ -2100,6 +2122,17 @@ impl Session {
     /// Why not, when nothing was sent.
     pub fn reply_plan(&mut self, reply: crate::plan::Reply) -> Result<(), String> {
         let plan = self.plan_now().ok_or("The plan changed. Nothing was sent.")?;
+        self.reply_to(plan, reply)
+    }
+
+    /// Start, for the plan that was drawn and no other.
+    pub fn start_plan(&mut self, (drawn, text): &(crate::plan::Plan, String)) -> Result<(), String> {
+        let plan = self.plan_now().filter(|now| now.key() == drawn.key()).ok_or(crate::plan::CHANGED)?;
+        plan.may_start(text)?;
+        self.reply_to(plan, crate::plan::Reply::Start)
+    }
+
+    fn reply_to(&mut self, plan: crate::plan::Plan, reply: crate::plan::Reply) -> Result<(), String> {
         if self.plan_starting.as_ref() == Some(&plan.key()) { return Err("Start is sent".into()); }
         // taken up again it can be in its Plan agent still, which refuses to build: switched only on a live screen
         if self.pane().is_empty() && plan.agent == "opencode" && reply == crate::plan::Reply::Start {
@@ -2149,7 +2182,7 @@ impl Session {
     pub(crate) fn phone_plan(&self) -> Option<(crate::plan::Plan, String, String)> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let file = self.conv.as_ref().map(|c| c.file.as_path()).unwrap_or(Path::new(""));
-        let mut plan = crate::plan::find(&self.agent, file, self.live.values().map(Box::as_ref))?;
+        let mut plan = self.no_box(crate::plan::find(&self.agent, file, self.live.values().map(Box::as_ref))?);
         plan.started |= self.plan_starting.as_ref() == Some(&plan.key());
         let text = plan.text();
         let mut hash = DefaultHasher::new();
@@ -2652,6 +2685,7 @@ impl Session {
             live_from: None,
             hook: String::new(),
             title: String::new(),
+            full: None,
             worked: false,
             last_said: 0,
             sent_after: 0,
@@ -2750,6 +2784,7 @@ impl Session {
             // read again each second while it asks
             Msg::State(e, s) => *e != epoch || (format!("{s:?}") == format!("{:?}", self.state) && !(self.opened.is_some() && s.asks.is_some())),
             Msg::Pane(e, hook, title) => *e != epoch || (*hook == self.hook && *title == self.title),
+            Msg::Full(e, full) => *e != epoch || *full == self.full,
             Msg::Tabs(tabs, board) => *tabs == self.tabs && *board == self.board,
             _ => false,
         };
@@ -3018,7 +3053,8 @@ impl Session {
             Msg::Started(result) => self.started(result),
             Msg::HandedOn(e, result) => self.handed_on(e == epoch, result),
             Msg::Warmed(result) => self.warmed(result),
-            Msg::State(..) | Msg::Pane(..) => {}
+            Msg::Full(e, full) if e == epoch => self.full = full,
+            Msg::State(..) | Msg::Pane(..) | Msg::Full(..) => {}
             // the recap kept (or why there is none); shown as the screen will
             Msg::Recap(kind, text) => {
                 self.recap_writing = false;
@@ -3754,6 +3790,7 @@ impl Session {
         self.stopped = None;
         self.hook.clear();
         self.title.clear();
+        self.full = None;
         (self.hook_read, self.rest_unread, self.unseen_turn, self.old_banner) = (false, false, false, None);
     }
 
@@ -3796,6 +3833,12 @@ impl Session {
             argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", project.display())]);
         }
         argv
+    }
+
+    /// How many tokens the agent can hold, as it says itself: with this reply, claude to its status line, opencode when asked.
+    pub fn holds(&self, reply: &types::Usage) -> Option<u64> {
+        if reply.window > 0 { return Some(reply.window); }
+        self.conv.as_ref().and_then(|c| readers::usage::holds(c.agent, &c.id, &reply.model))
     }
 
     pub fn start_argv(&self) -> Vec<String> {
@@ -5179,6 +5222,51 @@ mod tests {
         assert!(s.reply_plan(Reply::Start).is_ok(), "not stuck on Start is sent");
         s.live.insert(2, plan(2));
         assert!(s.reply_plan(Reply::Start).is_ok(), "another version");
+    }
+
+    #[test]
+    fn start_in_the_terminal_is_for_the_plan_that_was_drawn() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.md");
+        let write = |text: &str, secs: u64| {
+            std::fs::write(&file, text).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        };
+        write("# Beds", 1_700_000_000);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "claude".into(), ..Default::default() }));
+        let mut s = Session::new("/x".into(), "claude".into(), target.clone(), tx, rx);
+        s.conv = Some(readers::Conversation { agent: "claude", file: dir.join("t.jsonl"), ..Default::default() });
+        s.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), file: file.display().to_string(), plan: Some("# Beds".into()), ..Default::default() }));
+        let drawn = s.plan_and_text().unwrap();
+        assert_eq!(drawn.1, "# Beds");
+        // rewritten between the look and the click, also where its time stays the same
+        write("# Beds and the table", 1_700_000_000);
+        assert!(s.start_plan(&drawn).unwrap_err().contains("another version"));
+        write("# Beds and the table", 1_700_000_005);
+        assert_eq!(s.start_plan(&drawn), Err(crate::plan::CHANGED.into()));
+        // drawn anew, it is what claude asks about still, and not its file (koala)
+        s.plan_read.take();
+        let anew = s.plan_and_text().unwrap();
+        assert_eq!(anew.1, "# Beds");
+        assert!(s.start_plan(&anew).unwrap_err().contains("another version"));
+        assert!(s.plan_starting.is_none() && s.rx.try_recv().is_err(), "nothing on its way");
+        write("# Beds\n", 1_700_000_000);
+        assert_eq!(s.start_plan(&drawn), Ok(()), "the file ends in a line break, the call's words don't");
+        // claude has ended, its call still open: the plan as it was seen may start, though it is another than it asked about, and
+        // one changed since it was seen may not (koala). (Not started here: that would start a claude)
+        (target.lock().unwrap().pane, s.plan_starting) = (String::new(), None);
+        write("# Beds and the table", 1_700_000_005);
+        s.plan_read.take();
+        let seen = s.plan_and_text().unwrap();
+        assert_eq!((seen.1.as_str(), seen.0.may_start(&seen.1)), ("# Beds and the table", Ok(())));
+        for secs in [1_700_000_005, 1_700_000_010] {
+            write("# Beds, no table", secs);
+            assert_eq!(s.start_plan(&seen), Err(crate::plan::CHANGED.into()));
+        }
+        assert!(s.plan_starting.is_none() && s.starting.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

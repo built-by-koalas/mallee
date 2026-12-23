@@ -1,8 +1,21 @@
 //! The limits of the agents' plans, from what the agents themselves write on this computer: never a sign-in file, never a
 //! provider. What isn't known is left out, not 0.
 
+mod ask;
+mod asked;
+mod count;
+mod line;
+mod prices;
+mod printed;
+pub use ask::{ASKED, ask_all, ask_all_aside, asking};
+pub use asked::{Failed, keep_asked, size_asked};
+pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, PlanTimes, Used, answer, counting, so_far};
+pub use prices::{Own, OwnPrice};
+pub use printed::{menu_stands, on_screen, printed};
+pub use line::{holds, keep_line};
+
 use crate::{Value, homes, rfc3339, seconds};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,7 +47,7 @@ pub struct Limit {
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "time_known")]
     pub resets_at: Option<i64>,
     pub reached: bool,
-    /// the models it holds for; none: all of the agent's
+    /// the models it holds for, "opencode-go/" all of that maker's; none: all of the agent's
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
     /// "" the agent's usual one
@@ -56,12 +69,21 @@ pub fn at_limit(agent: &str, account: &str, model: &str) -> Option<Limit> {
     pick(limits(agent), account, model)
 }
 
+impl Limit {
+    /// Whether it holds for this model of its agent, by any name it is asked for. "": for all of the agent's.
+    pub fn holds_for(&self, model: &str) -> bool {
+        // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
+        let model = model.split('[').next().unwrap_or("");
+        // (one that ends with "/" is a maker's: all its models. pi's have their maker before them: gpt-5.4 is not gpt-5.4-mini, nor the same one of another maker, on another bill)
+        let holds = |m: &String| match m.rsplit_once('/') { Some((_, "")) => model.starts_with(m.as_str()), Some((_, name)) => m == model || name == model, None => m.contains(model) };
+        self.models.is_empty() || (!model.is_empty() && self.models.iter().any(holds))
+    }
+}
+
 fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
-    // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
-    let model = model.split('[').next().unwrap_or("");
     limits.into_iter()
         .filter(|l| l.reached && l.resets_at.is_some() && l.account == account)
-        .filter(|l| l.models.is_empty() || (!model.is_empty() && l.models.iter().any(|m| m.contains(model))))
+        .filter(|l| l.holds_for(model))
         .max_by_key(|l| l.resets_at)
 }
 
@@ -81,23 +103,90 @@ fn known(agent: &str, since: i64, age: i64) -> Vec<Limit> {
     // (locked while reading, so that those who ask at once wait for one reading)
     let mut read = READ.lock().unwrap();
     let now = now();
-    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && (0..age).contains(&(now - at)) && *at > since) { return l.clone(); }
-    let found = limits_in(agent, &homes(agent), now);
+    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && fresh(*at, now, since, age)) { return l.clone(); }
+    if folder(agent).is_none() { return vec![]; }
+    let homes = homes(agent);
+    // (what another mallee found: a command is a new one each time)
+    let file = count::kept().join(format!("limits-{agent}.json"));
+    let (at, found) = kept_or_looked(&file, agent, &homes, now, since, age);
     read.retain(|(a, ..)| a != agent);
-    read.push((agent.to_string(), now, found.clone()));
+    read.push((agent.to_string(), at, found.clone()));
     found
 }
 
+/// Whether a look at `at` still does: `age` seconds old at most, and after `since`.
+fn fresh(at: i64, now: i64, since: i64, age: i64) -> bool { (0..age).contains(&(now - at)) && at > since }
+
+fn kept_or_looked(file: &Path, agent: &str, homes: &[(String, PathBuf)], now: i64, since: i64, age: i64) -> (i64, Vec<Limit>) {
+    kept_limits(file, agent, homes).filter(|k| fresh(k.0, now, since, age)).unwrap_or_else(|| {
+        let found = limits_in(agent, homes, now);
+        // can't be kept: looked for again the next time
+        let _ = keep_limits(file, now, &found, homes);
+        (now, found)
+    })
+}
+
+/// A limit as it is kept for the next mallee: its account hashed, its window, percent, end, whether reached, models, and when
+/// it was told. No path, and nothing that was said.
+type KeptLimit = (u64, String, Option<f64>, Option<i64>, bool, Vec<String>, i64);
+
+/// Of other folders than those looked into now it says nothing.
+fn of(homes: &[(String, PathBuf)]) -> u64 { count::hash(&format!("{homes:?}")) }
+
+fn keep_limits(file: &Path, now: i64, found: &[Limit], homes: &[(String, PathBuf)]) -> std::io::Result<()> {
+    let kept: Vec<KeptLimit> = found.iter().map(|l| (count::hash(&l.account), l.name.clone(), l.used_percent, l.resets_at, l.reached, l.models.clone(), l.as_of)).collect();
+    if let Some(dir) = file.parent() { count::folder(dir)?; }
+    crate::save_cache(file, &(now, of(homes), kept))
+}
+
+fn kept_limits(file: &Path, agent: &str, homes: &[(String, PathBuf)]) -> Option<(i64, Vec<Limit>)> {
+    #[derive(Deserialize)]
+    struct Kept(i64, u64, Vec<KeptLimit>);
+    let Kept(at, whose, kept) = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    if whose != of(homes) { return None; }
+    let limits = kept.into_iter().filter_map(|(account, name, used_percent, resets_at, reached, models, as_of)| {
+        let account = homes.iter().find(|h| count::hash(&h.0) == account)?.0.clone();
+        // (a refusal tells claude's files no percent)
+        let from = if agent == "claude" && !reached { LINE } else { from(agent) };
+        Some(Limit { name, used_percent, resets_at, reached, models, account, from, as_of })
+    }).collect();
+    Some((at, limits))
+}
+
+/// The plan of one account, by the name its agent gives it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Plan {
+    /// "" the agent's usual one
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    pub name: String,
+}
+
+/// The plans an agent names in its files: codex alone does. Read when asked, never kept.
+fn plans(agent: &str) -> Vec<Plan> {
+    if agent != "codex" { return vec![]; }
+    homes(agent).into_iter().filter_map(|(account, home)| Some(Plan { account, name: plan_in(&files(&home.join("sessions"), now()))? })).collect()
+}
+
+/// By the newest of these files that names one.
+// ponytail: the twenty newest are looked into, for an older one may name a plan that is no more
+fn plan_in(files: &[(PathBuf, i64)]) -> Option<String> { files.iter().take(20).find_map(|f| read("codex", &f.0).plan.clone()) }
+
+const LINE: &str = "claude's status line";
+
+fn from(agent: &str) -> &'static str { match agent { "codex" => "codex's session files", "pi" => "pi's session files", _ => "claude's session files" } }
+
 fn folder(agent: &str) -> Option<&'static str> {
-    match agent { "codex" => Some("sessions"), "claude" => Some("projects"), _ => None }
+    match agent { "codex" | "pi" => Some("sessions"), "claude" => Some("projects"), _ => None }
 }
 
 fn limits_in(agent: &str, homes: &[(String, PathBuf)], now: i64) -> Vec<Limit> {
     let Some(folder) = folder(agent) else { return vec![] };
     homes.iter().flat_map(|(account, home)| {
         let files = files(&home.join(folder), now);
-        let mut all = if agent == "codex" { codex(&files, now) } else { claude(&files, now) };
+        let mut all = if agent == "codex" { codex(&files, now) } else { refusals(agent, &files, now) };
         all.retain(|l| l.resets_at.is_none_or(|at| now < at + SAME));
+        if agent == "claude" { line::beside(&mut all, account, now); }
         for l in &mut all { l.account.clone_from(account); }
         all
     }).collect()
@@ -119,11 +208,13 @@ pub enum Refused { Until(Limit), Over }
 
 /// Whether this conversation's last turn was refused at a limit, as its file says, and whether that still holds (a minute
 /// longer than the time given, to be sure). None: it wasn't, or its file isn't found. The account's other threads, which say
-/// that too, are looked through again after `age` seconds: that is a look at every file of the week.
+/// that too, are looked through again after `age` seconds: that is a look at every file of the week. A file written to since
+/// that look has them looked through at once.
 pub fn refused(agent: &str, conversation: &str, age: i64) -> Option<Refused> {
     let (account, path) = file_of(agent, conversation)?;
     let last = read(agent, &path).refused.last()?.clone();
-    Some(still(&last, known(agent, last.at, age).into_iter().filter(|l| l.account == account)))
+    let since = last.at.max((crate::mtime_ms(&path) / 1000) as i64);
+    Some(still(&last, known(agent, since, age).into_iter().filter(|l| l.account == account && l.resets_at.is_none_or(|at| now() < at + SAME))))
 }
 
 fn still(last: &Refusal, known: impl Iterator<Item = Limit>) -> Refused {
@@ -216,6 +307,8 @@ struct Seen {
     ended: Option<i64>,
     /// the model that replied last
     model: String,
+    /// the plan's own name, as told last: "plus"
+    plan: Option<String>,
 }
 
 impl Seen {
@@ -235,13 +328,14 @@ type Stamp = (u128, u64);
 fn stamp(path: &Path) -> Stamp { (crate::mtime_ms(path), std::fs::metadata(path).map_or(0, |m| m.len())) }
 
 fn read(agent: &str, path: &Path) -> Arc<Seen> {
-    static READ: Mutex<Option<HashMap<PathBuf, (Stamp, Arc<Seen>)>>> = Mutex::new(None);
+    type Read = HashMap<PathBuf, (Stamp, Arc<Seen>)>;
+    static READ: Mutex<Option<Read>> = Mutex::new(None);
     let stamp = stamp(path);
     if let Some((_, seen)) = READ.lock().unwrap().get_or_insert_default().get(path).filter(|r| r.0 == stamp) { return seen.clone(); }
     let mut seen = Seen::default();
     for e in end_of(path) {
         let Some(at) = e["timestamp"].as_str().and_then(seconds) else { continue };
-        if agent == "codex" { codex_entry(&e, at, &mut seen) } else { claude_entry(&e, at, &mut seen) }
+        match agent { "codex" => codex_entry(&e, at, &mut seen), "pi" => pi_entry(&e, at, &mut seen), _ => claude_entry(&e, at, &mut seen) }
     }
     let seen = Arc::new(seen);
     READ.lock().unwrap().get_or_insert_default().insert(path.to_path_buf(), (stamp, seen.clone()));
@@ -280,6 +374,7 @@ fn codex_entry(e: &Value, at: i64, seen: &mut Seen) {
         let r = &p["rate_limits"];
         // another plan's or one model's says nothing of codex's own; after a refusal one with no windows comes ("premium")
         if r["limit_id"].as_str().is_some_and(|id| id != "codex") { return; }
+        if let Some(plan) = r["plan_type"].as_str() { seen.plan = Some(plan.into()); }
         for w in [&r["primary"], &r["secondary"]] {
             let Some(used) = w["used_percent"].as_f64() else { continue };
             seen.windows.push((at, Window { minutes: w["window_minutes"].as_i64().unwrap_or(0), used: Some(used), resets_at: w["resets_at"].as_i64() }));
@@ -299,7 +394,6 @@ fn fullest(windows: &[(i64, Window)], at: i64) -> Window {
 }
 
 fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
-    const FROM: &str = "codex's session files";
     let mut all = Seen::default();
     for (path, written) in files {
         // the limits are the account's: once a file says them, an older one has nothing newer
@@ -329,9 +423,9 @@ fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
         said |= hit.is_some();
         // (begun anew since, without waiting for its time: what was refused before is over)
         said |= refused.as_ref().is_some_and(|r| r.window.minutes == m && *as_of > r.at);
-        out.push(Window { used, ..newest.clone() }.limit(hit.map_or(*as_of, |r| r.at.max(*as_of)), hit.is_some(), vec![], FROM));
+        out.push(Window { used, ..newest.clone() }.limit(hit.map_or(*as_of, |r| r.at.max(*as_of)), hit.is_some(), vec![], from("codex")));
     }
-    if let Some(r) = refused && !said { out.push(r.window.limit(r.at, true, vec![], FROM)); }
+    if let Some(r) = refused && !said { out.push(r.window.limit(r.at, true, vec![], from("codex"))); }
     out
 }
 
@@ -369,21 +463,53 @@ fn claude_entry(e: &Value, at: i64, seen: &mut Seen) {
     }
 }
 
-/// claude's files say only that a limit was reached; how much is left it tells its status line alone.
-fn claude(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
+/// When the ChatGPT plan pi was refused at goes on, by pi's words, to the minute: "You have hit your ChatGPT usage limit (plus
+/// plan). Try again in ~42 min." Without the minutes it says the same of any request that came too fast; its other makers give no
+/// time: none of those is a limit here, the thread shows pi's own words.
+fn pi_goes_on(m: &Value, at: i64) -> Option<i64> {
+    let (_, said) = m["errorMessage"].as_str().filter(|_| m["stopReason"] == "error")?.split_once("You have hit your ChatGPT usage limit")?;
+    let minutes: i64 = said.split_once("Try again in ~")?.1.split_once(" min")?.0.parse().ok()?;
+    Some(at + minutes.checked_mul(60).filter(|s| (0..=WEEK + DAY).contains(s))?)
+}
+
+/// When pi's last turn was refused, after this entry; `was` before it. A message, a reply or another failure ends that.
+pub(crate) fn pi_ended(e: &Value, at: i64, was: Option<i64>) -> Option<i64> {
+    match e["message"]["role"].as_str() { Some("user") => None, Some("assistant") => pi_goes_on(&e["message"], at).map(|_| at), _ => was }
+}
+
+/// pi goes on at once with another model, of another maker too: a limit holds for the one that was refused.
+fn pi_entry(e: &Value, at: i64, seen: &mut Seen) {
+    seen.ended = pi_ended(e, at, seen.ended);
+    let m = &e["message"];
+    match m["role"].as_str() {
+        Some("user") => seen.asked = at,
+        Some("assistant") => {
+            let (Some(provider), Some(model)) = (m["provider"].as_str(), m["model"].as_str()) else { return };
+            let model = if model.contains('/') { model.into() } else { format!("{provider}/{model}") };
+            if let Some(end) = pi_goes_on(m, at) {
+                seen.refused.retain(|r| r.models != [model.clone()]);
+                seen.refused.push(Refusal { at, window: Window { minutes: 0, used: None, resets_at: Some(end) }, models: vec![model] });
+            } else if !matches!(m["stopReason"].as_str(), Some("error" | "aborted")) { seen.reply(&model); }
+        }
+        _ => {}
+    }
+}
+
+/// claude's and pi's files say only that a limit was reached; how much is left claude tells its status line alone, pi nobody.
+fn refusals(agent: &str, files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
     let mut refused: Vec<Refusal> = vec![];
     for (path, _) in files {
         // (looked for as bytes first: a week of claude's files is a thousand and more, and hardly one has it)
-        if says_limit(path) { refused.extend(read("claude", path).refused.iter().filter(|r| !r.over(now)).cloned()); }
+        if says_limit(path) { refused.extend(read(agent, path).refused.iter().filter(|r| !r.over(now)).cloned()); }
     }
     let Some(first) = refused.iter().map(|r| r.at).min() else { return vec![] };
     let mut replied: Vec<(String, i64)> = vec![];
-    for (path, _) in files.iter().take_while(|(_, written)| *written > first) { replied.extend(read("claude", path).replied.iter().cloned()); }
+    for (path, _) in files.iter().take_while(|(_, written)| *written > first) { replied.extend(read(agent, path).replied.iter().cloned()); }
     refused.retain(|r| !replied.iter().any(|(m, at)| *at > r.at && (r.models.is_empty() || r.models.contains(m))));
     refused.sort_by_key(|r| std::cmp::Reverse(r.at));
     let mut out: Vec<Limit> = vec![];
     for r in refused {
-        let l = r.window.limit(r.at, true, r.models, "claude's session files");
+        let l = r.window.limit(r.at, true, r.models, from(agent));
         if !out.iter().any(|o| o.name == l.name && o.models == l.models) { out.push(l); }
     }
     out
@@ -391,7 +517,7 @@ fn claude(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
 
 fn says_limit(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    const WORDS: [&[u8]; 2] = [b"\"usage_limit_reached\"", b"\"usage_limit_exceeded\""]; // claude's, codex's
+    const WORDS: [&[u8]; 3] = [b"\"usage_limit_reached\"", b"\"usage_limit_exceeded\"", b"You have hit your ChatGPT usage limit"]; // claude's, codex's, pi's
     static SAYS: Mutex<Option<HashMap<PathBuf, (Stamp, bool)>>> = Mutex::new(None);
     let stamp = stamp(path);
     if let Some((_, says)) = SAYS.lock().unwrap().get_or_insert_default().get(path).filter(|r| r.0 == stamp) { return *says; }
@@ -444,7 +570,7 @@ mod tests {
             (path, lines.iter().filter_map(|l| seconds(l["timestamp"].as_str()?)).max().unwrap())
         }).collect();
         paths.sort_by_key(|f| std::cmp::Reverse(f.1));
-        let mut l = if agent == "codex" { codex(&paths, now) } else { claude(&paths, now) };
+        let mut l = if agent == "codex" { codex(&paths, now) } else { refusals(agent, &paths, now) };
         l.retain(|l| l.resets_at.is_none_or(|at| now < at));
         std::fs::remove_dir_all(dir).unwrap();
         l
@@ -463,6 +589,18 @@ mod tests {
         let words = json!({"timestamp": t(NOW - 8), "type": "response_item", "payload": {"type": "function_call_output", "output": refused(NOW - 8)[1].to_string()}});
         let l = said("codex", &[&[two, words]], NOW);
         assert_eq!(l.iter().map(|l| (l.name.as_str(), l.reached)).collect::<Vec<_>>(), [("5 hours", false), ("week", false)]);
+    }
+
+    #[test]
+    fn a_plan_is_named_by_the_newest_file_that_names_one() {
+        let dir = std::env::temp_dir().join(format!("mallee-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let told = |id: &str, plan: Value| json!({"timestamp": t(NOW - 9), "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": id, "plan_type": plan}}}).to_string() + "\n";
+        // the newest names none, and another limit's plan isn't codex's own
+        let files: Vec<_> = [told("codex", Value::Null) + &told("premium", json!("other")), told("codex", json!("plus")) + &told("codex", json!("pro")), told("codex", json!("free"))]
+            .into_iter().enumerate().map(|(i, text)| { let p = dir.join(format!("{i}.jsonl")); std::fs::write(&p, text).unwrap(); (p, NOW - i as i64) }).collect();
+        assert_eq!((plan_in(&files).as_deref(), plan_in(&files[..1])), (Some("pro"), None));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -524,6 +662,45 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_of_a_makers_plan_holds_for_all_its_models_and_no_others() {
+        let go = Limit { models: vec!["opencode-go/".into()], ..Window { minutes: 300, used: Some(100.0), resets_at: Some(NOW + 60) }.limit(NOW, true, vec![], from("codex")) };
+        let held = ["opencode-go/sol", "opencode-go/luna", "openai/sol", "opencode/sol", "sol", ""].map(|asks| pick(vec![go.clone()], "", asks).is_some());
+        assert_eq!(held, [true, true, false, false, false, false]);
+    }
+
+    #[test]
+    fn pi_is_at_a_limit_only_where_it_says_until_when_and_for_that_model() {
+        let entry = |at: i64, message: Value| json!({"type": "message", "id": "a", "timestamp": t(at), "message": message});
+        let asked = |at: i64| entry(at, json!({"role": "user", "content": "Trim the API"}));
+        let by = |at: i64, model: &str, stop: &str, why: &str| entry(at, json!({"role": "assistant", "provider": "openai-codex", "model": model, "content": [], "stopReason": stop, "errorMessage": why}));
+        const NO: &str = "You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.";
+        let file = [asked(NOW - 70), by(NOW - 60, "sol", "error", NO)];
+        let l = said("pi", &[&file], NOW);
+        assert_eq!(l.iter().map(|l| (l.name.as_str(), l.reached, l.resets_at, l.models.join(" "), l.from)).collect::<Vec<_>>(), [("plan", true, Some(NOW - 60 + 42 * 60), "openai-codex/sol".to_string(), "pi's session files")]);
+        assert!(pick(l.clone(), "", "sol").is_some() && pick(l.clone(), "", "").is_none() && pick(l, "", "luna").is_none());
+        let mini = said("pi", &[&[asked(NOW - 70), by(NOW - 60, "gpt-5.4-mini", "error", NO)]], NOW);
+        let held = ["openai-codex/gpt-5.4-mini", "gpt-5.4-mini", "openai-codex/gpt-5.4", "gpt-5.4", "openai/gpt-5.4-mini"].map(|asks| pick(mini.clone(), "", asks).is_some());
+        assert_eq!(held, [true, true, false, false, false]);
+        assert_eq!(said("pi", &[&file], NOW + 42 * 60), vec![], "its time has come");
+        // the same model replied, in another thread too; another one's reply says nothing of it
+        let reply = |model: &str| [asked(NOW - 30), by(NOW - 20, model, "stop", "")];
+        assert_eq!((said("pi", &[&file, &reply("sol")], NOW).len(), said("pi", &[&file, &reply("luna")], NOW).len()), (0, 1));
+        // no time, money, a time that can't be one, stopped by the person: no limit
+        for (stop, why) in [("error", "You have hit your ChatGPT usage limit."), ("error", "GoUsageLimitError: Monthly usage limit reached"), ("error", "insufficient_quota"),
+            ("error", "You have hit your ChatGPT usage limit. Try again in ~99999999999999999 min."), ("aborted", NO)] {
+            assert_eq!(said("pi", &[&[asked(NOW - 70), by(NOW - 60, "sol", stop, why)]], NOW), vec![], "{why}");
+        }
+        // (as whoever has it open is told)
+        let mut ctx = crate::Ctx::default();
+        let told = [&file[1], &asked(NOW)].map(|e| { crate::pi::line(e, &mut ctx); ctx.refused });
+        assert_eq!(told, [Some(NOW - 60), None]);
+        // the last turn: refused, till another message, another reply or another failure
+        let ended = |lines: &[Value]| { let mut seen = Seen::default(); for e in lines { pi_entry(e, NOW, &mut seen); } seen.ended };
+        assert_eq!(ended(&file), Some(NOW));
+        for next in [asked(NOW), by(NOW, "luna", "stop", ""), by(NOW, "sol", "error", "terminated")] { assert_eq!(ended(&[&file[..], &[next.clone()]].concat()), None, "{next}"); }
+    }
+
+    #[test]
     fn a_follower_says_that_the_last_turn_was_refused_until_the_next_begins() {
         use std::io::Write;
         for (agent, no, next) in [
@@ -537,6 +714,20 @@ mod tests {
             std::fs::remove_file(file).unwrap();
             assert_eq!(said, [None, Some(NOW), None], "{agent}");
         }
+    }
+
+    #[test]
+    fn a_kept_limit_comes_back_whole_and_names_no_account_and_no_folder() {
+        let dir = std::env::temp_dir().join(format!("mallee-kept-limits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, homes) = (dir.join("limits-codex.json"), [(String::new(), PathBuf::from("/src/usual")), ("bakery".to_string(), PathBuf::from("/src/second"))]);
+        let mut l = Window { minutes: 10080, used: Some(92.5), resets_at: Some(NOW + 9) }.limit(NOW, true, vec!["luna".into()], from("codex"));
+        l.account = "bakery".into();
+        keep_limits(&file, NOW, std::slice::from_ref(&l), &homes).unwrap();
+        let (text, back, other) = (std::fs::read_to_string(&file).unwrap(), kept_limits(&file, "codex", &homes), kept_limits(&file, "codex", &homes[..1]));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!((back, other), (Some((NOW, vec![l])), None));
+        assert!(!text.contains("bakery") && !text.contains("src"), "{text}");
     }
 
     #[test]
@@ -573,6 +764,25 @@ mod tests {
         let last = Refusal { at: now - 49, window: Window { minutes: 0, used: None, resets_at: None }, models: vec![] };
         assert_eq!(still(&last, all.iter().filter(|l| l.account == "work").cloned()), Refused::Until(all[1].clone()));
         assert_eq!(still(&last, later.into_iter()), Refused::Over);
+    }
+
+    #[test]
+    fn a_look_from_before_a_refusal_is_not_used_after_it() {
+        let dir = std::env::temp_dir().join(format!("mallee-look-{}", std::process::id()));
+        let (file, homes, now) = (dir.join("limits-codex.json"), [(String::new(), dir.join("usual"))], now());
+        std::fs::create_dir_all(homes[0].1.join("sessions")).unwrap();
+        // looked a minute ago: nothing was reached. Then a thread was refused
+        keep_limits(&file, now - 60, &[], &homes).unwrap();
+        let said: String = [counted(now - 50, 100.0, now + 9000), refused(now - 49)[1].clone()].iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(homes[0].1.join("sessions/rollout-c1.jsonl"), said).unwrap();
+        let look = |since| kept_or_looked(&file, "codex", &homes, now, since, 300);
+        let before = look(0);
+        let after = look(now - 49);
+        let again = look(now - 49);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(before, (now - 60, vec![]), "whoever knows of no refusal takes the kept look");
+        assert!(after.0 == now && after.1.iter().any(|l| l.reached), "{after:?}");
+        assert_eq!(again, after, "and that one is kept in its place");
     }
 
     #[test]

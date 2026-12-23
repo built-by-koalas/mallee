@@ -327,6 +327,81 @@ fn serve() -> Result<(), String> {
     Ok(())
 }
 
+static USAGE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn parse_usage_by(value: Option<&Value>) -> Result<Vec<mallee_threads::usage::By>, String> {
+    use mallee_threads::usage::By;
+    let Some(raw) = value else { return Ok(vec![By::Agent]); };
+    let arr = raw.as_array().ok_or("by must be a list of groupings.")?;
+    if arr.is_empty() { return Ok(vec![By::Agent]); }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let by = match item.as_str() {
+            Some("agent") => By::Agent,
+            Some("project") => By::Project,
+            Some("model") => By::Model,
+            Some("day") => By::Day,
+            Some("thread") => By::Thread,
+            _ => return Err("Unknown grouping for usage.".into()),
+        };
+        if !out.contains(&by) { out.push(by); }
+    }
+    Ok(out)
+}
+
+/// Read-only usage call: starts `usage::answer` once on a background thread if none runs, and
+/// returns `usage::so_far(days, by)` as JSON immediately.
+fn ask_usage(p: &Value) -> Result<Value, String> {
+    use mallee_threads::usage;
+    let days = match p.get("days") {
+        Some(v) => v.as_u64().ok_or("days must be a number.")?.clamp(1, u64::from(usage::DAYS)) as u32,
+        None => 30,
+    };
+    let by = parse_usage_by(p.get("by"))?;
+    if usage::counting().is_none() && USAGE_RUNNING.compare_exchange(false, true, SeqCst, SeqCst).is_ok() {
+        std::thread::spawn(move || {
+            struct Done;
+            impl Drop for Done { fn drop(&mut self) { USAGE_RUNNING.store(false, SeqCst); } }
+            let _done = Done;
+            let _ = usage::answer(30, &[], &usage::Own::default());
+        });
+    }
+    let ans = crate::used::so_far(days, &by).map_err(|e| format!("Couldn't read usage: {e}"))?;
+    let mut told = serde_json::to_value(ans).map_err(|e| e.to_string())?;
+    told["asking"] = usage::asking().into();
+    if let Some(hint) = crate::status_line::hint() { told["claude_hint"] = hint.into(); }
+    Ok(told)
+}
+
+/// Every call the page can make, by its name in `wire.ts`. One that isn't here is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, Fork, TakeBack, Keep }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Does {
+    /// looks only
+    Reads,
+    /// changes what mallee keeps or shows, and done twice it comes to the same
+    Keeps,
+    /// reaches an agent or starts a program: refused without a key of its own for the press, and done once for each
+    Acts,
+}
+
+impl Call {
+    fn of(name: &str) -> Option<Call> { serde_json::from_value(name.into()).ok() }
+
+    /// (no `_` here: a new call must say it. In doubt it acts)
+    fn does(self) -> Does {
+        match self {
+            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Usage => Does::Reads,
+            Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop => Does::Keeps,
+            Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::Answer
+            | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep => Does::Acts,
+        }
+    }
+}
+
 /// What is passed on of a request, with only the fields it has. None: not a method of the page's.
 fn passed(method: &str, p: &Value) -> Option<Value> {
     let target = || match &p["target"] {
@@ -580,7 +655,8 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep") { return self.act(ask, ""); }
+        let Some(call) = Call::of(&ask.method) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
+        if call.does() != Does::Acts { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -621,6 +697,18 @@ impl Server {
         }
         if let Some(told) = self.folders.asked(method, p) {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
+        }
+        if method == "usage" {
+            return match ask_usage(p) {
+                Ok(told) => json!({"result": told}),
+                Err(e) => json!({"error": e}),
+            };
+        }
+        if method == "usage_ask" {
+            // (it starts programs with the person's own sign-in: only for their press, in a window that is open here)
+            if !self.streams.lock().unwrap().contains_key(&ask.stream) { return lost(); }
+            mallee_threads::usage::ask_all_aside();
+            return json!({"result": true});
         }
         if method == "visible" {
             let stream = self.streams.lock().unwrap().get(&ask.stream).cloned();
@@ -1578,5 +1666,58 @@ mod tests {
         assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
             json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
         for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
+    }
+
+    #[test]
+    fn every_call_that_acts_wants_a_key_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let ask = |name: &str| server.ask(&Ask { stream: "closed".into(), key: None, method: name.into(), params: json!({}) });
+        let calls = include_str!("../web/src/wire.ts").split_once("export interface Calls {").unwrap().1.split_once("\n}").unwrap().0;
+        let names = calls.lines().filter_map(|l| l.strip_prefix("  ")?.split_once(':')).map(|l| l.0.trim_matches('"')).filter(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b"_-".contains(&b)));
+        let acts: Vec<&str> = names.filter(|n| Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does() == Does::Acts).collect();
+        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "start", "usage_ask", "answer"]);
+        for name in acts { assert_eq!(ask(name)["error"], "Send a key of its own with each thing done.", "{name}"); }
+        assert_eq!(ask("nobody_thought_of_it")["code"], "unsupported");
+    }
+
+    #[test]
+    fn agents_are_asked_for_their_limits_only_by_a_press_in_an_open_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let ask = |key: Option<&str>| server.ask(&Ask { stream: "closed".into(), key: key.map(Into::into), method: "usage_ask".into(), params: json!({}) });
+        assert_eq!(ask(None)["error"], "Send a key of its own with each thing done.");
+        assert_eq!(ask(Some("one-press")), lost());
+        assert!(!mallee_threads::usage::asking(), "nobody was asked");
+    }
+
+    #[test]
+    fn usage_call_requires_key_and_returns_so_far_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = Arc::new(Server::new(
+            "secret-usage-key".into(),
+            format!("127.0.0.1:{}", addr.port()),
+            Words::new(dir.path().join("words"), "today".into()),
+        ));
+        let handle = server.clone();
+        let t = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() { let _ = handle.handle(stream); }
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        let body = r#"{"stream":"","method":"usage","params":{"days":7,"by":["agent"]}}"#;
+        let req = format!(
+            "POST /api/do HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            addr.port(), addr.port(), body.len()
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        t.join().unwrap();
+        assert!(reply.starts_with("HTTP/1.1 401 "), "{reply}");
+        assert!(parse_usage_by(Some(&json!(["agent", "thread"]))).is_ok());
+        assert!(parse_usage_by(Some(&json!(["bad"]))).is_err());
+        assert!(parse_usage_by(None).unwrap() == vec![mallee_threads::usage::By::Agent]);
     }
 }

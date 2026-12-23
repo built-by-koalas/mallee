@@ -789,7 +789,7 @@ pub fn ago_secs(then: i64) -> String {
 /// What the open conversation has taken: how full the context is, and what it
 /// cost where the agent says. claude's several entries of a reply count once.
 /// How many tokens a model holds, by its family.
-// ponytail: a table of families, 200k where none matches; read the agent's own figure if one ever says it.
+// ponytail: a table of families, 200k where none matches, for agents that don't say it themselves (`Session::holds`).
 fn window(model: &str) -> u64 {
     let m = model.to_lowercase();
     if m.contains("1m") || m.contains("gemini") {
@@ -805,7 +805,7 @@ fn window(model: &str) -> u64 {
     }
 }
 
-/// What the agent holds of its context: tokens used, of how many, and what the conversation cost.
+/// What the agent holds of its context: tokens used, of how many (0: not known), and what the conversation cost.
 pub fn memory(app: &App) -> Option<(u64, u64, f64)> {
     let last = app.session.live.values().map(|t| &**t).rev().find_map(|t| t.usage.as_ref())?;
     let mut cost = 0.0;
@@ -815,15 +815,19 @@ pub fn memory(app: &App) -> Option<(u64, u64, f64)> {
             if u.message.is_empty() || seen.insert(&u.message) { cost += u.cost; }
         }
     }
+    // (pi's own count, where its extension says it: nothing while pi doesn't know)
+    if let Some((held, most)) = app.session.full { return (held > 0).then_some((held, most, cost)); }
     let model = if last.model.is_empty() { app.session.model.as_str() } else { last.model.as_str() };
-    Some((last.input + last.cache_read + last.cache_write + last.out, window(model), cost))
+    // (opencode runs models of every maker: none is guessed at)
+    let guess = || if app.session.agent == "opencode" { 0 } else { window(model) };
+    Some((last.input + last.cache_read + last.cache_write + last.out, app.session.holds(last).unwrap_or_else(guess), cost))
 }
 
 /// Memory at the right of an answer's header: a dial filling as the context does, amber near full.
 fn dial(used: u64, of: u64, cost: f64) -> Vec<Span<'static>> {
     // The model family gives only an estimate. A larger count disproves it.
     if used > of || of == 0 {
-        let mut text = format!("{used} tokens");
+        let mut text = format!("{used} tokens{}", if of == 0 { " · size not known" } else { "" });
         if cost > 0.0 { text += &format!(" · ${cost:.2}"); }
         return vec![Span::styled(text, grey())];
     }
@@ -1956,6 +1960,11 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 flush(&mut folded, &mut out);
                 let what = if t.name.is_empty() { "Tool" } else { &t.name };
                 out.push(Line::styled(format!("? {what} requested · awaiting approval"), Style::new().fg(Color::Yellow)));
+                // a plan in the words of the call, over the card that asks for its yes: its file can be another by now
+                if let Some(plan) = &t.plan {
+                    out.push(Line::default());
+                    reply_lines(style, plan, width, &mut out);
+                }
                 continue;
             }
         }
@@ -5163,8 +5172,10 @@ pub(super) fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
 
 /// The agent's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
 fn plan_side(app: &App, frame: &mut Frame, plan: &mallee::plan::Plan) {
+    let drawn = app.session.plan_and_text();
     // ponytail: laid out at each draw (a plan is a page or two); kept if one grows long
-    doc_side(app, frame, logo(&plan.agent), &format!("{}'s plan", plan.agent), "for review", &app.session.plan_and_text().map(|(_, t)| t).unwrap_or_default(), Some(("[ Start ]", Hit::PlanStart, "click a line to comment on it")));
+    doc_side(app, frame, logo(&plan.agent), &format!("{}'s plan", plan.agent), "for review", drawn.as_ref().map_or("", |(_, t)| t.as_str()), Some(("[ Start ]", Hit::PlanStart, "click a line to comment on it")));
+    *app.plan_drawn.borrow_mut() = drawn;
 }
 
 /// The right panel's edges: its rule from the top, dragged from anywhere on it, and the tab line's rule carried over it.
@@ -7194,6 +7205,27 @@ pub(crate) mod tests {
         assert_eq!(words(full.clone()), "● 88% memory · /compact · $1.50");
         assert_eq!(full[0].style.fg, Some(Color::Yellow));
         assert_eq!(window("gemini-4-neon-high"), 1_000_000);
+        assert_eq!(words(dial(96_000, 0, 0.0)), "96000 tokens · size not known");
+    }
+
+    /// Only by what opencode told when the person had it asked, for that very model.
+    #[test]
+    fn how_much_opencode_holds_is_told_or_not_known() {
+        crate::plan_comments::alone("view::tests::how_much_opencode_holds_is_told_or_not_known", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.session.agent = "opencode".into();
+            let mut on = |conv: &str, model: &str| {
+                app.session.conv = Some(mallee::readers::Conversation { agent: "opencode", id: conv.into(), ..Default::default() });
+                let usage = mallee::types::Usage { input: 1_000, cache_read: 90_000, cache_write: 2_000, out: 3_000, model: model.into(), ..Default::default() };
+                app.session.live.insert(1, Box::new(mallee::types::Turn { n: 1, kind: "said".into(), usage: Some(Box::new(usage)), ..Default::default() }));
+                memory(&app).map(|(used, of, _)| (used, of))
+            };
+            assert_eq!(on("a", "opencode-go/glm-6"), Some((96_000, 0)));
+            mallee::readers::usage::keep_asked("opencode", Ok(&[]), Some(&[("opencode-go/glm-6".into(), 200_000)])).unwrap();
+            // (another conversation: what was looked for is kept for two seconds)
+            assert_eq!(on("b", "opencode-go/glm-6"), Some((96_000, 200_000)));
+            assert_eq!(on("b", "other/glm-6"), Some((96_000, 0)));
+        });
     }
 
     #[test]

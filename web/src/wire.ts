@@ -453,6 +453,12 @@ export interface Calls {
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
+  /** Read-only token and limit summary. Starts background counting once if none runs. */
+  usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
+  /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
+   *  the button, never as the page opens or on a timer. Answered at once: `usage` says `asking` until they have told, half a
+   *  minute at most */
+  usage_ask: { params: Record<string, never>; result: true };
   /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
   answer: { params: { thread: ThreadId; target: Target; question: Question } & ({ n: number[] } | { text: string; ticked?: boolean[] }); result: true };
 }
@@ -517,6 +523,84 @@ export type Code =
   /** mallee was started again, or this window never had its key: the address it printed has to be opened */
   | "key";
 export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code };
+
+export type UsageBy = "agent" | "project" | "model" | "day" | "thread";
+export interface UsageLimit {
+  name: string;
+  used_percent?: number;
+  /** RFC 3339 UTC; missing when not known */
+  resets_at?: string;
+  reached: boolean;
+  models?: string[];
+  account?: string;
+  from: string;
+  as_of: string;
+}
+export interface UsagePlan { account?: string; name: string }
+export interface UsageAgent {
+  name: AgentName;
+  plans?: UsagePlan[];
+  limits: UsageLimit[];
+  /** Ready to show when no limits are listed (e.g. `"not asked yet"`). */
+  limits_why?: string;
+  /** Ready to show when the last asking failed (e.g. `"asked 12:10: didn't answer"`). */
+  ask_failed?: string;
+}
+export interface UsageCost { usd: number; from: string; replies: number }
+/** `times`: "about 1.5", before a "×" */
+export interface UsagePlanTimes { agent: AgentName; times: string }
+export interface UsageUsed {
+  agent?: AgentName;
+  project?: string;
+  model?: string;
+  day?: string;
+  thread?: string;
+  title?: string;
+  subs?: number;
+  input: number;
+  cache_read?: number;
+  cache_write?: number;
+  output: number;
+  replies: number;
+  at_api_rates?: number;
+  no_price_for?: string[];
+  /** Requests without a model name (left out of `at_api_rates`). */
+  no_model?: number;
+  cost?: UsageCost;
+  from?: string;
+}
+export interface UsageNotCounted {
+  /** Another computer, or an agent whose files here couldn't be read. */
+  machine: string;
+  why: string;
+}
+export interface UsageAnswer {
+  as_of: string;
+  days: number;
+  by: UsageBy[];
+  counted?: number;
+  agents: UsageAgent[];
+  /** "Ask all" is on its way: ask `usage` again until it is false */
+  asking?: boolean;
+  /** Said under claude's limits, as it is: how to have them before they are reached */
+  claude_hint?: string;
+  at_api_rates?: number;
+  no_price_for?: string[];
+  /** Requests without a model name (left out of `at_api_rates`). */
+  no_model?: number;
+  /** Ready-made line under the API-rates sum; missing when there is nothing to leave out. */
+  without?: string;
+  prices_of?: string;
+  /** Ready-made: that a price of the person's own is in the sum, and for which models */
+  own_prices?: string;
+  /** Ready-made: what of their own prices and plans can't be read */
+  own_wrong?: string;
+  /** 30 whole days beside what the person says a month of the plan costs them; missing where they gave no price */
+  plan_times?: UsagePlanTimes[];
+  own_cost?: UsageCost[];
+  used: UsageUsed[];
+  not_counted?: UsageNotCounted[];
+}
 
 /** The one place JSON comes in: the server's null is a missing field here. */
 export function read<T>(json: string): T {
