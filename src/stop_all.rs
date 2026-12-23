@@ -10,6 +10,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Act {
@@ -43,6 +44,8 @@ pub(super) struct Menu {
     step: Step,
     pick: usize,
     done: Arc<Mutex<Option<Done>>>,
+    /// since when the second question is on screen
+    asked: std::cell::Cell<Option<Instant>>,
 }
 
 fn count(n: usize, one: &str, many: &str) -> Option<String> { match n { 0 => None, 1 => Some(format!("1 {one}")), n => Some(format!("{n} {many}")) } }
@@ -54,6 +57,9 @@ pub(super) fn stopped(place: &str) -> String { if place == EVERYWHERE { "All sto
 
 impl Menu {
     fn met(&self) -> &Met { &self.met[self.at] }
+
+    /// A double click or a held key ends nothing: the question has to have been there to read.
+    fn read(&self) -> bool { self.step == Step::Close && self.asked.get().is_some_and(|at| at.elapsed() >= Duration::from_millis(700)) }
 
     /// Its rows: what each does and says.
     fn acts(&self) -> Vec<(Act, String)> {
@@ -99,6 +105,7 @@ impl Menu {
             }
             Step::Close => {
                 says.push(format!("Ends all {} here, at rest or not. Their threads can be resumed.", count(met.agents.len(), "agent", "agents").unwrap_or_else(|| "agents".into())));
+                says.push("Messages waiting for them, and words not yet sent in a box, may be lost.".into());
                 if let Some(tasks) = count(met.tasks, "task kept for a helper is lost", "tasks kept for helpers are lost") { says.push(format!("{tasks}.")); }
             }
             Step::Sent => match self.done.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -140,7 +147,7 @@ impl App {
         // (this project first, unless only everything is stopped)
         let at = if met.len() > 1 && !(met[0].stopped.is_some() && met[1].stopped.is_none()) { 1 } else { 0 };
         self.session.dirty = true;
-        self.halting = Some(Menu { met, at, step: Step::Ask, pick: 0, done: Default::default() });
+        self.halting = Some(Menu { met, at, step: Step::Ask, pick: 0, done: Default::default(), asked: Default::default() });
     }
 
     pub(super) fn halt_key(&mut self, key: KeyEvent) {
@@ -171,6 +178,7 @@ impl App {
             Act::AskClose => {
                 if menu.step == Step::Sent { let Ok(met) = halt::look() else { return }; let Some(now) = met.into_iter().find(|m| m.place == place) else { return }; menu.met[menu.at] = now; }
                 (menu.step, menu.pick) = (Step::Close, 0);
+                menu.asked.set(None);
             }
             Act::Work => {
                 // here, so that nothing begins from this key on
@@ -199,6 +207,7 @@ impl App {
                     let _ = tx.send(mallee::session::Msg::Failed(stopped(&place)));
                 });
             }
+            Act::Close if !menu.read() => {}
             Act::Close => {
                 let stamp = menu.met().stamp();
                 (menu.step, menu.pick, menu.done) = (Step::Sent, 0, Default::default());
@@ -209,8 +218,6 @@ impl App {
                         Ok((n, left)) => { said.stood = left; format!("Closed {}", count(n, "agent", "agents").unwrap_or_else(|| "no agent".into())) }
                         Err(e) => { said.lines.push(e.clone()); e }
                     };
-                    // all gone: what it held is let go
-                    if said.stood.is_empty() && said.lines.is_empty() && let Err(e) = halt::lift(&place) { said.lines.push(e); }
                     *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
                     let _ = tx.send(mallee::session::Msg::Failed(note));
                 });
@@ -220,11 +227,14 @@ impl App {
                 let (Some(at), who) = (menu.met().stopped, halt::Who::now()) else { return };
                 self.session.note = format!("Lifting the stop of {}…", what(&place));
                 std::thread::spawn(move || {
-                    let mut note = match if go_on { halt::lift_and_go_on(&place, at, who) } else { halt::lift_shown(&place, at).map(|()| (0, vec![])) } {
+                    let did = if go_on { halt::lift_and_go_on(&place, at, who) } else { halt::lift_shown(&place, at).map(|()| (0, vec![])) };
+                    let lifted = did.is_ok();
+                    let mut note = match did {
                         Ok((_, missed)) => std::iter::once("Lifted. What waited goes now".to_string()).chain(missed).collect::<Vec<_>>().join(" · "),
                         Err(e) => format!("The stop was not lifted: {e}"),
                     };
-                    for (machine, did) in halt::lift_elsewhere(root.as_deref()).unwrap_or_default() {
+                    // (refused here, nothing is lifted anywhere)
+                    for (machine, did) in if lifted { halt::lift_elsewhere(root.as_deref()).unwrap_or_default() } else { vec![] } {
                         if let Err(no) = did { note = format!("{note} · {}", no.lifting(&machine)); }
                     }
                     let _ = tx.send(mallee::session::Msg::Failed(note));
@@ -245,6 +255,7 @@ pub(super) fn line(app: &App, working: usize) -> Option<(Line<'static>, &'static
 }
 
 pub(super) fn draw(app: &App, frame: &mut Frame, menu: &Menu) {
+    if menu.step == Step::Close && menu.asked.get().is_none() { menu.asked.set(Some(Instant::now())); }
     let area = frame.area();
     let width = area.width.min(78);
     let inner = width.saturating_sub(6).max(20) as usize;
@@ -282,7 +293,7 @@ pub(super) fn draw(app: &App, frame: &mut Frame, menu: &Menu) {
 mod tests {
     use super::*;
 
-    fn menu(met: Met) -> Menu { Menu { met: vec![met], at: 0, step: Step::Ask, pick: 0, done: Default::default() } }
+    fn menu(met: Met) -> Menu { Menu { met: vec![met], at: 0, step: Step::Ask, pick: 0, done: Default::default(), asked: Default::default() } }
 
     /// Nothing ends at one key: the second question stands on Back, and what it says names what is lost.
     #[test]
@@ -292,6 +303,11 @@ mod tests {
         assert_eq!(press(&mut m, KeyCode::Enter), Some(Some(Act::Work)));
         assert!(m.says().iter().any(|s| s == "1 agent works here."), "{:?}", m.says());
         m.step = Step::Close;
+        assert!(!m.read(), "not before it was drawn");
+        m.asked.set(Some(Instant::now()));
+        assert!(!m.read(), "nor at once");
+        m.asked.set(Instant::now().checked_sub(Duration::from_secs(1)));
+        assert!(m.read());
         assert_eq!((press(&mut m, KeyCode::Enter), press(&mut m, KeyCode::Esc)), (Some(Some(Act::Back)), Some(None)));
         assert!(m.says().join(" ").contains("1 task kept for a helper is lost"), "{:?}", m.says());
     }

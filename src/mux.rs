@@ -1990,6 +1990,13 @@ mod tests {
     fn the_keys_of_a_stop_go_only_to_agents_at_work_and_who_goes_on_is_named() {
         apart("the_keys_of_a_stop_go_only_to_agents_at_work_and_who_goes_on_is_named", || {
             use crate::halt::How;
+            // stands in for tmux from the start: a bare has-session fails, so no client is kept and each look is a program
+            let home = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
+            let real = std::process::Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout;
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::write(home.join("bin/tmux"), format!("#!/bin/sh\n[ \"$*\" = '-u has-session' ] && exit 1\ncase \" $* \" in *\" list-panes \"*) if rm '{0}/fails' 2>/dev/null; then echo busy >&2; exit 1; fi;; esac\nexec {1} \"$@\"\n",
+                home.display(), String::from_utf8(real).unwrap().trim())).unwrap();
+            std::fs::set_permissions(home.join("bin/tmux"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let rule = "─".repeat(40);
             let working = format!("⏺ Sleeping\r\n✻ Coalescing… (3s)\r\n{rule}\r\n❯ \r\n{rule}\r\n  esc to interrupt\r\n");
             let resting_now = format!("⏺ Done.\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ manual mode on\r\n");
@@ -2012,13 +2019,6 @@ mod tests {
             draw(menu_there, "busy", &menu);
             tag(&asks_unsaid.id, "agent", "agy");
             draw(asks_unsaid, "busy", unsaid);
-            // the next look at the agents fails, once
-            let home = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
-            let real = std::process::Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout;
-            std::fs::create_dir_all(home.join("bin")).unwrap();
-            std::fs::write(home.join("bin/tmux"), format!("#!/bin/sh\ncase \" $* \" in *\" list-panes \"*) if rm '{0}/fails' 2>/dev/null; then echo busy >&2; exit 1; fi;; esac\nexec {1} \"$@\"\n",
-                home.display(), String::from_utf8(real).unwrap().trim())).unwrap();
-            std::fs::set_permissions(home.join("bin/tmux"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(300));
             let halt = crate::halt::begin(crate::halt::EVERYWHERE).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2252,9 +2252,12 @@ mod tests {
             let unsent = (crate::sub::tell_unless_stopped(&named(&helper), "WORDS").is_err(), crate::acts::held(&helper.id), typed("helper"));
             tag(&helper.id, "state", "done");
             // an agent answers no question, in either way its command takes one
+            // (a command answers only somebody's helper)
+            tag(&helper.id, "parent", &lead.id);
             unsafe { std::env::set_var("MALLEE_REVIEW_AGENT", "1"); }
             let answers = [None, Some(serde_json::json!({"question": {}}))].map(|params| crate::sub::answer(&["helper".into()], params.as_ref()));
             unsafe { std::env::remove_var("MALLEE_REVIEW_AGENT"); }
+            untag(&helper.id, "parent");
             // a person writes to one, and only that one goes on
             draws_words(&lead, "lead", 3);
             let own = say_in(&lead.id, "claude", "t1", "WORDS", false);
