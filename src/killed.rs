@@ -559,6 +559,11 @@ fn words_come_back_also_from_a_thread_left_before_its_conversation_was_known() {
             assert!(app.input.text.is_empty());
             assert!(app.leave_thread());
             goes(&mut app, PANE, "c1");
+            // a list opened before they are back: they don't go into its filter, where closing it would lose them
+            app.open_filter(crate::Overlay::Palette);
+            app.put_words_back();
+            assert!(app.input.text.is_empty() && app.draft.is_none());
+            app.close_filter();
             app.put_words_back();
             assert_eq!(app.input.text, "half a message", "{known}: {}", app.session.note);
             // once only

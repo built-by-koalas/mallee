@@ -4116,6 +4116,8 @@ impl App {
     /// A thread, or the page of a new one, opened: what was typed there and not sent is in the field again.
     /// Several of them, or one that may have been sent, are chosen by you (⌃Z D).
     fn put_words_back(&mut self) {
+        // (a list's filter stands in the field: once it is closed)
+        if self.picker_draft.is_some() { return; }
         let scope = self.draft_path();
         // sent before its thread was there: with that thread now
         if let Some((draft, _)) = &mut self.outgoing && !draft.is_of(&scope) && let Err(e) = draft.move_to(&scope) { log(format!("move a sent draft: {e}")); }
