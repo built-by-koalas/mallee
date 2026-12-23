@@ -63,9 +63,11 @@ pub fn at_limit(agent: &str, account: &str, model: &str) -> Option<Limit> {
 fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
     // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
     let model = model.split('[').next().unwrap_or("");
+    // (pi's have their maker before them: gpt-5.4 is not gpt-5.4-mini, nor the same one of another maker, on another bill)
+    let holds = |m: &String| match m.rsplit_once('/') { Some((_, name)) => m == model || name == model, None => m.contains(model) };
     limits.into_iter()
         .filter(|l| l.reached && l.resets_at.is_some() && l.account == account)
-        .filter(|l| l.models.is_empty() || (!model.is_empty() && l.models.iter().any(|m| m.contains(model))))
+        .filter(|l| l.models.is_empty() || (!model.is_empty() && l.models.iter().any(holds)))
         .max_by_key(|l| l.resets_at)
 }
 
@@ -645,6 +647,9 @@ mod tests {
         let l = said("pi", &[&file], NOW);
         assert_eq!(l.iter().map(|l| (l.name.as_str(), l.reached, l.resets_at, l.models.join(" "), l.from)).collect::<Vec<_>>(), [("plan", true, Some(NOW - 60 + 42 * 60), "openai-codex/sol".to_string(), "pi's session files")]);
         assert!(pick(l.clone(), "", "sol").is_some() && pick(l.clone(), "", "").is_none() && pick(l, "", "luna").is_none());
+        let mini = said("pi", &[&[asked(NOW - 70), by(NOW - 60, "gpt-5.4-mini", "error", NO)]], NOW);
+        let held = ["openai-codex/gpt-5.4-mini", "gpt-5.4-mini", "openai-codex/gpt-5.4", "gpt-5.4", "openai/gpt-5.4-mini"].map(|asks| pick(mini.clone(), "", asks).is_some());
+        assert_eq!(held, [true, true, false, false, false]);
         assert_eq!(said("pi", &[&file], NOW + 42 * 60), vec![], "its time has come");
         // the same model replied, in another thread too; another one's reply says nothing of it
         let reply = |model: &str| [asked(NOW - 30), by(NOW - 20, model, "stop", "")];
