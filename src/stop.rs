@@ -121,6 +121,8 @@ impl App {
                 let (tx, pane, name) = (self.session.tx.clone(), pane.clone(), name.clone());
                 std::thread::spawn(move || tx.send(mallee::session::Msg::Failed(match sub::stop_turn(&pane) {
                     Ok(()) => format!("Stopped {name}'s turn"),
+                    // (with whose it is: under another thread it would read as if that one were meant)
+                    Err(e) if e == mallee::acts::STILL => format!("{name}: {e}"),
                     Err(e) => format!("{name} was not stopped: {e}"),
                 })));
             }
