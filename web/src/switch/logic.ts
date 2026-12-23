@@ -56,6 +56,9 @@ export interface Now {
   closed?: string;
   /** a message is on its way to it */
   sending?: true;
+  /** its thread is on this other computer. A new one can't begin there from here, and never begins on this one instead: a
+   *  project of the same name has other files */
+  away?: string;
   /** nothing stands in the message box: a helper has to be told what to do */
   empty?: true;
   /** a new conversation or a fork was asked for, and no answer is there yet: a second press would make a second one */
@@ -193,12 +196,19 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
 }
 
 export type Act = "stop" | "compact" | "fresh" | "fork" | "review" | "usage" | "commands";
+/** Those that take "/compact" as a message. */
+const COMPACTS: readonly string[] = ["claude", "codex", "opencode", "pi"];
+
+/** The rows of a real thread. A koala has no project that a new thread or a helper could begin in. */
+export const actsOf = (agent: AgentName, koala: boolean): Act[] =>
+  ["stop", ...(COMPACTS.includes(agent) ? ["compact" as const] : []), ...(koala ? [] : ["fresh" as const, "fork" as const]), "review"];
+
 export interface RowOf { act: Act; label: string; says?: string; off?: true }
 
 /** What can be done with the conversation, and beside it why not now. Always the same rows: a turn that ends or begins as
  *  somebody presses must not put another one under the pointer. */
 export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
-  const { runs: { agent }, at, closed, sending, doing, empty } = now;
+  const { runs: { agent }, at, closed, sending, doing, empty, away } = now;
   const first =
     closed !== undefined ? "only in the terminal"
     : at === "works" ? `stop ${agent} first`
@@ -206,18 +216,20 @@ export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
     : at === "asks" ? "answer the question first"
     : holdsUp(now);
   const not = first === undefined ? undefined : { says: first, off: true as const };
-  const its =
-    at === "sleeps" ? `${agent} doesn’t run now`
-    : sending ? "a message is on its way"
-    : chosen && chosen.agent !== agent ? `${chosen.agent} is chosen for this message`
-    : undefined;
+  const said = sending ? "a message is on its way" : chosen && chosen.agent !== agent ? `${chosen.agent} is chosen for this message` : undefined;
+  const its = at === "sleeps" ? `${agent} doesn’t run now` : said;
   const none = its === undefined ? undefined : { says: its, off: true as const };
+  const there = away === undefined ? undefined : { says: `only on ${away}, where this thread is`, off: true as const };
+  // (a new conversation is a thread of its own here, and stops nobody: it needs no agent at rest. In the terminal it takes the
+  // place of the one that runs, so there it does)
+  const free = closed === undefined && (at === "works" || at === "sleeps");
+  const waits = free ? (said === undefined ? undefined : { says: said, off: true as const }) : (not ?? none);
   const goes = { says: "on its way", off: true as const };
   return [
     { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" || at === "asks" ? not : at !== "works" && { says: at === "stops" ? `${agent} is stopping` : `${agent} isn’t working`, off: true as const }) },
     { act: "compact", label: "Compact", ...(at === "works" && closed === undefined ? (none ?? { says: `when ${agent} is done` }) : (not ?? none)) },
-    { act: "fresh", label: "New conversation", ...(doing === "fresh" ? goes : (not ?? none)) },
-    { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : (not ?? none ?? { ...(empty ? { says: "Write its task in the message box first. Both work in the same folder.", off: true as const } : { says: "both work in the same folder" }) })) },
+    { act: "fresh", label: "New conversation", ...(doing === "fresh" ? goes : (there ?? waits ?? { says: "a new thread beside this one" })) },
+    { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : (there ?? not ?? none ?? { ...(empty ? { says: "Write its task in the message box first. Both work in the same folder.", off: true as const } : { says: "both work in the same folder" }) })) },
     { act: "review", label: "Review changes" },
     { act: "usage", label: "Usage", ...(usage !== undefined && { says: usage }) },
     { act: "commands", label: `${agent}’s commands and skills`, says: "/" },

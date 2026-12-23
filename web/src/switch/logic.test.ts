@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Cut, type Now, type Side } from "./logic.ts";
+import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Cut, type Now, type Side } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -29,13 +29,14 @@ test("what runs now, chosen again, takes back what was chosen before, also while
 test("no row can be pressed that the agent can't take now, and a fork says where both work", () => {
   const rows = (more: Partial<Now>) => Object.fromEntries(rowsOf(now(more)).map((r) => [r.act, `${r.off ? "off: " : ""}${r.says ?? ""}`]));
   const three = (more: Partial<Now>) => { const { compact, fresh, fork } = rows(more); return [compact, fresh, fork]; };
-  assert.deepEqual(three({}), ["", "", "both work in the same folder"]);
-  assert.deepEqual(three({ at: "works" }), ["when claude is done", "off: stop claude first", "off: stop claude first"]);
+  assert.deepEqual(three({}), ["", "a new thread beside this one", "both work in the same folder"]);
+  assert.deepEqual(three({ at: "works" }), ["when claude is done", "a new thread beside this one", "off: stop claude first"]);
+  assert.deepEqual([three({ at: "works", sending: true })[1], three({ at: "two" })[1]], ["off: a message is on its way", "off: choose first which agent stays"]);
   assert.deepEqual(three({ at: "asks" }), Array(3).fill("off: answer the question first"));
   assert.deepEqual(three({ at: "starting" }), Array(3).fill("off: claude is starting"));
   assert.deepEqual([three({ at: "stops" })[0], three({ at: "signs" })[0]], ["off: claude is stopping", "off: sign in to claude first"]);
   assert.deepEqual([plan({ at: "stops" }, { model: "sonnet" }).says, plan({ at: "signs" }, { model: "sonnet" }).says], ["claude is stopping. Wait a moment.", "Sign in to claude first."]);
-  assert.deepEqual(three({ at: "sleeps" }), ["off: claude doesn’t run now", "off: claude doesn’t run now", "off: claude doesn’t run now"]);
+  assert.deepEqual(three({ at: "sleeps" }), ["off: claude doesn’t run now", "a new thread beside this one", "off: claude doesn’t run now"]);
   assert.deepEqual(three({ at: "works", closed: "By hand." }), Array(3).fill("off: only in the terminal"));
   assert.deepEqual([rows({}).stop, rows({ at: "works" }).stop, rows({ at: "works", closed: "By hand." }).stop], ["off: claude isn’t working", "", "off: only in the terminal"]);
   for (const at of ["rests", "works"] as const) assert.equal(rows({ at, sending: true }).compact, "off: a message is on its way");
@@ -45,6 +46,14 @@ test("no row can be pressed that the agent can't take now, and a fork says where
   assert.deepEqual([rows({ empty: true }).fork, rows({ at: "stops" }).stop, rows({ at: "asks" }).stop], ["off: Write its task in the message box first. Both work in the same folder.", "off: claude is stopping", "off: answer the question first"]);
   const names = (at: Now["at"]) => rowsOf(now({ at })).map((r) => r.act);
   for (const at of ["works", "asks", "starting", "sleeps"] as const) assert.deepEqual(names(at), names("rests"), "no row comes or goes");
+});
+
+test("from a thread of another computer nothing begins on this one: the rows name where it is", () => {
+  for (const at of ["rests", "works", "asks", "sleeps", "starting"] as const) {
+    const off = rowsOf(now({ at, away: "box" })).filter((r) => r.act === "fresh" || r.act === "fork").map((r) => [r.off, r.says]);
+    assert.deepEqual(off, Array(2).fill([true, "only on box, where this thread is"]));
+  }
+  assert.deepEqual([actsOf("claude", false), actsOf("claude", true), actsOf("agy", false)], [["stop", "compact", "fresh", "fork", "review"], ["stop", "compact", "review"], ["stop", "fresh", "fork", "review"]]);
 });
 
 test("of two agents none is kept while the other works, and the press names both as they were shown", () => {

@@ -87,7 +87,7 @@ const agent = (name: string, installed: boolean, models: string[], efforts: stri
 const PLACES: Places = {
   machines: [{
     name: "macbook", state: "ok",
-    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
+    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
     agents: [agent("claude", true, ["opus", "sonnet"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
@@ -290,6 +290,7 @@ class Host {
     this.kind = kind;
     this.hears = hears;
     this.rows = kind === "empty" ? [] : shop();
+    if (kind === "listed") this.rows.push(row("hinges", "Oil the hinges", { machine: "fedora", active: now() - 30 * min, live: true }));
     if (kind === "cards") {
       this.rows = CARDS.map((c, i) => row(c.thread, c.title, { state: "asks", asks: c.asks.text, live: true, active: now() - i * min }));
       this.asked = new Map(CARDS.map((c) => [c.thread, c.asks]));

@@ -458,6 +458,26 @@ test("a fork takes the words in the box along only once it runs, and pressed aga
   assert.deepEqual(mallee.of("fork")[0], { thread: "a", target, text: "Count the bags", from });
 });
 
+test("a fork is the same one also after a reload that came before its answer, and the page says to look first", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const [mallee, kept] = [new Mallee(), memory()];
+  const state = open({ agent: "claude", model: "opus", effort: "high", background: 0, target });
+  const before = new Desk(mallee.ask, () => {}, kept);
+  await before.load("a");
+  before.type("a", "Count the bags");
+  mallee.told = { fork: new Promise<object>(() => {}) };
+  void before.fork(state);
+  const desk = new Desk(mallee.ask, () => {}, kept);
+  await desk.load("a");
+  assert.equal(desk.box("a").text, "Count the bags");
+  assert.match(desk.box("a").error ?? "", /Look for it in the list first/);
+  mallee.told = { fork: { result: { thread: "pane:9" } } };
+  await desk.fork(state);
+  const keys = mallee.asked.filter((a) => a.method === "fork").map((a) => a.key);
+  assert.deepEqual([keys.length, new Set(keys).size, desk.box("a").text, desk.box("a").moved], [2, 1, "", "pane:9"]);
+  assert.equal(new Desk(mallee.ask, () => {}, kept).box("a").error, undefined, "known now");
+});
+
 test("compact goes as a message, leaves the box alone, and is done as its agent rests, though no turn shows it", async (t) => {
   const { desk, mallee, pass } = await setup(t);
   const at = (busy: boolean) => open({ agent: "codex", model: "gpt", effort: "", background: 0, busy, target });

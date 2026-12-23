@@ -161,12 +161,15 @@ interface Typed {
 interface Remembered {
   typed: Record<ThreadId, Typed>;
   chose: Record<ThreadId, Chosen>;
+  forked: Record<ThreadId, Forked>;
   notes: Record<ThreadId, Note[]>;
   start?: { key: string; params: Start };
 }
 
 export const NEW = "new";
 const COMPACT = "/compact";
+interface Forked { key: string; asked: string }
+const LOOK = "Nobody knows whether the helper started. Look for it in the list first.";
 /** The thread a new conversation begins beside: its place, agent and model are what the page for new threads shows first. */
 export interface Beside extends Choice { worktree: string }
 export type Start = Calls["start"]["params"];
@@ -302,8 +305,8 @@ export class Desk {
   private typed: Record<ThreadId, Typed>;
   /** What is chosen for the words in a box: over a reload it belongs to them still. */
   private chose: Record<ThreadId, Chosen>;
-  /** Forks of which nobody knows whether they began: the same press again asks for the same one. */
-  private readonly forked = new Map<ThreadId, { key: string; asked: string }>();
+  /** Forks of which nobody knows whether they began, over a reload too: the same press again asks for the same one. */
+  private forked: Record<ThreadId, Forked>;
   /** For the page of a new thread, once. */
   startsBeside: Beside | undefined;
   /** What a window before this one noted, until it is compared with what mallee has. */
@@ -327,8 +330,9 @@ export class Desk {
     this.ask = ask;
     this.changed = changed;
     this.memory = memory;
-    const { notes, typed, chose, start } = this.remembered();
+    const { notes, typed, chose, forked, start } = this.remembered();
     this.chose = chose;
+    this.forked = forked;
     this.notes = notes;
     this.typed = typed;
     this.prior = typed;
@@ -373,7 +377,7 @@ export class Desk {
   private kept(thread: ThreadId): Kept {
     const at = this.at(thread);
     const chosen = this.chose[at];
-    return this.boxes.get(at) ?? (chosen ? { ...EMPTY, chosen } : EMPTY);
+    return this.boxes.get(at) ?? (chosen || this.forked[at] ? { ...EMPTY, ...(chosen && { chosen }), ...(this.forked[at] && { error: LOOK }) } : EMPTY);
   }
 
   private set(thread: ThreadId, more: Partial<Kept>, typed = false): void {
@@ -385,22 +389,31 @@ export class Desk {
       this.chose = box.chosen ? { ...others, [this.at(thread)]: box.chosen } : others;
       this.remember();
     }
+    // (the words are gone from the box: there is nothing to press again)
+    if (before.text !== "" && box.text === "" && !box.forks) this.forks(this.at(thread), undefined);
     this.typing(this.at(thread), box);
     this.changed(!typed && box.text !== before.text);
+  }
+
+  private forks(at: ThreadId, forked: Forked | undefined): void {
+    const { [at]: was, ...others } = this.forked;
+    if (!was && !forked) return;
+    this.forked = forked ? { ...others, [at]: forked } : others;
+    this.remember();
   }
 
   // --- What outlasts this window
 
   private remember(): void {
-    this.memory.write(JSON.stringify({ notes: this.notes, typed: this.typed, chose: this.chose, ...(this.start && this.begin.at !== "failed" && { start: this.start }) } satisfies Remembered));
+    this.memory.write(JSON.stringify({ notes: this.notes, typed: this.typed, chose: this.chose, forked: this.forked, ...(this.start && this.begin.at !== "failed" && { start: this.start }) } satisfies Remembered));
   }
 
   private remembered(): Remembered {
     try {
-      const { notes = {}, typed = {}, chose = {}, start } = JSON.parse(this.memory.read() ?? "{}") as Partial<Remembered>;
-      return { notes, typed, chose, ...(start && { start }) };
+      const { notes = {}, typed = {}, chose = {}, forked = {}, start } = JSON.parse(this.memory.read() ?? "{}") as Partial<Remembered>;
+      return { notes, typed, chose, forked, ...(start && { start }) };
     } catch {
-      return { notes: {}, typed: {}, chose: {} };
+      return { notes: {}, typed: {}, chose: {}, forked: {} };
     }
   }
 
@@ -678,6 +691,7 @@ export class Desk {
     this.typed = moved(this.typed);
     this.prior = moved(this.prior);
     this.chose = moved(this.chose);
+    this.forked = moved(this.forked);
     this.remember();
   }
 
@@ -935,15 +949,16 @@ export class Desk {
     if (!state?.target || !mayWrite(open) || state.busy || text.trim() === "" || forks) return;
     const params: Calls["fork"]["params"] = { thread: this.at(thread), target: state.target, text, from: { agent: state.agent, model: state.model, effort: state.effort } };
     const asked = JSON.stringify(params);
-    const before = this.forked.get(params.thread);
+    const before = this.forked[params.thread];
     const key = before?.asked === asked ? before.key : crypto.randomUUID();
     this.set(thread, { forks: true, error: undefined });
+    this.forks(params.thread, { key, asked }); // (the page can be loaded again before it is answered)
     const told = await this.ask("fork", params, key);
     if ("error" in told) {
-      if (told.code === "maybe") this.forked.set(params.thread, { key, asked });
-      return this.set(thread, { forks: undefined, error: told.code === "maybe" ? "Nobody knows whether the helper started. Look for it in the list first." : told.error });
+      if (told.code !== "maybe") this.forks(this.at(thread), undefined);
+      return this.set(thread, { forks: undefined, error: told.code === "maybe" ? LOOK : told.error });
     }
-    this.forked.delete(params.thread);
+    this.forks(this.at(thread), undefined);
     const now = this.kept(thread).text;
     this.type(thread, now === text ? "" : without(now, [text]), false); // (what was written since stays)
     this.set(thread, { forks: undefined, moved: told.result.thread });

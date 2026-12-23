@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Link } from "./link.ts";
-import { places, repeats, withAdded } from "./places.ts";
+import { inProject, places, repeats, withAdded } from "./places.ts";
 import type { Method, Places, Row, Told } from "./wire.ts";
 
 const agent = (name: string, installed = true) => ({ name, installed, model: "", models: [{ id: "big", label: "Big" }], efforts: ["low"] });
@@ -31,6 +31,9 @@ test("a model the agent hasn't is its own, and the work is in a copy unless pick
   const copies = told(["shop", "garden"]);
   copies.machines[0]!.projects[0]!.worktrees = [{ name: "", branch: "main" }, { name: "till", branch: "till" }];
   const where = (project: string, more: object) => places(copies, "macbook", project, [], more).where;
+  copies.machines[0]!.projects[1]!.worktrees = [{ name: "till", branch: "till" }];
+  assert.equal(where("garden", inProject({ own: true, worktree: "till" }, "id-garden")), undefined, "a copy of the same name there is another one");
+  copies.machines[0]!.projects[1]!.worktrees = [];
   assert.deepEqual([where("shop", { own: true, worktree: "till" }), where("garden", { own: true, worktree: "till" }), where("shop", { own: true, worktree: "gone" }), where("shop", { own: false, worktree: "" })], ["till", undefined, undefined, ""], "a copy that is there, and never another project's");
 });
 

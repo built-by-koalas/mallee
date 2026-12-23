@@ -15,6 +15,9 @@ export interface Where {
   worktree?: string;
 }
 
+/** Another project was picked: a copy of the same name there is another one. */
+export const inProject = (picked: Partial<Where>, project: string): Partial<Where> => ({ ...picked, project, worktree: "" });
+
 type Machine = Places["machines"][number];
 
 export interface Chosen {

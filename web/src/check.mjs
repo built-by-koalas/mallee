@@ -1318,6 +1318,29 @@ const rules = {
     await p.waitForURL(/\/new\/shop/);
     await p.getByText("The old thread stays in the list, with claude in it. The new one knows nothing of it.").waitFor();
     assert.deepEqual([await p.getByLabel("Agent", { exact: true }).inputValue(), await p.getByLabel("Where it works").inputValue()], ["claude", "copy"]);
+    // (garden has a copy of that name too: it isn't the thread's)
+    await p.getByLabel("Project", { exact: true }).selectOption({ label: "garden" });
+    assert.equal(await p.getByLabel("Where it works").inputValue(), "own");
+  },
+  async "a new conversation stops nobody at work, and from a thread of another computer none begins on this one"() {
+    const p = await open("/t/hinges?sample=listed");
+    const row = (name) => p.locator(".sw-row", { hasText: new RegExp(`^${name}`) });
+    await p.locator(".top", { hasText: "on fedora" }).waitFor();
+    await box(p).fill("Count the bags");
+    await p.locator("[data-switch]").click();
+    for (const name of ["New conversation", "Fork to a helper"]) {
+      await row(name).getByText("only on fedora, where this thread is").waitFor();
+      await row(name).click({ force: true });
+    }
+    assert.match(p.url(), /\/t\/hinges/);
+    await p.goto(`${AT}/t/till?sample=listed`);
+    await stop(p).waitFor();
+    await p.locator("[data-switch]").click();
+    await row("New conversation").getByText("a new thread beside this one").waitFor();
+    await row("New conversation").click();
+    await p.waitForURL(/\/new\/shop/);
+    await p.goBack();
+    await stop(p).waitFor();
   },
   async "the agent chosen for a message is still chosen after the page is loaded again"() {
     const p = await open("/t/paths?sample=listed");
