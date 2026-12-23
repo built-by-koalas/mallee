@@ -137,6 +137,25 @@ pub(crate) fn go_on(shown: &[Closed]) -> Vec<String> {
     shown.iter().map(|c| close::start(c, halt::Who::now()).unwrap_or_else(|e| e)).collect()
 }
 
+/// One row each, in straight columns: name, agent, task, and the folder last.
+fn rows(lost: &[Closed]) -> Vec<String> {
+    let cells: Vec<[String; 3]> = lost.iter().map(|c| [plain(c.called()), c.agent.clone(), plain(&c.task).chars().take(40).collect()]).collect();
+    let wide = |i: usize| cells.iter().map(|c| c[i].chars().count()).max().unwrap_or(0);
+    let (name, agent, task) = (wide(0), wide(1), wide(2));
+    cells.iter().zip(lost).map(|([n, a, t], c)| {
+        let t = if task == 0 { String::new() } else { format!("{t:<task$}  ") };
+        format!("  {n:<name$}  {a:<agent$}  {t}{}", plain(&c.cwd))
+    }).collect()
+}
+
+/// What is said of a stop that holds some of them: everything, or the projects by name.
+fn stopped(everywhere: bool, mut places: Vec<String>) -> Option<String> {
+    places.sort();
+    places.dedup();
+    let who = if everywhere { "All agents".to_string() } else if places.is_empty() { return None } else { format!("The agents of {}", places.join(" and ")) };
+    Some(format!("{who} are stopped: nothing goes to them until you lift that."))
+}
+
 /// How long the question has to stand, with nothing typed, before a key answers it.
 const STANDS: Duration = Duration::from_millis(700);
 
@@ -176,14 +195,13 @@ pub fn ask() {
     if halt::by_agent() || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() { return; }
     let (lost, unlisted) = take();
     if lost.is_empty() { return; }
-    println!("These were working. Go on?");
-    for c in &lost {
-        let called = if c.name.is_empty() { &c.agent } else { &c.name };
-        println!("  {:<16}  {:<8}  {}  [{}]", plain(called), c.agent, plain(&c.task), plain(&c.cwd));
-    }
+    println!("These were working:");
+    for row in rows(&lost) { println!("{row}"); }
     if unlisted { println!("agy and grok aren't in this list."); }
-    if !halt::all().is_empty() { println!("All agents are stopped: nothing goes to them until you lift that."); }
-    println!("They start again on their conversations, asking for leave, and nothing is sent to them.");
+    println!("They come back in their conversations and ask before they change anything. Nothing is sent to them.");
+    let everywhere = halt::all().iter().any(|h| h.place == halt::EVERYWHERE);
+    let places = lost.iter().filter_map(|c| halt::over(&c.cwd)).map(|h| plain(&halt::named(&h.place))).collect();
+    if let Some(line) = stopped(everywhere, places) { println!("{line}"); }
     print!("Go on? [y/N] ");
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let yes = answer();
@@ -202,6 +220,17 @@ fn only_a_server_that_surely_runs_no_more_is_gone() {
     assert!(gone(true, "9.200\n", "") && gone(false, "", "no server running on /tmp/x") && gone(false, "", "error connecting to /tmp/x (No such file or directory)"));
     assert!(!gone(true, "7.100\n", "") && !gone(true, "", "") && !gone(false, "", "protocol version mismatch (client 8, server 7)"));
     assert_eq!(plain("Paint\x1b[2K\rthe shelf\n"), "Paint [2K the shelf ");
+}
+
+#[cfg(test)]
+#[test]
+fn the_list_stands_in_columns_and_a_stop_names_its_project() {
+    let one = |name: &str, task: &str, cwd: &str| Closed { name: name.into(), agent: "claude".into(), task: task.into(), cwd: cwd.into(), ..Default::default() };
+    let koala = Closed { root: session::config_file("agent").to_string_lossy().into_owned(), ..one("", "", "/home/agent") };
+    assert_eq!(rows(&[koala, one("painter", "Paint the shelf", "/shop")]),
+        ["  koala    claude                   /home/agent", "  painter  claude  Paint the shelf  /shop"]);
+    assert_eq!(stopped(false, vec!["shop".into(), "shop".into()]).unwrap(), "The agents of shop are stopped: nothing goes to them until you lift that.");
+    assert!(stopped(true, vec!["shop".into()]).unwrap().starts_with("All agents are") && stopped(false, vec![]).is_none());
 }
 
 #[cfg(test)]
