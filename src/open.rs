@@ -399,6 +399,7 @@ impl Home {
                 return self.pass(&machine, method, json!({}), id).err().map(Err);
             }
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
+            "switch" => self.may_switch(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
@@ -435,6 +436,29 @@ impl Home {
             let _ = tx.send(Msg::Home(News::Answered(told)));
         });
         Ok(())
+    }
+
+    /// Whether the open thread's agent may go on with another model, as the browser asks: by what its window was shown, and by
+    /// the list as it is here. What is to be done is told to `mallee web`, which does it itself: a window can close.
+    fn may_switch(&self, s: &Session, p: &Value) -> Result<Value, Refusal> {
+        let no = |why: &str| Err(Refusal::Unsupported(why.into()));
+        let changed = |why: &str| Err(Refusal::NotSwitched("changed", why.into()));
+        if !self.web { return no("Switch its model in the terminal."); }
+        if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it."); }
+        let o = s.opened.as_ref().filter(|o| o.is(p["thread"].as_str().unwrap_or(""))).ok_or(Refusal::Gone)?;
+        let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
+        if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
+        if o.starting.is_some() { return Err(Refusal::Busy("Its agent is starting.".into())); }
+        if o.t.row.parent.is_some() { return no("A helper's model is its lead's choice. Switch it in the terminal."); }
+        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return changed("It runs on something else by now. Look again, then switch."); }
+        let to = &p["to"];
+        if to["agent"] != p["from"]["agent"] { return no("Another agent takes over with a message."); }
+        let (_, model, effort) = crate::serve::choice(&s.agents, to).map_err(|e| match e { Refusal::Message(why) => Refusal::NotSwitched("not_offered", why), e => e })?;
+        if model.is_empty() { return Err(Refusal::NotSwitched("not_offered", "Choose a model.".into())); }
+        if s.state.background > 0 && p["ends_programs"] != true && crate::agents::typed_switch(&s.agent, &model, &effort).is_none() {
+            return changed("Programs it left running would end with it. Look again, then switch.");
+        }
+        Ok(json!({"pane": target.pane, "pid": target.pid, "conv": target.conv, "model": model, "effort": effort, "was": [s.model, s.effort]}))
     }
 
     /// Something for the open thread: for no other one, wherever it is.
@@ -1070,6 +1094,39 @@ mod tests {
         assert_eq!(code(&mut home, "keep", &json!({"thread": "claude:b", "id": "s1", "pane": "%1", "sides": two})), "gone");
         // (it has no agent in hand)
         assert_eq!(code(&mut home, "take_back", &back), "gone");
+    }
+
+    /// Only what stands in the list, for the agent and the model the window was shown. (No name goes from here to a command line)
+    #[test]
+    fn the_browser_switches_only_what_it_was_shown_to_what_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read, home.reads) = (true, true, 1);
+        home.threads = vec![at_rest("a", dir.path())];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        s.agents = vec![crate::agents::AgentInfo { name: "opencode".into(), installed: true, efforts: vec!["high".into()],
+            models: ["one", "two"].map(|id| crate::agents::Model { id: id.into(), ..Default::default() }).into(), ..Default::default() }];
+        (s.agent, s.model, s.effort) = ("opencode".into(), "one".into(), "high".into());
+        *s.target.lock().unwrap() = crate::session::Target { pane: "%1".into(), agent: "opencode".into(), conversation: "a".into(), observing: Some((7, "a".into())), ..Default::default() };
+        s.phone_lease = Some(std::fs::File::create(dir.path().join("lease")).unwrap());
+        let choice = |agent: &str, model: &str, effort: &str| json!({"agent": agent, "model": model, "effort": effort});
+        let good = json!({"thread": "claude:a", "target": {"pane": "%1", "pid": 7, "agent": "opencode", "conv": "a"}, "from": choice("opencode", "one", "high"), "to": choice("opencode", "two", "high")});
+        let but = |key: &str, v: Value| { let mut p = good.clone(); p[key] = v; p };
+        let code = |home: &Home, s: &Session, p: &Value| home.may_switch(s, p).map_or_else(|e| e.reply(json!(1))["code"].clone(), |v| v);
+        assert_eq!(code(&home, &s, &good), "unsupported", "a phone");
+        home.web = true;
+        assert_eq!(code(&home, &s, &good), json!({"pane": "%1", "pid": 7, "conv": "a", "model": "two", "effort": "high", "was": ["one", "high"]}));
+        for (p, why) in [
+            (but("thread", json!("claude:b")), "gone"), (but("target", Value::Null), "gone"), (but("target", json!({"pane": "%1", "pid": 8, "agent": "opencode", "conv": "a"})), "gone"),
+            (but("from", choice("opencode", "two", "high")), "changed"), (but("from", choice("opencode", "one", "")), "changed"), (but("from", Value::Null), "changed"),
+            (but("to", choice("codex", "two", "high")), "unsupported"), (but("to", choice("opencode", "--auto", "")), "not_offered"), (but("to", choice("opencode", "", "")), "not_offered"),
+            (but("to", choice("opencode", "two", "most")), "not_offered"),
+        ] { assert_eq!(code(&home, &s, &p), why, "{p}"); }
+        s.state.background = 1;
+        assert_eq!(code(&home, &s, &good), "changed", "programs would end, and the page didn't say so");
+        assert_eq!(code(&home, &s, &but("ends_programs", json!(true)))["model"], "two");
+        s.opened.as_mut().unwrap().t.row.parent = Some("claude:lead".into());
+        assert_eq!(code(&home, &s, &but("ends_programs", json!(true))), "unsupported", "a helper");
     }
 
     #[test]

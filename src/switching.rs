@@ -296,6 +296,18 @@ pub(crate) fn passes_on(old: &str, new: &str) -> Result<(), String> {
 }
 
 /// A switch that is `Going` already, for a thread of its own: up to half a minute. Dropped instead, the next look settles it.
+/// Held by each switch that is being carried out in this process.
+static RUNS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Before this process ends: those on their way have this long, and no other begins. Cut off, it would leave two agents.
+pub(crate) fn finish(within: std::time::Duration) {
+    let late = std::time::Instant::now() + within;
+    while std::time::Instant::now() < late {
+        if let Ok(all) = RUNS.try_write() { return std::mem::forget(all); }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 pub struct Job { held: Held, switch: Switch, agent: String, typed: bool }
 
 type Find = fn(&str, &str, &str) -> Option<readers::Conversation>;
@@ -308,6 +320,7 @@ impl Job {
     pub fn run(self) { self.run_with(thread) }
 
     fn run_with(self, find: Find) {
+        let _on = RUNS.read();
         let ended = if self.typed {
             let t = Target { pane: self.held.pane.clone(), agent: self.agent.clone(), conversation: self.switch.conv.clone(), ..Default::default() };
             let Switch { model, effort, was, .. } = &self.switch;

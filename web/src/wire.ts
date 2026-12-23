@@ -402,6 +402,11 @@ export interface Calls {
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
+  /** The same agent goes on with another model or effort, all three as in the list; `from` as the state says them, else
+   *  `changed`. `now`: it is being done, `waits`: once its turn ends. How it goes on is in the state's `switch`, by `id`, and only
+   *  `model` there says that it is done. What runs already puts one that waits away. `ends_programs`: the page has said that the
+   *  programs it left running will end; there are some and it is missing: `changed` */
+  switch: { params: { thread: ThreadId; target: Target; from: Choice; to: Choice; ends_programs?: true }; result: { at: "now" | "waits"; id: string } };
   /** Puts a waiting switch away, or the word of one that failed: `id` as in the state's `switch`. `changed`: another took its
    *  place, or it was done already. `busy`: it is being done */
   take_back: { params: { thread: ThreadId; target: Target; id: string }; result: true };
@@ -437,7 +442,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  take_back and keep. */
+ *  switch, take_back and keep. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

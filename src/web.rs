@@ -317,6 +317,7 @@ fn serve() -> Result<(), String> {
         Ok(ready) => { println!("{READY}"); ready }
         Err(e) => { println!("{e}"); return Err(e); }
     };
+    crate::switching::watch();
     let asked = server.clone();
     std::thread::spawn(move || for s in own.incoming().flatten() {
         let server = asked.clone();
@@ -341,6 +342,10 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
             say
         }
         "interrupt" => json!({"thread": p["thread"], "target": target()}),
+        "switch" => {
+            let choice = |c: &Value| json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]});
+            json!({"thread": p["thread"], "target": target(), "from": choice(&p["from"]), "to": choice(&p["to"]), "ends_programs": p["ends_programs"] == true})
+        }
         "take_back" => json!({"thread": p["thread"], "target": target(), "id": p["id"]}),
         "keep" => json!({"thread": p["thread"], "id": p["id"], "pane": p["pane"],
             "sides": p["sides"].as_array().into_iter().flatten().take(3).map(|s| json!({"pane": s["pane"], "pid": s["pid"]})).collect::<Vec<_>>()}),
@@ -355,6 +360,36 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         }
         _ => return None,
     })
+}
+
+/// What a window's child found may be done about its agent's model.
+#[derive(Deserialize)]
+struct Switches { pane: String, pid: u32, conv: String, model: String, effort: String, was: (String, String) }
+
+impl Switches {
+    /// Carried out here, whatever becomes of the window. `id` is the key of the press.
+    fn goes(self, id: &str) -> Value {
+        use crate::switching::{self, At, Switch};
+        let no = |why: crate::session::NotSwitched| { let mut told = crate::serve::not_switched(why).reply(Value::Null); if let Some(t) = told.as_object_mut() { t.remove("id"); } told };
+        if crate::mux::pid(&self.pane) != Some(self.pid) { return refused("The agent is gone. Nothing was switched.", "gone"); }
+        // what runs already: one that waits is put away by that
+        if (&self.model, &self.effort) == (&self.was.0, &self.was.1) {
+            return match switching::read(&self.pane).map(|s| s.filter(|s| s.at == At::Waits)) {
+                Ok(Some(s)) => switching::take_back(&self.pane, &s.id).map_or_else(|e| refused(&e, switching::code(&e)), |()| json!({"result": {"at": "now", "id": s.id}})),
+                Ok(None) => json!({"result": {"at": "now", "id": id}}),
+                Err(e) => refused(&e, "failed"),
+            };
+        }
+        let switch = Switch { id: id.into(), pid: self.pid, conv: self.conv, model: self.model, effort: self.effort, was: self.was, at: At::Waits, why: None, put_away: false };
+        match switching::choose(&self.pane, switch) {
+            Ok(None) => json!({"result": {"at": "waits", "id": id}}),
+            Ok(Some(job)) => {
+                std::thread::spawn(move || job.run());
+                json!({"result": {"at": "now", "id": id}})
+            }
+            Err(why) => no(why),
+        }
+    }
 }
 
 /// All of a question but the agent's own cursor and ticks, which move while it is the same.
@@ -474,6 +509,7 @@ impl Server {
     }
 
     fn end(&self) -> ! {
+        crate::switching::finish(START);
         if let Ok(socket) = socket() { let _ = std::fs::remove_file(socket); }
         std::process::exit(0)
     }
@@ -528,7 +564,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "take_back" | "keep") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "take_back" | "keep") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -646,6 +682,11 @@ impl Server {
                 // (not written down, nobody knows: never the other way round)
                 let _ = self.words.heard(thread, key, &told, rests);
                 told
+            }
+            "switch" => {
+                let told = stream.ask(method, params, None, false);
+                let Ok(to) = serde_json::from_value::<Switches>(told["result"].clone()) else { return told };
+                to.goes(key)
             }
             "answer" => {
                 if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
@@ -1455,6 +1496,9 @@ mod tests {
         assert_eq!(passed("say", &json!({"again": 5})).unwrap()["again"], 5);
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
+        let to = json!({"agent": "claude", "model": "opus", "effort": "high"});
+        assert_eq!(passed("switch", &json!({"to": {"agent": "claude", "model": "opus", "effort": "high", "argv": ["-x"]}, "mode": "auto"})).unwrap(),
+            json!({"thread": null, "target": null, "from": {"agent": null, "model": null, "effort": null}, "to": to, "ends_programs": false}));
         assert_eq!(passed("take_back", &json!({"id": "s1", "at": 1})).unwrap(), json!({"thread": null, "target": null, "id": "s1"}));
         let sides = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
         assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
