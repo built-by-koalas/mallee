@@ -74,6 +74,24 @@ const rules = {
       assert.equal(await calls(p, "usage_ask"), 0, "nobody is asked by it");
     }
   },
+  async "on a phone with no threads the first page has a link to it, and Back comes back; nowhere else"() {
+    const phone = { viewport: { width: 390, height: 844 } };
+    const link = (p) => p.locator(".main").getByRole("link", { name: "Usage", exact: true });
+    const p = await open("empty", { path: "/", ...phone });
+    await link(p).waitFor();
+    assert.ok((await link(p).boundingBox()).height >= 44, "too low for a finger");
+    await link(p).click();
+    await p.waitForURL(/\/usage(\?|$)/);
+    await p.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+    await p.getByRole("link", { name: "Back" }).click();
+    await link(p).waitFor();
+    assert.equal(await calls(p, "usage_ask"), 0);
+    for (const [kind, path, more] of [["empty", "/", {}], ["usage", "/start", phone]]) {
+      const p = await open(kind, { path, ...more });
+      await p.locator(".ws-do").waitFor();
+      assert.equal(await link(p).count(), 0, `${kind} ${path}`);
+    }
+  },
   async "nobody is asked for limits until Ask all is pressed: not by opening, waiting, choosing, keys, coming back or a lost line"() {
     const p = await open();
     await p.waitForTimeout(2500);

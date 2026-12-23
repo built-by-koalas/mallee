@@ -504,3 +504,9 @@
     height: 46px;
   }
 }
+
+/* Only where the list isn't beside it, and can't be gone back to: on a phone, with no threads. */
+.ws-usage { display: none; }
+@media (max-width: 720px) {
+  [data-at="none"] .ws-usage { display: inline-flex; align-items: center; min-height: 44px; margin-top: 12px; }
+}
