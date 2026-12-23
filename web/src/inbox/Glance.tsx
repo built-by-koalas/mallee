@@ -1,21 +1,22 @@
 import type { JSX } from "preact";
 import { Go } from "../Go.tsx";
+import { nameOf } from "../list.ts";
 import type { Row } from "../wire.ts";
-import { glance, inboxHeadline, inboxMeta, opensHere } from "./inbox.ts";
+import { glance, inboxHeadline, opensHere } from "./inbox.ts";
 import { Text, When } from "./Inbox.tsx";
 import "./glance.css";
 
 /** The start page: what waits, who works and what was finished, each leading there. Nothing is answered here. */
 export function Glance({ threads, nowMs, host }: { threads: readonly Row[]; nowMs: number; host: string | undefined }): JSX.Element {
   const { waiting, more, working, unread } = glance(threads);
-  const part = (title: string, rows: Row[], meta?: (row: Row) => string, after?: JSX.Element | false) => rows.length > 0 && (
-    <section class="in-section" aria-label={title}>
+  const part = (title: string, rows: Row[], { quiet, head = inboxHeadline, meta, after }: { quiet?: boolean; head?: (row: Row) => string; meta?: (row: Row) => string; after?: JSX.Element | false } = {}) => rows.length > 0 && (
+    <section class={quiet ? "in-section gl-quiet" : "in-section"} aria-label={title}>
       <h2>{title}</h2>
       <ul class="in-list">
         {rows.map((row) => (
           <li key={row.thread} class="in-item">
             <Go class="in-link" to={{ at: opensHere(row, host) ? "inbox" : "thread", thread: row.thread }}>
-              <Text row={row} all={threads} headline={inboxHeadline(row)} {...(meta && { meta: meta(row) })} />
+              <Text row={row} all={threads} headline={head(row)} {...(meta && { meta: meta(row) })} />
               <When row={row} nowMs={nowMs} />
             </Go>
           </li>
@@ -29,10 +30,11 @@ export function Glance({ threads, nowMs, host }: { threads: readonly Row[]; nowM
   }
   return (
     <>
-      {part("Waits for you", waiting, undefined, more > 0 && <Go class="link gl-more" to={{ at: "inbox" }}>{more} more in the Inbox</Go>)}
+      {part("Waits for you", waiting, { after: more > 0 && <Go class="link gl-more" to={{ at: "inbox" }}>{more} more in the Inbox</Go> })}
       {/* (its name is the headline already) */}
-      {part("Working", working, (row) => inboxMeta({ ...row, title: "", name: "" }, []).replace(/^New thread( · )?/, ""))}
-      {part("Done, not looked at yet", unread)}
+      {part("Working", working, { quiet: true, meta: (row) => [row.agent, row.project].filter(Boolean).join(" · ") })}
+      {/* (its title first: what it said last can be the same words for two) */}
+      {part("Done, not looked at yet", unread, { quiet: true, head: (row) => (row.koala ? "koala" : nameOf(row)), meta: (row) => row.doing.trim() || [row.agent, row.project].filter(Boolean).join(" · ") })}
     </>
   );
 }

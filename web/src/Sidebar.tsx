@@ -33,6 +33,9 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
         {!all && <Rows count={8} label="Reading your threads" />}
         {all && (
           <div class="part">
+            {/* (a narrow window: the start page's box first, then what waits, and these in one row) */}
+            {props.over}
+            <div class={props.over ? "gl-nav" : undefined}>
             {some && <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
@@ -42,8 +45,8 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
               <Icon of="usage" /><span class="name">Usage</span>
             </Go>
             {some && <FindRow />}
+            </div>
             {some && <StopRow />}
-            {props.over}
             {first && koalas(first.koalas)}
           </div>
         )}

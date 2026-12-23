@@ -13,3 +13,9 @@
   .at-home { padding-top: 6px; }
   .at-home h2 { font-size: 17px; }
 }
+/* (what waits is what calls; the rest is there to be seen) */
+.gl-quiet .in-headline { color: var(--t2); font-weight: 400; }
+.gl-nav { display: flex; }
+.gl-nav > .row { flex: 1 1 0; justify-content: center; }
+.gl-nav > .row .name { flex: none; }
+.gl-nav > .row kbd { display: none; }
