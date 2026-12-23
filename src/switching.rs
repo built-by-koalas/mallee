@@ -655,7 +655,8 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
     }
     let new = up.unwrap_or_else(|| Err("The agent did not start.".into())).map_err(failed)?;
     let ready = || {
-        let pane = mux::try_all_panes().map_err(failed)?.into_iter().find(|p| p.id == new).ok_or_else(|| failed("The agent closed as it started. Nothing was sent.".into()))?;
+        // (a helper's is hidden from every other list till it has its place)
+        let pane = mux::listed(None, Some(&new)).map_err(failed)?.into_iter().find(|p| p.id == new).ok_or_else(|| failed("The agent closed as it started. Nothing was sent.".into()))?;
         // (a recap takes up to a minute: it can have ended since it was up. At its limit a person's own message still goes)
         if !pane.alive.unwrap_or_else(|| mux::alive(&new)) { return Err(failed(format!("{} ended as it started. Nothing was sent.", over.agent))); }
         match sub::observe(&pane).0 {

@@ -161,7 +161,9 @@ sleep 60
 echo "$TMUX_PANE" > "$HOME/replacement"
 while ! test -f "$HOME/ready"; do sleep .05; done
 echo "? for shortcuts"
-while read line; do echo "$line" >> "$HOME/codex.log"; done
+state() { tmux -S "$MALLEE_MUX_TMUX_SOCKET" set-option -p -t "$TMUX_PANE" @mallee_state "$1"; }
+# as its hooks do: a turn begins with the message, and ends
+while read line; do state busy; echo "$line" >> "$HOME/codex.log"; (sleep 2; state done) & done
 ''')
     # What the board just gave it isn't begun yet: for 3 seconds the program refuses to close it for another.
     time.sleep(3.2)
@@ -178,11 +180,14 @@ while read line; do echo "$line" >> "$HOME/codex.log"; done
     (home / "ready").touch()
     log = home / "codex.log"
     wait_for(lambda: log.exists() and "Continue now" in log.read_text(), True)
+    # The old one stays until the new one's hook says that it has the message.
+    wait_for(lambda: [p["agent"] for p in json.loads(sub("list", "--json"))], ["codex"])
     row, = json.loads(sub("list", "--json"))
     assert (row["name"], row["agent"], row["task"]) == (name, "codex", "Review cases"), row
     for folder in (repo, project):
         task, = json.loads((folder / ".mallee-board.json").read_text())
         assert old["id"] != row["id"] == task["by"] and task["pid"] and name + " codex" in sub("board", cwd=folder), task
+    wait_for(lambda: tag("%" + row["id"][1:], "state"), "done")
     sub("ask", name, "Still here")
     wait_for(lambda: "Still here" in log.read_text(), True)
     t.expect(name)
