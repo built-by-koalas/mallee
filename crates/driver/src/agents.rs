@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     pub id: String,
     pub label: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub efforts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub effort: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -287,11 +287,11 @@ fn codex_cache_models(bytes: &[u8]) -> Option<Vec<Model>> {
             .into_iter()
             .map(|m| {
                 let has_about = !m.description.is_empty();
-                let efforts = m.supported_reasoning_levels.into_iter().map(|e| e.effort).filter(|e| !e.is_empty()).collect();
+                let efforts: Vec<String> = m.supported_reasoning_levels.into_iter().map(|e| e.effort).filter(|e| !e.is_empty()).collect();
                 Model {
                     id: m.slug,
                     label: m.display_name,
-                    efforts,
+                    efforts: (!efforts.is_empty()).then_some(efforts),
                     effort: m.default_reasoning_level,
                     about: m.description,
                     about_from: if has_about { "codex".to_string() } else { String::new() },
@@ -444,6 +444,105 @@ pub fn split_model_suffix<'a>(agent: &str, name: &'a str) -> (&'a str, &'a str) 
     (name, "")
 }
 
+/// Canonical effort order for agy split models.
+pub const AGY_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Splits an agy model id like `"gemini-4-carbon-high"` into `("gemini-4-carbon", "high")`.
+pub fn split_agy_effort(id: &str) -> Option<(&str, &str)> {
+    let (base, eff) = id.rsplit_once('-')?;
+    (!base.is_empty() && AGY_EFFORTS.contains(&eff)).then_some((base, eff))
+}
+
+/// Removes a trailing `" (High)"`-style effort suffix from an agy model label when it matches `effort`.
+pub fn strip_label_effort(label: &str, effort: &str) -> String {
+    if effort.is_empty() {
+        return label.to_string();
+    }
+    let suffix = format!(" ({})", effort.to_lowercase());
+    if label.len() >= suffix.len() && label.to_lowercase().ends_with(&suffix) {
+        label[..label.len() - suffix.len()].trim_end().to_string()
+    } else {
+        label.to_string()
+    }
+}
+
+/// Groups raw agy models (`<name>-low`, `<name>-high`) into one `<name>` entry with
+/// `efforts: Some(ordered)`. Models without an effort suffix stay as they are with `efforts: Some([])`.
+pub fn group_agy_models(raw: &[Model]) -> Vec<Model> {
+    let mut out: Vec<Model> = Vec::new();
+    for m in raw {
+        match split_agy_effort(&m.id) {
+            Some((base, eff)) => {
+                if let Some(existing) = out.iter_mut().find(|e| e.id == base) {
+                    let effs = existing.efforts.get_or_insert_with(Vec::new);
+                    if !effs.iter().any(|x| x == eff) {
+                        effs.push(eff.to_string());
+                        effs.sort_by_key(|x| AGY_EFFORTS.iter().position(|k| *k == x.as_str()).unwrap_or(usize::MAX));
+                    }
+                    existing.default |= m.default;
+                } else {
+                    let mut grouped = m.clone();
+                    grouped.id = base.to_string();
+                    grouped.label = strip_label_effort(&m.label, eff);
+                    grouped.efforts = Some(vec![eff.to_string()]);
+                    out.push(grouped);
+                }
+            }
+            None => {
+                let mut single = m.clone();
+                single.efforts = Some(Vec::new());
+                out.push(single);
+            }
+        }
+    }
+    out
+}
+
+/// Puts `(model, effort)` back together into the id the agent actually takes.
+/// For agy, combines `<name>` + `<effort>` only into an id present in `raw`.
+/// For other agents, returns `model` unchanged.
+pub fn id_for_in(agent: &str, model: &str, effort: &str, raw: &[Model]) -> Result<String, String> {
+    if agent != "agy" || model.is_empty() || raw.is_empty() {
+        return Ok(model.to_string());
+    }
+    if raw.iter().any(|m| m.id == model) {
+        return Ok(model.to_string());
+    }
+    if !effort.is_empty() {
+        let candidate = format!("{model}-{effort}");
+        if raw.iter().any(|m| m.id == candidate) {
+            return Ok(candidate);
+        }
+        let avail: Vec<&str> = AGY_EFFORTS
+            .iter()
+            .copied()
+            .filter(|e| raw.iter().any(|m| m.id == format!("{model}-{e}")))
+            .collect();
+        if avail.is_empty() {
+            return Err(format!("agy has no model \"{model}\"."));
+        }
+        return Err(format!("agy has no model \"{candidate}\". Efforts for {model}: {}.", avail.join(", ")));
+    }
+    let avail: Vec<&str> = AGY_EFFORTS
+        .iter()
+        .copied()
+        .filter(|e| raw.iter().any(|m| m.id == format!("{model}-{e}")))
+        .collect();
+    match avail.as_slice() {
+        [only] => Ok(format!("{model}-{only}")),
+        many if many.len() > 1 => Err(format!("Name an effort for {model}: {}.", many.join(", "))),
+        _ => Err(format!("agy has no model \"{model}\".")),
+    }
+}
+
+/// Combines `(agent, model, effort)` into the id the agent lists (`models_for`).
+pub fn id_for(agent: &str, model: &str, effort: &str) -> Result<String, String> {
+    if agent != "agy" || model.is_empty() {
+        return Ok(model.to_string());
+    }
+    id_for_in(agent, model, effort, &models_for(agent))
+}
+
 /// Resolves `name` against `list`. Returns `(model_id, label, checked)` where `checked` is false
 /// when the name was allowed without being in `list` (claude full names like `claude-opus-5-6`, or
 /// an empty list when the agent couldn't be queried).
@@ -465,6 +564,12 @@ pub fn resolve_in_list_with_label(agent: &str, name: &str, list: &[Model]) -> Re
     // claude's `best` alias isn't listed as a separate model id; keep it for rule checking.
     if agent == "claude" && base.eq_ignore_ascii_case("best") {
         return Ok((name.to_string(), String::new(), false));
+    }
+    // agy base name (without effort suffix) matches a family of `<name>-<effort>` entries.
+    if agent == "agy"
+        && let Some((first, eff)) = list.iter().find_map(|m| split_agy_effort(&m.id).filter(|(b, _)| *b == base).map(|(_, e)| (m, e)))
+    {
+        return Ok((base.to_string(), strip_label_effort(&first.label, eff), true));
     }
     let n = base.to_lowercase();
     let matches: Vec<&Model> = list
@@ -661,7 +766,7 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].about, "Fast, go-to model for shop work.");
         assert_eq!((got[0].about_from.as_str(), got[0].about_on.as_str()), ("codex", "2026-12-22"));
-        assert_eq!(got[0].efforts, ["low", "high"]);
+        assert_eq!(got[0].efforts.as_deref(), Some(&["low".to_string(), "high".to_string()][..]));
         assert_eq!(got[0].effort, "low");
         assert_eq!(got[0].context, Some(500_000));
         assert_eq!(got[0].retires, "2026-12-23T20:00:00Z");
@@ -725,6 +830,25 @@ mod tests {
         assert!(resolve_in_list("opencode", "-x", &[]).is_err());
         assert!(resolve_in_list("codex", "a b", &codex).is_err());
         assert!(resolve_in_list("claude", "opus\n", &claude).is_err());
+        // agy effort splitting and id_for recombination.
+        let agy_raw = [
+            Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Model::default() },
+            Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Model::default() },
+            Model { id: "gemini-4-plain".into(), label: "Gemini 4 Plain".into(), ..Model::default() },
+        ];
+        let grouped = group_agy_models(&agy_raw);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].id, "gemini-4-carbon");
+        assert_eq!(grouped[0].label, "Gemini 4 Carbon");
+        assert_eq!(grouped[0].efforts.as_deref(), Some(&["low".to_string(), "high".to_string()][..]));
+        assert_eq!(grouped[1].id, "gemini-4-plain");
+        assert_eq!(grouped[1].efforts.as_deref(), Some(&[][..]));
+        assert_eq!(id_for_in("agy", "gemini-4-carbon", "low", &agy_raw), Ok("gemini-4-carbon-low".into()));
+        assert_eq!(id_for_in("agy", "gemini-4-carbon-high", "", &agy_raw), Ok("gemini-4-carbon-high".into()));
+        assert_eq!(id_for_in("agy", "gemini-4-carbon", "", &agy_raw), Err("Name an effort for gemini-4-carbon: low, high.".into()));
+        assert_eq!(id_for_in("agy", "gemini-4-carbon", "max", &agy_raw), Err("agy has no model \"gemini-4-carbon-max\". Efforts for gemini-4-carbon: low, high.".into()));
+        assert_eq!(id_for_in("agy", "gemini-4-plain", "", &agy_raw), Ok("gemini-4-plain".into()));
+        assert_eq!(resolve_in_list("agy", "gemini-4-carbon", &agy_raw), Ok(("gemini-4-carbon".into(), false)));
         assert_eq!(switches("claude"), "typed");
         assert_eq!(switches("codex"), "typed");
         assert_eq!(switches("pi"), "typed");

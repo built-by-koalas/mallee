@@ -22,8 +22,8 @@ pub const SHORT_LIMIT: usize = 6;
 pub struct CatalogModel {
     pub id: String,
     pub label: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub efforts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub effort: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -43,6 +43,8 @@ pub struct CatalogModel {
     pub usable: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
 }
 
 /// One agent in `mallee agents` output, keeping every field of `agents::AgentInfo`.
@@ -52,6 +54,11 @@ pub struct CatalogAgent {
     pub installed: bool,
     pub model: String,
     pub efforts: Vec<String>,
+    pub usable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     pub switches: &'static str,
     pub models: Vec<CatalogModel>,
     pub more: usize,
@@ -274,6 +281,22 @@ pub fn may_start_in(
     if base != resolved {
         allow_model_with(rules, agent, base, &label)?;
     }
+    if agent == "agy" {
+        if let Some((fam, eff)) = crate::agents::split_agy_effort(&resolved) {
+            let base_label = crate::agents::strip_label_effort(&label, eff);
+            allow_model_with(rules, agent, fam, &base_label)?;
+        } else if !list.is_empty() {
+            let variants: Vec<&crate::agents::Model> = list
+                .iter()
+                .filter(|m| crate::agents::split_agy_effort(&m.id).is_some_and(|(b, _)| b == resolved))
+                .collect();
+            if !variants.is_empty()
+                && variants.iter().all(|v| rules.iter().any(|r| r.is_never() && r.matches_model(agent, &v.id, &v.label)))
+            {
+                allow_model_with(rules, agent, &variants[0].id, &variants[0].label)?;
+            }
+        }
+    }
     let rule = rule_for_model(rules, agent, &resolved, &label)
         .or_else(|| if base != resolved { rule_for_model(rules, agent, base, &label) } else { None })
         .filter(|r| !r.is_never())
@@ -394,19 +417,54 @@ pub fn allow(agent: &str, model: &str) -> Result<(), String> {
 }
 
 /// Builds catalog entries with rules applied and models ordered: ruled usable, default,
-/// ruled never, recently used, then the agent's own order.
+/// ruled never, recently used, then the agent's own order. For `agy`, splits `<name>-<effort>`
+/// variants into one `<name>` entry whose `efforts` exclude any single effort blocked by `"never"`.
 pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(String, String)]) -> Vec<CatalogAgent> {
     agents
         .iter()
         .map(|a| {
-            let mut models: Vec<(usize, usize, CatalogModel)> = a
-                .models
+            let agent_usable = a.installed;
+            let agent_why = (!agent_usable).then(|| "not installed".to_string());
+            let agent_until: Option<String> = None;
+            let is_agy = a.name == "agy";
+            let source_models = if is_agy { crate::agents::group_agy_models(&a.models) } else { a.models.clone() };
+            let mut models: Vec<(usize, usize, CatalogModel)> = source_models
                 .iter()
                 .enumerate()
                 .map(|(idx, m)| {
-                    let rule = rule_for_model(rules, &a.name, &m.id, &m.label);
-                    let never = rule.is_some_and(Rule::is_never);
+                    let mut rule = rule_for_model(rules, &a.name, &m.id, &m.label);
+                    let mut efforts = m.efforts.clone();
+                    let mut all_efforts_never = false;
+                    let mut first_effort_never: Option<&Rule> = None;
+                    if is_agy && let Some(ref mut effs) = efforts && !effs.is_empty() && !rule.is_some_and(Rule::is_never) {
+                        let before = effs.len();
+                        let mut kept = Vec::with_capacity(before);
+                        for eff in effs.iter() {
+                            let full_id = format!("{}-{eff}", m.id);
+                            let full_label = a.models.iter().find(|raw| raw.id == full_id).map_or("", |raw| raw.label.as_str());
+                            if let Some(r) = rule_for_model(rules, &a.name, &full_id, full_label) && r.is_never() {
+                                if first_effort_never.is_none() {
+                                    first_effort_never = Some(r);
+                                }
+                            } else {
+                                kept.push(eff.clone());
+                            }
+                        }
+                        if kept.is_empty() && before > 0 {
+                            all_efforts_never = true;
+                            rule = first_effort_never;
+                        }
+                        *effs = kept;
+                    }
+                    let never = rule.is_some_and(Rule::is_never) || all_efforts_never;
                     let rule_text = rule.map(|r| r.text.clone()).unwrap_or_default();
+                    let (usable, why, until) = if never {
+                        (false, format!("your rule: {rule_text}"), None)
+                    } else if !agent_usable {
+                        (false, agent_why.clone().unwrap_or_default(), agent_until.clone())
+                    } else {
+                        (true, String::new(), None)
+                    };
                     let recent_pos = recent.iter().position(|(ra, rm)| ra == &a.name && rm == &m.id);
                     let bucket = if !rule_text.is_empty() && !never {
                         0
@@ -426,7 +484,7 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                         CatalogModel {
                             id: m.id.clone(),
                             label: m.label.clone(),
-                            efforts: m.efforts.clone(),
+                            efforts,
                             effort: m.effort.clone(),
                             about: m.about.clone(),
                             about_from: m.about_from.clone(),
@@ -435,8 +493,9 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                             retires: m.retires.clone(),
                             default: m.default,
                             rule: rule_text,
-                            usable: !never,
-                            why: if never { format!("your rule: {rule_text}") } else { String::new() },
+                            usable,
+                            why,
+                            until,
                         },
                     )
                 })
@@ -447,6 +506,9 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                 installed: a.installed,
                 model: a.model.clone(),
                 efforts: a.efforts.clone(),
+                usable: agent_usable,
+                why: agent_why,
+                until: agent_until,
                 switches: crate::agents::switches(&a.name),
                 models: models.into_iter().map(|(_, _, m)| m).collect(),
                 more: 0,
@@ -891,9 +953,53 @@ mod tests {
         assert_eq!(json["installed"], true);
         assert_eq!(json["model"], "");
         assert_eq!(json["efforts"], serde_json::json!(["low", "high"]));
+        assert_eq!(json["usable"], true);
+        assert!(json.get("why").is_none());
+        assert!(json.get("until").is_none());
         assert_eq!(json["switches"], "typed");
+        assert!(json["models"][2].get("efforts").is_none());
         assert!(json["models"][2].get("about").is_none());
         assert!(json["models"][2].get("context").is_none());
         assert!(json["models"][2].get("why").is_none());
+        // agy splits efforts, strips label suffix, and removes only the never effort from efforts.
+        let agy_rules = parse_rules(r#""agy:gemini-4-carbon-high" = "never""#).unwrap();
+        let agy_info = vec![AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            model: String::new(),
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            models: vec![
+                Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Model::default() },
+                Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Model::default() },
+                Model { id: "gemini-4-plain".into(), label: "Gemini 4 Plain".into(), ..Model::default() },
+            ],
+        }];
+        let agy_cat = catalog(&agy_info, &agy_rules, &[]);
+        assert_eq!(agy_cat[0].switches, "restart");
+        assert_eq!(agy_cat[0].models.len(), 2);
+        assert_eq!(agy_cat[0].models[0].id, "gemini-4-carbon");
+        assert_eq!(agy_cat[0].models[0].label, "Gemini 4 Carbon");
+        assert_eq!(agy_cat[0].models[0].efforts.as_deref(), Some(&["low".to_string()][..]));
+        assert!(agy_cat[0].models[0].usable);
+        assert_eq!(agy_cat[0].models[1].efforts.as_deref(), Some(&[][..]));
+        let plain_json = serde_json::to_value(&agy_cat[0].models[1]).unwrap();
+        assert_eq!(plain_json["efforts"], serde_json::json!([]));
+        // Uninstalled agent propagates usable: false and why, while never rule why takes precedence.
+        let off = vec![AgentInfo {
+            name: "claude".into(),
+            installed: false,
+            model: String::new(),
+            efforts: vec![],
+            models: vec![
+                Model { id: "opus".into(), label: "Opus".into(), ..Model::default() },
+                Model { id: "fable".into(), label: "Fable".into(), ..Model::default() },
+            ],
+        }];
+        let off_cat = catalog(&off, &rules, &[]);
+        assert!(!off_cat[0].usable && off_cat[0].why.as_deref() == Some("not installed"));
+        let opus_off = off_cat[0].models.iter().find(|m| m.id == "opus").unwrap();
+        let fable_off = off_cat[0].models.iter().find(|m| m.id == "fable").unwrap();
+        assert!(!opus_off.usable && opus_off.why == "not installed");
+        assert!(!fable_off.usable && fable_off.why == "your rule: never");
     }
 }

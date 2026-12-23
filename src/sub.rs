@@ -1097,6 +1097,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let started = crate::models::may_start_agent_in(&rules, agent, &model, &list).map_err(|e| format!("mallee sub start: {e}"))?;
     model = started.model;
     if !model.is_empty() {
+        if agent == "agy" {
+            model = crate::agents::id_for_in("agy", &model, &effort, &list).map_err(|e| format!("mallee sub start: {e}"))?;
+            crate::models::allow_with(&rules, agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
+        }
         if !started.checked {
             let _ = writeln!(out, "{agent}: {model} (not checked)");
         } else if model != named {
