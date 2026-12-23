@@ -35,7 +35,7 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 - **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
-- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. The browser shows who is done for claude, codex, opencode and pi, with mallee's hooks on; agy and grok show only when they work or ask. The browser tab's title shows a ◆ when someone waits.
+- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. A helper that is done isn't listed. The browser shows who is done for claude, codex, opencode and pi, with mallee's hooks on; agy and grok show only when they work or ask. The browser tab's title shows a ◆ when someone waits.
 - **Switch between light and dark** at the foot of the list.
 
 If you have no agent or no project yet, the page leads you through it.
