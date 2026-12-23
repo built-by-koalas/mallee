@@ -5782,14 +5782,14 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
 /// The composer: a card holding the chips (what waits for the turn) and the
 /// line you type on, `n` rows of it from py; its top edge's row.
 fn composer_chips(app: &App) -> u16 {
-    if app.overlay == Overlay::None { app.session.queue.len().min(2) as u16 + app.cut().map_or(0, |_| crate::cut::ROWS) } else { 0 }
+    if app.overlay == Overlay::None { app.session.queue.len().min(2) as u16 + app.cut().map_or(0, |_| crate::cut::ROWS) + app.switch_shown().map_or(0, |_| 1) } else { 0 }
 }
 
 /// (never on the message's own rows, which begin at `until`: a low window has no room for all of them)
 fn draw_chips(app: &App, frame: &mut Frame, mut area: Rect, first: u16, until: u16) {
     area.height = area.height.min(until.saturating_sub(area.y));
     if area.is_empty() { return; }
-    let rows = app.cut_lines().into_iter().chain(chips(app).into_iter().enumerate().map(|(i, chip)| (chip, Some(Hit::Chip(i)))));
+    let rows = app.cut_lines().into_iter().chain(app.switch_row()).chain(chips(app).into_iter().enumerate().map(|(i, chip)| (chip, Some(Hit::Chip(i)))));
     for (y, (row, does)) in (area.y..area.bottom()).zip(rows.skip(first as usize)) {
         if let Some(does) = does { hit(app, area.x, y, (row.width() as u16).min(area.width), 1, does); }
         put(frame, area.x, y, area.width, one_row(row.spans, area.width as usize));
