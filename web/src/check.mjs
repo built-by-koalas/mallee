@@ -1339,6 +1339,11 @@ const rules = {
     await row("New conversation").getByText("a new thread beside this one").waitFor();
     await row("New conversation").click();
     await p.waitForURL(/\/new\/shop/);
+    const both = p.getByText("claude is working in till too. Both would change the same files.");
+    await both.waitFor();
+    assert.equal(await p.getByLabel("Where it works").inputValue(), "copy", "nothing is chosen for the person");
+    await p.getByLabel("Where it works").selectOption("own");
+    await both.waitFor({ state: "detached" });
     await p.goBack();
     await stop(p).waitFor();
   },

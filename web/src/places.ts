@@ -1,5 +1,5 @@
 // Where a new thread starts, of all that mallee offers: what was picked, else what fits best.
-import type { Memory } from "./desk.ts";
+import type { Beside, Memory } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { lastNameOf } from "./start/logic.ts";
 import type { Agent, Calls, Method, Places, Row, Told } from "./wire.ts";
@@ -68,6 +68,13 @@ export function repeats(told: Places, host: string | undefined, name: string | u
   const { projects } = places(told, host, undefined, [], {});
   const its = projects.find((p) => p.id === project);
   return its !== undefined && (name === undefined || called(projects, name) === its);
+}
+
+/** Two agents in the same files: said where the thread before is at work in the very place that is chosen. */
+export function bothIn(beside: Beside | undefined, { project, where }: Pick<Chosen, "project" | "where">, rows: readonly Row[]): string | undefined {
+  const row = beside && rows.find((r) => r.thread === beside.thread || r.was === beside.thread);
+  if (row?.state !== "working" || project?.name !== beside?.project || where !== beside?.worktree) return undefined;
+  return `${row.agent} is working in ${where || project?.name} too. Both would change the same files.`;
 }
 
 export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>): Chosen {

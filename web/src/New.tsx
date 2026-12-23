@@ -3,7 +3,7 @@ import { Field } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
 import { Koala } from "./Marks.tsx";
 import type { Link } from "./link.ts";
-import { inProject, places, repeats, type Where } from "./places.ts";
+import { bothIn, inProject, places, repeats, type Where } from "./places.ts";
 import { lastNameOf } from "./start/logic.ts";
 import { Top } from "./Top.tsx";
 import type { Places, Row } from "./wire.ts";
@@ -53,6 +53,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   // (over a reload only the start nobody knows of has it)
   const its = beside?.worktree || undecided?.worktree;
   const copy = at?.project?.worktrees.some((w) => w.name === its) ? its : undefined;
+  const both = at && bothIn(beside, at, props.rows);
   const none = typeof told === "string" ? told
     : at && at.projects.length === 0 ? "There is no project on this computer yet."
     : at && at.agents.length === 0 ? "There is no agent on this computer yet."
@@ -95,7 +96,8 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
               </>
             )}
           </div>
-          {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : at.where === "" ? `Changes show up in ${name} right away.` : "The thread before works in that copy too."}</p>}
+          <div role="status">{both !== undefined && <p class="note bad">{both}</p>}</div>
+          {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
           {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
           {at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
           {box.text === "" && !starting && (

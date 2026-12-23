@@ -171,7 +171,7 @@ const COMPACT = "/compact";
 interface Forked { key: string; asked: string }
 const LOOK = "Nobody knows whether the helper started. Look for it in the list first.";
 /** The thread a new conversation begins beside: its place, agent and model are what the page for new threads shows first. */
-export interface Beside extends Choice { worktree: string }
+export interface Beside extends Choice { thread: ThreadId; project: string; worktree: string }
 export type Start = Calls["start"]["params"];
 export type Begin = { at: "idle" | "starting" } | { at: "failed" | "maybe"; error: string };
 const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], takes: [], stays: [], done: [], asked: [], stale: false };

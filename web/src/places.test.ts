@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Link } from "./link.ts";
-import { inProject, places, repeats, withAdded } from "./places.ts";
+import { bothIn, inProject, places, repeats, withAdded } from "./places.ts";
 import type { Method, Places, Row, Told } from "./wire.ts";
 
 const agent = (name: string, installed = true) => ({ name, installed, model: "", models: [{ id: "big", label: "Big" }], efforts: ["low"] });
@@ -15,6 +15,16 @@ test("a project asked for that isn't there is none, never another one", () => {
   assert.equal(places(told(["shop", "garden"]), "macbook", "garden", [], {}).project?.id, "id-garden");
   assert.equal(places(told(["shop"]), "macbook", undefined, [], {}).project?.id, "id-shop");
   assert.equal(places(told(["shop"]), "macbook", "garden", [], { project: "id-shop" }).project?.id, "id-shop", "picked by hand");
+});
+
+test("two agents in the same files are said while the thread before is at work there, and nowhere else", () => {
+  const beside = { thread: "a", project: "shop", worktree: "", agent: "claude", model: "opus", effort: "high" };
+  const [shop, garden] = told(["shop", "garden"]).machines[0]!.projects;
+  const rows = (state: Row["state"]) => [row("claude", 1, { thread: "a", state })];
+  const says = (where: string | undefined, its = beside, project = shop!, state: Row["state"] = "working") => bothIn(its, { project, ...(where !== undefined && { where }) }, rows(state));
+  assert.equal(says(""), "claude is working in shop too. Both would change the same files.");
+  assert.equal(says("till", { ...beside, worktree: "till" }), "claude is working in till too. Both would change the same files.");
+  assert.deepEqual([says(undefined), says("till"), says("", beside, garden!), says("", beside, shop!, "idle"), bothIn(undefined, { project: shop!, where: "" }, rows("working"))], Array(5).fill(undefined));
 });
 
 test("the agent is the picked one, else the person's last one there, else one that is installed", () => {
