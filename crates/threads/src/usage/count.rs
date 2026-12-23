@@ -312,13 +312,16 @@ fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64
     let (files, used, own_cost) = sum(&kept(), days, by, now, offset)?;
     let there: HashSet<&str> = files.values().map(|f| f.agent.as_str()).collect();
     let agents = crate::AGENTS.iter().filter_map(|a| {
-        let limits = limits(a);
-        if limits.is_empty() && !there.contains(a) { return None; }
+        let mut limits = limits(a);
+        // (these are only shown: `limits` is what refuses)
+        let asked = super::asked::asked(a);
+        if limits.is_empty() && asked.is_none() && !there.contains(a) { return None; }
         let why = match *a {
             "claude" | "codex" => Why::NotYet,
-            "agy" | "grok" => Why::NotAsked,
+            "agy" | "grok" | "opencode" if asked.is_none() => Why::NotAsked,
             _ => Why::Never,
         };
+        limits.extend(asked.into_iter().flatten());
         Some(Agent { name: a.to_string(), plans: super::plans(a), limits_why: limits.is_empty().then_some(why), limits })
     }).collect();
     let not_counted = ended(&kept()).into_iter().flat_map(|e| e.2).map(|(machine, n)| {

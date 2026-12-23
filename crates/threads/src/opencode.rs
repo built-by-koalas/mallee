@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Conversation, Ctx, Turn, Usage, head_of, home, kept_file, save_cache, tool_turn};
+use super::usage::Limit;
 
 /// What the list says of a session; times are milliseconds since 1970.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -478,6 +479,35 @@ pub fn sub_turns(id: &str) -> Vec<Turn> {
     turns_of(&s)
 }
 
+/// opencode's answers to `opencode api GET /api/experimental/usage/limits` and `… GET /api/model`, asked at `now` (seconds since
+/// 1970): the limits of its Go plan, and how many tokens each model it has loaded holds, by "maker/model" as in `Usage`. The
+/// first asks opencode's own server with the person's sign-in: only on their key press. Without Go, or not signed in, no limits;
+/// what can't be read is left out. Null for an answer that didn't come.
+// ponytail: a workspace's monthly budgets in dollars are passed over; they hold for some models or people only
+pub fn told(limits: &Value, models: &Value, now: i64) -> (Vec<Limit>, Vec<(String, u64)>) {
+    let go = &limits["data"]["go"];
+    let limits = [("rolling", "5 hours"), ("weekly", "week"), ("monthly", "month")].into_iter().filter_map(|(key, name)| {
+        let of = &go[key];
+        Some(Limit {
+            name: name.into(),
+            used_percent: Some(of["percent"].as_f64().filter(|p| (0.0..=100.0).contains(p))?),
+            // (to the whole second after it: before, it isn't over)
+            resets_at: Some(of["resetsAt"].as_f64().filter(|at| *at > 0.0).map(|at| (at / 1000.0).ceil() as i64)?),
+            reached: of["limited"].as_bool()?,
+            // opencode goes on with every other maker's models
+            models: vec!["opencode-go/".into()],
+            account: String::new(),
+            from: "opencode's own answer",
+            as_of: now,
+        })
+    }).collect();
+    let sizes = models["data"].as_array().into_iter().flatten().filter_map(|m| {
+        let size = m["limit"]["context"].as_u64().filter(|n| *n > 0)?;
+        Some((format!("{}/{}", m["providerID"].as_str()?, m["id"].as_str()?), size))
+    }).collect();
+    (limits, sizes)
+}
+
 pub fn resume(c: &Conversation) -> Vec<String> {
     vec!["opencode".into(), "--session".into(), c.id.clone()]
 }
@@ -591,6 +621,30 @@ mod tests {
         let ids = |s: &[(i64, Usage)]| s.iter().map(|(_, u)| u.message.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&first), ids(&session("b")));
         assert_ne!(first[0].1.message, first[1].1.message);
+    }
+
+    #[test]
+    fn its_answers_tell_the_go_plans_limits_and_each_models_size() {
+        const NOW: i64 = 1_796_000_000;
+        let place = json!({"directory": "/w/shop", "project": {"id": "p", "directory": "/w/shop", "canonical": "/w/shop"}});
+        let of = |percent: f64, limited: bool, seconds: i64| json!({"percent": percent, "limited": limited, "resetsAt": (NOW + seconds) * 1000 - 1});
+        let answer = |data: Value| json!({"location": place, "data": data});
+        let go = |rolling: Value| answer(json!({"workspace": {"id": "wrk_shop", "usageURL": "https://example.com"}, "budgets": [], "go": {"rolling": rolling, "weekly": of(18.5, false, 90), "monthly": of(100.0, true, 900)}}));
+        let model = |maker: &str, id: &str, size: i64| json!({"id": id, "modelID": format!("{id}-as-sent"), "providerID": maker, "name": id, "limit": {"context": size, "output": 9}});
+        let models = answer(json!([model("opencode-go", "sol", 400_000), model("openai", "sol", 272_000), model("local", "unsaid", 0), {"id": "half"}]));
+
+        let (limits, sizes) = told(&go(of(42.0, false, 60)), &models, NOW);
+        assert_eq!(limits.iter().map(|l| (l.name.as_str(), l.used_percent, l.resets_at, l.reached, l.as_of)).collect::<Vec<_>>(),
+            [("5 hours", Some(42.0), Some(NOW + 60), false, NOW), ("week", Some(18.5), Some(NOW + 90), false, NOW), ("month", Some(100.0), Some(NOW + 900), true, NOW)]);
+        assert!(limits.iter().all(|l| l.models == ["opencode-go/"]), "never one of all its makers");
+        assert_eq!(sizes, [("opencode-go/sol".to_string(), 400_000), ("openai/sol".to_string(), 272_000)]);
+        // one window that can't be read takes no other with it
+        assert_eq!(told(&go(json!({"percent": "42"})), &models, NOW).0.len(), 2);
+        // not signed in; signed in without Go; no answer: nothing known, and the sizes all the same
+        for none in [answer(Value::Null), answer(json!({"workspace": {"id": "wrk_shop"}, "budgets": []})), Value::Null] {
+            assert_eq!(told(&none, &models, NOW), (vec![], sizes.clone()), "{none}");
+        }
+        assert_eq!(told(&go(of(42.0, false, 60)), &Value::Null, NOW), (limits, vec![]));
     }
 
     #[test]
