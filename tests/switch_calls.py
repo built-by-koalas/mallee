@@ -25,7 +25,7 @@ from playwright.sync_api import Browser
 from phone_home import mux
 import phone_home
 from switch_ends import named
-from switch_terminal import ASKS_OPENCODE, RESTARTED, SWITCHED, changed, feet, got, launched, panes, put_in, rests, screen, sends, shows_mode, typed, whole, writes
+from switch_terminal import ASKS_OPENCODE, RESTARTED, SWITCHED, boxed, changed, feet, got, launched, panes, put_in, rests, screen, sends, shows_mode, typed, whole, writes
 import tui_terminal
 from tui_terminal import Terminal, ends_cleanly
 from web_harness import Mallee, main, until
@@ -483,6 +483,12 @@ def tells_all(play: Play) -> Play:
     return played
 
 
+def terminals_own(model: str, feet: list[str]) -> list[str]:
+    """What the terminal says of its own /model: that it goes, or no. ("agy was switched to ... in the browser" comes by itself, also where
+    its Enter was lost)"""
+    return [one for one in feet if f"Switching agy to {model}" in one or re.search(r"[Nn]ot switched|is being switched|Another switch", one)]
+
+
 def one_went(starts: list[str], chose: dict[str, str], answers: dict[str, Json], feet: list[str]) -> str:
     """Of two who chose, each another model: one start, on the model of one of them, and the other one was told no. Who it was."""
     assert len(starts) == 1, f"{len(starts)} switches went through: {starts}"
@@ -490,7 +496,7 @@ def one_went(starts: list[str], chose: dict[str, str], answers: dict[str, Json],
     assert winner, f"what was started nobody chose: {starts}, {chose}"
     for who in chose:
         if who == "terminal":
-            if who != winner: assert any("witch" in one for one in feet), f"{winner} won, and the terminal never said no: {feet}"
+            assert terminals_own(chose[who], feet), f"{winner} won, and the terminal said nothing of its own switch, so its Enter may be lost: {feet}"
         elif who == winner: assert "result" in answers[who], f"{who}'s went through, and it was told {answers[who]}"
         else: refused_now(answers[who])
     return winner
@@ -533,8 +539,12 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
             assert len(alive(m, cid)) == 1, f"round {n}: alive {alive(m, cid)}"
             try: won.append(one_went([row[2] for row in launched(m)[before:]], chose, answers, said))
             except AssertionError as e: raise AssertionError(f"round {n}: {e}; chose {chose}, answers {answers}, the terminal said {said}") from None
-            if second == "terminal": t.keys("C-u")   # (what was refused can stand in its box still)
-    print(f"      won: {won}", flush=True)
+            if second == "terminal":
+                t.keys("C-u")   # (what was refused can stand in its box still)
+        first, rounds = len(launched(m)) - len(won), len(won)
+        time.sleep(10)   # (and none comes late, after the last round)
+        assert len(launched(m)) == first + rounds and first == 1 and len(alive(m, cid)) == 1, f"a late start: {launched(m)}, alive {alive(m, cid)}"
+    print(f"      won: {({who: won.count(who) for who in sorted(set(won))})}", flush=True)
 
 
 def file_is_private(browser: Browser, m: Mallee) -> None:
@@ -938,8 +948,54 @@ def one_ends_itself(browser: Browser, m: Mallee, which: str) -> None:
         w.open(thread)
         shown_two(w, old, new)
         mux(m.home, "kill-pane", "-t", gone)
-        if which == "old": w.open(thread)   # (the page was with that one)
+        if which == "old":   # (the page was with that one; how long opening it is refused: quick_ended)
+            until("it can't be opened any more", lambda: "result" in w.ask("open", {"thread": thread}), 10)
         only_one(m, w, thread, stays, 1)
+
+
+@tells_all
+def quick(browser: Browser, m: Mallee, when: str) -> None:
+    """A person who doesn't wait: right after a thread was opened, after a switch, after one of two agents ended, words or a switch go at
+    once with the state told last, and again until they are taken. Each no is a sure one, says why, and nothing of it is typed or started;
+    within 10 s it goes, once. What the person is told is printed, with the time and what the page had then."""
+    if when == "ended": old, new, thread = two_have_it(m)
+    else:
+        t, old, thread = begins(m, "agy")
+        ends_terminal(m, t)
+    cid, words, seen = thread.split(":", 1)[1], "And the fence, quick", []
+    with tab(m) as w:
+        w.open(thread)
+        if when == "ended":
+            shown_two(w, old, new)
+            mux(m.home, "kill-pane", "-t", old)
+            since = time.monotonic()
+            while "result" not in (said := w.ask("open", {"thread": thread})):
+                print(f"      opened again after {time.monotonic() - since:.2f} s: {said}", flush=True)
+                refused_now(said)
+                assert time.monotonic() - since < 10, f"can't be opened after 10 s: {said}"
+                time.sleep(.1)
+            print(f"      opened after {time.monotonic() - since:.2f} s", flush=True)
+        if when == "switched":
+            state = settled(w)
+            assert "result" in w.ask(SWITCH, {"thread": thread, "target": state["target"], **to_switch(runs(state), chosen("agy", "shop-one"))})
+            until("it was never switched", lambda: len(launched(m)) == 2 and len(alive(m, cid)) == 1, 40)
+        begun, starts, since = len(launched(m)), len(launched(m)), time.monotonic()
+        while True:
+            state = w.told("state")
+            if when == "opened_switch": said = w.ask(SWITCH, {"thread": thread, "target": state.get("target"), **to_switch(runs(state), chosen("agy", "shop-two"))})
+            else: said = w.ask("say", {"thread": thread, "target": state.get("target"), "text": words, "draft": "", "n": len(seen) + 1})
+            now = w.told("state")
+            seen.append((round(time.monotonic() - since, 2), said.get("code"), said.get("error", "taken")))
+            print(f"      {seen[-1]}\n        asked with {state.get('target')} {runs(state)}\n        told since {now.get('target')} {runs(now)}", flush=True)
+            if "result" in said: break
+            refused_now(said)
+            assert len(launched(m)) == starts and words not in json.dumps(got(m, "agy")), f"refused, and done all the same: {said}"
+            assert time.monotonic() - since < 10, f"still refused after 10 s: {seen}"
+            time.sleep(.1)
+        if when == "opened_switch": went(m, w, thread, "shop-two", begun)
+        else:
+            until("words don't reach it", lambda: words in json.dumps(got(m, "agy")), 20)
+            told_once(m, words)
 
 
 @tells_all
@@ -973,12 +1029,18 @@ def helper_kept(browser: Browser, m: Mallee, stays: str) -> None:
     def listed() -> dict[str, str]:
         said = subprocess.run([tui_terminal.BIN, "sub", "list", "--all", "--json"], cwd=m.repo, env=m.env, text=True, stdout=subprocess.PIPE, check=True).stdout
         return {row["id"]: label(m, "%" + row["id"][1:], "parent") for row in json.loads(said)}
-    # (one that was coming up as its mallee ended counts as starting for half a minute, and is found after it)
-    until(f"not both are the lead's: {listed()}", lambda: [listed().get("s" + pane[1:]) for pane in (old, new)] == [lead, lead], 45)
     thread, one = f"agy:{cid}", {"old": old, "new": new}[stays]
     with tab(m) as w:
+        # one that was coming up as its mallee ended counts as starting for half a minute. Meanwhile the thread says that it is being
+        # switched, though nobody does it any more, and takes no message
         w.lists(thread)
         w.open(thread)
+        state = w.told("state", lambda e: (e.get("switch") or {}).get("at") == "going" and not e.get(CUT))
+        said = w.ask("say", {"thread": thread, "target": state["target"], "text": "Mow the lawn", "draft": "", "n": 1})
+        assert said.get("code") == "busy", f"in the half minute: {said}, {state['switch']}"
+        print(f"      in the half minute: {state['switch']}, a message: {said}", flush=True)
+        until(f"not both are the lead's: {listed()}", lambda: [listed().get("s" + pane[1:]) for pane in (old, new)] == [lead, lead], 45)
+        assert "Mow the lawn" not in json.dumps(got(m, "agy")), f"refused, and typed all the same: {got(m, 'agy')}"
         said = w.ask(KEEP, keeps(thread, shown_two(w, old, new), one))
         assert "result" in said, said
         until("the other one was never closed", lambda: alive(m, cid) == [one])
@@ -1086,5 +1148,6 @@ if __name__ == "__main__":
     main(once({play.__name__: with_mallee(play) for play in alone} | failed
               | each(still_asks, *RESTARTED) | each(ended_in_the_middle, "going", "begun", "closing", "replaced")
               | each(races, *range(PARTS)) | each(closed_at_any_moment, *range(PARTS)) | each(no_second_agent, "restart", "hand_over")
+              | each(quick, "opened", "opened_switch", "switched", "ended")
               | each(first_words, *(f"{agent}_{old}" for agent in ("claude", "codex") for old in ("rests", "ended")))
               | {name: scene for play in (person_chooses, one_ends_itself, helper_kept, stops_while_held) for name, scene in each(play, "old", "new").items()}))
