@@ -1137,8 +1137,7 @@ fn up(p: &mux::Pane) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(100));
         let screen = mux::capture(&p.id);
         if !mux::alive(&p.id) {
-            let last = screen.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("");
-            return Err(format!("{} could not be started on {}. Nothing was sent. {last}", p.agent, p.machine));
+            return Err(format!("{} could not be started on {}. Nothing was sent. {}", p.agent, p.machine, mux::last_said(&p.id)));
         }
         same = if screen == seen { same + 1 } else { 0 };
         seen = screen;
@@ -2208,8 +2207,7 @@ fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
 fn phase(p: &mux::Pane) -> (Phase, String) {
     if !mux::alive(&p.id) {
         let screen = mux::capture(&p.id);
-        let last = screen.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string();
-        return (Phase::Ended(last), screen);
+        return (Phase::Ended(mux::last_said(&p.id)), screen);
     }
     // headless: what it asks is a request in its stream, not on a screen
     let stream = tag(&p.id, "stream");

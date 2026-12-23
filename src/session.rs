@@ -1056,9 +1056,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
             if mux::pid(&t.pane) == Some(*pid) { label_watched(&t.pane, &t.agent, *pid); }
             let _ = tx.send(over("The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
-            let said = mux::capture(&t.pane);
-            let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string();
-            let _ = tx.send(over(last));
+            let _ = tx.send(over(mux::last_said(&t.pane)));
         } else if !t.pane.is_empty() {
             // (tmux not answering is no news)
             if let Ok(now) = crate::switching::read(&t.pane) {
@@ -1461,10 +1459,9 @@ pub(crate) fn codex_locked(screen: &str) -> bool {
 
 pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
     if mux::alive(pane) { return Ok(()); }
-    let said = mux::capture(pane);
-    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("it gave no reason");
+    let last = mux::last_said(pane);
     mux::close(pane);
-    Err(format!("{agent} ended as it started: {last}"))
+    Err(format!("{agent} ended as it started: {}", if last.is_empty() { "it gave no reason" } else { &last }))
 }
 
 /// Waits until a just-started agent takes what is typed: its prompt drawn (the mode it shows under it,
@@ -1636,10 +1633,11 @@ pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str) {
 }
 
 /// The switch typed into an agent that takes it so, looked at under its input lock right before. For a thread of its own.
-pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, same_model: bool, by: Option<&crate::switching::Held>) -> Result<(), NotSwitched> {
-    let mut lines = agents::typed_switch(&t.agent, model, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
+/// Of model and effort only what isn't as it `was` is typed; the pane says both.
+pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &str), by: Option<&crate::switching::Held>) -> Result<(), NotSwitched> {
+    let mut lines = agents::typed_switch(&t.agent, model, if effort == was.1 { "" } else { effort }).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
     // (the effort alone)
-    if same_model && lines.len() > 1 { lines.remove(0); }
+    if model == was.0 && lines.len() > 1 { lines.remove(0); }
     mux::wait_started(&t.pane, || false).map_err(NotSwitched::Busy)?;
     // (an effort named right after a model waits for that one)
     let _input = mux::queued_input(&t.pane).map_err(NotSwitched::Failed)?;
@@ -3892,7 +3890,7 @@ impl Session {
             self.model_next = Some((t.epoch, model.clone()));
             self.model_chosen = now();
             thread::spawn(move || {
-                let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or(""), false, None) {
+                let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or(""), ("", ""), None) {
                     Ok(()) => Msg::Switched(t.epoch, model, effort),
                     Err(why) => Msg::NotSwitched(t.epoch, t.agent.clone(), model, why),
                 });

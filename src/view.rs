@@ -3292,7 +3292,7 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     let outer = Rect::new(left, top, (w + 4).min(frame.area().width.saturating_sub(left)), inner + 2);
     // (a ground of its own: these inks are made for a dark one)
     frame.render_widget(Block::bordered().border_type(BorderType::Rounded).border_style(home_key()).style(HOME_TEXT.bg(SOLID_BACKGROUND)), outer);
-    let esc = format!(" {} ", app.keys.shown("esc"));
+    let esc = format!(" {}", app.keys.hint("esc", ""));
     let len = shown(&esc) as u16;
     if outer.width > len + 6 {
         put(frame, outer.right() - len - 2, top, len, Line::styled(esc, HOME_META));
