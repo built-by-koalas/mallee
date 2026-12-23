@@ -1650,10 +1650,24 @@ esac
             sources.name_begun(&saved);
             let mut rows: Vec<_> = sources.heads(saved.to_vec(), 0).into_iter().map(|h| (h.id, h.pane)).collect();
             rows.sort();
+            // /clear in the first one's own terminal, and another thing asked there: first said, then written
+            std::fs::write(says.join(format!("{}.json", pid(&panes[0]).unwrap())), r#"{"sessionId":"c3"}"#).unwrap();
+            sources.look();
+            sources.name_begun(&saved);
+            let unwritten = tagged(&panes[0], "conv");
+            let after = [saved.to_vec(), vec![Conversation { id: "c3".into(), asked: "c3".into(), ..saved[0].clone() }]].concat();
+            sources.look();
+            sources.name_begun(&after);
+            let mut then: Vec<_> = sources.heads(after, 0).into_iter().map(|h| (h.id, h.pane)).collect();
+            then.sort();
+            let old = can_resume(&saved[0], &all_panes());
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(first, ["c1", ""], "c2 is not written yet");
             let [one, two] = panes;
-            assert_eq!(rows, [("c1".into(), one), ("c2".into(), two)]);
+            assert_eq!(rows, [("c1".into(), one.clone()), ("c2".into(), two.clone())]);
+            assert_eq!(unwritten, "c1", "c3 is not written yet");
+            assert_eq!(then, [("c1".into(), String::new()), ("c2".into(), two), ("c3".into(), one)]);
+            assert!(old.is_ok(), "the thread before is at rest: {old:?}");
         });
     }
 

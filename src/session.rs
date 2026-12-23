@@ -863,7 +863,11 @@ pub fn project_heads(root: &str) -> Vec<ConversationHead> {
 }
 
 fn watch_heads(root: &str, tx: &Sender<Msg>) {
-    watch_histories(|| project_sources(root), |panes, all| tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_ok());
+    watch_histories(|| project_sources(root), |panes, all| {
+        let mut panes = panes.clone();
+        crate::catalog::name_begun(&mut panes, &all);
+        tx.send(Msg::Heads(list_heads(all, panes))).is_ok()
+    });
 }
 
 /// What was seen of the agents' panes, for a thread begun or ended since the histories were read.

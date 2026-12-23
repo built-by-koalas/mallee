@@ -1,7 +1,7 @@
 //! Where every thread on this machine comes from: the projects, their checkouts, the agents' panes and what
 //! finished unread. The desktop app and the phone's home list both make their threads of it.
 use crate::{alone, config_file, mux, readers, session, sub::{self, State}, tmux, types::ConversationHead};
-use std::{collections::HashMap, path::Path};
+use std::{collections::{HashMap, HashSet}, path::Path};
 
 /// Old sub IDs still address panes, but are not names for the UI.
 pub fn work_name(label: &str) -> Option<&str> {
@@ -11,6 +11,30 @@ pub fn work_name(label: &str) -> Option<&str> {
         first.len() > 1 && first.starts_with(['s', '%']) && mux::pane_of(first).starts_with('%');
     let name = if pane { rest } else { label };
     (!name.is_empty()).then_some(name)
+}
+
+/// Labels each agent that mallee began with the thread its own process says it has, where no label says one (begun from a
+/// phone or the desktop and never opened) or an older one (/clear in its own terminal, and nobody watched): that thread would
+/// be listed as if at rest, and nothing written there would reach it. Only once it is written, for then its first message is
+/// in: a label that comes before would look like another agent to whoever sends it.
+pub(crate) fn name_begun(panes: &mut [mux::Pane], conversations: &[readers::Conversation]) {
+    // Asking an agy costs a program: only when a thread that no pane is labelled with is new or was written to since.
+    type Seen = HashMap<(String, u32), HashSet<(String, i64)>>;
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let claimed: HashSet<(String, String)> = panes.iter().filter(|p| p.alive != Some(false)).map(|p| (p.agent.clone(), p.conversation().to_owned())).collect();
+    let free: Vec<_> = conversations.iter().filter(|c| !claimed.contains(&(c.agent.to_owned(), c.id.clone()))).collect();
+    for p in panes.iter_mut().filter(|p| p.managed && p.parent.is_empty() && p.machine.is_empty() && p.terminal.is_none()
+        && p.alive != Some(false) && p.agent_session.is_empty()) {
+        let now: HashSet<_> = free.iter().filter(|c| c.agent == p.agent).map(|c| (c.id.clone(), c.active)).collect();
+        let key = (p.id.clone(), p.pid);
+        if SEEN.lock().unwrap().get_or_insert_default().get(&key).map_or(now.is_empty(), |seen| now.is_subset(seen)) { continue; }
+        let Some(id) = crate::threads::session(&p.pid.to_string(), &p.agent) else { continue };
+        if free.iter().any(|c| c.agent == p.agent && c.id == id) {
+            mux::tag(&p.id, "conv", &id);
+            p.conv = id;
+        }
+        SEEN.lock().unwrap().get_or_insert_default().insert(key, now);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -77,18 +101,8 @@ impl Sources {
         self.states = self.panes.iter().map(|p| (p.id.clone(), if p.factory.is_empty() { sub::state(p) } else { sub::observe(p).0 })).collect();
     }
 
-    /// Labels each agent that mallee began, and that nothing names yet, with the thread its own process says it has: begun from
-    /// a phone or the desktop and never opened, it would be listed twice, and its named row as if at rest. Only once that thread is
-    /// written, for then its first message is in: a label that comes before would look like another agent to whoever sends it.
-    pub fn name_begun(&mut self, conversations: &[readers::Conversation]) {
-        for p in self.panes.iter_mut().filter(|p| p.managed && p.parent.is_empty() && p.machine.is_empty() && p.terminal.is_none()
-            && p.alive != Some(false) && p.conversation().is_empty()) {
-            if let Some(id) = crate::threads::session(&p.pid.to_string(), &p.agent) && conversations.iter().any(|c| c.agent == p.agent && c.id == id) {
-                mux::tag(&p.id, "conv", &id);
-                p.conv = id;
-            }
-        }
-    }
+    /// `name_begun`, of the panes read here.
+    pub fn name_begun(&mut self, conversations: &[readers::Conversation]) { name_begun(&mut self.panes, conversations); }
 
     pub fn heads(&self, conversations: Vec<readers::Conversation>, now: i64) -> Vec<ConversationHead> {
         self.heads_of(session::list_heads, conversations, now)
