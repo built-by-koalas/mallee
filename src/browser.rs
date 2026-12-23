@@ -190,17 +190,17 @@ mod tests {
         alone("browser::tests::a_window_that_stood_still_answers_nothing_until_it_has_looked_again", || {
             use std::time::{Duration, Instant, SystemTime};
             let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
-            let goes_on = |app: &mut App, ms| { app.looked = (ago(ms), SystemTime::now()); app.goes_on(); };
+            let goes_on = |app: &mut App, ms| { app.step = (ago(ms), SystemTime::now()); app.goes_on(); };
             for key in [KeyCode::Enter, KeyCode::Char('1')] {
                 let new = || { let (mut app, tx) = app(); drawn(&mut app, runs("npm test")); app.question.met = false; (app, tx) };
-                // slow, as on a computer at work: the answer goes
+                // slow at every step, as on a computer at work, and longer in all than a standstill: the answer goes
                 let (mut slow, _tx) = new();
-                goes_on(&mut slow, 500);
+                for _ in 0..4 { goes_on(&mut slow, 500); }
                 slow.key(key.into());
                 assert!(slow.question.sending, "{key:?} {:?}", slow.question.error);
                 // the computer slept: its one clock stood, the other didn't
                 let (mut slept, _tx) = new();
-                slept.looked = (Instant::now(), SystemTime::now() - Duration::from_secs(60));
+                slept.step = (Instant::now(), SystemTime::now() - Duration::from_secs(60));
                 slept.goes_on();
                 slept.key(key.into());
                 assert!(!slept.question.sending, "{key:?}");

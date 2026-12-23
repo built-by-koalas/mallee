@@ -487,10 +487,10 @@ pub struct DashRow {
 /// How long after a question answered elsewhere (in the browser, on a phone) is gone a key or a click can still be meant for it.
 const CLOSED: Duration = Duration::from_millis(700);
 
-/// This long or longer from taking in what is new to a key, or to the next time, where a quarter second is usual: this window
-/// stood still (suspended, hung, or the computer slept). What it shows is from before, and another question can stand there by
-/// now, in the same words.
-// ponytail: on a computer so slow that every round takes this long nothing is answered here, only in the agent's own terminal
+/// This long or longer from one step of its loop to the next, where a quarter second is usual: this window stood still
+/// (suspended, hung, or the computer slept). What it shows is from before, and another question can stand there by now, in the
+/// same words. A slow computer is slow at each step, and adds up to more without that.
+// ponytail: where one step alone takes this long each time, nothing is answered here, only in the agent's own terminal
 const STILL: Duration = Duration::from_secs(1);
 /// How long after that its keys can still be meant for the old one, and a new look at the screen may be on its way.
 const AWAKE: Duration = Duration::from_millis(1500);
@@ -1004,8 +1004,8 @@ struct App {
     closed: Option<Instant>,
     /// when this window went on after it had stood still (`STILL`)
     stood: Option<Instant>,
-    /// when it last took in what is new (`look`)
-    looked: (Instant, SystemTime),
+    /// its loop's last step (`clocks`)
+    step: (Instant, SystemTime),
     /// when it went, by whoever's answer
     gone: Option<Instant>,
     /// a number was dropped as it came too soon: the Enter behind it is no choice
@@ -1218,7 +1218,7 @@ impl App {
             address: None,
             closed: None,
             stood: None,
-            looked: look(),
+            step: clocks(),
             gone: None,
             early: false,
             marks: Default::default(),
@@ -3341,10 +3341,9 @@ impl App {
         asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
     }
 
-    /// Looked at before each key and each time it takes in what is new. A choice made before it stood still is made anew; words
-    /// of yours stay.
+    /// At each step of the loop, and before each key. A choice made before it stood still is made anew; words of yours stay.
     fn goes_on(&mut self) {
-        let (at, clock) = self.looked;
+        let (at, clock) = std::mem::replace(&mut self.step, clocks());
         // (a clock set back says nothing)
         if at.elapsed().max(clock.elapsed().unwrap_or_default()) < STILL { return; }
         self.stood = Some(Instant::now());
@@ -8442,7 +8441,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let in_tmux = std::env::var_os("TMUX").is_some(); // tmux would take the title for its window's name
     let in_herdr = mux::through_hc();
     let mut looks = mallee::attention::looks();
-    app.looked = look();
+    app.step = clocks();
     while !app.quit {
         app.gives_way();
         app.pace();
@@ -8492,8 +8491,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         }
         // (also where the last round ended before its keys)
         app.goes_on();
-        app.looked = look();
         app.drain();
+        app.goes_on();
         app.page_tick();
         if pages::factory::turn(app) { app.session.dirty = true; }
         if app.picking {
@@ -8663,6 +8662,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             let size = terminal.size().map_err(|e| e.to_string())?;
             terminal.resize(size.into()).map_err(|e| e.to_string())?;
         }
+        app.goes_on();
         if due { terminal.draw(|f| {
             if let Some(t) = &mut app.tabs.typing { t.cursor = None; }
             view::draw(app, f);
@@ -8691,6 +8691,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
             }
         }).map_err(|e| e.to_string())?; }
+        app.goes_on();
         if let Some(text) = copy && let Some(sel) = &mut app.selection {
             if !text.is_empty() {
                 app.session.note = match nav::copy(&text) {
@@ -8922,7 +8923,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
 
 
 /// Now, by the clock that stops while the computer sleeps, and by the one that doesn't.
-fn look() -> (Instant, SystemTime) { (Instant::now(), SystemTime::now()) }
+fn clocks() -> (Instant, SystemTime) { (Instant::now(), SystemTime::now()) }
 
 /// Whether a sent draft has its turn among these. One with no time is it only where it is known to have come `since`:
 /// with a higher number than that. Else it can't be known, and you choose.
