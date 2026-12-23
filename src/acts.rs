@@ -130,7 +130,7 @@ pub(crate) fn why_no_report(pane: &str) -> Option<String> {
 pub(crate) fn may_report(p: &mux::Pane) -> Result<(), String> { why_no_report(&p.id).map_or_else(|| at_rest(p), Err) }
 
 /// Whether the time has come that it named, counted from the turn that was refused: "4:59 PM" said at 2 PM is today's,
-/// whenever that is looked at. One that names no time is over once a person sends something.
+/// whenever that is looked at. Where the words name none, its file does; else it is over once a person sends something.
 // ponytail: typed straight into its window and refused in the very same words, it counts from the refusal before
 fn limit_over(pane: &str, words: &str) -> bool {
     let now = crate::session::now();
@@ -143,7 +143,8 @@ fn limit_over(pane: &str, words: &str) -> bool {
     if kept != seen { mux::tag(pane, "limit_seen", &seen); }
     // (how far this machine is from UTC, which std doesn't say)
     let zone = std::process::Command::new("date").arg("+%z").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    resets(words, &zone, from).is_some_and(|at| now >= at)
+    // ("resets Mon 3pm", or no time at all: its file has it to the second)
+    resets(words, &zone, from).or_else(|| crate::readers::usage::refused_until(&mux::tagged(pane, "agent"), &mux::tagged(pane, "conv")).map(|at| at + 60)).is_some_and(|at| now >= at)
 }
 
 /// When a limit is over by its agent's words ("try again at Dec 26th, 2026 4:59 PM", "resets 4:59pm", "resets Dec 26 at

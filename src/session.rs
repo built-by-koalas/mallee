@@ -88,6 +88,8 @@ pub enum Msg {
     Turns(u64, Vec<Turn>),
     /// the name the agent gave the conversation followed under this epoch
     Named(u64, String),
+    /// a turn of the conversation followed under this epoch was refused just now at its agent's limit, as its file says
+    Refused(u64),
     /// a part of a long transcript before what is read of it (none at first), and where it begins
     Earlier(u64, Vec<Turn>, Option<u64>),
     /// words looked for in the part of a long transcript not read yet: whether they are there (read
@@ -1263,12 +1265,15 @@ fn follow(epoch: u64, conv: Conversation, mut earlier_of: Option<(String, String
             readers::Follower::new(conv)
         };
         let mut first = true;
-        let mut named = String::new();
+        let (mut named, mut refused) = (String::new(), None);
         while !stopped.load(Ordering::Relaxed) {
             if first {
                 trace("reading");
             }
             let fresh = follower.changes();
+            // (not what stood there when it was opened: that can be long over, and a new turn just begun)
+            let was = refused.replace(follower.refused());
+            if follower.refused() && was == Some(false) && tx.send(Msg::Refused(epoch)).is_err() { return; }
             if follower.title() != named {
                 named = follower.title().to_string();
                 if tx.send(Msg::Named(epoch, named.clone())).is_err() {
@@ -2539,6 +2544,12 @@ impl Session {
                 }
             }
             Msg::Named(e, name) if e == epoch => self.named = name,
+            // said on its pane, as claude's hook does: codex's says nothing, and its screen can be in other words
+            Msg::Refused(e) if e == epoch && self.hook == "busy" => {
+                if !self.home() { mux::tag(&self.pane(), "state", "failed"); }
+                self.hook = "failed".into();
+                self.settle();
+            }
             Msg::Earlier(e, turns, from) if e == epoch => {
                 trace(&format!("read {} turns before, more: {}", turns.len(), from.is_some()));
                 let below = turns.first().map(|t| t.n).or(self.unread.map(|u| u.1)).unwrap_or(readers::FROM_END + 1);
@@ -4009,6 +4020,19 @@ mod tests {
         assert_eq!(s.named, "");
         s.take(Msg::Named(e, "Mallee issue #11".into()));
         assert_eq!(s.named, "Mallee issue #11");
+    }
+
+    #[test]
+    fn a_turn_its_file_says_was_refused_at_a_limit_is_not_at_work() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "codex".into(), Default::default(), tx, rx);
+        let e = s.target().epoch;
+        s.take(Msg::Pane(e, "busy".into(), String::new()));
+        assert!(s.busy);
+        s.take(Msg::Refused(e + 1));
+        assert!(s.busy, "another conversation's");
+        s.take(Msg::Refused(e));
+        assert_eq!((s.busy, s.hook.as_str()), (false, "failed"));
     }
 
     #[test]
