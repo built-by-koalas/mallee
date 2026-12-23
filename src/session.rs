@@ -2055,6 +2055,7 @@ impl Session {
             return Ok(());
         }
         let _input = mux::input(&target.pane).map_err(Busy)?;
+        crate::switching::may_type(&target.pane).map_err(Busy)?;
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
         if waited {

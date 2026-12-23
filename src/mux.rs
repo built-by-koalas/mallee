@@ -854,6 +854,7 @@ pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
 pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     let _input = input_lock(pane, agent)?;
+    crate::switching::may_type(pane)?;
     let asked = try_asked(pane)?;
     let screen = tmux::screen(pane, agent);
     if !takes_words(Some(owner.current(&try_all_panes()?)?), agent, &screen) { return Err(format!("{NO_PROMPT} Nothing was sent.")); }
@@ -869,6 +870,7 @@ pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
 fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
+    crate::switching::may_type(pane)?;
     let asked = asked(pane);
     // refused, and whether that is only that tmux didn't answer, or its list came without the pane: no word on the agent
     let seen = || -> Result<(), (bool, String)> {
@@ -1000,6 +1002,7 @@ const HC_ASKS: &str = "The agent may still ask for something, and hc presses Ent
 fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str) -> Result<(), String> {
     let mux = under();
     can_look(mux)?;
+    crate::switching::may_type(pane)?;
     let asked = asked(pane);
     let ready = || {
         let panes = all_panes();
@@ -1766,6 +1769,55 @@ esac
             assert_eq!(other, Err("Not switched: The agent is at work.".into()));
             assert_eq!(behind, Ok(()));
             assert_eq!(in_front, Err(format!("Not switched: {}", tmux::OWN_SCREEN)));
+        });
+    }
+
+    /// What waited stays behind a switch; a person's own words go till it is carried out; and what can't be read lets nothing by.
+    #[test]
+    fn nothing_goes_past_a_switch_that_waits() {
+        use crate::switching::{self, At, Switch, Why};
+        apart("nothing_goes_past_a_switch_that_waits", || {
+            let there = resting("own", "");
+            let pane = there.id.as_str();
+            let now = pid(pane).unwrap();
+            let put = |at, pid, why| {
+                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), at, why };
+                switching::write(pane, Some(&s)).unwrap();
+                (switching::read(pane) == Ok(Some(s))).to_string()
+            };
+            let browser = |waited: bool| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut s = crate::session::Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+                *s.target.lock().unwrap() = crate::session::Target {
+                    pane: pane.into(), agent: "claude".into(), conversation: "t1".into(), observing: Some((now, "t1".into())), ..Default::default()
+                };
+                s.phone_prompt("WORDS", false, waited).err().map(|e| e.reply(serde_json::Value::Null)["code"].as_str().unwrap_or("none").to_owned())
+            };
+            let why = |said: Result<(), String>| said.err().unwrap_or_default();
+            let all = || [crate::acts::may_go, crate::acts::may_go_unseen, crate::acts::may_report].map(|may| why(may(&there)));
+            let waits = (put(At::Waits, now, Some(Why::Draft)), all(), why(switching::may_type(pane)), browser(true));
+            let going = (put(At::Going, now, None), all(), why(say(pane, "claude", "WORDS")), why(send_typed(&there, "WORDS").map(|_| ())), browser(true), browser(false));
+            let failed = (put(At::Failed, now, Some(Why::NotStarted)), all(), why(switching::may_type(pane)), browser(true));
+            crate::acts::goes_on(pane);
+            let after = (switching::read(pane), all());
+            // chosen for the agent that ran there before
+            let other = (put(At::Going, now + 1, None), switching::read(pane), all());
+            // from a later mallee
+            tag(pane, "switch", r#"{"id":"s1","at":"paused"}"#);
+            let unread = (all(), why(say(pane, "claude", "WORDS")));
+            let words = typed("own");
+            let _ = tmux::run(&["kill-server"]);
+            let three = |s: &str| [(); 3].map(|()| s.to_string());
+            let some = |s: &str| Some(s.to_string());
+            assert_eq!(waits, ("true".into(), three(switching::FIRST), String::new(), some("busy")));
+            assert_eq!(going, ("true".into(), three(switching::GOING), switching::GOING.into(), switching::GOING.into(), some("busy"), some("busy")));
+            let held = "The switch to opus $5 didn't happen, it couldn't be started with it: it waits until you send something.";
+            assert_eq!(failed, ("true".into(), three(held), String::new(), some("held")));
+            assert_eq!(after, (Ok(None), three("")));
+            assert_eq!(other, ("false".into(), Ok(None), three("")));
+            assert_eq!(unread.0, [(); 3].map(|()| unread.1.clone()));
+            assert!(unread.1.contains("can't read"), "{}", unread.1);
+            assert_eq!(words, "");
         });
     }
 

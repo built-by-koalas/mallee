@@ -1,7 +1,7 @@
 //! What was last done to an agent, on its pane, where every mallee that types there sees it: the terminal and the browser
 //! follow one thread at once, and an agent takes a moment to show what was typed. All of this is looked at and written with
 //! the pane's input lock held, but for `hold`.
-use crate::{mux, sub};
+use crate::{mux, sub, switching};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -67,13 +67,14 @@ fn stopped(pane: &str) -> bool {
 pub(crate) fn carry_hold(old: &str, new: &str) { if stopped(old) { hold(new); } }
 
 /// Why nothing goes by itself to an agent.
-enum Hold { Stopped, Limit(String), Failed }
+enum Hold { Stopped, Limit(String), Failed, Switch(switching::Switch) }
 
 /// A person stopped it, it is at its limit, or its last turn failed otherwise: the next message would fail too and be
 /// spent. The limit by its screen, for a codex whose hooks aren't trusted says it nowhere else.
 fn hold_of(pane: &str) -> Option<Hold> {
     if pane.is_empty() { return None; }
     if stopped(pane) { return Some(Hold::Stopped); }
+    if let Some(s) = switching::failed(pane) { return Some(Hold::Switch(s)); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
     failed.then_some(Hold::Failed)
@@ -85,16 +86,21 @@ pub fn why_held(pane: &str) -> Option<String> {
         Hold::Stopped => HELD.into(),
         Hold::Limit(words) => format!("At its limit: {WAITS} {words}"),
         Hold::Failed => format!("Its last turn failed: {WAITS}"),
+        Hold::Switch(s) => format!("The switch to {} didn't happen{}: {WAITS}", s.model, s.why.map(|w| format!(", {}", w.said())).unwrap_or_default()),
     })
 }
 
 pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 
 /// A person's message was sent, not only tried.
-pub fn goes_on(pane: &str) { if !pane.is_empty() { mux::untag(pane, "held"); } }
+pub fn goes_on(pane: &str) {
+    if pane.is_empty() { return; }
+    mux::untag(pane, "held");
+    switching::seen(pane);
+}
 
 /// Refused for what passes by itself soon.
-pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
+pub fn passes(why: &str) -> bool { [BUSY, JUST, switching::FIRST, switching::GOING].iter().any(|w| why.contains(w)) }
 
 /// At work by its hook or by its screen. `p` as it was listed just now.
 pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
@@ -126,11 +132,12 @@ pub(crate) fn why_no_report(pane: &str) -> Option<String> {
     match hold_of(pane)? {
         Hold::Stopped => Some(HELD.into()),
         Hold::Limit(words) if !limit_over(pane, &words) => Some(format!("At its limit. {words}")),
+        Hold::Switch(_) => why_held(pane),
         _ => None,
     }
 }
 
-pub(crate) fn may_report(p: &mux::Pane) -> Result<(), String> { why_no_report(&p.id).map_or_else(|| at_rest(p), Err) }
+pub(crate) fn may_report(p: &mux::Pane) -> Result<(), String> { why_no_report(&p.id).map_or_else(|| switching::may_go(&p.id).and_then(|()| at_rest(p)), Err) }
 
 /// Whether the time has come that it named, counted from the turn that was refused: "4:59 PM" said at 2 PM is today's,
 /// whenever that is looked at. One that names no time is over once a person sends something.
@@ -189,10 +196,10 @@ fn resets(words: &str, zone: &str, from: i64) -> Option<i64> {
 }
 
 /// For what goes by itself in the thread in front: a message that waited.
-pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| at_rest(p), Err) }
+pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| switching::may_go(&p.id).and_then(|()| at_rest(p)), Err) }
 
 /// For what goes by itself to any other: nobody here saw a turn end, one's own neither.
-pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| rests(p, true), Err) }
+pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| switching::may_go(&p.id).and_then(|()| rests(p, true)), Err) }
 
 #[derive(Debug, PartialEq)]
 enum Stop { Now, Look, Already, Still, Another, Ended }
