@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import os
 import random
+import subprocess
 import re
 import threading
 import time
@@ -64,7 +65,9 @@ def same_again(browser: Browser, m: Mallee, agent: str, still: float) -> None:
         time.sleep(.2)
     print(f"      stood still {stood:.1f} s, the second question there after {ready:.1f} s; keys {[key for _, key in keys(m)]}; {'refused, and says so' if STOOD in said else said[:3]}", flush=True)
     assert len(keys(m)) == 1, f"the answer to the first question went into the second: {keys(m)}"
-    assert STOOD in said, f"not said why nothing was sent: {said}"
+    # (tmux 3.8 tells mallee that another question came, and it says that instead; 3.4 doesn't, and only the standstill is known)
+    newer = "3.8" in subprocess.run(["tmux", "-V"], text=True, stdout=subprocess.PIPE, check=True).stdout
+    assert STOOD in said or newer and "The question changed. Choose again." in said, f"not said why nothing was sent: {said}"
     t.expect("asks you")
     t.keys("1")
     time.sleep(1)
