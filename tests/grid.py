@@ -288,6 +288,13 @@ def check(shot: Shot) -> None:
             says = [y for y in range(shot.rows) if re.search(r"more lines? · .+ shows all|lines shown · ", shot.words(y, left, end))]
             shot.want(len(says) == 1, "a cut question doesn't say so once", last)
             if says: shot.want(all(re.search(rf"\b{n}  (Yes|No)", shot.words(says[0] + n, left, end)) for n in (1, 2, 3)), "its choices not right under that", says[0])
+    elif name.startswith("panel"):    # its frame in line with the text; under it the person's words, with no Send, for the keys are the panel's
+        shot.main(left, cols)
+        last = shot.rows - 1
+        shot.want(shot.first(last, left, cols) == left + MARGIN and not shot.words(last - 1, left, cols).strip(), "the status line not at the margin, one blank row over it", last)
+        end = next(y for y in range(last, RULE, -1) if "╰" in shot.words(y, left, cols))
+        shot.want(shot.first(end, left, cols) == left + MARGIN and shot.grid[end][cols - MARGIN - 1] == "╯", "the panel's frame not in line with the text", end)
+        shot.want(shot.grid[end + 1][left + MARGIN] == "❯", "the person's words not right under the panel, in line with the text", end + 1)
     elif name.startswith("sidebar") and cols < 140 and rules: shot.under(left, rules[-1])
     elif not (name.startswith("sidebar") and cols >= 140): shot.main(left, cols); shot.foot(left, cols)
     else:       # the agents beside the thread, where it has some
