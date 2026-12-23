@@ -4,6 +4,7 @@
 //! told something. `wait` says when its turn has ended, what it asks, and what it said, from its
 //! hooks, its screen and its transcript, as mallee itself reads them.
 
+pub(crate) mod close;
 pub(crate) mod names;
 
 use crate::halt::Who;
@@ -45,7 +46,9 @@ mallee sub board [add <task…> | give <n> <name> | take [n] | done <n> [result�
 mallee sub pass <from> <to> [note…]        hand one sub's last reply to another
 mallee sub read <name>                     what it last said and what it does now
 mallee sub screen <name>                   its own screen as it is now
-mallee sub stop <name>                     end a sub and release the name";
+mallee sub stop <name>                     end a sub and release the name
+mallee sub close <name>                    end a helper at rest and keep it, worktree and all
+mallee sub resume [<name>]                 take a closed one up again; without a name, list them";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (cmd, rest) = args.split_first().ok_or(HELP)?;
@@ -170,6 +173,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 println!("{:<16}  {kind:<12}  {:<9}  {task}{under}{at}{folder}", p.name, said_phase(&phase(&p).0));
             }
             Ok(())
+        }
+        "close" => {
+            let p = sub(rest.first().ok_or(HELP)?)?;
+            let root = if mux::panes(&root).iter().any(|q| q.id == p.id) { root } else { folder_of(&p) };
+            println!("{}", close::close(&root, &p)?);
+            Ok(())
+        }
+        "resume" => {
+            let asker = if crate::halt::by_agent() {
+                let own = me();
+                Some(mux::try_all_panes()?.iter().find(|p| p.id == own).map(|p| crate::koala::Target::of(p).conv).unwrap_or_default())
+            } else { None };
+            close::resume(rest.first().map(String::as_str), asker.as_deref()).map(|said| println!("{said}"))
         }
         "stop" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
