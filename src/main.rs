@@ -697,7 +697,7 @@ struct Question {
     paused: Option<compose::Composer>,
     /// the numbers just typed, that chose an option: typed on at once they begin words of your own ("10 minutes")
     digits: String,
-    /// the last of them is the number of those words themselves
+    /// they are only the number of those words themselves
     own_digit: bool,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
@@ -770,9 +770,8 @@ impl Question {
         let field = self.words.get_or_insert_with(|| self.paused.take().unwrap_or_default());
         self.error = None;
         let digits = std::mem::take(&mut self.digits);
-        // (the number that only chose these words is none of them, but "30 minutes" and "13 minutes" are)
-        let number = text.starts_with(|c: char| c.is_ascii_digit() || c == ' ' && digits.len() > 1);
-        if !text.is_empty() && (!self.own_digit || number) { field.insert(&digits); }
+        // (the number that chose these words is none of them where it stands alone: not in "30 minutes" or "13 beds")
+        if !text.is_empty() && (!self.own_digit || text.starts_with(|c: char| c.is_ascii_digit())) { field.insert(&digits); }
         field.insert(text);
         self.refused = false;
     }
@@ -3578,8 +3577,8 @@ impl App {
                     if own && !multi {
                         self.question.pick = Some(n as usize - 1);
                         digits.push(c);
+                        self.question.own_digit = self.session.own_key().as_ref() == Some(&digits);
                         self.question.digits = digits;
-                        self.question.own_digit = self.session.own_key() == Some(n.to_string());
                     } else { self.answer(n.into()); }
                 }
                 else if own {

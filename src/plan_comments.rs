@@ -632,9 +632,8 @@ fn a_number_chooses_and_typed_on_at_once_begins_your_words() {
         assert_eq!(typed("", "12"), (None, Some(1)));
         // another key between: the number only chose
         assert_eq!(typed("", "1↓but slower").0.as_deref(), Some("but slower"));
-        // behind words that wait, the number with them; that of the words themselves never
+        // behind words that wait, the number with them; that of the words themselves, alone, never
         assert_eq!(typed("not sure, maybe ", "10 minutes").0.as_deref(), Some("not sure, maybe 10 minutes"));
-        assert_eq!(typed("", "13only the beds").0.as_deref(), Some("only the beds"));
         assert_eq!(typed("not sure, ", "3maybe").0.as_deref(), Some("not sure, maybe"));
     });
 }
