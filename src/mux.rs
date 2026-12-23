@@ -676,15 +676,12 @@ pub fn last_conv(pane: &str, agent: &str) -> String {
 /// they are then. One that has it open, by its terminal's labels or its own process, or may have it, is not joined by a
 /// second: two would write to it. One that says nothing may have it only if it was written to since that agent began, so a
 /// thread at rest from before goes on beside it; one that mallee started has no label only if it was started new (codex's
-/// hook is silent until it is spoken to), so only if it was begun since. Nor has it one that its open files or its screen
-/// speak against. An opencode that doesn't say what it shows may
+/// hook is silent until it is spoken to), so only if it was begun since. An opencode that doesn't say what it shows may
 /// always show this one.
 // ponytail: an older one taken up by hand (/resume) in an agent without mallee's hooks is not seen: where mallee started that
 // agent, never; else until something is written there
 pub fn can_resume(c: &Conversation, panes: &[Pane]) -> Result<(), String> {
     let agent = c.agent;
-    // (of its file alone, so asked once for all of them)
-    let open = std::cell::LazyCell::new(|| crate::threads::has_open(c, ""));
     for p in panes.iter().filter(|p| p.agent == agent && p.alive != Some(false) && p.in_directory(&c.cwd)) {
         let has = crate::koala::Target::of(p).conv;
         if has == c.id {
@@ -698,13 +695,9 @@ pub fn can_resume(c: &Conversation, panes: &[Pane]) -> Result<(), String> {
             if followed_elsewhere(&tagged(&p.id, "start")) { continue; }
             return Err(format!("An {agent} in this folder doesn't say which conversation it shows. Nothing was sent. Close or restart that {agent}, then send again."));
         }
-        let pid = p.terminal.as_ref().map_or(p.pid, |sh| sh.group).to_string();
+        let pid = p.terminal.as_ref().map_or(p.pid, |sh| sh.group);
         // (one started ahead of any message has none)
-        let may = crate::threads::may_have(c, &pid, p.managed) && tagged(&p.id, "ahead").is_empty();
-        // a thread whose own agent ended was written to as well: what is open tells them apart, and only where that can't be
-        // said, the screen
-        let open = || if agent == "codex" { *open } else { crate::threads::has_open(c, &pid) };
-        if may && open().unwrap_or_else(|| !crate::koala::shows_another(p, c)) {
+        if crate::threads::may_have(c, &pid.to_string(), p.managed) && tagged(&p.id, "ahead").is_empty() {
             return Err(format!("Another {agent} in this folder doesn't say which conversation it shows, and it may be this one. Nothing was sent. Close that {agent}, then send again."));
         }
     }
@@ -1778,65 +1771,6 @@ esac
             assert_eq!(unwritten, "c1", "c3 is not written yet");
             assert_eq!(then, [("c1".into(), String::new()), ("c2".into(), two), ("c3".into(), one)]);
             assert!(old.is_ok(), "the thread before is at rest: {old:?}");
-        });
-    }
-
-    /// Two threads written to since a silent agent began, one of them its own: the other, whose agent ended, goes on. codex's
-    /// is told by the transcript that nobody has open, pi's by the screen that shows the other.
-    #[test]
-    fn a_thread_whose_agent_ended_goes_on_beside_a_silent_one() {
-        apart("a_thread_whose_agent_ended_goes_on_beside_a_silent_one", || {
-            let here = std::env::var("HOME").unwrap();
-            let home = std::path::PathBuf::from(&here);
-            let shop = |name: &str, run: &str| {
-                let id = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, run]).unwrap().trim().to_string();
-                Pane { pid: pid(&id).unwrap(), id, cwd: here.clone(), session: name.into(), ..Default::default() }
-            };
-            let rule = "─".repeat(40);
-            // codex: its own is at work on its first message, and the other's words still stand on its screen
-            let day = home.join(".codex/sessions/2026/01/01");
-            std::fs::create_dir_all(&day).unwrap();
-            for (id, words) in [("0000a1b2-0000-0000-0000-000000000001", &[("user", "Pick the plums")][..]), ("0000a1b2-0000-0000-0000-000000000002", &[("user", "Paint the gate"), ("assistant", "The gate is painted green.")])] {
-                let said = words.iter().map(|(role, text)| serde_json::json!({"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"text": text}]}}));
-                let lines: Vec<_> = std::iter::once(serde_json::json!({"type": "session_meta", "payload": {"id": id, "cwd": here}})).chain(said).map(|l| l.to_string() + "\n").collect();
-                std::fs::write(day.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl")), lines.concat()).unwrap();
-            }
-            let codexes = crate::readers::list("codex", std::slice::from_ref(&here));
-            let codex = |asked: &str| codexes.iter().find(|c| c.asked == asked).cloned().unwrap_or_else(|| panic!("{codexes:?}"));
-            let (own, ended) = (codex("Pick the plums"), codex("Paint the gate"));
-            std::fs::write(home.join("other"), format!("› Paint the gate\n\n• The gate is painted green.\n\n{rule}\n› \n{rule}\n")).unwrap();
-            let silent = Pane { agent: "codex".into(), ..shop("codex", &format!("cat other; exec sleep 60 >> '{}'", own.file.display())) };
-            // pi: two of one folder, by the same first words
-            let saved = home.join(".pi/agent/sessions").join(format!("-{}--", here.replace('/', "-")));
-            std::fs::create_dir_all(&saved).unwrap();
-            for (id, asked, said) in [("p1", "Paint the gate", "The gate is painted green."), ("p2", "Pick the plums", "All the plums are picked.")] {
-                let message = |role: &str, text: &str| serde_json::json!({"type": "message", "message": {"role": role, "content": [{"type": "text", "text": text}]}});
-                let lines = [serde_json::json!({"type": "session", "id": id, "cwd": here}), message("user", asked), message("assistant", said)];
-                std::fs::write(saved.join(format!("2026-01-01_{id}.jsonl")), lines.map(|l| l.to_string()).join("\n") + "\n").unwrap();
-            }
-            // p3: a copy of p1 (/clone, /fork), then asked more than the end of a file that is read at first, and at work on it
-            let begun = std::fs::read_to_string(saved.join("2026-01-01_p1.jsonl")).unwrap().replace("\"p1\"", "\"p3\"");
-            let more = serde_json::json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": format!("Water the beds\n{}", "all of them ".repeat(4000))}]}});
-            std::fs::write(saved.join("2026-01-01_p3.jsonl"), format!("{begun}{more}\n")).unwrap();
-            // (pi draws what you said without a mark)
-            std::fs::write(home.join("copy"), format!("Paint the gate\n\nThe gate is painted green.\n\nWater the beds\n{rule}\n \n{rule}\n")).unwrap();
-            std::fs::write(home.join("screen"), format!("> Paint the gate\nThe gate is painted green.\n{rule}\n \n{rule}\n")).unwrap();
-            let shows = Pane { agent: "pi".into(), ..shop("pi", "cat screen; exec sleep 60") };
-            let copy = Pane { agent: "pi".into(), ..shop("copy", "cat copy; exec sleep 60") };
-            let blank = Pane { agent: "pi".into(), ..shop("blank", "exec sleep 60") };
-            std::thread::sleep(std::time::Duration::from_millis(700));
-            let pis = crate::readers::list("pi", std::slice::from_ref(&here));
-            let pi = |id: &str| pis.iter().find(|c| c.id == id).cloned();
-            let can = |c: &Conversation, p: &Pane| can_resume(c, std::slice::from_ref(p)).is_ok();
-            // (on Linux a codex can hide what it has open: with one at work on this machine nobody can say)
-            let hidden = cfg!(target_os = "linux") && std::process::Command::new("pgrep").arg("^codex").output().is_ok_and(|o| !o.stdout.is_empty());
-            let codexes = (crate::koala::shows_another(&silent, &own), can(&own, &silent), can(&ended, &silent) || hidden);
-            let by_screen = pi("p1").zip(pi("p2")).map(|(p1, p2)| (can(&p1, &shows), can(&p2, &shows), can(&p2, &blank)));
-            let copied = pi("p3").map(|p3| can(&p3, &copy));
-            let _ = tmux::run(&["kill-server"]);
-            assert_eq!(codexes, (true, false, true), "what is open counts before the screen");
-            assert_eq!(copied, Some(false), "the exchange on its screen is its own as well");
-            assert_eq!(by_screen, Some((false, true, false)), "{pis:?}");
         });
     }
 

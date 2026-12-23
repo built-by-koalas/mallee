@@ -348,50 +348,6 @@ pub fn may_have(c: &Conversation, pid: &str, new: bool) -> bool {
     started(pid).is_none_or(|at| (if new { begun(c) } else { c.active.max(crate::mtime(&c.file)) }) + 2 >= at)
 }
 
-/// Whether this process, which doesn't say what it has open, has this conversation, by the files open now: codex keeps its
-/// transcript open from its first message, or from when it takes it up, until it ends (asked of every process, not only this
-/// one); agy holds what it has open. None where nobody can say. (On Linux an agy taken up by hand and not spoken to yet holds
-/// nothing: there its no can be wrong, as for each agent without hooks.)
-pub fn has_open(c: &Conversation, pid: &str) -> Option<bool> {
-    match c.agent {
-        "codex" => is_open(&c.file),
-        // (a shell's files say nothing of the agy in it)
-        "agy" if program(pid).as_deref() == Some("agy") => crate::agy::open_in(pid).map(|ids| ids.contains(&c.id)),
-        _ => None,
-    }
-}
-
-fn program(pid: &str) -> Option<String> {
-    let out = std::process::Command::new("ps").args(["-o", "comm=", "-p", pid]).output().ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).trim().rsplit('/').next()?.to_string())
-}
-
-/// Whether any process has a file open; None where that can't be said.
-#[cfg(target_os = "macos")]
-fn is_open(file: &std::path::Path) -> Option<bool> {
-    let out = std::process::Command::new("/usr/sbin/lsof").args(["-nP", "-t", "--"]).arg(file).output().ok()?;
-    if !out.stdout.is_empty() { return Some(true); }
-    // (it ends so, without a word, where nobody has it)
-    (out.status.code() == Some(1) && out.stderr.is_empty()).then_some(false)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn is_open(file: &std::path::Path) -> Option<bool> {
-    use std::os::unix::fs::MetadataExt;
-    // (by its number, for in a container it has another path)
-    let of = |p: &std::path::Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino()));
-    let file = of(file).ok()?;
-    let mut hidden = false;
-    for p in std::fs::read_dir("/proc").ok()?.flatten().filter(|p| p.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())) {
-        match std::fs::read_dir(p.path().join("fd")) {
-            Ok(fds) => if fds.flatten().any(|fd| of(&fd.path()).is_ok_and(|f| f == file)) { return Some(true); },
-            // codex can keep its own files from being seen
-            Err(_) => hidden |= std::fs::read_to_string(p.path().join("comm")).is_ok_and(|name| name.starts_with("codex")),
-        }
-    }
-    (!hidden).then_some(false)
-}
-
 /// ps's elapsed time, [[dd-]hh:]mm:ss, in seconds.
 fn ran_for(t: &str) -> Option<i64> {
     let (days, rest) = t.split_once('-').map_or(Some((0, t)), |(d, r)| d.parse::<i64>().ok().map(|d| (d, r)))?;
