@@ -68,10 +68,10 @@ impl Plan {
     pub fn may_start(&self, shown: &str) -> Result<(), String> {
         let unseen = || format!("This plan can't be approved from here: {} may be asking about another version. Answer it in the terminal.", self.agent);
         let now = self.read().ok_or_else(unseen)?;
-        if now != shown { return Err(CHANGED.into()); }
         // (line by line: line breaks of another kind, or spaces before them, are no other plan)
         let same = |a: &str| a.trim().lines().map(str::trim_end).eq(now.trim().lines().map(str::trim_end));
         if self.asked.as_ref().is_some_and(|a| !same(a)) { return Err(unseen()); }
+        if !same(shown) { return Err(CHANGED.into()); }
         Ok(())
     }
 
