@@ -949,22 +949,6 @@ fn a_queue_that_cannot_be_read_is_said_and_stays() {
 }
 
 #[test]
-fn a_command_written_for_the_agent_before_never_goes_by_itself() {
-    alone("killed::a_command_written_for_the_agent_before_never_goes_by_itself", || {
-        let mut app = open("c1", PANE);
-        wait(&mut app, &["/clear", "one"]);
-        app.session.for_another = [app.session.queue[0].id.clone()].into();
-        turns_ends(&mut app);
-        assert_eq!((app.session.sends, app.session.queue.len()), (0, 2));
-        assert!(app.session.note.starts_with("/clear was written for the agent before"), "{}", app.session.note);
-        // what is no such command goes over
-        app.session.for_another.clear();
-        turns_ends(&mut app);
-        assert_eq!((app.session.sends, app.session.queue.len()), (1, 1));
-    });
-}
-
-#[test]
 fn a_command_of_mallees_own_is_never_queued_for_the_agent() {
     alone("killed::a_command_of_mallees_own_is_never_queued_for_the_agent", || {
         let mut app = open("c1", PANE);

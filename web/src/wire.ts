@@ -162,6 +162,8 @@ export interface Side extends Choice {
   pane: string;
   pid: number;
   works: boolean;
+  /** a hand-over to it was cut off: it has been told nothing of the conversation yet */
+  untold?: true;
   /** last active, milliseconds since 1970. Missing: not known */
   acted?: number;
 }

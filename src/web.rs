@@ -725,7 +725,8 @@ impl Server {
             Ok(new) => {
                 // the new agent has the place, and wasn't told: all it was to be told stands in its thread, to be sent again
                 if let Some((words, why, sure)) = &new.unsaid {
-                    let _ = self.words.leaves(&new.thread, &json!({}), key, words, stream, &|_| Ok(()));
+                    // (not written there, nobody may say that they went: they stand as unsure where they were sent from)
+                    if self.words.leaves(&new.thread, &json!({}), key, words, stream, &|_| Ok(())).is_err() { return maybe(); }
                     if *sure { let _ = self.words.failed(&new.thread, key, why); }
                 }
                 json!({"result": {"through": p["seen"].as_u64().unwrap_or(0), "thread": new.thread}})

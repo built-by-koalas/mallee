@@ -1157,7 +1157,7 @@ mod tests {
         (home.watched, home.read, home.reads) = (true, true, 1);
         home.threads = vec![at_rest("a", dir.path())];
         ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
-        let side = |pane: &str, pid| crate::switching::Side { pane: pane.into(), pid, agent: "claude".into(), model: "opus".into(), effort: String::new(), works: false, acted: None };
+        let side = |pane: &str, pid| crate::switching::Side { pane: pane.into(), pid, agent: "claude".into(), model: "opus".into(), effort: String::new(), works: false, acted: None, untold: false };
         s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
         let notes = |home: &mut Home, s: &mut Session| home.tick(s).0.iter().filter(|l| l["event"] == "note").count();
         assert_eq!((notes(&mut home, &mut s), notes(&mut home, &mut s)), (1, 0), "a phone hears where to choose, once");

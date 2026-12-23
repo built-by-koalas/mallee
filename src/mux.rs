@@ -2514,7 +2514,7 @@ while True:
             std::fs::create_dir_all(&bin).unwrap();
             // claude's box: a paste stands in it till Enter, and each message is written down as one line
             std::fs::write(dir.join("new.py"), r#"
-import os, tty
+import os, signal, tty
 tty.setraw(0)
 got, box, paste = b"", b"", False
 def draw():
@@ -2522,6 +2522,7 @@ def draw():
     text = box.decode(errors="ignore").replace("\n", "\r\n  ")
     os.write(1, ("\x1b[2J\x1b[H⏺ Done.\r\n%s\r\n❯ %s\r\n%s\r\n  ⏸ manual mode on" % (rule, text, rule)).encode())
 draw()
+if os.path.exists("dies"): signal.alarm(2)
 while True:
     more = os.read(0, 65536)
     if not more: break
@@ -2540,7 +2541,7 @@ while True:
 "#).unwrap();
             // (no recap is written here)
             let program = bin.join("claude");
-            std::fs::write(&program, "#!/bin/sh\ncase \"$1\" in -p) exit 1;; esac\necho \"$*\" >> \"$MALLEE_NO/argv\"\ncd \"$MALLEE_NO\"; exec python3 new.py\n").unwrap();
+            std::fs::write(&program, "#!/bin/sh\ncase \"$1\" in -p) [ -f \"$MALLEE_NO/slow\" ] && sleep 3; exit 1;; esac\necho \"$*\" >> \"$MALLEE_NO/argv\"\ncd \"$MALLEE_NO\"; exec python3 new.py\n").unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let file = dir.join("x1.jsonl");
             std::fs::write(&file, format!("{}\n", serde_json::json!({"type": "user", "uuid": "u1", "sessionId": "x1", "cwd": here, "timestamp": "2026-12-23T08:00:00.000Z",
@@ -2559,6 +2560,36 @@ while True:
             // begun, and it can't be
             let lost = (matches!(switching::hand_over_with("h2", &over, "Go on", |_, _, _| None), Err(NotSwitched::Gone(_))), switching::read(&old).unwrap().map(|s| (s.at, s.id)));
             let untouched = (alive(&old), read_all("argv"), read_all("told"));
+            // up, and it ends while the recap is written
+            for name in ["slow", "dies"] { std::fs::write(dir.join(name), "").unwrap(); }
+            let ended = switching::hand_over_with("h5", &over, "Go on", find);
+            let ended = (matches!(&ended, Err(NotSwitched::Failed(why)) if why.ends_with("Nothing was sent.")), alive(&old), read_all("argv").lines().count(), read_all("told"), by_label(switching::MADE_FOR).unwrap().iter().any(|(p, _)| alive(p)));
+            for name in ["dies", "argv"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            // stopped while the recap is written: it has the place, and the words come back whole
+            let other = resting("other", "").id;
+            tag(&other, "conv", "x1");
+            let stopped = std::thread::scope(|t| {
+                let goes = t.spawn(|| switching::hand_over_with("h6", &Over { pane: other.clone(), pid: pid(&other).unwrap(), ..over.clone() }, "Go on", find));
+                for _ in 0..200 { if !read_all("argv").is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+                crate::acts::hold(&other);
+                goes.join().unwrap()
+            });
+            let stopped = (matches!(&stopped, Ok(HandedOver { unsaid: Some((words, _, true)), .. }) if words.contains("/handoffs/") && words.ends_with("Go on")), read_all("told"));
+            for name in ["slow", "argv"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            // mallee ended in the middle, then the old agent does: the new one has the place, and what waits is held
+            let (left, half) = (shown("left", "agy", AGY), resting("half", "").id);
+            tag(&left, "conv", "x1");
+            switching::write(&left, Some(&switching::Switch { id: "h7".into(), pid: pid(&left).unwrap(), conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(),
+                at: At::Going, why: None, put_away: false, browser: true, agent: "claude".into() })).unwrap();
+            tag(&half, switching::MADE_FOR, "h7");
+            let untold = switching::choice(&left).unwrap().map(|(_, sides)| sides.map(|s| s.untold));
+            tmux::run(&["set-option", "-p", "-t", &left, "remain-on-exit", "on"]).unwrap();
+            let _ = std::process::Command::new("kill").args(["-9", &pid(&left).unwrap().to_string()]).status();
+            for _ in 0..100 { if !alive(&left) { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+            switching::carry_with(&left, find).unwrap();
+            let cut = (untold, crate::acts::held(&half), tagged(&half, "handed"), tagged(&half, "model"), tagged(&half, "conv"));
+            untag(&half, "handed");
+            for p in by_label("handed").unwrap() { untag(&p.0, "handed"); }
             let said = switching::hand_over_with("h3", &over, "Go on with the search", find);
             for _ in 0..100 { if !read_all("told").is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
             let new = by_label("handed").unwrap();
@@ -2570,6 +2601,9 @@ while True:
             assert_eq!(busy, (true, true));
             assert_eq!(lost, (true, Some((At::Failed, "h2".to_string()))));
             assert_eq!(untouched, (true, String::new(), String::new()));
+            assert_eq!(ended, (true, true, 1, String::new(), false), "it ended meanwhile");
+            assert_eq!(stopped, (true, String::new()));
+            assert_eq!(cut, (Some([false, true]), true, "browser".to_string(), "two".to_string(), String::new()));
             assert!(matches!(&said, Ok(HandedOver { thread, unsaid: None }) if thread.starts_with("pane:")), "{said:?}");
             assert_eq!((argv.lines().count(), told.lines().count()), (1, 1), "{argv} {told}");
             assert!(argv.contains("--model two") && told.contains("/handoffs/") && told.trim_end().ends_with("Go on with the search"), "{argv} {told}");

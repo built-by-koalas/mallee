@@ -1914,7 +1914,7 @@ fn of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay() {
     alone("of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay", || {
         use mallee::switching::Side;
         let (mut app, tx) = app();
-        let side = |pane: &str, pid, model: &str, works| Side { pane: pane.into(), pid, agent: "claude".into(), model: model.into(), effort: String::new(), works, acted: None };
+        let side = |pane: &str, pid, model: &str, works| Side { pane: pane.into(), pid, agent: "claude".into(), model: model.into(), effort: String::new(), works, acted: None, untold: false };
         let cut = |pid| Msg::Switch(0, None, Some(("s1".into(), [side("no such pane", 7, "opus", true), side("nor this", pid, "sonnet", false)])));
         app.input.set("go on");
         hear(&mut app, &tx, cut(8));

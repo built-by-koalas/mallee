@@ -1710,9 +1710,6 @@ pub struct Session {
     sent_words: String,
     /// what waits for the agent's turn to end (alt enter)
     pub queue: Vec<crate::drafts::Queued>,
-    /// those of them (by id) that are commands written for an agent that handed over since: only a person sends one
-    // ponytail: known here alone. mallee closed and opened again before that, one goes by itself like the rest
-    pub for_another: std::collections::HashSet<String>,
     /// a turn ended and none has begun since: what waits may go
     pub rested: bool,
     /// the repository's conversations, for ↑
@@ -2569,7 +2566,6 @@ impl Session {
             sent: None,
             sent_words: String::new(),
             queue: Vec::new(),
-            for_another: Default::default(),
             rested: false,
             said_at_end: Vec::new(),
             said_last: String::new(),
@@ -3499,18 +3495,12 @@ impl Session {
         }
     }
 
-    /// What waits goes to the agent that takes over, but not its commands: a "/clear" would throw away what was handed over.
-    fn queue_goes_over(&mut self) {
-        self.for_another = self.queue.iter().filter(|q| q.words.starts_with('/')).map(|q| q.id.clone()).collect();
-    }
-
     /// Another mallee handed the conversation in hand to this agent: what is on screen stays above, and its own comes below.
     fn goes_over_to(&mut self, new: String) {
         let from = self.runs().to_string();
         // (one picked here to take over had this conversation from the agent that is gone)
         let picked = self.hand_next.take().map(|_| self.agent.clone());
         if picked.is_some() && self.before.last().is_some_and(|t| t.kind == "switch") { self.edit_before().pop(); }
-        self.queue_goes_over();
         self.agent = mux::tagged(&new, "agent");
         (self.model, self.effort) = (mux::tagged(&new, "model"), mux::tagged(&new, "effort"));
         self.band(from.clone(), "context handed over");
@@ -4117,7 +4107,6 @@ impl Session {
             let from = std::mem::replace(&mut self.agent, s.agent.clone());
             self.band(from, note);
         }
-        if s.conv.is_none() && s.replaces.is_some() { self.queue_goes_over(); }
         if s.conv.is_none() && (s.replaces.is_some() || !self.before.is_empty()) {
             self.live_from = Some(now() - 2);
         }
