@@ -1304,6 +1304,20 @@ def says_that_it_is_gone(browser: Browser, m: Mallee) -> None:
     until("its agent ended with it", lambda: "And the plums" in m.words(pane))
 
 
+def keeps_it_when_another_mallee_answers(browser: Browser, m: Mallee) -> None:
+    """mallee ends, and another one has its address, which doesn't know this page: the way on is said, and the words that
+    were typed are there to take along."""
+    m.agent("Count the pears")
+    with mallee() as other, between(m) as b, window(browser, b) as w:
+        w.open("Count the pears")
+        w.box.fill("Half a wor")
+        b.m = other
+        m.kill()
+        main = w.page.get_by_role("main")
+        expect(main).to_contain_text("Go on in the new page", timeout=20_000)
+        expect(main).to_contain_text("Half a wor")
+
+
 def keeps_what_is_typed(browser: Browser, m: Mallee) -> None:
     """Without a connection Enter sends nothing and the words stay."""
     pane = m.agent("Count the pears")
@@ -1353,9 +1367,9 @@ def costs_little_at_rest(browser: Browser, m: Mallee) -> None:
 
 def says_that_it_was_stopped(browser: Browser, m: Mallee) -> None:
     pane = m.agent("Count the pears")
-    with window(browser, m) as w:
+    with between(m) as b, window(browser, b) as w:
         w.open("Count the pears")
-        m.run("stop")
+        b.ends("stopped")
         expect(w.page.get_by_role("main")).to_contain_text(re.compile("Open mallee again|Go on in the new page"))
     types(m, pane, "And the plums")
     until("its agent ended with it", lambda: "And the plums" in m.words(pane))
@@ -1476,7 +1490,7 @@ CUTS = tuple(cuts(act) for act in ("send", "send as it is named", "send when don
 REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission,
         a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, says_only_no_to_what_is_cut,
         ends_a_word_without_sending, stops_by_its_button_alone, stops_once, waits_its_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
-        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, begins_with_no_project, says_that_it_is_gone, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
+        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, begins_with_no_project, says_that_it_is_gone, keeps_it_when_another_mallee_answers, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
 
 if __name__ == "__main__":
     main({s.__name__: s for s in ALONE} if sys.argv[1] == "sample" else {s.__name__: with_mallee(s) for s in REAL})

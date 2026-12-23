@@ -137,10 +137,11 @@ class Between(Server):
         super().__init__(f"127.0.0.1:{self.door.getsockname()[1]}", m.code)
         threading.Thread(target=self.serve, daemon=True).start()
 
-    def ends(self) -> None:
-        """mallee ends without a word, and nobody answers at the page's address. (Its own port can be another scene's mallee's at once.)"""
+    def ends(self, how: Literal["killed", "stopped"] = "killed") -> None:
+        """mallee ends, without a word or by its own `stop`, and nobody answers at the page's address. (Its own port can be another scene's mallee's at once.)"""
         self.door.shutdown(socket.SHUT_RDWR)
-        self.m.kill()
+        if how == "killed": self.m.kill()
+        else: self.m.run("stop")
 
     def hold(self, what: Optional[Literal["answer", "request"]]) -> None:
         """The next take-back. What was held before is let go: a browser has six connections to one address, no more."""
