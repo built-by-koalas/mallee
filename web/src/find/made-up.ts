@@ -1,5 +1,5 @@
 // Made-up older threads and answers for finding: for its tests and its looks in `?sample=shop`. In no built page.
-import type { ThreadId } from "../wire.ts";
+import type { Code, ThreadId } from "../wire.ts";
 import type { FindAsk, FindCalls, Listed, Mark, Said, Shelf } from "./calls.ts";
 
 const DAY = 86_400;
@@ -29,9 +29,10 @@ export interface Lists {
 }
 const put = (its: Mark): "archived" | "hidden" | undefined => ("archived" in its ? "archived" : "hidden" in its ? "hidden" : undefined);
 
-/** Four parts, half a second each. "fail" can't be looked for, and "taken" is no name. */
+/** Four parts, half a second each. "shed" has words nobody was told, "labels" can't be deleted, "window" only at the second press. "fail" can't be looked for, and "taken" is no name. */
 export function finds(lists: Lists, wait = 500): FindAsk {
   const all = shelves();
+  let looks = 0;
   const mark = ({ thread, ...its }: FindCalls["mark"]["params"]): true => {
     const of = put(its);
     if ("pinned" in its || "muted" in its) lists.mark(thread, its);
@@ -45,7 +46,7 @@ export function finds(lists: Lists, wait = 500): FindAsk {
     }
     return true;
   };
-  const answer = <M extends keyof FindCalls>(method: M, params: FindCalls[M]["params"]): FindCalls[keyof FindCalls]["result"] | { error: string } => {
+  const answer = <M extends keyof FindCalls>(method: M, params: FindCalls[M]["params"]): FindCalls[keyof FindCalls]["result"] | { error: string; code?: Code } => {
     if (method === "rename") {
       const { thread, name } = params as FindCalls["rename"]["params"];
       if (name === "taken") return { error: "That name is taken." };
@@ -53,6 +54,17 @@ export function finds(lists: Lists, wait = 500): FindAsk {
       return true;
     }
     if (method === "mark") return mark(params as FindCalls["mark"]["params"]);
+    if (method === "thread_ends") {
+      const { thread } = params as FindCalls["thread_ends"]["params"];
+      return { waiting: thread === "shed" ? 1 : 0, ...(thread === "shed" && { draft: true as const }), delete: thread === "labels" ? "grok keeps all its threads in one file. Archive this one instead." : true, stamp: `${thread} ${looks}` };
+    }
+    if (method === "thread_delete") {
+      const { thread, stamp } = params as FindCalls["thread_delete"]["params"];
+      // (the first press for "window" comes too late)
+      if (thread === "window" && looks++ === 0 || !stamp.startsWith(thread)) return { error: "It was gone on with meanwhile. Look again.", code: "changed" };
+      lists.out(thread);
+      return { kept: "~/.local/share/mallee/deleted/claude" };
+    }
     if (method === "older") {
       const { of, next } = params as FindCalls["older"]["params"];
       const from = Number(next ?? 0);

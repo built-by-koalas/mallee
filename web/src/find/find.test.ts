@@ -4,7 +4,7 @@ import type { Row } from "../wire.ts";
 import type { FindAsk, Listed } from "./calls.ts";
 import { bits, lately, look, tidy, titled, when, type Sought } from "./find.ts";
 import { finds, type Lists } from "./made-up.ts";
-import { heard, itemsOf, markOf, nextWaits, type Pressed } from "./menu.ts";
+import { heard, itemsOf, markOf, nextWaits, unheard, type Pressed } from "./menu.ts";
 
 const row = (thread: string, more: Partial<Row> = {}): Row => ({
   thread, title: thread, name: "", machine: "laptop", project: "shop", worktree: "", branch: "", agent: "claude", model: "", effort: "",
@@ -65,7 +65,8 @@ test("the search ends: as other words are typed, as it fails, and where it would
 
 test("the menu offers only what mallee keeps, and a press does what it said", () => {
   const acts = (r: Row): string => itemsOf(r, "laptop").map((i) => i.key).join("");
-  assert.deepEqual([acts(row("a")), acts(row("h", { parent: "a", live: true })), acts(row("h", { parent: "a" })), acts(row("k", { koala: true })), acts(row("b", { machine: "box" }))], ["rpmha", "r", "", "", ""]);
+  assert.deepEqual([acts(row("a")), acts(row("h", { parent: "a", live: true })), acts(row("h", { parent: "a" })), acts(row("k", { koala: true })), acts(row("b", { machine: "box" }))], ["rpmhad", "r", "", "", ""]);
+  assert.equal(acts(row("a", { live: true })), "rpmha", "one whose agent runs is never deleted");
   assert.equal(itemsOf(row("a", { state: "asks" }), "laptop").find((i) => i.act === "hide")?.why, "it waits for you");
   const says = (more: Partial<Row>): string | undefined => itemsOf(row("a", more), "laptop").find((i) => i.act === "archive")?.says;
   assert.deepEqual([says({ state: "working" }), says({ state: "asks" }), says({})], ["claude goes on working; it stands under Archived.", "claude is asking you something. It stays in the Inbox until you answer.", undefined]);
@@ -90,4 +91,26 @@ test("keys: letters do nothing while somebody writes, and finding works everywhe
   // turned off
   for (const k of [".", "?", "g", "i"]) assert.equal(heard(key(k), true, true, false), undefined);
   assert.equal(heard(key("k", { meta: true }), false, true, false), "find");
+});
+
+test("before a thread is deleted: the words nobody would hear are named", () => {
+  const says = (waiting: number, draft?: true): string | undefined => unheard({ waiting, delete: true, stamp: "", ...(draft && { draft }) });
+  assert.deepEqual([says(0), says(1), says(2), says(0, true), says(1, true)], [
+    undefined,
+    "1 message still waits. Nobody will be told it.",
+    "2 messages still wait. Nobody will be told them.",
+    "Words you haven’t sent stand in the message box. Nobody will be told them.",
+    "1 message still waits, and words you haven’t sent stand in the message box. Nobody will be told them.",
+  ]);
+});
+
+test("a delete goes for what was shown, and is refused for anything else", async () => {
+  const gone: string[] = [];
+  const ask = finds({ ...LISTS, out: (t) => { gone.push(t); return undefined; } }, 0);
+  const look = async (thread: string): Promise<string> => { const t = await ask("thread_ends", { thread }); return "result" in t ? t.result.stamp : ""; };
+  const old = await look("window");
+  const first = await ask("thread_delete", { thread: "window", stamp: old });
+  assert.deepEqual(["code" in first && first.code, gone], ["changed", []]);
+  await ask("thread_delete", { thread: "window", stamp: await look("window") });
+  assert.deepEqual(gone, ["window"]);
 });

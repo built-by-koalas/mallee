@@ -4,7 +4,7 @@ import type { Act, Item } from "./menu.ts";
 import { Over, step } from "./Over.tsx";
 import "./find.css";
 
-const ICONS = { rename: "pencil", pin: "pin", mute: "bell", hide: "unseen", archive: "box" } as const satisfies Record<Act, string>;
+const ICONS = { rename: "pencil", pin: "pin", mute: "bell", hide: "unseen", archive: "box", delete: "close" } as const satisfies Record<Act, string>;
 
 /** `at`: the button it belongs to. In a narrow window it is a sheet from below. */
 export function Menu({ items, name, at, letters, onAct, onClose }: { items: readonly Item[]; name: string; at: DOMRect; /** the letters press them */ letters: boolean; onAct: (act: Act) => void; onClose: () => void }) {
@@ -33,7 +33,7 @@ export function Menu({ items, name, at, letters, onAct, onClose }: { items: read
     >
       <div role="menu" aria-label={name} ref={here}>
         {items.map((i) => (
-          <button key={i.act} type="button" role="menuitem" class="mn-row" aria-disabled={i.why !== undefined || undefined} aria-keyshortcuts={letters ? i.key : undefined} onClick={() => press(i)}>
+          <button key={i.act} type="button" role="menuitem" class={i.risk ? "mn-row risk" : "mn-row"} aria-disabled={i.why !== undefined || undefined} aria-keyshortcuts={letters ? i.key : undefined} onClick={() => press(i)}>
             <Icon of={ICONS[i.act]} /><span class="cut">{i.label}{i.why !== undefined && <small> {i.why}</small>}{i.says !== undefined && <small class="mn-says">{i.says}</small>}</span>{letters && <kbd>{i.key}</kbd>}
           </button>
         ))}

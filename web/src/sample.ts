@@ -635,7 +635,7 @@ class Host {
   async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
     const thread = "thread" in params ? params.thread : undefined;
-    if (method === "older" || method === "search" || method === "rename" || method === "mark") return (await this.finds(method, params as never)) as Told<M>;
+    if (method === "older" || method === "search" || method === "rename" || method === "mark" || method === "thread_ends" || method === "thread_delete") return (await this.finds(method, params as never)) as Told<M>;
     if (method === "read") {
       this.rows = this.rows.map((r) => (r.thread === thread && r.state === "unread" ? { ...r, state: "idle" } : r));
       this.after(50, () => this.home());

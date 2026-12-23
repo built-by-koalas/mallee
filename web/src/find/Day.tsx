@@ -7,6 +7,7 @@ import { resolveOs } from "../start/logic.ts";
 import { local } from "../store.ts";
 import type { Row, ThreadId } from "../wire.ts";
 import type { FindAsk, Mark } from "./calls.ts";
+import { Delete } from "./Delete.tsx";
 import { Find } from "./Find.tsx";
 import { Keys } from "./Keys.tsx";
 import { heard, itemsOf, markOf, nextWaits, type Act } from "./menu.ts";
@@ -34,21 +35,25 @@ const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
 
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
 export function Day({ ask, rows, host, open, switches, up, go, children }: { ask: FindAsk; rows: readonly Row[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
-  const [over, setOver] = useState<"find" | "keys" | { row: Row; at: Element }>();
+  const [over, setOver] = useState<"find" | "keys" | { row: Row; at: Element; deletes?: true }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
   const [note, setNote] = useState<{ says: string; undo?: () => void }>();
   const [letters, setLetters] = useState(() => local.get(LETTERS) !== "off");
   const mac = resolveOs(undefined); // (the computer the browser is on, not mallee's)
   const close = (): void => setOver(undefined);
+  // (an answer can come long after the press, with another thread open)
+  const now = useRef(open);
+  now.current = open;
 
   const mark = (row: Row, to: Mark, undo?: Mark): void => {
     setNote(undefined);
     void ask("mark", { thread: row.thread, ...to }, crypto.randomUUID()).then((told) => {
-      if ("error" in told) setNote({ says: `Nothing was changed. ${told.error}` });
+      if ("error" in told) setNote({ says: told.code === "maybe" ? `Nobody knows whether that was done. ${told.error}` : `Nothing was changed. ${told.error}` });
       else if (undo) setNote({ says: `“${nameOf(row)}” ${"archived" in to ? "is archived" : "is hidden until it replies"}.`, undo: () => mark(row, undo) });
     });
   };
   const act = (what: Act, row: Row, at: Element): void => {
+    if (what === "delete") return setOver({ row, at, deletes: true });
     close();
     if (what === "rename") setRenames({ thread: row.thread, where: at.closest(".side") ? "list" : "top" });
     else mark(row, markOf(what, row), what === "hide" ? { hidden: false } : what === "archive" ? { archived: false } : undefined);
@@ -105,7 +110,22 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
       {children}
       {over === "find" && <Find rows={rows ?? []} others={rows?.some((r) => r.machine !== host) ?? false} open={open} ask={ask} up={up} onClose={close} />}
       {over === "keys" && <Keys mac={mac === "mac"} switches={switches} letters={letters} onLetters={(on) => { local.set(LETTERS, on ? "" : "off"); setLetters(on); }} onClose={close} />}
-      {typeof over === "object" && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
+      {typeof over === "object" && over.deletes && (
+        <Delete
+          key={`delete ${over.row.thread}`}
+          row={over.row}
+          ask={ask}
+          onArchive={() => act("archive", over.row, over.at)}
+          onDeleted={(kept) => {
+            setOver((is) => (typeof is === "object" && is.row.thread === over.row.thread ? undefined : is));
+            setNote({ says: `“${nameOf(over.row)}” is deleted. Its file is in ${kept}` });
+            if (now.current === over.row.thread) go({ at: "list" });
+          }}
+          onLate={(says) => setNote({ says })}
+          onClose={close}
+        />
+      )}
+      {typeof over === "object" && !over.deletes && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
       <div class="day-note" role="status">
         {note && <><span>{note.says}</span>{note.undo && <button type="button" class="link" onClick={note.undo}>Undo</button>}<button type="button" class="tic" aria-label="Close" onClick={() => setNote(undefined)}><Icon of="close" /></button></>}
       </div>

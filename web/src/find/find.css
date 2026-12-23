@@ -40,6 +40,18 @@
 .mn-row small { font-size: 12px; }
 .mn-says { display: block; padding-bottom: 6px; color: var(--t3); line-height: 15px; white-space: normal; }
 
+.risk, .risk .icon { color: var(--delt); stroke: currentColor; }
+.mn-row.risk { border-top: 1px solid var(--line); }
+
+.dl { top: 28vh; left: 50%; width: min(420px, calc(100vw - 32px)); translate: -50%; }
+.dl > div { max-height: 66vh; overflow: hidden auto; padding: 16px 16px 12px; }
+.dl h2 { font-weight: 600; overflow-wrap: anywhere; }
+.dl p { padding-top: 8px; color: var(--t2); overflow-wrap: anywhere; }
+.dl p:empty { display: none; }
+.dl .dl-loses { color: var(--wait); }
+.dl .dl-why { color: var(--delt); }
+.dl-go { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding-top: 14px; }
+
 .ks { top: 12vh; left: 50%; width: min(720px, calc(100vw - 32px)); translate: -50%; }
 .ks > div { max-height: 76vh; overflow: hidden auto; padding: 16px 20px; }
 .ks header { display: flex; justify-content: space-between; }

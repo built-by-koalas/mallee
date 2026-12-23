@@ -8,6 +8,15 @@ export interface Said extends Listed { who: "person" | "agent"; text: string }
 export type Shelf = "older" | "archived" | "hidden";
 export type Mark = { pinned: boolean } | { muted: boolean } | { hidden: boolean } | /** stops nobody, as in the terminal */ { archived: boolean };
 
+export interface Ends {
+  /** messages kept for it that nobody was told, and whether words stand in its box here. Both stay kept, and nobody hears them */
+  waiting: number;
+  draft?: true;
+  /** a sentence: why not */
+  delete: true | string;
+  stamp: string;
+}
+
 export interface FindCalls {
   /** Threads the list doesn't have, the latest first. `next` goes back as it came; missing: that was all */
   older: { params: { of: Shelf; next?: string }; result: { threads: Listed[]; total: number; next?: string } };
@@ -16,5 +25,9 @@ export interface FindCalls {
   /** With a key, as `mark`. "": it has its own title again */
   rename: { params: { thread: ThreadId; name: string }; result: true };
   mark: { params: { thread: ThreadId } & Mark; result: true };
+  /** Only a look: what runs in it, and what may be done with it now */
+  thread_ends: { params: { thread: ThreadId }; result: Ends };
+  /** With a key. Its file goes into mallee's own bin; `kept`: where it lies there. `stamp`: of the look that was shown. Something else by now: `changed`, and nothing was done */
+  thread_delete: { params: { thread: ThreadId; stamp: string }; result: { kept: string } };
 }
 export type FindAsk = <M extends keyof FindCalls>(method: M, params: Calls[M]["params"], key?: string) => Promise<Told<M>>;

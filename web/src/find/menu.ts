@@ -1,9 +1,9 @@
 // What can be done with a thread from its row, and what the page does with keys that are only letters.
 import type { Row } from "../wire.ts";
-import type { Mark } from "./calls.ts";
+import type { Ends, Mark } from "./calls.ts";
 
-export type Act = "rename" | "pin" | "mute" | "hide" | "archive";
-export interface Item { act: Act; key: string; label: string; /** why not now: it can be read, not pressed */ why?: string; /** what to know before it is pressed */ says?: string }
+export type Act = "rename" | "pin" | "mute" | "hide" | "archive" | "delete";
+export interface Item { act: Act; key: string; label: string; /** why not now: it can be read, not pressed */ why?: string; /** what to know before it is pressed */ says?: string; risk?: true }
 
 /** Names, pins and hiding are kept on this computer, for the person's own threads. A helper's name stands on its pane. */
 export function itemsOf(row: Row, host: string | undefined): Item[] {
@@ -15,11 +15,13 @@ export function itemsOf(row: Row, host: string | undefined): Item[] {
     { act: "mute", key: "m", label: row.muted ? "Unmute" : "Mute" },
     { act: "hide", key: "h", label: "Hide until it replies", ...(row.state === "asks" && { why: "it waits for you" }) },
     { act: "archive", key: "a", label: "Archive", ...(row.state === "working" && { says: `${row.agent} goes on working; it stands under Archived.` }), ...(row.state === "asks" && { says: `${row.agent} is asking you something. It stays in the Inbox until you answer.` }) },
+    // (never one whose agent runs)
+    ...(row.live ? [] : [{ act: "delete", key: "d", label: "Delete…", risk: true } satisfies Item]),
   ];
 }
 
 /** `was`: as the menu showed it, so that a press does what it said. */
-export const markOf = (act: Exclude<Act, "rename">, was: Row): Mark =>
+export const markOf = (act: Exclude<Act, "rename" | "delete">, was: Row): Mark =>
   act === "pin" ? { pinned: !was.pinned } : act === "mute" ? { muted: !was.muted } : act === "archive" ? { archived: true } : { hidden: true };
 
 /** Who waits after the open one, the longest first, then round again. */
@@ -47,4 +49,13 @@ export function heard({ key, ctrl, meta, alt, no, writes }: Pressed, after: bool
   if (!letters || ctrl || meta || writes) return undefined;
   if (after) return AFTER_G[key];
   return key === "g" ? "g" : key === "." ? "menu" : key === "?" ? "keys" : undefined;
+}
+
+/** What nobody would hear any more once the thread is deleted. */
+export function unheard({ waiting, draft }: Ends): string | undefined {
+  const waits = waiting === 0 ? undefined : waiting === 1 ? "1 message still waits" : `${waiting} messages still wait`;
+  if (waits === undefined && !draft) return undefined;
+  const words = draft && "words you haven’t sent stand in the message box";
+  const all = [waits, words].filter(Boolean).join(", and ");
+  return `${all[0]?.toUpperCase()}${all.slice(1)}. Nobody will be told ${waiting === 1 && !draft ? "it" : "them"}.`;
 }
