@@ -1085,7 +1085,7 @@ def layout(root: Path):
     t.expect("s Save")
     t.keys("Right")
     t.expect("Layout · preview")
-    t.keys("End")
+    t.keys("End", "Up")  # (Theme is the last row)
     t.expect("Background")
     t.keys("Left")
     t.expect("solid")
