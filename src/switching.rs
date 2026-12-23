@@ -13,7 +13,7 @@ const LABEL: &str = "switch";
 pub(crate) const GOING: &str = "The agent is being switched.";
 pub(crate) const FIRST: &str = "The agent is switched first.";
 /// Refused until a person chose.
-pub(crate) const CUT: &str = "A switch was cut off, and two agents have this conversation. Choose which one to keep.";
+pub const CUT: &str = "A switch was cut off, and two agents have this conversation. Choose which one to keep.";
 const UNKNOWN: &str = "A switch waits there that this mallee can't read.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -430,6 +430,20 @@ pub(crate) fn may_type(pane: &str, by: Option<&Held>) -> Result<(), String> {
         Stands::Going => Err(GOING.into()),
         Stands::Cut { .. } => Err(CUT.into()),
     }
+}
+
+/// Before one of two agents is replaced by a third: the other one would be left with the conversation, and nobody chose.
+pub(crate) fn not_cut(pane: &str) -> Result<(), String> {
+    if matches!(stands(pane)?, Stands::Cut { .. }) { Err(CUT.into()) } else { Ok(()) }
+}
+
+/// The agent that has this one's place now, on the same conversation: started again by any mallee, for another model.
+// ponytail: one another mallee handed the conversation to isn't followed yet
+pub(crate) fn follows(old: &str, conv: &str) -> Option<String> {
+    if conv.is_empty() { return None; }
+    mux::by_label("replaced").ok()?.into_iter()
+        .find(|(new, said)| { let mut said = said.split(' '); said.next() == Some(old) && said.nth(1) == Some(conv) && mux::tagged(new, "conv") == conv && mux::alive(new) })
+        .map(|(new, _)| new)
 }
 
 /// Before what goes by itself: a switch that waits goes first. (after one that failed: `acts::why_held`)

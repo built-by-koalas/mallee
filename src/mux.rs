@@ -2069,6 +2069,13 @@ while True:
                 id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false,
             })).unwrap();
             let is = |pane: &str| switching::read(pane).unwrap().map(|s| (s.at, s.why));
+            let shows = |pane: &str| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = crate::session::Target { pane: pane.into(), agent: "opencode".into(), conversation: "ses_1".into(), ..Default::default() };
+                let mut s = crate::session::Session::new(here.clone().into(), "opencode".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+                s.conv = Some(Conversation { agent: "opencode", id: "ses_1".into(), cwd: here.clone(), ..Default::default() });
+                s
+            };
             let made = |id: &str| by_label(switching::MADE_FOR).unwrap().into_iter().filter(|(_, of)| of == id).map(|(p, _)| p).collect::<Vec<_>>();
             let starts = || std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap_or_default().lines().count();
             let old = shown("old", "opencode", screen);
@@ -2097,6 +2104,10 @@ while True:
             switching::carry_with(&old, find).unwrap();
             let asks = (is(&old), starts());
             tag(&old, "state", "done");
+            // a terminal has the thread in hand, with a message that waits
+            let mut window = shows(&old);
+            window.queue.push("later".to_string().into());
+            window.watch(false);
             // stopped, and two mallees see in the same moment that it rests
             crate::acts::hold(&old);
             std::thread::scope(|s| for _ in 0..2 { s.spawn(|| switching::carry_with(&old, find).unwrap()); });
@@ -2104,6 +2115,13 @@ while True:
             let after = (alive(&old), starts(), new.iter().map(|p| is(p)).collect::<Vec<_>>());
             let goes = (tagged(&new[0], "conv"), crate::acts::held(&new[0]), tagged(&new[0], "follower"));
             let project = (tagged(&new[0], "koala_project"), std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap(), tagged(&new[0], switching::MADE_FOR));
+            // that terminal goes along, and never says that the agent ended
+            let mut ended = false;
+            for _ in 0..100 {
+                if window.pane() == new[0] { break; }
+                if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
+            }
+            let window = (window.pane() == new[0], ended, window.model.clone(), window.queue.len(), window.target().epoch);
             // whoever carried it out ended in the middle: both live, and nothing is closed however often it is looked at
             let cut = |n: u32| {
                 let (left, half) = (shown(&format!("left{n}"), "opencode", screen), shown(&format!("half{n}"), "opencode", screen));
@@ -2126,6 +2144,14 @@ while True:
             let sides = (id, sides.map(|s| (s.pane, s.model, s.works, s.acted.is_some_and(|at| crate::acts::now().abs_diff(at.into()) < 60_000))));
             // Stop finds each of them
             let stops = [&left, &half].map(|p| { tag(p, "state", "busy"); let said = crate::acts::stop(p, "opencode"); tag(p, "state", "done"); untag(p, "held"); said });
+            // a third agent doesn't take over from one of them: the other one would be left, and nobody chose
+            let third = shown("third", "claude", screen);
+            let replaced = crate::sub::replace(&here, &left, &third, "", None, 0);
+            let mut hands = shows(&left);
+            hands.hand("claude", None, None);
+            hands.say("go on");
+            let handed = (hands.starting.is_none(), hands.hand_next.is_some(), hands.rx.try_iter().any(|m| matches!(m, crate::session::Msg::SendFailed(_, why) if why == switching::CUT)));
+            let third = (replaced, handed, alive(&left) && alive(&half));
             // chosen: not while the other one works, nor for another switch
             tag(&half, "state", "busy");
             let at_work = keep(&left, "c1", [&left, &half]).is_err() && keep(&left, "c0", [&left, &half]).is_err() && alive(&half);
@@ -2191,6 +2217,8 @@ while True:
             assert_eq!((sides.0.as_str(), sides.1.map(|s| (s.1, s.2, s.3))), ("c1", [(String::new(), false, true), ("two".into(), false, true)]));
             assert_eq!(stops, [Ok(()), Ok(())]);
             assert!(at_work && others);
+            assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
+            assert_eq!((window.0, window.1, window.2.as_str(), window.3), (true, false, "two", 1));
             assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
             assert_eq!((listed, up), (2, Ok(())));
             assert_eq!(back, (true, true, false, true, true, true, true));

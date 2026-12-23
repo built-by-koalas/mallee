@@ -105,6 +105,10 @@ pub enum Msg {
     Switched(u64, String, Option<String>),
     /// this agent was to be told this model, and wasn't, or perhaps
     NotSwitched(u64, String, String, NotSwitched),
+    /// the agent under this epoch gave its place to the one in this pane, which goes on with the conversation
+    Replaced(u64, String),
+    /// how the switch of the agent under this epoch stands now, and the two to choose from where it was cut off
+    Switch(u64, Option<crate::switching::Switch>, Option<(String, [crate::switching::Side; 2])>),
     /// the conversation followed is on another model now (grok switched to one in its usage)
     Model(u64, String),
     /// every agent mallee knows, with its models and efforts
@@ -1008,6 +1012,8 @@ fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: imp
 
 fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>, timeline: bool) {
     let mut model = String::new();
+    use crate::switching::At;
+    let mut switch: Option<(u64, Option<crate::switching::Switch>, Option<(String, [crate::switching::Side; 2])>)> = None;
     // A slow history provider must not hold up exit detection or following a new conversation.
     let history = timeline.then(|| {
         let (root, tx) = (root.clone(), tx.clone());
@@ -1026,8 +1032,23 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
             let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string();
-            let _ = tx.send(Msg::Ended(t.epoch, last));
+            let _ = tx.send(match crate::switching::follows(&t.pane, &t.conversation).filter(|_| t.observing.is_none()) {
+                Some(new) => Msg::Replaced(t.epoch, new),
+                None => Msg::Ended(t.epoch, last),
+            });
         } else if !t.pane.is_empty() {
+            // (tmux not answering is no news)
+            if let Ok(now) = crate::switching::read(&t.pane) {
+                let cut = if now.as_ref().is_some_and(|s| s.at == At::Going) { crate::switching::choice(&t.pane).unwrap_or_default() } else { None };
+                // typed there by another mallee: the name that is shown is its model's from here on
+                let done = now.as_ref().filter(|s| s.at == At::Done && switch.as_ref().is_some_and(|(e, was, _)| *e == t.epoch && was.as_ref().is_none_or(|w| (&w.id, w.at) != (&s.id, At::Done))));
+                if let Some(s) = done { let _ = tx.send(Msg::Switched(t.epoch, s.model.clone(), Some(s.effort.clone()).filter(|e| !e.is_empty()))); }
+                let now = (t.epoch, now, cut);
+                if switch.as_ref() != Some(&now) {
+                    let _ = tx.send(Msg::Switch(now.0, now.1.clone(), now.2.clone()));
+                    switch = Some(now);
+                }
+            }
             // what the agent's own pane says: its hooks' state and its title; what its screen asks
             if let Some((state, title)) = mux::state_and_title(&t.pane) {
                 let _ = tx.send(Msg::Pane(t.epoch, state, title));
@@ -1613,6 +1634,12 @@ pub struct Session {
     pub(crate) hand_began: Option<u128>,
     /// the waiting switch this session was made to carry out, "" for every other one (`switching::Job`)
     pub(crate) made_for: String,
+    /// the switch that waits, goes on or failed there, by whichever mallee it was chosen
+    pub switch: Option<crate::switching::Switch>,
+    /// after a switch that was cut off: its id and the two agents, for a person to choose (`switching::keep`)
+    pub cut: Option<(String, [crate::switching::Side; 2])>,
+    /// another agent has the place of this thread's since then, and isn't free to be followed yet
+    replaced: Option<Instant>,
     /// the last refusal, and when
     refused: Option<(String, Instant)>,
     /// an agent is being started (or reads what it was handed) since then: the baton runs
@@ -2470,6 +2497,9 @@ impl Session {
             hand_was: None,
             hand_began: None,
             made_for: String::new(),
+            switch: None,
+            cut: None,
+            replaced: None,
             refused: None,
             model_next: None,
             hand_started: None,
@@ -2663,6 +2693,12 @@ impl Session {
                 let (agent, model) = (self.agent.clone(), self.model.clone());
                 self.used(&agent, &model);
             }
+            Msg::Switch(e, switch, cut) if e == epoch => {
+                (self.switch, self.cut) = (switch, cut);
+                self.dirty = true;
+            }
+            // (words on their way to the one before come back first: told again in a second)
+            Msg::Replaced(e, new) if e == epoch && self.plan_replies == 0 => self.goes_on_in(new),
             Msg::Switched(e, model, effort) if e == epoch => {
                 self.model_next.take_if(|(_, next)| *next == model);
                 self.is_on(model, effort);
@@ -2743,7 +2779,8 @@ impl Session {
                 }
                 // it is not at work: it is gone; what it last said is why
                 if self.stopped.is_none() || self.busy {
-                    self.note = format!("{} ended · your next message goes on", self.agent);
+                    let not = if self.switch.take().is_some_and(|s| s.at == crate::switching::At::Waits) { "Not switched: " } else { "" };
+                    self.note = format!("{not}{} ended · your next message goes on", self.agent);
                     if !last.is_empty() { self.note += &format!(" · {last}"); }
                 }
                 // A prompt waiting for trust or sign-in belonged only to the old pane.
@@ -2765,7 +2802,7 @@ impl Session {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
             }
-            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::Ended(..) => {}
+            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::Switch(..) | Msg::Replaced(..) | Msg::Ended(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
             Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
@@ -3343,6 +3380,23 @@ impl Session {
         left
     }
 
+    /// Started again by another mallee, or a waiting switch: the same conversation in another pane. What waits here goes on
+    /// waiting, for that one.
+    fn goes_on_in(&mut self, new: String) {
+        if !mux::claim(&new, None).unwrap_or(false) {
+            // (whoever started it lets go of it in a moment)
+            if self.replaced.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(10) { return self.note = format!("Switching {}", self.agent); }
+            self.take(Msg::Ended(self.target().epoch, "It goes on in another window of mallee.".into()));
+            return;
+        }
+        let conv = self.conv.clone();
+        let done = crate::switching::read(&new).ok().flatten().filter(|s| s.at == crate::switching::At::Done);
+        self.retarget(new);
+        if let Some(c) = conv { self.found(head(c, &[])); }
+        self.note.clear();
+        if let Some(s) = done { self.is_on(s.model, Some(s.effort).filter(|e| !e.is_empty())); }
+    }
+
     /// Follows this pane's agent, claimed before (`mux::claim`: of two terminals one has it), or on a phone beside who has it.
     pub fn retarget(&mut self, pane: String) {
         let terminal = tmux::terminal(&pane);
@@ -3362,6 +3416,7 @@ impl Session {
         // no one follows an agent that ended once its thread is not in hand, or has another
         if let Some(ended) = self.ended.take().filter(|p| *p != pane) { mux::release(&ended); }
         self.dirty = true;
+        (self.switch, self.cut, self.replaced) = (None, None, None);
         self.unfollow();
         self.conv = None;
         self.named.clear();
@@ -3989,10 +4044,11 @@ impl Session {
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
         self.hand_began = Some(crate::acts::now());
-        if !h.fork && !self.home() && let Err(e) = sub::closable_now(&self.pane(), None) {
+        let goes = || crate::switching::may_type(&self.pane(), None).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string()));
+        if !h.fork && !self.home() && let Err(e) = goes() {
             // still to be handed over, as below
             self.hand_next = Some(h);
-            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e.to_string()));
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
             return;
         }
         let root = self.root.to_string_lossy().to_string();
