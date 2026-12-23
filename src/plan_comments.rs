@@ -1760,7 +1760,7 @@ fn words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box() {
             }
             pane
         };
-        let (old, new) = (pane("old", "codex"), pane("new", "claude"));
+        let old = pane("old", "codex");
         app.session.target.lock().unwrap().pane = old.clone();
         // (nothing can be started there)
         app.session.root = std::env::current_dir().unwrap().join("gone");
@@ -1768,14 +1768,20 @@ fn words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box() {
         app.input.set("go on");
         app.submit();
         let starts = app.session.starting.is_some();
-        mallee::mux::tag(&old, "state", "busy");
-        hear(&mut app, &tx, Msg::Started(Ok(new.clone())));
-        let alive = (mallee::mux::alive(&old), mallee::mux::alive(&new));
+        // Esc can't take back what may be on its way: it asks for a Stop, and says so
+        let asked = (app.session.withdraw_prompt(), { app.session.interrupt(); app.session.note.clone() });
+        // (the old one's end is no news while its place is taken)
+        let epoch = app.session.target().epoch;
+        hear(&mut app, &tx, Msg::Ended(epoch, String::new()));
+        let still = app.session.starting.is_some() && app.session.pane() == old;
+        hear(&mut app, &tx, Msg::HandedOn(epoch, Err("Not switched: The agent is at work.".into())));
+        let alive = mallee::mux::alive(&old);
         tmux(&["kill-server"]);
         assert!(starts, "{}", app.session.note);
         assert_eq!(app.input.text, "go on", "{}", app.session.note);
         assert_eq!((app.session.agent.as_str(), app.session.model.as_str(), app.session.note.as_str()), ("codex", "gpt-6.2-sol", "Not switched: The agent is at work."));
-        assert_eq!(alive, (true, false));
+        assert_eq!((alive, still, app.session.passing()), (true, true, false));
+        assert_eq!(asked, (false, "Stop asked. Your message comes back if it hasn't gone.".to_string()));
     });
 }
 

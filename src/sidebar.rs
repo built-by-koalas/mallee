@@ -152,7 +152,8 @@ impl Thread {
     /// A live sub can have a transcript of its own. It still belongs under its parent.
     pub fn live(pane: &mux::Pane, history: Option<Self>) -> Self {
         let mut thread = history.unwrap_or_else(|| {
-            let title = if pane.task.is_empty() { &pane.agent } else { &pane.task };
+            let short = pane.left_over_row();
+            let title = if let Some(short) = &short { short } else if pane.task.is_empty() { &pane.agent } else { &pane.task };
             let mut t = Self::new(Row::new(Item::Agent(pane.id.clone()), title));
             t.active = pane.since.map(|at| at as i64);
             t

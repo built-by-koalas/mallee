@@ -74,7 +74,9 @@ impl Opened {
         let folder = self.folder();
         state["thread"] = json!(row.thread);
         if self.asked != row.thread { state["was"] = json!(self.asked); }
-        for (key, value) in [("title", &row.title), ("machine", &row.machine), ("project", &row.project), ("worktree", &row.worktree)] {
+        // (its row has no room for all of it)
+        let title = self.t.pane.as_ref().filter(|p| p.left_over_row().as_ref() == Some(&row.title)).map_or(&row.title, |p| &p.task);
+        for (key, value) in [("title", title), ("machine", &row.machine), ("project", &row.project), ("worktree", &row.worktree)] {
             state[key] = json!(value);
         }
         state["cwd"] = json!(tilde(folder));

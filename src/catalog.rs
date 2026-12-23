@@ -148,6 +148,10 @@ impl Sources {
                         && p.session != home_session
                         && self.states[&p.id] < State::Working
                         && !self.panes.iter().any(|s| s.parent == p.id)
+                        // (one of two that a switch left: whichever has the conversation's row, a person chooses between both)
+                        && (p.alive == Some(false) || p.conversation().is_empty()
+                            || !self.panes.iter().any(|o| o.id != p.id && o.alive != Some(false) && o.agent == p.agent && o.conversation() == p.conversation()))
+                        && mux::tagged(&p.id, crate::switching::MADE_FOR).is_empty()
                     {
                         continue;
                     }

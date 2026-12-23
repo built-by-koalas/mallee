@@ -2894,6 +2894,7 @@ impl App {
                         if let Some((draft, _)) = self.outgoing.take() && !(arrived && draft.delivered().is_ok()) { unconfirmed = Some(last.clone()); }
                     }
                     Msg::Started(Err(_)) => self.return_draft(),
+                    Msg::HandedOn(e, Err(_)) if *e == epoch => self.return_draft(),
                     // a command has no turn of its own
                     Msg::Delivered(e) if *e == epoch && input.text.trim_start().starts_with('/') => {
                         if let Some((draft, _)) = self.outgoing.take() { let _ = draft.delivered(); }
@@ -2914,7 +2915,7 @@ impl App {
                     q.missing_since = None;
                 }
             }
-            let changing = matches!(msg, Msg::State(..) | Msg::Ended(..) | Msg::Answered(..) | Msg::Started(..));
+            let changing = matches!(msg, Msg::State(..) | Msg::Ended(..) | Msg::Answered(..) | Msg::Started(..) | Msg::HandedOn(..));
             let asked = self.session.state.asks.as_ref().filter(|_| changing).cloned();
             let sent = self.session.sent;
             if let Msg::Answered(e, expected, result) = &msg && *e == self.session.target().epoch
@@ -2948,7 +2949,7 @@ impl App {
             }
             // (up, but not put in the old one's place: that was spoken to meanwhile)
             let began = matches!(msg, Msg::Started(Ok(_)));
-            let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
+            let (starts, looked, pane) = (matches!(msg, Msg::Started(_) | Msg::HandedOn(..) | Msg::Warmed(_)), matches!(msg, Msg::State(..)), self.session.pane());
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             // (refused after its question had gone: there is nothing left to finish)
             let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
@@ -7777,7 +7778,7 @@ impl App {
             }
             KeyCode::Esc if self.recap_open => self.recap_open = false,
             KeyCode::Esc if self.takes_back_held() => self.recover_draft(),
-            KeyCode::Esc if self.session.working() => self.session.interrupt(),
+            KeyCode::Esc if self.session.working() || self.session.passing() => self.session.interrupt(),
             // at rest, with vim's keys on: esc reads the conversation as vim does, or edits the card's words so
             KeyCode::Esc if self.layout.vim_keys && self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
             KeyCode::Esc if self.layout.vim_keys && !self.input.text.is_empty() => {

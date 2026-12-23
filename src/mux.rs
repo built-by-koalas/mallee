@@ -142,6 +142,9 @@ impl Pane {
     /// Found after a switch that was cut off: the agent it was to replace, or that was to replace it, may run too.
     pub fn left_over(&self) -> bool { self.parent.is_empty() && self.task.ends_with(LEFT_OVER) }
 
+    /// What its row says of that, short enough to fit. (`task` says it in full)
+    pub fn left_over_row(&self) -> Option<String> { self.left_over().then(|| format!("{}, cut-off switch", self.agent)) }
+
     /// Another mallee, still running, follows it: it is that mallee's, not joined by itself.
     pub fn followed_elsewhere(&self) -> bool {
         followed_elsewhere(&self.follower)
@@ -532,6 +535,8 @@ pub fn try_all_panes() -> Result<Vec<Pane>, String> {
 /// show it. It is a thread of its own then.
 // ponytail: whose helper it was to be isn't known any more. One left in the moment before it is claimed stays hidden
 fn left_alone(pane: &str, follower: &str) -> bool {
+    // (its record stands: `switching::settle` shows both, each in its place)
+    if crate::switching::tied(pane) { return false; }
     if follower.is_empty() { return !tagged(pane, "starting").is_empty() && !starting(pane); }
     follower != std::process::id().to_string() && !followed_elsewhere(follower)
 }
@@ -2792,7 +2797,7 @@ while True:
             let comes_up = |s: &mut Session| {
                 let was = s.pane();
                 while let Ok(msg) = s.rx.recv_timeout(std::time::Duration::from_secs(40)) {
-                    let up = matches!(msg, Msg::Started(_));
+                    let up = matches!(msg, Msg::Started(_) | Msg::HandedOn(..));
                     s.take(msg);
                     if up { break; }
                 }
@@ -2801,6 +2806,8 @@ while True:
             };
             let mut s = session(&claude, "claude");
             s.hand("opencode", Some("one"), None);
+            // (as `switching::hands` does: this opencode takes no words)
+            s.made_for = "h1".into();
             s.say("go on");
             let (pane, label) = comes_up(&mut s);
             let mut s = session(&pane, "opencode");
@@ -2835,6 +2842,9 @@ while True:
                 s.handed = format!("{told}WORDS");
                 s.starting = Some(Starting { agent: "claude".into(), model: String::new(), effort: String::new(), words: Some(s.handed.clone()), replaces: Some((old.clone(), String::new())), conv: None });
                 if stop == "during" { crate::acts::hold(&old); }
+                // (as `switching::hands` does, before anything is typed)
+                tag(&old, "replaced_by", &new);
+                crate::acts::carry_hold(&old, &new, s.hand_began.unwrap());
                 s.started(Ok(new.clone()));
                 let replaced = (alive(&old), s.pane() == new);
                 if stop == "after" { crate::acts::hold(&old); }
@@ -2856,8 +2866,9 @@ while True:
             };
             let came = [("a", "before"), ("b", "during"), ("c", "after")].map(|(name, stop)| hand_over(name, stop));
             let _ = tmux::run(&["kill-server"]);
-            let kept = ((false, true), false, true, format!("{told}AGAIN"));
-            assert_eq!(came, [((false, true), true, false, String::new()), kept.clone(), kept]);
+            // (nobody has said yet that the new one has it: the old one is there)
+            let kept = ((true, true), false, true, format!("{told}AGAIN"));
+            assert_eq!(came, [((true, true), true, false, String::new()), kept.clone(), kept]);
         });
     }
 
@@ -2894,6 +2905,7 @@ while True:
         if c in b"\r\n" and paste: box += b"\n"
         elif c == b"\r":
             with open("told", "ab") as f: f.write(box.replace(b"\n", b" ") + b"\n")
+            if not os.path.exists("mute"): os.system('tmux set-option -p -t "$TMUX_PANE" @mallee_state busy')
             box = b""
         else: box += c
     draw()
@@ -2924,7 +2936,7 @@ while True:
             let ended = switching::hand_over_with("h5", &over, "Go on", find);
             let ended = (matches!(&ended, Err(NotSwitched::Failed(why)) if why == "claude ended as it started. Nothing was sent."), alive(&old), read_all("argv").lines().count(), read_all("told"), by_label(switching::MADE_FOR).unwrap().iter().any(|(p, _)| alive(p)));
             for name in ["dies", "argv"] { std::fs::remove_file(dir.join(name)).unwrap(); }
-            // stopped while the recap is written: it has the place, and the words come back whole
+            // stopped while the recap is written: the words come back, the old one is there and the new one closed
             let other = resting("other", "").id;
             tag(&other, "session", "x1");
             let stopped = std::thread::scope(|t| {
@@ -2933,8 +2945,17 @@ while True:
                 crate::acts::hold(&other);
                 goes.join().unwrap()
             });
-            let stopped = (matches!(&stopped, Ok(HandedOver { unsaid: Some((words, _, true)), .. }) if words.contains("/handoffs/") && words.ends_with("Go on")), read_all("told"));
+            let stopped = (matches!(&stopped, Err(NotSwitched::Failed(why)) if why.contains(crate::acts::STOPPED_FIRST)), read_all("told"),
+                alive(&other), switching::read(&other).unwrap().is_none(), by_label(switching::MADE_FOR).unwrap().iter().any(|(p, _)| alive(p)));
             for name in ["slow", "argv"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            // told, and it never says so: no clock closes the old one, both stand, and a person chooses
+            let quiet = resting("quiet", "").id;
+            tag(&quiet, "session", "x1");
+            std::fs::write(dir.join("mute"), "").unwrap();
+            let unsure = switching::hand_over_with("h10", &Over { pane: quiet.clone(), pid: pid(&quiet).unwrap(), ..over.clone() }, "Go on", find);
+            let both = switching::choice(&quiet).unwrap().map(|(_, sides)| sides.map(|s| (alive(&s.pane), s.untold)));
+            let unsure = (matches!(&unsure, Ok(HandedOver { unsaid: Some((_, why, false)), .. }) if why.contains("claude stays too")), both, read_all("told").lines().count());
+            for name in ["mute", "argv", "told"] { std::fs::remove_file(dir.join(name)).unwrap(); }
             // mallee ended in the middle, then the old agent does: the new one has the place, and what waits is held
             let (left, half) = (shown("left", "agy", AGY), resting("half", "").id);
             tag(&left, "conv", "x1");
@@ -2976,9 +2997,10 @@ while True:
             assert_eq!(lost, (true, Some((At::Failed, "h2".to_string()))));
             assert_eq!(untouched, (true, String::new(), String::new()));
             assert_eq!(ended, (true, true, 1, String::new(), false), "it ended meanwhile");
-            assert_eq!(stopped, (true, String::new()));
+            assert_eq!(stopped, (true, String::new(), true, true, false));
+            assert_eq!(unsure, (true, Some([(true, false), (true, false)]), 1));
             assert_eq!(cut, (Some([false, true]), true, "browser".to_string(), "sonnet".to_string(), String::new()));
-            assert!(matches!(&said, Ok(HandedOver { thread, unsaid: None }) if thread.starts_with("pane:")), "{said:?}");
+            assert!(matches!(&said, Ok(HandedOver { thread, unsaid: None, .. }) if thread.starts_with("pane:")), "{said:?}");
             assert_eq!((argv.lines().count(), told.lines().count()), (1, 1), "{argv} {told}");
             assert!(argv.contains("--model sonnet") && told.contains("/handoffs/") && told.trim_end().ends_with("Go on with the search"), "{argv} {told}");
             assert_eq!(labels, Some(("browser".into(), "sonnet".into(), String::new(), String::new(), true)));

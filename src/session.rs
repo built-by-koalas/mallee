@@ -115,6 +115,8 @@ pub enum Msg {
     NotSwitched(u64, String, String, NotSwitched),
     /// the agent under this epoch gave its place to the one in this pane, which goes on with the conversation
     Replaced(u64, String),
+    /// what came of a switch or a hand-over begun here (`switching`): the new agent's pane, and all it was told. None: it waits
+    HandedOn(u64, Result<Option<(String, String)>, String>),
     /// how the switch of the agent under this epoch stands now, and the two to choose from where it was cut off
     Switch(u64, Option<crate::switching::Switch>, Option<(String, [crate::switching::Side; 2])>),
     /// the conversation followed is on another model now (grok switched to one in its usage)
@@ -1696,6 +1698,8 @@ pub struct Session {
     pub(crate) hand_began: Option<u128>,
     /// the waiting switch this session was made to carry out, "" for every other one (`switching::Job`)
     pub(crate) made_for: String,
+    /// a conversation goes over to another agent with a message, on a thread of its own: only that one knows whether the words went
+    pub(crate) passing: bool,
     /// model and effort for the agent of the conversation taken up next, and for no agent that runs already
     pub(crate) wakes_on: Option<(String, String)>,
     /// the switch that waits, goes on or failed there, by whichever mallee it was chosen
@@ -1990,6 +1994,11 @@ impl Session {
         }
         if let Some(h) = self.hand_next.take() {
             return self.hand_now(h, text);
+        }
+        if self.passing {
+            let why = format!("{} is taking over with your last message. Send this once it has. Nothing was sent.", self.agent);
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, why));
+            return;
         }
         if let Some(prefix) = self.withheld_context.take() {
             self.handed = format!("{prefix}{}{text}", handoff::SAID);
@@ -2596,6 +2605,7 @@ impl Session {
             hand_was: None,
             hand_began: None,
             made_for: String::new(),
+            passing: false,
             wakes_on: None,
             switch: None,
             switch_chosen: String::new(),
@@ -2807,6 +2817,8 @@ impl Session {
                 self.dirty = true;
             }
             // (words on their way to the one before come back first: told again in a second)
+            // (the old one goes as its place is taken, and its end is no news: `HandedOn` tells what came of it)
+            Msg::Replaced(e, _) | Msg::Ended(e, _) if e == epoch && self.starting.as_ref().is_some_and(|s| s.replaces.is_some()) => {}
             Msg::Replaced(e, new) if e == epoch && self.plan_replies == 0 => self.goes_on_in(new),
             Msg::Switched(e, model, effort) if e == epoch => {
                 self.model_next.take_if(|(_, next)| *next == model);
@@ -2939,6 +2951,7 @@ impl Session {
                 if std::mem::take(&mut self.rest_unread) && !self.busy { self.rested = true; }
             }
             Msg::Started(result) => self.started(result),
+            Msg::HandedOn(e, result) => self.handed_on(e == epoch, result),
             Msg::Warmed(result) => self.warmed(result),
             Msg::State(..) | Msg::Pane(..) => {}
             // the recap kept (or why there is none); shown as the screen will
@@ -3330,7 +3343,7 @@ impl Session {
     /// Words wait for an agent that isn't up yet, and nothing of them was typed: Esc takes them back (`withdraw_prompt`),
     /// for there is no turn to stop. Not while it asks something: Esc is that question's then.
     pub fn holds_words(&self) -> bool {
-        self.state.asks.is_none() && !self.state.sign_in && (self.first.is_some() || self.starting.as_ref().is_some_and(|st| st.words.is_some()))
+        !self.passing && self.state.asks.is_none() && !self.state.sign_in && (self.first.is_some() || self.starting.as_ref().is_some_and(|st| st.words.is_some()))
     }
 
     fn withhold_context(&mut self) {
@@ -3340,6 +3353,7 @@ impl Session {
 
     /// During startup no terminal key can retract the words held for first delivery.
     pub fn withdraw_prompt(&mut self) -> bool {
+        if self.passing { return false; }
         let Some(words) = self.starting.as_mut().and_then(|st| st.words.take()).or_else(|| self.first.take()) else { return false; };
         self.plan_not_sent();
         if !self.handed.is_empty() && words.starts_with(&self.handed) { self.withhold_context(); }
@@ -3394,6 +3408,8 @@ impl Session {
             return;
         }
         if !self.home() { crate::acts::hold(&self.pane()); }
+        // (the mark holds the new one too. Nothing here knows yet whether the words went)
+        if self.passing { return self.note = "Stop asked. Your message comes back if it hasn't gone.".into(); }
         // an agent that starts has no turn of yours yet, and a key could stop its start
         let busy = self.busy;
         if self.call_off() {
@@ -3847,6 +3863,11 @@ impl Session {
             // (its own one is closed for the new one)
             let own = self.pane();
             if !self.home() { sub::closable_now(&own, Some(&conv.id))?; }
+            if self.made_for.is_empty() && !self.home() && mux::alive(&own) {
+                self.starts_again(conv, model, &effort_now)?;
+                self.note = format!("Switching {} to {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
+                return Ok(Switch::Starting);
+            }
             let turn = mux::resuming(&conv, |p| p.id == own || self.is_warm(p)).map_err(Failed)?;
             let (shown, started) = self.mode_of(&self.agent);
             let argv = agents::in_shown_mode(&self.agent, &shown, &started, model, agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv)));
@@ -4012,6 +4033,9 @@ impl Session {
             || matches!(self.warm, Some(Warm::Starting(..))) || !self.sub_news.is_empty()
             || self.tabs.iter().skip(1).any(|t| t.state == "working")
     }
+
+    /// Another agent takes over with a message of yours, and a Stop can still hold that.
+    pub fn passing(&self) -> bool { self.passing }
 
     pub fn working(&self) -> bool {
         self.busy && self.stopped.is_none() && self.state.asks.is_none() && !self.state.sign_in
@@ -4222,7 +4246,33 @@ impl Session {
     }
 
     /// An agent mallee started is ready (or not): it is the one in hand now.
-    pub fn started(&mut self, result: Result<String, String>) {
+    pub fn started(&mut self, result: Result<String, String>) { self.started_as(result, false); }
+
+    /// The end of what `hand_on` or `starts_again` began. `here`: in the thread that is still in hand.
+    fn handed_on(&mut self, here: bool, result: Result<Option<(String, String)>, String>) {
+        self.passing = false;
+        if !here { self.starting.take_if(|s| s.replaces.is_some()); return; }
+        match result {
+            Err(why) => self.started(Err(why)),
+            // (it went to work meanwhile, and switches when that is done)
+            Ok(None) => (self.starting, self.hand_started) = (None, None),
+            Ok(Some((new, words))) => {
+                let told = self.starting.as_ref().is_some_and(|s| s.conv.is_none());
+                if !mux::claim(&new, None).unwrap_or(false) {
+                    (self.starting, self.hand_started) = (None, None);
+                    if told { let _ = self.tx.send(Msg::Delivered(self.target().epoch)); }
+                    let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into()));
+                    return;
+                }
+                if words.contains(handoff::SAID) { self.handed = words; }
+                self.started_as(Ok(new), true);
+                if told { let _ = self.tx.send(Msg::Delivered(self.target().epoch)); }
+            }
+        }
+    }
+
+    /// `placed`: it has the old one's place already, and its message.
+    fn started_as(&mut self, result: Result<String, String>, placed: bool) {
         let Some(s) = self.starting.take() else { return };
         let (mode, was) = (std::mem::take(&mut self.mode_next), self.hand_was.take());
         log(format!("started {} -> {result:?}", s.agent));
@@ -4230,10 +4280,11 @@ impl Session {
             mux::close(&pane);
         }
         // (started again on its conversation there is no such message, and any Stop holds)
-        self.hand_began.take_if(|_| s.conv.is_some() || s.replaces.is_none());
+        self.hand_began.take_if(|_| placed || s.conv.is_some() || s.replaces.is_none());
         let since = self.hand_began.unwrap_or(0);
         let result = result.and_then(|pane| {
-            if let Some((old, _)) = &s.replaces {
+            // (handed over, a living one is closed only once the new one has the message: `switching::hands`)
+            if let Some((old, _)) = s.replaces.as_ref().filter(|(old, _)| !placed && (s.conv.is_some() || self.made_for.is_empty() && !mux::alive(old))) {
                 let replace = || {
                     // till the new one says the conversation in the old one's place, nobody else starts an agent on it.
                     // (not without that: the old one stays, and what was said meanwhile is back in the box)
@@ -4281,10 +4332,12 @@ impl Session {
             self.band(from, note);
         }
         if s.conv.is_none() && (s.replaces.is_some() || !self.before.is_empty()) {
-            self.live_from = Some(now() - 2);
+            // (told before this was heard: all of its conversation is new)
+            self.live_from = (!placed).then(|| now() - 2);
         }
         self.agent = s.agent;
         // started again on its conversation for another model
+        let switched_on = s.conv.is_some();
         let switched = (s.conv.is_some() && s.replaces.is_some()).then(|| (s.model.clone(), s.effort.clone()));
         self.model = s.model;
         if !self.phone() { remember(&self.agent, &self.model); }
@@ -4301,7 +4354,8 @@ impl Session {
         }
         // said once it shows no question (claude asks to trust a new folder first, codex to update itself):
         // its screen read now, not the last pane's state, so a question already there holds the words
-        if let Some(words) = s.words {
+        let told = placed && !switched_on;
+        if let Some(words) = s.words.filter(|_| !told) {
             if words != self.handed {
                 self.pending = Some(words.clone());
             }
@@ -4349,6 +4403,65 @@ impl Session {
             Err(e) => log(format!("warm start failed: {e}")),
         }
     }
+    /// The living agent started again on its conversation, by the record every mallee reads: ended in the middle, the two are still
+    /// tied to each other, and a person chooses.
+    fn starts_again(&mut self, conv: Conversation, model: &str, effort: &str) -> Result<(), NotSwitched> {
+        let (t, tx) = (self.target(), self.tx.clone());
+        let switch = crate::switching::Switch {
+            id: sub::session_id().map_err(NotSwitched::Failed)?, pid: 0, conv: conv.id.clone(), model: model.into(), effort: effort.into(),
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+        };
+        self.switch_chosen = switch.id.clone();
+        self.starting = Some(Starting { agent: self.agent.clone(), model: model.into(), effort: effort.into(), words: None, replaces: Some((t.pane.clone(), String::new())), conv: Some(conv.clone()) });
+        self.hand_started = Some(Instant::now());
+        thread::spawn(move || {
+            let ended = crate::switching::choose(&t.pane, switch).map_err(|e| e.to_string()).and_then(|job| job.map_or(Ok(None), |job| job.run_on(conv)));
+            let _ = tx.send(Msg::HandedOn(t.epoch, ended.map(|new| new.map(|new| (new, String::new())))));
+        });
+        Ok(())
+    }
+
+    /// The conversation goes over to the agent in hand with these words, by the way the browser takes: the old one lives till the
+    /// new one has them.
+    fn hand_on(&mut self, h: Hand, text: &str, pid: u32) {
+        let t = self.target();
+        let id = match sub::session_id() {
+            Ok(id) => id,
+            Err(e) => {
+                self.hand_next = Some(h);
+                let _ = self.tx.send(Msg::SendFailed(t.epoch, e));
+                return;
+            }
+        };
+        let over = crate::switching::Over {
+            pane: t.pane.clone(), pid, conv: t.conversation.clone(), folder: self.root.to_string_lossy().into_owned(),
+            project: self.koala_project.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned()),
+            from: t.agent.clone(), was: (h.was.1.clone(), h.was.2.clone()),
+            agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(),
+        };
+        let said = h.turns.iter().any(|t| t.kind == "asked" || t.kind == "said");
+        if let Some(band) = self.edit_before().iter_mut().rev().find(|t| t.kind == "switch") {
+            band.note = if said { "context handed over".into() } else { String::new() };
+        }
+        self.switch_chosen = id.clone();
+        self.pending = Some(text.to_string());
+        self.note = format!("starting {}…", self.agent);
+        self.hand_was = Some(h.was.clone());
+        self.starting = Some(Starting {
+            agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(), words: Some(text.to_string()),
+            replaces: Some((t.pane.clone(), String::new())), conv: None,
+        });
+        (self.passing, self.hand_started) = (true, Some(Instant::now()));
+        let (tx, text) = (self.tx.clone(), text.to_string());
+        thread::spawn(move || {
+            let ended = crate::switching::hand_on(&id, &over, &text, h).map_err(|e| e.to_string()).and_then(|new| match new.unsaid {
+                None => Ok(Some((new.pane, new.words))),
+                Some((_, why, _)) => Err(why),
+            });
+            let _ = tx.send(Msg::HandedOn(t.epoch, ended));
+        });
+    }
+
     /// What was said after a switch: the conversation written out, the agent
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
@@ -4377,6 +4490,9 @@ impl Session {
             self.hand_next = Some(h);
             let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
             return;
+        }
+        if !h.fork && !self.home() && self.made_for.is_empty() && mux::alive(&self.pane()) && let Some(pid) = mux::pid(&self.pane()) {
+            return self.hand_on(h, text, pid);
         }
         let root = self.root.to_string_lossy().to_string();
         let said = h.turns.iter().any(|t| t.kind == "asked" || t.kind == "said");

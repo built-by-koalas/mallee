@@ -505,6 +505,7 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
         let folder = pane.filter(|p| !p.machine.is_empty()).map_or(h.cwd.as_str(), |p| p.folder());
         let title = if koala { koala::title(&h.conv.asked) }
             else if let Some(p) = pane.filter(|p| !p.parent.is_empty() && !p.task.is_empty()) { koala::short(&p.task) }
+            else if let Some(short) = pane.filter(|p| h.title() == p.task).and_then(mux::Pane::left_over_row) { short }
             else { koala::short(work_name(h.title()).unwrap_or("")) };
         let row = Row {
             thread, parent: None,
@@ -527,7 +528,8 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
     // two agents in the same one are told apart by their panes, the older pane's the conversation's id
     // whichever wrote last.
     found.sort_by_cached_key(|(t, _)| match &t.pane {
-        Some(p) if t.row.live => (false, (p.id.len(), p.id.clone()), std::cmp::Reverse(0)),
+        // (one left over by a switch never has it beside the other)
+        Some(p) if t.row.live => (false, (p.left_over(), p.id.len(), p.id.clone()), std::cmp::Reverse(0)),
         _ => (true, Default::default(), std::cmp::Reverse(t.row.active)),
     });
     let mut taken = HashSet::new();
@@ -719,6 +721,20 @@ mod tests {
             sub::State::Working => ("Testing".into(), None),
             _ => Default::default(),
         }).into_iter().map(|t| t.row).collect()
+    }
+
+    #[test]
+    fn two_agents_at_rest_on_one_conversation_are_both_there() {
+        let on = |id: &str| Pane { agent_session: "c1".into(), ..pane(id, "/src/shop", "done") };
+        let left = Pane { task: "claude, from a switch that was cut off".into(), ..on("%3") };
+        for (panes, second) in [(vec![on("%3"), on("%4")], "%4"), (vec![left.clone(), on("%4")], "%3"), (vec![on("%4"), left], "%3")] {
+            let s = sources(panes);
+            let rows = list(&s, vec![saved("c1", "/src/shop", 50)], 1000, &mut Seen::default());
+            let mut has: Vec<_> = rows.iter().map(|r| (r.live, r.thread.clone())).collect();
+            has.sort();
+            let other = unnamed(s.panes.iter().find(|p| p.id == second).unwrap());
+            assert_eq!(has, [(true, "claude:c1".to_string()), (true, other)]);
+        }
     }
 
     #[test]

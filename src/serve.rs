@@ -380,7 +380,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
             }
             let failure = match &msg {
                 Msg::Started(Err(e)) if s.sessions || s.starting.as_ref().is_some_and(|st| st.words.is_some() || st.conv.is_some()) => Some(e),
-                Msg::SendFailed(at, e) if *at == s.target().epoch => Some(e),
+                Msg::SendFailed(at, e) | Msg::HandedOn(at, Err(e)) if *at == s.target().epoch => Some(e),
                 _ => None,
             };
             if let Some(e) = failure {
