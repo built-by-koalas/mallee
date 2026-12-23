@@ -61,6 +61,7 @@ while True:
 
 # claude with its modes: Shift+Tab goes to the next one, and on its question about an edit says yes to all edits. It asks once "now"
 # is there, or in place of the next mode after the Shift+Tab that finds "between" there. No hook says so: its screen alone does.
+# Its normal mode has "foot", where that is there: claude often gives it no name.
 MODES = r'''#!/usr/bin/env python3
 import os, select, tty
 from pathlib import Path
@@ -68,14 +69,16 @@ box = Path.home() / "asks/thread"
 print("? for shortcuts\n❯ ", flush=True)
 input()
 tty.setraw(0)
-modes = ["⏸ manual mode on", "⏵⏵ accept edits on", "⏸ plan mode on", "⏵⏵ auto mode on"]
+foot = box.parent / "foot"
+modes = [foot.read_text() if foot.exists() else "⏸ manual mode on (shift+tab to cycle)"] + [f"{m} on (shift+tab to cycle)" for m in ("⏵⏵ accept edits", "⏸ plan mode", "⏵⏵ auto mode")]
 at, asks, rule = 0, False, "─" * 80
 def draw():
     text = (f"{rule}\n Edit file\n\n   till.ts\n\n Do you want to make this edit to till.ts?\n ❯ 1. Yes\n"
             "   2. Yes, allow all edits during this session (shift+tab)\n   3. No\n\n Esc to cancel" if asks
-            else f"⏺ Done.\n{rule}\n❯ \n{rule}\n  {modes[at]} (shift+tab to cycle)")
+            else f"⏺ Done.\n{rule}\n❯ \n{rule}\n  {modes[at]}")
     os.write(1, ("\033[2J\033[H" + text.replace("\n", "\r\n")).encode())
 draw()
+(box / "up").touch()
 while True:
     if (box / "now").exists():
         asks = True
@@ -343,56 +346,72 @@ def codex_refused(root: Path) -> None:
     print("PASS  a codex approval sends nothing on a digit, and Escape alone for its no; a plain question takes 2")
 
 
-def modes(when: str, root: Path) -> None:
-    """The mode is changed as claude asks about an edit, `when` says at what moment: no Shift+Tab goes into its question, which would allow all edits."""
+def claude_with_modes(root: Path, foot: str) -> tuple[Terminal, Agent]:
     home, repo, _, program = prepare(root, "claude")
     program.write_text(MODES)
     program.chmod(0o700)
-    agent, tab = Agent(home, "thread"), b"\033[Z"
+    agent = Agent(home, "thread")
+    if foot: (home / "asks/foot").write_text(foot)
     t = Terminal(home, cwd=repo)
     t.expect(READY)
     t.keys("/agent claude", "Enter", "ask me", "Enter")
-    t.expect("manual")
+    until("claude never came up", (agent.box / "up").exists)
+    time.sleep(3)  # till mallee has seen its screen
+    return t, agent
 
-    def menu(mode: str) -> None:
-        t.keys("BTab")
-        t.expect("reads and plans, changes nothing")
-        t.keys(*["Up"] * 4, *["Down"] * ["auto", "manual", "accept edits", "plan"].index(mode))
-        time.sleep(.5)
 
-    def nothing_allowed(sent: bytes) -> None:
-        time.sleep(5)  # longer than mallee waits for a mode to change
-        assert agent.got() == sent and not (agent.box / "allowed").exists(), f"{when}: {agent.got()!r}, not {sent!r}\n{t.tmux('capture-pane', '-pt', t.target)}"
+def choose(t: Terminal, mode: str) -> None:
+    """In the menu of modes; Enter is still to come."""
+    t.keys("BTab")
+    t.expect("reads and plans, changes nothing")
+    t.keys(*["Up"] * 4, *["Down"] * ["auto", "manual", "accept edits", "plan"].index(mode))
+    time.sleep(.5)
+
+
+TAB = b"\033[Z"
+
+
+def from_normal(foot: str, mode: str, root: Path) -> None:
+    """Green on 0.4.6 as well."""
+    t, agent = claude_with_modes(root, foot)
+    choose(t, mode)
+    t.keys("Enter")
+    want = TAB * {"accept edits": 1, "plan": 2}[mode]
+    agent.gets(want)
+    t.expect(f"claude in {mode}")
+    time.sleep(4)  # longer than mallee waits for a mode to change
+    agent.gets(want)
+    print(f"PASS  claude goes from its normal mode, '{foot}' at its foot, to {mode}")
+
+
+def modes(when: str, root: Path) -> None:
+    """The mode is changed as claude asks about an edit, `when` says at what moment: no Shift+Tab goes into its question, which would allow all edits."""
+    t, agent = claude_with_modes(root, "? for shortcuts")
 
     def asks_now() -> None:
-        (agent.box / "drawn").unlink(missing_ok=True)
         (agent.box / "now").touch()
         until("claude never asked", (agent.box / "drawn").exists)
 
-    menu("plan")
-    t.keys("Enter")
-    sent = tab * 2
-    agent.gets(sent)
-    t.expect("claude in plan")
-    print("PASS  the mode is changed while claude asks nothing")
+    sent = b""
     if when == "just before the first key":
-        menu("manual")
+        choose(t, "plan")
         asks_now()
         t.keys("Enter")
     elif when == "between two keys":
         (agent.box / "between").touch()
-        menu("manual")
+        choose(t, "plan")
         t.keys("Enter")
-        sent += tab
+        sent = TAB
         until("the first Shift+Tab never came", lambda: agent.got().startswith(sent))
     else:
         # with words in the message box it keeps the keys, and Shift+Tab opens the modes
         t.keys("-l", "And the fence")
         asks_now()
         t.expect("make this edit to till.ts")
-        menu("manual")
+        choose(t, "plan")
         t.keys("Enter")
-    nothing_allowed(sent)
+    time.sleep(5)  # longer than mallee waits for a mode to change
+    assert agent.got() == sent and not (agent.box / "allowed").exists(), f"{when}: {agent.got()!r}, not {sent!r}\n{t.tmux('capture-pane', '-pt', t.target)}"
     print(f"PASS  no Shift+Tab goes into a question that came {when}")
 
 
@@ -571,5 +590,9 @@ def confirm(root: Path) -> None:
 if __name__ == "__main__":
     # stopped from outside, it still ends its servers
     for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
-    if not run_all(partial(isolated, scene) for scene in (card, codex_refused, *(partial(modes, when) for when in ("just before the first key", "between two keys", "before the modes were opened")), inbox, confirm)):
+    if not run_all(partial(isolated, scene) for scene in (
+            card, codex_refused,
+            *(partial(from_normal, foot, mode) for foot in ("? for shortcuts", "-- INSERT --", "⏸ manual mode on") for mode in ("accept edits", "plan")),
+            *(partial(modes, when) for when in ("just before the first key", "between two keys", "before the modes were opened")),
+            inbox, confirm)):
         sys.exit(1)

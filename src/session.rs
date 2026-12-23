@@ -811,7 +811,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
             // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
             draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
@@ -1688,7 +1688,7 @@ pub(crate) fn change_mode(t: &Target, from: &str, to: &str) -> Result<String, cr
     use crate::serve::{Refusal, not_switched};
     let _input = mux::queued_input(&t.pane).map_err(|e| not_switched(NotSwitched::Failed(e)))?;
     sub::takes_switch(&t.pane, Some(&t.conversation)).map_err(not_switched)?;
-    let was = live::mode(&t.agent, &mux::capture(&t.pane));
+    let was = mux::mode_now(&t.agent, &mux::capture(&t.pane));
     if was.as_deref() != Some(from) { return Err(Refusal::NotSwitched("changed", format!("{} is in another mode by now. Nothing was changed.", t.agent))); }
     let (now, pressed) = steps_mode(to, was, live::modes(&t.agent).len(), || press_mode(t));
     if !pressed && from != to { return Err(not_switched(NotSwitched::Asks(format!("{} asks something. Answer that first. Nothing was changed.", t.agent)))); }
@@ -3992,7 +3992,7 @@ impl Session {
                 Ok(lock) => lock,
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
-            let was = live::mode(&agent, &mux::capture(&pane));
+            let was = mux::mode_now(&agent, &mux::capture(&pane));
             let (now, _) = steps_mode(&mode, was, live::modes(&agent).len(), || press_mode(&target));
             if now.as_deref() == Some(mode.as_str()) {
                 let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
