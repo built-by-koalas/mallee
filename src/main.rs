@@ -5050,7 +5050,7 @@ impl App {
         n.at = n.at.min(lines.len().saturating_sub(1));
         // ↵ or o on a fold (thinking, tool calls): opens it in place, or closes it again
         let fold = self.fold_at(n.at).map(|k| self.drawn_key(k));
-        if n.anchor.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
+        if n.anchor.is_none() && n.finding.is_none() && matches!(key.code, KeyCode::Enter | KeyCode::Char('o')) && let Some(f) = fold {
             // a subagent's card: its thread, in place of this one
             if f.starts_with("sub|") {
                 self.open_row(&f);

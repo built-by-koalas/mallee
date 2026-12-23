@@ -1852,3 +1852,27 @@ fn a_sidebar_key_for_a_gone_row_never_acts_on_the_open_thread() {
         assert_ne!(app.left_at.as_ref(), Some(&open));
     });
 }
+
+#[test]
+fn searching_while_reading_on_a_fold_keeps_o_and_enter_for_the_search() {
+    alone("searching_while_reading_on_a_fold_keeps_o_and_enter_for_the_search", || {
+        let (mut app, _tx) = app();
+        app.session.clear_turns();
+        app.session.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), text: "Read seeds.txt".into(), status: "ok".into(), ..Default::default() }));
+        app.session.live.insert(2, Box::new(Turn { n: 2, kind: "said".into(), text: "found an error here".into(), ..Default::default() }));
+        (app.shown, app.folds) = view::lines(&app);
+        let fold_row = app.folds.first().expect("folded tool row").0;
+        app.enter_nav();
+        app.nav.as_mut().unwrap().at = fold_row;
+
+        types(&mut app, "/erro");
+        assert!(app.opened_folds.is_empty());
+        assert_eq!(app.nav.as_ref().and_then(|n| n.finding.as_deref()), Some("erro"));
+
+        types(&mut app, "\n");
+        assert!(app.opened_folds.is_empty());
+        assert_eq!(app.nav.as_ref().and_then(|n| n.finding.as_deref()), None);
+        let at = app.nav.as_ref().unwrap().at;
+        assert!(view::plain(&app.shown)[at].contains("error"));
+    });
+}
