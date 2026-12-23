@@ -1535,6 +1535,17 @@ const rules = {
     assert.equal(await p.getByText(/^Done: Go on/).count(), 1);
     await p.close();
   },
+  async "Go on isn't sent when its thread is taken from another window later"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    p.setDefaultTimeout(6000);
+    await p.goto(`${AT}/inbox?sample=elsewhere`);
+    await p.locator(".in-item", { hasText: "Reprint the labels" }).getByRole("button", { name: /^Go on/ }).click();
+    await p.getByRole("button", { name: "Use it here" }).click();
+    await p.getByRole("button", { name: "Go on from here" }).waitFor();
+    await p.waitForTimeout(800);
+    assert.equal(await p.getByText("Go on from where you stopped.").count(), 0);
+    await p.close();
+  },
   async "Mark all read takes the rows that are done, by its button and by its key, and no other"() {
     for (const key of [false, true]) {
       const p = await open("/inbox?sample=shop");

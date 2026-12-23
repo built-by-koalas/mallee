@@ -1724,6 +1724,25 @@ test("C21: an agent that ended goes on once: the list may still say that it ende
   assert.equal(mallee.of("say").length, 2, "seen to go on, and ended once more");
 });
 
+test("to go on from elsewhere waits for what was sent before, and isn't sent behind words nobody knows of", async (t) => {
+  const mallee = new Mallee();
+  mallee.keeps.say({ text: "Count the till", draft: "", over: [] }, "one-press");
+  const { answer, give } = later();
+  mallee.told["kept"] = answer;
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  void desk.load("a");
+  const ended = open({}, FIRST);
+  desk.look(ended, true);
+  const goes = desk.reached("a").then((known) => { if (known) desk.goOn(ended); return known; });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await new Promise(setImmediate);
+  assert.equal(mallee.of("say").length, 0);
+  give({ result: mallee.keeps.kept() });
+  assert.equal(await goes, true);
+  await new Promise(setImmediate);
+  assert.deepEqual([desk.box("a").sent.map((s) => s.text), mallee.of("say").length], [["Count the till"], 0]);
+});
+
 test("C21: nor does it go on behind words that were typed; where these surely weren't sent, it can", async (t) => {
   const { desk, mallee, pass } = await setup(t);
   desk.look(open({}, FIRST), true);

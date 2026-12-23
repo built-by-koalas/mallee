@@ -439,6 +439,12 @@ export class Desk {
     return loading;
   }
 
+  /** Whether it is known what was sent to it, once that was read. */
+  async reached(thread: ThreadId): Promise<boolean> {
+    await this.loaded(thread);
+    return this.known(thread);
+  }
+
   /** Until it is known, or can't be now, what mallee keeps for it. */
   private async loaded(thread: ThreadId): Promise<void> {
     for (let going = this.loading.get(this.at(thread)); going; going = this.loading.get(this.at(thread))) await going;

@@ -9,7 +9,7 @@
   margin-bottom: 30px;
 }
 
-.in-section h2 {
+.in-section h2:not(.hidden) {
   padding-bottom: 6px;
   font-size: 13px;
   line-height: 18px;

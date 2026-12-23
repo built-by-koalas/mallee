@@ -117,6 +117,15 @@ class Page implements Does {
     this.goesOn = this.status.at === "up";
   };
 
+  /** Not before it is known what was sent to it already: then the same is offered here as in the thread itself. */
+  private async goes(thread: ThreadId): Promise<void> {
+    const known = await this.desk.reached(thread);
+    const { open } = this.world;
+    if (!this.goesOn || open?.thread !== thread || open.asked) return;
+    this.goesOn = false;
+    if (known && !open.refused && endedEarly(open, find(this.world.threads, thread))) this.desk.goOn(open);
+  }
+
   retry = (): void => this.link.retry();
 
   ask = withAdded(async (method, params, key) => {
@@ -142,6 +151,7 @@ class Page implements Does {
         setTimeout(() => this.world.asks === asks && this.world.open?.asked && this.open(thread, take), 3000);
         return;
       }
+      this.goesOn = false; // (it isn't sent as somebody opens it later)
       this.world = refuse(this.world, asks, { ...told, ...(take && told.code === "occupied" && { taken: true as const }) });
       this.draw();
     });
@@ -248,10 +258,7 @@ class Page implements Does {
     if (open && !this.glance) {
       const row = find(this.world.threads, open.thread);
       this.desk.look(open, endedEarly(open, row));
-      if (this.goesOn && !open.asked && (open.refused || (open.entries && !open.coming && open.state))) {
-        this.goesOn = false;
-        if (endedEarly(open, row)) this.desk.goOn(open);
-      }
+      if (this.goesOn && !open.asked && open.entries && !open.coming && open.state) void this.goes(open.thread);
     }
     // Its agent named the conversation: the address follows, without a step of its own for Back.
     if (open && (this.route.at === "thread" || this.route.at === "changes" || this.route.at === "inbox") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
