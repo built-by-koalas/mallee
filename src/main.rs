@@ -1655,6 +1655,8 @@ impl App {
     /// takes no click any more.
     fn ribbon_again(&mut self, picked: Option<(String, String)>) {
         self.hits.borrow_mut().clear();
+        // (nothing had matched what is typed: now something may)
+        if picked.is_none() && !self.input.text.is_empty() { return self.ribbon.1 = 0; }
         let agents = self.ribbon_agents();
         let place = picked.and_then(|(agent, model)| {
             let ai = agents.iter().position(|a| *a == agent)?;
@@ -1665,14 +1667,14 @@ impl App {
             Some(place) => self.ribbon = place,
             None => {
                 self.input.clear();
+                self.ribbon_row = Row::Model;
                 self.ribbon_agent(agents.iter().position(|a| *a == self.session.agent).unwrap_or(0));
             }
         }
     }
 
-    /// The picker on an agent and one of its models, the search let go of.
+    /// The picker on an agent and one of its models.
     fn ribbon_to(&mut self, agent: &str, model: &str) {
-        self.input.clear();
         let ai = self.ribbon_agents().iter().position(|a| a == agent).unwrap_or(0);
         self.ribbon = (ai, self.session.models_of(agent).iter().position(|m| m == model).unwrap_or(0));
         self.ribbon_effort = None;
@@ -6395,18 +6397,21 @@ impl App {
             (Overlay::Ribbon, KeyCode::Enter) => {
                 // (the line under the models says why)
                 if matches!(self.switch_line(), Some(Err(_))) { return; }
-                // searching: the agent and model found in hand, for taking it after the picker shuts
-                if !self.input.text.is_empty() {
-                    let Some((ai, m)) = self.ribbon_found().get(self.ribbon.1).cloned() else { return };
-                    let agent = self.ribbon_agents()[ai].clone();
-                    self.ribbon_to(&agent, &m);
-                }
+                // (by name: the list can come anew before it is taken)
+                let Some((agent, model)) = self.ribbon_picked() else { return };
+                let effort = self.ribbon_effort.take().filter(|_| self.input.text.is_empty());
                 if !self.session.home() {
-                    let to = self.ribbon_agents().get(self.ribbon.0).cloned().unwrap_or_default();
-                    self.session.note = if to == self.session.agent { format!("switching {to}'s model…") } else { format!("handing over to {to}…") };
+                    self.session.note = if agent == self.session.agent { format!("switching {agent}'s model…") } else { format!("handing over to {agent}…") };
                 }
                 self.close_filter();
-                self.later = Some(Box::new(|app: &mut App| app.take_ribbon()));
+                self.later = Some(Box::new(move |app: &mut App| {
+                    if !app.ribbon_agents().contains(&agent) || !app.session.models_of(&agent).contains(&model) {
+                        return app.session.note = format!("{} isn't offered any more. Nothing was changed.", if model.is_empty() { &agent } else { &model });
+                    }
+                    app.ribbon_to(&agent, &model);
+                    app.ribbon_effort = effort;
+                    app.take_ribbon();
+                }));
             }
             _ => {}
         }
@@ -9389,8 +9394,41 @@ mod tests {
             now[1].models.pop();
             crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(now));
             assert_eq!((app.ribbon, app.switch_line()), ((1, 2), None));
-            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(was));
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(was.clone()));
             assert_eq!(app.ribbon, (0, 1));
+            // typed before the list has it: the words stay, and it is found as it comes
+            app.input.set("plum");
+            app.filter_changed();
+            assert_eq!(app.ribbon_picked(), None);
+            let plum = vec![agent("claude", &["opus"], &[]), agent("codex", &["sol", "plum"], &["low", "high"])];
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(plum));
+            assert_eq!((app.input.text.as_str(), app.ribbon_picked()), ("plum", Some(("codex".into(), "plum".into()))));
+            // gone while it is in hand: Enter is not for the row that was in hand before the words
+            app.ribbon_row = super::Row::Does("Compact");
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(was.clone()));
+            assert_eq!((app.input.text.as_str(), app.ribbon, app.ribbon_row), ("", (0, 1), super::Row::Model));
+            // the list comes between Enter and the switch: the one chosen is taken, or none, and what is written stays
+            app.close_filter();
+            for (list, model, effort) in [(vec![agent("codex", &["astra", "sol", "luna"], &["low", "high"])], "luna", Some("high")), (vec![agent("codex", &["astra", "sol"], &["low", "high"])], "sol", None)] {
+                app.session.agents = was.clone();
+                app.session.conv = None;
+                (app.session.agent, app.session.model, app.session.effort) = ("codex".into(), "sol".into(), "low".into());
+                app.session.target.lock().unwrap().pane.clear();
+                app.input.set("add mul");
+                app.open_ribbon();
+                for key in [KeyCode::Right, KeyCode::Down, KeyCode::Right, KeyCode::Right] { app.key(key.into()); }
+                assert_eq!(app.ribbon_picked(), Some(("codex".into(), "luna".into())));
+                app.key(KeyCode::Enter.into());
+                let later = app.later.take().unwrap();
+                crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(list));
+                later(&mut app);
+                assert_eq!((app.session.model.as_str(), app.session.effort.as_str()), (model, effort.unwrap_or("low")), "{}", app.session.note);
+                assert_eq!(app.input.text, "add mul");
+            }
+            app.input.clear();
+            app.session.agents = was;
+            app.session.target.lock().unwrap().pane = "no such pane".into();
+            app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
             // agy: the effort chooses the name, and a model without one has no such row
             for key in [KeyCode::Up, KeyCode::Right, KeyCode::Down, KeyCode::Right] { app.key(key.into()); }
             assert_eq!((app.ribbon, app.ribbon_efforts().len()), ((1, 1), 2));
