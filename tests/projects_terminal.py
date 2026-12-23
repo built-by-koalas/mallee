@@ -443,7 +443,7 @@ def stats(root: Path):
     tall = t.expect("› auto")
     assert 0 <= tall.find("sample request 23") < tall.find("sample reply 23") < tall.find("draft row 59") < tall.find("› auto"), tall
     t.tmux("resize-window", "-t", t.target, "-x", "32", "-y", "9")
-    page = t.expect("Enter pick")
+    page = t.expect("Enter choose")
     t.keys("C-n")
     chat = t.expect("Send ↵")
     for tiny in (page, chat):
