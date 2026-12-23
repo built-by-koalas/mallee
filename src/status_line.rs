@@ -28,7 +28,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let _ = std::io::stdout().lock().write_all(&given);
             if on() { let _ = mallee_threads::usage::keep_line(&given); }
         }
-        [word] if word == "on" || word == "off" => kept::keep_ids(LIST, std::slice::from_ref(word))?,
+        [word] if word == "on" || word == "off" => {
+            kept::keep_ids(LIST, std::slice::from_ref(word))?;
+            // (off, no start clears them any more)
+            if word == "off" { clear(&crate::config_file(DIR), Duration::ZERO); }
+        }
         _ => return Err("mallee status-line [on|off]".into()),
     }
     Ok(())
@@ -50,14 +54,7 @@ pub(crate) fn given(argv: Vec<String>, cwd: &str) -> Vec<String> {
 /// computer sees a program's arguments. One for each folder a claude is started in, written anew each time.
 fn keep(dir: &Path, whose: &str, settings: &str) -> std::io::Result<PathBuf> {
     use sha2::{Digest, Sha256};
-    // (named by a hash, below: nothing else that lies there is ours. And not by what is in it: a name is seen by all)
-    let ours = |f: &std::fs::DirEntry| f.file_name().to_str().is_some_and(|n| n.starts_with(".line-") || n.strip_suffix(".json").is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit())));
-    let old = |f: &std::fs::DirEntry| f.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|t| t > OLD);
-    let done: Vec<_> = std::fs::read_dir(dir)?.flatten().filter(|f| ours(f) && old(f)).collect();
-    // a claude can run for longer still: its file stands in its arguments. Those that can't be read clear nothing away
-    if !done.is_empty() && let Some(running) = running() {
-        for f in done.iter().filter(|f| !running.contains(&*f.file_name().to_string_lossy())) { let _ = std::fs::remove_file(f.path()); }
-    }
+    clear(dir, OLD);
     let name = crate::hex(&Sha256::digest(whose));
     // whole, then in its place. (0600: tempfile's own)
     let mut tmp = tempfile::Builder::new().prefix(".line-").tempfile_in(dir)?;
@@ -65,6 +62,18 @@ fn keep(dir: &Path, whose: &str, settings: &str) -> std::io::Result<PathBuf> {
     let file = dir.join(name + ".json");
     tmp.persist(&file).map_err(|e| e.error)?;
     Ok(file)
+}
+
+/// Those written longer ago than this go, for a key can stand in them; not while a claude that was given one runs, which can be
+/// long: its file stands in its arguments. Where those can't be read nothing goes.
+fn clear(dir: &Path, older: Duration) {
+    // (named by a hash: nothing else that lies there is ours. And not by what is in it: a name is seen by all)
+    let ours = |f: &std::fs::DirEntry| f.file_name().to_str().is_some_and(|n| n.starts_with(".line-") || n.strip_suffix(".json").is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit())));
+    let old = |f: &std::fs::DirEntry| f.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|t| t >= older);
+    let done: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| ours(f) && old(f)).collect();
+    if !done.is_empty() && let Some(running) = running() {
+        for f in done.iter().filter(|f| !running.contains(&*f.file_name().to_string_lossy())) { let _ = std::fs::remove_file(f.path()); }
+    }
 }
 
 /// The arguments of all that runs here.
@@ -135,10 +144,14 @@ mod tests {
         let long_ago = std::time::SystemTime::now() - OLD - Duration::from_secs(60);
         for f in [first.clone(), dir.path().join("mine.json")] { std::fs::File::options().write(true).open(f).unwrap().set_modified(long_ago).unwrap(); }
         // (but not while a program that was given it runs)
-        let mut runs = std::process::Command::new("sh").args(["-c", "sleep 60; :"]).arg(&first).spawn().unwrap();
+        let mut runs = std::process::Command::new("sh").args(["-c", "read line; :"]).arg(&first).stdin(std::process::Stdio::piped()).spawn().unwrap();
         let second = keep(dir.path(), "/src/bakery", "three").unwrap();
         let stays = first.exists();
+        // turned off, all go at once but that one
+        clear(dir.path(), Duration::ZERO);
+        let off = (first.exists(), second.exists());
         let _ = (runs.kill(), runs.wait());
+        assert_eq!(off, (true, false));
         assert!(stays && second == keep(dir.path(), "/src/bakery", "three").unwrap());
         assert!(!first.exists() && second.exists());
         assert_eq!(there(), { let mut n = vec!["mine.json".to_string(), second.file_name().unwrap().to_str().unwrap().into()]; n.sort(); n });
