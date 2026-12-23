@@ -2021,6 +2021,12 @@ fn a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back() {
         assert!(app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));
         assert!(says(&mut app, switch(At::Waits, Some(Why::Draft), false)).contains("later: words stand in its own box"));
         assert!(says(&mut app, switch(At::Failed, Some(Why::NotStarted), false)).contains("not switched to luna · high: it couldn't be started with it"));
+        // a hand-over names the agent that was to take over, with a model or without
+        let over = |at, model: &str| Msg::Switch(0, Some(Switch { id: "h1".into(), pid: 7, conv: "c1".into(), model: model.into(), effort: String::new(), was: Default::default(), at, why: Some(Why::NotStarted), put_away: false, browser: true, agent: "claude".into() }), None);
+        assert!(says(&mut app, over(At::Failed, "luna")).contains("( not handed over to claude · luna  alt ↑ × )"));
+        assert!(says(&mut app, over(At::Going, "luna")).contains("handing over to claude · luna"));
+        hear(&mut app, &tx, over(At::Failed, ""));
+        assert!(screen(&mut app).join("\n").contains("( not handed over to claude  alt ↑ × )"));
         // on its way it can't be taken back, and no other is chosen
         assert!(says(&mut app, switch(At::Going, None, false)).contains("switching to luna"));
         assert!(!app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));
@@ -2089,6 +2095,32 @@ fn of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay() {
         hear(&mut app, &tx, Msg::Ended(0, String::new()));
         assert!(app.session.cut.is_none() && !app.cut_key(enter) && app.input.text == "go on");
         assert!(!screen(&mut app).join("\n").contains("Two agents have this conversation"));
+    });
+}
+
+/// Cut off before it was told anything, the new agent doesn't have the conversation, and nothing on screen says that it does.
+#[test]
+fn an_agent_that_was_told_nothing_yet_is_said_not_to_know_the_conversation() {
+    alone("an_agent_that_was_told_nothing_yet_is_said_not_to_know_the_conversation", || {
+        use mallee::switching::Side;
+        let (mut app, tx) = app();
+        let side = |pane: &str, agent: &str, untold| Side { pane: pane.into(), pid: 7, agent: agent.into(), model: String::new(), effort: String::new(), works: false, acted: None, untold };
+        hear(&mut app, &tx, Msg::Switch(0, None, Some(("s1".into(), [side("no such pane", "codex", false), side("nor this", "claude", true)]))));
+        let says = |app: &mut App, words: &str| {
+            let shown = screen(app).join("\n");
+            assert!(shown.contains(words) && !shown.contains("Two agents have"), "{words}\n{shown}");
+        };
+        says(&mut app, "The hand-over was cut off. Which agent stays?");
+        says(&mut app, "doesn't know this conversation yet");
+        says(&mut app, "the new one was told nothing yet");
+        app.key(KeyCode::Down.into());
+        says(&mut app, "closes the other, which was told nothing yet.");
+        app.key(KeyCode::Down.into());
+        says(&mut app, "closes the other. It was told nothing yet.");
+        // too low a window to show the two
+        app.hits.borrow_mut().clear();
+        app.key(KeyCode::Down.into());
+        assert!(app.session.note.starts_with("The hand-over was cut off. Make this window taller"), "{}", app.session.note);
     });
 }
 
