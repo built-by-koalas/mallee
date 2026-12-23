@@ -381,7 +381,9 @@ impl Target {
     /// As `check_input`, for one who follows it beside a terminal: a refusal says that nothing was typed, and why.
     pub(crate) fn check_phone(&self) -> Result<(), crate::serve::Refusal> {
         self.check_unattached()?;
-        self.check_input().map_err(|_| crate::serve::Refusal::Gone)
+        self.check_input().map_err(|_| if crate::koala::works_unsaid(self) {
+            crate::serve::Refusal::Busy(format!("{} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or from the terminal.", self.agent))
+        } else { crate::serve::Refusal::Gone })
     }
 
     pub(crate) fn check_unattached(&self) -> Result<(), crate::serve::Refusal> {

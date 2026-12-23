@@ -583,6 +583,11 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     if s.phone_lease.is_some() && !matches!(method, "state" | "say" | "answer" | "interrupt") {
         return Err("Open the koala on the desktop to do that.".into());
     }
+    // not sent before and pressed again, and the terminal sent the same words since they first left: they went, and don't go twice
+    // ponytail: words typed in the agent's own screen are seen only once a turn has them
+    if method == "say" && let (Some(age), Some(words)) = (p["again"].as_u64(), text("text")) && crate::acts::went_since(&s.pane(), words, age) {
+        return Ok(json!({"through": 0}));
+    }
     match method {
         "say" | "answer" if s.phone_lease.is_some() => s.target().check_phone()?,
         "say" | "shared_say" | "answer" | "mode" | "model" => s.target().check_input()?,
@@ -1269,11 +1274,28 @@ mod tests {
         mux::starts_up(&pane);
         let (tx, rx) = mpsc::channel();
         let target = crate::session::Target { pane, agent: "claude".into(), ..Default::default() };
-        let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, mpsc::channel().1);
+        let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target.clone())), tx, mpsc::channel().1);
         let said = ask(&mut s, "say", &json!({"text":"fix it"}));
         // before the call is answered: nothing is left waiting
         let why = rx.try_iter().find_map(|m| match m { Msg::SendFailed(_, why) => Some(why), _ => None });
+        // the terminal sent these: pressed again they are answered as sent, and go nowhere. All others take the usual way, refused here
+        crate::acts::went(&target.pane, "fix it");
+        std::thread::sleep(Duration::from_millis(50));
+        let goes = |text: &str, again: Value| {
+            let (tx, rx) = mpsc::channel();
+            let mut s = Session::new("/x".into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target.clone())), tx, mpsc::channel().1);
+            let told = ask(&mut s, "say", &json!({"text": text, "again": again})).ok();
+            (rx.try_iter().any(|m| matches!(m, Msg::SendFailed(..))), told == Some(json!({"through": 0})))
+        };
+        let same = goes("fix it", json!(60_000));
+        // other words; sent before these first left; no age that can be read
+        let others = [("fix that", json!(60_000)), ("fix it", json!(1)), ("fix it", json!(-60_000)), ("fix it", json!("60000")), ("fix it", Value::Null), ("fix it", json!(u64::MAX))].map(|(text, again)| goes(text, again));
+        // told to the agent that was there before
+        let pid = mux::pid(&target.pane).unwrap();
+        mux::tag(&target.pane, "went", &mux::tagged(&target.pane, "went").replace(&format!(" {pid} "), " 1 "));
+        let before = goes("fix it", json!(60_000));
         tmux(&["kill-server"]);
+        assert_eq!((same, others, before), ((false, true), [(true, false); 6], (true, false)));
         assert!(said.is_ok() && s.pending.is_none());
         assert_eq!(why.as_deref(), Some(mux::STILL_STARTING));
     }

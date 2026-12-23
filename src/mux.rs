@@ -942,7 +942,7 @@ fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>) 
         }
     });
     // (a long paste takes longer than the mark is news)
-    if said.is_ok() { crate::acts::mark(pane, act); }
+    if said.is_ok() { crate::acts::mark(pane, act); crate::acts::went(pane, text); }
     said
 }
 

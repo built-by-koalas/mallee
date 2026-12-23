@@ -323,6 +323,8 @@ export interface Sent {
   through?: number;
   /** surely not sent, and why. The same key tries it again */
   failed?: string;
+  /** with `failed`: how long ago these words first left a box, in ms */
+  age?: number;
   /** a "Go on", with the `goes_on` it was sent with: nobody wrote these words. Missing too on one that mallee kept before it noted this */
   from?: string;
 }
@@ -349,9 +351,11 @@ export interface Calls {
    *  `over` as in `draft`, with the texts that still had these words in them: another window's words stay in the box.
    *  Its key again: tried again only where `sent` has it as `failed`.
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
-   *  One goes from each, whichever window says it, and none once something newer was said: else `went_on` */
+   *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
+   *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
+   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
