@@ -1,0 +1,116 @@
+//! The limits in what agy's and grok's own programs print when the person asks them. Only what is known to mean one thing is
+//! read; nothing here starts a program.
+
+use super::{Limit, now};
+use crate::{Value, seconds};
+
+/// The limits in what this agent printed. None: it can't be read, which says nothing of its limits.
+pub fn printed(agent: &str, text: &str) -> Option<Vec<Limit>> {
+    match agent {
+        "agy" => agy(text),
+        "grok" => grok(text, now(), crate::offset),
+        _ => None,
+    }
+}
+
+/// `grok usage`, seen of 2.0.25: "Weekly limit: 7%", what is USED of it by grok's own source, and "Next reset: December 27,
+/// 09:30", on the clock here and without a year. The name of the plan is left alone.
+fn grok(text: &str, now: i64, offset: impl Fn(i64) -> i64) -> Option<Vec<Limit>> {
+    // (a line of any other kind, or a second limit: this isn't the print that is known)
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty());
+    if !lines().all(|l| ["Plan: ", "Weekly limit: ", "Monthly limit: ", "Next reset: "].iter().any(|k| l.starts_with(k))) || lines().filter(|l| l.contains(" limit: ")).count() != 1 { return None; }
+    let after = |label: &str| lines().find_map(|l| l.strip_prefix(label)).map(str::trim);
+    let (name, used) = [("week", "Weekly limit:"), ("month", "Monthly limit:")].into_iter().find_map(|(name, label)| Some((name, after(label)?)))?;
+    let used: u8 = used.strip_suffix('%')?.parse().ok().filter(|used| *used <= 100)?;
+    let ends = |said: &str| {
+        let (day, clock) = said.split_once(", ")?;
+        let ((month, day), (hour, minute)) = (day.split_once(' ')?, clock.split_once(':')?);
+        let month = 1 + ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].iter().position(|m| *m == month)?;
+        let (day, hour, minute): (u8, u8, u8) = (day.parse().ok()?, hour.parse().ok()?, minute.parse().ok()?);
+        if !(1..=31).contains(&day) || hour > 23 || minute > 59 { return None; }
+        let year: i64 = crate::rfc3339(now + offset(now))[..4].parse().ok()?;
+        let of = |year: i64| crate::seconds(&format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00Z")).map(|here| here - offset(here));
+        // the next such day; one that was just now is over, not a year away
+        of(year).filter(|at| at + 86400 > now).or_else(|| of(year + 1))
+    };
+    Some(vec![Limit {
+        name: name.into(),
+        used_percent: Some(used.into()),
+        resets_at: after("Next reset:").and_then(ends),
+        reached: used == 100,
+        models: vec![],
+        account: String::new(),
+        from: "grok's own answer",
+        as_of: now,
+    }])
+}
+
+/// `agy usage --json`, since 1.5.22: what is LEFT of each window, for Gemini's models and for those of other makers.
+fn agy(text: &str) -> Option<Vec<Limit>> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let groups = v["command"]["data"]["groups"].as_array()?;
+    // (a window or a group of models not known here is left out: without its models it would stand for all of them)
+    let all: Vec<Limit> = groups.iter().filter_map(|g| g["buckets"].as_array()).flatten().filter_map(|b| {
+        let models: &[&str] = match b["id"].as_str()? {
+            id if id.starts_with("gemini-") => &["gemini"],
+            id if id.starts_with("3p-") => &["claude", "gpt"],
+            _ => return None,
+        };
+        let name = match b["window"].as_str()? { "weekly" => "week", "5h" => "5 hours", _ => return None };
+        // (missing, or a count in its place: not known, never 0)
+        let left = b["remaining_fraction"].as_f64().filter(|left| (0.0..=1.0).contains(left));
+        Some(Limit {
+            name: name.into(),
+            used_percent: left.map(|left| (1000.0 * (1.0 - left)).round() / 10.0),
+            resets_at: b["reset_time"].as_str().and_then(seconds),
+            reached: left == Some(0.0),
+            models: models.iter().map(|m| m.to_string()).collect(),
+            account: String::new(),
+            from: "agy's own answer",
+            as_of: now(),
+        })
+    }).collect();
+    (!all.is_empty()).then_some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agys_answer_says_what_is_left_and_one_that_cant_be_read_says_nothing() {
+        let said = |buckets: Value| printed("agy", &serde_json::json!({"command": {"data": {"groups": [{"name": "shop", "buckets": buckets}]}}}).to_string())
+            .map(|all| all.into_iter().map(|l| (l.name, l.used_percent, l.resets_at, l.reached, l.models.join(" "))).collect::<Vec<_>>());
+        let of = |name: &str, used, resets_at, reached, models: &str| (name.to_string(), used, resets_at, reached, models.to_string());
+        assert_eq!(said(serde_json::json!([
+            {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.9, "reset_time": "1970-01-02T00:00:00Z"},
+            {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0, "reset_time": "1970-01-01T01:00:00Z"},
+            {"id": "3p-weekly", "window": "weekly", "remaining_amount": 12},
+            {"id": "3p-5h", "window": "5h", "remaining_fraction": 1.0},
+            {"id": "shop-weekly", "window": "weekly", "remaining_fraction": 0.5},
+            {"id": "gemini-monthly", "window": "monthly", "remaining_fraction": 0.5},
+        ])), Some(vec![
+            of("week", Some(10.0), Some(86400), false, "gemini"), of("5 hours", Some(100.0), Some(3600), true, "gemini"),
+            of("week", None, None, false, "claude gpt"), of("5 hours", Some(0.0), None, false, "claude gpt"),
+        ]));
+        assert_eq!((said(serde_json::json!([])), said(serde_json::json!([{"id": "shop-weekly", "window": "weekly"}]))), (None, None));
+        for text in ["", "Sign in first.", "{}", r#"{"command":{"data":{"groups":[]}}}"#] { assert_eq!(printed("agy", text), None, "{text}"); }
+    }
+
+    #[test]
+    fn groks_answer_says_what_is_used_and_when_it_ends_on_the_clock_here() {
+        // 2026-12-23 12:00 in UTC, five hours earlier here
+        const NOW: i64 = 1798027200;
+        let said = |text: &str, now: i64| grok(text, now, |_| -5 * 3600).map(|all| all.into_iter().map(|l| (l.name, l.used_percent, l.resets_at.map(crate::rfc3339), l.reached)).collect::<Vec<_>>());
+        let of = |name: &str, used: f64, ends: Option<&str>| Some(vec![(name.to_string(), Some(used), ends.map(String::from), used == 100.0)]);
+        assert_eq!(crate::rfc3339(NOW), "2026-12-23T12:00:00Z");
+        assert_eq!(said("Plan: Shopper Plus\nWeekly limit: 7%\nNext reset: December 27, 09:30\n", NOW), of("week", 7.0, Some("2026-12-27T14:30:00Z")));
+        assert_eq!(said("Monthly limit: 100%\nNext reset: January 3, 00:05", NOW), of("month", 100.0, Some("2027-01-03T05:05:00Z")));
+        // just over, and it is the new year in UTC but not here
+        assert_eq!(said("Weekly limit: 7%\nNext reset: December 23, 06:00", NOW), of("week", 7.0, Some("2026-12-23T11:00:00Z")));
+        assert_eq!(said("Weekly limit: 7%\nNext reset: December 31, 23:00", NOW + 8 * 86400 + 14 * 3600), of("week", 7.0, Some("2027-01-01T04:00:00Z")));
+        // no end, or one that can't be read: the rest stands
+        for ends in ["", "Next reset: soon", "Next reset: Dezember 27, 09:30", "Next reset: December 27, 29:30"] { assert_eq!(said(&format!("Weekly limit: 0%\n{ends}"), NOW), of("week", 0.0, None), "{ends}"); }
+        for text in ["", "Sign in first.", "Usage: 7%", "Weekly limit left: 7%", "Weekly limit: 7", "Weekly limit: 700%", "Weekly limit: 7% left", "Weekly: 40% used", "Weekly limit: 7%\nUsage limits are managed by your team.", "Weekly limit: 7%\nMonthly limit: 8%"] { assert_eq!(said(text, NOW), None, "{text}"); }
+    }
+}

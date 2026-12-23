@@ -193,10 +193,13 @@ fn zone(said: &str) -> Option<i64> {
     match sign { "+" => Some(secs), "-" => Some(-secs), _ => None }
 }
 
+/// The day at that time here, counted from 1970.
+pub fn clock_day(at: i64, offset: impl Fn(i64) -> i64) -> i64 { (at + offset(at)).div_euclid(86400) }
+
 /// A time to come as a person says it: "16:59" today, "Wed 01:00" within the week, "26 Dec 16:59" after it. `offset` is
 /// `offset`, or a test's.
 pub fn clock(at: i64, now: i64, offset: impl Fn(i64) -> i64) -> String {
-    let (here, today) = (at + offset(at), (now + offset(now)).div_euclid(86400));
+    let (here, today) = (at + offset(at), clock_day(now, &offset));
     let (day, date) = (here.div_euclid(86400), rfc3339(here));
     let hour = &date[11..16];
     match day - today {

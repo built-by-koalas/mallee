@@ -91,12 +91,10 @@ impl Opened {
         if let Some(jobs) = &self.jobs {
             state["jobs"] = jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started})).collect();
         }
-        // only where the agent says how much it can hold: codex. Its input counts what was cached, and what it wrote there.
-        // Once compacted, and when its window is full, it says 0 of each: not known until its next reply
-        if let Some(u) = s.live.values().rev().find_map(|t| t.usage.as_ref()).filter(|u| u.window > 0) {
-            let held = u.input + u.cache_read + u.out;
-            if held > 0 { state["context"] = json!({"held": held, "most": u.window}); }
-        }
+        // only where the agent says how much it can hold: codex, claude to its status line, and pi by its extension. Once
+        // compacted, and when its window is full, it says 0: not known until its next reply
+        let full = s.full.or_else(|| s.live.values().rev().find_map(|t| t.usage.as_ref()).and_then(|u| Some((u.input + u.cache_read + u.cache_write + u.out, s.holds(u)?))));
+        if let Some((held, most)) = full.filter(|f| f.0 > 0) { state["context"] = json!({"held": held, "most": most}); }
         // run on another machine from a pane here: its conversation is kept there
         if self.elsewhere().is_some() { state["transcript"] = json!(false); }
         // ponytail: counted again at each change; kept per turn if a thread of many thousand edits is slow to tell
@@ -1432,7 +1430,7 @@ mod tests {
         away.pane = Some(mux::Pane { machine: "box".into(), ..Default::default() });
         assert!(home.jobs_of(&away).is_none());
 
-        let said = |n, window| Box::new(types::Turn { n, kind: "said".into(), usage: Some(Box::new(types::Usage { input: 700, cache_read: 95_000, cache_write: 200, out: 300, window, ..Default::default() })), ..Default::default() });
+        let said = |n, window| Box::new(types::Turn { n, kind: "said".into(), usage: Some(Box::new(types::Usage { input: 500, cache_read: 95_000, cache_write: 200, out: 300, window, ..Default::default() })), ..Default::default() });
         s.live.insert(1, said(1, 258_000));
         s.live.insert(2, Box::new(types::Turn { n: 2, kind: "asked".into(), ..Default::default() }));
         assert_eq!(crate::serve::state(&s)["context"], json!({"held": 96_000, "most": 258_000}));
@@ -1452,6 +1450,13 @@ mod tests {
         // one that doesn't say how much it can hold is not guessed at
         s.live.insert(3, said(3, 0));
         assert!(crate::serve::state(&s).get("context").is_none());
+        // pi's own count, from its pane; 0 once it summed up; and none of a thread that was here before
+        let epoch = s.target().epoch;
+        for (of, full, told) in [(epoch, Some((24_000, 200_000)), json!({"held": 24_000, "most": 200_000})), (epoch + 1, Some((9, 10)), json!({"held": 24_000, "most": 200_000})),
+            (epoch, Some((0, 200_000)), Value::Null), (epoch, None, Value::Null)] {
+            s.take(Msg::Full(of, full));
+            assert_eq!(crate::serve::state(&s)["context"], told, "{full:?}");
+        }
     }
 
     #[test]

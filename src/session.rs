@@ -169,6 +169,8 @@ pub enum Msg {
     NoReply(u64, u32, String),
     /// what the agent's pane says: mallee's hooks' @mallee_state, and its title
     Pane(u64, String, String),
+    /// how full pi's context is, as mallee's extension says on its pane: see `Session::full`
+    Full(u64, Option<(u64, u64)>),
     /// an agent mallee started is ready in this pane, or did not start
     Started(Result<String, String>),
     /// the agent started as mallee opened (`Warm`) is ready, or failed
@@ -1076,6 +1078,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
             if let Some((state, title)) = mux::state_and_title(&t.pane) {
                 let _ = tx.send(Msg::Pane(t.epoch, state, title));
             }
+            if t.agent == "pi" && let Ok(said) = mux::try_tagged(&t.pane, "context") { let _ = tx.send(Msg::Full(t.epoch, full(&said))); }
             // its conversation, looked for at once while there is none, then
             // every few seconds: /clear, /new or a resume open another
             if t.conversation.is_empty() || tick % 3 == 0 {
@@ -1095,6 +1098,17 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// "96000 200000": what is in pi's context, and how much it can hold.
+fn full(said: &str) -> Option<(u64, u64)> {
+    let (held, most) = said.split_once(' ')?;
+    Some((held.parse().ok()?, most.parse().ok().filter(|n| *n > 0)?))
+}
+
+#[test]
+fn how_full_pis_context_is_takes_two_numbers() {
+    assert_eq!(["96000 200000", "0 200000", "", "96000", "96000 0", "many 200000", "1 2 3"].map(full), [Some((96_000, 200_000)), Some((0, 200_000)), None, None, None, None, None]);
 }
 
 /// One who only watches a pane labels it with what its agent says, never with what the label said: another may have written
@@ -1855,6 +1869,8 @@ pub struct Session {
     /// what the agent's pane says: mallee's hooks' state, and its title
     pub hook: String,
     pub title: String,
+    /// tokens in its context, 0 where it doesn't know, and how many it can hold: pi's own count. None: it doesn't say
+    pub full: Option<(u64, u64)>,
     pub worked: bool,
     pub last_said: u64,
     pub sent_after: u64,
@@ -2652,6 +2668,7 @@ impl Session {
             live_from: None,
             hook: String::new(),
             title: String::new(),
+            full: None,
             worked: false,
             last_said: 0,
             sent_after: 0,
@@ -2750,6 +2767,7 @@ impl Session {
             // read again each second while it asks
             Msg::State(e, s) => *e != epoch || (format!("{s:?}") == format!("{:?}", self.state) && !(self.opened.is_some() && s.asks.is_some())),
             Msg::Pane(e, hook, title) => *e != epoch || (*hook == self.hook && *title == self.title),
+            Msg::Full(e, full) => *e != epoch || *full == self.full,
             Msg::Tabs(tabs, board) => *tabs == self.tabs && *board == self.board,
             _ => false,
         };
@@ -3018,7 +3036,8 @@ impl Session {
             Msg::Started(result) => self.started(result),
             Msg::HandedOn(e, result) => self.handed_on(e == epoch, result),
             Msg::Warmed(result) => self.warmed(result),
-            Msg::State(..) | Msg::Pane(..) => {}
+            Msg::Full(e, full) if e == epoch => self.full = full,
+            Msg::State(..) | Msg::Pane(..) | Msg::Full(..) => {}
             // the recap kept (or why there is none); shown as the screen will
             Msg::Recap(kind, text) => {
                 self.recap_writing = false;
@@ -3754,6 +3773,7 @@ impl Session {
         self.stopped = None;
         self.hook.clear();
         self.title.clear();
+        self.full = None;
         (self.hook_read, self.rest_unread, self.unseen_turn, self.old_banner) = (false, false, false, None);
     }
 
@@ -3796,6 +3816,12 @@ impl Session {
             argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", project.display())]);
         }
         argv
+    }
+
+    /// How many tokens the agent can hold, as it says itself with this reply or, claude, to its status line.
+    pub fn holds(&self, reply: &types::Usage) -> Option<u64> {
+        if reply.window > 0 { return Some(reply.window); }
+        self.conv.as_ref().filter(|c| c.agent == "claude").and_then(|c| readers::usage::holds(&c.id))
     }
 
     pub fn start_argv(&self) -> Vec<String> {

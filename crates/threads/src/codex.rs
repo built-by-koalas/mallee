@@ -256,6 +256,15 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
     }
 }
 
+/// What a reply was given that didn't come from the cache: codex's input holds the cached (claude's doesn't), and what went into
+/// the cache with it, unless its total says that this stands beside.
+pub(crate) fn fresh(u: &Value) -> u64 {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let (input, wrote) = (n("input_tokens"), n("cache_write_input_tokens"));
+    let beside = wrote > 0 && u["total_tokens"].as_u64() == Some(input + wrote + n("output_tokens"));
+    input.saturating_sub(n("cached_input_tokens") + if beside { 0 } else { wrote })
+}
+
 /// What a reply took, on the last turn so far where that is one of its own.
 fn usage(info: &Value, ctx: &mut Ctx) {
     let u = &info["last_token_usage"];
@@ -265,9 +274,8 @@ fn usage(info: &Value, ctx: &mut Ctx) {
         return;
     }
     let n = |k: &str| u[k].as_u64().unwrap_or(0);
-    // codex counts what was cached in its input; claude's input is what was not
     last.usage = Some(Box::new(Usage {
-        input: n("input_tokens").saturating_sub(n("cached_input_tokens")),
+        input: fresh(u),
         out: n("output_tokens"),
         cache_read: n("cached_input_tokens"),
         cache_write: n("cache_write_input_tokens"),

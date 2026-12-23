@@ -69,7 +69,10 @@ pub(crate) fn line(e: &Value, ctx: &mut Ctx) {
             ctx.title = super::one_line(e["name"].as_str().unwrap_or_default());
             ctx.renamed = true;
         }
-        Some("message") => message(&e["message"], e["live"].as_bool() == Some(true), at, ctx),
+        Some("message") => {
+            ctx.refused = crate::usage::pi_ended(e, crate::seconds(&at).unwrap_or(0), ctx.refused);
+            message(&e["message"], e["live"].as_bool() == Some(true), at, ctx);
+        }
         _ => {}
     }
 }

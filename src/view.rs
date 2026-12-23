@@ -789,7 +789,7 @@ pub fn ago_secs(then: i64) -> String {
 /// What the open conversation has taken: how full the context is, and what it
 /// cost where the agent says. claude's several entries of a reply count once.
 /// How many tokens a model holds, by its family.
-// ponytail: a table of families, 200k where none matches; read the agent's own figure if one ever says it.
+// ponytail: a table of families, 200k where none matches, for agents that don't say it themselves (`Session::holds`).
 fn window(model: &str) -> u64 {
     let m = model.to_lowercase();
     if m.contains("1m") || m.contains("gemini") {
@@ -815,8 +815,10 @@ pub fn memory(app: &App) -> Option<(u64, u64, f64)> {
             if u.message.is_empty() || seen.insert(&u.message) { cost += u.cost; }
         }
     }
+    // (pi's own count, where its extension says it: nothing while pi doesn't know)
+    if let Some((held, most)) = app.session.full { return (held > 0).then_some((held, most, cost)); }
     let model = if last.model.is_empty() { app.session.model.as_str() } else { last.model.as_str() };
-    Some((last.input + last.cache_read + last.cache_write + last.out, window(model), cost))
+    Some((last.input + last.cache_read + last.cache_write + last.out, app.session.holds(last).unwrap_or_else(|| window(model)), cost))
 }
 
 /// Memory at the right of an answer's header: a dial filling as the context does, amber near full.

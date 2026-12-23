@@ -73,6 +73,7 @@ pub mod stack;
 pub mod tab;
 pub mod tex;
 pub mod vim;
+pub mod status_line;
 pub mod sub;
 pub mod switching;
 pub mod threads;

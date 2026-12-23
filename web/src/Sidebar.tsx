@@ -33,6 +33,9 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
             </Go>
+            <Go class="row" to={{ at: "usage" }} current={route.at === "usage" && "page"}>
+              <Icon of="usage" /><span class="name">Usage</span>
+            </Go>
             {first && koalas(first.koalas)}
           </div>
         )}
