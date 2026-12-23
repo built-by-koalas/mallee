@@ -260,12 +260,12 @@ pub(crate) struct Phone {
     pub work: crate::start::Work,
     /// the threads begun from here: in the list soon, if they aren't yet
     begun: Vec<String>,
-    /// it was told that two agents have the open thread's conversation
+    /// it was told that a switch left the open thread two agents
     two: bool,
 }
 
 /// To whoever has no such choice: a phone, and the browser for a thread on another machine.
-const CHOOSE_THERE: &str = "Two agents have this conversation. Choose in the terminal which one stays.";
+const CHOOSE_THERE: &str = "A switch was cut off and left two agents. Choose in the terminal which one stays.";
 
 impl Phone {
     pub fn asks(&self, id: &str) -> bool { self.asked.iter().any(|a| a.id == json!(id)) }
@@ -810,7 +810,7 @@ impl Home {
                 }
                 return;
             }
-            News::Answered(told) => self.phone.out.push(told),
+            News::Answered(told) => self.phone.out.push(told.clone()),
             News::Reviewed(id, read) => {
                 self.phone.out.push(match read {
                     Ok(review) => json!({"id": id, "result": review}),
@@ -1774,7 +1774,7 @@ mod tests {
         home.threads = vec![at_rest("a", dir.path())];
         let looked = |ago, kept| std::cell::Cell::new(Some((Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), kept)));
         for (ago, kept, told) in [(11, true, true), (11, false, false), (1, true, false)] {
-            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], jobs: None, starting: None, review: looked(ago, kept) }));
+            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], jobs: None, starting: None, chosen: None, review: looked(ago, kept) }));
             s.dirty = false;
             home.refresh(&mut s);
             assert_eq!(s.dirty, told, "{ago} {kept}");

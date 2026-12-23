@@ -17,7 +17,8 @@ const ANOTHER: &str = "Another switch was chosen since.";
 const DONE: &str = "It was switched already.";
 pub(crate) const SETTLED: &str = "These are not the same two agents any more. Nothing was closed.";
 /// Refused until a person chose.
-pub const CUT: &str = "A switch was cut off, and two agents have this conversation. Choose which one to keep.";
+// (true as well after a hand-over whose new agent was told nothing yet: that one doesn't have the conversation)
+pub const CUT: &str = "A switch was cut off and left two agents. Choose which one to keep.";
 const UNKNOWN: &str = "A switch waits there that this mallee can't read.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -296,7 +297,11 @@ fn look(pane: &str, agent: &str, s: &Switch) -> Result<(), NotSwitched> {
     if !typed && !mux::tagged(pane, "machine").is_empty() {
         return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} runs on another machine, and can't be started again from here.")));
     }
-    if typed { sub::takes_switch(pane, Some(&s.conv)) } else { sub::closable_now(pane, Some(&s.conv)) }
+    if typed { sub::takes_switch(pane, Some(&s.conv)) } else { sub::closable_now(pane, Some(&s.conv)) }?;
+    // right behind a message, this process's own too: nobody has seen that turn begin yet, let alone end
+    // ponytail: as long as a message is news (3 s). An agent that shows no work by then counts as at rest
+    if crate::acts::just_sent(pane) { return Err(NotSwitched::Busy(format!("Not switched: {}", crate::acts::JUST))); }
+    Ok(())
 }
 
 /// On the pane of an agent started for a switch, that one's id.

@@ -7,7 +7,7 @@
 
 ![New conversation: pick the agent, then say what it should do](screens/new-conversation.png)
 
-With an empty prompt, **Tab** opens the agent and model picker. **Tab** and **Shift+Tab** switch agents, **↑** **↓** pick a model, **←** **→** change effort where the model offers it, and typing searches across agents. **Enter** applies it; **Esc** goes back to your draft.
+With an empty prompt, **Tab** opens the panel with agent, model and effort. **↑** **↓** go from row to row, **←** **→** choose, and typing searches the models of every agent, the commands, the conversations and the files. **Enter** applies it; **Esc** goes back to your draft.
 
 ## Write and send
 

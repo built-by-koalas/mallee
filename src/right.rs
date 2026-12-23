@@ -1010,7 +1010,7 @@ mod tests {
             app.toggle_right();
             app.right.as_ref().unwrap().docked.set(false);
             app.key(find);
-            assert!(app.overlay == Overlay::Palette && app.right.is_none());
+            assert!(app.overlay == Overlay::Ribbon && app.right.is_none());
             app.key(KeyCode::Esc.into());
             assert_eq!((app.input.text.as_str(), app.overlay == Overlay::None), ("a draft", true));
             // the review's search keeps its keys

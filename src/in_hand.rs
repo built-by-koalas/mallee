@@ -248,6 +248,29 @@ fn of_two_mallees_that_write_at_once_neither_loses_its_thread() {
     assert_eq!(kept::<Vec<Thread>>(&file).len(), THREADS);
 }
 
+/// The sub in front ends, and its row stands a moment longer: back is the main agent, not round to the last row, which is that sub.
+#[cfg(test)]
+#[test]
+fn back_from_a_sub_that_ended_is_the_main_agent() {
+    crate::plan_comments::alone("back_from_a_sub_that_ended_is_the_main_agent", || {
+        let tmux = |args: &[&str]| String::from_utf8(std::process::Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        let main = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]);
+        let sub = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "sleep 60"]);
+        let (mut app, tx) = crate::plan_comments::app();
+        app.session.tabs = [&main, &sub].map(|pane| mallee::sub::Tab { pane: pane.clone(), agent: "codex".into(), ..Default::default() }).into();
+        app.to_tab(1);
+        let before = app.session.pane();
+        tmux(&["kill-pane", "-t", &sub]);
+        let epoch = app.session.target().epoch;
+        crate::plan_comments::hear(&mut app, &tx, mallee::session::Msg::Ended(epoch, String::new()));
+        let ended = app.session.pane();
+        app.step_tab(-1);
+        let (now, note) = (app.session.pane(), app.session.note.clone());
+        tmux(&["kill-server"]);
+        assert_eq!((before, ended.as_str(), now), (sub, "", main), "{note}");
+    });
+}
+
 /// A sub's tab in front: its thread is not the one `mallee <agent>` opens, and who asks for the main one has this mallee
 /// end for it, subs and all, where only the main one was given up.
 #[cfg(test)]

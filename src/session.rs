@@ -109,6 +109,8 @@ pub enum Msg {
     Identified(u64, String),
     /// the agent under this epoch was told to go on with this model, and this effort if one was named
     Switched(u64, String, Option<String>),
+    /// the same, by a record on its pane: that says who chose it
+    SwitchedBy(u64, crate::switching::Switch),
     /// this agent was to be told this model, and wasn't, or perhaps
     NotSwitched(u64, String, String, NotSwitched),
     /// the agent under this epoch gave its place to the one in this pane, which goes on with the conversation
@@ -124,6 +126,8 @@ pub enum Msg {
     LiveJobs(Vec<crate::job::Job>),
     /// what was typed on the timeline, and the turns of each conversation (by id) that say it
     Said(String, HashMap<String, Vec<Turn>>),
+    /// the limits known of an agent, the fullest first, each as it is said
+    Limits(String, Vec<String>),
     /// what was typed in ⌃K, and the threads of every repository here that say it: (what to show, its folder, its id)
     Everywhere(String, Vec<(String, String, String)>),
     /// the notes written by others since you last read them: what is shown, its file
@@ -1056,7 +1060,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
                 let cut = if half { crate::switching::choice(&t.pane).unwrap_or_default() } else { None };
                 // typed there by another mallee: the name that is shown is its model's from here on
                 let done = now.as_ref().filter(|s| s.at == At::Done && switch.as_ref().is_some_and(|(e, was, _)| *e == t.epoch && was.as_ref().is_none_or(|w| (&w.id, w.at) != (&s.id, At::Done))));
-                if let Some(s) = done { let _ = tx.send(Msg::Switched(t.epoch, s.model.clone(), Some(s.effort.clone()).filter(|e| !e.is_empty()))); }
+                if let Some(s) = done { let _ = tx.send(Msg::SwitchedBy(t.epoch, s.clone())); }
                 let now = (t.epoch, now, cut);
                 if switch.as_ref() != Some(&now) {
                     let _ = tx.send(Msg::Switch(now.0, now.1.clone(), now.2.clone()));
@@ -1542,6 +1546,8 @@ pub enum Warm {
     Ready(String, String, String, String),
 }
 
+const OTHER_WINDOW: &str = "in another window of mallee";
+
 /// A switch of the model that was begun. How it ends comes as news: `Msg::Switched` or `Msg::NotSwitched` for a typed one,
 /// `Msg::Started` for an agent that starts again.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1656,6 +1662,8 @@ pub struct Session {
     pub(crate) wakes_on: Option<(String, String)>,
     /// the switch that waits, goes on or failed there, by whichever mallee it was chosen
     pub switch: Option<crate::switching::Switch>,
+    /// the id of the last one chosen here to wait
+    switch_chosen: String,
     /// after a switch that was cut off: its id and the two agents, for a person to choose (`switching::keep`)
     pub cut: Option<(String, [crate::switching::Side; 2])>,
     /// another agent has the place of this thread's since then, and isn't free to be followed yet
@@ -1780,7 +1788,7 @@ pub struct Session {
     /// the main agent and its subs, as tabs over the card (none while it has no subs)
     pub tabs: Vec<sub::Tab>,
     pub board: Vec<crate::board::Task>,
-    /// the models used with each agent, in the order first used, for F2
+    /// the models used with each agent, in the order first used, for the panel
     pub recent: Vec<(String, String)>,
     /// the turns of each conversation that say what is typed on the timeline, by id
     pub said_in: HashMap<String, Vec<Turn>>,
@@ -2540,6 +2548,7 @@ impl Session {
             made_for: String::new(),
             wakes_on: None,
             switch: None,
+            switch_chosen: String::new(),
             cut: None,
             replaced: None,
             refused_limit: None,
@@ -2737,7 +2746,7 @@ impl Session {
                 self.used(&agent, &model);
             }
             Msg::Switch(e, switch, cut) if e == epoch => {
-                if let Some(s) = switch.as_ref().filter(|s| s.at == crate::switching::At::Waits && s.why.is_none() && self.switch.as_ref().is_none_or(|was| was.id != s.id)) {
+                if let Some(s) = switch.as_ref().filter(|s| s.agent.is_empty() && s.at == crate::switching::At::Waits && s.why.is_none() && self.switch.as_ref().is_none_or(|was| was.id != s.id)) {
                     self.note = format!("{} switches to {} when it is done", self.runs(), model_name(&s.model));
                 }
                 (self.switch, self.cut) = (switch, cut);
@@ -2748,6 +2757,11 @@ impl Session {
             Msg::Switched(e, model, effort) if e == epoch => {
                 self.model_next.take_if(|(_, next)| *next == model);
                 self.is_on(model, effort);
+            }
+            Msg::SwitchedBy(e, s) if e == epoch => {
+                self.model_next.take_if(|(_, next)| *next == s.model);
+                self.is_on(s.model.clone(), Some(s.effort.clone()).filter(|e| !e.is_empty()));
+                self.switched_elsewhere(&s);
             }
             Msg::Agents(agents) => self.agents = agents,
             Msg::Suggested(from, facts) => self.suggested = Some((from, Some(facts))),
@@ -2853,7 +2867,7 @@ impl Session {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
             }
-            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::Switch(..) | Msg::Replaced(..) | Msg::Ended(..) => {}
+            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::SwitchedBy(..) | Msg::Switch(..) | Msg::Replaced(..) | Msg::Ended(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
             Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
@@ -3460,7 +3474,9 @@ impl Session {
     pub(crate) fn goes_on_in(&mut self, new: String) {
         let watches = self.opened.is_some();
         // (the old one, where a person kept that, is on what it was on)
-        let on = crate::switching::read(&new).ok().flatten().map(|s| if s.at == crate::switching::At::Done { (s.model, s.effort) } else { s.was })
+        let switch = crate::switching::read(&new).ok().flatten();
+        let done = switch.clone().filter(|s| s.at == crate::switching::At::Done);
+        let on = switch.map(|s| if s.at == crate::switching::At::Done { (s.model, s.effort) } else { s.was })
             // (a terminal started it again by itself: no record, but maybe a name)
             .or_else(|| Some((mux::tagged(&new, "model"), mux::tagged(&new, "effort"))).filter(|(model, _)| !model.is_empty()));
         if !(if watches { crate::open::goes_along(self, &new) } else { mux::claim(&new, None).unwrap_or(false) }) {
@@ -3493,6 +3509,7 @@ impl Session {
             Some((model, effort)) => self.is_on(model, Some(effort).filter(|e| !e.is_empty())),
             None => {}
         }
+        if let Some(s) = done { self.switched_elsewhere(&s); }
     }
 
     /// Another mallee handed the conversation in hand to this agent: what is on screen stays above, and its own comes below.
@@ -3508,7 +3525,8 @@ impl Session {
         self.live_from = None;
         self.skills = slash::skills(&self.agent, &self.root);
         self.retarget(new);
-        self.note = format!("{} took over from {from}, in another window of mallee", self.agent);
+        let place = if mux::tagged(&self.pane(), "handed") == "browser" { "in the browser" } else { OTHER_WINDOW };
+        self.note = format!("{} took over from {from}, {place}", self.agent);
         if let Some(picked) = picked.filter(|p| *p != self.agent) { self.note += &format!(" · {picked} is no longer picked"); }
     }
 
@@ -3631,7 +3649,9 @@ impl Session {
 
     /// `try_switch`, a refusal said in the note.
     pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
-        if self.working() && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, effort); }
+        // (a message on its way to an agent that is there is a turn as well, before it is seen at work)
+        let told = self.pending.is_some() && self.starting.is_none() && self.first.is_none() && self.state.asks.is_none();
+        if (self.working() || told) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, effort); }
         if let Err(why) = self.try_switch(model, effort) { self.refuse(why.to_string()); }
     }
 
@@ -3645,6 +3665,7 @@ impl Session {
             effort: effort.unwrap_or(&self.effort).into(),
             was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
         };
+        self.switch_chosen = switch.id.clone();
         thread::spawn(move || match crate::switching::choose(&t.pane, switch) {
             Ok(None) => {}
             // (it came to rest meanwhile)
@@ -3713,6 +3734,13 @@ impl Session {
         let epoch = self.target().epoch;
         // (on its way to the one that runs, not to one picked to take over)
         self.model_next.as_ref().filter(|(e, _)| *e == epoch && self.runs() == self.agent).map_or(&self.model, |(_, model)| model)
+    }
+
+    /// Said of a switch that wasn't chosen in this terminal. (a page says it in its own words)
+    fn switched_elsewhere(&mut self, s: &crate::switching::Switch) {
+        if self.opened.is_some() || s.id == self.switch_chosen { return; }
+        let effort = if s.effort.is_empty() { String::new() } else { format!(" · {}", s.effort) };
+        self.note = format!("{} was switched to {}{effort} {}", self.runs(), model_name(&s.model), if s.browser { "in the browser" } else { OTHER_WINDOW });
     }
 
     /// The agent goes on with this model now, and this effort if one was named.
@@ -3786,7 +3814,7 @@ impl Session {
         }
     }
 
-    /// Keeps a model as used with the agent it is of, for F2.
+    /// Keeps a model as used with the agent it is of, for the panel.
     pub fn used(&mut self, agent: &str, model: &str) {
         if !model.is_empty() && !self.recent.iter().any(|(a, m)| a == agent && m == model) {
             self.recent.push((agent.to_string(), model.to_string()));
@@ -4885,6 +4913,24 @@ mod tests {
         assert_eq!(s.model, "sonnet");
         s.take(Msg::Switched(0, "opus".into(), Some("high".into())));
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), ("claude is on opus · high", "opus", "high"));
+    }
+
+    #[test]
+    fn a_switch_chosen_elsewhere_says_where() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::new(Mutex::new(Target::default())), tx, rx);
+        s.switch_chosen = "mine".into();
+        let done = |id: &str, browser| crate::switching::Switch { id: id.into(), pid: 7, conv: "c1".into(), model: "opus".into(), effort: "high".into(), was: Default::default(),
+            at: crate::switching::At::Done, why: None, put_away: false, browser, agent: String::new() };
+        for (id, browser, says) in [("s1", true, "claude was switched to opus · high in the browser"), ("s2", false, "claude was switched to opus · high in another window of mallee"),
+            ("mine", false, "claude is on opus · high")] {
+            s.model.clear();
+            s.take(Msg::SwitchedBy(0, done(id, browser)));
+            assert_eq!((s.note.as_str(), s.model.as_str()), (says, "opus"));
+        }
+        // another thread's agent
+        s.take(Msg::SwitchedBy(1, done("s1", true)));
+        assert_eq!(s.note, "claude is on opus · high");
     }
 
     #[test]

@@ -1963,15 +1963,15 @@ esac
             let _ = tmux::run(&["kill-server"]);
             for (agent, empty, written) in boxes {
                 assert_eq!(empty, Ok(()), "{agent}");
-                assert_eq!(written, Err(format!("Not switched: words may stand in {agent}'s own box. Finish or clear them there first.")));
+                assert_eq!(written.map_err(|e| e.to_string()), Err(format!("Not switched: words may stand in {agent}'s own box. Finish or clear them there first.")));
             }
             assert!(unread.is_err(), "a box that can't be read counts as full");
             for (name, look) in looks {
                 assert_eq!(look.is_ok(), matches!(name, "said" | "menu"), "at a limit, {name}: {look:?}");
             }
-            assert_eq!(sent, Err(format!("Not switched: {}", crate::acts::JUST)));
+            assert_eq!(sent.map_err(|e| e.to_string()), Err(format!("Not switched: {}", crate::acts::JUST)));
             assert_eq!(behind, Ok(()));
-            assert_eq!(in_front, Err(format!("Not switched: {}", tmux::OWN_SCREEN)));
+            assert_eq!(in_front.map_err(|e| e.to_string()), Err(format!("Not switched: {}", tmux::OWN_SCREEN)));
         });
     }
 
@@ -2070,7 +2070,10 @@ while True:
                 id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
             };
             let mut refused = 0;
+            // (as if the three seconds were over in which what was typed last counts as a turn)
+            let later = || untag(&pane, "acted");
             for n in 0..5 {
+                later();
                 let job = switching::choose(&pane, chosen(format!("s{n}"), &format!("model{n}"), "high", ("opus", "high"))).unwrap().expect("it rests");
                 refused += u32::from(say(&pane, "claude", &format!("words{n}")).is_err_and(|e| crate::acts::passes(&e)));
                 let runs = std::thread::spawn(move || job.run());
@@ -2081,8 +2084,18 @@ while True:
                 runs.join().unwrap();
             }
             let last = switching::read(&pane).unwrap().map(|s| (s.id, s.at));
+            // right behind a message of this very process, before the agent shows any work: a model waits, however often it is
+            // looked at, and another agent is refused, for that one never waits
+            crate::acts::mark(&pane, crate::acts::Act::Began);
+            let behind = switching::choose(&pane, chosen("m".into(), "haiku", "", ("opus", "high"))).unwrap().is_none();
+            for _ in 0..3 { switching::carry_with(&pane, |_, _, _| None).unwrap(); }
+            let behind = (behind, switching::read(&pane).unwrap().map(|s| (s.id, s.at)));
+            switching::take_back(&pane, "m").unwrap();
+            let handed = switching::choose(&pane, Switch { agent: "codex".into(), ..chosen("a".into(), "", "", ("opus", "high")) }).err();
+            later();
             // the effort alone; a switch at work waits, one from before it is given up for it; and one with words in the box isn't begun
             switching::choose(&pane, chosen("e".into(), "opus", "low", ("opus", "high"))).unwrap().unwrap().run();
+            later();
             // from the browser both are typed, though it thinks that this one runs already
             switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("opus", "low")) }).unwrap().unwrap().run();
             tag(&pane, "state", "busy");
@@ -2093,10 +2106,14 @@ while True:
             let (tx, rx) = std::sync::mpsc::channel();
             let target = crate::session::Target { pane: pane.clone(), agent: "claude".into(), conversation: "t1".into(), ..Default::default() };
             let mut window = crate::session::Session::new(dir.clone(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
-            (window.model, window.effort, window.busy) = ("opus".into(), "low".into(), true);
-            window.switch_model("haiku", None);
-            let from_terminal = (0..100).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); switching::read(&pane).unwrap() })
-                .map(|s| { let _ = switching::take_back(&pane, &s.id); (s.at, s.model, s.effort, s.was) });
+            (window.model, window.effort) = ("opus".into(), "low".into());
+            // (at work, or with a message on its way that no turn is seen of yet)
+            let from_terminal = [(true, None), (false, Some("words".to_string()))].map(|(busy, pending)| {
+                (window.busy, window.pending) = (busy, pending);
+                window.switch_model("haiku", None);
+                (0..100).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); switching::read(&pane).unwrap() })
+                    .map(|s| { let _ = switching::take_back(&pane, &s.id); (s.at, s.model, s.effort, s.was) })
+            });
             tag(&pane, "state", "done");
             tmux::run(&["send-keys", "-t", &pane, "-l", "half a thought"]).unwrap();
             for _ in 0..100 {
@@ -2114,7 +2131,9 @@ while True:
             assert_eq!(lines.lines().collect::<Vec<_>>(), said);
             assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));
             assert_eq!((waits, other, back), ([true; 2], true, true));
-            assert_eq!(from_terminal, Some((At::Waits, "haiku".into(), "low".into(), ("opus".into(), "low".into()))));
+            assert_eq!(behind, (true, Some(("m".into(), At::Waits))));
+            assert!(matches!(handed, Some(crate::session::NotSwitched::Busy(_))), "{handed:?}");
+            for waits in from_terminal { assert_eq!(waits, Some((At::Waits, "haiku".into(), "low".into(), ("opus".into(), "low".into())))); }
             assert!(matches!(draft, Some(crate::session::NotSwitched::Draft(_))), "{draft:?}");
             assert_eq!(kept, Ok(None));
         });
@@ -2197,8 +2216,8 @@ while True:
             let goes = (tagged(&new[0], "conv"), crate::acts::held(&new[0]), tagged(&new[0], "follower"));
             let project = (tagged(&new[0], "koala_project"), std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap(), tagged(&new[0], switching::MADE_FOR));
             // and so do messages that wait in the browser for just that one
-            let goes = |conv: &str, was: &str| switching::took_over((&new[0], u64::from(pid(&new[0]).unwrap())), (was, was_pid), conv);
-            let queued = [goes("ses_1", &old), goes("", &old), goes("ses_2", &old), goes("ses_1", &new[0]), switching::took_over((&new[0], 1), (&old, was_pid), "ses_1")];
+            let its = |conv: &str, was: &str| switching::took_over((&new[0], u64::from(pid(&new[0]).unwrap())), (was, was_pid), conv);
+            let queued = [its("ses_1", &old), its("", &old), its("ses_2", &old), its("ses_1", &new[0]), switching::took_over((&new[0], 1), (&old, was_pid), "ses_1")];
             // that terminal goes along, and never says that the agent ended
             let mut ended = false;
             for _ in 0..100 {
@@ -2206,7 +2225,7 @@ while True:
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
             }
             let names = [window.target().agent, window.agent.clone(), window.model.clone(), window.hand_next.as_ref().map(|h| h.was.1.clone()).unwrap_or_default()];
-            let window = (window.pane() == new[0], ended, window.queue.len());
+            let window = (window.pane() == new[0], ended, window.queue.len(), window.note.clone());
             let mut lost = false;
             for _ in 0..100 {
                 if tab.pane() == new[0] { break; }
@@ -2289,19 +2308,19 @@ while True:
             tag(&half, "state", "done");
             let others = keep(&left, "c1", [&left, &old]).is_err() && alive(&half);
             // a terminal has the new one in hand as the old one is kept
-            let mut window = shows(&half);
-            (window.model, window.effort) = ("two".into(), "high".into());
-            window.queue.push("later".to_string().into());
-            window.watch(false);
+            let mut kept_by = shows(&half);
+            (kept_by.model, kept_by.effort) = ("two".into(), "high".into());
+            kept_by.queue.push("later".to_string().into());
+            kept_by.watch(false);
             keep(&left, "c1", [&left, &half]).unwrap();
             let mut ended = false;
             for _ in 0..100 {
-                if window.pane() == left { break; }
-                if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
+                if kept_by.pane() == left { break; }
+                if let Ok(msg) = kept_by.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); kept_by.take(msg); }
             }
             // (nobody knows here what the old one runs on: not the new one's name)
-            let goes_back = (window.pane() == left, ended, window.model.clone() + &window.effort, window.queue.len());
-            window.target.lock().unwrap().pane.clear();
+            let goes_back = (kept_by.pane() == left, ended, kept_by.model.clone() + &kept_by.effort, kept_by.queue.len());
+            kept_by.target.lock().unwrap().pane.clear();
             let kept_old = (alive(&left), alive(&half), is(&left), switching::choice(&left).unwrap().is_none(), refuses(&left));
             // the new one, a helper whose lead and own helper go with it, left right before the old one was closed
             let (left, half) = cut(2);
@@ -2363,7 +2382,7 @@ while True:
             assert!(at_work && others);
             assert_eq!(heard, [true, true]);
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
-            assert_eq!(window, (true, false, 1));
+            assert_eq!(window, (true, false, 1, "opencode was switched to two in another window of mallee".into()));
             assert_eq!(queued, [true, true, false, false, false]);
             assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
             assert_eq!(runs_there, (true, "Its agent runs by now. Look at its model, then send this again.".to_string()));
@@ -2597,7 +2616,22 @@ while True:
             let labels = new.first().map(|(p, by)| (by.clone(), tagged(p, "model"), tagged(p, switching::MADE_FOR), tagged(p, "follower"), alive(p)));
             let again = matches!(switching::hand_over_with("h4", &over, "Go on", find), Err(NotSwitched::Gone(_)));
             let closed = !alive(&old);
+            // at rest: nobody is replaced, and never beside one who wakes it in that moment
+            shown("stays", "agy", AGY);
+            for p in all_panes().iter().filter(|p| p.agent == "claude") { close(&p.id); }
+            for name in ["argv", "told"] { std::fs::remove_file(dir.join(name)).unwrap(); }
+            let rests = Over { pane: String::new(), pid: 0, ..over.clone() };
+            let wakes = crate::open::held(&crate::config_file("phone-resumes"), "claude:x1").unwrap();
+            let beside = (matches!(switching::hand_over_with("h8", &rests, "Go on", find), Err(NotSwitched::Busy(_))), read_all("argv"));
+            drop(wakes);
+            let rested = switching::hand_over_with("h9", &rests, "Go on from rest", find);
+            for _ in 0..100 { if !read_all("told").is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
+            let there: Vec<_> = all_panes().into_iter().filter(|p| p.agent == "claude" && p.alive != Some(false)).map(|p| (tagged(&p.id, "model"), tagged(&p.id, "handed"), tagged(&p.id, "follower"))).collect();
+            let rest = (read_all("argv").lines().count(), read_all("told").trim_end().ends_with("Go on from rest"));
             let _ = tmux::run(&["kill-server"]);
+            assert_eq!(beside, (true, String::new()));
+            assert!(matches!(&rested, Ok(HandedOver { unsaid: None, .. })), "{rested:?}");
+            assert_eq!((there, rest), (vec![("two".to_string(), String::new(), String::new())], (1, true)));
             assert_eq!(busy, (true, true));
             assert_eq!(lost, (true, Some((At::Failed, "h2".to_string()))));
             assert_eq!(untouched, (true, String::new(), String::new()));
@@ -2634,6 +2668,7 @@ while True:
             window.hand("codex", None, None);
             window.watch(false);
             let before = crate::switching::follows(&old, "x1");
+            tag(&new, "handed", "browser");
             crate::sub::replace(&here, &old, &new, "", None, 0).unwrap();
             let after = [crate::switching::follows(&old, "x1"), crate::switching::follows(&old, "x2")];
             let mut ended = false;
@@ -2642,8 +2677,8 @@ while True:
                 if window.pane() == new { break; }
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, Msg::Ended(..)); window.take(msg); }
             }
-            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len(), window.live_from, window.note.contains("codex is no longer picked"));
-            let shown: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
+            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len(), window.live_from, window.note.clone());
+            let marks: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
             // another one has it in hand: said as it is, and the next message starts nobody
             tag(&new, "follower", &std::os::unix::process::parent_id().to_string());
             late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
@@ -2668,9 +2703,9 @@ while True:
             late.2 &= again.starting.is_none();
             let _ = tmux::run(&["kill-server"]);
             assert_eq!((before, after), (None, [Some(new), None]));
-            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, true), "and nothing of the new conversation is hidden as old");
+            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, "claude took over from agy, in the browser · codex is no longer picked".into()), "and nothing of the new conversation is hidden as old");
             let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
-            assert_eq!(shown, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
+            assert_eq!(marks, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
             assert_eq!(late, (true, true, true));
         });
     }
