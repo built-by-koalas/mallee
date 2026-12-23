@@ -374,10 +374,12 @@ def waits_after_a_failed_turn(browser: Browser, m: Mallee) -> None:
         expect(waiting.get_by_role("listitem")).to_have_count(1)
         expect(waiting).to_contain_text("Its last turn failed: it waits until you send something")
         assert m.words(pane) == ["work", "fail"], m.words(pane)
+        assert not w.told("say"), f"the page tried by itself, only mallee's refusal kept it back: {w.told('say')}"
         w.button("Send now").click()
         expect(w.conversation).to_contain_text("Reply to And the plums")
         expect(waiting).to_have_count(0)
         w.wait(3)
+        assert len(w.told("say")) == 1, w.told("say")
     assert m.words(pane) == ["work", "fail", "And the plums"], m.words(pane)
 
 
