@@ -208,6 +208,8 @@ pub(crate) fn chosen(pane: &str, agent: &str, conv: &str, model: &str, effort: &
     if conv.is_empty() || !mux::tagged(pane, "ssh").is_empty() { return; }
     let new = if alone { effort_alone(new, last_chosen(agent, conv)) } else { Some(new) };
     keep_chosen(conv, new.filter(|c| !c.model.is_empty()).and_then(|c| serde_json::to_string(&c).ok()));
+    // (0.4.8's, which would speak again once this one is gone)
+    mux::untag(pane, CHOSEN);
 }
 
 fn keep_chosen(conv: &str, said: Option<String>) {
@@ -235,7 +237,22 @@ pub(crate) fn again_on(conv: &readers::Conversation) -> Option<(String, Result<(
 }
 
 /// What the person chose for this very conversation last. One forked from it, or handed over, has an id of its own, and nothing here.
-fn last_chosen(agent: &str, conv: &str) -> Option<Chosen> { of(&crate::kept::values(CHOSEN), agent, conv) }
+fn last_chosen(agent: &str, conv: &str) -> Option<Chosen> {
+    of(&crate::kept::values(CHOSEN), agent, conv).or_else(|| {
+        // 0.4.8 noted it on the pane: taken over once
+        let pane = noted_on(&mux::all_panes(), agent, conv)?;
+        let said = mux::tagged(&pane, CHOSEN);
+        let c = of(&[(conv.into(), said.clone())], agent, conv)?;
+        if crate::kept::set_value(CHOSEN, conv, Some(&said)).is_ok() { mux::untag(&pane, CHOSEN); }
+        Some(c)
+    })
+}
+
+/// The pane that had this conversation last.
+fn noted_on(panes: &[mux::Pane], agent: &str, conv: &str) -> Option<String> {
+    let of_it = panes.iter().filter(|p| p.agent == agent && p.ssh.is_empty() && p.conversation() == conv);
+    of_it.max_by_key(|p| p.id.trim_start_matches('%').parse::<u64>().ok()).map(|p| p.id.clone())
+}
 
 fn of(kept: &[(String, String)], agent: &str, conv: &str) -> Option<Chosen> {
     let (_, said) = kept.iter().find(|(id, _)| id == conv)?;
@@ -892,6 +909,9 @@ mod tests {
         for other in [Chosen { conv: "c2".into(), ..opus("high") }, Chosen { agent: "codex".into(), ..opus("high") }] { assert_eq!(on(&other), None); }
         assert_eq!(of(&[], "claude", "c1"), None);
         assert_eq!(of(&[("c1".into(), "{}".into())], "claude", "c1"), None);
+        let pane = |id: &str, agent: &str, conv: &str, ssh: &str| mux::Pane { id: id.into(), agent: agent.into(), conv: conv.into(), ssh: ssh.into(), ..Default::default() };
+        let panes = [pane("%9", "claude", "c1", ""), pane("%10", "claude", "c1", ""), pane("%11", "codex", "c1", ""), pane("%12", "claude", "c2", ""), pane("%13", "claude", "c1", "box")];
+        assert_eq!(noted_on(&panes, "claude", "c1").as_deref(), Some("%10"), "0.4.8's note counts where that conversation was last");
     }
 
     #[test]

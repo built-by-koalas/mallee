@@ -453,9 +453,13 @@ def goes_over(m: Mallee, t: Terminal, how: str) -> str:
 def runs_on(m: Mallee, pane: str) -> tuple[str, str]: return label(m, pane, "model"), label(m, pane, "effort")
 
 
+BOTH = ("started", "gone", "noted")   # the model and the effort are sure
+
+
 def same_again(browser: Browser, m: Mallee, how: str) -> None:
     """The model alone, then the effort alone: its pane says both ("marked"). Ended, and written to ("started"): it is started once more,
-    on its conversation, with both; also where its pane was closed meanwhile ("gone"). After a reply on them ("replied") with the model alone: no reply says its effort, and the person may
+    on its conversation, with both; also where its pane was closed meanwhile ("gone"), and where only
+    0.4.8's note on that pane says them ("noted"). After a reply on them ("replied") with the model alone: no reply says its effort, and the person may
     have set another in claude itself. After one by another model ("changed") with neither."""
     (m.home / "says").write_text("claude-sonnet-5-6")
     t, pane, thread = begins(m, "claude")
@@ -474,9 +478,14 @@ def same_again(browser: Browser, m: Mallee, how: str) -> None:
         rests(m, "claude", pane, t)
     os.kill(int(str(mux(m.home, "display", "-pt", pane, "#{pane_pid}"))), signal.SIGKILL)
     t.expect("your next message goes on")
+    kept = Path(m.env.get("XDG_CONFIG_HOME") or m.home / ".config") / "mallee" / "chosen"
+    was = kept.read_text()
     if how == "gone":
         mux(m.home, "kill-pane", "-t", pane)
         time.sleep(3)
+    if how == "noted":
+        mux(m.home, "set-option", "-p", "-t", pane, "@mallee_chosen", was.strip().split("\t")[1])
+        kept.write_text("")
     before = launched(m)
     sends(t, "And the fence, quick")
     until("it was never started again", lambda: len(launched(m)) > len(before))
@@ -486,7 +495,8 @@ def same_again(browser: Browser, m: Mallee, how: str) -> None:
     if how == "changed": assert "--model" not in now[-1][2] and "--effort" not in now[-1][2], f"started on what isn't sure: {now[-1][2]}"
     else:
         assert "--model opus" in now[-1][2], f"started again without the model it was on: {now[-1][2]}"
-        assert ("--effort high" in now[-1][2]) == (how in ("started", "gone")) and now[-1][2].count("--effort") == (how in ("started", "gone")), f"{how}: another effort than is sure: {now[-1][2]}"
+        assert ("--effort high" in now[-1][2]) == (how in BOTH) and now[-1][2].count("--effort") == (how in BOTH), f"{how}: another effort than is sure: {now[-1][2]}"
+    if how == "noted": until("the old note was never taken over", lambda: '"model":"opus"' in kept.read_text())
 
 
 def own_effort_kept(browser: Browser, m: Mallee) -> None:
@@ -663,7 +673,7 @@ def helper_found(browser: Browser, m: Mallee, how: str) -> None:
 
 if __name__ == "__main__":
     ends_cleanly()
-    main(once(each(same_again, "marked", "started", "gone", "replied", "changed") | each(never_comes_up, "model", "hand_over") | each(slow_but_up, "model", "hand_over") | each(works_meanwhile, "pi", "claude")
+    main(once(each(same_again, "marked", "started", "gone", "noted", "replied", "changed") | each(never_comes_up, "model", "hand_over") | each(slow_but_up, "model", "hand_over") | each(works_meanwhile, "pi", "claude")
               | each(helper_found, *(f"{way}_{end}" for way in ("model", "hand_over") for end in ("killed", "quit")))
               | each(refused_beside, "codex", "pi", "agy") | each(pi_picked_twice, "asks", "auto", "fork")
               | {play.__name__: with_mallee(play) for play in (own_effort_kept, file_is_the_persons, left_for_another, ended_row_clicked, main_ended_too)}

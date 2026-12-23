@@ -2598,6 +2598,12 @@ while True:
             switching::choose(&pane, chosen("q".into(), "claude-shop-asks", "", ("opus", "low"))).unwrap().unwrap().run();
             let asked = (capture(&pane).contains("Switch the model?"), marks());
             assert_eq!(chose(), ["claude", "t1", "opus", ""], "asked about, it isn't switched yet");
+            // only 0.4.8's note is there, on the pane: taken over, and gone from it
+            let note = kept();
+            crate::kept::set_value("chosen", "t1", None).unwrap();
+            tag(&pane, "chosen", &note);
+            let _ = switching::again_on(&crate::readers::Conversation { agent: "claude", id: "t1".into(), ..Default::default() });
+            assert_eq!((kept(), tagged(&pane, "chosen")), (note, String::new()));
             tmux::run(&["send-keys", "-t", &pane, "Escape"]).unwrap();
             for _ in 0..250 {
                 if capture(&pane).contains("manual mode on") { break; }
