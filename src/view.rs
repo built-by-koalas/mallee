@@ -5180,7 +5180,7 @@ pub(super) fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
 }
 
 /// Why Start doesn't go yet, as a yes to a question doesn't.
-pub const PLAN_UNSEEN: &str = "Scroll down first: Start is only for a plan that was shown whole.";
+pub const PLAN_UNSEEN: &str = "Read to the end of the plan first, then Start.";
 
 /// The agent's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
 fn plan_side(app: &App, frame: &mut Frame, plan: &mallee::plan::Plan) {

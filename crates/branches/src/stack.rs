@@ -232,7 +232,7 @@ impl Repo {
         }
         if let Some((held, at)) = self.held(dir)?.into_iter().find(|(b, _)| b != branch && moves.contains(b.as_str())) {
             let copy = at.file_name().unwrap_or(at.as_os_str()).to_string_lossy();
-            return Err(format!("{held} is open in another copy, {copy}. Bring it up to date there, or close that copy first."));
+            return Err(format!("{held} is open in another copy, {copy}. Switch that copy to another branch first."));
         }
         let before: BTreeMap<&str, String> = layers.iter().map(|l| (l.branch.as_str(), git(dir, &["rev-parse", &l.branch]).unwrap_or_default())).collect();
         let mut moved = vec![];
@@ -404,7 +404,7 @@ mod tests {
         let before = refs();
         let refused = |why: &str| {
             let said = repo.restack(&dir, "three", Some("main")).unwrap_err();
-            assert_eq!(said, "two is open in another copy, shop.mail. Bring it up to date there, or close that copy first.", "{why}");
+            assert_eq!(said, "two is open in another copy, shop.mail. Switch that copy to another branch first.", "{why}");
             assert_eq!((refs(), here()), (before.clone(), "three".into()), "{why}");
         };
         refused("checked out there");
