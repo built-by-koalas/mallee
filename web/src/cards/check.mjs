@@ -288,7 +288,7 @@ Object.assign(rules, {
       const look = () => {
         const count = (what) => document.querySelectorAll(what).length;
         const command = document.querySelector(".q-command")?.textContent.includes("make water") ?? false;
-        window.frames.push({ command, card: count(".q"), send: count(".q-send"), open: count(".q-option input:enabled"), noted: count(".q-noted"), no: document.querySelectorAll(".q-option input")[2]?.checked, answers: (window.answers ?? []).length });
+        window.frames.push({ command, card: count(".q"), send: count(".q-send"), open: count(".q-option input:enabled"), noted: count(".q-noted"), why: document.querySelector(".q-why")?.textContent.includes("can’t be answered here yet") ?? false, no: document.querySelectorAll(".q-option input")[2]?.checked, answers: (window.answers ?? []).length });
         requestAnimationFrame(look);
       };
       requestAnimationFrame(look);
@@ -300,7 +300,7 @@ Object.assign(rules, {
     const seen = await p.evaluate(() => window.frames);
     const bare = seen.filter((f) => !f.command);
     assert.ok(bare.length > 0, "the moment without its command was seen");
-    assert.deepEqual(bare.filter((f) => f.card !== 1 || f.send !== 0 || f.open !== 0 || !f.no), [], `of ${bare.length} frames without its command`);
+    assert.deepEqual(bare.filter((f) => f.card !== 1 || f.send !== 0 || f.open !== 0 || !f.no || !f.why), [], `of ${bare.length} frames without its command`);
     assert.deepEqual(seen.filter((f) => f.noted > 0 || f.answers > 0), []);
     assert.equal(await p.evaluate(() => document.activeElement?.matches(".q-option input:checked")), true, "the keyboard is where it was");
   },
