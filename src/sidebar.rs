@@ -912,6 +912,7 @@ impl App {
                 mallee::acts::limits(&mut panes);
                 // (the screens of those without hooks are read for the Inbox alone, but for the one in sight)
                 mallee::acts::turns(&mut panes, &shown, |p| (p.id == shown).then(|| sub::state(p)));
+                sub::back::note(&panes);
                 (panes, told.then(host_focus).flatten())
             }));
             self.read_wt_folds();

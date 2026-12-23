@@ -1438,20 +1438,52 @@ mod tests {
             untag(&helper, "pending");
             crate::sub::close::close(&here, &p).unwrap();
             assert!(!there(&helper));
-            assert!(crate::sub::close::resume(None, None).unwrap().starts_with("painter "));
+            assert!(crate::sub::close::resume(None, None, false).unwrap().starts_with("painter "));
             // an agent has its own helpers alone
-            assert_eq!(crate::sub::close::resume(None, Some(conv)).unwrap(), "no closed helpers");
-            assert!(crate::sub::close::resume(Some("painter"), Some(conv)).is_err() && crate::sub::close::resume(Some("painter"), Some("")).is_err());
-            assert!(crate::sub::close::resume(None, Some(lead_conv)).unwrap().starts_with("painter "));
+            assert_eq!(crate::sub::close::resume(None, Some(conv), false).unwrap(), "no closed helpers");
+            assert!(crate::sub::close::resume(Some("painter"), Some(conv), false).is_err() && crate::sub::close::resume(Some("painter"), Some(""), false).is_err());
+            assert!(crate::sub::close::resume(None, Some(lead_conv), false).unwrap().starts_with("painter "));
             std::fs::remove_file(dir.join("typed")).unwrap();
-            let said = crate::sub::close::resume(Some("painter"), Some(lead_conv)).unwrap();
+            let said = crate::sub::close::resume(Some("painter"), Some(lead_conv), false).unwrap();
             let back: Vec<_> = listed().into_iter().filter(|p| p.name == "painter").collect();
             assert_eq!((back.len(), back[0].parent.as_str(), back[0].conv.as_str()), (1, lead.as_str(), conv), "{said}");
             let args = std::fs::read_to_string(dir.join("args")).unwrap();
             assert!(args.contains(&format!("--resume {conv}")), "{args}");
             assert_eq!(std::fs::read_to_string(dir.join("typed")).unwrap(), "", "nothing is sent to it");
             // no second agent on the conversation
-            assert!(crate::sub::close::resume(Some("painter"), None).is_err());
+            assert!(crate::sub::close::resume(Some("painter"), None, false).is_err());
+            std::fs::write(home.join("projects").join(&slug).join(format!("{lead_conv}.jsonl")), format!("{}\n", serde_json::json!({"type": "user", "uuid": "u2", "sessionId": lead_conv, "cwd": here, "timestamp": "2026-12-01T10:00:00.000Z", "message": {"role": "user", "content": "Mind the shop"}}))).unwrap();
+            // a lead with its helpers: named first, then both closed and both back, the helper under its lead
+            let drawn = |pane: &str| for _ in 0..250 {
+                if capture(pane).contains("manual mode on") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let of = |conv: &str| listed().into_iter().find(|p| p.conv == conv).unwrap();
+            tag(&of(conv).id, "state", "done");
+            tag(&lead, "state", "done");
+            tag(&lead, "started", "1");
+            drawn(&lead);
+            let why = crate::sub::close::close_with(&here, &of(lead_conv), false).unwrap_err();
+            assert!(why.contains("painter") && why.contains("--with-helpers") && there(&lead), "{why}");
+            crate::sub::close::close_with(&here, &of(lead_conv), true).unwrap();
+            assert!(listed().iter().all(|p| p.conv != conv && p.conv != lead_conv));
+            crate::sub::close::resume(Some(lead_conv), None, true).unwrap();
+            assert_eq!(of(conv).parent, of(lead_conv).id);
+            // at work when the tmux server went: offered once, leads first, and only a yes starts them
+            for pane in [of(lead_conv).id, of(conv).id] { tag(&pane, "state", "busy"); }
+            crate::sub::back::note(&listed());
+            assert!(crate::sub::back::take().0.is_empty(), "they still run");
+            let _ = tmux::run(&["kill-server"]);
+            // (a server on its way out answers neither way for a moment)
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let (lost, unlisted) = crate::sub::back::take();
+            assert!(!unlisted);
+            assert_eq!(lost.iter().map(|c| c.conv.as_str()).collect::<Vec<_>>(), [lead_conv, conv]);
+            assert!(crate::sub::back::take().0.is_empty(), "asked once");
+            assert!(all_panes().is_empty(), "nothing by itself");
+            let said = crate::sub::back::go_on(&lost);
+            assert_eq!(of(conv).parent, of(lead_conv).id, "{said:?}");
+            assert_eq!(std::fs::read_to_string(dir.join("typed")).unwrap(), "", "nothing is sent");
             let _ = tmux::run(&["kill-server"]);
         });
     }

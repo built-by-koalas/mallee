@@ -4,6 +4,7 @@
 //! told something. `wait` says when its turn has ended, what it asks, and what it said, from its
 //! hooks, its screen and its transcript, as mallee itself reads them.
 
+pub mod back;
 pub(crate) mod close;
 pub(crate) mod names;
 
@@ -47,8 +48,9 @@ mallee sub pass <from> <to> [note…]        hand one sub's last reply to anothe
 mallee sub read <name>                     what it last said and what it does now
 mallee sub screen <name>                   its own screen as it is now
 mallee sub stop <name>                     end a sub and release the name
-mallee sub close <name>                    end a helper at rest and keep it, worktree and all
-mallee sub resume [<name>]                 take a closed one up again; without a name, list them";
+mallee sub close <name> [--with-helpers]   end a helper at rest and keep it, worktree and all
+mallee sub resume [<name>] [--with-helpers]
+                                          take a closed one up again; without a name, list them";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (cmd, rest) = args.split_first().ok_or(HELP)?;
@@ -177,7 +179,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "close" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
             let root = if mux::panes(&root).iter().any(|q| q.id == p.id) { root } else { folder_of(&p) };
-            println!("{}", close::close(&root, &p)?);
+            println!("{}", close::close_with(&root, &p, rest.iter().any(|a| a == "--with-helpers"))?);
             Ok(())
         }
         "resume" => {
@@ -185,7 +187,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 let own = me();
                 Some(mux::try_all_panes()?.iter().find(|p| p.id == own).map(|p| crate::koala::Target::of(p).conv).unwrap_or_default())
             } else { None };
-            close::resume(rest.first().map(String::as_str), asker.as_deref()).map(|said| println!("{said}"))
+            let key = rest.iter().find(|a| *a != "--with-helpers").map(String::as_str);
+            close::resume(key, asker.as_deref(), rest.iter().any(|a| a == "--with-helpers")).map(|said| println!("{said}"))
         }
         "stop" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
@@ -724,6 +727,7 @@ pub fn may_end(p: &mux::Pane) -> Result<(), String> {
 /// it says so, and nothing is closed.
 // ponytail: up to 3 s on the caller's time, the screen's too, for one that doesn't end at once
 pub fn end_agent(p: &mux::Pane) -> Result<(), String> {
+    back::forget(p.conversation());
     if closed(p)? { return Ok(()); }
     // (nothing is typed there while it ends, and then never again: `mux::left`)
     let _input = mux::input(&p.id)?;
@@ -731,7 +735,10 @@ pub fn end_agent(p: &mux::Pane) -> Result<(), String> {
 }
 
 /// `end_agent`, for one that holds the lock on what is typed there.
-fn end_held(p: &mux::Pane) -> Result<(), String> { if closed(p)? { Ok(()) } else { end_own(p) } }
+fn end_held(p: &mux::Pane) -> Result<(), String> {
+    back::forget(p.conversation());
+    if closed(p)? { Ok(()) } else { end_own(p) }
+}
 
 /// Ended with its pane, which mallee opened, or gone already; false: it runs in a shell of the person's.
 fn closed(p: &mux::Pane) -> Result<bool, String> {

@@ -5,21 +5,23 @@ use crate::{agents, halt, mux, readers, session, tmux};
 use std::path::PathBuf;
 
 /// What is kept of a closed helper, a file each.
-#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 #[serde(default)]
-struct Closed {
-    name: String,
-    agent: String,
-    conv: String,
+pub(crate) struct Closed {
+    pub name: String,
+    pub agent: String,
+    pub conv: String,
     /// the worktree its lead's mallee counts it in, and the folder it works in
-    root: String,
-    cwd: String,
+    pub root: String,
+    pub cwd: String,
     /// its lead's conversation: a pane's number is another's after a restart
-    lead: String,
+    pub lead: String,
     model: String,
     effort: String,
     plan: bool,
-    task: String,
+    pub task: String,
+    /// a task it was not told yet: said to the person, never sent
+    pub pending: String,
     worktree: String,
     base: String,
     branch: String,
@@ -41,12 +43,45 @@ fn conversation(agent: &str, conv: &str, cwd: &str) -> Option<readers::Conversat
     readers::list_all(&mallee_threads::thread::under(cwd, &[])).into_iter().find(|c| c.agent == agent && c.id == conv)
 }
 
+pub(super) fn record(panes: &[mux::Pane], p: &mux::Pane, root: &str, conv: String, cwd: String) -> Closed {
+    // its own screen may have been put in plan since it started
+    let started = tag(&p.id, "mode");
+    let plan = started == "plan" || p.agent == "claude" && super::mode_again(&started, &mux::capture(&p.id)) == "plan";
+    Closed {
+        name: if p.parent.is_empty() { String::new() } else { p.name.clone() }, agent: p.agent.clone(), conv, root: root.into(), cwd,
+        lead: panes.iter().find(|l| l.id == p.parent).map(|l| crate::koala::Target::of(l).conv).unwrap_or_default(),
+        model: p.model.clone(), effort: p.effort.clone(), plan, task: p.task.clone(), pending: tag(&p.id, "pending"),
+        worktree: tag(&p.id, "worktree"), base: tag(&p.id, "base"), branch: tag(&p.id, "branch"),
+    }
+}
+
+/// Puts a record where `resume` finds it.
+pub(super) fn keep(c: &Closed) -> Result<(), String> {
+    let to = file(&c.conv);
+    std::fs::create_dir_all(folder()).and_then(|()| std::fs::write(&to, serde_json::to_vec(c)?)).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// `close`; with `helpers`, those under it first, the lowest first. Each is looked at before any is ended.
+pub(crate) fn close_with(root: &str, p: &mux::Pane, helpers: bool) -> Result<String, String> {
+    let panes = mux::try_all_panes()?;
+    let under = under(&panes, &p.id);
+    if under.is_empty() { return close(root, p); }
+    let names = under.iter().map(|h| super::called(h)).collect::<Vec<_>>().join(", ");
+    if !helpers { return Err(format!("{0} not closed: it has helpers of its own ({names}). mallee sub close {0} --with-helpers closes them with it.", p.name)); }
+    if let Some(busy) = under.iter().copied().chain([p]).find(|h| !super::at_rest(h)) { return Err(format!("Nothing closed: {} is at work, asks something, or waits for its task.", super::called(busy))); }
+    let mut said = vec![];
+    for h in under.iter().rev().copied().chain([p]) {
+        said.push(close(root, h).map_err(|e| said.iter().chain([&e]).cloned().collect::<Vec<_>>().join("\n"))?);
+    }
+    Ok(said.join("\n"))
+}
+
 /// Ends a helper through `end_agent` and keeps what `resume` needs. Its worktree stays as it is.
 pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
     let panes = mux::try_all_panes()?;
     let not = |why: String| Err(format!("{} not closed: {why}", p.name));
     let helpers: Vec<&str> = under(&panes, &p.id).iter().map(|h| super::called(h)).collect();
-    if !helpers.is_empty() { return not(format!("it has helpers of its own ({}). Close them first.", helpers.join(", "))); }
+    if !helpers.is_empty() { return not(format!("it has helpers of its own ({}).", helpers.join(", "))); }
     if !p.machine.is_empty() || !p.stream.is_empty() { return not("one on another machine, or headless, can't be taken up again yet.".into()); }
     // (held until it has ended: a task sent meanwhile would be lost with it)
     let _input = mux::input(&p.id)?;
@@ -56,23 +91,15 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
     super::place_sessions(&mut one);
     let conv = crate::koala::Target::of(&one[0]).conv;
     let worktree = tag(&p.id, "worktree");
-    let cwd = if worktree.is_empty() { mux::cwd(&p.id) } else { worktree.clone() };
+    let cwd = if worktree.is_empty() { mux::cwd(&p.id) } else { worktree };
     // (the id names its file)
     if conv.is_empty() || conv.contains(['/', '.']) || conversation(&p.agent, &conv, &cwd).is_none() {
         return not("its conversation isn't found, so it couldn't be taken up again. mallee sub stop ends it.".into());
     }
-    // its own screen may have been put in plan since it started
-    let started = tag(&p.id, "mode");
-    let plan = started == "plan" || p.agent == "claude" && super::mode_again(&started, &mux::capture(&p.id)) == "plan";
-    let kept = Closed {
-        name: p.name.clone(), agent: p.agent.clone(), conv, root: root.into(), cwd,
-        lead: panes.iter().find(|l| l.id == p.parent).map(|l| crate::koala::Target::of(l).conv).unwrap_or_default(),
-        model: p.model.clone(), effort: p.effort.clone(), plan, task: p.task.clone(),
-        worktree, base: tag(&p.id, "base"), branch: tag(&p.id, "branch"),
-    };
+    let kept = record(&panes, p, root, conv, cwd);
     // written first, so that a crash in between doesn't lose it; taken away again where it didn't end
     let to = file(&kept.conv);
-    std::fs::create_dir_all(folder()).and_then(|()| std::fs::write(&to, serde_json::to_vec(&kept)?)).map_err(|e| format!("{} not closed: {}: {e}", p.name, to.display()))?;
+    keep(&kept).map_err(|e| format!("{} not closed: {e}", p.name))?;
     if let Err(e) = super::end_held(p) {
         let _ = std::fs::remove_file(to);
         return not(e);
@@ -80,26 +107,42 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
     Ok(format!("{0} {1} closed. mallee sub resume {0} takes it up again.", kept.name, kept.agent))
 }
 
-/// Starts a closed helper on its conversation again, asking leave as before or more: its name, or its conversation's id.
-/// Without one, those that are closed. `asker`: the conversation of the agent that asks, which has its own helpers
-/// alone; none, a person asks.
-pub(crate) fn resume(key: Option<&str>, asker: Option<&str>) -> Result<String, String> {
+/// Starts a closed helper on its conversation again: its name, or its conversation's id. Without one, those that are
+/// closed. `asker`: the conversation of the agent that asks, which has its own helpers alone; none, a person asks.
+/// `helpers`: those closed under it come back too.
+pub(crate) fn resume(key: Option<&str>, asker: Option<&str>, helpers: bool) -> Result<String, String> {
     let mut all = closed();
     if let Some(own) = asker { all.retain(|c| !own.is_empty() && c.lead == own); }
     let Some(key) = key else {
-        let rows: Vec<String> = all.iter().map(|c| format!("{:<16}  {:<8}  {}  [{}]  {}", c.name, c.agent, c.task, c.cwd, c.conv)).collect();
+        let rows: Vec<String> = all.iter().map(|c| format!("{:<16}  {:<8}  {}  [{}]  {}", super::back::plain(&c.name), c.agent, super::back::plain(&c.task), super::back::plain(&c.cwd), c.conv)).collect();
         return Ok(if rows.is_empty() { "no closed helpers".into() } else { rows.join("\n") });
     };
     let mut found = all.iter().filter(|c| c.name == key || c.conv == key);
     let c = found.next().ok_or_else(|| format!("no closed helper {key}: mallee sub resume lists them"))?;
     if found.next().is_some() { return Err(format!("several closed helpers are named {key}: give the conversation's id, at the end of its row in mallee sub resume")); }
-    let not = |why: String| format!("{} not resumed: {why}", c.name);
+    let mut said = vec![start(c, halt::Who::of_command())?];
+    let mut leads = vec![c.conv.clone()];
+    while helpers && let Some(lead) = leads.pop() {
+        for h in closed().into_iter().filter(|h| h.lead == lead) {
+            match start(&h, halt::Who::of_command()) {
+                Ok(s) => { said.push(s); leads.push(h.conv); }
+                Err(e) => said.push(e),
+            }
+        }
+    }
+    Ok(said.join("\n"))
+}
+
+/// One of them, on its conversation, asking leave as before or more. Nothing is sent to it.
+pub(super) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
+    let called = if c.name.is_empty() { &c.agent } else { &c.name };
+    let not = |why: String| format!("{called} not resumed: {why}");
     if !std::path::Path::new(&c.cwd).is_dir() { return Err(not(format!("its folder {} is gone.", c.cwd))); }
     let conv = conversation(&c.agent, &c.conv, &c.cwd).ok_or_else(|| not("its conversation is gone.".into()))?;
     let (pane, lead) = {
         let _names = super::names::lock()?;
         let panes = mux::try_all_panes()?;
-        super::names::available(&panes, &c.name).map_err(not)?;
+        if !c.name.is_empty() { super::names::available(&panes, &c.name).map_err(not)?; }
         // (held until the new pane says its conversation: of two that ask at once one starts it)
         let _turn = mux::resuming(&conv, |_| false).map_err(not)?;
         let lead = panes.iter().find(|l| !c.lead.is_empty() && l.alive != Some(false) && crate::koala::Target::of(l).conv == c.lead);
@@ -107,8 +150,8 @@ pub(crate) fn resume(key: Option<&str>, asker: Option<&str>) -> Result<String, S
         let argv = agents::argv(conv.agent, &c.model, &c.effort, &readers::resume(&conv));
         let argv = agents::in_shown_mode(conv.agent, mode, "ask", &c.model, argv);
         let argv = super::interactive_argv(argv, None, "", &c.cwd, "");
-        let parent = lead.map_or("-", |l| &l.id);
-        let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, Some((parent, &c.name)), halt::Who::of_command())?;
+        let parent = (!c.name.is_empty()).then(|| (lead.map_or("-", |l| &l.id), c.name.as_str()));
+        let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, parent, who)?;
         mux::starts_up(&pane);
         for (k, v) in [("conv", &c.conv), ("task", &c.task), ("model", &c.model), ("effort", &c.effort), ("worktree", &c.worktree), ("base", &c.base), ("branch", &c.branch)] {
             if !v.is_empty() { mux::tag(&pane, k, v); }
@@ -121,6 +164,11 @@ pub(crate) fn resume(key: Option<&str>, asker: Option<&str>) -> Result<String, S
     mux::untag(&pane, "starting");
     up.map_err(not)?;
     let _ = std::fs::remove_file(file(&c.conv));
-    let under = lead.map_or("its lead isn't running, so it is nobody's helper now".into(), |l| format!("under {l} again"));
-    Ok(format!("{} {} resumed, {under}. Nothing was sent to it.", c.name, c.agent))
+    let under = match lead {
+        Some(l) => format!(", under {l} again"),
+        None if c.name.is_empty() => String::new(),
+        None => ", its lead isn't running, so it is nobody's helper now".into(),
+    };
+    let unsent = if c.pending.is_empty() { String::new() } else { format!(" It had a task it was not told yet, and it was not sent: {}", super::back::plain(&c.pending)) };
+    Ok(format!("{called} resumed{under}. Nothing was sent to it.{unsent}"))
 }
