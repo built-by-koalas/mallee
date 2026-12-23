@@ -4279,6 +4279,8 @@ impl Session {
     /// The end of what `hand_on` or `starts_again` began. `here`: in the thread that is still in hand.
     fn handed_on(&mut self, here: bool, result: Result<Option<(String, String)>, String>) {
         self.passing = false;
+        // (a Stop pressed meanwhile was for that message, not for what is said next)
+        self.hand_began = None;
         if !here { self.starting.take_if(|s| s.replaces.is_some()); return; }
         match result {
             Err(why) => self.started(Err(why)),
@@ -4308,7 +4310,7 @@ impl Session {
             mux::close(&pane);
         }
         // (started again on its conversation there is no such message, and any Stop holds)
-        self.hand_began.take_if(|_| placed || s.conv.is_some() || s.replaces.is_none());
+        self.hand_began.take_if(|_| s.conv.is_some() || s.replaces.is_none());
         let since = self.hand_began.unwrap_or(0);
         let result = result.and_then(|pane| {
             // (handed over, a living one is closed only once the new one has the message: `switching::hands`)
