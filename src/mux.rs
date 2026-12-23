@@ -1632,7 +1632,7 @@ esac
     fn a_switched_agent_leaves_no_moment_for_another_on_its_conversation() {
         apart("a_switched_agent_leaves_no_moment_for_another_on_its_conversation", || {
             let here = std::env::var("HOME").unwrap();
-            let [old, new] = ["old", "new"].map(|name| {
+            let [old, new, third] = ["old", "new", "third"].map(|name| {
                 let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "sleep 60"]).unwrap().trim().to_string();
                 for (k, v) in [("agent", "codex"), ("started", "1")] { tag(&pane, k, v); }
                 pane
@@ -1654,9 +1654,16 @@ esac
             s.started(Ok(new.clone()));
             let turn = other.join().unwrap();
             let after = (alive(&old), tagged(&new, "conv"), unopened(&conv, |_| false).is_err());
+            // another keeps the turn all the while: it goes through all the same, with what was said meanwhile
+            let held = start_turn().unwrap();
+            s.starting = Some(crate::session::Starting { agent: "codex".into(), model: String::new(), effort: String::new(), words: Some("And the plums".into()), replaces: Some((new.clone(), String::new())), conv: Some(conv) });
+            s.started(Ok(third.clone()));
+            drop(held);
+            let kept = (alive(&new), tagged(&third, "conv"), s.first.clone());
             let _ = tmux::run(&["kill-server"]);
             assert!(turn.as_ref().is_err_and(|e| e.contains("is starting an agent")), "{turn:?}");
             assert_eq!(after, (false, "x1".into(), true), "{}", s.note);
+            assert_eq!(kept, (false, "x1".into(), Some("And the plums".into())), "{}", s.note);
         });
     }
 
