@@ -501,7 +501,8 @@ const rules = {
     const fable = p.getByLabel("Model", { exact: true }).locator('option[value="fable"]');
     await p.waitForFunction(() => document.querySelector('option[value="fable"]')?.disabled);
     assert.equal(await fable.textContent(), "fable (your rule: never)");
-    assert.equal(await p.getByLabel("Model", { exact: true }).locator('option[value="opus"]').isDisabled(), false);
+    // (by the property: Preact writes no value attribute where the text is the same)
+    assert.equal(await p.getByLabel("Model", { exact: true }).evaluate((s) => [...s.options].find((o) => o.value === "opus")?.disabled), false);
     await p.close();
   },
   async "a new thread begins at a quick Enter, and no project that isn't there is taken for another"() {
