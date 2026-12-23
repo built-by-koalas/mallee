@@ -516,6 +516,14 @@ pub fn try_all_panes() -> Result<Vec<Pane>, String> {
     listed(None, None)
 }
 
+/// Hidden while one of two agents makes room for the other, and the mallee that saw to it has ended: nobody else would ever
+/// show it. It is a thread of its own then.
+// ponytail: whose helper it was to be isn't known any more. One left in the moment before it is claimed stays hidden
+fn left_alone(pane: &str, follower: &str) -> bool {
+    if follower.is_empty() { return !tagged(pane, "starting").is_empty() && !starting(pane); }
+    follower != std::process::id().to_string() && !followed_elsewhere(follower)
+}
+
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
@@ -534,8 +542,12 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
             let space = l(6);
             let space = if space.is_empty() { p.place.clone() } else { space };
             if session.is_some_and(|s| s != space) { return None; }
-            let parent = l(3);
-            if parent == SWITCHING && replacement != Some(&p.id) { return None; }
+            let mut parent = l(3);
+            let lost = parent == SWITCHING && replacement != Some(&p.id);
+            if lost {
+                if !left_alone(&p.id, &l(4)) { return None; }
+                parent.clear();
+            }
             let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
                 if crate::terminal_link::not_a_thread(&p.place) { return None; }
                 Some(tmux::terminal(&p.id)?)
@@ -560,7 +572,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 state: terminal.as_ref().map_or_else(|| l(2), |sh| sh.state.clone()),
                 watched: p.watched,
                 parent,
-                name: l(13),
+                // (the other one has the name)
+                name: if lost { String::new() } else { l(13) },
                 branch: l(14),
                 from: l(15),
                 stream: l(16),
@@ -574,7 +587,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 terminal,
                 worktree: l(7),
                 machine: l(9),
-                since: l(10).parse().ok(),
+                // (one at rest that nobody ever sent anything is left out of the threads, but for this)
+                since: l(10).parse().ok().or(lost.then_some(0)),
                 cwd: p.cwd,
                 alive: p.alive,
                 id: p.id,
@@ -1940,6 +1954,34 @@ esac
             for (line, model) in lines.iter().zip(["one", "two"]) {
                 assert!(line.contains(model) && line.contains(r#""resource":"shell:*""#) && !line.contains("--auto"), "{line}");
             }
+        });
+    }
+
+    /// The mallee that switched a helper was killed meanwhile: the new agent is in the list, though in nobody's place.
+    #[test]
+    fn an_agent_left_in_the_middle_of_a_switch_is_listed() {
+        apart("an_agent_left_in_the_middle_of_a_switch_is_listed", || {
+            let mut dead = std::process::Command::new("true").spawn().unwrap();
+            let gone = dead.id().to_string();
+            dead.wait().unwrap();
+            let new = shown("new", "agy", AGY);
+            for (k, v) in [("parent", SWITCHING), ("name", "tests")] { tag(&new, k, v); }
+            let is = |follower: &str, starting: i64| {
+                tag(&new, "follower", follower);
+                if starting == 0 { untag(&new, "starting"); } else { tag(&new, "starting", &(crate::session::now() - starting).to_string()); }
+                all_panes().into_iter().find(|p| p.id == new).map(|p| (p.parent, p.name, p.since))
+            };
+            let (me, other) = (std::process::id().to_string(), std::os::unix::process::parent_id().to_string());
+            // (up only by its box where another is closed for it, however long it takes)
+            let up = |pane: &str, replaces| crate::session::comes_up(pane, "agy", replaces, std::time::Duration::from_secs(3)).is_ok();
+            let stuck = shown("stuck", "agy", "Loading");
+            let ups = [up(&new, true), up(&stuck, true), up(&stuck, false)];
+            let hidden = [is(&me, 60), is(&other, 60), is("", 1), is("", 0)];
+            let found = [is(&gone, 1), is(&gone, 0), is("", 60)];
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(ups, [true, false, true]);
+            assert_eq!(hidden, [None, None, None, None]);
+            assert_eq!(found, [(); 3].map(|()| Some((String::new(), String::new(), Some(0)))));
         });
     }
 

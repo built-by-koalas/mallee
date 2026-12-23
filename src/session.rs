@@ -1343,19 +1343,20 @@ pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
 }
 
 pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg) {
-    launch_pane(root, agent, argv, tx, done, false, None, false);
+    launch_pane(root, agent, argv, tx, done, None, None, false);
 }
 
 /// `ahead`: of any message, so it is nobody's but this mallee's till one takes it in hand.
 /// `resumes`: the turn to take a conversation up, and its id, "" where the pane it is taken from still says it.
-fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool, resumes: Option<(std::fs::File, String)>, ahead: bool) {
+/// `replaces`: the agent that is closed for it once it is up, and whether that is a helper.
+fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replaces: Option<(String, bool)>, resumes: Option<(std::fs::File, String)>, ahead: bool) {
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
             let _ = tx.send(done(Err(format!("{agent} is not installed here"))));
             return;
         }
-        let sub = replacing_sub.then_some((mux::SWITCHING, ""));
+        let sub = replaces.as_ref().filter(|(_, helper)| *helper).map(|_| (mux::SWITCHING, ""));
         let (turn, conv) = match resumes { Some((turn, conv)) => (Ok(Some(turn)), conv), None => (mux::starts(&agent), String::new()) };
         let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub)?, turn))).and_then(|(pane, turn)| {
             // before anyone can find it by its conversation: what they say waits for `ready`
@@ -1369,11 +1370,16 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
-            let up = ready(&pane, &agent);
+            let up = comes_up(&pane, &agent, replaces.is_some(), UP_WITHIN).map_err(|e| match &replaces {
+                Some((old, _)) if e == NOT_UP && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
+                Some((old, _)) if e == NOT_UP => format!("{agent} didn't come up. {old} stays."),
+                _ => e,
+            });
             mux::untag(&pane, "starting");
             if let Err(e) = up {
                 mux::release(&pane);
-                if agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
+                // (one that was to take another's place was told nothing, and nobody would find it)
+                if replaces.is_some() || agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
                 return Err(e);
             }
             Ok(pane)
@@ -1412,20 +1418,36 @@ pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
 /// claude's shortcuts hint, what it asks first, a sign-in) and holding still for two looks 100 ms apart;
 /// an agent that shows none of those, its screen still for 900 ms (and 1.5 s gone), at most 30 s. An
 /// agent that ended as it started is closed, and why said.
-pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
+pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, false, UP_WITHIN) }
+
+const UP_WITHIN: Duration = Duration::from_secs(30);
+const NOT_UP: &str = "It didn't come up.";
+
+/// `ready`. `replaces`: another agent is closed for it, so time alone never says that it is up: its box has to be there, or
+/// what it asks first. Slow, or never standing still, it is up by that all the same.
+// ponytail: one that needs longer than that for its box is given up and closed, told nothing: the old one stays, to be tried again
+pub(crate) fn comes_up(pane: &str, agent: &str, replaces: bool, within: Duration) -> Result<(), String> {
     let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
-    while began.elapsed() < Duration::from_secs(30) {
+    let there = || !replaces || box_there(agent, &tmux::screen(pane, agent));
+    while began.elapsed() < within {
         thread::sleep(Duration::from_millis(100));
         check_started(pane, agent)?;
         let screen = mux::capture(pane);
         if agent == "codex" && codex_locked(&screen) { return Err(CODEX_LOCKED.into()); }
         same = if screen == seen && !screen.trim().is_empty() { same + 1 } else { 0 };
         seen = screen;
-        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) {
-            break;
+        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) && there() {
+            return Ok(());
         }
     }
-    Ok(())
+    if there() { Ok(()) } else { Err(NOT_UP.into()) }
+}
+
+/// Whether the box an agent is written to in is on its screen, or what it asks before that. For one whose mode isn't known too.
+fn box_there(agent: &str, screen: &str) -> bool {
+    let lines: Vec<_> = screen.lines().collect();
+    let starts = |mark: char| lines.iter().any(|l| l.trim_start().starts_with(mark));
+    !no_models(agent, screen) && (takes_words(agent, screen) || tmux::editor(agent, &lines).is_some_and(|r| r.start > 0) || agent == "codex" && starts('›') || agent == "opencode" && starts('┃'))
 }
 
 /// opencode before its models are there.
@@ -1809,7 +1831,7 @@ impl Session {
         let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, false, Some((turn, h.conv.id)), false);
+        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, None, Some((turn, h.conv.id)), false);
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
@@ -2800,12 +2822,12 @@ impl Session {
     fn launch_next(&mut self, start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
         let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
         let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
-        let replacing_sub = sub.is_some();
+        let replaces = start.replaces.as_ref().map(|_| (self.target().agent, sub.is_some()));
         // (two panes that say one conversation are nobody's to open: the one it replaces says it till it is closed)
         let conv = start.conv.as_ref().filter(|_| start.replaces.is_none()).map_or(String::new(), |c| c.id.clone());
         self.starting = Some(start);
         self.hand_started = Some(Instant::now());
-        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub, turn.map(|turn| (turn, conv)), false);
+        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replaces, turn.map(|turn| (turn, conv)), false);
     }
 
     /// The agent started again on its conversation with argv, in place of its pane.
@@ -3570,7 +3592,7 @@ impl Session {
             return;
         }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
-        launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, false, None, true);
+        launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, None, None, true);
     }
 
     /// Reads the agent's own screen for why its turn ended with no reply,
@@ -4568,6 +4590,19 @@ mod tests {
         let _ = s.reply_plan(crate::plan::Reply::Start);
         s.take(Msg::SendFailed(0, "offline".into()));
         assert!(!s.plan_next, "the Start failed, not that message");
+    }
+
+    #[test]
+    fn an_agent_is_up_by_its_box_where_another_is_closed_for_it() {
+        let rule = "─".repeat(40);
+        for (agent, box_) in [("claude", format!("{rule}\n❯ \n{rule}")), ("codex", "› Ask for anything\n\n  gpt-6 · ~/shop".into()), ("agy", format!("{rule}\n>\n{rule}")),
+            ("pi", format!("{rule}\n \n{rule}\n0.0%/1.0M (auto)   gemini-4-neon")), ("grok", "  ╭────╮\n  │ ❯  │\n  ╰────╯".into()), ("opencode", "  ┃\n  ┃  Shopkeeper · Kimi\n  ╹▀▀▀▀".into())] {
+            assert!(box_there(agent, &box_), "{agent}");
+            // (nothing, a word that stands for good, a line across)
+            for not in ["", "Loading…", format!("Welcome\n{rule}").as_str()] { assert!(!box_there(agent, not), "{agent}: {not}"); }
+        }
+        assert!(!box_there("opencode", "  ┃\n  ┃  Build · No provider selected"));
+        assert!(box_there("codex", "› 1. Update now\n  2. Skip"), "it asks first");
     }
 
     #[test]
