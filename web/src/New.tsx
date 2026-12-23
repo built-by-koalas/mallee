@@ -29,6 +29,8 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   // A start nobody knows of is pressed again as it was, but only here: in another project it is another one.
   const undecided = desk.undecided && whereOf(desk.undecided);
   const again = typeof told === "object" && undecided !== undefined && repeats(told, host, props.project, undecided.project);
+  /** With these words the next press is the same start. */
+  const same = (text: string): boolean => again && desk.undecided?.text === text && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
   const at = typeof told === "object" ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }) : undefined;
   const ready = up && !starting && box.text.trim() !== "" && at?.project !== undefined && at.agent !== undefined;
   const start = (): void => {
@@ -38,7 +40,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
     const params: Start = { machine: at.machine, project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), agent: at.agent.name, model: at.model, effort: at.effort, text };
     // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
     const { undecided: was } = desk;
-    if (again && was && was.text === text && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(whereOf(was)))) return props.onStart(was);
+    if (was && same(text)) return props.onStart(was);
     choose(whereOf(params)); // the list may bring another agent meanwhile: pressed again it has to be the same start
     props.onStart(params);
   };
@@ -74,7 +76,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
               <button class="plain" onClick={() => desk.back(NEW, s.key)}>Put it back in the box</button>
             </p>
           ))}
-          {again && <p class="note bad" role="alert">{begin.at === "maybe" && begin.error} Nobody knows yet whether it began. Press Start again: mallee begins the same one only once.</p>}
+          {again && <p class="note bad" role="alert">{begin.at === "maybe" && begin.error} Nobody knows yet whether it began. {same(box.text) ? "Press Start again: mallee begins the same one only once." : "Start now begins another one."}</p>}
           {none !== undefined && <p class="note bad" role="alert">{none} {typeof told === "object" && <button onClick={() => look(looks + 1)}>Look again</button>}</p>}
           <div class="picks" aria-busy={at === undefined}>
             {at && (

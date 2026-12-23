@@ -201,6 +201,8 @@ export class Desk {
   private names = new Map<ThreadId, ThreadId>();
   private timers = new Map<ThreadId, { timer: ReturnType<typeof setTimeout>; due: number }>();
   private saving = new Map<ThreadId, Promise<void>>();
+  /** What mallee said as it couldn't read what is kept. */
+  private unread = new Map<ThreadId, string>();
   /** What is said or put in the queue, until it is known whether mallee has it: before that no draft of its thread is
    *  saved, for the one it has can be the only place with these words. */
   private out = new Set<string>();
@@ -344,11 +346,17 @@ export class Desk {
     // Something was written meanwhile: what was read can be older than that.
     if (n !== this.n || this.saving.has(thread) || this.at(thread) !== thread) return this.loads(thread, named);
     if ("error" in told) {
-      if (told.code === "unsaved") this.set(thread, { error: told.error });
+      if (told.code === "unsaved") {
+        this.unread.set(thread, told.error);
+        this.set(thread, { error: told.error });
+      }
       // (else it is asked for as the thread is opened again)
       if (told.code === "unsaved" || told.code === "maybe") this.save(thread, BUSY);
       return;
     }
+    // (what was said of not reading it is no longer so)
+    if ([this.unread.get(thread), UNREAD].includes(this.kept(thread).error)) this.set(thread, { error: undefined });
+    this.unread.delete(thread);
     const box = this.kept(thread);
     const typed = before === undefined ? this.prior[thread] : undefined;
     const { draft, queue, never = [] } = told.result;
@@ -382,7 +390,10 @@ export class Desk {
       this.prior = prior;
       this.set(thread, { saved: draft, asked: [], stale: false, lost: told.result.lost, ...this.joined(thread, box, lost, named, given, queue, before !== undefined && told.result.lost !== box.lost) });
     }
-    if (back.length > 0) this.set(thread, { text: words(...back, this.kept(thread).text) });
+    // (another window put them back: they have come with its draft)
+    const now = this.kept(thread).text;
+    const missing = back.filter((b) => has(box.text, b) || !has(now, b));
+    if (missing.length > 0) this.set(thread, { text: words(...missing, now) });
     this.forget(former.filter((n) => !doubt.includes(n)).map((n) => n.key));
     // (a start that nobody knows of can have begun: then it is in no draft, and mallee has no more word of it here)
     const its = this.kept(thread);

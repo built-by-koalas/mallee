@@ -131,3 +131,29 @@ test("a window whose key is no longer good goes on with the one another tab was 
   for (let i = 0; i < 9; i++) await new Promise(setImmediate);
   assert.deepEqual([asked, said.at(-1)], [["old", "new"], "up"]);
 });
+
+test("a long text still goes as the window closes, counted in bytes with all that is on its way", async (t) => {
+  Object.assign(globalThis, { addEventListener: () => {}, document: { hidden: false, addEventListener: () => {} } });
+  const kept: (boolean | undefined)[] = [];
+  const ends: (() => void)[] = [];
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    if (path !== "/api/do") return new Response(new ReadableStream({ start: (to) => to.enqueue(new TextEncoder().encode(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n`)) }));
+    kept.push(init.keepalive);
+    await new Promise<void>((done) => ends.push(done));
+    return new Response(`{"result":true}`);
+  });
+  const link = connect(["key"], () => "tab", () => {})({ line: () => {}, status: () => {} });
+  const rests = async (): Promise<void> => { for (let i = 0; i < 9; i++) await new Promise(setImmediate); };
+  await rests();
+  const saves = (text: string) => void link.ask("draft", { thread: "a", text });
+  saves("x".repeat(40_000)); // long, and room for it
+  saves("x".repeat(40_000)); // no more room beside it: refused by the browser if it asked for it
+  await rests();
+  for (const end of ends.splice(0)) end();
+  await rests();
+  saves("한".repeat(21_000)); // 63,000 bytes
+  saves("한".repeat(15_000)); // the room is there again
+  await rests();
+  assert.deepEqual(kept, [true, false, false, true]);
+  for (const end of ends) end();
+});
