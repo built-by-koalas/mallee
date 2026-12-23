@@ -398,7 +398,8 @@ fn read(project: PathBuf, host: String, marks: bool, front: Arc<Mutex<String>>, 
             };
             sources.look();
             let front = front.lock().unwrap().clone();
-            crate::acts::turns(&mut sources.panes, &front);
+            let Sources { panes, states, .. } = &mut sources;
+            crate::acts::turns(panes, &front, |p| states.get(&p.id).copied());
             // a pane with no transcript yet has no time of its own: 0, and the time it was first seen below
             let heads = sources.every_head(conversations, 0);
             let home = crate::tmux::session(&sources.home);
@@ -475,13 +476,15 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
         let was = pane.and_then(|p| Some((p, *sources.states.get(&p.id)?)));
         let unread = match was {
             Some((p, sub::State::Done)) => sources.unread_of(machine, &h.cwd, &p.id),
+            // (no hooks of its say that it is done: at rest is it)
+            Some((p, sub::State::Idle)) if p.state.is_empty() => sources.unread_of(machine, &h.cwd, &p.id),
             _ => vec![],
         };
         let state = match was.map(|w| w.1) {
             Some(sub::State::Waiting) => State::Asks,
             Some(sub::State::Working) => State::Working,
             Some(sub::State::Failed) => State::Failed,
-            Some(sub::State::Done) if !unread.is_empty() => State::Unread,
+            Some(sub::State::Done | sub::State::Idle) if !unread.is_empty() => State::Unread,
             _ => State::Idle,
         };
         let (doing, asks) = was.map(|(p, s)| closer(p, s)).unwrap_or_default();
@@ -741,6 +744,14 @@ mod tests {
         for (turn, state, says) in [("unread", "done", 1), ("ran", "done", 0), ("unread", "busy", 0)] {
             (s.panes[1].turn, s.panes[1].state) = (turn.into(), state.into());
             assert_eq!(s.unread_of("", "/src/shop.cart", "%2"), vec![(String::new(), "%2".to_string()); says], "{turn} {state}");
+        }
+        // one without hooks is done as it rests; one stopped at work rests too, and is not
+        s.panes[1].turn = "unread".into();
+        for (state, does, says) in [("", sub::State::Idle, State::Unread), ("", sub::State::Working, State::Working), ("busy", sub::State::Idle, State::Idle)] {
+            s.panes[1].state = state.into();
+            s.states.insert("%2".into(), does);
+            let rows = list(&s, vec![saved("c2", "/src/shop.cart", 60)], 1006, &mut seen);
+            assert_eq!(rows.iter().find(|r| r.thread == "claude:c2").unwrap().state, says, "{state} {does:?}");
         }
     }
 

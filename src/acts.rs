@@ -256,22 +256,25 @@ type Over = std::collections::BTreeMap<String, std::time::Instant>;
 
 /// What finished and was not looked at yet, by the list of agents that the terminal, the browser and a phone each read
 /// every 2 s. It stands on the agent's pane, so it is marked once, whoever saw it work or end, and read for all of them.
-/// `front`: the pane in sight here, "" for none. Off the screen's thread.
+/// `front`: the pane in sight here, "" for none. `screen`: what one without hooks (agy, grok) does, by its screen; None where
+/// nobody looked. Off the screen's thread.
 // ponytail: a turn that begins and ends between two looks is not seen; its hooks could write the sign themselves
-pub fn turns(panes: &mut [mux::Pane], front: &str) {
+pub fn turns(panes: &mut [mux::Pane], front: &str, screen: impl Fn(&mux::Pane) -> Option<sub::State>) {
     static OVER: Mutex<Over> = Mutex::new(Over::new());
-    looks(panes, front, &mut OVER.lock().unwrap_or_else(|e| e.into_inner()), IN_SIGHT);
+    looks(panes, front, &screen, &mut OVER.lock().unwrap_or_else(|e| e.into_inner()), IN_SIGHT);
 }
 
-fn looks(panes: &mut [mux::Pane], front: &str, over: &mut Over, in_sight: Duration) {
+fn looks(panes: &mut [mux::Pane], front: &str, screen: &dyn Fn(&mux::Pane) -> Option<sub::State>, over: &mut Over, in_sight: Duration) {
     // (koala itself is always there to be spoken to, and what a helper did its lead has read)
     let home = crate::tmux::session(&crate::config_file("agent").to_string_lossy());
-    let done = |p: &mux::Pane| sub::State::word(&p.state) == Some(sub::State::Done);
+    let bare = |p: &mux::Pane| p.state.is_empty();
+    let does = |p: &mux::Pane| if bare(p) { screen(p) } else { sub::State::word(&p.state) };
+    let done = |p: &mux::Pane| match does(p) { Some(sub::State::Done) => true, Some(sub::State::Idle) => bare(p), _ => false };
     over.retain(|id, _| panes.iter().any(|p| p.id == *id && p.turn == RAN && done(p)));
     for p in panes.iter_mut().filter(|p| !p.helper() && p.session != home) {
-        if sub::State::word(&p.state) == Some(sub::State::Working) {
+        if does(p) == Some(sub::State::Working) {
             if p.turn != RAN { mux::tag(&p.id, "turn", RAN); }
-        } else if !done(p) || p.turn.is_empty() {
+        } else if p.turn.is_empty() || !done(p) {
         } else if p.id == front {
             ended(p, false);
         } else if p.turn == RAN && over.entry(p.id.clone()).or_insert_with(std::time::Instant::now).elapsed() >= in_sight {
@@ -285,7 +288,7 @@ fn ended(p: &mut mux::Pane, unread: bool) {
     let Ok(Some(_turn)) = mux::pane_lock(&p.id, "turn") else { return };
     let is = |k: &str, v: &str| mux::try_tagged(&p.id, k).is_ok_and(|now| now == v);
     // (one started in a terminal of yours has its state elsewhere)
-    if !is("turn", &p.turn) || (p.terminal.is_none() && !is("state", "done")) { return; }
+    if !is("turn", &p.turn) || (p.terminal.is_none() && !is("state", &p.state)) { return; }
     // ponytail: stopped by a person, that is no news to them; one that goes on in its own screen after it isn't told apart
     if unread && !stopped(&p.id) {
         mux::tag(&p.id, "turn", UNREAD);
@@ -305,7 +308,7 @@ pub fn read(pane: &str) {
 pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
     const SOON: Duration = Duration::from_millis(100);
     let listed = || mux::all_panes().into_iter().filter(|p| p.id == pane).collect::<Vec<_>>();
-    let look = |over: &mut Over, front: &str| { let mut panes = listed(); looks(&mut panes, front, over, SOON); panes[0].unread() };
+    let look = |over: &mut Over, front: &str| { let mut panes = listed(); looks(&mut panes, front, &|_| None, over, SOON); panes[0].unread() };
     let state = |now: &str| mux::tag(pane, "state", now);
     let waits = || std::thread::sleep(SOON * 2);
     let (mut browser, mut terminal) = (Over::new(), Over::new());
@@ -326,7 +329,7 @@ pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
     waits();
     assert!(look(&mut browser, ""));
     read(pane);
-    looks(&mut old, "", &mut terminal, SOON);
+    looks(&mut old, "", &|_| None, &mut terminal, SOON);
     for _ in 0..2 { assert!(!look(&mut terminal, "") && !look(&mut browser, "") && mux::tagged(pane, "turn").is_empty()); waits(); }
     // in sight in one of them
     turn(&mut browser);
@@ -360,6 +363,21 @@ pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
         assert_eq!(mux::tagged(pane, "turn"), sign, "{parent}");
     }
     mux::untag(pane, "parent");
+    // no hooks: by its screen, for who looks at that
+    use sub::State::{Idle, Waiting, Working};
+    mux::untag(pane, "state");
+    mux::untag(pane, "turn");
+    let mut sees = |does: Option<sub::State>, front: &str| {
+        waits();
+        looks(&mut listed(), front, &|_| does, &mut browser, SOON);
+        mux::tagged(pane, "turn")
+    };
+    assert_eq!([Some(Idle), Some(Idle), None].map(|s| sees(s, "")), [""; 3], "at rest before anybody saw it work");
+    // a moment at rest between two steps is no end, nor is a question
+    assert_eq!([Some(Working), Some(Idle), Some(Working), Some(Idle), Some(Waiting), Some(Idle)].map(|s| sees(s, "")), [RAN; 6]);
+    assert_eq!([Some(Idle), None].map(|s| sees(s, "")), [UNREAD; 2]);
+    assert!(listed()[0].unread());
+    assert_eq!([sees(Some(Idle), pane), sees(Some(Working), pane), sees(Some(Idle), pane)], ["", RAN, ""], "in sight");
 }
 
 #[cfg(test)]

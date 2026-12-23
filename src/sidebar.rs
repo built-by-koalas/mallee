@@ -900,15 +900,23 @@ impl App {
             }
             // (one changed here and not told yet would be read as it was; nobody sees it while no one looks)
             let told = state.telling.is_none() && mallee::attention::on();
+            let shown = front.clone();
             state.reading = Some(std::thread::spawn(move || {
                 let mut panes = mux::all_panes();
-                mallee::acts::turns(&mut panes, &front);
+                // (the screens of those without hooks are read for the Inbox alone, but for the one in sight)
+                mallee::acts::turns(&mut panes, &shown, |p| (p.id == shown).then(|| sub::state(p)));
                 (panes, told.then(host_focus).flatten())
             }));
             self.read_wt_folds();
             // read in the browser since
             let unread = mallee::alone::unread(&mallee::config_file("unread"), &self.checkout().to_string_lossy());
             if unread != self.finished { (self.finished, self.session.dirty) = (unread, true); }
+            // the thread in sight, marked by the Inbox here
+            let seen = |k: &String| !front.is_empty() && k.starts_with("local:") && k.rsplit_once('#').is_some_and(|(_, id)| id == front);
+            if self.finished.iter().any(seen) {
+                self.change_unread(|all| all.retain(|k| !seen(k)));
+                self.session.dirty = true;
+            }
             if open { self.take_back_hidden(); }
         }
         // the thread names its machine and its subs from the panes; the rest is the sidebar's alone

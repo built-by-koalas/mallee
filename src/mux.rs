@@ -61,8 +61,8 @@ impl Pane {
     // ponytail: also once that agent has ended, for it can't be told here from one that is only not listed
     pub fn helper(&self) -> bool { !matches!(self.parent.as_str(), "" | "-") }
 
-    /// Done, and nobody has looked at it since.
-    pub fn unread(&self) -> bool { self.turn == crate::acts::UNREAD && crate::sub::State::word(&self.state) == Some(crate::sub::State::Done) }
+    /// Done, and nobody has looked at it since. (one without hooks says no state)
+    pub fn unread(&self) -> bool { self.turn == crate::acts::UNREAD && matches!(crate::sub::State::word(&self.state), None | Some(crate::sub::State::Done)) }
 
     /// Whether its machine can take a message now, else why not: never waits, as `machine::can_send`.
     pub fn can_send(&self) -> Result<(), crate::remote::machine::Offline> {
