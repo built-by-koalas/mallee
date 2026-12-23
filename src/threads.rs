@@ -5,7 +5,7 @@
 use crate::readers::{self, Conversation};
 use crate::types::Turn;
 use mallee_threads::thread::search_limited;
-pub use mallee_threads::thread::{all, find, id_of, may_have, of, read_ahead, search, session, surely_not, word_at};
+pub use mallee_threads::thread::{all, find, id_of, may_have, of, read_ahead, search, session, has_open, word_at};
 
 pub const HELP: &str = "\
 mallee thread list [--agent a] [--json]        this repository's threads, every agent's, newest first

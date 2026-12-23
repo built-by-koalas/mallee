@@ -55,6 +55,7 @@ pub(crate) fn matches(t: &session::Target, pid: u32, stop: bool) -> bool {
 
 /// Whether an agent that doesn't say its conversation shows another than this one on its screen, by its last message and reply,
 /// as for words that go to it (`matches`). False where that can't be told.
+// ponytail: one taken up by hand this moment (/resume) can still stand under the last one's words: without hooks nobody can tell
 pub(crate) fn shows_another(p: &mux::Pane, c: &readers::Conversation) -> bool {
     let threads = readers::list(c.agent, std::slice::from_ref(&c.cwd));
     let Some(this) = threads.iter().find(|t| t.id == c.id) else { return false };

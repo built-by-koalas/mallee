@@ -348,16 +348,16 @@ pub fn may_have(c: &Conversation, pid: &str, new: bool) -> bool {
     started(pid).is_none_or(|at| (if new { begun(c) } else { c.active.max(crate::mtime(&c.file)) }) + 2 >= at)
 }
 
-/// Whether this process, which doesn't say what it has open, surely hasn't this conversation, by the files open now: codex
-/// keeps its transcript open from its first message, or from when it takes it up, until it ends; agy holds what it has open.
-/// False where nobody can say. (On Linux an agy taken up by hand and not spoken to yet holds nothing: there it can be wrong,
-/// as for each agent without hooks.)
-pub fn surely_not(c: &Conversation, pid: &str) -> bool {
+/// Whether this process, which doesn't say what it has open, has this conversation, by the files open now: codex keeps its
+/// transcript open from its first message, or from when it takes it up, until it ends (asked of every process, not only this
+/// one); agy holds what it has open. None where nobody can say. (On Linux an agy taken up by hand and not spoken to yet holds
+/// nothing: there its no can be wrong, as for each agent without hooks.)
+pub fn has_open(c: &Conversation, pid: &str) -> Option<bool> {
     match c.agent {
-        "codex" => is_open(&c.file) == Some(false),
+        "codex" => is_open(&c.file),
         // (a shell's files say nothing of the agy in it)
-        "agy" => program(pid).as_deref() == Some("agy") && crate::agy::open_in(pid).is_some_and(|ids| !ids.contains(&c.id)),
-        _ => false,
+        "agy" if program(pid).as_deref() == Some("agy") => crate::agy::open_in(pid).map(|ids| ids.contains(&c.id)),
+        _ => None,
     }
 }
 
@@ -381,15 +381,15 @@ fn is_open(file: &std::path::Path) -> Option<bool> {
     // (by its number, for in a container it has another path)
     let of = |p: &std::path::Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino()));
     let file = of(file).ok()?;
+    let mut hidden = false;
     for p in std::fs::read_dir("/proc").ok()?.flatten().filter(|p| p.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())) {
         match std::fs::read_dir(p.path().join("fd")) {
             Ok(fds) => if fds.flatten().any(|fd| of(&fd.path()).is_ok_and(|f| f == file)) { return Some(true); },
             // codex can keep its own files from being seen
-            Err(_) if std::fs::read_to_string(p.path().join("comm")).is_ok_and(|name| name.starts_with("codex")) => return None,
-            Err(_) => {}
+            Err(_) => hidden |= std::fs::read_to_string(p.path().join("comm")).is_ok_and(|name| name.starts_with("codex")),
         }
     }
-    Some(false)
+    (!hidden).then_some(false)
 }
 
 /// ps's elapsed time, [[dd-]hh:]mm:ss, in seconds.
