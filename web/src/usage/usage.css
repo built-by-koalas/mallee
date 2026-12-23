@@ -22,6 +22,7 @@
 .us-lim b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--t1); }
 .us-none { grid-column: 2 / -1; color: var(--t3); font-size: 14px; }
 .us-ask-err { grid-column: 2 / -1; color: var(--wait); font-size: 13px; }
+.us-hint { grid-column: 2 / -1; color: var(--t3); font-size: 13px; }
 .us-t { text-align: right; white-space: nowrap; }
 .us-bar { appearance: none; -webkit-appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; background: var(--sel); overflow: hidden; display: block; }
 .us-bar::-webkit-progress-bar { background: var(--sel); border-radius: 3px; }
