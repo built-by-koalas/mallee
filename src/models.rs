@@ -1087,6 +1087,11 @@ pub fn mark_limits_with(
     }
 }
 
+/// Whether one of these is reached for this model with no end known.
+fn endless(limits: &[mallee_threads::usage::Limit], model: &str) -> bool {
+    limits.iter().any(|l| l.reached && l.resets_at.is_none() && l.account.is_empty() && l.holds_for(model))
+}
+
 /// Marks agents and models at their plan limit via [`crate::acts::at_limit`] (forbidding known-end
 /// limits) and `usage::limits` (marking unknown-end reached limits without forbidding), with no new
 /// file reader. Reads agent files: call off the terminal's screen thread.
@@ -1095,13 +1100,7 @@ pub fn mark_limits(entries: &mut [CatalogAgent]) {
         if let Some((words, ends)) = crate::acts::at_limit(agent, "", model) {
             return Some((words, Some(crate::types::rfc3339(ends)), true));
         }
-        let has_unknown = mallee_threads::usage::limits(agent).into_iter().any(|l| {
-            l.reached
-                && l.resets_at.is_none()
-                && l.account.is_empty()
-                && l.holds_for(model)
-        });
-        has_unknown.then(|| (format!("{}, end not known", crate::sub::LIMIT), None, false))
+        endless(&mallee_threads::usage::limits(agent), model).then(|| (format!("{}, end not known", crate::sub::LIMIT), None, false))
     });
 }
 
@@ -2375,5 +2374,12 @@ mod tests {
         assert!(entries[1].usable);
         assert_eq!(entries[1].why.as_deref(), Some("limit reached, end not known"));
         assert!(entries[1].until.is_none());
+    }
+
+    #[test]
+    fn an_endless_limit_marks_its_own_model_and_no_other() {
+        let mini = mallee_threads::usage::Limit { name: "limit".into(), used_percent: None, resets_at: None, reached: true, models: vec!["openai-codex/gpt-5.4-mini".into()], account: String::new(), from: "", as_of: 0 };
+        let marked = ["openai-codex/gpt-5.4-mini", "openai-codex/gpt-5.4", "gpt-5.4", ""].map(|model| endless(std::slice::from_ref(&mini), model));
+        assert_eq!(marked, [true, false, false, false]);
     }
 }
