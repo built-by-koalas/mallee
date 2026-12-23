@@ -5179,6 +5179,9 @@ pub(super) fn note_side(app: &App, frame: &mut Frame, file: &std::path::Path) {
     doc_side(app, frame, vec![], &title, &said, &body, None);
 }
 
+/// Why Start doesn't go yet, as a yes to a question doesn't.
+pub const PLAN_UNSEEN: &str = "Scroll down first: Start is only for a plan that was shown whole.";
+
 /// The agent's plan for review beside the thread, as claude's own sidebar has it: the plan, Start under it.
 fn plan_side(app: &App, frame: &mut Frame, plan: &mallee::plan::Plan) {
     let drawn = app.session.plan_and_text();
@@ -5224,9 +5227,20 @@ fn doc_side(app: &App, frame: &mut Frame, mut head: Vec<Span<'static>>, title: &
     }
     let body = Paragraph::new(lines).wrap(Wrap { trim: false });
     let (rows, all) = (bottom.saturating_sub(7), body.line_count(w));
+    // (another plan begins at its top, whatever was read of the one before)
+    if pick && app.plan_seen.borrow().text != text {
+        *app.plan_seen.borrow_mut() = crate::PlanSeen { text: text.into(), ..Default::default() };
+        app.plan_scroll.set(0);
+    }
     let top = app.plan_scroll.get().min(all.saturating_sub(rows as usize));
     app.plan_scroll.set(top);
     let below = all.saturating_sub(top + rows as usize);
+    if pick && !covered(app, full.width) {
+        let seen = &mut *app.plan_seen.borrow_mut();
+        if seen.wide != w { (seen.wide, seen.rows) = (w, 0); }
+        if top <= seen.rows { seen.rows = seen.rows.max(top + rows as usize); }
+        seen.whole |= seen.rows >= all;
+    }
     frame.render_widget(body.scroll((top as u16, 0)), Rect { x, y: 4, width: w, height: rows });
     hit(app, x0 + 1, 3, side - 1, rows + 1, Hit::PlanBody);
     let mut row = 0;
@@ -5242,6 +5256,7 @@ fn doc_side(app: &App, frame: &mut Frame, mut head: Vec<Span<'static>>, title: &
     if let Some((label, act, hint)) = act {
         let on = app.plan_pick().map(|l| format!("comment on “{l}” below · click it to clear"));
         actions(app, frame, x, bottom.saturating_sub(1), label.chars().count() as u16, &[(label, act)]);
+        if !app.plan_seen.borrow().whole { put(frame, x, bottom.saturating_sub(1), label.chars().count() as u16, Line::styled(label.to_string(), dim())); }
         put(frame, x + label.chars().count() as u16 + 2, bottom.saturating_sub(1), w.saturating_sub(11), Line::styled(cut(on.as_deref().unwrap_or(hint), w.saturating_sub(11) as usize), dim()));
     }
 }

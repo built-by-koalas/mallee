@@ -73,6 +73,10 @@ pub enum HomeAction { Inbox, Resume, NewWorktree, Projects, Commands }
 
 const BEHIND: &str = "Open this review from its own thread to send its agent something";
 
+/// How much of the plan beside the thread was shown so far: of these words, laid out so wide, down to which row, and whether all of it.
+#[derive(Default)]
+pub struct PlanSeen { text: String, wide: u16, rows: usize, whole: bool }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     /// a sidebar menu's row: in its submenu, and which
@@ -1133,6 +1137,7 @@ struct App {
     plan_lines: std::cell::RefCell<Vec<String>>,
     /// the plan over its Start as it was drawn last, and its words
     plan_drawn: std::cell::RefCell<Option<(mallee::plan::Plan, String)>>,
+    plan_seen: std::cell::RefCell<PlanSeen>,
     memory_drawn: std::cell::RefCell<(PathBuf, Vec<(bool, memory::Fact)>)>,
     plan_line: Option<((u64, String), String)>,
     /// the line a comment on its way is on, picked again when it is not delivered
@@ -1347,6 +1352,7 @@ impl App {
             plan_scroll: std::cell::Cell::new(0),
             plan_lines: Default::default(),
             plan_drawn: Default::default(),
+            plan_seen: Default::default(),
             memory_drawn: Default::default(),
             plan_line: None,
             plan_sent: None,
@@ -7065,6 +7071,7 @@ impl App {
             }
             Some(Hit::Stop) => self.open_stop(),
             // what you were writing kept, and the line it comments on
+            Some(Hit::PlanStart) if view::plan_shown(self).is_some() && !self.plan_seen.borrow().whole => self.session.note = view::PLAN_UNSEEN.into(),
             Some(Hit::PlanStart) => if view::plan_shown(self).is_some() {
                 (self.plan_sent, self.plan_words) = (None, None);
                 let drawn = self.plan_drawn.borrow().clone();
