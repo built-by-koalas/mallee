@@ -2972,7 +2972,8 @@ while True:
                 (crate::session::check_started(&pane, "codex"), there(&pane))
             };
             let _keep = shown("keep", "codex", "here");
-            let (says, silent) = (ends("says", "echo 'Error: that model is not to be had'; exit 1"), ends("silent", "exit 1"));
+            // (tmux itself loses the line of a program that is gone in the same moment, on a busy computer: it never stands in its history)
+            let (says, silent) = (ends("says", "echo 'Error: that model is not to be had'; sleep .3; exit 1"), ends("silent", "exit 1"));
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(says, (Err("codex ended as it started: Error: that model is not to be had".into()), false));
             assert_eq!(silent, (Err("codex ended as it started: it gave no reason".into()), false));
