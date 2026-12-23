@@ -505,7 +505,7 @@ fn models(root: &str, rest: &[String]) -> Result<(), String> {
 
 /// A line of `mallee sub model` for programs.
 pub(crate) fn as_json(name: &str, id: &str, said: &str) -> serde_json::Value {
-    let (result, why) = said.split_once(": ").or_else(|| said.split_once(", ")).unwrap_or((said, ""));
+    let (result, why) = said.find([':', ',']).map_or((said, ""), |i| (&said[..i], said[i + 1..].trim_start()));
     serde_json::json!({"name": name, "id": id, "result": result, "why": why})
 }
 
@@ -513,11 +513,13 @@ pub(crate) fn as_json(name: &str, id: &str, said: &str) -> serde_json::Value {
 const GO_ON: &str = "Your turn was cut off to switch your model. Go on with what you were doing.";
 
 /// `--now`: one at work has its turn cut off, is switched, and told to go on. A question that is open gets no key.
-fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
+pub(crate) fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
     if p.agent != agent || observe(p).0 != State::Working { return switch_model(p, agent, model).0; }
     // (nothing is interrupted for a switch that can't be)
     let can = crate::halt::asked(&p.id).map(drop).and_then(|()| crate::models::may_switch(agent, model, "", Some(&model_now(p))).map(drop).map_err(|e| e.to_string())).and_then(|()| interrupt(p));
     if let Err(why) = can { return format!("not changed: {why}"); }
+    // (claude, stopped, tells its hooks nothing: at rest once its screen is)
+    if p.agent == "claude" { crate::acts::rests_after_stop(p); }
     let mut tries = 0;
     let (said, pane) = loop {
         let (said, pane) = switch_model(p, agent, model);
