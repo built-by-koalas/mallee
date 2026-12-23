@@ -380,7 +380,7 @@ class Host {
   }
 
   private machines(): { name: string; more?: number; away?: number }[] | undefined {
-    return this.kind === "parity" ? [{ name: "macbook", more: 71, away: this.away }] : undefined;
+    return this.kind === "parity" ? [{ name: "macbook", more: 71, away: this.away }, { name: "fedora", more: 12 }] : undefined;
   }
 
   /** (`false` is a mark that is missing in the list) */

@@ -104,9 +104,10 @@
 @media (min-width: 721px) { .top .day-dots { display: none; } }
 @media (pointer: coarse), (max-width: 720px) {
   .line .day-dots { right: 0; width: 44px; height: 44px; opacity: 1 !important; }
-  .line:has(> .day-dots) > .row { padding-right: 46px; }
+  .line:has(> .day-dots) > .row { min-height: 44px; padding-right: 46px; }
 }
 @media (max-width: 720px) {
-  .day-keys { display: none; }
   .day-note { right: 8px; width: auto; }
 }
+/* (a window made very large is as narrow as a phone, and has its keys) */
+@media (max-width: 720px) and (pointer: coarse) { .day-keys { display: none; } }

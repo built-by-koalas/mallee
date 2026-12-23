@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from "preact/hooks";
 
 /** Something that stands over the page until Esc or a press beside it. What had the keyboard gets it back, but not where `went`
  *  says that a link was followed: then the page that comes takes it, for nobody has it. */
-export function Over(props: { class: string; label: string; onClose: () => void; onKey?: (e: KeyboardEvent) => void; went?: { readonly current: boolean }; children: ComponentChildren }) {
+export function Over(props: { class: string; label: string; /** the id of the words of a question that has to be answered */ says?: string; onClose: () => void; onKey?: (e: KeyboardEvent) => void; went?: { readonly current: boolean }; children: ComponentChildren }) {
   const here = useRef<HTMLDialogElement>(null);
   const beside = useRef(false);
   useLayoutEffect(() => {
@@ -22,6 +22,7 @@ export function Over(props: { class: string; label: string; onClose: () => void;
       class={`over ${props.class}`}
       ref={here}
       aria-label={props.label}
+      {...(props.says !== undefined && { role: "alertdialog", "aria-describedby": props.says })}
       onCancel={(e) => { e.preventDefault(); props.onClose(); }}
       // (all that is seen of it lies in the one part inside, so what hits itself is beside it. Words that are marked from inside to beside it began inside)
       onPointerDown={(e) => { beside.current = e.target === e.currentTarget; }}

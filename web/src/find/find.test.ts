@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Row } from "../wire.ts";
 import type { FindAsk, Listed } from "./calls.ts";
-import { bits, done, lately, look, tidy, titled, when, type Sought } from "./find.ts";
+import { Deleting } from "./deleting.ts";
+import { bits, Laid, lately, look, tidy, titled, when, type Sought } from "./find.ts";
 import { finds, type Lists } from "./made-up.ts";
 import { heard, itemsOf, markOf, nextWaits, unheard, type Pressed } from "./menu.ts";
 
@@ -126,14 +127,65 @@ test("a search that has to wait its turn asks again, and gives up in the end", a
   assert.deepEqual([asked, told.at(-1)?.at], [20, "failed"]);
 });
 
-test("what mallee said yes to shows at once, on that thread alone", () => {
-  const rows = [row("a", { pinned: true }), row("h", { parent: "a", name: "old" }), row("q", { state: "asks" })];
-  assert.equal(done(rows, "rename", { thread: "a", name: "New" })[0]?.title, "New");
-  assert.equal(done(rows, "rename", { thread: "h", name: "new" })[1]?.name, "new");
-  assert.equal(done(rows, "rename", { thread: "a", name: "" }), rows);
-  const muted = done(rows, "mark", { thread: "a", muted: true })[0];
-  assert.deepEqual([muted?.pinned, muted?.muted], [true, true]);
-  assert.ok(!("pinned" in (done(rows, "mark", { thread: "a", pinned: false })[0] ?? {})));
-  assert.deepEqual([done(rows, "mark", { thread: "a", archived: true }).length, done(rows, "mark", { thread: "q", archived: true }).length, done(rows, "thread_delete", { thread: "a", stamp: "" }).length], [2, 3, 2]);
-  assert.equal(done(rows, "read", { thread: "a" }), rows);
+test("what mallee said yes to lies over its list, and never stays in it", () => {
+  const rows = [row("a", { pinned: true }), row("h", { parent: "a", name: "old" }), row("b")];
+  const names = (laid: Laid, of: Row[], now: number): string => laid.over(of, now).map((r) => r.thread).join("");
+  const laid = new Laid();
+  assert.ok(laid.lays("mark", { thread: "a", archived: true }, 0));
+  assert.equal(names(laid, rows, 1), "b", "with what it started");
+  assert.equal(names(laid, rows, 3000), "ahb", "mallee knows better by then");
+  // Archive and Undo before mallee has looked: it has nothing to tell, and the thread is there.
+  laid.lays("mark", { thread: "a", archived: true }, 4000);
+  laid.lays("mark", { thread: "a", archived: false }, 4500);
+  assert.equal(names(laid, rows, 4600), "ahb");
+  // A helper that asks keeps it in the list, also if it asks only now.
+  laid.lays("mark", { thread: "a", hidden: true }, 5000);
+  assert.equal(names(laid, rows, 5100), "b");
+  assert.equal(names(laid, rows.map((r) => (r.thread === "h" ? { ...r, state: "asks" as const } : r)), 5200), "ahb");
+});
+
+test("a name and a mark lie there the same way, on that thread alone", () => {
+  const rows = [row("a", { pinned: true }), row("h", { parent: "a", name: "old" })];
+  const laid = new Laid();
+  laid.lays("rename", { thread: "a", name: "New" }, 0);
+  laid.lays("rename", { thread: "h", name: "new" }, 0);
+  laid.lays("mark", { thread: "a", muted: true }, 0);
+  const [a, h] = laid.over(rows, 1);
+  assert.deepEqual([a?.title, a?.pinned, a?.muted, h?.name], ["New", true, true, "new"]);
+  laid.lays("rename", { thread: "a", name: "" }, 2);
+  laid.lays("mark", { thread: "a", pinned: false }, 2);
+  const [back] = laid.over(rows, 3);
+  assert.deepEqual([back?.title, back && "pinned" in back], [rows[0]?.title, false]);
+  laid.lays("thread_delete", { thread: "a", stamp: "" }, 4);
+  assert.deepEqual(laid.over(rows, 5).map((r) => r.thread), ["h"]);
+  assert.equal(laid.lays("read", { thread: "a" }, 5), false);
+});
+
+test("the second click of a double click never deletes what nobody has read", async () => {
+  const deleted: string[] = [];
+  let looks = 0;
+  const ask = (async (method: string, params: { stamp?: string }) => {
+    if (method === "thread_ends") return { result: { waiting: 0, delete: true, stamp: `${++looks}` } };
+    deleted.push(params.stamp ?? "");
+    return params.stamp === "1" ? { error: "Look again.", code: "changed" } : { result: { kept: "~/bin" } };
+  }) as unknown as FindAsk;
+  const passes = (): Promise<void> => new Promise((done) => setTimeout(done, 40));
+  const its = new Deleting("a", ask, () => {}, 20);
+  await its.look();
+  assert.equal(await its.press(), undefined, "it stands there only just now");
+  await passes();
+  const [first, second] = [its.press(), its.press()];
+  assert.deepEqual([await first, await second], [{ why: "Not deleted. Look again." }, undefined]);
+  await its.look("Not deleted.");
+  assert.equal(await its.press(), undefined, "what changed was not read yet");
+  assert.deepEqual([deleted, its.stands.says], [["1"], "Not deleted."]);
+  await passes();
+  assert.deepEqual([await its.press(), deleted], [{ kept: "~/bin" }, ["1", "2"]]);
+});
+
+test("a look that fails too leaves standing that nobody knows whether it was deleted", async () => {
+  const its = new Deleting("a", (async () => ({ error: "Not connected." })) as unknown as FindAsk, () => {}, 0);
+  await its.look("Nobody knows whether it was deleted.");
+  await its.look(); // "Look again"
+  assert.deepEqual([its.stands.at, its.stands.says], ["stuck", "Nobody knows whether it was deleted. Not connected."]);
 });

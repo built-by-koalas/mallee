@@ -26,7 +26,7 @@ export function Keys({ mac, switches, letters, onLetters, onClose }: { mac: bool
       </div>
       {/* ponytail: it stands here until the browser has Settings */}
       <label><input type="checkbox" checked={letters} onChange={(e) => onLetters(e.currentTarget.checked)} /> One-letter keys (g, ., ?)</label>
-      <p>{letters ? "They work while you aren’t writing. Turn them off if you speak to your computer." : "One-letter keys are off in this browser. There is a button for each."}</p>
+      <p>{letters ? "They work while you aren’t writing. Turn them off if you speak to your computer." : "One-letter keys are off in this browser."}</p>
     </Over>
   );
 }

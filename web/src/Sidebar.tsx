@@ -1,6 +1,6 @@
 import { Fragment } from "preact";
 import { useState } from "preact/hooks";
-import { holds, list, nameOf, parts, wants, type Came, type Node, type Project } from "./list.ts";
+import { holds, list, nameOf, olderOn, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { Dots, FindRow, KeysButton, Named } from "./find/Day.tsx";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
@@ -8,15 +8,17 @@ import { Rows } from "./pieces/Empty.tsx";
 import { Go } from "./Go.tsx";
 import type { Route } from "./route.ts";
 import type { Row, RowState, ThreadId } from "./wire.ts";
+import type { World } from "./world.ts";
 
 /** So many of the earlier threads are drawn at first, and with each press more. */
 const SOME = 50;
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
+export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
   const { threads, open, host, now, route } = props;
   const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
   const all = threads && list(threads, now, props.projects);
   const [first, ...later] = all ? parts(all, props.came) : [];
+  const older = all && olderOn(props.machines, host);
   const koalas = (of: Node[]) => of.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />);
   const its = (of: Project[]) => of.map((p) => <Its key={p.name} project={p} open={open} host={host} anew={route.at === "new" && route.project === p.name} />);
   return (
@@ -43,6 +45,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             {first && its(first.projects)}
             <button type="button" class="row quiet" aria-haspopup="dialog" onClick={props.onAdd}><Icon of="plus" /><span class="name">Add a folder…</span></button>
             {later.map((l, i) => <Fragment key={i}>{koalas(l.koalas)}{its(l.projects)}</Fragment>)}
+            {older !== undefined && <p class="elsewhere">{older}</p>}
           </>
         )}
       </div>

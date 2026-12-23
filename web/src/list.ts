@@ -1,5 +1,6 @@
 // The sidebar's order: koala, then each project with its threads by their day, helpers under who started them.
 import type { Row, RowState, ThreadId } from "./wire.ts";
+import type { World } from "./world.ts";
 
 export interface Node {
   row: Row;
@@ -112,3 +113,10 @@ export function parts({ koalas, projects }: List, came: Came): List[] {
 
 export const holds = (node: Node, thread: ThreadId | undefined): boolean =>
   node.row.thread === thread || node.subs.some((n) => holds(n, thread));
+
+/** Find looks only on this computer. Where another one has older threads, the list says where they are. */
+export function olderOn(machines: World["machines"], host: string | undefined): string | undefined {
+  const names = (machines ?? []).filter((m) => m.name !== host && (m.more ?? 0) > 0).map((m) => m.name);
+  const last = names.pop();
+  return last === undefined ? undefined : `Older threads on ${names.length > 0 ? `${names.join(", ")} and ` : ""}${last} are only in the terminal`;
+}

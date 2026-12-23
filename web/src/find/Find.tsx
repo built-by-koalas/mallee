@@ -11,6 +11,7 @@ import "./find.css";
 
 /** So many older ones, and places where something was said, stand there at first. */
 const [OLDER, PLACES] = [4, 3];
+const NAMES = { archived: "Archived threads", hidden: "Hidden threads" } as const;
 /** With each press so many more. */
 const MORE = 40;
 
@@ -105,9 +106,9 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
   const says = (t: { project: string; active: number }, more?: string): string => [t.project, more ?? when(t.active, now)].filter(Boolean).join(" · ");
   const row = (r: Row) => <Line key={r.thread} to={r.thread} agent={r.agent} state={r.state} says={says(r, r.state === "asks" ? "waits for you" : r.thread === open || r.state === "working" ? "now" : undefined)}><Hits of={nameOf(r)} words={words} /></Line>;
   const line = (t: Listed) => <Line key={t.thread} to={t.thread} agent={t.agent} state={stateOf(t)} says={says(t, t.away)}><Hits of={t.title || "New thread"} words={words} /></Line>;
-  const more = (from: ReturnType<typeof useShelf>) => (
+  const more = (from: ReturnType<typeof useShelf>, what: string) => (
     <>
-      {from.error !== undefined && <p class="fd-none" role="alert">These can’t be shown now. {from.error}</p>}
+      {from.error !== undefined && <p class="fd-none" role="alert">{what} can’t be shown now. {from.error}</p>}
       {(from.left > 0 || from.error !== undefined) && <button type="button" class="fd-row" onClick={from.more}><span class="cut">{from.error !== undefined ? "Try again" : `Show ${Math.min(MORE, from.left)} more`}</span>{from.total > 0 && <span class="says">{from.total} in all</span>}</button>}
     </>
   );
@@ -163,17 +164,17 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
             </p>
           </>
         ) : shelf ? (
-          <Part title={shelf === "archived" ? "Archived threads" : "Hidden until they reply"} none={up && away[shelf].total === 0 && away[shelf].error === undefined ? "None any more." : undefined}>
+          <Part title={shelf === "archived" ? NAMES.archived : "Hidden until they reply"} none={up && away[shelf].total === 0 && away[shelf].error === undefined ? "None any more." : undefined}>
             {away[shelf].shown.map((t) => <div key={t.thread} class="fd-away">{line(t)}<button type="button" class="link" aria-label={`Take “${t.title}” out again`} onClick={() => takeOut(t, shelf)}>Take it out again</button></div>)}
-            {more(away[shelf])}
+            {more(away[shelf], NAMES[shelf])}
           </Part>
         ) : (
           <>
             <Part title="Lately">{late.map(row)}</Part>
-            {(older.shown.length > 0 || older.error !== undefined) && <Part title="Older">{older.shown.map(line)}{more(older)}</Part>}
+            {(older.shown.length > 0 || older.error !== undefined) && <Part title="Older">{older.shown.map(line)}{more(older, "Older threads")}</Part>}
             {[away.archived, away.hidden].some((a) => a.total > 0 || a.error !== undefined) && (
               <Part title="Put away">
-                {(["archived", "hidden"] as const).map((of) => away[of].total === 0 ? <Fragment key={of}>{away[of].error !== undefined && more(away[of])}</Fragment> : (
+                {(["archived", "hidden"] as const).map((of) => away[of].total === 0 ? <Fragment key={of}>{away[of].error !== undefined && more(away[of], NAMES[of])}</Fragment> : (
                   <button key={of} type="button" class="fd-row" onClick={() => { setShelf(of); field.current?.focus(); }}><Icon of={of === "archived" ? "box" : "unseen"} /><span class="cut">{of === "archived" ? "Archived threads" : "Hidden until they reply"}</span><span class="says">{away[of].total}</span></button>
                 ))}
               </Part>
