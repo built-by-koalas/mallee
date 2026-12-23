@@ -679,6 +679,28 @@ def late_here(g):
     print("PASS  an agent that shows its work after 10 s: what waits in the terminal goes after it has answered the browser's")
 
 
+def own_command(g):
+    """The agent's own command from the browser, while a message waits in the terminal after a Stop. It begins no usual turn.
+    Each goes once and in order, or is refused and then really didn't go. What waits may stay until the person sends it."""
+    stopped_there(g)
+    before = ["Plant the peas", "work on the pond"]
+    said = g.window.say("/compact")
+    went = "result" in said
+    if went: until(lambda: "/compact" in g.told(), lambda: f"mallee said that it went: {said}, {g.told()}")
+    else: assert said.get("error"), said
+    end = time.monotonic() + 20
+    while time.monotonic() < end and "then the reeds" not in g.told(): time.sleep(.2)
+    by_itself = "then the reeds" in g.told()
+    if not by_itself:
+        g.t.expect("waits")
+        g.t.keys("Enter")
+        until(lambda: "then the reeds" in g.told(), lambda: f"Enter on what waits: {g.told()}\n{g.t.expect('')}")
+    time.sleep(3)
+    g.tells(*before, *(["/compact"] if went else []), "then the reeds")
+    assert g.steered() == [], g.steered()
+    print("PASS  /compact from the browser while one waits in the terminal:", "it went once;" if went else f"refused ({said['error']});", "what waited went after it by itself" if by_itself else "what waited stayed until Enter, then went once")
+
+
 def late_there(g):
     goes = stopped_here(g)
     g.say("late paint")
@@ -1924,7 +1946,7 @@ def other_names(root):
     print("PASS  the browser follows the thread of a mallee with another name, and of one without a host of its own")
 
 
-SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, late_here, late_there, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older,
+SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, late_here, late_there, own_command, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older,
           plain_claude, plain_codex, plain_codex_beside, plain_agy, plain_grok, plain_opencode,
           alike_codex, alike_agy, alike_grok, alike_opencode, agy_late_browser, agy_late_terminal, agy_late_sub, other_names]
 
