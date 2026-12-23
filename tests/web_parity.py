@@ -151,7 +151,7 @@ def older_threads_of_two_projects(browser: Browser, m: Mallee) -> None:
 
 
 # What the stand-in answers, one after the other: the words it is known by, how it stands on its screen while it grows, then whole,
-# what its transcript has, and whether that is written only half a second after it is done. The second begins as the first does.
+# what its transcript has, and whether that is written only 1.5 s after it is done. The second begins as the first does.
 REPLIES = (
     ("Two beds are dry.", "Two beds are dry.", "Two beds are dry. The rest is wet.", "Two beds are dry. The rest is wet.", False),
     ("Two beds are dry, and", "Two beds are dry, and", "Two beds are dry, and one is new.", "Two beds are dry, and one is new.", True),
@@ -181,7 +181,7 @@ TELLS = r'''    if words.startswith("tell "):
         draw(f"● {done}\n\n", "✻ Churned for 3s · done 1:32 AM")
         tag("state", "done")
         if late:
-            time.sleep(.5)
+            time.sleep(1.5)
             told()
         old = "\n".join((old + f"❯ {words}\n\n● {done}\n\n✻ Churned for 3s · done 1:32 AM\n\n").split("\n")[-24:])
         (home / f"ended-{n}").touch()
