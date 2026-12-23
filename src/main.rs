@@ -2463,7 +2463,7 @@ impl App {
                     "Question confirmation is on. Review each answer in the Inbox.".into()
                 } else {
                     self.auto.push(target.to_string());
-                    format!("{target} is answered yes without you while the dashboard is up: /auto {target} again stops it. Plans from claude still wait for you.")
+                    format!("{target} is answered yes without you while the dashboard is up: /auto {target} again stops it.\nPlans from claude still wait for you.")
                 };
                 self.auto_answer();
             }

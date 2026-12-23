@@ -430,3 +430,18 @@ fn claudes_plan_takes_no_yes_from_its_row() {
         assert!(sent(&app).is_empty());
     });
 }
+
+/// On a line of its own: after the other sentence it is past the edge at 80 columns.
+#[test]
+fn auto_says_whole_that_claudes_plans_still_wait() {
+    alone("auto_says_whole_that_claudes_plans_still_wait", || {
+        let (mut app, _tx) = dashboard();
+        app.dash = false;
+        app.place_command("auto side", &["auto", "side"]);
+        assert_eq!(app.auto, ["side"]);
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        t.draw(|f| super::view::draw(&mut app, f)).unwrap();
+        let screen = t.backend().to_string();
+        assert!(screen.contains("side is answered yes without you") && screen.contains("Plans from claude still wait for you."), "{screen}");
+    });
+}
