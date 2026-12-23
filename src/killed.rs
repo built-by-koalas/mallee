@@ -837,6 +837,34 @@ fn a_thread_taken_up_since_the_list_was_read_is_joined() {
     });
 }
 
+/// Its label says the thread picked, its own process another since a /clear there: it isn't joined for that thread.
+#[test]
+fn an_agent_that_went_on_to_another_thread_is_not_joined_for_the_one_it_left() {
+    alone("killed::an_agent_that_went_on_to_another_thread_is_not_joined_for_the_one_it_left", || {
+        let here = std::env::current_dir().unwrap().to_string_lossy().into_owned();
+        let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        // (the second says nothing, so that no claude is started here: it may have the thread)
+        let [pane, _] = ["a", "b"].map(|name| {
+            let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", name, "-c", &here, "exec sleep 60"]);
+            tmux(&["set-option", "-p", "-t", &pane, "@mallee_agent", "claude"]);
+            pane
+        });
+        tmux(&["set-option", "-p", "-t", &pane, "@mallee_conv", "c9"]);
+        let says = std::path::Path::new(&std::env::var("HOME").unwrap()).join(".claude/sessions");
+        std::fs::create_dir_all(&says).unwrap();
+        std::fs::write(says.join(format!("{}.json", mux::pid(&pane).unwrap())), r#"{"sessionId":"c10"}"#).unwrap();
+        let mut app = open("c1", PANE);
+        let conv = Conversation { agent: "claude", id: "c9".into(), cwd: here, active: mallee::session::now(), ..Default::default() };
+        app.session.heads = vec![head(conv, &mux::all_panes())];
+        app.input.set("one");
+        app.take_up("c9", false);
+        let label = mux::tagged(&pane, "conv");
+        for name in ["a", "b"] { tmux(&["kill-session", "-t", name]); }
+        assert_eq!((app.session.target().conversation.as_str(), app.input.text.as_str(), label.as_str()), ("c1", "one", "c10"), "{}", app.session.note);
+        assert!(app.session.note.contains("may be this one"), "{}", app.session.note);
+    });
+}
+
 /// The dashboard over two worktrees: another agent at work in `side`, in this conversation.
 fn beside(thread: &str) -> App {
     let mut app = open("c1", PANE);
