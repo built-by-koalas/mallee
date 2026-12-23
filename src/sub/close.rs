@@ -40,7 +40,7 @@ fn folder() -> PathBuf { session::config_file("closed-subs") }
 
 fn file(conv: &str) -> PathBuf { folder().join(format!("{conv}.json")) }
 
-fn closed() -> Vec<Closed> {
+pub(crate) fn closed() -> Vec<Closed> {
     let each = std::fs::read_dir(folder()).into_iter().flatten().flatten();
     let mut all: Vec<Closed> = each.filter(|f| f.path().extension().is_some_and(|e| e == "json"))
         .filter_map(|f| serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()).collect();
@@ -147,15 +147,15 @@ pub(crate) fn resume(key: Option<&str>, asker: Option<&str>, helpers: bool) -> R
 }
 
 /// One of them, on its conversation, asking leave as before or more. Nothing is sent to it.
-pub(super) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
+pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
     let called = c.called();
     let called = if called.is_empty() { &c.agent } else { called };
     let not = |why: String| format!("{called} not resumed: {why}");
     if !std::path::Path::new(&c.cwd).is_dir() { return Err(not(format!("its folder {} is gone.", c.cwd))); }
     let conv = conversation(&c.agent, &c.conv, &c.cwd).ok_or_else(|| not("its conversation is gone.".into()))?;
     let (pane, lead) = {
-        let _names = super::names::lock()?;
-        let panes = mux::try_all_panes()?;
+        let _names = super::names::lock().map_err(not)?;
+        let panes = mux::try_all_panes().map_err(not)?;
         if !c.name.is_empty() { super::names::available(&panes, &c.name).map_err(not)?; }
         // (held until the new pane says its conversation: of two that ask at once one starts it)
         let _turn = mux::resuming(&conv, |_| false).map_err(not)?;
@@ -166,7 +166,7 @@ pub(super) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
         let mut argv = super::interactive_argv(argv, None, "", &c.cwd, "");
         if !c.koala.is_empty() { argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", c.koala)]); }
         let parent = (!c.name.is_empty()).then(|| (lead.map_or("-", |l| &l.id), c.name.as_str()));
-        let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, parent, "", who)?;
+        let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, parent, "", who).map_err(not)?;
         mux::starts_up(&pane);
         for (k, v) in [("conv", &c.conv), ("task", &c.task), ("model", &c.model), ("effort", &c.effort), ("worktree", &c.worktree), ("base", &c.base), ("branch", &c.branch), ("koala_project", &c.koala)] {
             if !v.is_empty() { mux::tag(&pane, k, v); }

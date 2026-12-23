@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Changes } from "./changes/Changes.tsx";
 import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
+import { Back } from "./back/Back.tsx";
 import { Glance } from "./inbox/Glance.tsx";
 import { sameFile } from "./changes/changes.ts";
 import { FileLeads } from "./pieces/Cards.tsx";
@@ -87,6 +88,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       {!narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>}
       <div class="gl-scroll">
         <New key={`home ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start}
+          over={<Back ask={does.ask} up={up} />}
           under={<Glance threads={world.threads} nowMs={now} host={world.host} />} />
       </div>
     </>

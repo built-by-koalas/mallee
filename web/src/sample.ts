@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -257,6 +257,12 @@ function long(): Turn[] {
   });
 }
 
+const OFFER = {
+  stamp: "c1,c2",
+  rows: [{ name: "koala", agent: "claude", task: "", folder: "/home/sam/.config/mallee/agent" }, { name: "painter", agent: "pi", task: "Paint the shelf", folder: "/home/sam/code/shop" }],
+  notes: ["They come back in their conversations and ask before they change anything. Nothing is sent to them.", "pi asks for nothing: it changes things without asking."],
+};
+
 export function sample(kind: Kind): Connect {
   return (hears) => {
     const host = new Host(kind, hears);
@@ -426,6 +432,8 @@ class Host {
     this.hears.line({ event: "home", host: "macbook", threads: this.rows, ...(machines !== undefined && { machines }), ...(this.halts.length > 0 && { stopped: this.halts }) });
   }
 
+  /** The offer after a restart was answered. */
+  private backGone = false;
   /** The stops of all agents that stand. */
   private halts: Halt[] = [];
 
@@ -703,6 +711,11 @@ class Host {
   async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
     const thread = "thread" in params ? params.thread : undefined;
+    if (method === "back_look") return { result: this.kind === "back" && !this.backGone ? { offer: OFFER } : {} } as Told<M>;
+    if (method === "back_answer") {
+      this.backGone = true;
+      return { result: { said: [] } } as Told<M>;
+    }
     if (method === "stop_look" || method === "stop_work" || method === "stop_close" || method === "lift") return this.stops(method, params as { place?: string }) as Told<M>;
     if (method === "older" || method === "search" || method === "rename" || method === "mark" || method === "thread_ends" || method === "thread_end" || method === "thread_delete") return (await this.finds(method, params as never)) as Told<M>;
     if (method === "read") {

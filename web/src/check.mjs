@@ -92,6 +92,31 @@ const rules = {
       await p.close();
     }
   },
+  async "after a restart the start page offers what was working: nothing chosen, no click before it has stood, and one answer takes it away"() {
+    for (const [width, says] of [[1280, "Go on"], [390, "Not now"]]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      p.setDefaultTimeout(6000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=back`);
+      const block = p.getByRole("region", { name: "These were working" });
+      await block.getByText("Paint the shelf").waitFor();
+      await block.getByText("pi asks for nothing: it changes things without asking.").waitFor();
+      await block.getByRole("button", { name: says }).click();
+      await p.waitForTimeout(100);
+      assert.equal(await block.count(), 1, "a click as it is drawn is none");
+      assert.equal(await block.evaluate((b) => b.contains(document.activeElement) && document.activeElement.matches(":focus-visible")), false, "nothing is chosen");
+      await p.waitForTimeout(800);
+      await p.keyboard.press("Enter");
+      await p.waitForTimeout(100);
+      assert.equal(await block.count(), 1, "Enter with nothing chosen answers nothing");
+      await p.mouse.move(0, 0);
+      if (width === 390) for (const b of await block.locator(".bk-go button").all()) assert.ok((await b.boundingBox()).height >= 44, "44 px");
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/back-${width}.png` });
+      await block.getByRole("button", { name: says }).click();
+      await block.waitFor({ state: "detached" });
+      await p.close();
+    }
+  },
   async "stop all asks first, names who works, stops them, and lifting frees them again; at 390 the question's buttons are high enough"() {
     for (const width of [1280, 390]) {
       const p = await browser.newPage({ viewport: { width, height: 844 } });

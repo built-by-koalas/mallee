@@ -2,6 +2,7 @@
  *  connect --koala --sessions`, docs/commands.md), so a name here is the name there. Nothing else in the page reads JSON. */
 
 import type { FindCalls } from "./find/calls.ts";
+import type { BackCalls } from "./back/calls.ts";
 import type { Halt, StopCalls } from "./stop/calls.ts";
 
 export type ThreadId = string;
@@ -393,7 +394,7 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
-export interface Calls extends FindCalls, StopCalls {
+export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
    *  or loaded again are still on their way there: after a second the page says "Still sending".
