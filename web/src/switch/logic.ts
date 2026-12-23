@@ -71,11 +71,18 @@ export function toModel(model: ModelOf, was: Choice): Choice {
   return { ...was, model: model.id, effort: model.efforts.includes(was.effort) ? was.effort : (model.effort ?? "") };
 }
 
-/** Those of the panel's row. The one in hand is among them also where the list doesn't have it. */
-export function modelsOf(agent: AgentOf | undefined, inHand: Choice): ModelOf[] {
-  const models = agent?.models ?? [];
-  if (inHand.model === "" || models.some((m) => m.id === inHand.model)) return models;
-  return [{ id: inHand.model, label: inHand.model, efforts: inHand.effort === "" ? [] : [inHand.effort], usable: true }, ...models];
+/** Those of the panel's row: the first six, for the list has the person's own first and the forbidden last, and those in use
+ *  (what runs, and what is picked), also where the list doesn't have them. The finder has them all. */
+export function modelsOf(agent: AgentOf | undefined, ...inUse: readonly Choice[]): ModelOf[] {
+  const all = agent?.models ?? [];
+  const models = all.slice(0, 6);
+  for (const { agent: its, model: id, effort } of inUse) {
+    if (id === "" || (agent && its !== agent.name) || models.some((m) => m.id === id)) continue;
+    const listed = all.find((m) => m.id === id);
+    if (listed) models.push(listed);
+    else models.unshift({ id, label: id, efforts: effort === "" ? [] : [effort], usable: true });
+  }
+  return models;
 }
 
 export const same = (a: Choice, b: Choice): boolean => a.agent === b.agent && a.model === b.model && a.effort === b.effort;

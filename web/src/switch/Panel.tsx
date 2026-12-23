@@ -47,7 +47,8 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
   // Untouched it shows what runs, also when that changes meanwhile.
   const to = picked ?? now.runs;
   const agent = agents.find((a) => a.name === to.agent);
-  const models = modelsOf(agent, to);
+  const models = modelsOf(agent, now.runs, to);
+  const hidden = agent ? agent.models.filter((m) => !models.includes(m)).length : 0;
   const model = models.find((m) => m.id === to.model);
   const plan = planOf(now, to, agents, today, chosen);
   // As it was when it was typed: a list that comes anew must not put another one where Enter or a press goes.
@@ -160,6 +161,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
             <fieldset disabled={now.closed !== undefined}>
               <legend>Model</legend>
               {models.map((m) => <Pick key={m.id} name="model" on={m.id === to.model} runs={to.agent === now.runs.agent && m.id === now.runs.model} not={whyNot(m, today)} onPick={() => choose(toModel(m, to))}>{m.label}</Pick>)}
+              {hidden > 0 && <span class="sw-more">{hidden} more: type a name above</span>}
               {agent && agent.more > 0 && <span class="sw-more">{agent.more} more, not shown here</span>}
             </fieldset>
             {model && model.efforts.length > 0 && (

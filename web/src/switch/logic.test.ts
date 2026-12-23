@@ -75,6 +75,17 @@ test("what a restart or another agent may end is said, and goes along as said; p
   assert.match(planOf(unknown, to, AGENTS, today).yes ?? "", /^pi never asks/);
 });
 
+test("of a long list the row has six and the one in hand, and the finder all", () => {
+  const many = { ...agent("pi"), more: 0, models: Array.from({ length: 500 }, (_, i) => ({ id: `m-${i}`, label: `m-${i}`, efforts: [], usable: true })) };
+  const ids = (model: string) => modelsOf(many, { agent: "pi", model, effort: "" }).map((m) => m.id);
+  const six = ["m-0", "m-1", "m-2", "m-3", "m-4", "m-5"];
+  assert.deepEqual([ids(""), ids("m-3"), ids("m-432"), ids("own")], [six, six, [...six, "m-432"], ["own", ...six]]);
+  const pi = (model: string): Choice => ({ agent: "pi", model, effort: "" });
+  assert.deepEqual(modelsOf(many, pi("m-99"), pi("m-2")).map((m) => m.id), [...six, "m-99"], "what runs can be chosen again");
+  assert.deepEqual(modelsOf(many, runs, pi("m-2")).map((m) => m.id), six, "but not among another agent's");
+  assert.deepEqual(find("m-432", [many], [], [], today)?.models.map((m) => m.model.id), ["m-432"]);
+});
+
 test("a rule and a reached limit hold for the model and for its agent", () => {
   assert.deepEqual([plan({}, { model: "fable" }).does, plan({}, { model: "fable" }).says], ["refused", "Fable can’t be chosen (your rule: never)."]);
   assert.match(plan({}, { agent: "codex", model: "gpt-6.2-sol" }).says, /^codex can’t be chosen \(limit reached until /);
