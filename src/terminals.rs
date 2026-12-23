@@ -367,23 +367,23 @@ impl App {
         if key.code == KeyCode::F(12) || key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('\\' | '4')) {
             self.term_act(Act::Leave);
         } else if let Some(name) = tmux_key(key) {
-            self.to_shell(|target| [vec!["send-keys".into(), "-t".into(), target], name].concat());
+            self.to_shell(|target| tmux::run(&["send-keys", "-t", target].into_iter().chain(name.iter().map(String::as_str)).collect::<Vec<_>>()).map(|_| ()));
         }
         true
     }
 
     pub(super) fn shell_paste(&mut self, text: &str) -> bool {
         if self.tabs.typing.is_none() { return false; }
-        let text = text.strip_suffix(';').map_or(text.to_string(), |t| format!("{t}\\;"));
-        self.to_shell(|target| ["set-buffer", "-b", "mallee-paste", "--", &text, ";", "paste-buffer", "-dp", "-b", "mallee-paste", "-t", &target].map(String::from).into());
+        // (by tmux's input: it can be a password, and every program here can read an argument)
+        self.to_shell(|target| mallee_mux::tmux::paste(target, text));
         true
     }
 
-    fn to_shell(&mut self, args: impl FnOnce(String) -> Vec<String>) {
+    /// `send` is told the shell's own pane, the one in front of its session.
+    fn to_shell(&mut self, send: impl FnOnce(&str) -> Result<(), String>) {
         let Some(typing) = &mut self.tabs.typing else { return };
         typing.at = Instant::now();
-        let args = args(format!("={}:", typing.session));
-        if let Err(e) = tmux::run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        if let Err(e) = send(&format!("={}:", typing.session)) {
             self.tabs.typing = None;
             self.session.note = e;
         }
@@ -645,6 +645,34 @@ pub(super) fn jobs_popup(app: &App, frame: &mut Frame, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_pasted_into_a_shell_is_on_no_command_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(home) = std::env::var_os("MALLEE_PASTE_TEST").map(std::path::PathBuf::from) else {
+            let home = tempfile::tempdir().unwrap();
+            let tmux = home.path().join("tmux");
+            // it keeps what every program can read of it, and what it is given
+            std::fs::write(&tmux, "#!/bin/sh\necho \"$*\" >> \"$HOME/line\"\ncase \"$*\" in *load-buffer*) cat >> \"$HOME/input\";; esac\n").unwrap();
+            std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"]).current_dir(home.path());
+            for var in ["MALLEE_PASTE_TEST", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+            run.env("PATH", format!("{}:{}", home.path().display(), std::env::var("PATH").unwrap()));
+            let out = run.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        };
+        let mut app = crate::sizes::app("thread");
+        app.tabs.typing = Some(Typing { session: "mallee-shell-one".into(), at: Instant::now(), size: (80, 24), cursor: None });
+        assert!(app.shell_paste("kettle forty;"));
+        assert!(app.tabs.typing.is_some(), "{}", app.session.note);
+        let line = std::fs::read_to_string(home.join("line")).unwrap();
+        assert!(line.contains("paste-buffer") && line.contains("-t =mallee-shell-one:") && !line.contains("kettle"), "{line}");
+        assert_eq!(std::fs::read_to_string(home.join("input")).unwrap(), "kettle forty;");
+    }
 
     #[test]
     fn keys_are_told_to_tmux_by_its_names() {
