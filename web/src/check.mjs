@@ -133,6 +133,25 @@ const rules = {
     assert.equal(await p.locator(".ch-findings").count(), 0);
     await p.close();
   },
+  async "when a finding arrives on refresh nothing above moves, at 1200, 800 and 420"() {
+    for (const width of [1200, 800, 420]) {
+      const p = await browser.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}/t/till/changes?sample=changesFindingsRefresh`);
+      const card = p.locator(".ch-card").first();
+      const row = p.locator(".ch-file-btn").first();
+      await card.waitFor();
+      await row.waitFor();
+      assert.equal(await p.locator(".ch-findings").count(), 0);
+      const beforeCard = (await card.boundingBox()).y;
+      const beforeRow = (await row.boundingBox()).y;
+      await p.locator(".ch-findings", { hasText: "3 findings, in the terminal’s Review" }).waitFor();
+      const afterCard = (await card.boundingBox()).y;
+      const afterRow = (await row.boundingBox()).y;
+      assert.ok(Math.abs(afterCard - beforeCard) <= 1, `${width}: card ${beforeCard} -> ${afterCard}`);
+      assert.ok(Math.abs(afterRow - beforeRow) <= 1, `${width}: row ${beforeRow} -> ${afterRow}`);
+      await p.close();
+    }
+  },
   async "with every file put back the head says so, over the rows that stay"() {
     const p = await browser.newPage({ viewport: { width: 1200, height: 700 } });
     await p.goto(`${AT}/t/till/changes?sample=changesBack`);

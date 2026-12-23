@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "changesFindings", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -202,14 +202,12 @@ function growing(more: boolean): Changes {
   return { ...till, files: more ? 6 : 5, stops };
 }
 
-function withFindings(thread: string | undefined): Changes {
-  const f = (id: string, state: "open" | "addressed" | "resolved", text: string) => ({
-    id, by: "codex", agent: "codex" as const, severity: "Major", line: 12, fixable: state === "open", text, state,
-  });
+function withFindings(thread: string | undefined, open = true): Changes {
+  const f = (id: string, state: "open" | "addressed" | "resolved") => ({ id, state });
   if (thread === "shed") {
     return {
       added: 0, removed: 0, files: 0, cut: false,
-      stops: [{ title: "The whole change", why: "", file: "", added: 0, removed: 0, cut: false, rows: [], findings: [f("f1", "open", "Check the receipt total.")] }],
+      stops: [{ title: "The whole change", why: "", file: "", added: 0, removed: 0, cut: false, rows: [], findings: [f("f1", open ? "open" : "resolved")] }],
     };
   }
   const base = reviewOf(thread);
@@ -217,16 +215,16 @@ function withFindings(thread: string | undefined): Changes {
     return {
       ...base,
       stops: base.stops.map((s, i) =>
-        i === 0 ? { ...s, findings: [f("f1", "open", "Note the rounding rule."), f("f2", "resolved", "Old note.")] }
-        : i === 1 ? { ...s, findings: [f("f3", "open", "Round once at the end."), f("f4", "addressed", "Guard empty list.")] }
-        : i === 3 ? { ...s, findings: [f("f5", "open", "Add a zero-item test.")] }
+        i === 0 ? { ...s, findings: [f("f1", open ? "open" : "resolved"), f("f2", "resolved")] }
+        : i === 1 ? { ...s, findings: [f("f3", open ? "open" : "resolved"), f("f4", "addressed")] }
+        : i === 3 ? { ...s, findings: [f("f5", open ? "open" : "resolved")] }
         : s,
       ),
     };
   }
   return {
     ...base,
-    stops: base.stops.map((s, i) => (i === 0 ? { ...s, findings: [f("f6", "addressed", "Fixed."), f("f7", "resolved", "Done.")] } : s)),
+    stops: base.stops.map((s, i) => (i === 0 ? { ...s, findings: [f("f6", "addressed"), f("f7", "resolved")] } : s)),
   };
 }
 
@@ -522,6 +520,10 @@ class Host {
       if (fails && this.reviews % 2 === 1) return { error: "Git didn’t answer." };
       if (this.kind === "changesBack" && this.more) return { result: { files: 0, added: 0, removed: 0, cut: false, stops: [] } } as Told<M>;
       if ((fails || many || this.kind === "changes" || this.kind === "changesBack") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
+      if (this.kind === "changesFindingsRefresh") {
+        if (!this.more) this.after(1500, () => ((this.more = true), this.state()));
+        return { result: withFindings(thread, this.more) } as Told<M>;
+      }
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }

@@ -112,9 +112,7 @@ test("a file without counted lines says what is known of it, never +0", () => {
 });
 
 test("counts only open findings across all stops, including The whole change", () => {
-  const f = (id: string, state: "open" | "addressed" | "resolved") => ({
-    id, by: "codex", agent: "codex", severity: "Major", line: 3, fixable: true, text: "Check rounding.", state,
-  });
+  const f = (id: string, state: "open" | "addressed" | "resolved") => ({ id, state });
   const changes: Changes = {
     added: 1,
     removed: 0,

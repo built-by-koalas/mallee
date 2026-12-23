@@ -259,12 +259,6 @@ export interface Folder {
 export interface DiffRow { kind: "same" | "add" | "del" | "skip"; old?: number; new?: number; text: string }
 export interface Finding {
   id: string;
-  by: string;
-  agent?: AgentName;
-  severity: string;
-  line: number;
-  fixable: boolean;
-  text: string;
   state: "open" | "addressed" | "resolved";
 }
 export interface Changes {
