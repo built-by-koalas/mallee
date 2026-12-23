@@ -101,9 +101,9 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
             )}
           </div>
           <div role="status">{both !== undefined && <p class="note bad">{both}</p>}</div>
-          {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
+          {!home && at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
           {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
-          {at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
+          {!home && at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
           {!home && box.text === "" && !starting && (
             <div class="ideas">
               <p>Not sure how to begin?</p>

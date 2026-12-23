@@ -32,11 +32,11 @@ function shop(): Row[] {
   return [
     row("k", "Mind the shop", { koala: true, current: true, live: true, project: "", active: now() - 5 * min }),
     row("k1", "", { parent: "k", name: "stock-count", agent: "codex", state: "working", since: now() - 3 * min, live: true }),
-    row("k2", "", { parent: "k", name: "price-check", state: "unread", active: now() - 20 * min }),
+    row("k2", "", { parent: "k", name: "price-check", state: "unread", active: now() - 20 * min, doing: "Two prices differ from the list: bread and jam." }),
     row("till", "Round the till’s totals once, at the end", { worktree: "till", state: "working", since: now() - 4 * min, live: true, doing: "Running the till’s tests" }),
     row("till1", "", { parent: "till", name: "till-review", agent: "codex", model: "gpt-6", state: "working", since: now() - 2 * min, live: true, worktree: "till" }),
     row("seeds", "Seed packets by season", { state: "asks", asks: "Which bed comes first?", active: now() - 9 * min, live: true, agent: "codex", worktree: "seeds" }),
-    row("watering", "Water the beds before noon, not after it, whatever the forecast says", { state: "unread", active: now() - 40 * min, agent: "agy" }),
+    row("watering", "Water the beds before noon, not after it, whatever the forecast says", { state: "unread", active: now() - 40 * min, agent: "agy", doing: "I moved the watering to 11:30 and noted it on the plan." }),
     row("labels", "Reprint the labels", { state: "failed", active: now() - 2 * hour, agent: "grok" }),
     // (yesterday, whatever hour it is now)
     row("window", "Dress the window", { active: new Date().setHours(0, 0, 0, 0) / 1000 - hour, agent: "opencode" }),
