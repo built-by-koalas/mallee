@@ -4004,13 +4004,16 @@ impl Session {
             let left = if !pressed { String::new() } else {
                 mux::mode_now(&agent, &screen).or(now).map_or(format!(" · look which mode {agent} is in"), |now| format!(" · {agent} is in {now} now"))
             };
+            let further = if pressed { "further " } else { "" };
             let _ = tx.send(Msg::Failed(if let Err(e) = target.check_input() {
                 e
             } else if asks::may_ask(&agent, &screen) {
                 "Answer the question first".into()
+            } else if agent == "claude" && tmux::claude_offers_tab(&screen) {
+                format!("claude's screen offers Shift+Tab for something else: no {further}key pressed · ⌃\\ shows its screen")
             } else if mux::mode_said(&agent, &screen).is_none() {
                 let what = if agent == "claude" { "message box isn't empty, or can't be read" } else { "mode can't be read" };
-                format!("{agent}'s {what}: no {}key pressed · ⌃\\ shows its screen", if pressed { "further " } else { "" })
+                format!("{agent}'s {what}: no {further}key pressed · ⌃\\ shows its screen")
             } else if agent == "claude" && mode == "plan" {
                 "claude's plan mode cannot be set from here: ask it for a plan in words".into()
             } else {

@@ -857,7 +857,7 @@ pub(crate) fn mode_now(agent: &str, screen: &str) -> Option<String> {
 /// The mode a screen says, where shift+tab only changes that: on claude's question about an edit, and on its plan, it says yes to
 /// all edits. A question stands in place of the mode, so one that mallee doesn't know gets no key either.
 pub(crate) fn mode_said(agent: &str, screen: &str) -> Option<String> {
-    mode_now(agent, screen).filter(|_| !crate::asks::may_ask(agent, screen))
+    mode_now(agent, screen).filter(|_| !crate::asks::may_ask(agent, screen) && !(agent == "claude" && tmux::claude_offers_tab(screen)))
 }
 
 #[test]
@@ -890,6 +890,13 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
         rests("Go on?\n  ❯ Yes\n    No"), rests("1. Yes\n  2. No"), rests("Go on? · Esc to cancel"), rests("garden main\n  ⏵⏵ au"), rests("⏵⏵ some new mode on")] {
         assert_eq!(mode_said("claude", &screen), None, "{screen}");
     }
+    // offered over a whole box: claude's notice, and something new. Its own row, cut off, is no offer
+    let plan = rests("⏸ plan mode on (shift+tab to cy…");
+    assert_eq!(mode_said("claude", &plan).as_deref(), Some("plan"));
+    for over in ["enter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel", "Something new (shift+tab)"] {
+        for screen in [&whole, &plan] { assert_eq!(mode_said("claude", &format!("{over}\n{screen}")), None, "{over}\n{screen}"); }
+    }
+    assert_eq!(mode_said("claude", &whole.replace("❯ \n", "  ❯ \n")), None, "a field of something else");
     for screen in ["", &asks, unknown, &rests("-- INSERT -- ⏵⏵ au"), &rests("? for shortcuts").replace("❯ ", "❯ And the f"), "? for shortcuts\n❯ \n"] {
         assert_eq!(mode_said("claude", screen), None, "{screen}");
     }
