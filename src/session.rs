@@ -3754,6 +3754,12 @@ impl Session {
         argv
     }
 
+    /// How many tokens the agent can hold, as it says itself with this reply or, claude, to its status line.
+    pub fn holds(&self, reply: &types::Usage) -> Option<u64> {
+        if reply.window > 0 { return Some(reply.window); }
+        self.conv.as_ref().filter(|c| c.agent == "claude").and_then(|c| readers::usage::holds(&c.id))
+    }
+
     pub fn start_argv(&self) -> Vec<String> {
         let mut argv = self.in_project(agents::argv(&self.agent, &self.model, &self.effort, &[]));
         // a platform's main agent is told what it is (claude takes it as its own instructions)

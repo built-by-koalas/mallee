@@ -1095,12 +1095,11 @@ pub fn mark_limits(entries: &mut [CatalogAgent]) {
         if let Some((words, ends)) = crate::acts::at_limit(agent, "", model) {
             return Some((words, Some(crate::types::rfc3339(ends)), true));
         }
-        let base = model.split('[').next().unwrap_or("");
         let has_unknown = mallee_threads::usage::limits(agent).into_iter().any(|l| {
             l.reached
                 && l.resets_at.is_none()
                 && l.account.is_empty()
-                && (l.models.is_empty() || (!base.is_empty() && l.models.iter().any(|m| m.contains(base))))
+                && l.holds_for(model)
         });
         has_unknown.then(|| (format!("{}, end not known", crate::sub::LIMIT), None, false))
     });
