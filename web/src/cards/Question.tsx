@@ -38,6 +38,8 @@ const REDRAWN = 500;
 const READ = 10_000;
 /** So long after an answer was given the agent may still show its question. */
 const GOES_ON = 6000;
+/** So long a question that can't be told from another one may still become answerable here. After it the card says where to answer. */
+const UNNAMED = 5000;
 
 export function QuestionCard(props: QuestionProps) {
   const { thread, state, question } = props;
@@ -370,7 +372,7 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
             )}
           </fieldset>
         </div>
-        {none ? <Elsewhere agent={who(q)} why={q.request === undefined ? "drawn" : q.held ? "held" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
+        {none ? <Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.request === undefined ? "drawn" : q.held ? "held" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : (
           <>
             {folded && (!edit || allows.tall || q.whole === true) ? <p class="q-why">Read all of the {edit ? "change" : "command"} first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
               : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</p>
@@ -418,12 +420,19 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
 }
 
 function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "held" | "unsure" | "plan" | "reading" | undefined }) {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    setLate(false);
+    if (why !== "drawn") return;
+    const timer = setTimeout(() => setLate(true), UNNAMED);
+    return () => clearTimeout(timer);
+  }, [why]);
   if (why === "reading") return <p class="q-why">Reading the plan…</p>;
   if (why === "held") return <p class="q-why">One like this was answered already, and <Exact of={agent} /> hasn’t shown yet that it took the answer. Until then nothing can be sent from here. If it stays so, open this thread in mallee in the terminal.</p>;
   return (
     <div class="q-why">
-      <p>{why === "unsure" ? <>This may approve a plan, so it can’t be answered here yet. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</> : <>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</>}</p>
-      <details>
+      <p aria-live="polite">{late ? <>Answer this one in <Exact of={agent} />’s own terminal. It can’t be answered here.</> : why === "unsure" ? <>This may approve a plan, so it can’t be answered here yet. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</> : <>{why === "drawn" ? "This can’t be answered here yet. That can change within a few seconds. If it stays so, it" : why === "plan" ? "Its plan can’t be shown here, so this" : "This"} can only be answered in <Exact of={agent} />’s own window.</>}</p>
+      <details open={late}>
         <summary>How to get there</summary>
         <p>Open a terminal and run <code>mallee</code>. Choose this thread in its list, then “Answer in Terminal”.</p>
       </details>

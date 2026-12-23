@@ -136,6 +136,16 @@ const rules = {
     assert.equal(await send(p).count(), 0);
     assert.equal(await p.locator(".q-option input:enabled").count(), 0);
   },
+  async "a question that stays without its id says where to answer it, with the way there, and takes nothing"() {
+    const p = await open("Still being drawn");
+    await p.locator(".q-why", { hasText: "can’t be answered here yet" }).waitFor();
+    const way = p.locator(".q-why details p", { hasText: "Answer in Terminal" });
+    assert.equal(await way.isVisible(), false);
+    await p.locator(".q-why", { hasText: "Answer this one in claude’s own terminal." }).waitFor({ timeout: 8000 });
+    await way.waitFor();
+    assert.equal(await p.locator(".q-option input:enabled, .q-own:not([readonly]), .q-send").count(), 0);
+    assert.deepEqual(await answers(p), []);
+  },
   async "hidden characters have signs"() {
     const p = await open("A command with hidden signs");
     assert.deepEqual(await p.locator(".q-command .q-sign").allInnerTexts(), ["U+202E", "U+2066", "U+200B"]);
