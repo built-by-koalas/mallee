@@ -1980,7 +1980,7 @@ fn typing_in_the_panel_finds_models_and_commands_and_keeps_the_row_in_hand() {
         let (mut app, tx) = app();
         let codex = |models: &[&str]| Msg::Agents(vec![mallee::agents::AgentInfo {
             name: "codex".into(), installed: true, model: String::new(), efforts: vec![],
-            models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string() }).collect(),
+            models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string(), ..Default::default() }).collect(),
         }]);
         let (model, command) = (|m: &str| Some(Go::Model("codex".into(), m.into())), Some(Go::Do("Review changes", "ctrl-r")));
         hear(&mut app, &tx, codex(&["sol", "review-mini"]));

@@ -7,7 +7,7 @@ use std::{env, fs, path::Path, process::Command, time::Duration};
 fn agent(name: &str, models: &[&str], efforts: &[&str]) -> AgentInfo {
     AgentInfo {
         name: name.into(),
-        models: models.iter().map(|m| Model { id: (*m).into(), label: String::new() }).collect(),
+        models: models.iter().map(|m| Model { id: (*m).into(), label: String::new(), ..Default::default() }).collect(),
         efforts: efforts.iter().map(|e| (*e).into()).collect(),
         installed: true,
         ..Default::default()

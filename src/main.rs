@@ -9624,7 +9624,7 @@ mod tests {
             let (mut app, tx) = crate::plan_comments::app();
             let agent = |name: &str, models: &[&str], efforts: &[&str]| mallee::agents::AgentInfo {
                 name: name.into(), installed: true, model: String::new(), efforts: efforts.iter().map(|e| e.to_string()).collect(),
-                models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string() }).collect(),
+                models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string(), ..Default::default() }).collect(),
             };
             app.session.agents = vec![agent("codex", &["sol", "luna"], &["low", "high"]), agent("agy", &["neon-low", "neon-high", "carbon"], &["low", "high"])];
             (app.session.model, app.session.effort) = ("sol".into(), "low".into());
