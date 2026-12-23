@@ -642,6 +642,7 @@ Object.assign(rules, {
   },
   async "a line of the plan takes a comment, and comments go instead of an answer, all at once"() {
     const p = await open("A plan to agree to");
+    await p.waitForTimeout(STILL);
     const line = (text) => p.locator("[data-line]", { hasText: text });
     const field = p.getByRole("textbox", { name: "Your comment on this line" });
     await p.locator("#q-hint", { hasText: "Press a line of the plan to comment on it" }).waitFor();
@@ -684,6 +685,7 @@ Object.assign(rules, {
   },
   async "with its comments taken out a plan is answered again, and not by the same press"() {
     const p = await open("A plan to agree to");
+    await p.waitForTimeout(STILL);
     await p.locator("[data-line]", { hasText: "Round the total" }).click();
     await p.keyboard.type("Up");
     await p.keyboard.press("Enter");
@@ -696,6 +698,7 @@ Object.assign(rules, {
   },
   async "on another plan a comment stays with its line or says that it is gone, and over a reload it is there"() {
     const p = await open("A plan that was changed");
+    await p.waitForTimeout(STILL);
     const says = async (line, words) => {
       await p.locator("[data-line]", { hasText: line }).click();
       await p.keyboard.type(words);
@@ -718,6 +721,7 @@ Object.assign(rules, {
   },
   async "comments don't go while one is still being written, neither the old words of it nor the others"() {
     const p = await open("A plan to agree to");
+    await p.waitForTimeout(STILL);
     const field = p.getByRole("textbox", { name: "Your comment on this line" });
     await p.locator("[data-line]", { hasText: "Round the total" }).click();
     await field.fill("Up");
@@ -735,6 +739,7 @@ Object.assign(rules, {
   },
   async "comments nobody knows of are said to be that, and stay"() {
     const p = await open("A comment nobody knows of");
+    await p.waitForTimeout(STILL);
     await p.locator("[data-line]").click();
     await p.keyboard.type("All of them");
     await p.keyboard.press("Enter");
@@ -863,6 +868,7 @@ Object.assign(rules, {
   async "looks: comments on a plan, light and dark, wide and 390, nothing cut off and all of it 44 high there"() {
     for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
       const p = await open("A plan to agree to", { colorScheme, viewport: { width, height: 844 } });
+      await p.waitForTimeout(STILL);
       await p.locator("[data-line]", { hasText: "Mend the test" }).click();
       await p.keyboard.type("Say it in the search results as well, and in the list of all that is on the shelf by the door");
       await p.getByRole("button", { name: /^Comment/ }).click();
