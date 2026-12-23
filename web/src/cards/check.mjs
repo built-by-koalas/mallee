@@ -27,6 +27,15 @@ async function open(thread, { clock, ...more } = {}, and = "") {
   await page.locator(".q").waitFor();
   return page;
 }
+/** The inbox itself, `at` one of its questions. */
+async function inbox(at = "", more = {}) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
+  page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.goto(`${AT}/inbox${at}?sample=cards`);
+  return page;
+}
 const send = (p) => p.locator(".q-send button");
 const option = (p, name) => p.locator(".q-option", { hasText: name }).first();
 const picked = (p) => p.locator(".q-option input:checked").count();
@@ -720,6 +729,90 @@ Object.assign(rules, {
         for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
       }
       if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/plannote-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+    }
+  },
+  async "in the inbox a question is answered in its row, then the next one opens, and none of them is opened as a thread"() {
+    const p = await inbox();
+    const opens = [];
+    p.on("console", (m) => m.text().startsWith("open ") && opens.push(JSON.parse(m.text().slice(5))));
+    await p.waitForURL(/\/inbox\/ask-one/);
+    await p.locator(".in-op", { hasText: "Which file should the bookkeeper get?" }).waitFor();
+    assert.equal(await p.locator(".q").count(), 1);
+    await p.locator("#q-hint", { hasText: "Pick an answer first. Then the next one opens." }).waitFor();
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).dblclick();
+    await p.locator(".in-done", { hasText: "You said Both to claude in Export the orders" }).waitFor();
+    await p.waitForURL(/\/inbox\/ask-many/);
+    await p.locator(".in-op", { hasText: "Which columns belong in the table?" }).waitFor();
+    assert.equal(await picked(p), 0);
+    assert.deepEqual(await answers(p), [{ to: "r1", n: [3] }]);
+    assert.ok(await p.evaluate(() => document.querySelector(".in-op").contains(document.activeElement)), "the keyboard goes on there");
+    assert.deepEqual(opens, [{ thread: "ask-many", glance: true }]);
+    // Its thread is opened as one, and Back is the inbox
+    await p.locator(".in-op").getByRole("link", { name: "Open the thread" }).click();
+    await p.waitForURL(/\/t\/ask-many/);
+    await p.locator(".log .q").waitFor();
+    assert.deepEqual(opens.at(-1), { thread: "ask-many" });
+    await p.goBack();
+    await p.locator(".in-op", { hasText: "Which columns belong in the table?" }).waitFor();
+    assert.deepEqual(opens.at(-1), { thread: "ask-many", glance: true });
+  },
+  async "in the inbox a question of several parts stays until the last one, and another row opens by a press"() {
+    const p = await inbox();
+    await p.locator(".in-op").waitFor();
+    await p.locator("a.in-link", { hasText: "How far back should it go?" }).click();
+    await p.locator(".in-op", { hasText: "How far back should it go?" }).waitFor();
+    assert.equal(await p.locator(".in-op").count(), 1);
+    await p.waitForTimeout(STILL);
+    await option(p, "This year").click();
+    await send(p).click();
+    await p.locator(".in-op", { hasText: "Where should the button go?" }).waitFor();
+    assert.equal(await p.locator(".in-done").count(), 0);
+    await p.waitForTimeout(STILL);
+    await option(p, "In the menu").click();
+    await send(p).click();
+    await p.locator(".in-done", { hasText: "You said In the menu" }).waitFor();
+  },
+  async "in the inbox a refusal keeps its question open, and one that is open elsewhere is taken only by a press"() {
+    const p = await inbox("/ask-refused");
+    await p.locator(".in-op").waitFor();
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: "The question changed or closed. Nothing was sent." }).waitFor();
+    assert.equal(await p.locator(".in-done").count(), 0);
+    assert.match(p.url(), /ask-refused/);
+    const other = await inbox("/ask-taken");
+    await other.getByText("This thread is open in another window").waitFor();
+    assert.equal(await other.locator(".q").count(), 0);
+    await other.getByRole("button", { name: "Use it here" }).click();
+    await other.locator(".in-op .q-option").first().waitFor();
+  },
+  async "looks: the inbox with a question, a plan and an answer, light and dark, wide and 390, nothing cut off"() {
+    for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
+      const look = async (p, name) => {
+        const off = await p.locator(".in-col").evaluate((all) => [...all.querySelectorAll("*")].filter((e) => {
+          const r = e.getBoundingClientRect();
+          return !e.closest(".icon, .hidden, .logo, .koala, .cut, .in-said") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
+        }).map((e) => e.className || e.tagName));
+        assert.deepEqual(off, [], `${name} ${width} ${colorScheme}`);
+        if (width === 390) for (const b of await p.locator(".in-col :is(a, button):visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+        if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/${name}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+      };
+      const more = { colorScheme, viewport: { width, height: 844 } };
+      const p = await inbox("", more);
+      await p.locator(".in-op .q-option").first().waitFor();
+      await look(p, "inbox");
+      await p.waitForTimeout(STILL);
+      await option(p, "Both").click();
+      await send(p).click();
+      await p.locator(".in-done").waitFor();
+      await p.locator(".in-op .q-option").first().waitFor();
+      await look(p, "inboxsent");
+      const plan = await inbox("/ask-plan", more);
+      await plan.locator(".in-op [data-line]").first().waitFor();
+      await look(plan, "inboxplan");
     }
   },
   async "on a phone all that can be pressed is 44 high"() {

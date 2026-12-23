@@ -16,6 +16,8 @@ export interface MadeUp {
   named?: string;
   /** Its answer is given, and the agent asks on. */
   deaf?: true;
+  /** Another window has it open. */
+  taken?: true;
   plan?: string;
   /** Of the plan mallee gives. */
   version?: string;
@@ -123,5 +125,6 @@ export const CARDS: MadeUp[] = [
   ] },
   { thread: "ask-named-late", title: "Its id comes after all", asks: comes, then: { ms: 8000, asks: leave("r41", "npm test") } },
   { thread: "ask-held-unnamed", title: "Held and without an id", asks: { ...comes, held: true } },
+  { thread: "ask-taken", title: "Open somewhere else", asks: { ...which, request: "r45" }, taken: true },
   { thread: "ask-deaf", title: "An agent that asks on", asks: which, deaf: true },
 ];

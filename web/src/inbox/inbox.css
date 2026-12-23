@@ -131,3 +131,21 @@
     gap: 8px;
   }
 }
+
+/* A question that is answered here: /tmp/mac-design/web-full, "day-inbox". */
+.in-down .icon { transform: rotate(90deg); }
+.in-op .in-link:hover { background: none; }
+.in-op .in-link:focus:not(:focus-visible) { outline: 0; }
+.in-open { padding: 0 0 18px 34px; }
+.in-open .q { margin: 0; padding: 0; border: 0; }
+.in-open .q-over { margin-top: 0; }
+.in-there { flex: none; margin-left: auto; font-weight: 500; }
+.in-open > .in-there { display: inline-block; margin-top: 8px; }
+.in-done { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 0; border-top: 1px solid var(--line); color: var(--t2); }
+.in-done b { color: var(--t1); font-weight: 500; }
+.in-said { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .in-open { padding-left: 0; }
+  .in-there { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; margin-left: 0; }
+  .in-done .in-there { margin-left: auto; }
+}

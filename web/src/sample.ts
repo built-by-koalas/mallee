@@ -698,6 +698,10 @@ class Host {
     }
     if (method === "mode" && thread === "window") return { error: "Its own screen is open in the terminal. Close it there first.", code: "own_screen" };
     if (method === "home") this.open = undefined;
+    if (method === "open" && thread !== undefined && this.kind === "cards") {
+      console.log("open", JSON.stringify(params));
+      if (CARDS.some((c) => c.thread === thread && c.taken) && !("take" in params)) return { error: "This thread is open in another window.", code: "occupied" };
+    }
     if (method === "open" && thread !== undefined) {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
       this.after(this.kind === "slow" ? 2500 : 60, () => this.tell(thread));
@@ -803,6 +807,8 @@ class Host {
   private asks(thread: string, asks: Question | undefined): void {
     if (asks) this.asked.set(thread, asks);
     else this.asked.delete(thread);
+    this.rows = this.rows.map((r) => (r.thread !== thread || this.kind !== "cards" ? r : asks ? { ...r, state: "asks", asks: asks.text } : { ...r, state: "working" }));
+    this.home();
     if (this.open === thread) this.state();
   }
 

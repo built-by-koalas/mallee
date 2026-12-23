@@ -389,8 +389,9 @@ export interface Sent {
 export interface Calls extends FindCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
-   *  or loaded again are still on their way there: after a second the page says "Still sending" */
-  open: { params: { thread: ThreadId; take?: true }; result: true };
+   *  or loaded again are still on their way there: after a second the page says "Still sending".
+   *  `glance`: only its question is shown, in the inbox: it isn't read by that, and its agent isn't in sight */
+  open: { params: { thread: ThreadId; take?: true; glance?: true }; result: true };
   /** 1. Follows none */
   home: { params: Record<string, never>; result: true };
   /** 1. Where a thread can start, and with which agents */

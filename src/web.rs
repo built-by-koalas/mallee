@@ -48,8 +48,7 @@ const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = false;
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
-/// (`glance` is `open` from the inbox, where a question is answered)
-const OFF: &[&str] = &["plan_start", "glance"];
+const OFF: &[&str] = &["plan_start"];
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
 /// How often it is looked whether an agent was installed, signed in or out.
@@ -724,7 +723,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        let off = self.off.contains(&&*ask.method) || !ask.params["glance"].is_null() && self.off.contains(&"glance");
+        let off = self.off.contains(&&*ask.method);
         let Some(call) = Call::of(&ask.method).filter(|_| !off) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
         if call.does() != Does::Acts { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
@@ -1894,8 +1893,7 @@ mod tests {
         let told = server.ask(&Ask { stream: "closed".into(), key: Some("one-press".into()), method: "plan_start".into(), params: json!({"thread": "claude:c1"}) });
         assert_eq!((told["code"].as_str(), all.iter().any(|(n, _)| *n == "plan_start")), (Some("unsupported"), false));
         let open = |params: Value| server.ask(&Ask { stream: "closed".into(), key: None, method: "open".into(), params })["code"].clone();
-        assert_eq!([open(json!({"thread": "claude:c1", "glance": true})), open(json!({"thread": "claude:c1"}))], ["unsupported", "stream"]);
-        assert!(!include_str!("../web/src/wire.ts").contains("glance"));
+        assert_eq!([open(json!({"thread": "claude:c1", "glance": true})), open(json!({"thread": "claude:c1"}))], ["stream", "stream"]);
         // on, they want a key as the others do
         let server = Server { off: &[], ..server };
         let ask = |name: &str| server.ask(&Ask { stream: "closed".into(), key: None, method: name.into(), params: json!({}) });

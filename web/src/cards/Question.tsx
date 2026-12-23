@@ -2,6 +2,7 @@
 // only a press of Send sends: once all of the question was in view and stood still, and never by a key held down.
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
 import { lettersOn } from "../letters.ts";
+import type { ComponentChildren } from "preact";
 import type { Link } from "../link.ts";
 import { Logo } from "../Marks.tsx";
 import { IN_OUT, move, useOpening } from "../motion.ts";
@@ -25,6 +26,9 @@ export interface QuestionProps {
   ask: Link["ask"];
   /** Without a connection nothing can be sent; what was picked stays. */
   up: boolean;
+  /** In the inbox, under a row that says who asks and what. `more`: another question opens after this one. `there`: the way to its
+   *  thread. `sent`: an answer was given, `last` where no other part of the question comes after it */
+  inbox?: { more: boolean; there: ComponentChildren; sent: (says: string, last: boolean) => void };
 }
 
 if (import.meta.env.DEV && new URLSearchParams(location.search).has("tall")) allows.tall = true;
@@ -130,7 +134,7 @@ function Part({ name, text }: { name: string; text: string }) {
 }
 
 /** `inside`: the keyboard is in the card, or was as what had it was taken away. */
-function Card({ thread, state, question, ask, up, now: d, inside, last }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean }; last: { current: Opened | undefined } }) {
+function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean }; last: { current: Opened | undefined } }) {
   const q = drawable(question, state.agent);
   const card = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -303,7 +307,10 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
     const key = crypto.randomUUID();
     const says = told(q, mine);
     change(thread, () => flies(mine, key));
-    void ask("answer", what, key).then((was) => settle(key, (then) => settles(then, key, was, says)));
+    void ask("answer", what, key).then((was) => {
+      settle(key, (then) => settles(then, key, was, says));
+      if (!("error" in was)) inbox?.sent(says, q.tab + 1 >= q.tabs.length);
+    });
   };
 
   const comment = (e: MouseEvent): void => {
@@ -316,7 +323,9 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
     void ask("plan_comment", { thread, target: state.target, version, comments: goes }, key).then((was) => {
       const now = comments(thread);
       if (!("error" in was) && now) keep(thread, went(now, goes));
-      settle(key, (then) => settles(then, key, was, goes.map((c) => c.words).join(" · ")));
+      const says = goes.map((c) => c.words).join(" · ");
+      settle(key, (then) => settles(then, key, was, says));
+      if (!("error" in was)) inbox?.sent(says, true);
       anew(undefined);
     });
   };
@@ -338,11 +347,11 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
         }}
       >
         <div class="q-body" ref={body}>
-          <p class="q-by">
+          <p class={inbox && q.asked_by.name === "" && q.tabs.length <= 1 ? "q-by hidden" : "q-by"}>
             <Logo agent={q.asked_by.agent} /><span class="glyph asks" aria-hidden="true">◆</span><b><Exact of={who(q)} /> asks</b>
             {q.tabs.length > 1 && <span class="q-step">Question {q.tab + 1} of {q.tabs.length}</span>}
           </p>
-          <h2 id="q-title" ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
+          <h2 id="q-title" class={inbox && "hidden"} ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
           {under !== "" && <p class="q-text"><Exact of={under} /></p>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
           {q.plan && plan && on && <Lines key={version} lines={lines} of={on} can={!none && !d.flies} change={say} />}
@@ -395,12 +404,13 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
             )}
           </fieldset>}
         </div>
-        {none ? <Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.held ? "held" : q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} /> : says ? (
+        {none ? <><Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.held ? "held" : q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} />{inbox?.there}</> : says ? (
           <div class="q-send">
             <button type="button" key="comments" class="q-comments" aria-disabled={!up || d.flies !== undefined} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
               {d.flies ? "Sending…" : goes.length === 1 ? "Send 1 comment" : `Send ${goes.length} comments`}
             </button>
             <span id="q-hint">{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself." : <><Exact of={who(q)} /> makes the plan again.<span class="q-wide"> Take your comments out to answer it instead.</span></>}</span>
+            {inbox?.there}
           </div>
         ) : (
           <>
@@ -418,7 +428,9 @@ function Card({ thread, state, question, ask, up, now: d, inside, last }: Questi
               </button>
               <span id="q-hint" role={early ? "alert" : undefined}>{q.plan && lines.some((l) => l.takes) && up && !early && !d.flies && d.picks.length === 0 && !d.own
                 ? <><span class="q-wide">Press a line of the plan to comment on it, or {lettersOn() ? <><kbd>↑↓</kbd> and <kbd>c</kbd></> : <>choose it with <kbd>↑↓</kbd> and press <kbd>Enter</kbd></>}.</span><span class="q-narrow">Tap a line of the plan to comment on it.</span></>
+                : inbox && up && !early && !d.flies && d.picks.length === 0 && !d.own ? `Pick an answer first.${inbox.more ? " Then the next one opens." : ""}`
                 : hint(q, d, { up, ready, seen, early })}</span>
+              {inbox?.there}
             </div>
           </>
         )}

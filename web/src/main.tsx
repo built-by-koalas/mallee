@@ -8,6 +8,7 @@ import { connect, type Connect, type Link, type Status } from "./link.ts";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
 import { apply, ask, close, endedEarly, find, refuse, type World } from "./world.ts";
+import { groupInbox, opensHere } from "./inbox/inbox.ts";
 import { dresses } from "./looks.ts";
 import { drawn } from "./motion.ts";
 import { local, session } from "./store.ts";
@@ -69,6 +70,10 @@ class Page implements Does {
   private drawing = false;
   private went = false;
   private looked = "";
+  /** The open thread was asked for as one of the inbox, where its question alone is shown. */
+  private glance = false;
+  /** The inbox was just come to: the first question it can show opens there. */
+  private arrives = false;
   /** Where a link was just followed from. */
   private left: string | undefined;
 
@@ -93,12 +98,13 @@ class Page implements Does {
     // (kept by the browser and shown again, it has no stream, and its last word was that it closes)
     addEventListener("pageshow", (e) => e.persisted && location.reload());
     setInterval(() => this.draw(), 30_000); // "4 min" goes on
+    this.arrives = this.route.at === "inbox" && this.route.thread === undefined;
     this.link = connect({ line: (line) => this.hear(line), status: (status) => this.stands(status) });
     this.draw();
   }
 
-  go = (to: Route): void => {
-    if (href(to) !== location.pathname) history.pushState(undefined, "", href(to));
+  go = (to: Route, instead = false): void => {
+    if (href(to) !== location.pathname) history[instead ? "replaceState" : "pushState"](undefined, "", href(to));
     this.left = href(this.route);
     this.show(to);
   };
@@ -115,11 +121,13 @@ class Page implements Does {
   }, () => this.world.host, ADDED);
 
   open = (thread: ThreadId, take: boolean): void => {
+    const glance = this.route.at === "inbox";
+    this.glance = glance;
     this.world = ask(this.world, thread);
     const { asks } = this.world;
     this.draw();
     if (this.status.at !== "up") return; // asked for once it is
-    void this.link.ask("open", { thread, ...(take && { take: true }) }).then((told) => {
+    void this.link.ask("open", { thread, ...(take && { take: true }), ...(glance && { glance: true }) }).then((told) => {
       // A stream that is over opens the thread again when it is back.
       if (!("error" in told) || told.code === "stream") {
         // Two that were asked for right after one another can arrive the other way round, and one can be lost.
@@ -166,15 +174,26 @@ class Page implements Does {
       void this.desk.load(NEW);
       this.places();
     }
+    this.arrives = to.at === "inbox" && to.thread === undefined;
     const id = threadOf(to);
     if (id !== undefined) {
       const thread = find(this.world.threads, id)?.thread ?? id;
-      if (this.world.open?.thread !== thread) this.open(thread, false);
+      if (this.world.open?.thread !== thread || this.glance !== (to.at === "inbox")) this.open(thread, false);
     } else if (this.world.open) {
       this.world = close(this.world);
       void this.link.ask("home", {});
     }
+    this.first();
     this.draw();
+  }
+
+  /** The inbox shows the first question at once, where there is one as it is come to. One that comes later waits to be opened. */
+  private first(): void {
+    const { threads, host } = this.world;
+    if (!this.arrives || !threads) return;
+    this.arrives = false;
+    const row = groupInbox(threads).waiting.find((r) => opensHere(r, host));
+    if (row) this.go({ at: "inbox", thread: row.thread }, true);
   }
 
   private stands(status: Status): void {
@@ -205,7 +224,7 @@ class Page implements Does {
     // One that was just started, or came back: it wasn't there a moment ago, and now it is.
     if (open?.refused?.code === "gone" && !had && find(this.world.threads, open.thread)) this.open(open.thread, false);
     if (open && was !== undefined && open.thread !== was) this.desk.rename(was, open.thread);
-    if (open && line.event === "opened" && !open.asked) {
+    if (open && line.event === "opened" && !open.asked && !this.glance) {
       const older = find(this.world.threads, open.thread)?.was;
       if (older !== undefined) this.desk.wasCalled(older, open.thread);
       void this.desk.load(open.thread);
@@ -214,15 +233,17 @@ class Page implements Does {
       const thread = line.thread === undefined ? open?.thread : (find(this.world.threads, line.thread)?.thread ?? line.thread);
       if (thread !== undefined) this.desk.failed(thread, line.error, line.key, line.typed);
     }
-    if (open) {
+    // (what waits goes out where the person sees the thread)
+    if (open && !this.glance) {
       const row = find(this.world.threads, open.thread);
       this.desk.look(open, endedEarly(open, row));
     }
     // Its agent named the conversation: the address follows, without a step of its own for Back.
-    if (open && (this.route.at === "thread" || this.route.at === "changes") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
+    if (open && (this.route.at === "thread" || this.route.at === "changes" || this.route.at === "inbox") && line.event === "state" && line.thread === open.thread && this.route.thread !== open.thread) {
       this.route = { ...this.route, thread: open.thread };
       history.replaceState(undefined, "", href(this.route));
     }
+    this.first();
     this.look();
     this.draw();
   }
@@ -230,7 +251,7 @@ class Page implements Does {
   /** What is on the screen of a window someone looks at was read. */
   private look(): void {
     const open = this.world.open;
-    if (document.hidden || !open?.entries || open.asked || open.refused) return;
+    if (document.hidden || this.glance || !open?.entries || open.asked || open.refused) return;
     const row = find(this.world.threads, open.thread);
     const mark = row && `${row.thread} ${row.active}`;
     if (row?.state !== "unread" || !mark || mark === this.looked) return;

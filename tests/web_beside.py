@@ -1782,7 +1782,7 @@ def calls_off(g):
     w, before = g.window, g.keys()
     to = dict(thread=w.thread, target=w.state["target"])
     version = w.do("plan", thread=w.thread)["result"]["version"]
-    for method, more in (("plan_start", dict(to, version=version)), ("open", dict(thread=w.thread, glance=True))):
+    for method, more in (("plan_start", dict(to, version=version)),):
         told = w.do(method, **more)
         assert told.get("code") == "unsupported", (method, told)
     time.sleep(1)
