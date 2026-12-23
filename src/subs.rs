@@ -913,14 +913,15 @@ while True:
             asks(app, &s, "", 100, &mut Page { out: &mut out, keys: &mut keys });
             (out.iter().map(text).collect::<Vec<_>>().join("\n"), keys)
         };
+        // (one answer looks at tmux many times, and a machine at work takes its time for each: this only ends one that hangs)
         let send = |app: &mut App, key: &str| {
             app.open_row(key);
-            for _ in 0..200 {
+            for _ in 0..1200 {
                 if app.sending_choice.is_empty() { return app.session.note.clone(); }
                 std::thread::sleep(Duration::from_millis(50));
                 app.drain();
             }
-            panic!("no word of the answer");
+            panic!("no word of the answer in a minute");
         };
 
         let (rows, keys) = read(&mut app);
