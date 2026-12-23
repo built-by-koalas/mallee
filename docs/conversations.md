@@ -96,4 +96,4 @@ Facts that should outlast a conversation, such as a convention or a decision, ca
 - **Ctrl+Z** then **R** reconnects to an agent that exited.
 - What you typed and didn't send is in the prompt again when you open the thread. Queued messages wait there too. If the agent has ended, your next message starts it again in the same conversation.
 - **Ctrl+Z** then **D** brings back a draft, for example after a crash. It never sends anything. A queued message that may have gone out just as mallee ended is there too, for you to check and send. Drafts are kept in a private file under `~/.config/mallee/terminal-drafts` until they're sent or cleared.
-- **Delivery unconfirmed** means mallee couldn't tell whether a message arrived. Check the agent's own screen before sending again.
+- **Delivery unconfirmed** means mallee couldn't tell whether a message arrived. Check the agent's own screen before sending again. **Enter** sends what you typed since, never the earlier message again.

@@ -3146,12 +3146,18 @@ impl App {
             return self.question.error = Some("Answer the question before sending another message".into());
         }
         if !command && !self.input.text.trim().is_empty() {
-            if self.outgoing.is_some() && self.session.pending.is_some() {
+            let in_vain = self.session.waits_in_vain();
+            if self.outgoing.is_some() && self.session.pending.is_some() && !in_vain {
                 return self.session.note = "Waiting for delivery · Alt+Enter queues your follow-up".into();
             }
             let scope = self.draft_path();
             if let Err(e) = drafts::checkpoint(&mut self.draft, &scope, &self.input) {
                 return self.session.note = format!("Cannot send · draft not saved: {e}");
+            }
+            // That one is never sent again by itself: it stays on the disk as sent, to recover, until its turn is seen.
+            if in_vain && self.outgoing.take().is_some() {
+                self.session.pending = None;
+                self.session.note = format!("Delivery unconfirmed · {}", self.keys.hint("ctrl-z d", "recover private draft"));
             }
             self.outgoing_new = self.session.target().conversation.is_empty();
             self.outgoing = self.draft.take().map(|mut d| {
