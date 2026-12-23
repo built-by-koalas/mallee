@@ -487,6 +487,18 @@ pub struct DashRow {
 /// How long after a question answered elsewhere (in the browser, on a phone) is gone a key or a click can still be meant for it.
 const CLOSED: Duration = Duration::from_millis(700);
 
+/// This long or longer from one step of its loop to the next, where a quarter second is usual: this window stood still
+/// (suspended, hung, or the computer slept). What it shows is from before, and another question can stand there by now, in the
+/// same words. A slow computer is slow at each step, and adds up to more without that.
+const PAUSE: Duration = Duration::from_secs(1);
+/// A step as long as this always counts. A shorter one doesn't within `AGAIN` of the last that did: over a slow line each drawing
+/// can take a second, and nothing could ever be answered.
+const HUNG: Duration = Duration::from_secs(4);
+const AGAIN: Duration = Duration::from_secs(10);
+/// How long after that its keys can still be meant for the old one, and a new look at the screen may be on its way.
+const AWAKE: Duration = Duration::from_millis(1500);
+pub(crate) const STOOD: &str = "This window stood still for a while. Look, then choose again.";
+
 fn inbox_key(machine: &str, path: &str, pane: &str) -> String {
     format!("{machine}:{path}#{pane}")
 }
@@ -718,6 +730,8 @@ struct Question {
     given: bool,
     /// something was chosen, and then the question changed: nothing goes till something is chosen in this one
     stale: bool,
+    /// it was this window that stood still: the question needn't have changed
+    stood: bool,
     /// an answer to the question before is still on its way: refused, it leaves this one stale
     pending: bool,
     /// its answer came back: a key may have gone all the same, and be read late. None goes till something is chosen, or written, anew
@@ -993,6 +1007,10 @@ struct App {
     address: Option<browser::Address>,
     /// when the question in front went by another's answer
     closed: Option<Instant>,
+    /// when this window went on after it had stood still (`PAUSE`)
+    stood: Option<Instant>,
+    /// its loop's last step (`clocks`)
+    step: (Instant, SystemTime),
     /// when it went, by whoever's answer
     gone: Option<Instant>,
     /// a number was dropped as it came too soon: the Enter behind it is no choice
@@ -1204,6 +1222,8 @@ impl App {
             browser_jobs: Default::default(),
             address: None,
             closed: None,
+            stood: None,
+            step: clocks(),
             gone: None,
             early: false,
             marks: Default::default(),
@@ -1777,6 +1797,7 @@ impl App {
 
     /// A question's option taken for a worktree's agent: here by its pane, on a machine over ssh.
     fn answer_row(&mut self, target: &str, n: u64) -> Result<(), String> {
+        if self.stood_still() { return Err(STOOD.into()); }
         let d = self.details.get(target).ok_or("nothing asks there")?;
         let a = d.asks.as_ref().ok_or("nothing asks there")?;
         let row = self.dash_rows().into_iter().find(|r| r.key == target).ok_or("it is gone")?;
@@ -3328,8 +3349,31 @@ impl App {
         asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
     }
 
+    /// At each step of the loop, and before each key. A choice made before it stood still is made anew; words of yours stay.
+    fn goes_on(&mut self) {
+        let (at, clock) = std::mem::replace(&mut self.step, clocks());
+        // (a clock set back says nothing)
+        let still = at.elapsed().max(clock.elapsed().unwrap_or_default());
+        if still < PAUSE || still < HUNG && self.stood.is_some_and(|t| t.elapsed() < AGAIN) { return; }
+        self.stood = Some(Instant::now());
+        self.inbox_pick = None;
+        if self.question.pick.is_some() || self.question.ticks.is_some() { self.choose_anew(); }
+    }
+
+    fn choose_anew(&mut self) {
+        (self.question.pick, self.question.ticks, self.question.stale, self.question.stood) = (None, None, true, true);
+        self.question.error = Some(STOOD.into());
+    }
+
+    /// Whether it stood still till just now: then no answer goes.
+    pub(crate) fn stood_still(&self) -> bool { self.stood.is_some_and(|t| t.elapsed() < AWAKE) }
+
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
+        if self.stood_still() {
+            self.answer_words = None;
+            return self.choose_anew();
+        }
         if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
@@ -3408,7 +3452,7 @@ impl App {
         }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
-            return self.question.error = Some(CHOOSE_AGAIN.into());
+            return self.question.error = Some(if self.question.stood { STOOD } else { CHOOSE_AGAIN }.into());
         }
         if self.question.met && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_ONE.into());
@@ -5048,6 +5092,7 @@ impl App {
 
     /// An option of the question a sub asks (`asked`, its key), sent to the sub itself as `mallee sub answer` does.
     fn answer_sub(&mut self, pane: &str, asked: u64, n: u64) {
+        if self.stood_still() { return self.session.note = STOOD.into(); }
         let now = self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(p, t)| Some((p, t?.question?)));
         self.sub_changed.insert(pane.into(), asked);
         let Some((p, question)) = now.filter(|(_, q)| q.key() == asked) else {
@@ -8403,6 +8448,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let in_tmux = std::env::var_os("TMUX").is_some(); // tmux would take the title for its window's name
     let in_herdr = mux::through_hc();
     let mut looks = mallee::attention::looks();
+    app.step = clocks();
     while !app.quit {
         app.gives_way();
         app.pace();
@@ -8450,7 +8496,10 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
             app.session.dirty = true;
         }
+        // (also where the last round ended before its keys)
+        app.goes_on();
         app.drain();
+        app.goes_on();
         app.page_tick();
         if pages::factory::turn(app) { app.session.dirty = true; }
         if app.picking {
@@ -8620,6 +8669,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             let size = terminal.size().map_err(|e| e.to_string())?;
             terminal.resize(size.into()).map_err(|e| e.to_string())?;
         }
+        app.goes_on();
         if due { terminal.draw(|f| {
             if let Some(t) = &mut app.tabs.typing { t.cursor = None; }
             view::draw(app, f);
@@ -8648,6 +8698,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
             }
         }).map_err(|e| e.to_string())?; }
+        app.goes_on();
         if let Some(text) = copy && let Some(sel) = &mut app.selection {
             if !text.is_empty() {
                 app.session.note = match nav::copy(&text) {
@@ -8745,6 +8796,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         while waiting && taken < 256 && app.switch_to.is_none() && app.pending_projects.is_none() && app.foreground.is_none() {
             taken += 1;
             let mut ev = event::read().map_err(|e| e.to_string())?;
+            app.goes_on();
             if let Term::Paste(text) = &mut ev && text.contains('\r') {
                 *text = text.replace("\r\n", "\n").replace('\r', "\n");
             }
@@ -8876,6 +8928,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     Ok(())
 }
 
+
+/// Now, by the clock that stops while the computer sleeps, and by the one that doesn't.
+fn clocks() -> (Instant, SystemTime) { (Instant::now(), SystemTime::now()) }
 
 /// Whether a sent draft has its turn among these. One with no time is it only where it is known to have come `since`:
 /// with a higher number than that. Else it can't be known, and you choose.

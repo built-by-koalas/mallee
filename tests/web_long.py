@@ -816,6 +816,15 @@ def begun_there(browser: Browser, m: Mallee, agent: str, where: str, begun: str 
             assert len(of_agent(m, agent)) == 1, of_agent(m, agent)
             print("      refused in its named row by the sentence; in the row New thread both arrived", flush=True)
             return
+        if begun == "terminal" and where == "browser" and agent == "pi" and must_refuse(m, agent) and not rests:
+            # (known, accepted for 0.4.5: while such a pi works the browser's message is refused; "Try again" goes once its turn is over)
+            assert "Not sent." in shows() and shows().count(words) == 1, f"neither told nor refused: {shows()[-330:]}"
+            assert got(m, agent) == {first: ["Paint the gate"]}, got(m, agent)
+            (m.home / "go").touch()
+            w.until("its turn never ended", lambda: "Done with it." in shows())
+            w.wait(1)
+            w.page.get_by_role("button", name="Try again").click()
+            print("      refused while it works; sent again after its turn", flush=True)
         (m.home / "go").touch()
         try: both_arrive(m, agent, {first: ["Paint the gate", words]})
         except AssertionError as e: raise AssertionError(f"{e}; {where} says: {shows()[-330:]}; starts {of_agent(m, agent)}") from None
@@ -885,6 +894,18 @@ def resumed_beside(browser: Browser, m: Mallee, agent: str, where: str, silent: 
         other = of_agent(m, agent)[1][0]
         t = writes_in(m, w, where, "Water the beds, quick", "And the lawn, quick")
         w.wait(8)
+        if silent and agent == "opencode":
+            # (on purpose: it doesn't say what it shows, so it may be this very thread. Once it says that it is on its start page, as
+            # mallee's plugin does in opencode 2's window, the thread goes on)
+            refused(" ".join((w.page.get_by_role("main").inner_text() if t is None else t.tmux("capture-pane", "-pt", t.target)).split()))
+            assert len(of_agent(m, agent)) == 2 and got(m, agent)[other] == [], f"refused, but {of_agent(m, agent)} got {got(m, agent)}"
+            mux(m.home, "set-option", "-p", "-t", other, "@mallee_start", str(mux(m.home, "display", "-pt", other, "#{pane_pid}")).strip())
+            if t is None: w.page.get_by_role("button", name="Try again").click()
+            else:
+                t.keys("C-c")   # (refused as it was opened: there was no box, and this closes mallee's window)
+                w.wait(2)
+                t = writes_in(m, w, where, "Water the beds, quick", "And the lawn, quick")
+            w.wait(8)
         said = " ".join((w.page.get_by_role("main").inner_text() if t is None else right_of(t)).split())
         print(f"      starts {of_agent(m, agent)}, told {got(m, agent)}; {where}: {said[:330]!r}", flush=True)
         assert got(m, agent)[other] == ([] if silent else ["Paint the gate"]), "the other agent got what was not for it"
