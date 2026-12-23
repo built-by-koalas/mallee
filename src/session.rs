@@ -2975,6 +2975,8 @@ impl Session {
         let at = used.iter().position(|m| *m == self.model).map_or(0, |i| (i + 1) % used.len());
         let next = used[at].clone();
         self.switch_model(&next, None);
+        // refused: its note says why
+        if self.model != next { return; }
         let after = &used[(at + 1) % used.len()];
         self.note = format!("F2  {} is on {next}   F2 again: {after}", self.agent);
     }
@@ -3148,6 +3150,9 @@ impl Session {
                 });
             }
             None => {
+                // (its own one is closed below, and a turn, or one that waits for an answer, would be lost with it)
+                if self.working() { return self.note = format!("{} is at work: esc stops it, then switch its model", self.agent); }
+                if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
                 if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
@@ -4139,6 +4144,24 @@ mod tests {
         let _ = s.reply_plan(crate::plan::Reply::Start);
         s.take(Msg::SendFailed(0, "offline".into()));
         assert!(!s.plan_next, "the Start failed, not that message");
+    }
+
+    #[test]
+    fn an_agent_that_starts_again_for_a_model_is_not_cut_off_at_work() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "agy".into(), Arc::default(), tx, rx);
+        s.model = "one".into();
+        s.recent = vec![("agy".into(), "one".into()), ("agy".into(), "two".into())];
+        s.busy = true;
+        s.switch_model("two", None);
+        assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: esc stops it, then switch its model", "one", true));
+        s.note.clear();
+        s.next_model();
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("agy is at work: esc stops it, then switch its model", "one"));
+        s.busy = false;
+        s.state.asks = Some(types::Asks::default());
+        s.switch_model("two", None);
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("Answer the question first, then switch the model", "one"));
     }
 
     #[test]
