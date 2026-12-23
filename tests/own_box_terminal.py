@@ -17,9 +17,15 @@ from switch_terminal import RESTARTED, SWITCHED, TYPED, all_told, changed, feet,
 
 # Forms of the box, each a file in the home. pi from 0.85.0 on has its spinner in the upper edge (custom-editor.ts, renderTopBorder): two
 # dashes, the spinner, "Working", and dashes up to the width of the lower one. codex (0.180.0, chat_composer.rs) fills its box with a colour
-# and draws no edges where it knows the terminal's own ("filled"): a bold sign, and with nothing in it a dim hint. "strange": edges that mallee has never seen, as after an update.
-FORMS = {**{agent: (agent, ()) for agent in RESTARTED + TYPED}, "pi_edge": ("pi", ("edge",)), "pi_edge_80": ("pi", ("edge", "narrow")), "codex_filled": ("codex", ("filled",)), "codex_filled_hooked": ("codex", ("filled", "hooked")),
-         **{f"strange_{agent}": (agent, ("strange",)) for agent in RESTARTED + TYPED}, "strange_codex_hooked": ("codex", ("hooked", "strange"))}
+# and draws no edges where it knows the terminal's own ("filled"): a bold sign, and with nothing in it a dim hint. At effort "ultra" the sign
+# is another, with edges and without. A long draft can be scrolled up to an empty row of it, with a dim arrow at that row's edge ("scrolled").
+# "strange": edges that mallee has never seen, as after an update.
+FORMS = {**{agent: (agent, ()) for agent in RESTARTED + TYPED}, "pi_edge": ("pi", ("edge",)), "pi_edge_80": ("pi", ("edge", "narrow")), "pi_hooked": ("pi", ("hooked",)), "pi_edge_hooked": ("pi", ("edge", "hooked")),
+         "codex_filled": ("codex", ("filled",)), "codex_filled_hooked": ("codex", ("filled", "hooked")),
+         "codex_ultra": ("codex", ("ultra", "hooked")), "codex_ultra_filled": ("codex", ("ultra", "filled", "hooked")),
+         "codex_scrolled": ("codex", ("scrolled", "filled", "hooked")), "codex_ultra_scrolled": ("codex", ("scrolled", "ultra", "filled", "hooked")),
+         **{f"strange_{agent}": (agent, ("strange",)) for agent in RESTARTED + TYPED}, "strange_codex_hooked": ("codex", ("hooked", "strange")),
+         "strange_pi_hooked": ("pi", ("hooked", "strange"))}
 BOXES = changed(SWITCHED,
     ('rule, shown, box, queue, now, until, n, last = "─" * 100,', 'rule, shown, box, queue, now, until, n, last = "─" * (80 if (home / "narrow").exists() else 100),'),
     ('    works = bool(now)\n', '''    works = bool(now)
@@ -27,10 +33,16 @@ BOXES = changed(SWITCHED,
     edge = "── " + turn + " Working " + "─" * (len(rule) - 13) if works and not over else rule
 '''),
     ('"pi": ([turn + " Working...", ""] * works, [rule, box,', '"pi": ([turn + " Working...", ""] * over, [edge, box,'),
-    ('    title = {"claude": (turn if', '''    if (home / "filled").exists():
-        fill = lambda words, long: "\\033[48;5;236m" + words + " " * (len(rule) - long) + "\\033[0m"
-        first = fill("\\033[1m›\\033[0m\\033[48;5;236m " + (wide[0] if box else "\\033[2mAsk Codex to do anything\\033[0m\\033[48;5;236m"), 2 + len(wide[0] if box else "Ask Codex to do anything"))
-        rows = (rows[0], [fill("", 0), first, *(fill("  " + row, 2 + len(row)) for row in wide[1:]), fill("", 0), "  ? for shortcuts"])
+    ('    title = {"claude": (turn if', '''    filled, ultra, scrolled = ((home / name).exists() for name in ("filled", "ultra", "scrolled"))
+    if filled or ultra:
+        colour = "\\033[48;5;236m" * filled
+        fill = lambda words, long: colour + words + " " * (len(rule) - long) * filled + "\\033[0m" * filled
+        typed_rows = wide if box else ["\\033[2mAsk Codex to do anything\\033[0m" + colour]
+        if box and scrolled: typed_rows = [" " * 95 + "\\033[2m↑\\033[0m" + colour, *wide]
+        length = lambda row: len(re.sub("\\033[^m]*m", "", row))
+        first = fill("\\033[1m" + ("»" if ultra else "›") + "\\033[0m" + colour + " " + typed_rows[0], 2 + length(typed_rows[0]))
+        side = fill("", 0) if filled else rule
+        rows = (rows[0], [side, first, *(fill("  " + row, 2 + len(row)) for row in typed_rows[1:]), side, "  ? for shortcuts"])
     if (home / "strange").exists(): rows = (rows[0], [row.translate(str.maketrans("─━┃│╭╮╰╯╹▀", "╌╌╎╎┌┐└┘╵╌")) for row in rows[1]])
     title = {"claude": (turn if'''))
 
@@ -54,11 +66,17 @@ def from_page(w: Window, words: str) -> None:
     w.box.press("Enter")
 
 
-def why_not(form: str, page: bool) -> str:
+def unread_by_page(form: str) -> bool:
+    """codex's box in a form that mallee knows for empty by its hint alone: only the terminal's own words go there."""
+    return bool({"filled", "ultra"} & {*FORMS[form][1]})
+
+
+def why_not(form: str, page: bool, works: bool = False) -> str:
     """What mallee says of a draft, and of a box it can't read (codex's filled one, once its hint is gone, is such a one)."""
-    # (without hooks mallee can't even tell whose conversation a codex shows in such a box: the page is told that first)
-    if form in ("codex_filled", "strange_codex") and page: return "Mallee can't tell"
-    if form.startswith("strange") or "filled" in form: return f"{FORMS[form][0]}'s message box can't be read"
+    # (without hooks mallee can't even tell whose conversation a codex shows in such a box, or a pi at work: the page is told that first)
+    agent, files = FORMS[form]
+    if page and "hooked" not in files and (form in ("codex_filled", "strange_codex") or agent == "pi" and works): return "Mallee can't tell"
+    if form.startswith("strange") or unread_by_page(form): return f"{agent}'s message box can't be read"
     return "Finish or clear the draft in Terminal before sending." if page else "Unsent text in Terminal"
 
 
@@ -91,7 +109,7 @@ def goes(browser: Browser, m: Mallee, form: str) -> None:
         told_just(m, agent, t, said)
         time.sleep(3)
         said.append("Water the beds")   # (this one works on)
-        if "filled" in form:
+        if unread_by_page(form):
             from_page(w, "Mow the lawn")
             time.sleep(6)
             assert why_not(form, True) in said_in_page(w) and "Mow the lawn" in said_in_page(w), f"the page doesn't say why, or the words are gone:\n{said_in_page(w)}"
@@ -150,7 +168,8 @@ def draft(browser: Browser, m: Mallee, form: str, works: bool, how: str) -> None
         shown = said_in_page(w) if w else " ".join([*said, whole(t)])
         print("      it says:", [line for line in shown.splitlines() if "Terminal" in line][-3:] if how == "page" else said[-2:], flush=True)
         assert "Mow the lawn" in shown, f"what was not sent is gone:\n{shown}"
-        assert why_not(form, how == "page") in shown, f"not said why it wasn't sent, {why_not(form, how == 'page')!r}: {said[-3:]}\n{shown}"
+        why = why_not(form, how == "page", works)
+        assert why in shown, f"not said why it wasn't sent, {why!r}: {said[-3:]}\n{shown}"
         # finished by hand, they are theirs alone
         mux(m.home, "send-keys", "-t", pane, "-l", "ence, quick")
         mux(m.home, "send-keys", "-t", pane, "Enter")
@@ -170,7 +189,7 @@ def drafted(works: bool, how: str) -> Callable[[Browser, Mallee, str], None]: re
 
 if __name__ == "__main__":
     ends_cleanly()
-    known = tuple(form for form in FORMS if not form.startswith("strange"))
+    known = tuple(form for form in FORMS if not form.startswith("strange") and "scrolled" not in form)   # (empty, a scrolled one is as the others)
     scenes = each(goes, "goes", known) | each(quiet, "quiet", known)
     scenes |= each(unread, "unread", tuple(form for form in FORMS if form.startswith("strange")))
     for works, how in ((False, "sent"), (False, "page"), (True, "sent"), (True, "page"), (True, "queued")):
