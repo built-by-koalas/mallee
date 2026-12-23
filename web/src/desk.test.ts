@@ -1815,3 +1815,25 @@ test("a late answer doesn't take the thread back from another window", async (t)
   await pass(1000);
   assert.equal(mallee.of("kept").length, n);
 });
+
+test("one that was to wait never got there, and another window put its words into the box: they stand there once", async (t) => {
+  for (const [theirs, typed, box] of [
+    ["Mine\n\nTheirs", "", ["Mine", "Theirs"]],
+    ["Theirs\n\nMine", "More", ["Mine", "More", "Theirs"]],
+    ["Mine", "Mine", ["Mine", "Mine"]], // the person wrote the same once more
+  ] as const) {
+    const { desk, mallee, pass } = await setup(t);
+    desk.type("a", "Mine");
+    await pass(600);
+    const told = later();
+    mallee.told["queue"] = told.answer;
+    void desk.wait(open({ busy: true, target }));
+    await pass(20);
+    if (typed !== "") desk.type("a", typed);
+    mallee.draft = theirs;
+    told.give({ error: "Lost.", code: "maybe" });
+    await pass(3000);
+    assert.deepEqual([desk.box("a").text.split("\n\n").sort(), mallee.draft.split("\n\n").sort()], [box, box]);
+    t.mock.timers.reset();
+  }
+});

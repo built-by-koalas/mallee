@@ -382,7 +382,10 @@ export class Desk {
       this.prior = prior;
       this.set(thread, { saved: draft, asked: [], stale: false, lost: told.result.lost, ...this.joined(thread, box, lost, named, given, queue, before !== undefined && told.result.lost !== box.lost) });
     }
-    if (back.length > 0) this.set(thread, { text: words(...back, this.kept(thread).text) });
+    // (another window put them back: they have come with its draft)
+    const now = this.kept(thread).text;
+    const missing = back.filter((b) => has(box.text, b) || !has(now, b));
+    if (missing.length > 0) this.set(thread, { text: words(...missing, now) });
     this.forget(former.filter((n) => !doubt.includes(n)).map((n) => n.key));
     // (a start that nobody knows of can have begun: then it is in no draft, and mallee has no more word of it here)
     const its = this.kept(thread);
