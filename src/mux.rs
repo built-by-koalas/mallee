@@ -835,10 +835,16 @@ pub(crate) fn next_mode(pane: &str, agent: &str) -> Result<Option<String>, Strin
     let was = Some(mode_said(agent, &capture(pane)).ok_or(NO_MODE)?);
     keys(pane, &["BTab"])?;
     let now = moved(&was, mode, || std::thread::sleep(std::time::Duration::from_millis(100)));
-    if now.as_deref() != Some("manual") { return Ok(now); }
-    // (a screen half drawn shows no mode's name either)
+    Ok(if now.as_deref() == Some("manual") { mode_there(pane, agent) } else { now })
+}
+
+/// The mode an agent is in, looked at twice where that is claude's normal one: a screen half drawn shows no mode's name either.
+pub(crate) fn mode_there(pane: &str, agent: &str) -> Option<String> {
+    let mode = || mode_now(agent, &capture(pane));
+    let now = mode();
+    if now.as_deref() != Some("manual") { return now; }
     std::thread::sleep(std::time::Duration::from_millis(300));
-    Ok(mode())
+    mode()
 }
 
 pub(crate) const NO_MODE: &str = "The agent asks something, or its screen shows no mode. No key was pressed.";
@@ -848,7 +854,7 @@ pub(crate) fn mode_now(agent: &str, screen: &str) -> Option<String> {
     crate::live::mode(agent, screen).or_else(|| {
         if agent != "claude" { return None; }
         let foot: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).rev().take(4).collect();
-        let named = [("⏵⏵ bypass permissions on", "bypass permissions"), ("⏵⏵ don't ask on", "don't ask")].into_iter()
+        let named = [("bypass permissions on", "bypass permissions"), ("don't ask on", "don't ask")].into_iter()
             .find(|(says, _)| foot.iter().any(|l| l.contains(says))).map(|(_, mode)| mode);
         named.or_else(|| tmux::claude_normal(screen).then_some("manual")).map(String::from)
     })
@@ -868,6 +874,7 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
     let asks = format!("{rule}\n Edit file\n\n   till.ts\n\n Do you want to make this edit to till.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No\n\n Esc to cancel\n");
     assert_eq!(mode_said("claude", &rests("-- INSERT -- ⏵⏵ bypass permissions on (shift+tab to cycle)")).as_deref(), Some("bypass permissions"));
     assert_eq!(mode_said("claude", &rests("⏵⏵ don't ask on (shift+tab to cycle)")).as_deref(), Some("don't ask"));
+    assert_eq!(mode_said("claude", &rests("‼ bypass permissions on")).as_deref(), Some("bypass permissions"), "another sign");
     // its normal mode, by the feet it was seen with and by the person's own status lines
     for foot in ["? for shortcuts", "-- INSERT --", "-- INSERT -- ? for shortcuts", "esc to interrupt", "⏸ manual mode on", "-- INSERT -- ⏸ manual mode on",
         "", "garden main", "❯ garden main", "plan: 3 left? · opus", "garden main · 12%\n  plan? 2 of 5", "garden main\n  -- INSERT --"] {
@@ -887,7 +894,7 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
     let whole = rests("garden main");
     // a box half drawn, a list or a question's keys under it, a mode cut off or not known
     for screen in [whole.replacen(&format!("{rule}\n"), "", 1), whole.replace(&format!("{rule}\n  garden"), "  garden"), whole.replace("❯ \n", "\n"),
-        rests("Go on?\n  ❯ Yes\n    No"), rests("1. Yes\n  2. No"), rests("Go on? · Esc to cancel"), rests("garden main\n  ⏵⏵ au"), rests("⏵⏵ some new mode on")] {
+        rests("Go on?\n  ❯ Yes\n    No"), rests("1. Yes\n  2. No"), rests("Go on? · Esc to cancel"), rests("garden main\n  ⏵⏵ au"), rests("⏵⏵ some new mode on"), rests("Press Ctrl-C again to exit")] {
         assert_eq!(mode_said("claude", &screen), None, "{screen}");
     }
     // offered over a whole box: claude's notice, and something new. Its own row, cut off, is no offer
