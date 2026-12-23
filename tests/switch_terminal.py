@@ -202,12 +202,20 @@ def waits(t: Terminal, agent: str) -> bool:
     return re.search(rf"switches to {shops(agent)[0]}\b.{{0,20}} when {agent} is done", " ".join(whole(t).split())) is not None
 
 
-def in_panel(t: Terminal, model: str) -> None:
-    """By the panel: Ctrl-P, the model's name, and Enter once the line there says that the agent goes on with it."""
+def offered(screen: str, agent: str, model: str) -> bool:
+    """The panel's row in hand names this agent and the whole model. Its last line, which may be cut before "Enter switch", says "with" the
+    same one, or a beginning of its name: never another."""
+    row = rf"\u203a \S+ {agent} (?:.* )?{re.escape(model)}(?!\S)"
+    said = re.findall(r"\bwith (\S+).* Enter switch", screen)
+    return re.search(row, screen) is not None and len(said) == 1 and (said[0] == f"{model}." or model.startswith(said[0]))
+
+
+def in_panel(t: Terminal, agent: str, model: str) -> None:
+    """By the panel: Ctrl-P, the model's name, and Enter once it is in hand there and the last line says that the agent goes on with it."""
     t.keys("C-p")
     web_beside.until(lambda: "Esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
     t.keys("-l", model)
-    web_beside.until(lambda: f"with {model}" in " ".join(whole(t).split()), lambda: f"{model} isn't offered:\n{whole(t)}")
+    web_beside.until(lambda: offered(whole(t), agent, model), lambda: f"{model} isn't offered:\n{whole(t)}")
     t.keys("Enter")
 
 
@@ -260,7 +268,7 @@ def at_work(browser: Browser, m: Mallee, agent: str) -> None:
         pane = switches(m, agent, t, two)
         if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost with {two}: {launched(m)[-1]}\n{screen(m, pane)}"
         writes(t, "Mow the lawn")
-        pane = switches(m, agent, t, one, in_panel)
+        pane = switches(m, agent, t, one, lambda t, model: in_panel(t, agent, model))
         if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost by the panel: {launched(m)[-1]}"
         assert boxed(t) == "Mow the lawn", f"the switch took the words: {boxed(t)!r}\n{whole(t)}"
         t.keys("Enter")
@@ -477,7 +485,7 @@ def marked(browser: Browser, m: Mallee, by_page: bool) -> None:
             w.thread("Paint the gate").click()
             w.until("the thread never opened", lambda: "Done with it." in w.page.locator("body").inner_text())
             time.sleep(1)
-        chooses = (lambda model: in_page(w, model)) if w else (lambda model: in_panel(t, model))
+        chooses = (lambda model: in_page(w, model)) if w else (lambda model: in_panel(t, "claude", model))
         if w:
             # (KNOWN in 0.4.8, as in 0.4.6: page and phone take that row for a menu's choice. Nothing is typed, and the words are kept. Once a
             # message goes there, this is red: then demand that it arrives once, as from the window)
