@@ -2180,6 +2180,12 @@ while True:
             // claude is picked there to take over, and nothing is said yet
             window.hand("claude", Some("sonnet"), None);
             window.watch(false);
+            // and a window of the browser has it open
+            let mut tab = shows(&old);
+            tab.sessions = true;
+            let conv = Conversation { agent: "opencode", id: "ses_1".into(), cwd: here.clone(), file: std::path::Path::new(&here).join("ses_1"), ..Default::default() };
+            crate::open::sample_in(&mut tab, all_panes().into_iter().find(|p| p.id == old).unwrap(), crate::session::head(conv, &[]));
+            tab.watch(false);
             // stopped, and two mallees see in the same moment that it rests
             crate::acts::hold(&old);
             std::thread::scope(|s| for _ in 0..2 { s.spawn(|| switching::carry_with(&old, find).unwrap()); });
@@ -2198,6 +2204,15 @@ while True:
             }
             let names = [window.target().agent, window.agent.clone(), window.model.clone(), window.hand_next.as_ref().map(|h| h.was.1.clone()).unwrap_or_default()];
             let window = (window.pane() == new[0], ended, window.queue.len());
+            let mut lost = false;
+            for _ in 0..100 {
+                if tab.pane() == new[0] { break; }
+                if let Ok(msg) = tab.rx.recv_timeout(std::time::Duration::from_millis(200)) { lost |= matches!(msg, crate::session::Msg::Ended(..)); tab.take(msg); }
+                lost |= crate::serve::state(&tab)["target"].is_null();
+            }
+            let new_one = (new[0].clone(), pid(&new[0]).unwrap());
+            let state = crate::serve::state(&tab);
+            let tab = (lost, state["target"]["pane"].clone(), state["target"]["pid"].clone(), state["model"].clone());
             // another mallee keeps it in hand: heard as an end is, so that words on their way are settled, and said as it is
             tag(&new[0], "follower", &std::os::unix::process::parent_id().to_string());
             let mut late = shows(&old);
@@ -2330,6 +2345,7 @@ while True:
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
             assert_eq!(window, (true, false, 1));
             assert_eq!(queued, [true, true, false, false, false]);
+            assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
             assert_eq!(names, ["opencode", "claude", "sonnet", "two"]);
             assert_eq!(late, (true, String::new(), "It goes on in another window of mallee.".to_string()));
             assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));

@@ -339,6 +339,26 @@ fn attach(s: &mut Session, lease: std::fs::File, p: mux::Pane, t: &Thread) {
     if known { s.found(head(t)); }
 }
 
+/// The open thread's agent was started again in this pane, on the same conversation: the thread is open there now, with the
+/// new target in the same line as the new model. False: somebody has it this moment.
+pub(crate) fn goes_along(s: &mut Session, new: &str) -> bool {
+    let Some(t) = s.opened.as_ref().map(|o| o.t.clone()) else { return false };
+    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == new && p.agent == s.agent && p.alive != Some(false)) else { return false };
+    let Ok(lease) = lease(&p) else { return false };
+    if let Some(o) = &mut s.opened { o.t.pane = Some(p.clone()); }
+    attach(s, lease, p, &t);
+    true
+}
+
+/// A thread open in a session whose agent runs in this pane.
+#[cfg(test)]
+pub(crate) fn sample_in(s: &mut Session, p: mux::Pane, head: types::ConversationHead) {
+    let row = Row { thread: format!("{}:{}", head.agent, head.id), live: true, ..Default::default() };
+    let t = Thread { row, head, pane: Some(p.clone()), ..Default::default() };
+    s.opened = Some(Box::new(Opened { asked: t.row.thread.clone(), helpers: vec![], jobs: None, t: t.clone(), starting: None, review: Default::default() }));
+    attach(s, lease(&p).unwrap(), p, &t);
+}
+
 fn head(t: &Thread) -> types::ConversationHead {
     types::ConversationHead { id: t.head.conv.id.clone(), ..t.head.clone() }
 }
@@ -466,6 +486,8 @@ impl Home {
                 Ok(json!({"through": through}))
             }));
         }
+        // its target is the old agent's until the new one is there: neither of them gets it
+        if method == "say" && s.cut.is_none() && s.switch.as_ref().is_some_and(|w| w.at == crate::switching::At::Going) { return Some(Err(Refusal::Busy(crate::switching::GOING.into()))); }
         if p["target"].is_null() {
             if method != "say" || !s.home() { return Some(Err(Refusal::Gone)); }
             // whatever refuses here comes before its agent starts: nothing was typed, and the code says so

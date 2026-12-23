@@ -1029,6 +1029,11 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
     });
     for tick in 0u64.. {
         let t = target.lock().unwrap().clone();
+        // (one opened on a phone or in the browser goes along too; a koala selected there by its pane doesn't)
+        let over = |last| match crate::switching::follows(&t.pane, t.address()).filter(|_| t.observing.is_none() || t.opened.is_some()) {
+            Some(new) => Msg::Replaced(t.epoch, new),
+            None => Msg::Ended(t.epoch, last),
+        };
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
         } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
@@ -1036,14 +1041,11 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
             && (mux::pid(&t.pane).map_or(!mux::there(&t.pane), |now| now != *pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
             // (its label goes along, or the one it left would still be joined there)
             if mux::pid(&t.pane) == Some(*pid) { label_watched(&t.pane, &t.agent, *pid); }
-            let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
+            let _ = tx.send(over("The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
             let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string();
-            let _ = tx.send(match crate::switching::follows(&t.pane, &t.conversation).filter(|_| t.observing.is_none()) {
-                Some(new) => Msg::Replaced(t.epoch, new),
-                None => Msg::Ended(t.epoch, last),
-            });
+            let _ = tx.send(over(last));
         } else if !t.pane.is_empty() {
             // (tmux not answering is no news)
             if let Ok(now) = crate::switching::read(&t.pane) {
@@ -3431,22 +3433,25 @@ impl Session {
     /// Started again by another mallee, or a waiting switch: the same conversation in another pane. What waits here goes on
     /// waiting, for that one.
     pub(crate) fn goes_on_in(&mut self, new: String) {
-        if !mux::claim(&new, None).unwrap_or(false) {
+        let watches = self.opened.is_some();
+        // (the old one, where a person kept that, is on what it was on)
+        let on = crate::switching::read(&new).ok().flatten().map(|s| if s.at == crate::switching::At::Done { (s.model, s.effort) } else { s.was });
+        if !(if watches { crate::open::goes_along(self, &new) } else { mux::claim(&new, None).unwrap_or(false) }) {
             // (whoever started it lets go of it in a moment)
             if self.replaced.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(10) { return self.note = format!("Switching {}", self.runs()); }
             // (by the channel: who has words on their way there settles them as it hears this)
             let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into()));
             return;
         }
-        let conv = self.conv.clone();
-        // (the old one, where a person kept that, is on what it was on)
-        let on = crate::switching::read(&new).ok().flatten().map(|s| if s.at == crate::switching::At::Done { (s.model, s.effort) } else { s.was });
-        // another agent may be picked to take over: the one followed there is still the one that runs
-        let runs = self.runs().to_string();
-        let picked = std::mem::replace(&mut self.agent, runs);
-        self.retarget(new);
-        self.agent = picked;
-        if let Some(c) = conv { self.found(head(c, &[])); }
+        if !watches {
+            let conv = self.conv.clone();
+            // another agent may be picked to take over: the one followed there is still the one that runs
+            let runs = self.runs().to_string();
+            let picked = std::mem::replace(&mut self.agent, runs);
+            self.retarget(new);
+            self.agent = picked;
+            if let Some(c) = conv { self.found(head(c, &[])); }
+        }
         self.note.clear();
         match on {
             Some((model, _)) if model.is_empty() => {
