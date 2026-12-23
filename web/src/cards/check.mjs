@@ -584,6 +584,19 @@ Object.assign(rules, {
     await send(p).click({ force: true });
     assert.equal((await answers(p)).length, 1);
   },
+  async "that it isn't taken yet is said only while the question stands, then who answered, where that is known"() {
+    for (const [name, says] of [["Too late after the terminal", "This was answered in the terminal."], ["Too late after someone", "Nobody knows whether your answer arrived, but the question is closed now."]]) {
+      const p = await open(name);
+      await p.waitForTimeout(STILL);
+      await option(p, "Both").click();
+      await send(p).click();
+      await p.locator(".q-noted", { hasText: "Finish it in its own terminal if this stays." }).waitFor();
+      await p.locator(".q-over").waitFor();
+      assert.equal(await p.locator(".q-over p").innerText(), says);
+      assert.equal(await p.locator(".q, .q-noted").count(), 0);
+      assert.equal(await p.getByText("Finish it in its own terminal").count(), 0);
+    }
+  },
   async "the next question doesn't take the focus of someone who left the card"() {
     const p = await open("A question that changes");
     await p.waitForTimeout(STILL);

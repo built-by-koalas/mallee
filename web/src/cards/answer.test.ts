@@ -228,6 +228,10 @@ test("where it was answered is said only of this question, and never of an answe
   assert.equal(answeredAt(fresh(drawn), terminal), undefined);
   const lost = settles(flies(pick(fresh(q), q, 1), "k"), "k", { error: "", code: "maybe" }, "");
   assert.equal(lost && answeredAt(lost, { answered: { request: "r1", where: "elsewhere" } }), undefined, "it can be the one from here");
+  // (only the window in the terminal says so of itself)
+  assert.equal(lost && answeredAt(lost, terminal), "terminal");
+  const given = settles(flies(pick(fresh(q), q, 1), "k"), "k", { result: true }, "Long");
+  assert.equal(given && answeredAt(given, terminal), undefined);
 });
 
 test("a yes to an edit goes with its change, once all of it was opened, and another change clears it", (t) => {
@@ -333,7 +337,7 @@ test("an answer on its way finds its card under the thread's new name", () => {
   assert.equal(draft("claude:c1")?.sent, "Long");
 });
 
-test("that an earlier answer may be there already is still said once the question is gone", () => {
+test("that an earlier answer may be there already is still known once the question is gone", () => {
   const q = asks();
   const now = settles(flies(pick(fresh(q), q, 1), "k"), "k", { error: "It may have your answer already.", code: "answered" }, "");
   assert.deepEqual(now && leaves(now)?.note, { of: "answered", error: "It may have your answer already." });

@@ -49,7 +49,7 @@ export type Note =
   | { of: "failed"; error: string; sure: boolean; before?: true }
   /** Nobody knows whether it arrived. */
   | { of: "maybe"; before?: true }
-  /** Nothing was sent: an answer from before may have reached the agent. `error` says it all. */
+  /** Nothing was sent: an answer from before may have reached the agent. `error` says it all, for as long as the question stands. */
   | { of: "answered"; error: string; before?: true }
   /** It was given to the agent, which still asks. */
   | { of: "still" }
@@ -101,9 +101,9 @@ export function leaves(was: Draft): Draft | undefined {
   return was.over ? was : { ...was, over: true };
 }
 
-/** Where the question of this draft was answered, as far as mallee knows. An answer from here can be meant by `elsewhere`. */
+/** Where the question of this draft was answered, as far as mallee knows. An answer from here can be meant by `elsewhere`, never by `terminal`. */
 export const answeredAt = (d: Draft, state: Pick<OpenState, "answered">): "terminal" | "elsewhere" | undefined =>
-  d.went === undefined && d.request !== undefined && state.answered?.request === d.request ? state.answered.where : undefined;
+  d.request !== undefined && state.answered?.request === d.request && (d.went === undefined || (d.went === "maybe" && state.answered.where === "terminal")) ? state.answered.where : undefined;
 
 /** Whether someone was at it, or something is to be read of it: then the line that it closed stays until it is closed. */
 export const touched = (d: Draft): boolean => begun(d) || d.note !== undefined || d.went !== undefined;
