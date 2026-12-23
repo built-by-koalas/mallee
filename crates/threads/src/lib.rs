@@ -16,7 +16,8 @@
 pub mod turn;
 pub mod thread;
 pub mod cli;
-pub use turn::{Asking, Turn, Usage, rfc3339, seconds};
+pub mod usage;
+pub use turn::{Asking, Turn, Usage, clock, offset, rfc3339, seconds};
 
 pub mod claude;
 pub mod agy;
@@ -565,6 +566,8 @@ pub(crate) struct Ctx {
     pub renamed: bool,
     /// the model the agent says its next replies run on, where it says so per turn (codex's turn_context)
     pub model: String,
+    /// when its last turn was refused at the limit of the agent's plan
+    pub refused: Option<i64>,
     // Only a live follower needs to report revisions to turns it has already delivered.
     sent: usize,
     edits: BTreeMap<usize, Turn>,
@@ -1037,6 +1040,9 @@ impl Follower {
     pub fn title(&self) -> &str {
         &self.tail.ctx.title
     }
+
+    /// When its last turn was refused at the limit of the agent's plan, as its file says.
+    pub fn refused(&self) -> Option<i64> { self.tail.ctx.refused }
 
     /// New turns and edits to earlier ones, in their original order.
     pub fn changes(&mut self) -> Vec<Turn> {
