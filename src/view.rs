@@ -21,7 +21,19 @@ use crate::{App, Go, Hit, Overlay, grid};
 
 const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/// The terminal's blue is 2.2 to 1 on black: this one where blue is words or the spinner.
+const BLUE: Color = Color::Rgb(157, 184, 255);
+/// An agent's colour for its name and what stands with it. Blue, magenta and red as terminals have them are
+/// under 4.5 to 1 on a dark ground, so the same hues lighter; the mark keeps the terminal's own (mark_color).
 pub fn color(agent: &str) -> Color {
+    match mallee::icons::of(agent).ansi {
+        4 => BLUE,
+        5 => Color::Rgb(240, 160, 240),
+        9 => Color::Rgb(255, 156, 156),
+        n => Color::Indexed(n),
+    }
+}
+pub(super) fn mark_color(agent: &str) -> Color {
     Color::Indexed(mallee::icons::of(agent).ansi)
 }
 pub(super) fn dim() -> Style {
@@ -1632,7 +1644,7 @@ fn your_text(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'s
 /// first line (the model is the bar's to say).
 pub(crate) fn agent_mark(who: &str) -> Span<'static> {
     if let Some(mark) = crate::review::mark(who) { return mark; }
-    Span::styled(mallee::icons::of(who).mark, Style::new().fg(color(who)).bold())
+    Span::styled(mallee::icons::of(who).mark, Style::new().fg(mark_color(who)).bold())
 }
 
 /// The agent's line: its logo and name, then what is known of its agent, its machine and when it began.
@@ -2060,7 +2072,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 // a command shows itself, as claude's tool line does; the status line says what it is doing
                 let (doing, command) = running(&t.text);
                 let (doing, command) = match command { Some(c) => (format!("$ {c}"), None), None => (doing, command) };
-                let mut spans = vec![Span::styled(format!("{SPINNING} "), Style::new().fg(Color::Blue)), Span::styled(doing, grey())];
+                let mut spans = vec![Span::styled(format!("{SPINNING} "), Style::new().fg(BLUE)), Span::styled(doing, grey())];
                 if let Some(at) = crate::types::seconds(&t.at) {
                     spans.push(Span::styled(format!("{SINCE}{at}"), dim()));
                 }
@@ -2196,7 +2208,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
                 out.push(Line::from(Span::raw(format!("{MINI}{r}"))));
             }
         } else {
-            out.push(Line::styled(SPINNING, Style::new().fg(Color::Blue)));
+            out.push(Line::styled(SPINNING, Style::new().fg(BLUE)));
         }
     }
     due.extend(subs.iter().filter(|s| open(s)));
@@ -2856,7 +2868,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         match &n.finding {
             Some(q) => (vec![key("/"), Span::from(q.clone())], vec![]),
             None => {
-                let mut l = vec![Span::styled("NORMAL", Style::new().fg(Color::Blue).bold()), word(&format!("  {}/{}", n.at.min(app.shown.len().saturating_sub(1)) + 1, app.shown.len()))];
+                let mut l = vec![Span::styled("NORMAL", Style::new().fg(BLUE).bold()), word(&format!("  {}/{}", n.at.min(app.shown.len().saturating_sub(1)) + 1, app.shown.len()))];
                 if n.anchor.is_some() {
                     l.push(word(&format!("  ·  {} chosen", n.chosen().1 - n.chosen().0 + 1)));
                 }
@@ -2869,7 +2881,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             }
         }
     } else if app.vim {
-        (vec![Span::styled(vim_mode(app).unwrap_or_default(), Style::new().fg(Color::Blue).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
+        (vec![Span::styled(vim_mode(app).unwrap_or_default(), Style::new().fg(BLUE).bold()), word(&format!("  in the card  {}", app.vim_ed.pending))], vec![key("i a o"), word(" type  "), key("v V"), word(" choose  "), key("u ctrl-r"), word(" undo redo  "), key("enter"), word(" send")])
     } else if app.leader {
         (vec![key("ctrl-z"), word("  Projects & tools")], vec![])
     } else if app.overlay == Overlay::Timeline {
@@ -2893,9 +2905,9 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (said.into_iter().chain([key("enter"), word(enter), key("up down"), word(" pick   "), key("delete"), word(" takes it out   "), key("esc")]).collect(), vec![])
     } else if app.overlay == Overlay::Modes {
         let hints = if w < 38 {
-            vec![key("shift-tab"), word(" next  "), key("enter"), word(" pick  "), key("esc")]
+            vec![key("shift-tab"), word(" next  "), key("enter"), word(" choose  "), key("esc")]
         } else {
-            vec![key("shift-tab"), word(" next · "), key("enter"), word(" choose · "), key("esc"), word(" cancel")]
+            vec![key("shift-tab"), word(" next   "), key("enter"), word(" choose   "), key("esc"), word(" cancel")]
         };
         (hints, vec![])
     } else if app.overlay == Overlay::Ribbon {
@@ -4272,14 +4284,14 @@ fn mood(app: &App) -> (String, String, Color) {
             return ("ʕ•ᴥ•ʔ".into(), format!("No new output for {} · check Terminal", took(quiet as i64)), Color::Yellow);
         }
         if app.session.pending.is_some() && !app.session.state.working && app.session.hook != "busy" {
-            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.running_name()), Color::Blue);
+            return ("ʕ•ᴥ•ʔ".into(), format!("Waiting for {}{long}", app.running_name()), BLUE);
         }
         if let Some(t) = tool.filter(|t| app.session.pending.is_none() || t.n > app.session.sent_after) {
-            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), Color::Blue);
+            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", running(&t.text).0), BLUE);
         }
         let live = &app.session.state.live;
         if crate::live::TOOL_VERBS.iter().any(|v| live.doing.starts_with(v)) {
-            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", live.doing), Color::Blue);
+            return ("ʕ•ᴥ•ʔ┐".into(), format!("{}{long}", live.doing), BLUE);
         }
         if !live.writing.is_empty() && app.session.screen_moved.elapsed().as_secs() < 5 {
             return ("ʕ•ᴗ•ʔ".into(), format!("Writing reply{long}"), Color::Green);
@@ -4290,7 +4302,7 @@ fn mood(app: &App) -> (String, String, Color) {
         // the agent's own word for it where its screen says one (Synthesizing…), as it says it
         let what = if live.doing.is_empty() { "Working".to_string() } else { format!("{}…", live.doing) };
         let long = if live.detail.is_empty() { long } else { format!("{long}  ·  {}", live.detail.replace(" · ", "  ·  ")) };
-        return ("ʕ•ᴥ•ʔ".into(), format!("{what}{long}"), Color::Blue);
+        return ("ʕ•ᴥ•ʔ".into(), format!("{what}{long}"), BLUE);
     }
     if app.session.recap_writing {
         return (["ʕ•ᴥ•ʔ✎", "ʕ•ᴥ•ʔ ✎"][(ms / 500 % 2) as usize].into(), "writing the recap".into(), Color::Gray);
@@ -4449,10 +4461,10 @@ fn places_menu(app: &App, frame: &mut Frame) {
             let agent = wt.windows.iter().find(|x| x.kind == "agent").map(crate::places::Window::label).unwrap_or_default();
             let (state, sc) = match m.state(&wt.name, &mach) {
                 Some(("asks you", _)) => ("? asks you".to_string(), Color::Yellow),
-                Some(("working", _)) => (format!("{} working", spin()), Color::Blue),
+                Some(("working", _)) => (format!("{} working", spin()), BLUE),
                 Some(("done", _)) => ("✓ done".to_string(), Color::Green),
                 // (a machine away: what it did when last seen, not what it does)
-                _ if up && wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), Color::Blue),
+                _ if up && wt.windows.iter().any(|x| x.working) => (format!("{} working", spin()), BLUE),
                 _ => (String::new(), Color::DarkGray),
             };
             let mut line = vec![
@@ -5330,7 +5342,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
             row.push(Span::styled(format!(" {}", model_name(&model)), dim()));
             put(frame, x, y, w as u16, Line::from(row));
             let now = if !shown { app.keys.hint("ctrl-left", "back to it") } else if app.session.working() { "working".into() } else { "at rest".into() };
-            put(frame, x, y + 1, w as u16, Line::from(vec![bar.clone(), Span::styled(now, if shown && app.session.working() { Style::new().fg(Color::Blue) } else { dim() })]));
+            put(frame, x, y + 1, w as u16, Line::from(vec![bar.clone(), Span::styled(now, if shown && app.session.working() { Style::new().fg(BLUE) } else { dim() })]));
             y += 2;
             // its subagents, while it is the one shown: each at work or done, a click opens its thread
             let subagents: Vec<&Turn> = if shown { app.session.before.iter().chain(app.session.live.values().map(|t| &**t)).filter(|t| t.kind == "sub").collect() } else { vec![] };
@@ -5394,7 +5406,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
             put(frame, x, y, w as u16, Line::from(head));
             let inner = w.saturating_sub(4);
             let mut rows: Vec<Line> = match t.state {
-                "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(Color::Blue))],
+                "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(BLUE))],
                 // its question, in two lines at most, and how to answer it
                 "asks" => {
                     let mut q = wrap(&format!("asks: {}", crate::sub::on_one_row(&t.said)), inner);
@@ -5611,7 +5623,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                         body.push(Line::from(cut(&said, inner)));
                     }
                     if let Some(doing) = d.map(|d| d.doing.clone()).filter(|s| !s.is_empty()) {
-                        body.push(Line::styled(format!("{} {}", spin(), cut(&doing, inner.saturating_sub(2))), Style::new().fg(Color::Blue)));
+                        body.push(Line::styled(format!("{} {}", spin(), cut(&doing, inner.saturating_sub(2))), Style::new().fg(BLUE)));
                     }
                     if !r.up {
                         body.push(Line::styled(format!("{} does not answer: its agent may still run there", r.machine), Style::new().fg(Color::Red)));
@@ -6443,10 +6455,10 @@ fn recent(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) {
     hs.sort_by(|a, b| app.pinned.contains(&b.id).cmp(&app.pinned.contains(&a.id)).then(b.active.cmp(&a.active)));
     put(frame, x, y, w, Line::from(vec![Span::styled("Recent here", Style::new().bold()), Span::styled(format!("   {}", app.keys.hint("ctrl-z p", "every project")), HOME_META)]));
     for (i, h) in hs.into_iter().take(room).enumerate() {
-        let status = if h.running { "run".to_string() } else { age(&h.active) };
-        let n = (w as usize).saturating_sub(10);
+        let status = if h.running { "running".to_string() } else { age(&h.active) };
+        let n = (w as usize).saturating_sub(13);
         let row = y + 1 + i as u16;
-        put(frame, x, row, w, Line::from(vec![agent_mark(&h.agent), Span::raw(" "), Span::styled(sidebar_field(h.title(), n), grey()), Span::styled(format!("  {status:>4}"), HOME_META)]));
+        put(frame, x, row, w, Line::from(vec![agent_mark(&h.agent), Span::raw(" "), Span::styled(sidebar_field(h.title(), n), grey()), Span::styled(format!("  {status:>7}"), HOME_META)]));
         app.recent.borrow_mut().push(h.id.clone());
         hit(app, x, row, w, 1, Hit::RecentThread(i));
     }
@@ -6608,7 +6620,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn home_text_clears_normal_text_contrast_on_the_captured_dark_background() {
+    fn agent_names_and_home_text_clear_normal_text_contrast_on_dark_backgrounds() {
         use super::{Color, HOME_TEXT, HOME_META, HOME_SELECTED, LINK};
         fn luminance(rgb: [u8; 3]) -> f64 {
             let [r, g, b] = rgb.map(|v| {
@@ -6622,8 +6634,26 @@ pub(crate) mod tests {
             Color::Indexed(n @ 16..=231) => [(n - 16) / 36, (n - 16) / 6 % 6, (n - 16) % 6]
                 .map(|v| if v == 0 { 0 } else { 55 + 40 * v }),
             Color::Rgb(r, g, b) => [r, g, b],
+            // the terminal's own, as xterm has them
+            Color::Indexed(2) => [0, 205, 0],
+            Color::Indexed(3) => [205, 205, 0],
+            Color::Indexed(6) => [0, 205, 205],
+            Color::Indexed(15) => [255; 3],
             _ => panic!("Use a measurable foreground, got {color:?}"),
         };
+        let ratio = |fg: Color, bg: [u8; 3]| (luminance(rgb(fg)) + 0.05) / (luminance(bg) + 0.05);
+        for agent in crate::mux::AGENTS.iter().chain(&["mallee", "someone"]) {
+            let fg = super::color(agent);
+            for bg in [[0; 3], rgb(super::SOLID_BACKGROUND)] {
+                assert!(ratio(fg, bg) >= 4.5, "{agent}: {fg:?} on {bg:?}");
+            }
+            // the ones mallee mixes itself read on a picked row too
+            if matches!(fg, Color::Rgb(..)) {
+                for bg in [HOME_SELECTED, super::YOURS, super::MENU_BG] {
+                    assert!(ratio(fg, rgb(bg)) >= 4.5, "{agent}: {fg:?} on {bg:?}");
+                }
+            }
+        }
         let dark = [0x30, 0x34, 0x38];
         for fg in [HOME_TEXT.fg.unwrap(), HOME_META.fg.unwrap(), LINK] {
             assert!((luminance(rgb(fg)) + 0.05) / (luminance(dark) + 0.05) >= 4.5);

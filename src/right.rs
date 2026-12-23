@@ -882,12 +882,14 @@ impl Sidebar {
                     Span::styled("/", Style::new().fg(accent()).bold()), Span::styled(" filter", dim()),
                 ])
             }
-        } else if w >= 48 && self.docked.get() {
-            Line::styled(format!("1–4 section · {} · {} · ⌃H thread", app.keys.hint("enter", "open"), app.keys.hint("esc", "back")), dim())
-        } else if w >= 36 {
-            Line::styled(format!("1–4 section · {} · {}", app.keys.hint("enter", "open"), app.keys.hint("esc", "back")), dim())
         } else {
-            Line::styled(format!("1–4 section · {}", app.keys.hint("esc", "back")), dim())
+            let key = |k: String| Span::styled(k, Style::new().fg(accent()).bold());
+            let bound = |binding| key(app.keys.hint(binding, "").trim_end().to_owned());
+            let mut spans = vec![key("1–4".into()), Span::styled(" section  ", dim())];
+            if w >= 36 { spans.extend([bound("enter"), Span::styled(" open  ", dim())]); }
+            spans.extend([bound("esc"), Span::styled(" back", dim())]);
+            if w >= 48 && self.docked.get() { spans.extend([Span::raw("  "), key("⌃H".into()), Span::styled(" thread", dim())]); }
+            Line::from(spans)
         };
         put(frame, x, bottom, w, hint);
         let filter = if self.filtering || !self.filter.is_empty() {
@@ -907,7 +909,7 @@ impl Sidebar {
             put(frame, x, 3, w, filter_line);
         }
         let mut y = 5;
-        if let Some(error) = &self.error { return put(frame, x, y, w, Line::styled(error.as_str(), Style::new().yellow())); }
+        if let Some(error) = &self.error { return put(frame, x, y, w, Line::styled(cut(error, w as usize), Style::new().yellow())); }
         if self.rows.is_empty() && self.loading.is_some() { return put(frame, x, y, w, Line::styled("Loading…", dim())); }
         let empty_now = if self.section == Section::Changes { self.change_rows.is_empty() } else { self.visible.is_empty() };
         if empty_now {
@@ -958,7 +960,12 @@ impl Sidebar {
                         Line::styled(format!("{indent}{arrow}{label}"), if e.file.is_none() && i != self.at { dim() } else { Style::new() })
                     }
                     Row::Change(file, _) => change(file, w as usize),
-                    Row::Note { slug, title, .. } => Line::from(vec![Span::raw(slug.as_str()), Span::styled(format!("  {title}"), dim())]),
+                    Row::Note { slug, title, .. } => {
+                        let slug = cut(slug, w as usize);
+                        let room = (w as usize).saturating_sub(Span::raw(&slug).width() + 2);
+                        let title = if room > 1 { cut(title, room) } else { String::new() };
+                        Line::from(vec![Span::raw(slug), Span::styled(format!("  {title}"), dim())])
+                    }
                 };
                 lines.push((Some(i), line));
             }

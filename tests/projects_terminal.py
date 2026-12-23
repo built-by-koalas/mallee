@@ -1856,7 +1856,7 @@ esac
         t.expect(READY)
         screen = t.expect("Ready thread")
         t.keys("C-q", "e", "Down")
-        t.expect("a Archive")
+        t.expect("a archive")
         assert "Late thread" not in screen and (home / "reading").exists()
     finally:
         (home / "release").touch()
