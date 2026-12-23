@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{Sender, channel};
 
 const DAY: i64 = 86400;
 /// How many days are kept and can be asked for.
@@ -210,6 +211,30 @@ pub(super) fn folder(dir: &Path) -> std::io::Result<()> {
     make.recursive(true).create(dir)
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
+thread_local! { static ASKS: std::cell::RefCell<Option<Sender<Job>>> = const { std::cell::RefCell::new(None) }; }
+
+/// Does this on a thread of its own that gives way to all others, for one that did can't take that back. Whoever waits for it
+/// here does what must not give way (`ordinarily`).
+fn aside<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    let (asks, asked) = channel::<Job>();
+    std::thread::scope(|s| {
+        let works = s.spawn(move || { ASKS.set(Some(asks)); gives_way(); work() });
+        for job in asked { job(); }
+        works.join()
+    }).unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+/// Starts a program for a thread that gave way: opencode leaves a server running, which would stay slow for good, and the
+/// person's own opencode talks to it.
+fn ordinarily<T: Send + 'static>(ask: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    let Some(asks) = ASKS.with_borrow(Clone::clone) else { return ask() };
+    let (gives, given) = channel();
+    asks.send(Box::new(move || { let _ = gives.send(ask()); })).ok()?;
+    given.recv().ok()?
+}
+
 /// How far a count that runs in this process is: (days counted, of how many).
 pub fn counting() -> Option<(u32, u32)> {
     let n = PROGRESS.load(Relaxed);
@@ -226,8 +251,7 @@ pub fn answer(days: u32, by: &[By]) -> std::io::Result<Answer> {
     let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
     // (asked before it gives way: opencode is started for its list, and a window that wants that too waits for it)
     let sources = sources(now);
-    // on a thread of its own: one that gave way to others can't take that back
-    std::thread::scope(|s| s.spawn(|| { gives_way(); count(&kept(), sources, days, now, &offset) }).join()).unwrap_or_else(|e| std::panic::resume_unwind(e))?;
+    aside(|| count(&kept(), sources, days, now, &offset))?;
     told(days, by, now, now, &offset, None)
 }
 
@@ -558,9 +582,10 @@ fn read_on(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
         }
         "opencode" => {
             if file.written == s.written { return Ok(()); }
-            let id = s.path.to_string_lossy();
-            let Some(session) = crate::opencode::counted().into_iter().find(|c| c.id == id) else { return Ok(()) };
-            let Some(turns) = crate::opencode::given(&session.id) else { return Err(std::io::ErrorKind::InvalidData.into()) };
+            let id = s.path.to_string_lossy().into_owned();
+            let Some(session) = ordinarily(move || crate::opencode::counted().into_iter().find(|c| c.id == id)) else { return Ok(()) };
+            let id = session.id.clone();
+            let Some(turns) = ordinarily(move || crate::opencode::given(&id)) else { return Err(std::io::ErrorKind::InvalidData.into()) };
             let of = hash(&session.id);
             let new = turns.into_iter().filter_map(|t| {
                 let u = t.usage?;
@@ -841,6 +866,16 @@ mod tests {
         assert_eq!(whole(ended(&dir).as_ref(), 0, 1, NOW + DAY, &utc), (Some(0), NOW + DAY));
         count(&dir, vec![], 1, NOW + 3 * DAY, &utc).unwrap();
         assert_eq!(whole(ended(&dir).as_ref(), 0, 30, NOW + 3 * DAY, &utc).0, Some(1));
+    }
+
+    #[test]
+    fn a_program_is_started_by_the_one_that_waits_and_not_by_the_one_that_gave_way() {
+        let me = || std::thread::current().id();
+        let here = me();
+        let (works, first, second) = aside(move || (me(), ordinarily(move || Some(me())), ordinarily(|| None::<u8>)));
+        assert!(works != here && first == Some(here) && second.is_none());
+        // with nobody waiting it is done at once
+        assert_eq!(ordinarily(move || Some(me())), Some(here));
     }
 
     #[test]
