@@ -1092,6 +1092,42 @@ fn a_second_stop_of_another_agent_leaves_the_front_ones_own_line() {
 }
 
 #[test]
+fn what_is_refused_at_work_is_said_while_it_works_and_not_after() {
+    alone("what_is_refused_at_work_is_said_while_it_works_and_not_after", || {
+        let (mut app, _tx) = app();
+        app.session.busy = true;
+        app.session.fork(None, None, None, None);
+        let rows = screen(&mut app);
+        assert!(rows.iter().any(|r| r.contains("codex is at work: esc stops it, then fork")), "{rows:#?}");
+        app.session.busy = false;
+        app.session_settles();
+        assert_eq!(app.session.note, "");
+    });
+}
+
+#[test]
+fn delete_on_a_fact_that_changed_says_so_and_stays_on_it() {
+    alone("delete_on_a_fact_that_changed_says_so_and_stays_on_it", || {
+        let (mut app, _tx) = app();
+        let file = crate::memory::global_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for fact in ["tea", "coffee"] { crate::memory::add(&file, fact, "").unwrap(); }
+        app.overlay = super::Overlay::Memory;
+        app.pick = 1;
+        screen(&mut app);
+        // another takes it out, and its number is given again
+        crate::memory::rm(&file, 2).unwrap();
+        crate::memory::add(&file, "cocoa", "").unwrap();
+        app.key(KeyCode::Delete.into());
+        let rows = screen(&mut app);
+        assert!(rows.iter().any(|r| r.contains(crate::memory::CHANGED)), "{rows:#?}");
+        // on the first, a second Delete would take out one that nobody chose
+        assert_eq!(app.pick, 1);
+        assert_eq!(crate::memory::read(&file).iter().map(|f| f.fact.as_str()).collect::<Vec<_>>(), ["tea", "cocoa"]);
+    });
+}
+
+#[test]
 fn a_long_question_stays_under_the_tabs() {
     alone("a_long_question_stays_under_the_tabs", || {
         for h in [12, 16, 24, 30, 48] {

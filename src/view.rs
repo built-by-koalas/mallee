@@ -2873,7 +2873,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (hints, vec![key("esc"), word(" back")])
     } else if app.overlay == Overlay::Memory {
         let enter = if app.input.text.trim().is_empty() { " its thread   " } else { " keeps what you type   " };
-        (vec![key("enter"), word(enter), key("up down"), word(" pick   "), key("delete"), word(" takes it out   "), key("esc")], vec![])
+        let said = (app.session.note == crate::memory::CHANGED).then(|| Span::styled(format!("{}   ", app.session.note), Style::new().fg(Color::Yellow)));
+        (said.into_iter().chain([key("enter"), word(enter), key("up down"), word(" pick   "), key("delete"), word(" takes it out   "), key("esc")]).collect(), vec![])
     } else if app.overlay == Overlay::Modes {
         let hints = if w < 38 {
             vec![key("shift-tab"), word(" next  "), key("enter"), word(" pick  "), key("esc")]
@@ -2943,7 +2944,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.agent), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.state.sign_in {
         (vec![Span::styled("Sign in from the agent's terminal", Style::new().fg(Color::Yellow))], vec![])
-    } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.session.note == mallee::acts::STILL || app.refused_card() {
+    } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.session.note == mallee::acts::STILL || app.refused_card() || app.session.refused_at_work() {
         (vec![Span::styled(app.session.note.clone(), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.unconfirmed() && app.session.failed.is_none() && !app.session.note.starts_with("Draft ") {
         let mut label = "Delivery unconfirmed · check Terminal".to_string();

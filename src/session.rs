@@ -2681,6 +2681,9 @@ impl Session {
         before.push(Turn { kind: "switch".into(), from, to, note: note.into(), ..Default::default() });
     }
 
+    /// The note refuses something only because the agent works: said while it does, and not after.
+    pub fn refused_at_work(&self) -> bool { self.note.contains(" is at work: esc stops it") }
+
     /// A new agent with this conversation, started with what is said next; the one
     /// it comes from is left running in its window. The same agent when none is named.
     /// `keep`: only the first so many turns carried (a fork from a point in it, design 75), else all.

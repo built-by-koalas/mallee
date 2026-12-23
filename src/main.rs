@@ -4336,6 +4336,7 @@ impl App {
 
     fn session_settles(&mut self) {
         self.session.settle();
+        if !self.session.working() && self.session.refused_at_work() { self.session.note.clear(); }
         self.send_queued();
     }
 
@@ -6074,11 +6075,14 @@ impl App {
                     (d.0.clone(), d.1.get(self.pick).cloned())
                 };
                 if let Some((global, f)) = drawn {
+                    // (refused, the cursor stays: on another fact the next Delete would take that one)
                     self.session.note = match memory::rm_fact_in(&dir, global, &f) {
-                        Ok(f) => format!("taken out: {}", f.fact),
+                        Ok(f) => {
+                            self.pick = self.pick.saturating_sub(1);
+                            format!("taken out: {}", f.fact)
+                        }
                         Err(e) => e,
                     };
-                    self.pick = self.pick.saturating_sub(1);
                 }
             }
             // ⌃A: the first suggestion kept, with the thread it came from

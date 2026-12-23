@@ -167,13 +167,16 @@ pub fn listed_in(dir: &Path) -> Vec<(bool, Fact)> {
     global.chain(repo).collect()
 }
 
+/// Said of a fact that isn't the one shown any more: nothing was taken out.
+pub const CHANGED: &str = "The list has changed";
+
 /// Takes out the exact fact shown on screen, refusing if the file no longer matches.
 pub fn rm_fact(file: &Path, expected: &Fact) -> Result<Fact, String> {
     let _turn = files::turn(file)?;
     let mut facts = kept(file)?;
-    let i = facts.iter().position(|f| f.n == expected.n).ok_or_else(|| "The list has changed".to_string())?;
+    let i = facts.iter().position(|f| f.n == expected.n).ok_or(CHANGED)?;
     if facts[i].fact != expected.fact || facts[i].from != expected.from {
-        return Err("The list has changed".into());
+        return Err(CHANGED.into());
     }
     let gone = facts.remove(i);
     write(file, &facts)?;
