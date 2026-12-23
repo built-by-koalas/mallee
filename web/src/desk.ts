@@ -1,7 +1,7 @@
 // What the person writes, on its way: the message box of each thread, what was sent, and what waits for its agent.
 // The rule under all of it: words are never lost, and never sent twice. The terminal can write to the same agent.
 import type { Link } from "./link.ts";
-import type { Choice, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
+import type { Choice, OpenState, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
 import type { Open } from "./world.ts";
 
 /** Words that left the box, until a turn of the conversation has them. */
@@ -37,12 +37,33 @@ export interface Sent {
  *  whether they go to that. */
 export function meantFor({ with: to }: Sent, { state }: Open): { meant: string; runs: string } | undefined {
   if (!to || !state?.target || (state.agent === to.agent && state.model === to.model && (to.effort === "" || state.effort === to.effort))) return undefined;
-  const name = ({ model, effort }: { model: string; effort: string }): string => [model || "a model nobody knows", effort].filter(Boolean).join(" · ");
+  const name = ({ agent, model, effort }: { agent: string; model: string; effort: string }): string => [to.agent !== state.agent && agent, model || "a model nobody knows", effort].filter(Boolean).join(" · ");
   return { meant: name(to), runs: name(state) };
+}
+
+/** Another agent, or for one at rest another model, that these words are to go to. It stands with them, and goes with them. */
+export interface Chosen {
+  to: Choice;
+  /** the yes to an agent that never asks, given while the one before was in this `mode` */
+  never_asks?: true;
+  mode?: string;
+  /** it was said that what the one before left running can end */
+  ends_programs?: true;
+}
+
+/** Why what was chosen can't go as it was chosen any more: something the person was told, or not told, is another by now. */
+export function outdated({ to, mode, ends_programs }: Chosen, state: OpenState): string | undefined {
+  if (to.agent === state.agent) return state.target ? `${state.agent} runs again. Choose its model anew.` : undefined;
+  if (mode !== undefined && mode !== state.mode) return `What ${state.agent} may do has changed. Choose ${to.agent} anew.`;
+  if (state.background > 0 && !ends_programs) return `${state.agent} left something running that may end. Choose ${to.agent} anew.`;
+  return undefined;
 }
 
 export interface Box {
   text: string;
+  chosen?: Chosen | undefined;
+  /** where these words went on: the thread of the agent that took over */
+  moved?: ThreadId;
   sent: readonly Sent[];
   queue: readonly Waiting[];
   /** Stop was pressed, and not answered yet. */
@@ -867,11 +888,22 @@ export class Desk {
 
   /** Sends what is in the box. False where nothing can go now. */
   send(open: Open): boolean {
-    const { text } = this.kept(open.thread);
+    const { text, chosen, queue } = this.kept(open.thread);
     if (!mayWrite(open) || text.trim() === "") return false;
-    this.set(open.thread, { text: "", error: undefined, told: undefined, stays: [] });
-    void this.say(open, text);
+    if (chosen && open.state) {
+      const why = outdated(chosen, open.state);
+      if (why !== undefined) return this.set(open.thread, { chosen: undefined, error: why }), false;
+      // (it takes over at rest alone, and what waits is for the one before)
+      if (chosen.to.agent !== open.state.agent && (open.state.busy || queue.length > 0)) return false;
+    }
+    this.set(open.thread, { text: "", error: undefined, told: undefined, stays: [], chosen: undefined });
+    void this.say(open, text, undefined, undefined, chosen);
     return true;
+  }
+
+  /** What the words in the box are to go to, or nothing else any more. */
+  choose(thread: ThreadId, chosen: Chosen | undefined): void {
+    this.set(thread, { chosen, error: undefined });
   }
 
   /** Its agent ended before it was done: these words start it again where it was. */
@@ -910,15 +942,15 @@ export class Desk {
   }
 
   /** `old`: the one these words were sent as before, which goes in the same write as they are sent. */
-  private async say(open: Open, text: string, old?: Sent, from = old?.from): Promise<void> {
+  private async say(open: Open, text: string, old?: Sent, from = old?.from, chosen?: Chosen): Promise<void> {
     const { thread } = open;
-    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }), ...(old?.with && { with: old.with }) };
+    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }), ...(old?.with && { with: old.with }), ...(chosen && { with: chosen.to }) };
     this.note(thread, sent.key, text, sent.unsure, from);
     this.set(thread, { sent: [...this.kept(thread).sent, sent], ...this.goes(thread, sent.key) });
-    await this.inLine(thread, () => this.says(open, sent, old));
+    await this.inLine(thread, () => this.says(open, sent, old, chosen));
   }
 
-  private async says(open: Open, sent: Sent, old: Sent | undefined): Promise<void> {
+  private async says(open: Open, sent: Sent, old: Sent | undefined, chosen?: Chosen): Promise<void> {
     const { state, thread } = open;
     const { text } = sent;
     const target = state?.target;
@@ -932,10 +964,20 @@ export class Desk {
     const draft = this.leavesDraft(thread);
     const asked = Date.now();
     const done = [...box.done, ...(old ? [old.key] : [])];
-    const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(!target && state && sent.with && { with: sent.with, from: { agent: state.agent, model: state.model, effort: state.effort } }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
+    const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...((!target || chosen) && state && sent.with && { with: sent.with, ...(chosen?.never_asks && { never_asks: true as const }), ...(chosen?.ends_programs && { ends_programs: true as const }), from: { agent: state.agent, model: state.model, effort: state.effort } }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
     // (refused before it was kept as sent, the draft is still the one before)
     if ("result" in told) this.set(thread, { ...this.drafted(thread, draft), done: this.kept(thread).done.filter((k) => !done.includes(k)) });
-    this.settle(thread, sent, told);
+    if (chosen && "error" in told && nothingSent(told.code)) {
+      // Words and choice are in the box together again: the next press is the same one.
+      this.out.delete(sent.key);
+      this.back(thread, sent.key);
+      this.set(thread, { error: told.error, chosen: this.kept(thread).chosen ?? chosen });
+    } else this.settle(thread, sent, told);
+    if ("result" in told && told.result.thread !== undefined) {
+      // They stand in the thread of the one that took over: this conversation never shows them.
+      const box = this.kept(thread);
+      this.set(thread, { moved: told.result.thread, sent: box.sent.filter((s) => s.key !== sent.key), done: [...box.done, sent.key] });
+    }
     this.save(thread, 0); // (none was saved while it was on its way)
     if ("result" in told) this.late(thread, asked);
   }

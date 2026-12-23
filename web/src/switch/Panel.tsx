@@ -17,6 +17,8 @@ export interface PanelProps {
   onSwitch: (from: Choice, to: Choice, plan: Plan, yes: boolean) => void;
   /** what was chosen before is taken back */
   onBack: () => void;
+  /** the rows there are; missing: all */
+  acts?: readonly Act[];
   onAct: (act: Act) => void;
   onCommand: (command: Command) => void;
   onThread: (thread: string) => void;
@@ -36,7 +38,7 @@ export interface Above {
   error?: string;
 }
 
-export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch, onBack, onAct, onCommand, onThread, onClose }: PanelProps) {
+export function Panel({ now, agents, commands, threads, chosen, usage, acts, onSwitch, onBack, onAct, onCommand, onThread, onClose }: PanelProps) {
   const panel = useRef<HTMLDivElement>(null);
   const [words, setWords] = useState("");
   const [picked, pick] = useState(chosen);
@@ -176,7 +178,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch,
               <button class={may ? "b pri" : "b"} disabled={!may}>{plan.does === "back" ? "Take it back" : plan.does !== "message" ? "Switch" : `Choose ${to.agent === now.runs.agent ? (model?.label ?? to.model) : to.agent}`}</button>
               {plan.yes !== undefined && <label class="sw-yes"><input type="checkbox" checked={yes} onChange={(e) => setYes(e.currentTarget.checked)} /> {plan.yes}</label>}
             </div>
-            {rowsOf(now, usage, chosen).map((r) => <Row key={r.act} off={r.off === true} says={r.says} onPress={() => onAct(r.act)}>{r.label}</Row>)}
+            {rowsOf(now, usage, chosen).filter((r) => !acts || acts.includes(r.act)).map((r) => <Row key={r.act} off={r.off === true} says={r.says} onPress={() => onAct(r.act)}>{r.label}</Row>)}
           </>
         )}
       </form>
@@ -208,7 +210,7 @@ function Group({ title, more, children }: { title: string; more: number; childre
 export function Chosen({ to, at, from, works, error, models, onBack }: { /** the one that runs is at work: a message for another waits until it is done */ works: boolean; from: string; models?: AgentOf["models"]; onBack?: (() => void) | undefined } & Above) {
   const name = nameOf(to, models);
   const [says, why] =
-    at === "message" ? to.agent === from ? [`${from} goes on with ${name} from this message`, ""] : [`${to.agent} takes over with this message`, [name, to.agent === "pi" && "never asks", works && `when ${from} is done`].filter(Boolean).join(" · ")]
+    at === "message" ? to.agent === from ? [`${from} goes on with ${name} from this message`, ""] : [`${to.agent} takes over with this message`, [name, to.agent === "pi" && "never asks", works && `once ${from} is done`].filter(Boolean).join(" · ")]
     : at === "going" ? [`Switching to ${name}`, ""]
     : at === "waits" ? [`Switch to ${name}`, error ?? `when ${from} is done, or stopped`]
     : [`Not switched to ${name}`, error ?? ""];

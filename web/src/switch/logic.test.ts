@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { find, keepOf, keeps, lastDid, modelsOf, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Cut, type Now, type Side } from "./logic.ts";
+import { find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, type Choice, type Cut, type Now, type Side } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -55,6 +55,24 @@ test("of two agents none is kept while the other works, and the press names both
   assert.equal(lastDid(side("%1", 7, false, new Date(2026, 11, 23, 8, 5).getTime()), today), "last did something at 08:05");
   assert.equal(lastDid(side("%1", 7, false, new Date(2026, 11, 20, 8, 5).getTime()), today), "last did something at Sun 20 Dec, 08:05");
   assert.match(lastDid(side("%1", 7, false), today), /not known/);
+});
+
+test("the list is offered as models-list tells it, and not at all by a mallee that doesn't say how an agent is switched", () => {
+  const today_ = { name: "claude", installed: true, model: "opus", models: [{ id: "opus", label: "Opus" }], efforts: ["high"] };
+  assert.deepEqual(offered([today_]), []);
+  const listed = { ...today_, switches: "typed" as const, usable: true, more: 2, models: [{ id: "opus", label: "Opus", usable: true, efforts: ["high"] }, { id: "fable", label: "Fable", usable: false, why: "your rule: never" }] };
+  const [claude] = offered([listed]);
+  assert.deepEqual([claude?.usable, claude?.more, claude?.models.map((m) => [m.id, m.usable, m.efforts])], [true, 2, [["opus", true, ["high"]], ["fable", false, []]]]);
+  assert.deepEqual([offered([{ ...listed, installed: false }]), offered([{ ...listed, signed_in: false }])[0]?.why], [[], "not signed in"]);
+});
+
+test("what a restart or another agent may end is said, and goes along as said; pi needs its yes where nobody knows what was allowed", () => {
+  const to = { agent: "pi", model: "kimi-k2", effort: "" };
+  const one = planOf(now({ background: 1 }), to, AGENTS, today);
+  assert.deepEqual([one.ends, one.also.includes("The program it left running may end.")], [true, true]);
+  assert.equal(planOf(now({ background: 0 }), to, AGENTS, today).ends, undefined);
+  const { may: _, ...unknown } = now();
+  assert.match(planOf(unknown, to, AGENTS, today).yes ?? "", /^pi never asks/);
 });
 
 test("a rule and a reached limit hold for the model and for its agent", () => {

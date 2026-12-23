@@ -396,6 +396,38 @@ test("words that were to start their agent on a chosen model keep it when they a
   }
 });
 
+test("words for another agent go with the choice and both yeses; refused, both are in the box again; taken, they leave the old thread", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  const pi = { agent: "pi", model: "kimi-k2", effort: "" };
+  const state = open({ agent: "claude", model: "opus", effort: "high", mode: "auto", background: 1, target });
+  const press = async (at = state): Promise<number> => { desk.send(at); await pass(1000); return mallee.of("say").length; };
+  desk.look(state);
+  desk.type("a", "Go on with the till");
+  // Something is another by now than it was as the person chose: nothing goes, and the choice is off.
+  for (const chosen of [{ to: pi, never_asks: true, mode: "ask", ends_programs: true }, { to: pi, never_asks: true, mode: "auto" }] as const) {
+    desk.choose("a", chosen);
+    assert.equal(await press(), 0);
+    assert.deepEqual([desk.box("a").chosen, desk.box("a").text, desk.box("a").error !== undefined], [undefined, "Go on with the till", true]);
+  }
+  const chosen = { to: pi, never_asks: true, mode: "auto", ends_programs: true } as const;
+  desk.choose("a", chosen);
+  // It takes over at rest alone.
+  assert.equal(await press(open({ agent: "claude", model: "opus", effort: "high", mode: "auto", background: 1, target, busy: true })), 0);
+  mallee.said = { error: "Words stand in claude’s own box.", code: "draft" };
+  assert.equal(await press(), 1);
+  assert.deepEqual([desk.box("a").text, desk.box("a").chosen, desk.box("a").sent.length, desk.box("a").error], ["Go on with the till", chosen, 0, "Words stand in claude’s own box."]);
+  mallee.said = { result: { through: 0, thread: "pane:9" } };
+  assert.equal(await press(), 2);
+  const said = mallee.of("say").at(-1);
+  assert.deepEqual([said?.["with"], said?.["from"], said?.["target"], said?.["never_asks"], said?.["ends_programs"]], [pi, { agent: "claude", model: "opus", effort: "high" }, target, true, true]);
+  assert.deepEqual([desk.box("a").text, desk.box("a").chosen, desk.box("a").sent.length, desk.box("a").moved], ["", undefined, 0, "pane:9"]);
+  // The next words are claude's again.
+  desk.type("a", "And you?");
+  mallee.said = { result: { through: 0 } };
+  assert.equal(await press(), 3);
+  assert.equal(mallee.of("say").at(-1)?.["with"], undefined);
+});
+
 test("A3: one taken back is saved in the box as it leaves the queue", async (t) => {
   const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }, { id: "q2", text: "second" }] });
   await desk.takeBack("a", "q1");

@@ -1,5 +1,5 @@
 // What the panel offers, and what it says before anything is pressed. The server decides again at the press.
-import type { AgentName, Calls, Choice, OpenState, Side } from "../wire.ts";
+import type { Agent, AgentName, Calls, Choice, OpenState, Side } from "../wire.ts";
 
 export type { Choice, Side };
 
@@ -26,14 +26,27 @@ export interface AgentOf extends Usable {
   more: number;
 }
 
+/** An agent as models-list tells it (SHAPE-models.md), over what every agent has today. */
+type Told = Agent & Partial<Pick<AgentOf, "usable" | "why" | "until" | "switches" | "more">> & { models: (Agent["models"][number] & Partial<ModelOf>)[] };
+
+/** What the panel can offer of them. None before the list says how each is switched: then there is no panel. */
+export function offered(agents: readonly Told[]): AgentOf[] {
+  return agents.flatMap(({ name, installed, signed_in, switches, usable = true, why, until, more = 0, models }) => {
+    if (!installed || !switches) return [];
+    const its = signed_in === false ? { usable: false, why: "not signed in" } : { usable, ...(why !== undefined && { why }), ...(until !== undefined && { until }) };
+    // (one whose efforts aren't known gets none to choose: its own stays)
+    return [{ name, switches, more, ...its, models: models.map((m) => ({ ...m, efforts: m.efforts ?? [], usable: m.usable ?? true })) }];
+  });
+}
+
 export interface Now {
   runs: Choice;
   /** `rests` also where it was stopped. `sleeps`: no agent runs, a message starts it (the state has no `target`).
    *  `two`: two agents have the conversation, until a person chose one (right.md 18) */
   at: "rests" | "works" | "asks" | "starting" | "sleeps" | "two";
   /** what the one that runs may do without the person, as the server has it (`may` in crates/driver/src/commands.rs): "auto"
-   *  checks itself before what is risky, "" is held by nothing. The server demands the second yes by the same */
-  may: "ask" | "plan" | "edits" | "auto" | "";
+   *  checks itself before what is risky, "" is held by nothing. The server demands the second yes by the same. Missing: not known, and pi always needs it */
+  may?: "ask" | "plan" | "edits" | "auto" | "";
   background: number;
   /** messages that wait in the terminal: a switch from here can't go before them */
   terminal: number;
@@ -94,6 +107,8 @@ export interface Plan {
   also: string[];
   /** a second yes, without which nothing goes: the new one asks for nothing, and the old one does */
   yes?: string;
+  /** it was said that programs may end */
+  ends?: true;
 }
 
 /** What is lost with pi, in place of this one: a yes to a sentence that is always the same is given unread. */
@@ -103,6 +118,8 @@ const LOSES: Record<Exclude<Now["may"], "">, (agent: string) => string> = {
   plan: (agent) => `${agent} only plans now and asks before it changes anything,`,
   auto: (agent) => `${agent} stops before what is risky,`,
 };
+
+const programs = (n: number): string[] => (n === 0 ? [] : [n === 1 ? "The program it left running may end." : `The ${n} programs it left running may end.`]);
 
 const refused = (says: string): Plan => ({ does: "refused", says, also: [] });
 
@@ -128,27 +145,28 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
     if (now.at === "works") return refused(`Stop ${runs.agent} first.`);
     const sleeps = now.at === "sleeps";
     return {
-      does: "message",
+      does: "message", ...(now.background > 0 && { ends: true }),
       says: `${agent.name} takes over with this message.`,
       also: [
         // (nobody knows any more what the one before was allowed)
         ...(sleeps && agent.name !== "pi" ? [`It asks you before changes and commands, whatever ${runs.agent} was allowed.`] : []),
         `${agent.name} gets this conversation. A model sums it up first, which counts as usage. Thoughts and tool output stay with ${runs.agent}.`,
+        ...programs(now.background),
       ],
-      ...(agent.name === "pi" && (sleeps ? { yes: "pi never asks before it does something. Go on with pi all the same." }
+      ...(agent.name === "pi" && (sleeps || now.may === undefined ? { yes: "pi never asks before it does something. Go on with pi all the same." }
         : now.may !== "" && { yes: `${LOSES[now.may](runs.agent)} pi never does. Go on with pi all the same.` })),
     };
   }
   // Nothing runs that a switch could wait for or be typed into: it goes with the message that starts the agent.
   if (now.at === "sleeps") return { does: "message", says: `${agent.name} goes on with ${nameOf(to, agent.models)} from this message.`, also: [] };
   const also: string[] = [];
-  const { background: n } = now;
-  if (agent.switches === "restart" && n > 0) also.push(n === 1 ? "The program it left running may end." : `The ${n} programs it left running may end.`);
+  const ends = agent.switches === "restart" && now.background > 0 && { ends: true as const };
+  if (ends) also.push(...programs(now.background));
   // ponytail: until somebody has tried it with a real claude (right.md, "Not known"); then this line goes or says it for sure
   if (agent.name === "claude" && to.model !== runs.model) also.push("It may also become claude’s default for new conversations.");
   if (now.at === "works" && now.terminal > 0) also.push(now.terminal === 1 ? "A message that waits in the terminal can go before it." : "Messages that wait in the terminal can go before it.");
-  if (now.at === "works") return { does: "waits", says: `Switches when ${runs.agent} is done.`, also };
-  return { does: "now", says: agent.switches === "restart" ? `Starts ${agent.name} again on this conversation.` : `${agent.name} goes on with ${nameOf(to, agent.models)} from your next message.`, also };
+  if (now.at === "works") return { does: "waits", says: `Switches when ${runs.agent} is done.`, also, ...ends };
+  return { does: "now", says: agent.switches === "restart" ? `Starts ${agent.name} again on this conversation.` : `${agent.name} goes on with ${nameOf(to, agent.models)} from your next message.`, also, ...ends };
 }
 
 export type Act = "stop" | "compact" | "fresh" | "fork" | "review" | "usage" | "commands";

@@ -1231,6 +1231,34 @@ const rules = {
     await box(p).press("Enter");
     await p.locator(".person", { hasText: "Water them" }).waitFor();
   },
+  async "over mallee's own list the panel switches the model, and words for another agent take the person to its thread"() {
+    const p = await open("/t/paths?sample=listed");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    const heard = [];
+    p.on("console", (m) => m.text().startsWith("with") && heard.push(m.text()));
+    await p.keyboard.press("Control+p");
+    assert.deepEqual((await panel.locator(".sw-row").allTextContents()).length, 2, "only what this mallee can do");
+    await panel.getByRole("radio", { name: "Sonnet" }).check();
+    await panel.getByRole("button", { name: "Switch" }).click();
+    await p.locator("[data-switch]", { hasText: "sonnet" }).waitFor();
+    await box(p).fill("Sweep them");
+    await p.keyboard.press("Control+p");
+    await panel.getByRole("radio", { name: "pi" }).check();
+    await panel.getByRole("checkbox").check();
+    await panel.getByRole("button", { name: "Choose pi" }).click();
+    await p.getByText("pi takes over with this message").waitFor();
+    // Another thread looked at meanwhile: words and choice stay together.
+    await p.getByRole("link", { name: /Round the till/ }).first().click();
+    await p.getByRole("textbox", { name: "Message to claude" }).waitFor();
+    await p.goBack();
+    await p.getByRole("textbox", { name: "Message to pi" }).press("Enter");
+    await p.waitForURL(/\/t\/new/);
+    await p.locator(".person", { hasText: "Sweep them" }).waitFor();
+    assert.deepEqual(heard, ['with [{"agent":"pi","model":"kimi-k2","effort":""},true]']);
+    await p.goBack();
+    await p.getByRole("textbox", { name: "Message to claude" }).waitFor();
+    assert.deepEqual([await box(p).inputValue(), await p.locator(".person", { hasText: "Sweep them" }).count()], ["", 0]);
+  },
   async "of two agents the one that was told nothing yet is named as that, and nothing says that both have the conversation"() {
     const p = await open("/t/watering?sample=cutOff");
     const card = p.getByRole("region", { name: "Two agents are here, and one doesn’t know the conversation yet" });
@@ -1290,9 +1318,11 @@ const rules = {
     await box(p).press("Enter");
     await stop(p).waitFor();
     await box(p).fill("Then sweep");
-    await p.getByText("Waits until claude is done, then pi gets it").waitFor();
-    await p.locator(".sw-chosen").getByText("when claude is done").waitFor();
-    assert.deepEqual([await p.getByRole("button", { name: "Send now" }).count(), await p.getByRole("button", { name: "Send when done" }).count()], [0, 1]);
+    await p.getByText("Kept here until claude is done. Then send it to pi.").waitFor();
+    await p.locator(".sw-chosen").getByText("once claude is done").waitFor();
+    await box(p).press("Enter");
+    await box(p).press("Alt+Enter");
+    assert.deepEqual([await p.getByRole("button", { name: /^Send/ }).count(), await box(p).inputValue(), await p.locator(".queue li").count()], [0, "Then sweep", 0]);
     await p.getByRole("button", { name: "Stay with claude" }).click();
     await p.getByRole("textbox", { name: "Message to claude" }).waitFor();
   },
