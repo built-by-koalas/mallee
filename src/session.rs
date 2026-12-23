@@ -5210,7 +5210,7 @@ mod tests {
         write("# Beds", 1_700_000_000);
         let (tx, rx) = std::sync::mpsc::channel();
         let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "claude".into(), ..Default::default() }));
-        let mut s = Session::new("/x".into(), "claude".into(), target, tx, rx);
+        let mut s = Session::new("/x".into(), "claude".into(), target.clone(), tx, rx);
         s.conv = Some(readers::Conversation { agent: "claude", file: dir.join("t.jsonl"), ..Default::default() });
         s.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), name: "ExitPlanMode".into(), file: file.display().to_string(), plan: Some("# Beds".into()), ..Default::default() }));
         let drawn = s.plan_and_text().unwrap();
@@ -5227,6 +5227,18 @@ mod tests {
         assert!(s.plan_starting.is_none() && s.rx.try_recv().is_err(), "nothing on its way");
         write("# Beds", 1_700_000_000);
         assert_eq!(s.start_plan(&drawn), Ok(()));
+        // claude has ended, its call still open: the plan as it was seen may start, though it is another than it asked about, and
+        // one changed since it was seen may not (koala). (Not started here: that would start a claude)
+        (target.lock().unwrap().pane, s.plan_starting) = (String::new(), None);
+        write("# Beds and the table", 1_700_000_005);
+        s.plan_read.take();
+        let seen = s.plan_and_text().unwrap();
+        assert_eq!((seen.1.as_str(), seen.0.may_start(&seen.1)), ("# Beds and the table", Ok(())));
+        for secs in [1_700_000_005, 1_700_000_010] {
+            write("# Beds, no table", secs);
+            assert_eq!(s.start_plan(&seen), Err(crate::plan::CHANGED.into()));
+        }
+        assert!(s.plan_starting.is_none() && s.starting.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -977,6 +977,10 @@ def plan_part(home, repo, phone):
     mux(home, "kill-pane", "-t", pane)
     phone.state(lambda r: r.get("thread") == thread and r["target"] is None)
     phone.home(lambda h: not next(t for t in h["threads"] if t["thread"] == thread)["live"])
+    # changed since it was seen: not started, at rest either
+    seen = here()["version"]
+    file.write_text(now["markdown"] + "\n## 4. Look again\n")
+    assert phone.ask("plan-start", thread=thread, version=seen)["code"] == "changed"
     assert phone.ask("plan-start", thread=thread, version=here()["version"]).get("result") is True, phone.events[-1]
     said = lambda: kept.with_suffix(".input").read_text().splitlines()
     wait_for(lambda: "Start the plan" in said(), "Start did not arrive")
