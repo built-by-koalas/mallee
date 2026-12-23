@@ -196,7 +196,7 @@ fn zone(said: &str) -> Option<i64> {
 /// The day at that time here, counted from 1970.
 pub fn clock_day(at: i64, offset: impl Fn(i64) -> i64) -> i64 { (at + offset(at)).div_euclid(86400) }
 
-/// A time to come as a person says it: "16:59" today, "Wed 01:00" within the week, "26 Dec 16:59" after it. `offset` is
+/// A time to come as a person says it: "16:59" today, "Wed 01:00" up to five days away, "26 Dec 16:59" from six on. `offset` is
 /// `offset`, or a test's.
 pub fn clock(at: i64, now: i64, offset: impl Fn(i64) -> i64) -> String {
     let (here, today) = (at + offset(at), clock_day(now, &offset));
@@ -204,7 +204,7 @@ pub fn clock(at: i64, now: i64, offset: impl Fn(i64) -> i64) -> String {
     let hour = &date[11..16];
     match day - today {
         0 => hour.into(),
-        1..7 => format!("{} {hour}", ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][day.rem_euclid(7) as usize]),
+        1..6 => format!("{} {hour}", ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][day.rem_euclid(7) as usize]),
         _ => {
             let month = date[5..7].parse::<usize>().unwrap_or(1);
             let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -220,7 +220,7 @@ fn a_time_is_said_by_the_clock_it_will_have_then() {
     // summer time begins on Sunday the 29th, at one o'clock UTC
     let rome = |t: i64| if t < at("2026-03-29T01:00:00Z") { 3600 } else { 7200 };
     let now = at("2026-03-27T23:30:00Z"); // Saturday, 00:30 there
-    for (t, said) in [("2026-03-28T22:00:00Z", "23:00"), ("2026-03-28T23:00:00Z", "Sun 00:00"), ("2026-03-30T10:00:00Z", "Mon 12:00"), ("2026-04-04T10:00:00Z", "4 Apr 12:00")] {
+    for (t, said) in [("2026-03-28T22:00:00Z", "23:00"), ("2026-03-28T23:00:00Z", "Sun 00:00"), ("2026-03-30T10:00:00Z", "Mon 12:00"), ("2026-04-02T10:00:00Z", "Thu 12:00"), ("2026-04-03T10:00:00Z", "3 Apr 12:00")] {
         assert_eq!(clock(at(t), now, rome), said);
     }
 }
