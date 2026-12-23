@@ -31,6 +31,14 @@ const THREADS = [
 /** `?sample=shop`: a switch that waits (till), one at once (paths), one of a thread without an agent (labels), a restart that may end two programs and fails with neon (watering). */
 export function switches(draw: () => void, go: (thread: ThreadId) => void): (open: Open, row?: { parent?: ThreadId }) => Switcher | undefined {
   const runs = new Map<ThreadId, Choice>();
+  const doing = new Set<ThreadId>();
+  // (a rule of the page has the lists come anew, the other way round)
+  let [agents, commands] = [AGENTS, COMMANDS];
+  addEventListener("made-up-lists", () => {
+    agents = agents.map((a) => ({ ...a, models: a.models.toReversed() })).toReversed();
+    commands = commands.toReversed();
+    draw();
+  });
   const above = new Map<ThreadId, NonNullable<Switcher["above"]>>();
   return ({ thread, state }, row) => {
     if (!state || row?.parent !== undefined) return undefined;
@@ -49,8 +57,8 @@ export function switches(draw: () => void, go: (thread: ThreadId) => void): (ope
     if (waited?.at === "waits" && at === "rests") goes(waited.to);
     const now = above.get(thread);
     return {
-      now: { runs: its, at, may: its.agent === "opencode" ? "" : state.mode === "auto" ? "auto" : "ask", background: its.agent === "agy" ? 2 : 0, terminal: 0 },
-      agents: AGENTS, commands: COMMANDS, threads: THREADS,
+      now: { runs: its, at, may: its.agent === "opencode" ? "" : state.mode === "auto" ? "auto" : "ask", background: its.agent === "agy" ? 2 : 0, terminal: 0, ...(state.pending !== undefined && { sending: true as const }), ...(doing.has(thread) && { doing: "fork" as const }) },
+      agents, commands, threads: THREADS,
       ...(now && { above: now }),
       usage: "codex: limit reached",
       onSwitch: (_, to, plan) => {
@@ -59,7 +67,12 @@ export function switches(draw: () => void, go: (thread: ThreadId) => void): (ope
         draw();
       },
       onBack: () => { above.delete(thread); draw(); },
-      onAct: (act) => console.log("act", act),
+      onAct: (act) => {
+        console.log("act", act);
+        if (act !== "fork") return;
+        doing.add(thread);
+        draw();
+      },
       onCommand: (c) => console.log("command", c.name),
       onThread: go,
     };

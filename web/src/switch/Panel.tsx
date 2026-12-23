@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Logo } from "../Marks.tsx";
 import { find, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
 import "./switch.css";
@@ -25,7 +25,7 @@ export interface PanelProps {
 
 /** What the message box needs of it. Without one, agent and model are only read there. */
 export interface Switcher extends Omit<PanelProps, "chosen" | "onClose"> {
-  above?: { to: Choice; at: "waits" | "going" | "message" | "failed"; error?: string };
+  above?: { to: Choice; at: "waits" | "going" | "message" | "failed"; /** why it failed, or what it waits for besides its turn: words in the agent's own box */ error?: string };
 }
 
 export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch, onBack, onAct, onCommand, onThread, onClose }: PanelProps) {
@@ -40,7 +40,8 @@ export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch,
   const models = modelsOf(agent, to);
   const model = models.find((m) => m.id === to.model);
   const plan = planOf(now, to, agents, today, chosen);
-  const found = find(words, agents, commands, threads, today);
+  // As it was when it was typed: a list that comes anew must not put another one where Enter or a press goes.
+  const found = useMemo(() => find(words, agents, commands, threads, today), [words]);
   const may = plan.does !== "nothing" && plan.does !== "refused" && (plan.yes === undefined || yes);
   // Enter in the field is for the row at the top, and for no other: one that is grey doesn't pass it on.
   const top = found && (found.models[0] ? (found.models[0].why === undefined ? "models" : undefined) : found.commands.length > 0 ? "commands" : found.threads.length > 0 ? "threads" : undefined);
@@ -157,7 +158,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, onSwitch,
               <button class={may ? "b pri" : "b"} disabled={!may}>{plan.does === "back" ? "Take it back" : plan.does !== "message" ? "Switch" : `Choose ${to.agent === now.runs.agent ? (model?.label ?? to.model) : to.agent}`}</button>
               {plan.yes !== undefined && <label class="sw-yes"><input type="checkbox" checked={yes} onChange={(e) => setYes(e.currentTarget.checked)} /> {plan.yes}</label>}
             </div>
-            {rowsOf(now, usage).map((r) => <Row key={r.act} off={r.off === true} says={r.says} onPress={() => onAct(r.act)}>{r.label}</Row>)}
+            {rowsOf(now, usage, chosen).map((r) => <Row key={r.act} off={r.off === true} says={r.says} onPress={() => onAct(r.act)}>{r.label}</Row>)}
           </>
         )}
       </form>
@@ -191,7 +192,7 @@ export function Chosen({ to, at, from, works, error, models, onBack }: { /** the
   const [says, why] =
     at === "message" ? to.agent === from ? [`${from} goes on with ${name} from this message`, ""] : [`${to.agent} takes over with this message`, [name, to.agent === "pi" && "never asks", works && `when ${from} is done`].filter(Boolean).join(" · ")]
     : at === "going" ? [`Switching to ${name}`, ""]
-    : at === "waits" ? [`Switch to ${name}`, `when ${from} is done, or stopped`]
+    : at === "waits" ? [`Switch to ${name}`, error ?? `when ${from} is done, or stopped`]
     : [`Not switched to ${name}`, error ?? ""];
   return (
     <div class="sw-chosen" role={at === "failed" ? "alert" : "status"}>

@@ -35,7 +35,13 @@ test("no row can be pressed that the agent can't take now, and a fork says where
   assert.deepEqual(three({ at: "starting" }), Array(3).fill("off: claude is starting"));
   assert.deepEqual(three({ at: "sleeps" }), ["off: claude doesn’t run now", "off: claude doesn’t run now", "both work in the same folder"]);
   assert.deepEqual(three({ at: "works", closed: "By hand." }), Array(3).fill("off: only in the terminal"));
-  assert.deepEqual([rows({}).stop, rows({ at: "works" }).stop], [undefined, ""]);
+  assert.deepEqual([rows({}).stop, rows({ at: "works" }).stop, rows({ at: "works", closed: "By hand." }).stop], ["off: claude isn’t working", "", "off: only in the terminal"]);
+  for (const at of ["rests", "works"] as const) assert.equal(rows({ at, sending: true }).compact, "off: a message is on its way");
+  assert.deepEqual([rows({ sending: true }).fresh, rows({ doing: "fresh" }).fresh, rows({ doing: "fork" }).fork], ["off: a message is on its way", "off: on its way", "off: on its way"]);
+  const with_pi = rowsOf(now(), undefined, { agent: "pi", model: "kimi-k2", effort: "" });
+  assert.deepEqual(with_pi.filter((r) => r.off).map((r) => r.act), ["stop", "compact", "fresh"]);
+  const names = (at: Now["at"]) => rowsOf(now({ at })).map((r) => r.act);
+  for (const at of ["works", "asks", "starting", "sleeps"] as const) assert.deepEqual(names(at), names("rests"), "no row comes or goes");
 });
 
 test("a rule and a reached limit hold for the model and for its agent", () => {

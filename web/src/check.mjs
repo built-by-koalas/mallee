@@ -1152,6 +1152,54 @@ const rules = {
     await p.locator(".queue li", { hasText: "Then the window" }).getByText("Stopped: it waits until you send something").waitFor();
     assert.equal(await box(p).inputValue(), "Half a message");
   },
+  async "a turn that ends as somebody presses Stop puts nothing else under the pointer, and a fork is made once"() {
+    const p = await open("/t/till?sample=shop");
+    const heard = [];
+    p.on("console", (m) => m.text().startsWith("act") && heard.push(m.text()));
+    await box(p).fill("Half a message");
+    await p.keyboard.press("Control+p");
+    const row = (name) => p.locator(".sw-row", { hasText: new RegExp(`^${name}`) });
+    const at = await row("Stop").boundingBox();
+    // (stopped from elsewhere, the panel open)
+    await p.evaluate(() => document.querySelector(".under .stop").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await row("Stop").getByText("claude isn’t working").waitFor();
+    assert.deepEqual(await row("Stop").boundingBox(), at);
+    await p.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+    await row("Stop").press("Enter");
+    assert.deepEqual([heard, await box(p).first().inputValue(), await p.locator(".person").count()], [[], "", 1], "nothing done, and nothing sent");
+    await row("Fork to a helper").click();
+    await p.keyboard.press("Control+p");
+    await row("Fork to a helper").getByText("on its way").waitFor();
+    await row("Fork to a helper").click({ force: true });
+    assert.deepEqual(heard, ["act fork"]);
+  },
+  async "lists that come anew change neither what is chosen nor what Enter means in the finder"() {
+    const p = await open("/t/till?sample=shop");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    const heard = [];
+    p.on("console", (m) => m.text().startsWith("command") && heard.push(m.text()));
+    const anew = async () => { await p.evaluate(() => dispatchEvent(new Event("made-up-lists"))); await p.waitForTimeout(150); };
+    await p.keyboard.press("Control+p");
+    await panel.getByRole("radio", { name: "Sonnet" }).check();
+    const names = () => panel.locator("fieldset").nth(1).locator("label").allTextContents();
+    const before = await names();
+    await anew();
+    assert.notDeepEqual(await names(), before);
+    assert.equal(await panel.getByRole("radio", { name: "Sonnet" }).isChecked(), true);
+    await p.keyboard.press("Enter");
+    await p.locator(".sw-chosen").getByText("Switch to Sonnet · high").waitFor();
+    await p.keyboard.press("Control+p");
+    await panel.getByRole("textbox").fill("some");
+    const top = await panel.locator(".sw-row:has(kbd)").innerText();
+    await anew();
+    assert.equal(await panel.locator(".sw-row:has(kbd)").innerText(), top);
+    await panel.getByRole("textbox").fill("/co");
+    const command = (await panel.locator(".sw-row:has(kbd) .cut").innerText()).trim();
+    await anew();
+    await p.keyboard.press("Enter");
+    await panel.waitFor({ state: "detached" });
+    assert.deepEqual(heard, [`command ${command}`]);
+  },
   async "in a narrow window all buttons under the message stand together at the right"() {
     const p = await open("/t/till?sample=shop");
     await p.setViewportSize({ width: 390, height: 844 });
