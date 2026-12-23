@@ -64,8 +64,15 @@ pub(crate) fn went(pane: &str, words: &str) {
     mux::tag(pane, "went", &all.join(","));
 }
 
-/// Whether they went to the agent that is there now, at `since` (ms) or later.
-pub(crate) fn went_since(pane: &str, words: &str, since: u64) -> bool {
+/// `ms` before now, by this computer's clock; None: before all time.
+pub(crate) fn before_now(ms: u64) -> Option<u64> { u64::try_from(now()).ok()?.checked_sub(ms) }
+
+/// Whether they went to the agent that is there now, in the last `age` ms. In doubt they didn't: words told twice are seen,
+/// those that never went are not.
+// ponytail: not noted: a send that ended unsure, and one to a helper without a screen. Without hooks a /new in between isn't
+// seen: the page says then that they may have arrived, and "Send it again" types them
+pub(crate) fn went_since(pane: &str, words: &str, age: u64) -> bool {
+    let Some(since) = before_now(age).filter(|_| !pane.is_empty()) else { return false };
     let (all, pid, words) = (mux::tagged(pane, "went"), mux::pid(pane).map(|p| p.to_string()), known(words));
     all.split(',').any(|w| match w.split(' ').collect::<Vec<_>>()[..] {
         [at, by, said] => at.parse().is_ok_and(|at: u64| at >= since) && Some(by) == pid.as_deref() && said == words,
@@ -405,10 +412,10 @@ pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
     }
     mux::untag(pane, "parent");
     // the same words are known again, those before the last too, and only from then on
-    let since = u64::try_from(now()).unwrap();
     for words in ["Paint the  gate", "And the fence"] { went(pane, words); }
-    assert!(went_since(pane, "Paint the gate\n", since) && went_since(pane, "And the fence", since));
-    assert!(!went_since(pane, "And the shed", since) && !went_since(pane, "And the fence", since + 60_000));
+    assert!(went_since(pane, "Paint the gate\n", 60_000) && went_since(pane, "And the fence", 60_000));
+    waits();
+    assert!(!went_since(pane, "And the shed", 60_000) && !went_since(pane, "And the fence", 1) && !went_since(pane, "And the fence", u64::MAX));
     // no hooks: by its screen, for who looks at that
     use sub::State::{Idle, Waiting, Working};
     mux::untag(pane, "state");
