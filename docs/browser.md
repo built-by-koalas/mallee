@@ -32,7 +32,8 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 - **Start a thread.** Press **New thread** under a project, say what you want, and choose the agent and its model. An agent that nobody has signed in to says so in the list. **In its own copy** leaves your files as they are. **In the folder itself** changes them right away.
 - **Add a project.** Press **Add a folder…** and choose its folder.
 - **Write to an agent.** Enter sends, **Shift+Enter** starts a new line. While the agent works, Enter or **Send now** reaches it at once; **Send when done** (**Alt+Enter**, on a Mac **Option+Enter**) waits for it.
-- **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
+- **Switch the agent, model or effort.** Press the agent's name under the message box, or **Ctrl+P**. Choose, then press the button beside the line that says what will happen. If the agent is at work, a new model waits until it is done; for another agent, stop this one first. **Compact**, **New conversation** and **Fork to a helper** are there too. For a fork, write the helper's task in the message box first; it works in the same folder. A helper's own agent and model can't be switched in the browser.
+- **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. Of a file that can hold secrets, such as `.env`, it shows the name and the counts, never the lines. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
 - **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. A helper that is done isn't listed. For agy, grok and opencode 2, and for claude and codex without mallee's hooks, mallee reads "done" from the agent's screen: if you stop one, it can show as done too. pi shows it only with mallee's hooks. The browser tab's title shows a ◆ when someone waits.
@@ -72,13 +73,12 @@ These are in the terminal app:
 
 - Searching your threads, and opening older ones the list doesn't show
 - Renaming, pinning and archiving threads
-- Changing the model, effort or mode of a thread that has begun
-- Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. A skill of your own with the same name can't be called from the browser either. The agent's own commands, such as `/compact`, you can type; there is no menu for them.
+- Changing the mode of a thread that has begun
+- Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. A skill of your own with the same name can't be called from the browser either. The agent's own commands, such as `/compact`, you can type; there is no menu for all of them.
 - Naming a file with **@** from a menu
 - Answering in the Inbox. In the browser it takes you to the thread, and you answer there.
 - Worktrees and stacks
 - Memory
-- Forking a thread, or going on with another agent
 - Notifications. In the browser only the tab's title shows that someone waits.
 - Commenting on a thread's changes. In the browser you can read them.
 - Pictures and attachments
