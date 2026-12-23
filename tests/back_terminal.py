@@ -75,6 +75,7 @@ with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
         mallee()
         until("no question", lambda: "Go on? [y/N]" in screen())
         assert "agy and grok aren't in this list." in screen(), screen()
+        assert any(row.split()[:4] == ["Mind", "the", "shop", "claude"] for row in screen().splitlines()), screen()
         assert screen().count("Go on?") == 1 and "These were working:" in screen(), screen()
         # words being typed as it opens
         tmux("person.sock", "send-keys", "-t", "t", "-l", "why not y")

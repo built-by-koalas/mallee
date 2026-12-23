@@ -48,7 +48,7 @@ fn closed() -> Vec<Closed> {
     all
 }
 
-fn conversation(agent: &str, conv: &str, cwd: &str) -> Option<readers::Conversation> {
+pub(super) fn conversation(agent: &str, conv: &str, cwd: &str) -> Option<readers::Conversation> {
     readers::list_all(&mallee_threads::thread::under(cwd, &[])).into_iter().find(|c| c.agent == agent && c.id == conv)
 }
 
