@@ -2467,6 +2467,7 @@ impl Session {
     // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
     pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
         if matches!(msg, Msg::PlanReplied) { self.plan_replies -= 1; return None; }
+        let msg = match msg { Msg::Tabs(tabs, board) if tabs.is_empty() => Msg::Tabs(self.way_back(), board), msg => msg };
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
@@ -3294,6 +3295,15 @@ impl Session {
     /// The models used here, the last first, for the picker's recent row.
     pub fn recent_models(&self) -> Vec<(String, String)> {
         self.recent.iter().rev().take(4).cloned().collect()
+    }
+
+    /// The tabs where the watcher tells of none: with a sub in front that ended it has no agent to follow, and the main agent's
+    /// stays, to go back to, with that sub's own.
+    fn way_back(&self) -> Vec<sub::Tab> {
+        let front = self.ended.clone().unwrap_or_else(|| self.pane());
+        let Some(ended) = self.tabs.iter().skip(1).find(|t| t.pane == front) else { return Vec::new() };
+        let state = if self.ended.is_some() { "ended" } else { ended.state };
+        vec![self.tabs[0].clone(), sub::Tab { state, ..ended.clone() }]
     }
 
     /// The pane of the thread in hand, though its agent ended there; "" where there is none.
