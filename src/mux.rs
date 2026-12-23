@@ -866,7 +866,7 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
     assert_eq!(mode_said("claude", &hint).as_deref(), Some("manual"));
     // the words of that foot in a reply, or the whole box higher up, are none
     let unknown = " Some new question of claude's\n   Yes, to everything (shift+tab)\n";
-    for question in [&asks, unknown] {
+    for question in [asks.as_str(), unknown] {
         for above in ["⏺ Press ? for shortcuts\n".to_string(), "⏺ It says\n  ? for shortcuts\n".into(), rests("? for shortcuts")] {
             assert_eq!(mode_said("claude", &format!("{above}{question}")), None, "{above}{question}");
         }
