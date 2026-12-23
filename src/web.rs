@@ -392,7 +392,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
 }
 
 fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
@@ -555,6 +555,10 @@ impl Server {
     fn act(&self, ask: &Ask, key: &str) -> Value {
         let (method, p) = (ask.method.as_str(), &ask.params);
         let thread = p["thread"].as_str().unwrap_or("");
+        // before it is kept anywhere: it stays the page's draft. (One that waits came through here as it was queued)
+        if matches!(method, "say" | "queue" | "start") && crate::slash::of_mallee(p["text"].as_str().unwrap_or("")) {
+            return refused("That is a command of the terminal app.", "command");
+        }
         // an old tab's must not come over what the one that has the thread has written since
         let may = |now: &str| if self.elsewhere(thread, now, &ask.stream) { Err(refused("Another window has this thread now. Nothing was kept or sent.", "changed")) } else { Ok(()) };
         if let Some(told) = self.words.asked(method, p, key, &ask.stream, &may) {
@@ -1285,6 +1289,33 @@ mod tests {
         let sent = passed("answer", &json!({"thread": "claude:c1", "question": {"request": "r1", "more": 1}, "n": [1], "prompt": true})).unwrap();
         assert_eq!((sent["question"].as_object().unwrap().len(), &sent["n"], sent.get("text"), sent.get("prompt")), (QUESTION.len(), &json!([1]), None, None));
         assert!(sent["question"].get("command").is_some_and(Value::is_null), "said to be missing");
+    }
+
+    #[test]
+    fn mallees_own_commands_go_to_no_agent_and_stay_in_the_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let act = |method: &str, text: &str, key: &str| server.act(&Ask { stream: "one".into(), method: method.into(),
+            params: json!({"thread": "claude:c1", "target": {"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": ""}, "text": text, "draft": ""}), key: None }, key);
+        let kept = || server.words.asked("kept", &json!({"thread": "claude:c1"}), "", "", &|_| Ok(())).unwrap().unwrap();
+        server.words.asked("draft", &json!({"thread": "claude:c1", "text": "/inbox now"}), "", "", &|_| Ok(())).unwrap().unwrap();
+        let before = kept();
+        assert_eq!(before["draft"], "/inbox now");
+        // (claude has a /clear, a /model and an /exit of its own)
+        for text in ["/inbox", "/inbox now", " \n/inbox\nnow", "/clear", "/model opus", "/review 123", "/exit", "/new", "/all Stop now"] {
+            for method in ["say", "queue", "start"] {
+                let told = act(method, text, "press-one");
+                assert_eq!(told, refused("That is a command of the terminal app.", "command"), "{method} {text:?}");
+                assert!(nothing_was_sent(&told));
+            }
+        }
+        assert_eq!(kept(), before);
+        // all else goes its way: here that ends at a window that is gone, or in the queue
+        for (i, text) in ["/compact", "/inboxes", "/tmp/x", "/", "/ inbox", "inbox", "Look at /inbox"].into_iter().enumerate() {
+            for method in ["say", "start"] { assert_eq!(act(method, text, "press-two"), lost(), "{method} {text:?}"); }
+            let key = format!("press-queue-{i}");
+            assert_eq!(act("queue", text, &key), json!({"result": {"id": key}}), "{text:?}");
+        }
     }
 
     #[test]

@@ -190,7 +190,7 @@ const words = (...parts: string[]): string => parts.filter((p) => p.trim() !== "
 
 /** Whether nothing was sent, for sure. All of them stand here: a new one has to be thought about. */
 const SURE: Record<Code, boolean> = {
-  gone: true, changed: true, occupied: true, busy: true, own_screen: true, draft: true, unsaved: true, another_turn: true, held: true, unsure: true, went_on: true, not_started: true, unsupported: true, stream: true,
+  gone: true, changed: true, occupied: true, busy: true, own_screen: true, draft: true, unsaved: true, another_turn: true, held: true, unsure: true, went_on: true, command: true, not_started: true, unsupported: true, stream: true,
   key: false, maybe: false, answered: false,
 };
 /** Refused before mallee had the words at all. With the others it has them as not sent, for any window. */
@@ -985,6 +985,12 @@ export class Desk {
   private settle(thread: ThreadId, { key, unsure, from }: Sent, told: { result: { through: number } } | { error: string; code?: Code }): void {
     if ("error" in told) {
       const why = told.code !== "maybe" && { error: told.error };
+      if (told.code === "command" && !unsure) {
+        // No agent is to have it: to try again makes no sense. It is the draft's again, and mallee never had it.
+        this.out.delete(key);
+        this.back(thread, key);
+        return this.set(thread, { error: told.error, goes: this.kept(thread).goes?.filter((k) => k !== key) });
+      }
       if (nothingSent(told.code) && !unsure) {
         this.out.delete(key);
         if (from !== undefined) {

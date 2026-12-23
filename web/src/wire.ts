@@ -409,6 +409,8 @@ export type Code =
   | "answered"
   /** "Go on": it was gone on from there already, or something newer was said to it. Nothing was sent */
   | "went_on"
+  /** One of mallee's own commands, which only the terminal app does: no agent gets it, and mallee doesn't keep it. */
+  | "command"
   /** a start: surely none began, and `error` says why. The same key tries it again */
   | "not_started"
   /** what is kept of the thread could not be read or written. Nothing was sent: the page holds the words */
