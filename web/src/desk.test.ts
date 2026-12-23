@@ -2358,3 +2358,41 @@ test("many that wait go one after another also where each turn is so short that 
     t.mock.timers.reset();
   }
 });
+
+test("after a Stop and one sent since, the next goes too, however late mallee takes the Stop back; after another Stop it doesn't", async (t) => {
+  type Line = [Partial<OpenState>, [number, string, string?][]];
+  const stop = { interrupted: true }, busy = { busy: true };
+  const ask: Line[1] = [[4, "One"]], reply: Line[1] = [...ask, [5, "Done", "said"]];
+  const plays: Record<string, [string[], Line[]]> = {
+    "seen at work": [["q0", "q1"], [[busy, []], [busy, ask], [busy, reply], [{}, reply]]],
+    "too fast to be seen": [["q0", "q1"], [[{}, []], [{}, ask], [{}, reply]]],
+    "too fast, its turns told first": [["q0", "q1"], [[stop, ask], [stop, reply], [{}, reply]]],
+    "no work shown, the old Stop told again": [["q0", "q1"], [[busy, []], [busy, ask], [stop, ask], [stop, reply], [{}, reply]]],
+    "stopped again before it replied": [["q0"], [[busy, ask], [{ stopping: true }, ask], [stop, ask]]],
+    "stopped again as it replied": [["q0"], [[busy, ask], [busy, reply], [stop, reply]]],
+    "stopped again, its reply told after": [["q0"], [[busy, ask], [stop, ask], [stop, reply]]],
+    "nothing sent since": [[], [[stop, []], [{}, []]]],
+  };
+  for (const [how, [goes, lines]] of Object.entries(plays)) for (const again of [false, true]) {
+    const { desk, mallee, pass } = await setup(t);
+    mallee.queue = ["One", "Two"].map((text, i) => ({ id: `q${i}`, text }));
+    await desk.load("a");
+    mallee.said = { result: { through: 3 } };
+    desk.look(open({ target, busy: true }), false);
+    desk.look(open({ target, interrupted: true }), false);
+    await pass(100);
+    if (goes.length > 0) await desk.next(open({ target, interrupted: true }));
+    for (const [state, turns] of lines) {
+      desk.look(open({ target, ...state }, turns), false);
+      await pass(50);
+    }
+    // (opened again, its first line can come before its screen was read: no Stop told there)
+    if (again && goes.length < 2) {
+      await desk.load("a");
+      desk.look(open({ target }, lines.at(-1)?.[1]), false);
+    }
+    await pass(8000);
+    assert.deepEqual([how, again, ...mallee.of("say").map((p) => p["queued"])], [how, again, ...goes]);
+    t.mock.timers.reset();
+  }
+});
