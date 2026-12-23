@@ -184,6 +184,36 @@ mod tests {
         });
     }
 
+    /// Suspended or hung, this window shows what was asked before: a key that comes as it goes on answers nothing.
+    #[test]
+    fn a_window_that_stood_still_answers_nothing_until_it_has_looked_again() {
+        alone("browser::tests::a_window_that_stood_still_answers_nothing_until_it_has_looked_again", || {
+            use std::time::{Duration, Instant};
+            let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
+            for key in [KeyCode::Enter, KeyCode::Char('1')] {
+                let new = || { let (mut app, tx) = app(); drawn(&mut app, runs("npm test")); app.question.met = false; (app, tx) };
+                // slow, as on a computer at work: the answer goes
+                let (mut slow, _tx) = new();
+                slow.goes_on(ago(3000));
+                slow.key(key.into());
+                assert!(slow.question.sending, "{key:?} {:?}", slow.question.error);
+                // it stood still: twice pressed as well, and a choice made before is made anew
+                let (mut app, _tx) = new();
+                app.question.pick = Some(0);
+                app.goes_on(ago(5000));
+                assert!(app.question.pick.is_none());
+                for _ in 0..2 { app.key(key.into()); }
+                assert!(!app.question.sending && app.question.error.as_deref() == Some(crate::STOOD), "{key:?} {:?}", app.question.error);
+                // looked at since: Enter alone takes nothing for chosen, a choice goes
+                app.stood = Some(ago(1600));
+                app.key(KeyCode::Enter.into());
+                assert!(!app.question.sending, "{key:?}");
+                app.key(KeyCode::Char('1').into());
+                assert!(app.question.sending, "{key:?} {:?}", app.question.error);
+            }
+        });
+    }
+
     #[test]
     fn a_key_meant_for_a_question_answered_in_the_browser_answers_not_the_next() {
         alone("browser::tests::a_key_meant_for_a_question_answered_in_the_browser_answers_not_the_next", || {

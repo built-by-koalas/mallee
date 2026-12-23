@@ -487,6 +487,13 @@ pub struct DashRow {
 /// How long after a question answered elsewhere (in the browser, on a phone) is gone a key or a click can still be meant for it.
 const CLOSED: Duration = Duration::from_millis(700);
 
+/// Longer than this from taking in what is new to the next key, where a quarter second is usual: this window stood still
+/// (suspended, or hung). What it shows is from before, and another question can stand there by now, in the same words.
+const STILL: Duration = Duration::from_secs(4);
+/// How long after that its keys can still be meant for the old one, and a new look at the screen may be on its way.
+const AWAKE: Duration = Duration::from_millis(1500);
+pub(crate) const STOOD: &str = "This window stood still for a while. Look, then choose again.";
+
 fn inbox_key(machine: &str, path: &str, pane: &str) -> String {
     format!("{machine}:{path}#{pane}")
 }
@@ -993,6 +1000,8 @@ struct App {
     address: Option<browser::Address>,
     /// when the question in front went by another's answer
     closed: Option<Instant>,
+    /// when this window went on after it had stood still (`STILL`)
+    stood: Option<Instant>,
     /// when it went, by whoever's answer
     gone: Option<Instant>,
     /// a number was dropped as it came too soon: the Enter behind it is no choice
@@ -1204,6 +1213,7 @@ impl App {
             browser_jobs: Default::default(),
             address: None,
             closed: None,
+            stood: None,
             gone: None,
             early: false,
             marks: Default::default(),
@@ -1777,6 +1787,7 @@ impl App {
 
     /// A question's option taken for a worktree's agent: here by its pane, on a machine over ssh.
     fn answer_row(&mut self, target: &str, n: u64) -> Result<(), String> {
+        if self.stood_still() { return Err(STOOD.into()); }
         let d = self.details.get(target).ok_or("nothing asks there")?;
         let a = d.asks.as_ref().ok_or("nothing asks there")?;
         let row = self.dash_rows().into_iter().find(|r| r.key == target).ok_or("it is gone")?;
@@ -3325,8 +3336,28 @@ impl App {
         asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
     }
 
+    /// `since`: when it last took in what is new. A choice made before it stood still is made anew; words of yours stay.
+    fn goes_on(&mut self, since: Instant) {
+        if since.elapsed() < STILL { return; }
+        self.stood = Some(Instant::now());
+        self.inbox_pick = None;
+        if self.question.pick.is_some() || self.question.ticks.is_some() { self.choose_anew(); }
+    }
+
+    fn choose_anew(&mut self) {
+        (self.question.pick, self.question.ticks, self.question.stale) = (None, None, true);
+        self.question.error = Some(STOOD.into());
+    }
+
+    /// Whether it stood still till just now: then no answer goes.
+    pub(crate) fn stood_still(&self) -> bool { self.stood.is_some_and(|t| t.elapsed() < AWAKE) }
+
     fn reply(&mut self, answer: asks::Reply) {
         if self.question.sending { return; }
+        if self.stood_still() {
+            self.answer_words = None;
+            return self.choose_anew();
+        }
         if self.there().is_some_and(|no| no.is_none_or(|n| answer != asks::Reply::Choices(vec![n]))) {
             return self.question.error = Some(self.keys.hint("ctrl-\\", "opens its own terminal, where this one is answered"));
         }
@@ -3405,7 +3436,9 @@ impl App {
         }
         // the agent's own mark can stand on a yes. (Words of your own are an answer; a note goes with a choice)
         if self.question.stale && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
-            return self.question.error = Some(CHOOSE_AGAIN.into());
+            // (after a standstill it needn't have changed)
+            if self.question.error.as_deref() != Some(STOOD) { self.question.error = Some(CHOOSE_AGAIN.into()); }
+            return;
         }
         if self.question.met && a.tabs.is_empty() && self.question.pick.is_none() && self.question.ticks.is_none() && (self.question.words.is_none() || asks::takes_note(a)) {
             return self.question.error = Some(CHOOSE_ONE.into());
@@ -5045,6 +5078,7 @@ impl App {
 
     /// An option of the question a sub asks (`asked`, its key), sent to the sub itself as `mallee sub answer` does.
     fn answer_sub(&mut self, pane: &str, asked: u64, n: u64) {
+        if self.stood_still() { return self.session.note = STOOD.into(); }
         let now = self.running_subs().into_iter().find(|(p, _)| p.id == pane).and_then(|(p, t)| Some((p, t?.question?)));
         self.sub_changed.insert(pane.into(), asked);
         let Some((p, question)) = now.filter(|(_, q)| q.key() == asked) else {
@@ -8447,6 +8481,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
             app.session.dirty = true;
         }
+        let looked = Instant::now();
         app.drain();
         app.page_tick();
         if pages::factory::turn(app) { app.session.dirty = true; }
@@ -8730,6 +8765,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // Keep the home logo moving at 10 fps only while it is on screen and may move.
         let rest = if !app.logo_visible.get() && touched.elapsed() > Duration::from_secs(2) { 250 } else { 100 };
         let mut waiting = event::poll(Duration::from_millis(if quick { 12 } else if app.shell_busy() { 30 } else { rest })).map_err(|e| e.to_string())?;
+        app.goes_on(looked);
         if waiting {
             touched = Instant::now();
         }
