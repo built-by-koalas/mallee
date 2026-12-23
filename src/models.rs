@@ -695,11 +695,75 @@ fn check_lenient_in(
     }
 }
 
+/// Checks an existing thread's own (or last-used) model without replacing an unlisted id by a
+/// partial match:
+/// 1. `pi`: checked leniently against `list` (so partial names still hit `"never"`), returning the
+///    name as given.
+/// 2. `agy`: matches only an exact id or an exact base name whose `<base>-<effort>` variants are
+///    in `list` (then checked and returned with its effort ending).
+/// 3. All other agents: matches only an exact id in `list`.
+/// 4. When not found by (2) or (3): checks `"never"` by the name itself (for `agy`, also with
+///    `effort`), and returns the name as given. Without a list, only `pi` (bare name) and `agy`
+///    (targeted rule) refuse as unchecked.
+fn check_own_in(
+    rules: &[Rule],
+    agent: &str,
+    raw_model: &str,
+    effort: &str,
+    list: &[crate::agents::Model],
+) -> Result<Started, No> {
+    crate::agents::valid_model_name(raw_model).map_err(No::NotOffered)?;
+    if agent == "pi" {
+        let mut started = check_lenient_in(rules, agent, raw_model, effort, list)?;
+        started.model = raw_model.to_string();
+        return Ok(started);
+    }
+    let model_owned = agy_with_effort(agent, raw_model, effort);
+    let model = model_owned.as_str();
+    let (base, _) = crate::agents::split_model_suffix(agent, model);
+    if agent == "agy" {
+        if list.is_empty() {
+            allow_own_model_no(rules, agent, model)?;
+            if !effort.is_empty() && crate::agents::split_agy_effort(model).is_none() {
+                allow_model_with_no(rules, agent, &format!("{model}-{effort}"), "")?;
+            }
+            if rules.iter().any(|r| r.is_never() && r.agent != "*" && glob_match(&r.agent, agent)) {
+                return Err(No::Rule(format!(
+                    "{agent}'s model list isn't available to check \"{model}\" against your \"never\" rule in models.toml."
+                )));
+            }
+            return Ok(Started { model: model.to_string(), rule: None, checked: false });
+        }
+        let exact = list.iter().any(|m| m.id == model);
+        let has_base = list.iter().any(|m| crate::agents::split_agy_effort(&m.id).is_some_and(|(b, _)| b == model));
+        if exact || has_base {
+            return check_lenient_in(rules, agent, model, effort, list);
+        }
+        allow_own_model_no(rules, agent, model)?;
+        if !effort.is_empty() && crate::agents::split_agy_effort(model).is_none() {
+            allow_model_with_no(rules, agent, &format!("{model}-{effort}"), "")?;
+        }
+        return Ok(Started { model: model.to_string(), rule: None, checked: false });
+    }
+    if let Some(m) = list.iter().find(|m| m.id == base) {
+        allow_model_with_no(rules, agent, &m.id, &m.label)?;
+        if base != model {
+            allow_model_with_no(rules, agent, model, &m.label)?;
+        }
+        return Ok(Started { model: model.to_string(), rule: None, checked: true });
+    }
+    allow_own_model_no(rules, agent, model)?;
+    if base != model {
+        allow_model_with_no(rules, agent, base, "")?;
+    }
+    Ok(Started { model: model.to_string(), rule: None, checked: false })
+}
+
 /// Checks a start/switch on the terminal's own thread using `agents` (or `agents::known()` when
 /// empty), never running an external agent command (Point A).
-/// When `current_model` matches `model` (and for `agy` no different effort was named), checks
-/// leniently against the list so unchecked partial names cannot slip past `"never"` while hidden
-/// own models still go through.
+/// When `current_model` matches `model` (and for `agy` no different effort was named), checks via
+/// `check_own_in` so unchecked partial names for `pi` cannot slip past `"never"` while unlisted
+/// own models for other agents come back unchanged.
 pub fn may_start_session(
     agents: &[crate::agents::AgentInfo],
     agent: &str,
@@ -719,7 +783,7 @@ pub fn may_start_session(
     };
     let eff_model = agy_with_effort(agent, model, effort);
     if !model.is_empty() && current_model == Some(model) && eff_model == model {
-        return check_lenient_in(&rules, agent, model, effort, list);
+        return check_own_in(&rules, agent, model, effort, list);
     }
     may_start_person_in(&rules, agent, &eff_model, effort, list, last_used)
 }
@@ -731,7 +795,7 @@ pub fn may_switch(agent: &str, model: &str, effort: &str, own: Option<&str>) -> 
     let list = known_models_for(agent);
     let eff_model = agy_with_effort(agent, model, effort);
     if !model.is_empty() && own == Some(model) && eff_model == model {
-        return check_lenient_in(&rules, agent, model, effort, &list);
+        return check_own_in(&rules, agent, model, effort, &list);
     }
     may_start_person_in(&rules, agent, &eff_model, effort, &list, None)
 }
@@ -1182,6 +1246,7 @@ mod tests {
                 .env("HOME", home.path())
                 .env("XDG_CONFIG_HOME", home.path())
                 .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("CODEX_HOME", home.path().join("codex"))
                 .output()
                 .unwrap();
             assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1246,6 +1311,7 @@ mod tests {
                 .env("XDG_CONFIG_HOME", home.path())
                 .env("XDG_DATA_HOME", home.path())
                 .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("CODEX_HOME", home.path().join("codex"))
                 .env("PATH", path)
                 .env("TMUX_TMPDIR", &tmux_dir);
             for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET", "CLAUDE_CONFIG_DIR"] {
@@ -1563,6 +1629,52 @@ mod tests {
         s.start(Some("hi"));
         assert_eq!(s.model, "gemini-4-carbon-low", "{}", s.note);
         assert!(s.starting.is_some());
+        // Seventh reading: own model is never replaced by a partial match (codex or pi); pi "fab" still refused.
+        let codex_dir = root.join("codex");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        std::fs::write(
+            codex_dir.join("models_cache.json"),
+            r#"{"fetched_at":"2026-12-23T00:00:00Z","models":[{"slug":"gpt-6-luna","display_name":"GPT-6 Luna","visibility":"list","priority":1}]}"#,
+        )
+        .unwrap();
+        let codex_info = vec![AgentInfo {
+            name: "codex".into(),
+            installed: true,
+            models: vec![Model { id: "gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() }],
+            ..Default::default()
+        }];
+        let pi_gpt_models = vec![
+            Model { id: "openai/gpt-6-luna".into(), label: "GPT-6 Luna".into(), ..Model::default() },
+            Model { id: "anthropic/fable-5-2".into(), label: "Fable 5.2".into(), ..Model::default() },
+        ];
+        std::fs::write(agy_cache.join("models-pi.json"), serde_json::to_vec(&pi_gpt_models).unwrap()).unwrap();
+        let pi_info = vec![AgentInfo { name: "pi".into(), installed: true, models: pi_gpt_models, ..Default::default() }];
+        // With codex:gpt-6-luna = "never" already in models.toml:
+        assert_eq!(may_switch("codex", "gpt-6", "", Some("gpt-6")).unwrap().model, "gpt-6");
+        assert_eq!(may_start_session(&codex_info, "codex", "gpt-6", "", Some("gpt-6"), None).unwrap().model, "gpt-6");
+        assert!(matches!(may_switch("pi", "fab", "", Some("fab")), Err(No::Rule(_))));
+        assert!(matches!(may_start_session(&pi_info, "pi", "fab", "", Some("fab"), None), Err(No::Rule(_))));
+        // With no rules at all:
+        std::fs::write(&agy_cfg, "").unwrap();
+        assert_eq!(may_switch("codex", "gpt-6", "", Some("gpt-6")).unwrap().model, "gpt-6");
+        assert_eq!(may_start_session(&codex_info, "codex", "gpt-6", "", Some("gpt-6"), None).unwrap().model, "gpt-6");
+        assert_eq!(may_switch("pi", "openai/gpt-6", "", Some("openai/gpt-6")).unwrap().model, "openai/gpt-6");
+        assert_eq!(
+            may_start_session(&pi_info, "pi", "openai/gpt-6", "", Some("openai/gpt-6"), None).unwrap().model,
+            "openai/gpt-6"
+        );
+        // Restore rules for the remaining door checks.
+        std::fs::write(
+            &agy_cfg,
+            r#"
+            "*:*fable*" = "never"
+            "claude:claude-opus-5-6" = "never"
+            "claude:haiku" = "never: shop test"
+            "codex:gpt-6-luna" = "never"
+            "agy:gemini-4-carbon-high" = "never"
+            "#,
+        )
+        .unwrap();
         // Must 3 & Must 8: create a tiny fake claude transcript for thread resume and sub start --from.
         let cwd_str = root.to_string_lossy().into_owned();
         let claude_key: String = cwd_str.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
