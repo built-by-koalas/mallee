@@ -831,7 +831,7 @@ fn stop_by(stop: &[&str], key: impl Fn(&str) -> Result<(), String>, works: impl 
 /// a slow screen catches up would go past it. `NO_MODE`: no key went.
 // ponytail: a question drawn between this look and the key, some ms, still gets it
 pub(crate) fn next_mode(pane: &str, agent: &str) -> Result<Option<String>, String> {
-    let mode = || crate::live::mode(agent, &capture(pane));
+    let mode = || mode_now(agent, &capture(pane));
     let was = Some(mode_said(agent, &capture(pane)).ok_or(NO_MODE)?);
     keys(pane, &["BTab"])?;
     Ok(moved(&was, mode, || std::thread::sleep(std::time::Duration::from_millis(100))))
@@ -839,10 +839,15 @@ pub(crate) fn next_mode(pane: &str, agent: &str) -> Result<Option<String>, Strin
 
 pub(crate) const NO_MODE: &str = "The agent asks something, or its screen shows no mode. No key was pressed.";
 
+/// The mode a screen says. claude's normal one often has no name there.
+pub(crate) fn mode_now(agent: &str, screen: &str) -> Option<String> {
+    crate::live::mode(agent, screen).or_else(|| (agent == "claude" && tmux::claude_normal(screen)).then(|| "manual".into()))
+}
+
 /// The mode a screen says, where shift+tab only changes that: on claude's question about an edit, and on its plan, it says yes to
 /// all edits. A question stands in place of the mode, so one that mallee doesn't know gets no key either.
 fn mode_said(agent: &str, screen: &str) -> Option<String> {
-    crate::live::mode(agent, screen).filter(|_| !crate::asks::may_ask(agent, screen))
+    mode_now(agent, screen).filter(|_| !crate::asks::may_ask(agent, screen))
 }
 
 #[test]
@@ -851,7 +856,15 @@ fn shift_tab_goes_only_where_the_screen_says_a_mode_and_asks_nothing() {
     let rests = |foot: &str| format!("⏺ Done.\n{rule}\n❯ \n{rule}\n  {foot}\n");
     assert_eq!(mode_said("claude", &rests("⏸ plan mode on (shift+tab to cycle)")).as_deref(), Some("plan"));
     let asks = format!("{rule}\n Edit file\n\n   till.ts\n\n Do you want to make this edit to till.ts?\n ❯ 1. Yes\n   2. Yes, allow all edits during this session (shift+tab)\n   3. No\n\n Esc to cancel\n");
-    for screen in ["", &rests("? for shortcuts"), &asks, " Some new question of claude's\n   Yes, to everything (shift+tab)\n"] {
+    // its normal mode, by the feet it was seen with
+    for foot in ["? for shortcuts", "-- INSERT --", "-- INSERT -- ? for shortcuts", "esc to interrupt", "⏸ manual mode on", "-- INSERT -- ⏸ manual mode on"] {
+        assert_eq!(mode_said("claude", &rests(foot)).as_deref(), Some("manual"), "{foot}");
+        // (a foot without the box over it says nothing)
+        if !foot.contains("mode") { assert_eq!(mode_said("claude", &format!("{asks}\n  {foot}\n")), None, "{foot}"); }
+    }
+    let hint = rests("? for shortcuts").replace("❯ ", "❯\u{a0}Try \"fix it\"");
+    assert_eq!(mode_said("claude", &hint).as_deref(), Some("manual"));
+    for screen in ["", &asks, &rests(""), &rests("garden main"), &rests("-- INSERT -- ⏵⏵ au"), &rests("? for shortcuts").replace("❯ ", "❯ And the f"), "? for shortcuts\n❯ \n", " Some new question of claude's\n   Yes, to everything (shift+tab)\n"] {
         assert_eq!(mode_said("claude", screen), None, "{screen}");
     }
 }

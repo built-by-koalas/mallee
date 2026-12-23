@@ -3977,7 +3977,7 @@ impl Session {
                 Ok(lock) => lock,
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
-            let was = live::mode(&agent, &mux::capture(&pane));
+            let was = mux::mode_now(&agent, &mux::capture(&pane));
             let (now, _) = steps_mode(&mode, was, live::modes(&agent).len(), || press_mode(&target));
             if now.as_deref() == Some(mode.as_str()) {
                 let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
