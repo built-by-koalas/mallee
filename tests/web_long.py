@@ -176,6 +176,40 @@ def waits_after_a_stop(browser: Browser, words: str) -> None:
             finally: end_servers(root)
 
 
+def held_words_end(browser: Browser) -> None:
+    """Answered in the terminal, and in the page before the agent has taken that key: the page's answer is refused, "if this
+    stays". The agent gets one key, and those words leave with the question."""
+    held = "the agent hasn't taken your answer yet"
+    with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp", ignore_cleanup_errors=True) as directory:
+        root, g = Path(directory).resolve(), None
+        try:
+            g = web_beside.Both(root)
+            with window(browser, Server(g.web.host, g.web.enter)) as w:
+                w.open("Plant the peas")
+                takes(w)
+                g.say("ask deafer")   # (reads nothing for 10 s)
+                g.t.expect("Send to claude")
+                w.pick("Integration")
+                w.wait(1)
+                before = g.keys()
+                g.t.keys("1")
+                w.wait(.5)
+                g.t.keys("Enter")
+                w.wait(.5)
+                w.card.get_by_role("button", name="Send answer").click()
+                expect(w.card).to_contain_text(held)
+                w.until("the agent never took it", lambda: web_beside.answers(g), 20)
+                expect(w.page.get_by_role("main")).not_to_contain_text(held, timeout=5_000)
+                expect(w.card).to_have_count(0)
+                w.wait(3)
+                expect(w.page.get_by_role("main")).not_to_contain_text(held)
+                assert g.keys() == before + b"1" and web_beside.answers(g) == ["Chosen 1"], (g.keys()[len(before):], web_beside.answers(g))
+        finally:
+            try:
+                if g: g.web.close()
+            finally: end_servers(root)
+
+
 def next_goes_too(browser: Browser, stop: str) -> None:
     """Two wait in the page, the turn is stopped, and the person sends the first. Its turn is too short to be seen, and the
     second goes after it by itself, once."""
@@ -486,5 +520,5 @@ def taken_back_on_its_way_in(browser: Browser, m: Mallee) -> None:
 
 if __name__ == "__main__":
     ends_cleanly()
-    main({s.__name__: s for s in (long_question, late_there, model_there, next_goes_too_browser, next_goes_too_terminal, esc_there)}
+    main({s.__name__: s for s in (long_question, late_there, model_there, held_words_end, next_goes_too_browser, next_goes_too_terminal, esc_there)}
          | {s.__name__: with_mallee(s) for s in (line_lost_as_it_is_sent, line_lost_as_it_is_taken_back, taken_back_on_its_way_in)})
