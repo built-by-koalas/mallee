@@ -38,6 +38,8 @@
 .us-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-top: 4px; }
 .us-table th { font-weight: 400; color: var(--t3); text-align: right; padding: 6px 0 6px 14px; white-space: nowrap; font-size: 13px; }
 .us-table td { text-align: right; border-top: 1px solid var(--line); height: 38px; padding: 0 0 0 14px; white-space: nowrap; font-size: 14px; color: var(--t1); }
+/* a long title wraps: the numbers stay in sight */
+.us-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
 .us-table th:first-child, .us-table td:first-child { text-align: left; padding-left: 0; }
 .us-table tr.us-in td { color: var(--t2); height: 32px; border: 0; }
 .us-table tr.us-in td:first-child { padding-left: 24px; white-space: normal; }
