@@ -2922,6 +2922,38 @@ while True:
         });
     }
 
+    /// Its program ended, its pane still says that a switch goes on: the new agent may stand hidden, and only this leads to it.
+    #[test]
+    fn an_ended_agent_is_not_handed_over_in_the_middle_of_its_switch() {
+        use crate::session::{Msg, Session, Target};
+        use crate::switching::{self, At, Switch};
+        apart("an_ended_agent_is_not_handed_over_in_the_middle_of_its_switch", || {
+            let here = std::env::var("HOME").unwrap();
+            let old = shown("old", "agy", AGY);
+            tag(&old, "conv", "x1");
+            tmux::run(&["set-option", "-p", "-t", &old, "remain-on-exit", "on"]).unwrap();
+            let gone = pid(&old).unwrap();
+            switching::write(&old, Some(&Switch { id: "s1".into(), pid: gone, conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(),
+                at: At::Going, why: None, put_away: false, browser: false, agent: String::new() })).unwrap();
+            std::process::Command::new("kill").args(["-KILL", &gone.to_string()]).status().unwrap();
+            for _ in 0..250 { if !alive(&old) { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+            let ended = (alive(&old), there(&old));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = Target { pane: old.clone(), agent: "agy".into(), conversation: "x1".into(), ..Default::default() };
+            let mut s = Session::new(here.clone().into(), "agy".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+            s.conv = Some(Conversation { agent: "agy", id: "x1".into(), cwd: here.clone(), ..Default::default() });
+            s.live.insert(1, Box::new(crate::types::Turn { n: 1, kind: "asked".into(), text: "Fix the cart".into(), ..Default::default() }));
+            s.hand("codex", None, None);
+            s.say("Go on");
+            let said: Vec<_> = s.rx.try_iter().filter_map(|m| if let Msg::SendFailed(_, why) = m { Some(why) } else { None }).collect();
+            let after = (s.starting.is_none(), s.hand_next.is_some(), there(&old), switching::read(&old).unwrap().map(|s| (s.id, s.at)));
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(ended, (false, true));
+            assert_eq!(said, [switching::GOING]);
+            assert_eq!(after, (true, true, true, Some(("s1".into(), At::Going))));
+        });
+    }
+
     /// The new agent takes up to 30 s to come up, and the old one can be spoken to meanwhile.
     #[test]
     fn an_agent_that_went_to_work_during_its_switch_is_kept() {
