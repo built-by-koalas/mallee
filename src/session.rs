@@ -2214,6 +2214,8 @@ impl Session {
         if mux::starting(&target.pane) { return Err(Busy(mux::STILL_STARTING.into())); }
         let helper = target.opened.as_ref().is_some_and(|p| !p.parent.is_empty());
         if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err(Unsupported("These words hold signs that can't be typed.".into())); }
+        // (typed here and not by `say`, which asks the same)
+        crate::models::check_slash_model(&target.agent, words).map_err(Unsupported)?;
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
             target.check_phone()?;
