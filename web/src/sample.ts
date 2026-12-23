@@ -5,7 +5,7 @@ import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Tu
 import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -278,6 +278,7 @@ class Host {
   ] };
   private writing = "";
   private planned = false;
+  private usageAsked = false;
   /** `changes`: its agent changed two more files */
   private more = false;
   /** `changesFail`: each other time the changes are read it fails */
@@ -666,10 +667,7 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
-    if (method === "usage") {
-      const p = params as Calls["usage"]["params"];
-      return { result: sampleUsage(this.kind, p.days, p.by) } as Told<M>;
-    }
+    if (method === "usage" || method === "usage_ask") return (await this.usage(method, params)) as Told<M>;
     if (this.cut && method === "kept") return { error: "Not connected. Nothing was sent.", code: "stream" };
     const back = this.kind === "takesBack" && method === "draft" && "unqueue" in params ? params.unqueue?.[0] : undefined;
     const kept = back === undefined || thread === undefined ? undefined : this.kept.get(thread);
@@ -686,6 +684,25 @@ class Host {
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);
     if (method === "switch" && typeof result === "object" && result !== null && "error" in result) return result as Told<M>;
     return (result === undefined ? { error: "The connection was lost on the way.", code: "maybe" } : { result }) as Told<M>;
+  }
+
+  /** For a test in the page: `window.usageCalls` has each call. The test says when what: `usageCounted` how many days are
+   *  counted, `usageTold` that those who were asked have told, `usageSlow` ("7 agent") which answer takes a second. */
+  private async usage(method: "usage" | "usage_ask", params: unknown): Promise<Told<"usage"> | Told<"usage_ask">> {
+    const calls: unknown[] = Reflect.get(globalThis, "usageCalls") ?? [];
+    Reflect.set(globalThis, "usageCalls", [...calls, { method, ...(params as object) }]);
+    if (method === "usage_ask") {
+      if (this.kind === "usageRefused") return { error: "Mallee couldn’t ask them now." };
+      this.usageAsked = true;
+      return { result: true };
+    }
+    const { days, by } = params as Calls["usage"]["params"];
+    await new Promise((done) => setTimeout(done, Reflect.get(globalThis, "usageSlow") === `${days} ${by.join(" ")}` ? 1000 : 40));
+    const told = this.usageAsked && Reflect.get(globalThis, "usageTold") === true;
+    const counted: unknown = Reflect.get(globalThis, "usageCounted");
+    const result = sampleUsage(told && this.kind !== "usageSilent" ? "usageAsked" : this.kind, days, by, typeof counted === "number" ? counted : undefined);
+    if (told && this.kind === "usageSilent") result.agents = result.agents.map((a) => (a.name === "agy" ? { ...a, ask_failed: "asked 12:10: didn't answer" } : a));
+    return { result: { ...result, ...(this.usageAsked && !told && { asking: true }) } };
   }
 
   /** Each answer that came, for a test in the page: `window.answers`. */
@@ -743,8 +760,7 @@ class Host {
 }
 
 /** Made-up usage numbers matching usage2_web.py / usage-words2.md (project "shop" only). */
-function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAnswer {
-  const counting = kind === "usageCounting";
+function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[], counted = kind === "usageCounting" ? 12 : undefined): UsageAnswer {
   const near = kind === "usageNear";
   const reached = kind === "usageReached";
   const asked = kind === "usageAsked";
@@ -831,7 +847,6 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAns
   } else if (by[0] === "thread") {
     used = claudeThreads;
   }
-  const counted = counting ? 12 : undefined;
   return {
     as_of: asOf,
     days,

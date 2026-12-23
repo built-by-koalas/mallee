@@ -1,0 +1,266 @@
+// The rules of the usage page, played in a browser on made-up numbers. With `npm run dev` running:
+// PW=<path of playwright-core> [AT=http://127.0.0.1:5173] [BROWSER=firefox] [SHOTS=<folder>] node src/usage/check.mjs [part of a rule's name]
+import { AsyncLocalStorage } from "node:async_hooks";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
+const AT = process.env.AT ?? "http://127.0.0.1:5173";
+const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
+const LOOKS = ["light", "dark"].flatMap((colorScheme) => [1280, 390].map((width) => ({ colorScheme, viewport: { width, height: width === 390 ? 844 : 860 } })));
+const STATES = ["usage", "usageNear", "usageReached", "usageAsked", "usageCounting"];
+
+/** The pages of the rule that is played: closed after it. */
+const mine = new AsyncLocalStorage();
+/** `set`: what the made-up mallee is told before the page asks it anything, see `usage` in sample.ts. */
+async function open(kind = "usage", { set = {}, path = "/usage", ...more } = {}) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, ...more });
+  page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.addInitScript((set) => Object.assign(window, set), set);
+  await page.goto(`${AT}${path}?sample=${kind}`);
+  if (path === "/usage") await page.getByRole("heading", { name: "Limits" }).waitFor();
+  return page;
+}
+const tells = (p, set) => p.evaluate((set) => { Object.assign(window, set); }, set);
+const calls = (p, method) => p.evaluate((method) => (window.usageCalls ?? []).filter((c) => c.method === method).length, method);
+const button = (p, name) => p.getByRole("button", { name, exact: true });
+const chosen = (p, group) => p.getByRole("group", { name: group }).locator('[aria-pressed="true"]').allInnerTexts();
+/** What is seen of each row, by its cells. */
+const cells = (p, rows) => p.locator(rows).evaluateAll((all) => all.map((row) => [...row.children].map((c) => c.innerText.replaceAll(/\s+/g, " ").trim()).filter(Boolean)));
+const limits = (p) => cells(p, ".us-lim");
+const table = (p) => cells(p, ".us-table tbody tr");
+const sum = (p, text) => p.locator(".us-sum", { hasText: text }).waitFor();
+
+const rules = {
+  async "the page opens from the list, with its name, each agent's limits in their order, and nothing known is never 0%"() {
+    const p = await open("usage", { path: "/" });
+    await p.locator(".side").getByRole("link", { name: "Usage" }).click();
+    await p.waitForURL(/\/usage(\?|$)/);
+    await p.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+    await p.getByRole("heading", { name: "Limits" }).waitFor();
+    assert.match(await p.title(), /mallee$/);
+    const all = await limits(p);
+    assert.deepEqual(all.map(([first]) => first), ["claude", "week", "claude work", "codex Plus", "agy", "pi", "grok", "opencode"]);
+    assert.deepEqual(all.map((row) => row.find((c) => /%/.test(c))), ["34%", "58%", "12%", "41%", undefined, undefined, undefined, undefined]);
+    assert.deepEqual(all.slice(4).map((row) => row.at(-1)), ["not asked yet", "doesn't say", "not asked yet", "not asked yet"]);
+    for (const row of all.slice(0, 4)) assert.match(row.at(-1), /^resets ((Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?\d\d:\d\d$/);
+    assert.equal(await p.locator("progress").count(), 4, "no bar where nothing is known");
+  },
+  async "nobody is asked for limits until Ask all is pressed: not by opening, waiting, choosing, keys, coming back or a lost line"() {
+    const p = await open();
+    await p.waitForTimeout(2500);
+    for (const name of ["Today", "7 days", "30 days", "Project", "Model", "Day", "Thread", "Agent"]) { await button(p, name).click(); await p.waitForTimeout(80); }
+    await p.locator(".us-row-btn", { hasText: "claude" }).click();
+    await p.getByRole("region", { name: "Usage" }).focus();
+    for (const key of ["a", "Enter", " "]) await p.keyboard.press(key);
+    await p.locator(".side").getByRole("link", { name: "Inbox" }).click();
+    await p.waitForURL(/\/inbox/);
+    await p.locator(".side").getByRole("link", { name: "Usage" }).click();
+    await p.getByRole("heading", { name: "Limits" }).waitFor();
+    assert.ok(await calls(p, "usage") >= 10, "the calls are counted at all");
+    assert.equal(await calls(p, "usage_ask"), 0);
+    // (its line goes after 3 s and comes back after 9)
+    const lost = await open("lost");
+    await lost.waitForFunction(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Ask all")?.disabled, undefined, { timeout: 9000 });
+    assert.equal((await table(lost)).length, 6, "what was read stays");
+    await lost.waitForFunction(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Ask all")?.disabled === false, undefined, { timeout: 12_000 });
+    await lost.waitForTimeout(1500);
+    assert.equal(await calls(lost, "usage_ask"), 0);
+  },
+  async "Ask all asks once however often it is pressed, says so until they have told, and then their limits stand there with the time"() {
+    const p = await open();
+    await button(p, "Ask all").dblclick();
+    await button(p, "Asking…").waitFor();
+    assert.equal(await button(p, "Asking…").isDisabled(), true);
+    const before = await calls(p, "usage");
+    await button(p, "7 days").click();
+    await p.waitForTimeout(2600);
+    assert.ok(await calls(p, "usage") >= before + 3, "it looks again until they have told");
+    assert.equal(await button(p, "Asking…").count(), 1);
+    await tells(p, { usageTold: true });
+    await button(p, "Ask all").waitFor();
+    const agy = (await limits(p)).find(([first]) => first === "agy");
+    assert.equal(agy?.[2], "23%");
+    assert.match(agy?.at(-1) ?? "", /^resets .*\d\d:\d\d, as of .*\d\d:\d\d$/);
+    assert.deepEqual((await limits(p)).filter(([first]) => first === "opencode OpenCode Go").length, 1);
+    const [asks, looks] = [await calls(p, "usage_ask"), await calls(p, "usage")];
+    await p.waitForTimeout(2500);
+    assert.deepEqual([asks, await calls(p, "usage_ask"), await calls(p, "usage")], [1, 1, looks], "and then it is quiet");
+    assert.deepEqual(await chosen(p, "Days"), ["7 days"]);
+  },
+  async "one that didn't answer says so under its name, a refusal is told, and both times it can be pressed again"() {
+    const p = await open("usageSilent");
+    await button(p, "Ask all").click();
+    await button(p, "Asking…").waitFor();
+    await tells(p, { usageTold: true });
+    await p.getByText("asked 12:10: didn't answer").waitFor();
+    assert.equal(await button(p, "Ask all").isEnabled(), true);
+    const no = await open("usageRefused");
+    await button(no, "Ask all").click();
+    await no.getByRole("alert").getByText("Mallee couldn’t ask them now.").waitFor();
+    assert.equal(await button(no, "Ask all").isEnabled(), true);
+    assert.equal((await table(no)).length, 6, "the numbers stay");
+    await button(no, "Try again").click();
+    await no.getByRole("alert").waitFor({ state: "detached" });
+    assert.equal(await calls(no, "usage_ask"), 1, "Try again reads, and asks nobody");
+  },
+  async "near its limit an agent is marked, and at it the page says Reached and when it goes on"() {
+    const color = (p, name) => p.locator(".us-lim", { hasText: name }).locator("b").first().evaluate((e) => getComputedStyle(e).color);
+    for (const [kind, says, time] of [["usageNear", "92%", /^resets /], ["usageReached", "Reached", /^goes on /]]) {
+      const p = await open(kind);
+      const codex = (await limits(p)).find(([first]) => first === "codex Plus");
+      assert.equal(codex?.[2], says);
+      assert.match(codex?.at(-1) ?? "", time);
+      assert.notEqual(await color(p, "codex"), await color(p, "claude"), `${kind}: marked`);
+    }
+    const p = await open();
+    assert.equal(await color(p, "codex"), await color(p, "claude"), "41% isn't");
+  },
+  async "the sum is at API rates and no bill, the table adds up, and what has no price or isn't counted says so"() {
+    const p = await open();
+    await sum(p, "$217.44");
+    assert.deepEqual(await table(p), [
+      ["claude", "5.9M", "68.0M", "1.4M", "$150.48"], ["codex", "3.3M", "26.3M", "760k", "$51.12"], ["agy", "864k", "6.8M", "209k", "$6.84"],
+      ["pi", "324k", "2.2M", "72k", "$5.40"], ["grok", "216k", "1.4M", "54k", "$3.60"], ["opencode", "346k", "1.8M", "112k", "no price known"],
+    ]);
+    assert.deepEqual(await cells(p, ".us-table tfoot tr"), [["All", "10.9M", "106.5M", "2.6M", "$217.44"]]);
+    const words = await p.locator(".main").innerText();
+    for (const one of ["at API rates", "What the same tokens would cost at the makers’ public API prices of 23 Dec. Not a bill.", "Without GLM 6: no price known.", "Cost the agents give themselves: opencode $6.62, pi $2.10", "Not counted: box, its mallee is older."]) assert.ok(words.includes(one), one);
+    assert.doesNotMatch(words, /\b(spent|paid|you pay|your bill)\b/i);
+    assert.match(await p.locator(".us-age").innerText(), /^Counted at (\w{3} )?\d\d:\d\d$/);
+  },
+  async "days and grouping are chosen by a press and seen as chosen, and an agent opens to its threads"() {
+    const p = await open();
+    assert.deepEqual([await chosen(p, "Days"), await chosen(p, "Group by")], [["30 days"], ["Agent"]]);
+    await button(p, "7 days").click();
+    await sum(p, "$60.40");
+    assert.deepEqual(await chosen(p, "Days"), ["7 days"]);
+    await button(p, "30 days").click();
+    await sum(p, "$217.44");
+    for (const [by, first] of [["Project", "shop"], ["Model", "Opus 5.6"], ["Day", "Today"], ["Thread", "Checkout in one step"]]) {
+      await button(p, by).click();
+      await p.locator(".us-table tbody td:first-child", { hasText: first }).first().waitFor();
+      assert.deepEqual([await chosen(p, "Group by"), (await cells(p, ".us-table thead tr"))[0]?.[0]], [[by], by]);
+    }
+    await button(p, "Agent").click();
+    const claude = p.locator(".us-row-btn", { hasText: "claude" });
+    await claude.focus();
+    await p.keyboard.press("Enter");
+    await p.locator(".us-in", { hasText: "Checkout in one step · shop · with 3 helpers" }).waitFor();
+    assert.deepEqual([await claude.getAttribute("aria-expanded"), await p.locator(".us-in").count()], ["true", 3]);
+    await p.keyboard.press("Enter");
+    assert.deepEqual([await claude.getAttribute("aria-expanded"), await p.locator(".us-in").count()], ["false", 0]);
+  },
+  async "while an answer is on its way no number stands under a name or a time it doesn't belong to"() {
+    const p = await open("usage", { set: { usageSlow: "30 project" } });
+    await sum(p, "$217.44");
+    await button(p, "Project").click();
+    await p.waitForTimeout(300);
+    const names = (await table(p)).map(([first]) => first);
+    assert.ok(!names.includes("Other folders") && !names.includes("unknown"), `agents' numbers under: ${names.join(", ")}`);
+    await p.locator(".us-table td", { hasText: "shop" }).first().waitFor();
+    await tells(p, { usageSlow: "7 project" });
+    await button(p, "7 days").click();
+    await button(p, "Today").click();
+    await sum(p, "$7.25");
+    await p.waitForTimeout(1300);
+    assert.deepEqual(await chosen(p, "Days"), ["Today"]);
+    assert.match(await p.locator(".us-sum").innerText(), /^\$7\.25/, "a late answer for 7 days took its place");
+  },
+  async "while the days are counted the page says how far it is, shows only whole days, and 30 days can be chosen once all are there"() {
+    const p = await open("usageCounting", { set: { usageCounted: 0 } });
+    await p.getByText("Counting, 0 of 30 days").waitFor();
+    assert.equal(await p.locator(".us-table, .us-sum").count(), 0, "no number that isn't whole");
+    for (const name of ["Today", "7 days", "30 days"]) assert.equal(await button(p, name).isDisabled(), true, name);
+    await tells(p, { usageCounted: 12 });
+    await p.getByText("Counting, 12 of 30 days").waitFor();
+    await sum(p, "$60.40");
+    assert.deepEqual([await chosen(p, "Days"), await button(p, "30 days").isDisabled(), await button(p, "Today").isDisabled()], [["7 days"], true, false]);
+    await tells(p, { usageCounted: 30 });
+    await p.locator(".us-age", { hasText: "Counted at" }).waitFor();
+    assert.deepEqual(await chosen(p, "Days"), ["7 days"], "what is read isn't changed under somebody's eyes");
+    await button(p, "30 days").click();
+    await sum(p, "$217.44");
+    const looks = await calls(p, "usage");
+    await p.waitForTimeout(2600);
+    assert.equal(await calls(p, "usage"), looks, "counted, it asks no more");
+    assert.equal(await calls(p, "usage_ask"), 0);
+  },
+  async "light, dark and 390 wide: nothing is wider than the window, no words touch or are cut, and all can be read"() {
+    for (const look of LOOKS) for (const kind of STATES) {
+      const p = await open(kind, look);
+      await p.locator(".us-table").waitFor();
+      if (kind === "usage") { await p.locator(".us-row-btn", { hasText: "claude" }).click(); await p.locator(".us-in").first().waitFor(); }
+      await p.waitForTimeout(250);
+      const at = `${kind}, ${look.colorScheme}, ${look.viewport.width}`;
+      const seen = await p.locator(".main").evaluate((main) => {
+        const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+        const parts = (color) => { pen.clearRect(0, 0, 1, 1); pen.fillStyle = color; pen.fillRect(0, 0, 1, 1); const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data; return { rgb: [r, g, b], a: a / 255 }; };
+        const over = (top, a, under) => top.map((v, i) => v * a + under[i] * (1 - a));
+        const light = (rgb) => { const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const ground = (e) => { const { rgb, a } = parts(getComputedStyle(e).backgroundColor); return a === 1 || !e.parentElement ? rgb : over(rgb, a, ground(e.parentElement)); };
+        const texts = [];
+        const walk = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          const e = n.parentElement, range = document.createRange();
+          range.selectNodeContents(n);
+          if (n.data.trim() && !e.closest(".hidden, .mc-sr, [aria-hidden=true]")) for (const box of range.getClientRects()) if (box.width > 1) texts.push({ e, text: n.data.trim().slice(0, 40), box });
+        }
+        const wide = texts.filter(({ box }) => box.right > innerWidth + 0.5 || box.left < -0.5).map(({ text }) => text);
+        const cut = [...main.querySelectorAll(".us-col *")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== "visible").map((e) => e.textContent.trim().slice(0, 40));
+        const touch = [];
+        for (const row of main.querySelectorAll(".us-lim, .us-table tr, .us-hdr")) {
+          const its = texts.filter(({ e }) => row.contains(e));
+          for (const [i, a] of its.entries()) for (const b of its.slice(i + 1)) {
+            const down = Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top), across = Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left);
+            if (down > 5 && across > 0.5) touch.push(`${a.text} | ${b.text}`);
+          }
+        }
+        const faint = [...new Set(texts.map(({ e }) => e))].filter((e) => !e.closest(":disabled")).map((e) => {
+          let { rgb, a } = parts(getComputedStyle(e).color);
+          for (let up = e; up; up = up.parentElement) a *= Number(getComputedStyle(up).opacity);
+          const under = ground(e);
+          const [one, two] = [light(over(rgb, a, under)), light(under)].sort((x, y) => y - x);
+          return { text: e.textContent.trim().slice(0, 40), contrast: Math.round(((one + 0.05) / (two + 0.05)) * 10) / 10 };
+        }).filter((s) => !(s.contrast >= 4.5));
+        const box = main.querySelector(".scroll");
+        return { count: texts.length, wide, cut, touch, faint, sideways: Math.max(document.documentElement.scrollWidth - innerWidth, box.scrollWidth - box.clientWidth) };
+      });
+      assert.ok(seen.count > 30, `${at}: only ${seen.count} words looked at`);
+      assert.deepEqual({ ...seen, count: 0 }, { count: 0, wide: [], cut: [], touch: [], faint: [], sideways: 0 }, at);
+      await p.close();
+    }
+  },
+};
+
+const only = process.argv[2] ?? "";
+let failed = 0;
+/** Four at a time. */
+async function each(all, act) {
+  const left = [...all];
+  await Promise.all(Array.from({ length: 4 }, async () => { for (let one = left.shift(); one; one = left.shift()) await act(one); }));
+}
+if (process.env.SHOTS) {
+  await each(LOOKS.flatMap((look) => STATES.map((kind) => ({ kind, look }))), async ({ kind, look }) => {
+    const p = await open(kind, { ...look, viewport: { width: look.viewport.width, height: look.viewport.width === 390 ? 1280 : 1120 } });
+    await p.locator(".us-table").waitFor();
+    await p.waitForTimeout(300);
+    await p.screenshot({ path: `${process.env.SHOTS}/${kind}-${process.env.BROWSER ?? "chromium"}-${look.colorScheme}-${look.viewport.width}.png` });
+    await p.close();
+  });
+} else {
+  const its = Object.entries(rules).filter(([name]) => name.includes(only));
+  assert.ok(its.length > 0, `no rule has "${only}" in its name`);
+  await each(its, async ([name, rule]) => {
+    const pages = [];
+    try { await mine.run(pages, rule); console.log("ok    ", name); } catch (e) {
+      failed++;
+      console.log("FAILED", name, "\n", e.message.slice(0, 900));
+    }
+    await Promise.all(pages.map((p) => p.close().catch(() => {})));
+  });
+}
+await browser.close();
+process.exitCode ||= failed ? 1 : 0;
