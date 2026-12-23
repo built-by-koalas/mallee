@@ -850,7 +850,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
             let hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
             // only this computer's threads
-            if send.send(hello.to_string()).is_err() || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true}})) { return; }
+            if send.send(hello.to_string()).is_err() || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
             continue;
         }
         let Ok(head) = serde_json::from_str::<Line>(&line) else { continue };

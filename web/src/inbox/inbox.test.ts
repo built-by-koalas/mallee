@@ -66,3 +66,14 @@ test("elapsed time formats now, minutes, hours and days", () => {
   assert.equal(inboxAgo(row("d", { active: ago(60 * 48) }), NOW), "2 d");
   assert.equal(inboxAgo(row("e", { active: 0 }), NOW), "");
 });
+
+test("muted threads only appear in Inbox for a question", () => {
+  const got = groupInbox([
+    row("m-ask", { state: "asks", muted: true }),
+    row("m-fail", { state: "failed", muted: true }),
+    row("m-unread", { state: "unread", muted: true }),
+  ]);
+  assert.deepEqual(got.waiting.map((r) => r.thread), ["m-ask"]);
+  assert.deepEqual(got.failed, []);
+  assert.deepEqual(got.unread, []);
+});

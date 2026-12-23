@@ -755,12 +755,15 @@ pub(crate) fn heads(root: &str) -> Vec<ConversationHead> {
     list_heads(readers::list_all(&[root.to_string()]), mux::panes(root))
 }
 
+/// How many threads of a folder are listed.
+pub(crate) const A_FOLDER: usize = 60;
+
 fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
     let mut counts = HashMap::new();
     threads.into_iter().filter(move |c| {
         let n = counts.entry(c.cwd.clone()).or_insert(0);
         *n += 1;
-        *n <= 60
+        *n <= A_FOLDER
     })
 }
 
@@ -768,6 +771,12 @@ fn recent(threads: Vec<Conversation>) -> impl Iterator<Item = Conversation> {
 pub fn list_heads(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
     link_terminals(&mut panes, &threads);
     recent(threads).map(|c| head(c, &panes)).collect()
+}
+
+/// As `list_heads`, of every thread there is.
+pub(crate) fn every_head(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) -> Vec<ConversationHead> {
+    link_terminals(&mut panes, &threads);
+    threads.into_iter().map(|c| head(c, &panes)).collect()
 }
 
 /// Timeline folders and their branches (checkout name when detached), from the same Git listing.
@@ -844,8 +853,15 @@ impl Begun {
 /// Publish fast providers first, keeping each provider's last result while a read is pending.
 /// Take the caller's pane and project snapshot once per refresh. Returning false ends the watch.
 pub fn watch_histories<S>(sources: impl FnMut() -> (Vec<String>, S), publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
-    watch_with(sources, publish, |agent, roots| readers::list(agent, roots), || crate::attention::on().then(|| mux::try_all_panes().ok()).flatten());
+    watch_with(sources, publish, |agent, roots| recent(readers::list(agent, roots)).collect(), looked_at);
 }
+
+/// As `watch_histories`, with every thread of a folder: one that isn't listed can still be opened by its address.
+pub(crate) fn watch_all_histories<S>(sources: impl FnMut() -> (Vec<String>, S), publish: impl FnMut(&S, Vec<Conversation>) -> bool) {
+    watch_with(sources, publish, |agent, roots| readers::list(agent, roots), looked_at);
+}
+
+fn looked_at() -> Option<Vec<mux::Pane>> { crate::attention::on().then(|| mux::try_all_panes().ok()).flatten() }
 
 fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: impl FnMut(&S, Vec<Conversation>) -> bool,
     read: impl Fn(&'static str, &[String]) -> Vec<Conversation> + Clone + Send + 'static, mut panes: impl FnMut() -> Option<Vec<mux::Pane>>) {
@@ -890,7 +906,7 @@ fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: imp
             if let Ok((i, threads)) = results.recv_timeout(wait) {
                 pending.remove(&i);
                 if again.remove(&i) { pending.insert(i); ask(i); }
-                if let Some(threads) = threads { latest.insert(i, recent(threads).collect::<Vec<_>>()); }
+                if let Some(threads) = threads { latest.insert(i, threads); }
                 changed = true;
                 if !pending.is_empty() { continue; }
             }

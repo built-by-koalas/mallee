@@ -5,7 +5,7 @@ export type ThreadId = string;
 export type AgentName = "claude" | "codex" | "agy" | "grok" | "opencode" | "pi" | (string & {});
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
 
-/** A thread in the list. `title` is display text; `thread` alone identifies it. */
+/** A thread in the list. `title` is display text, the name given in the terminal where there is one; `thread` alone identifies it. */
 export interface Row {
   thread: ThreadId;
   /** the id it was listed under until its agent named the conversation: what was kept under that moves here */
@@ -36,6 +36,10 @@ export interface Row {
   /** its agent runs */
   live: boolean;
   helpers: number;
+  /** pinned in the terminal: it stands first in its project */
+  pinned?: true;
+  /** muted in the terminal: it is never `unread`, and nothing calls for the person on its account but a question */
+  muted?: true;
 }
 
 export interface Model { id: string; label: string }
@@ -206,8 +210,12 @@ export interface OpenState {
 export type FromServer =
   /** first, on each connection: `stream` goes with everything the page sends */
   | { event: "hello"; stream: string; host: string; version: string; os: "mac" | "linux" }
-  /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer there */
-  | { event: "home"; host: string; threads: Row[]; changes?: true; gone?: ThreadId[] }
+  /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer in it: that says nothing
+   *  of the thread, which can be open here. `machines`, whole each time and this computer first, says how many aren't in it,
+   *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
+   *  hidden in the terminal, helpers not counted. Missing: none. One that asks, itself or a helper,
+   *  is in the list for as long as it does and not in `away`; a hidden one is back as it replies too */
+  | { event: "home"; host: string; threads: Row[]; machines?: { name: string; more?: number; away?: number }[]; changes?: true; gone?: ThreadId[] }
   /** all of them, and again when one was installed, signed in or out */
   | { event: "agents"; agents: Agent[] }
   /** `open` or `home` was done, here in the stream: all from here on is of this thread (missing: of none), all before it

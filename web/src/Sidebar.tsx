@@ -1,19 +1,20 @@
 import { Fragment } from "preact";
 import { useState } from "preact/hooks";
-import { holds, list, nameOf, parts, wants, type Came, type Node, type Project } from "./list.ts";
+import { hiddenCounts, holds, list, nameOf, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
 import { Go } from "./Go.tsx";
 import type { Route } from "./route.ts";
-import type { Row, ThreadId } from "./wire.ts";
+import type { Row, RowState, ThreadId } from "./wire.ts";
 
 /** So many of the earlier threads are drawn at first, and with each press more. */
 const SOME = 50;
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
+export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines?: readonly { more?: number; away?: number }[] | undefined; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
   const { threads, open, host, now, route } = props;
   const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
+  const { more, away } = hiddenCounts(props.machines);
   const all = threads && list(threads, now, props.projects);
   const [first, ...later] = all ? parts(all, props.came) : [];
   const koalas = (of: Node[]) => of.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />);
@@ -41,6 +42,20 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             {first && its(first.projects)}
             <button type="button" class="row quiet" aria-haspopup="dialog" onClick={props.onAdd}><Icon of="plus" /><span class="name">Add a folder…</span></button>
             {later.map((l, i) => <Fragment key={i}>{koalas(l.koalas)}{its(l.projects)}</Fragment>)}
+            {(more > 0 || away > 0) && (
+              <div class="side-notes">
+                {more > 0 && (
+                  <p class="side-note">
+                    {more === 1
+                      ? "1 older thread isn’t shown here. Find it in the terminal with Ctrl+K."
+                      : `${more} older threads aren’t shown here. Find them in the terminal with Ctrl+K.`}
+                  </p>
+                )}
+                {away > 0 && (
+                  <p class="side-note">{`${away} put away in the terminal.`}</p>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>
@@ -94,7 +109,8 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
   const [folded, fold] = useState(false);
   const { row, subs } = node;
   const name = koala ? "koala" : nameOf(row);
-  const glyph = <Glyph state={folded ? wants(node) : row.state} />;
+  const shown: RowState = row.muted && row.state === "unread" ? "idle" : row.state;
+  const glyph = <Glyph state={folded ? wants(node) : shown} />;
   return (
     <>
       <div class="line" style={{ paddingLeft: `${depth * 16}px` }}>
@@ -103,13 +119,14 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
             <Icon of="right" />
           </button>
         )}
-        <Go class={`row thread ${row.state}`} to={{ at: "thread", thread: row.thread }} current={row.thread === open && "page"}>
+        <Go class={`row thread ${shown}`} to={{ at: "thread", thread: row.thread }} current={row.thread === open && "page"}>
           {koala ? <Koala thinks={row.state === "working"} /> : <><Logo agent={row.agent} />{glyph}</>}
           <span class="name" title={name}>
             {name}{koala && row.project !== "" && <span class="count"> {row.project}</span>}
             {row.thread === open && !koala && row.parent === undefined && row.project !== "" && <small title={row.worktree || undefined}>{placeOf(row)}</small>}
           </span>
           {host !== undefined && row.machine !== host && <span class="count">{row.machine}</span>}
+          {row.muted && <span class="count" title="Muted in the terminal">muted</span>}
           {koala && glyph}
         </Go>
       </div>

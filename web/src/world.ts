@@ -34,6 +34,7 @@ export interface World {
   host?: string;
   os?: "mac" | "linux";
   threads?: Row[];
+  machines?: { name: string; more?: number; away?: number }[];
   agents?: Agent[];
   open?: Open;
 }
@@ -42,8 +43,15 @@ export function apply(world: World, line: FromServer): World {
   switch (line.event) {
     case "hello":
       return { ...world, os: line.os };
-    case "home":
-      return { ...world, host: line.host, threads: listed(world.threads, line) };
+    case "home": {
+      const { machines: _, ...rest } = world;
+      return {
+        ...rest,
+        host: line.host,
+        threads: listed(world.threads, line),
+        ...(line.machines !== undefined && { machines: line.machines }),
+      };
+    }
     case "agents":
       return { ...world, agents: line.agents };
     case "opened":

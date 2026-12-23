@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { comes, list, nothing, parts, wants } from "./list.ts";
+import { comes, hiddenCounts, list, nothing, parts, wants } from "./list.ts";
 import type { Row } from "./wire.ts";
 
 const NOW = new Date(2026, 11, 22, 9);
@@ -74,4 +74,22 @@ test("B35: this computer's koala stays, also at rest and older than a linked mac
 test("B21: a project without a thread is in the list too, and one with threads only once", () => {
   const got = list([row("a")], NOW, ["shop", "bakery"]);
   assert.deepEqual(got.projects.map((p) => [p.name, p.days.length]), [["bakery", 0], ["shop", 1]]);
+});
+
+test("pinned threads stand first in their project even when old", () => {
+  const got = list([row("new"), row("pin-old", { pinned: true, active: hours(120) }), row("pin-new", { pinned: true, active: hours(48) })], NOW);
+  const shop = got.projects.find((p) => p.name === "shop");
+  assert.deepEqual(shop?.days.map((d) => [d.name, d.threads.map((n) => n.row.thread)]), [["Today", ["pin-new", "pin-old", "new"]]]);
+});
+
+test("muted clears only unread in wants (matching src/sidebar.rs:724), and hiddenCounts sums more and away", () => {
+  // In the terminal, mute clears only the unread mark (sidebar.rs:724, home.rs:118):
+  // working, failed and asks stay truthful on the row and when folded under a parent.
+  assert.equal(wants({ row: row("m1", { muted: true, state: "unread" }), subs: [] }), "idle");
+  assert.equal(wants({ row: row("m2", { muted: true, state: "failed" }), subs: [] }), "failed");
+  assert.equal(wants({ row: row("m3", { muted: true, state: "working" }), subs: [] }), "working");
+  assert.equal(wants({ row: row("m4", { muted: true, state: "asks" }), subs: [] }), "asks");
+  assert.equal(wants({ row: row("m5", { muted: true, state: "unread" }), subs: [{ row: row("h", { state: "unread" }), subs: [] }] }), "unread");
+  assert.deepEqual(hiddenCounts(undefined), { more: 0, away: 0 });
+  assert.deepEqual(hiddenCounts([{ more: 71, away: 3 }, { more: 4 }]), { more: 75, away: 3 });
 });

@@ -344,8 +344,8 @@ impl Home {
     pub(crate) fn request(&mut self, s: &mut Session, method: &str, p: &Value, id: &Value) -> Option<Result<Value, Refusal>> {
         let thread = p["thread"].as_str();
         Some(match method {
-            // (`local`: another machine's host asks, and reaches the rest itself)
-            "watch" => { self.watch(p["local"] == true, p["changes"] == true, &s.tx); Ok(json!(true)) }
+            // (`local`: another machine's host asks, and reaches the rest itself. `marks`: only `mallee web` does, on this one)
+            "watch" => { self.watch(p["local"] == true, p["changes"] == true, p["marks"] == true, &s.tx); Ok(json!(true)) }
             // for `mallee web`: whether its window can be seen
             "visible" => { crate::attention::looked(p["visible"] != false); Ok(json!(true)) }
             // for `mallee web`: an agent was installed since, or is gone
@@ -928,6 +928,22 @@ mod tests {
         ask(&mut home, &mut s, 6, "home", json!({}));
         assert!(crate::serve::state(&s).get("thread").is_none());
         assert_eq!((s.root.as_path(), s.koala_project.as_deref()), (Path::new("/agent"), Some(Path::new("/project"))));
+    }
+
+    #[test]
+    fn a_thread_put_away_while_it_is_open_stays_open_and_opens_by_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read, home.reads) = (true, true, 1);
+        home.threads = vec![at_rest("a", dir.path()), at_rest("b", dir.path())];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        s.state.asks = Some(types::Asks { prompt: Some("one".into()), text: "Which bed first?".into(), options: vec!["Peas".into(), "Corn".into()], ..Default::default() });
+        for t in &mut home.threads { t.away = true; }
+        home.refresh(&mut s);
+        let state = crate::serve::state(&s);
+        assert_eq!((state["thread"].as_str(), state["title"].as_str(), state["asks"]["text"].as_str()), (Some("claude:a"), Some("Fix it"), Some("Which bed first?")));
+        assert_eq!(home.changed().unwrap()["threads"], json!([]), "neither is listed");
+        assert_eq!(ask(&mut home, &mut s, 2, "open", json!({"thread": "claude:b"})), [json!({"id": 2, "result": true})]);
     }
 
     #[test]

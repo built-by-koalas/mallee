@@ -19,6 +19,7 @@ export function groupInbox(rows: readonly Row[]): InboxGroups {
   const unread: Row[] = [];
   for (const row of rows) {
     if (row.state === "asks") waiting.push(row);
+    else if (row.muted) continue;
     else if (row.state === "failed") failed.push(row);
     else if (row.state === "unread") unread.push(row);
   }

@@ -70,10 +70,10 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       <Live.Provider value={up}>
       <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Sidebar threads={listed} projects={projects} came={came} open={open?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
+        <Sidebar threads={listed} projects={projects} machines={world.machines} came={came} open={open?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
-            : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : ""} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
+            : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
@@ -113,9 +113,10 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
   const title = koala ? "koala" : row ? nameOf(row) : (state?.title ?? "");
   const agent = state?.agent ?? row?.agent;
   const total = state?.files?.reduce((sum, f) => ({ added: sum.added + (f.added ?? 0), removed: sum.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
+  const project = row ? (koala ? undefined : row.project) : (state?.project || undefined);
   return (
     <>
-      <Top title={title} back={{ at: "list", ...(row && !koala && { project: row.project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}</>}>
+      <Top title={title} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}</>}>
         {state?.review && (total && total.added + total.removed > 0
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
@@ -142,7 +143,7 @@ const shut = (open: Open): string | undefined => (open.refused?.code === "gone" 
 function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?: boolean }) {
   const code = open.refused?.code;
   const [title, why, button] =
-    code === "gone" ? ["This thread isn’t there any more", "Its conversation or its folder was removed or moved.", undefined]
+    code === "gone" ? ["This thread isn’t there any more", open.refused?.error || "Mallee couldn’t open this thread.", undefined]
     : open.refused?.taken ? ["This thread is open on your phone or in another app", "Close it there to go on here.", "Try again"]
     : code === "occupied" ? ["This thread is open in another window", "Only one of them can follow it at a time.", "Use it here"]
     : ["This thread can’t be shown now", open.refused?.error, "Try again"];
@@ -210,5 +211,6 @@ export function titleOf({ world, route }: Shown): string {
   if (one) return `◆ ${waits.length === 1 ? (one.koala ? "koala" : nameOf(one)) : `${waits.length} threads`} ${waits.length === 1 ? "waits" : "wait"} for you · mallee`;
   const thread = threadOf(route);
   const row = thread === undefined ? undefined : find(world.threads, thread);
-  return row ? `${row.koala ? "koala" : nameOf(row)} · mallee` : "mallee";
+  const name = row ? (row.koala ? "koala" : nameOf(row)) : (world.open?.thread === thread ? world.open?.state?.title : undefined);
+  return name ? `${name} · mallee` : "mallee";
 }

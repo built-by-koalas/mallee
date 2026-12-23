@@ -5,7 +5,7 @@ use crate::{
     Msg, alone,
     catalog::{Sources, work_name},
     job::Job,
-    koala, mux, places,
+    kept, koala, mux, places,
     readers::Conversation,
     remote::machine as hosts,
     session, sub,
@@ -53,6 +53,11 @@ pub struct Row {
     pub current: bool,
     pub live: bool,
     pub helpers: usize,
+    /// As set apart in the terminal: told only where `watch` asked for the marks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
     /// Between two hosts only, never the phone's: its folder and pane there, by which the TUI here keeps it unread.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
@@ -73,6 +78,51 @@ pub struct Thread {
     pub pane: Option<mux::Pane>,
     pub head: ConversationHead,
     pub unread: Vec<(String, String)>,
+    /// archived or hidden, or under one that is: not in the list, and opened by its address
+    pub away: bool,
+}
+
+/// What this machine keeps about its threads, for a list that shows them as the terminal's does (`sidebar::Marks`). Only
+/// read: one hidden that is back is taken off its list by the terminal.
+#[derive(Default)]
+struct Marks {
+    archived: HashSet<String>,
+    pinned: HashSet<String>,
+    muted: HashSet<String>,
+    hidden: Vec<(String, String)>,
+    names: HashMap<String, String>,
+}
+
+impl Marks {
+    fn read() -> Self {
+        let ids = |list| kept::ids(list).into_iter().collect();
+        Self { archived: ids("archived"), pinned: ids("pinned"), muted: ids("muted"), hidden: kept::values("hidden"), names: kept::values("names").into_iter().collect() }
+    }
+
+    /// Threads of yours carry them, not koala's nor helpers. What one started goes away with it. One that asks, itself or a
+    /// helper of it, is in the list for as long as it does, hidden or archived: nobody waits unseen.
+    fn put(&self, threads: &mut [Thread]) {
+        let above: HashMap<String, String> = threads.iter().filter_map(|t| Some((t.row.thread.clone(), t.row.parent.clone()?))).collect();
+        let top = |id: &str| {
+            let (mut id, mut seen) = (id, HashSet::new());
+            while let Some(up) = above.get(id).filter(|_| seen.insert(id)) { id = up; }
+            id.to_owned()
+        };
+        let asking: HashSet<String> = threads.iter().filter(|t| t.row.state == State::Asks).map(|t| top(&t.row.thread)).collect();
+        let mut away = HashSet::new();
+        for t in threads.iter_mut().filter(|t| !t.row.koala && t.row.parent.is_none() && t.pane.as_ref().is_none_or(|p| p.parent.is_empty())) {
+            let id = if t.head.conv.id.is_empty() { &t.head.id } else { &t.head.conv.id };
+            if id.is_empty() { continue; }
+            if let Some(name) = self.names.get(id) { t.row.title.clone_from(name); }
+            (t.row.pinned, t.row.muted) = (self.pinned.contains(id), self.muted.contains(id));
+            if t.row.muted && t.row.state == State::Unread { t.row.state = State::Idle; }
+            let asks = asking.contains(&t.row.thread);
+            if !asks && (self.archived.contains(id) || kept::still_hidden(&self.hidden, id, t.row.active, t.row.state == State::Working, false)) {
+                away.insert(t.row.thread.clone());
+            }
+        }
+        for t in threads { t.away = away.contains(&top(&t.row.thread)); }
+    }
 }
 
 pub enum News {
@@ -166,11 +216,12 @@ impl Home {
             sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], last: Value::Null, changes: false, phone: Default::default() }
     }
 
-    pub fn watch(&mut self, only_here: bool, changes: bool, tx: &Sender<Msg>) {
+    /// `marks`: for `mallee web` alone, on this machine: names, pins and what is put away stay on it.
+    pub fn watch(&mut self, only_here: bool, changes: bool, marks: bool, tx: &Sender<Msg>) {
         (self.last, self.changes) = (Value::Null, changes);
         if std::mem::replace(&mut self.watched, true) { return; }
         self.only_here = only_here;
-        read(self.project.clone(), self.host.clone(), tx.clone());
+        read(self.project.clone(), self.host.clone(), marks, tx.clone());
         if only_here { return; }
         // ponytail: the machines as they are now; one added later shows when the phone connects again
         for m in mallee_machines::Store::mallee().all().unwrap_or_default() {
@@ -228,13 +279,15 @@ impl Home {
     }
 
     fn list(&self) -> Value {
-        let (mine, left_out) = latest(self.threads.iter().map(|t| t.row.clone()).collect());
+        let (mine, left_out) = latest(&self.threads.iter().filter(|t| !t.away).collect::<Vec<_>>());
+        let away = self.threads.iter().filter(|t| t.away && t.row.parent.is_none()).count();
         let machine = |name: &str, state: Reach, said: &str, more: u64| {
             let mut m = json!({"name": name, "state": state, "said": said});
             if more > 0 { m["more"] = json!(more); }
             m
         };
         let mut machines = vec![machine(&self.host, Reach::Ok, "", left_out)];
+        if away > 0 { machines[0]["away"] = json!(away); }
         machines.extend(self.links.iter().map(|l| machine(&l.name, l.state, &l.said, l.more)));
         json!({"event": "home", "host": self.host, "machines": machines, "threads": self.beside(mine)})
     }
@@ -294,28 +347,34 @@ fn rows_of(list: &Value) -> impl Iterator<Item = (&str, &Value)> {
 /// How many threads at rest a machine lists: the whole list goes over a phone's connection at each change.
 const AT_REST: usize = 100;
 
-/// The rows a phone is sent, the latest first as they come: every one that runs or wants something, all above
-/// it, and the latest at rest; and how many were left out.
-fn latest(rows: Vec<Row>) -> (Vec<Row>, u64) {
-    let above: HashMap<&str, &str> = rows.iter().filter_map(|r| Some((r.thread.as_str(), r.parent.as_deref()?))).collect();
+/// The rows a phone is sent, the latest first as they come: every one that runs, is pinned or wants something, all above
+/// it, and the latest at rest, of each folder and in all; and how many were left out.
+fn latest(threads: &[&Thread]) -> (Vec<Row>, u64) {
+    let rows = || threads.iter().map(|t| &t.row);
+    let above: HashMap<&str, &str> = rows().filter_map(|r| Some((r.thread.as_str(), r.parent.as_deref()?))).collect();
     let mut kept: HashSet<String> = HashSet::new();
-    for r in rows.iter().filter(|r| r.live || r.state != State::Idle || r.at.is_some()) {
+    for r in rows().filter(|r| r.live || r.pinned || r.state != State::Idle || r.at.is_some()) {
         let mut id = Some(r.thread.as_str());
         while let Some(i) = id.filter(|i| kept.insert((*i).to_owned())) { id = above.get(i).copied(); }
     }
-    let (all, mut rest) = (rows.len(), 0);
-    let rows: Vec<Row> = rows.into_iter().filter(|r| kept.contains(&r.thread) || { rest += 1; rest <= AT_REST }).collect();
-    let left_out = (all - rows.len()) as u64;
+    let (mut rest, mut folders) = (0, HashMap::<&str, usize>::new());
+    let rows: Vec<Row> = threads.iter().filter(|t| {
+        let cwd = t.head.conv.cwd.as_str();
+        let nth = folders.entry(cwd).or_default();
+        *nth += 1;
+        kept.contains(&t.row.thread) || (cwd.is_empty() || *nth <= session::A_FOLDER) && { rest += 1; rest <= AT_REST }
+    }).map(|t| t.row.clone()).collect();
+    let left_out = (threads.len() - rows.len()) as u64;
     (rows, left_out)
 }
 
 /// Reads this machine's threads until nobody listens: their transcripts as they change, their panes every 2 s.
-fn read(project: PathBuf, host: String, tx: Sender<Msg>) {
+fn read(project: PathBuf, host: String, marks: bool, tx: Sender<Msg>) {
     let latest: Arc<Mutex<Option<(Sources, Vec<Conversation>)>>> = Arc::default();
     let listening = Arc::new(());
     let (tell, told) = std::sync::mpsc::channel();
     let (heard, open) = (latest.clone(), Arc::downgrade(&listening));
-    thread::spawn(move || session::watch_histories(|| Sources::read(&project), |sources, conversations| {
+    thread::spawn(move || session::watch_all_histories(|| Sources::read(&project), |sources, conversations| {
         *heard.lock().unwrap() = Some((sources.clone(), conversations));
         let _ = tell.send(());
         open.strong_count() > 0
@@ -331,11 +390,12 @@ fn read(project: PathBuf, host: String, tx: Sender<Msg>) {
             };
             sources.look();
             // a pane with no transcript yet has no time of its own: 0, and the time it was first seen below
-            let heads = sources.heads(conversations, 0);
+            let heads = sources.every_head(conversations, 0);
             let home = crate::tmux::session(&sources.home);
             let koalas: Vec<_> = sources.panes.iter().filter(|p| p.session == home && p.parent.is_empty()).cloned().collect();
             let current = koala::current(&koalas, None).map(|p| p.id.clone());
-            let threads = threads(&sources, heads, &host, current.as_deref(), session::now(), &mut seen, closer);
+            let mut threads = threads(&sources, heads, &host, current.as_deref(), session::now(), &mut seen, closer);
+            if marks { Marks::read().put(&mut threads); }
             let jobs = crate::jobs::list().ok().map(|all| all.into_iter().filter(|j| j.status.live()).collect());
             if tx.send(Msg::Home(News::Here(Box::new(sources), threads, jobs))).is_err() { return; }
             // what was read meanwhile is told at once, all of it together
@@ -437,9 +497,9 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
             asks, since: None, active: h.conv.active,
             koala, current: koala && current.is_some_and(|c| c == h.pane), live, helpers: 0,
             at: pane.filter(|_| machine.is_empty()).map(|p| format!("{}#{}", h.cwd, p.id)),
-            was: None,
+            was: None, pinned: false, muted: false,
         };
-        found.push((Thread { row, pane: pane.cloned(), head: h, unread }, parent.to_owned()));
+        found.push((Thread { row, pane: pane.cloned(), head: h, unread, away: false }, parent.to_owned()));
     }
     // One id, one thread: a conversation copied to another folder is the live one, else the last written to;
     // two agents in the same one are told apart by their panes, the older pane's the conversation's id
@@ -776,6 +836,93 @@ mod tests {
         assert!(home.changed().unwrap()["machines"][1].get("more").is_none());
         home.hear(News::There("box".into(), Word::Said(json!({"event": "home", "machines": [{"name": "fedora", "more": 12}], "threads": []}))));
         assert_eq!(home.changed().unwrap()["machines"][1]["more"], 12);
+    }
+
+    #[test]
+    fn a_thread_too_old_for_the_list_is_there_to_open_and_counted() {
+        let s = sources(vec![]);
+        let all = || (0..130).map(|n| saved(&format!("c{n}"), if n < 70 { "/src/shop" } else { "/src/shop.cart" }, 1000 - n)).collect::<Vec<_>>();
+        assert_eq!(s.heads(all(), 0).len(), 120, "the terminal's and the desktop's");
+        let mut home = Home::new("/x".into());
+        (home.watched, home.read) = (true, true);
+        home.threads = threads(&s, s.every_head(all(), 0), "MacBook", None, 2000, &mut Seen::default(), |_, _| Default::default());
+        assert_eq!(home.threads.len(), 130);
+        let told = home.list();
+        let ids: HashSet<&str> = rows_of(&told).map(|(id, _)| id).collect();
+        // 60 of the first folder, and of the second what is left of 100
+        assert_eq!((ids.len(), told["machines"][0]["more"].as_u64()), (100, Some(30)));
+        assert!(ids.contains("claude:c59") && !ids.contains("claude:c60") && ids.contains("claude:c70") && !ids.contains("claude:c129"));
+        // pinned, it is listed however old it is
+        Marks { pinned: ["c65".to_string()].into(), ..Default::default() }.put(&mut home.threads);
+        let told = home.list();
+        assert!(rows_of(&told).any(|(id, row)| id == "claude:c65" && row["pinned"] == true));
+        assert_eq!(told["machines"][0]["more"], 29);
+    }
+
+    #[test]
+    fn the_browsers_list_has_the_terminals_marks() {
+        // %1 has a helper, %3; %5 is koala's
+        let mut helper = pane("%3", "/src/shop.cart", "busy");
+        (helper.parent, helper.name) = ("%1".into(), "cart-tests".into());
+        let mut s = sources(vec![pane("%1", "/src/shop", "done"), pane("%2", "/src/shop", "asks"), helper, pane("%5", "/agent", "done")]);
+        let looks = |s: &Sources, marks: &Marks, home: &mut Home| {
+            let all = vec![saved("c1", "/src/shop", 50), saved("c2", "/src/shop", 60), saved("c3", "/src/shop.cart", 55), saved("c5", "/agent", 20), saved("old", "/src/shop", 10)];
+            home.threads = threads(s, s.every_head(all, 0), "MacBook", Some("%5"), 1000, &mut Seen::default(), |_, _| Default::default());
+            marks.put(&mut home.threads);
+            let told = home.list();
+            let mut ids: Vec<String> = rows_of(&told).map(|(id, _)| id.replace("claude:", "")).collect();
+            ids.sort();
+            (ids.join(" "), told["machines"][0]["away"].as_u64(), told)
+        };
+        let id = |id: &str| HashSet::from([id.to_string()]);
+        let hid = |id: &str, at: i64| vec![(id.to_string(), at.to_string())];
+        let mut home = Home::new("/x".into());
+        let (ids, away, plain) = looks(&s, &Marks::default(), &mut home);
+        assert_eq!((ids.as_str(), away), ("c1 c2 c3 c5 old", None));
+        assert!(!plain.to_string().contains("pinned") && !plain.to_string().contains("muted"), "a phone is told as before");
+        // a name, a pin and a mute; koala's thread carries none
+        let marks = Marks { names: [("c1", "The shop's till"), ("c5", "Mine")].map(|(i, n)| (i.to_string(), n.to_string())).into(), pinned: id("old"), muted: id("c1"), ..Default::default() };
+        let (_, _, told) = looks(&s, &marks, &mut home);
+        let row = |id: &str| rows_of(&told).find(|(t, _)| *t == format!("claude:{id}")).unwrap().1;
+        assert_eq!((row("c1")["title"].as_str(), row("c1")["muted"].as_bool(), row("c1")["state"].as_str()), (Some("The shop's till"), Some(true), Some("idle")));
+        assert!(row("old")["pinned"] == true && row("c5")["title"] != "Mine" && row("c1").get("pinned").is_none());
+        assert_eq!(rows_of(&plain).find(|(t, _)| *t == "claude:c1").unwrap().1["state"], "unread");
+        // archived: gone with what it started, but not while it asks
+        assert_eq!(looks(&s, &Marks { archived: id("c1"), ..Default::default() }, &mut home).0, "c2 c5 old");
+        let (ids, away, _) = looks(&s, &Marks { archived: id("c2"), ..Default::default() }, &mut home);
+        assert_eq!((ids.as_str(), away), ("c1 c2 c3 c5 old", None));
+        // hidden until it replies: back as it was written to since, asks, or a helper of it asks
+        assert_eq!(looks(&s, &Marks { hidden: hid("c1", 50), ..Default::default() }, &mut home).1, Some(1));
+        assert_eq!(looks(&s, &Marks { hidden: hid("c1", 49), ..Default::default() }, &mut home).0, "c1 c2 c3 c5 old");
+        assert_eq!(looks(&s, &Marks { hidden: hid("c2", 60), ..Default::default() }, &mut home).0, "c1 c2 c3 c5 old");
+        s.states.insert("%3".into(), sub::State::Waiting);
+        assert_eq!(looks(&s, &Marks { hidden: hid("c1", 50), ..Default::default() }, &mut home).0, "c1 c2 c3 c5 old");
+        assert_eq!(looks(&s, &Marks { archived: id("c1"), ..Default::default() }, &mut home).0, "c1 c2 c3 c5 old");
+        s.states.insert("%3".into(), sub::State::Working);
+        assert_eq!(looks(&s, &Marks { archived: id("c1"), ..Default::default() }, &mut home).0, "c2 c5 old", "answered, it goes again");
+    }
+
+    #[test]
+    fn a_mark_changed_in_the_terminal_and_a_hidden_threads_question_are_told_as_changes() {
+        let mut home = Home::new("/x".into());
+        (home.watched, home.read, home.changes) = (true, true, true);
+        let mut looks = |state: &str, marks: Marks| {
+            let s = sources(vec![pane("%1", "/src/shop", state)]);
+            home.threads = threads(&s, s.every_head(vec![saved("c1", "/src/shop", 50), saved("c2", "/src/shop", 40)], 0), "MacBook", None, 1000, &mut Seen::default(),
+                |_, state| (String::new(), (state == sub::State::Waiting).then(|| "Run it?".into())));
+            marks.put(&mut home.threads);
+            home.changed()
+        };
+        let hidden = || Marks { hidden: vec![("c1".into(), "50".into())], ..Default::default() };
+        assert_eq!(looks("busy", Marks::default()).unwrap()["threads"].as_array().unwrap().len(), 2);
+        let named = looks("busy", Marks { names: [("c2".to_string(), "Beds".to_string())].into(), pinned: ["c2".to_string()].into(), ..Default::default() }).unwrap();
+        assert_eq!((named["changes"].as_bool(), named["threads"].as_array().unwrap().len()), (Some(true), 1));
+        assert_eq!((named["threads"][0]["title"].as_str(), named["threads"][0]["pinned"].as_bool()), (Some("Beds"), Some(true)));
+        assert_eq!(looks("busy", hidden()).unwrap()["gone"], json!(["claude:c1"]));
+        // there again, in one line with what it asks
+        let asks = looks("asks", hidden()).unwrap();
+        assert_eq!((asks["threads"][0]["thread"].as_str(), asks["threads"][0]["state"].as_str(), asks["threads"][0]["asks"].as_str()), (Some("claude:c1"), Some("asks"), Some("Run it?")));
+        assert!(asks["machines"][0].get("away").is_none());
     }
 
     #[test]
