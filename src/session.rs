@@ -2644,7 +2644,7 @@ impl Session {
                 self.note = why.to_string();
             }
             // (another thread was opened meanwhile: said here, or nobody hears it)
-            Msg::NotSwitched(_, agent, model, why) => self.note = format!("{agent} to {model}, in the thread before: {why}"),
+            Msg::NotSwitched(_, agent, model, why) => self.note = format!("{agent} to {model}, in another thread: {why}"),
             Msg::Failed(e) => self.note = e,
             Msg::InterruptFailed(at, sent, why) => {
                 if at == epoch && self.stopping == Some(sent) {
@@ -4588,9 +4588,9 @@ mod tests {
         let why = why.to_string();
         s.take(came);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), (why.as_str(), "sonnet", "low"));
-        // refused in the thread before: said, with whose it was, and nothing changes here
+        // refused in another thread: said, with whose it was, and nothing changes here
         s.take(Msg::NotSwitched(7, "pi".into(), "opus".into(), NotSwitched::Busy("Not switched: it works.".into())));
-        assert_eq!((s.note.as_str(), s.model.as_str()), ("pi to opus, in the thread before: Not switched: it works.", "sonnet"));
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("pi to opus, in another thread: Not switched: it works.", "sonnet"));
         // told to another thread's agent: not this one's
         s.take(Msg::Switched(1, "opus".into(), None));
         assert_eq!(s.model, "sonnet");

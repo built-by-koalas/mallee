@@ -2379,7 +2379,10 @@ impl App {
         if s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
         if !other && same && s.model_to_be().is_empty() { return Some(Err("Choose a model with that effort.".into())); }
         let model = [if same { s.model_to_be() } else { &model }].into_iter().chain(effort.map(|e| e.as_str())).collect::<Vec<_>>().join(" · ");
-        Some(Ok(if other {
+        Some(Ok(if other && agent == "pi" {
+            // (all of it in the first sentence, which stands in a narrow window too)
+            format!("pi takes over with this message, and never asks first. Thoughts and tool output stay with {now}.")
+        } else if other {
             format!("{agent} takes over with this message. Thoughts and tool output stay with {now}.")
         } else if mallee::agents::typed_switch(now, "", "").is_some() {
             format!("{now} goes on with {model} from your next message.")
@@ -9359,6 +9362,9 @@ mod tests {
             assert_eq!(app.switch_line(), None);
             app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
             assert_eq!(app.switch_line(), Some(Ok("claude takes over with this message. Thoughts and tool output stay with codex.".into())));
+            app.ribbon.0 = app.ribbon_agents().iter().position(|a| a == "pi").unwrap();
+            assert!(app.switch_line().is_some_and(|l| l.is_ok_and(|l| l.starts_with("pi takes over with this message, and never asks first."))));
+            app.ribbon.0 = app.ribbon_agents().iter().position(|a| a == "claude").unwrap();
             // at work Enter does nothing, and the line says why
             app.session.busy = true;
             app.key(KeyCode::Enter.into());
