@@ -415,11 +415,11 @@ impl Home {
         })
     }
 
-    /// Of two agents a cut off switch left, the one this names, where it is not the one that is open: its pane and its name.
-    fn other_of_two(&self, s: &Session, p: &Value) -> Option<(String, String)> {
+    /// Of two agents a cut off switch left, the one this names, where it is not the one that is open: its pane and process.
+    fn other_of_two(&self, s: &Session, p: &Value) -> Option<(String, u32)> {
         let of = &p["target"];
         let side = s.cut.as_ref()?.1.iter().find(|side| of["pane"] == *side.pane && of["pid"] == side.pid && side.pane != s.pane())?;
-        Some((side.pane.clone(), side.agent.clone()))
+        Some((side.pane.clone(), side.pid))
     }
 
     /// A waiting or failed switch put away, or one of two agents kept after one that was cut off. For the browser of this
@@ -439,8 +439,8 @@ impl Home {
             let (stays, at) = (two.iter().find(|(pane, _)| p["pane"] == **pane).ok_or_else(changed)?.0.clone(), at.clone());
             Box::new(move || switching::keep(&stays, &at, two.each_ref().map(|(pane, pid)| (pane.as_str(), *pid))))
         } else if method == "interrupt" {
-            let (pane, agent) = self.other_of_two(s, p).ok_or(Refusal::Gone)?;
-            Box::new(move || { crate::acts::hold(&pane); crate::acts::stop(&pane, &agent) })
+            let (pane, pid) = self.other_of_two(s, p).ok_or(Refusal::Gone)?;
+            Box::new(move || crate::sub::stop_turn(mux::all_panes().iter().find(|p| p.id == pane && p.pid == pid).ok_or("The agent has ended")?))
         } else {
             let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
             if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
