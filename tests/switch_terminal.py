@@ -206,7 +206,7 @@ def waits(t: Terminal, agent: str) -> bool:
 def offered(screen: str, agent: str, model: str) -> bool:
     """The panel's row in hand names this agent and the whole model. Its last line, which may be cut before "Enter switch", says "with" the
     same one, or a beginning of its name: never another."""
-    row = rf"\u203a \S+ {agent} (?:.* )?{re.escape(model)}(?!\S)"
+    row = rf"\u203a \S+ {agent} +{re.escape(model)}(?!\S)"
     said = re.findall(r"\bwith (\S+).* Enter switch", screen)
     return re.search(row, screen) is not None and len(said) == 1 and (said[0] == f"{model}." or model.startswith(said[0]))
 
