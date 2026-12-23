@@ -1251,6 +1251,7 @@ const rules = {
     const p = await open("/t/till?sample=shop");
     await p.setViewportSize({ width: 390, height: 844 });
     await box(p).fill("Half a message");
+    await p.getByRole("button", { name: "Send now" }).waitFor();
     const at = await p.locator(".under > .b").evaluateAll((all) => all.map((b) => b.getBoundingClientRect()).map((r) => ({ top: r.top, right: r.right })));
     assert.deepEqual([at.length, new Set(at.map((r) => r.top)).size], [3, 1], JSON.stringify(at));
     assert.ok(at[2].right > 350, JSON.stringify(at));

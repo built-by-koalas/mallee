@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { Desk, goesFrom, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
-import { read, type Calls, type FromServer, type OpenState, type Waiting } from "./wire.ts";
+import { read, type Calls, type FromServer, type OpenState, type Target, type Waiting } from "./wire.ts";
 import { apply, ask, endedEarly, find, type Open, type World } from "./world.ts";
 
 /** A mallee that writes down what it was asked, and answers as it is told to. */
@@ -369,6 +369,31 @@ for (const [how, since] of [["never reached mallee", 0], ["refused, and the answ
   desk.again(open({ target }), desk.box("a").sent[0]?.key ?? "");
   await pass(1000);
   assert.equal(mallee.of("say").at(-1)?.["again"], since + 30_000);
+});
+
+test("words that were to start their agent on a chosen model keep it when they are sent again, and never go to another one unasked", async (t) => {
+  const to = { agent: "claude", model: "sonnet", effort: "high" };
+  const runs = (model: string, effort: string, target?: Target): Open => open({ agent: "claude", model, effort, ...(target && { target }) });
+  const again = async (state: Open, meant = to, anyway?: true) => {
+    t.mock.timers.reset();
+    const { desk, mallee, pass } = await setup(t, { keeps: Object.assign(new Keeps(), { sent: [{ key: "k1", text: "one", seen: 0, failed: "claude did not start.", with: meant }] }) });
+    desk.look(state);
+    await pass(1000);
+    desk.again(state, "k1", anyway);
+    await pass(1000);
+    const said = mallee.of("say").at(-1);
+    return said && [said["with"], said["from"], said["target"]];
+  };
+  // 1. Its agent rests: on that model again, from what the state says now.
+  assert.deepEqual(await again(runs("opus", "")), [to, { agent: "claude", model: "opus", effort: "" }, undefined]);
+  // 2. It came up on that model, and only the words didn't go.
+  assert.deepEqual(await again(runs("sonnet", "high", target)), [undefined, undefined, target]);
+  assert.deepEqual(await again(runs("sonnet", "low", target), { ...to, effort: "" }), [undefined, undefined, target], "no effort was named");
+  // 3. It runs another one: nothing goes before the person said so.
+  for (const state of [runs("opus", "high", target), runs("sonnet", "low", target), runs("", "", target)]) {
+    assert.equal(await again(state), undefined);
+    assert.deepEqual(await again(state, to, true), [undefined, undefined, target]);
+  }
 });
 
 test("A3: one taken back is saved in the box as it leaves the queue", async (t) => {

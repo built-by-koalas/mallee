@@ -1,7 +1,7 @@
 // What the person writes, on its way: the message box of each thread, what was sent, and what waits for its agent.
 // The rule under all of it: words are never lost, and never sent twice. The terminal can write to the same agent.
 import type { Link } from "./link.ts";
-import type { Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
+import type { Choice, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
 import type { Open } from "./world.ts";
 
 /** Words that left the box, until a turn of the conversation has them. */
@@ -29,6 +29,16 @@ export interface Sent {
   from?: string;
   /** It went by itself as its agent was done: nobody has to be taken to it. */
   alone?: true;
+  /** Its agent was to be started on this model for it. */
+  with?: Choice;
+}
+
+/** Words that were to start their agent on a chosen model, sent again: is it there by now with another one, the person says
+ *  whether they go to that. */
+export function meantFor({ with: to }: Sent, { state }: Open): { meant: string; runs: string } | undefined {
+  if (!to || !state?.target || (state.agent === to.agent && state.model === to.model && (to.effort === "" || state.effort === to.effort))) return undefined;
+  const name = ({ model, effort }: { model: string; effort: string }): string => [model || "a model nobody knows", effort].filter(Boolean).join(" · ");
+  return { meant: name(to), runs: name(state) };
 }
 
 export interface Box {
@@ -557,7 +567,7 @@ export class Desk {
       if (s.failed !== undefined) continue;
       setTimeout(() => void this.doubts(thread, s), LATE);
     }
-    return [...news.map(({ key, text, seen, through, failed, from, age }): Sent => ({ key, text, through: through ?? seen, ...(age !== undefined && { left: Date.now() - age }), ...(from !== undefined && { from }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
+    return [...news.map(({ key, text, seen, through, failed, from, age, with: to }): Sent => ({ key, text, through: through ?? seen, ...(to && { with: to }), ...(age !== undefined && { left: Date.now() - age }), ...(from !== undefined && { from }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
   }
 
   /** One from another window that no turn has yet. That window heard no answer, but mallee may know by now. */
@@ -902,7 +912,7 @@ export class Desk {
   /** `old`: the one these words were sent as before, which goes in the same write as they are sent. */
   private async say(open: Open, text: string, old?: Sent, from = old?.from): Promise<void> {
     const { thread } = open;
-    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }) };
+    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }), ...(old?.with && { with: old.with }) };
     this.note(thread, sent.key, text, sent.unsure, from);
     this.set(thread, { sent: [...this.kept(thread).sent, sent], ...this.goes(thread, sent.key) });
     await this.inLine(thread, () => this.says(open, sent, old));
@@ -922,7 +932,7 @@ export class Desk {
     const draft = this.leavesDraft(thread);
     const asked = Date.now();
     const done = [...box.done, ...(old ? [old.key] : [])];
-    const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
+    const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...(!target && state && sent.with && { with: sent.with, from: { agent: state.agent, model: state.model, effort: state.effort } }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
     // (refused before it was kept as sent, the draft is still the one before)
     if ("result" in told) this.set(thread, { ...this.drafted(thread, draft), done: this.kept(thread).done.filter((k) => !done.includes(k)) });
     this.settle(thread, sent, told);
@@ -1040,12 +1050,15 @@ export class Desk {
   }
 
   /** Words that did not go, sent again: a new press. */
-  again(open: Open, key: string): void {
+  again(open: Open, key: string, anyway = false): void {
     const box = this.kept(open.thread);
     const sent = box.sent.find((s) => s.key === key);
     if (!sent || !mayWrite(open)) return;
+    const other = meantFor(sent, open);
+    if (other && !anyway) return;
     this.set(open.thread, { sent: box.sent.filter((s) => s !== sent) });
-    void this.say(open, sent.text, sent);
+    const { with: _, ...words } = sent;
+    void this.say(open, sent.text, other ? words : sent);
   }
 
   /** Words that did not go, back in the box, before what is written there. */
