@@ -85,6 +85,7 @@ test("totals, labels, prices date and footers match approved strings", () => {
     { input: 300, cached: 820, output: 70 },
   );
   assert.equal(rowLabel({ project: "", input: 0, output: 0, replies: 0 }, "project", now), "Other folders");
+  assert.equal(rowLabel({ input: 0, output: 0, replies: 0 }, "model", now), "requests that name no model");
   assert.equal(rowLabel({ model: "", input: 0, output: 0, replies: 0 }, "model", now), "requests that name no model");
   assert.equal(rowDetail({ project: "shop", subs: 3, input: 0, output: 0, replies: 0 }), "shop · with 3 helpers");
 });
