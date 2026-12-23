@@ -252,7 +252,7 @@ pub fn opencode_as(argv: Vec<String>, model: &str, agent: &str) -> Vec<String> {
     out
 }
 
-pub use crate::commands::{in_shown_mode, mode_flags, with_mode};
+pub use crate::commands::{asks, held_to, helper_mode, in_shown_mode, may, mode_flags, with_mode};
 
 /// The command line that starts an agent on a model and an effort; `then`
 /// is what it goes on with (a conversation taken up), put before them.
@@ -358,6 +358,34 @@ mod tests {
         assert!(again("opencode", "build", "auto").ends_with("--auto"));
         let both = again("opencode", "plan", "ask");
         assert!(both.contains(r#""default_agent":"plan""#) && both.contains(r#""resource":"edit:*""#), "{both}");
+    }
+
+    #[test]
+    fn who_takes_over_may_do_no_more_than_the_one_before() {
+        for (agent, shown, started, can) in [
+            ("claude", "manual", "", "ask"), ("claude", "auto", "", "auto"), ("claude", "accept edits", "", "edits"), ("claude", "", "", "ask"),
+            ("codex", "", "", "ask"), ("codex", "", "auto", "auto"), ("agy", "ask", "", "ask"), ("agy", "plan", "", "plan"),
+            ("opencode", "build", "ask", "ask"), ("opencode", "build", "", ""), ("opencode", "plan", "", "plan"),
+            ("grok", "default", "", "ask"), ("grok", "auto-review", "", "auto"), ("grok", "always-approve", "", ""), ("pi", "high", "", ""),
+        ] { assert_eq!(may(agent, shown, started), can, "{agent} {shown} {started}"); }
+        let line = |agent: &str, can: &str| held_to(agent, can, "", argv(agent, "", "", &[])).join(" ");
+        for (agent, asks) in [("claude", "--permission-mode manual"), ("codex", "-a on-request -s read-only"), ("agy", "request-review"),
+            ("grok", "--permission-mode default"), ("opencode", r#""resource":"shell:*""#)] {
+            assert!(line(agent, "ask").contains(asks), "{}", line(agent, "ask"));
+            // nothing held the one before: as the agent starts by itself
+            assert_eq!(line(agent, ""), argv(agent, "", "", &[]).join(" "));
+        }
+        for (agent, can, says) in [
+            ("claude", "auto", "--permission-mode auto"), ("claude", "edits", "acceptEdits"), ("claude", "plan", "--permission-mode plan"),
+            ("codex", "auto", "--approve-for-me"), ("codex", "edits", "-s read-only"), ("codex", "plan", "-s read-only"),
+            ("agy", "auto", "--mode auto"), ("agy", "edits", "--mode accept-edits"), ("agy", "plan", "--mode plan"),
+            // never the one that approves all
+            ("grok", "auto", "--permission-mode auto"), ("grok", "edits", "--permission-mode default"), ("grok", "plan", "--permission-mode plan"),
+            ("opencode", "auto", "policies"), ("opencode", "edits", "policies"), ("opencode", "plan", r#""default_agent":"plan""#),
+        ] { assert!(line(agent, can).contains(says), "{agent} {can}: {}", line(agent, can)); }
+        for (agent, can, helper) in [("grok", "auto", "ask"), ("agy", "edits", "ask"), ("agy", "auto", ""), ("claude", "edits", "edits"), ("codex", "auto", "auto"), ("pi", "", "")] {
+            assert_eq!(helper_mode(agent, can), helper, "{agent} {can}");
+        }
     }
 
     #[test]

@@ -227,6 +227,50 @@ pub fn in_shown_mode(agent: &str, shown: &str, started: &str, model: &str, mut a
     argv
 }
 
+/// What an agent may do, for another that takes its place or starts beside it: ask, plan, edits, auto (a check of its own
+/// before the risky), "" where nothing holds it. By the mode its screen showed, and what it was `started` in where that
+/// says nothing. Not known: ask.
+pub fn may(agent: &str, shown: &str, started: &str) -> &'static str {
+    match (agent, shown) {
+        ("pi", _) | ("grok", "always-approve") => "",
+        ("opencode", "build") if started != "ask" => "",
+        (_, "plan") | ("grok", "ask") => "plan",
+        (_, "auto") | ("grok", "auto-review") => "auto",
+        (_, "accept edits") => "edits",
+        ("codex", "") if started == "auto" => "auto",
+        ("codex", "") if started == "plan" => "plan",
+        _ => "ask",
+    }
+}
+
+/// An agent's command where it may do no more than `may` says. One without that mode asks. pi can't be held: who starts it
+/// so asks the person first.
+pub fn held_to(agent: &str, may: &str, model: &str, argv: Vec<String>) -> Vec<String> {
+    match (agent, may) {
+        (_, "") | ("pi", _) => argv,
+        ("opencode", "plan") => in_shown_mode(agent, "plan", "", model, argv),
+        ("opencode", _) => opencode_asking(argv),
+        ("grok", "auto") => in_shown_mode(agent, "auto-review", "", model, argv),
+        ("agy", "auto") => in_shown_mode(agent, "auto", "", model, argv),
+        ("agy", "edits") => in_shown_mode(agent, "accept edits", "", model, argv),
+        ("claude", _) | (_, "plan") if agent != "codex" => with_mode(agent, may, argv.clone()).unwrap_or(argv),
+        ("codex", "auto") => with_mode(agent, "auto", argv.clone()).unwrap_or(argv),
+        _ => with_mode(agent, "ask", argv.clone()).unwrap_or(argv),
+    }
+}
+
+/// The same for a helper of that agent, as `mallee sub start --mode` takes it; "" for none said.
+pub fn helper_mode(agent: &str, may: &'static str) -> &'static str {
+    match (agent, may) {
+        // its own default, and no mode of `modes`
+        (_, "") | ("agy", "auto") => "",
+        // (grok's auto there approves all)
+        ("grok", "auto") => "ask",
+        _ if modes(agent).contains(&may) => may,
+        _ => "ask",
+    }
+}
+
 /// What an agent started in a mode asks the person, said to them before it starts.
 pub fn asks(agent: &str, mode: &str) -> String {
     match (agent, mode) {

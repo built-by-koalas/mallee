@@ -1538,6 +1538,10 @@ pub struct Session {
     pub named: String,
     /// switched to another agent: it is started with the next thing said
     pub hand_next: Option<Hand>,
+    /// pi was picked in place of an agent that asks, and it was said that it never does: picked again, it is meant
+    pi_said: bool,
+    /// what the agent being started was started in, for its pane (`mode_of`)
+    mode_next: String,
     /// an agent is being started (or reads what it was handed) since then: the baton runs
     pub hand_started: Option<Instant>,
     pub agent: String,
@@ -1715,6 +1719,7 @@ impl Session {
             if h.agent == self.agent {
                 return self.note = format!("it is {}'s already: enter takes it up", h.agent);
             }
+            if self.pi_first_said(&h.agent, &self.agent.clone()) { return; }
             let turns = readers::Follower::new(h.conv.clone()).changes();
             let (agent, model, effort) = (self.agent.clone(), self.model.clone(), self.effort.clone());
             // that conversation, handed to the agent in hand: started with what is said next
@@ -2375,6 +2380,8 @@ impl Session {
             conv: None,
             named: String::new(),
             hand_next: None,
+            pi_said: false,
+            mode_next: String::new(),
             hand_started: None,
             agents: Vec::new(),
             before: Vec::new(),
@@ -2825,6 +2832,8 @@ impl Session {
             None => (self.agent.clone(), self.model.clone(), self.effort.clone()),
         };
         let to = agent.unwrap_or(&was_agent).to_string();
+        let from = self.hand_next.as_ref().map_or(self.agent.clone(), |h| h.from.clone());
+        if self.pi_first_said(&from, &to) { return; }
         // the same agent keeps its model and effort unless others are named
         let same = to == was_agent;
         let model = model.map(String::from).unwrap_or_else(|| if same { was_model.clone() } else { String::new() });
@@ -2866,9 +2875,12 @@ impl Session {
         let short: String = session.trim_start_matches("ses_").chars().take(8).collect();
         self.note = format!("forking thread {short} to a sub…");
         let tx = self.tx.clone();
+        let agent = mux::tagged(&main, "agent");
+        let shown = live::mode(&agent, &mux::capture(&main)).unwrap_or_default();
+        let mode = agents::helper_mode(&agent, agents::may(&agent, &shown, &mux::tagged(&main, "mode")));
         thread::spawn(move || {
             let out = crate::executable().and_then(|me| Command::new(me)
-                .args(["thread", "fork", &session]).env("TMUX_PANE", &main).output());
+                .args(["thread", "fork", &session]).args(if mode.is_empty() { vec![] } else { vec!["--mode", mode] }).env("TMUX_PANE", &main).output());
             let said = match out {
                 Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or("").to_string(),
                 Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
@@ -2935,6 +2947,9 @@ impl Session {
             return self.note = format!("{} is at work: esc stops it, then switch", self.agent);
         }
         if let Some(s) = &self.starting { return self.note = format!("{} is starting: switch once it runs", s.agent); }
+        let from = self.hand_next.as_ref().map_or(self.agent.clone(), |h| h.from.clone());
+        // (on the home with nothing said, it takes nobody's place)
+        if !(self.home() && self.before.is_empty() && self.live.is_empty()) && self.pi_first_said(&from, agent) { return; }
         let h = match self.hand_next.take() {
             // switched again before saying anything: the same conversation, another agent
             Some(mut h) => {
@@ -3147,6 +3162,30 @@ impl Session {
     }
 
     /// The agent in hand is `to` from now; the conversation goes with what is said next.
+    /// The mode the thread's agent is in this moment by its screen (the last one seen, where that is gone), and the one
+    /// mallee started it in. Both "" where `agent` isn't the one in hand.
+    fn mode_of(&self, agent: &str) -> (String, String) {
+        let t = self.target();
+        if t.agent != agent { return Default::default(); }
+        if t.pane.is_empty() { return (self.mode.clone(), String::new()); }
+        (live::mode(agent, &mux::capture(&t.pane)).unwrap_or_else(|| self.mode.clone()), mux::tagged(&t.pane, "mode"))
+    }
+
+    /// What the agent a conversation comes from may do, for the one that goes on with it.
+    fn may(&self, from: &str) -> &'static str {
+        let (shown, started) = self.mode_of(from);
+        agents::may(from, &shown, &started)
+    }
+
+    /// pi can't be made to ask. In place of one that does, that is said first, and it takes a second pick.
+    fn pi_first_said(&mut self, from: &str, to: &str) -> bool {
+        let said = std::mem::take(&mut self.pi_said);
+        if to != "pi" || said || self.may(from).is_empty() { return false; }
+        self.pi_said = true;
+        self.note = format!("{}. Pick pi again to go on", agents::asks("pi", ""));
+        true
+    }
+
     pub fn pass_to(&mut self, h: Hand, to: &str, model: &str, effort: &str) {
         self.withheld_context = None;
         let from = h.from.clone();
@@ -3333,10 +3372,9 @@ impl Session {
                     Ok(turn) => turn,
                     Err(e) => return self.note = e,
                 };
-                // in the mode it is in this moment (the last one seen, where its screen is gone)
-                let (shown, started) = if self.home() { (None, String::new()) } else { (live::mode(&self.agent, &mux::capture(&own)), mux::tagged(&own, "mode")) };
-                let shown = shown.unwrap_or_else(|| self.mode.clone());
+                let (shown, started) = self.mode_of(&self.agent);
                 let argv = agents::in_shown_mode(&self.agent, &shown, &started, model, agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv)));
+                self.mode_next = started;
                 self.again(argv, model, &effort_now, conv, turn);
             }
         }
@@ -3679,6 +3717,7 @@ impl Session {
     /// An agent mallee started is ready (or not): it is the one in hand now.
     pub fn started(&mut self, result: Result<String, String>) {
         let Some(s) = self.starting.take() else { return };
+        let mode = std::mem::take(&mut self.mode_next);
         log(format!("started {} -> {result:?}", s.agent));
         if let Some(Warm::Ready(.., pane)) = self.warm.take() {
             mux::close(&pane);
@@ -3710,6 +3749,7 @@ impl Session {
                 return self.note = e;
             }
         };
+        if !mode.is_empty() { mux::tag(&pane, "mode", &mode); }
         if let Some(project) = &self.koala_project {
             mux::tag(&pane, "koala_project", &project.to_string_lossy());
             mux::tag(&pane, "model", &s.model);
@@ -3840,6 +3880,10 @@ impl Session {
         }
         self.pending = Some(text.to_string());
         self.note = format!("starting {}…", self.agent);
+        // it may do no more than the one before, as that is now
+        let may = if self.home() && !said { "" } else { self.may(&h.from) };
+        self.mode_next = may.into();
+        let argv = agents::held_to(&self.agent, may, &self.model, agents::argv(&self.agent, &self.model, &self.effort, &[]));
         self.launch_next(Starting {
             agent: self.agent.clone(),
             model: self.model.clone(),
@@ -3847,7 +3891,7 @@ impl Session {
             words: Some(words),
             replaces: (!h.fork && !self.home()).then(|| (self.pane(), String::new())),
             conv: None,
-        }, agents::argv(&self.agent, &self.model, &self.effort, &[]), None);
+        }, argv, None);
     }
 }
 
@@ -4440,6 +4484,36 @@ mod tests {
         assert_eq!(s.model, "sonnet");
         s.take(Msg::Switched(0, "opus".into(), Some("high".into())));
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), ("claude is on opus · high", "opus", "high"));
+    }
+
+    #[test]
+    fn pi_takes_the_place_of_an_agent_that_asks_only_when_picked_twice() {
+        let new = |agent: &str, mode: &str| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = Arc::new(Mutex::new(Target { agent: agent.into(), ..Default::default() }));
+            let mut s = Session::new("/x".into(), agent.into(), target, tx, rx);
+            s.mode = mode.into();
+            s.live.insert(1, Box::new(Turn { n: 1, kind: "asked".into(), text: "add mul".into(), ..Default::default() }));
+            s
+        };
+        let to_pi: [fn(&mut Session); 2] = [|s| s.hand("pi", None, None), |s| s.fork(Some("pi"), None, None, None)];
+        for go in to_pi {
+            let mut s = new("claude", "manual");
+            go(&mut s);
+            assert!(s.hand_next.is_none() && s.agent == "claude" && s.note.starts_with("pi never asks"), "{}", s.note);
+            // another picked meanwhile: said again for the next one
+            s.hand("codex", None, None);
+            assert!(s.hand_next.is_some());
+            s.hand("claude", None, None);
+            go(&mut s);
+            assert!(s.hand_next.is_none(), "{}", s.note);
+            go(&mut s);
+            assert!(s.hand_next.is_some() && s.agent == "pi", "{}", s.note);
+            // nothing held the one before
+            let mut s = new("grok", "always-approve");
+            go(&mut s);
+            assert!(s.hand_next.is_some() && s.agent == "pi", "{}", s.note);
+        }
     }
 
     #[test]
