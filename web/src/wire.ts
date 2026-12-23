@@ -188,6 +188,8 @@ export interface OpenState {
   stopping: boolean;
   interrupted: boolean;
   starting: boolean;
+  /** what it may do without the person, by `may` in crates/driver/src/commands.rs; "": all. Missing: not known */
+  may?: "ask" | "plan" | "edits" | "auto" | "";
   /** it asks the person to sign in, in its own terminal */
   sign_in: boolean;
   /** programs it left running */

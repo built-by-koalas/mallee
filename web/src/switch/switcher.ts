@@ -19,7 +19,7 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
   const now: Now = {
     runs: { agent: state.agent, model: state.model, effort: state.effort },
     at: state.cut ? "two" : state.asks ? "asks" : state.sign_in ? "signs" : state.stopping ? "stops" : state.starting || state.switch?.at === "going" ? "starting" : !target ? "sleeps" : state.busy ? "works" : "rests",
-    background: state.background, terminal: 0,
+    background: state.background, terminal: 0, ...(state.may !== undefined && { may: state.may }),
     ...(state.pending !== undefined && { sending: true as const }),
     ...(row.machine !== host && { away: row.machine }),
     ...(box.text.trim() === "" && { empty: true as const }), ...(box.forks && { doing: "fork" as const }),
