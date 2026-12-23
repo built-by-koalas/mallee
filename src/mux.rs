@@ -2456,8 +2456,8 @@ while True:
             // the effort alone; a switch at work waits, one from before it is given up for it; and one with words in the box isn't begun
             switching::choose(&pane, chosen("e".into(), "opus", "low", ("opus", "high"))).unwrap().unwrap().run();
             later();
-            // from the browser both are typed, though it thinks that this one runs already
-            switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("opus", "low")) }).unwrap().unwrap().run();
+            // from the browser too only what changed is typed
+            switching::choose(&pane, Switch { browser: true, ..chosen("b".into(), "opus", "low", ("haiku", "low")) }).unwrap().unwrap().run();
             let both = marks();
             later();
             switching::choose(&pane, chosen("q".into(), "claude-shop-asks", "", ("opus", "low"))).unwrap().unwrap().run();
@@ -2508,7 +2508,7 @@ while True:
             let _ = tmux::run(&["kill-server"]);
             let mut said: Vec<String> = (0..5).flat_map(|n| [format!("/model claude-shop-{n}"), format!("words{n}")]).collect();
             said.push("/effort low".into());
-            said.extend(["/model opus".into(), "/effort low".into(), "/model claude-shop-asks".into()]);
+            said.extend(["/model opus".into(), "/model claude-shop-asks".into()]);
             let mark = |model: &str, effort: &str| (model.to_string(), effort.to_string());
             assert_eq!((held, waiting), (mark("claude-shop-4", "high"), mark("claude-shop-4", "high")));
             assert_eq!((both, asked), (mark("opus", "low"), (true, mark("opus", "low"))));

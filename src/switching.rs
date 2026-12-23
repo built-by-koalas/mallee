@@ -423,9 +423,10 @@ impl Job {
     fn run_with(self, find: impl Fn(&str, &str, &str) -> Option<readers::Conversation>) -> Result<Option<String>, String> {
         let ended = if self.typed {
             let t = Target { pane: self.held.pane.clone(), agent: self.agent.clone(), conversation: self.switch.conv.clone(), ..Default::default() };
-            let Switch { model, effort, was, browser, .. } = &self.switch;
-            let effort = if !browser && *effort == was.1 { "" } else { effort };
-            crate::session::type_switch(&t, model, effort, !browser && *model == was.0, Some(&self.held)).map(|()| None)
+            let Switch { model, effort, was, .. } = &self.switch;
+            // (only what the person changed, wherever they did)
+            let effort = if *effort == was.1 { "" } else { effort };
+            crate::session::type_switch(&t, model, effort, *model == was.0, Some(&self.held)).map(|()| None)
         } else { self.start(find).map(Some) };
         // (another agent is being started at this moment)
         let ended = ended.map_err(|no| match no { NotSwitched::Failed(e) if e.contains(mux::ANOTHER_STARTS) => NotSwitched::Busy(e), no => no });
