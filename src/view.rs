@@ -2886,7 +2886,9 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         };
         (hints, vec![])
     } else if app.overlay == Overlay::Ribbon {
-        let mut hints = vec![key("enter"), word(" choose  "), key("up down"), word(if app.input.text.is_empty() { " row" } else { " model" })];
+        let mut hints = vec![key("enter"), word(" choose  "), key("up down"), word(" row")];
+        let n = app.found_drawn.borrow().len();
+        if !app.input.text.is_empty() && w >= 52 { hints.push(word(&format!("   ·   {n} {}", if n == 1 { "match" } else { "matches" }))); }
         if app.input.text.is_empty() && !matches!(app.ribbon_row, crate::Row::Does(_)) { hints.extend([word("  "), key("left right"), word(" choice")]); }
         let back = if w >= 48 { vec![key("esc"), word(" back")] } else { vec![key("esc")] };
         (hints, back)
@@ -3240,10 +3242,10 @@ pub fn families(models: &[String]) -> Vec<(String, Vec<(String, usize)>)> {
 }
 
 /// The switch, above the search field: agent, model and effort each in a row, what Enter does, and what can be done with
-/// the conversation. What runs now is underlined, what is in hand is filled. Typed, the models found across all agents.
+/// the conversation. What runs now is underlined, what is in hand is filled. Typed, everything that is found.
 fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     let says = app.switch_line().filter(|_| y >= 5);
-    if app.input.text.is_empty() { choose(app, frame, x, y, w, says.is_some()) } else { find_model(app, frame, x, y, w, says.is_some()) }
+    if app.input.text.is_empty() { choose(app, frame, x, y, w, says.is_some()) } else { find(app, frame, x, y, w, says.is_some()) }
     if let Some(says) = says {
         let (says, style, does) = says.map_or_else(|why| (why, Style::new().fg(Color::Yellow), String::new()), |says| (says, HOME_TEXT, app.keys.hint("enter", "switch")));
         let len = shown(&does) as u16;
@@ -3259,7 +3261,7 @@ fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     }
     app.input.draw_field(frame, Rect::new(x, y, w, 1));
     if app.input.text.is_empty() {
-        put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Find a model", HOME_META));
+        put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Find a model, a command, a conversation or a file", HOME_META));
     }
     hit(app, x, y, w, 1, Hit::Search);
 }
@@ -3335,33 +3337,14 @@ fn choices_row(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, choices: Ve
     }
 }
 
-fn find_model(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
-    let (agents, query, found) = (app.ribbon_agents(), &app.input.text, app.ribbon_found());
-    let at = app.ribbon.1.min(found.len().saturating_sub(1));
-    let own = app.session.models_of(&app.session.agent);
-    let current = current_model(&own, &app.session.model).map(|i| &own[i]);
-    let heading = u16::from(y >= 8);
-    let below = u16::from(says);
-    let visible = found.len().max(1).min(y.saturating_sub(heading + below + 3).clamp(1, 10) as usize);
-    let start = at.saturating_sub(visible / 2).min(found.len().saturating_sub(visible));
-    let top = y.saturating_sub(heading + visible as u16 + below);
-    clear_menu(app, frame, x, top.saturating_sub(1), w, y);
-    if heading > 0 {
-        put(frame, x, top, w, Line::styled("Models", HOME_TEXT.bold()));
-        put_right(frame, x, top, w, Line::styled(if found.is_empty() { "0 matches".into() } else { format!("{} of {}", at + 1, found.len()) }, HOME_META));
-    }
-    if found.is_empty() { put(frame, x, top + heading, w, Line::styled("  No matching models", HOME_META)); }
-    for (k, (a, model)) in found.iter().enumerate().skip(start).take(visible) {
-        let (provider, on, row) = (&agents[*a], k == at, top + heading + (k - start) as u16);
-        let mut line = vec![Span::styled(if on { "› " } else { "  " }, home_key().bold())];
-        line.extend(logo(provider));
-        line.push(Span::styled(sidebar_field(provider, 10), HOME_META));
-        let tag = if *provider == app.session.agent && current == Some(model) { "✓ Current" } else { "" };
-        let room = (w as usize).saturating_sub(line.iter().map(Span::width).sum::<usize>() + shown(tag) + 3);
-        line.extend(lit_words(&middle(model, room), query, if on { HOME_TEXT.bold() } else { HOME_TEXT }));
-        put(frame, x, row, w, menu_line(line, tag, w, on));
-        hit(app, x, row, w, 1, Hit::Model(k));
-    }
+/// What is typed, found among everything: the row in hand is kept by what it is, however the list changes under it.
+fn find(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
+    let rows = app.panel_found();
+    let at = app.found_at(&rows);
+    if app.found_held.borrow().is_none() { app.found_held.replace(at.map(|i| rows[i].clone())); }
+    clear_menu(app, frame, x, y.saturating_sub(1), w, y);
+    if let Some(bottom) = y.checked_sub(1 + u16::from(says)).filter(|b| *b > 0) { palette_card(app, frame, x, bottom, w, &rows, at); }
+    app.found_drawn.replace(rows);
 }
 
 /// A versioned model may match both its family and an exact effort variant.
@@ -3531,32 +3514,50 @@ fn new_wt_card(app: &App, frame: &mut Frame) {
     }
 }
 
-/// ⌃K: the commands, each with its keys at the right, then the conversations
-/// here, newest first; what is typed narrows both, its words lit. Drawn up from the bottom.
-fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
-    let rows = app.palette();
+/// Rows found: the models, the commands, each with its keys at the right, then the conversations
+/// here, newest first; the words typed are lit. Drawn up from the bottom.
+fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16, rows: &[Go], pick: Option<usize>) -> u16 {
     let q = app.input.text.trim().to_string();
-    let pick = app.pick.min(rows.len().saturating_sub(1));
     let mut lines: Vec<Line> = Vec::new();
     let mut picked_line = 0;
     let mut choices = Vec::new();
-    let mut threads_begun = false;
+    let mut under = "";
+    let own = app.session.models_of(&app.session.agent);
+    let runs = current_model(&own, &app.session.model).map(|i| &own[i]);
     let popups = !app.popup_choices.is_empty();
     if popups { lines.push(Line::styled("Popups", HOME_TEXT.bold())); }
     if rows.is_empty() {
         lines.push(Line::styled("nothing matches", HOME_META));
     }
     for (k, row) in rows.iter().enumerate() {
-        let on = k == pick;
+        let on = pick == Some(k);
         let lead = Span::styled(if on { "› " } else { "  " }, home_key().bold());
         let text_style = if on { HOME_TEXT.bold() } else { HOME_TEXT };
-        if !popups && k == 0 && matches!(row, Go::Do(..) | Go::Button(..) | Go::Popup(_) | Go::Draft(..) | Go::Link(..)) {
-            lines.push(Line::styled(if !app.draft_choices.is_empty() { "Recover draft · newest first" } else if app.links.is_some() { "thread links and bookmarks" } else { "Commands" }, HOME_TEXT.bold()));
+        let heading = match row {
+            _ if popups => "",
+            // (those that only come close stand last, after all else)
+            Go::Model(..) => if under.is_empty() || under == "Models" { "Models" } else { "Close matches" },
+            Go::Draft(..) => "Recover draft · newest first",
+            Go::Link(..) => "thread links and bookmarks",
+            Go::Do(..) | Go::Does(_) | Go::Button(..) | Go::Popup(_) => "Commands",
+            Go::Thread(_) => "Conversations here",
+            _ => "",
+        };
+        if !heading.is_empty() && heading != under {
+            if k > 0 { lines.push(Line::from("")); }
+            lines.push(Line::styled(heading, HOME_TEXT.bold()));
+            under = heading;
         }
-        if k == pick {
-            picked_line = lines.len();
-        }
+        if on { picked_line = lines.len(); }
         match row {
+            Go::Model(agent, model) => {
+                let mut l = vec![lead];
+                l.extend(logo(agent));
+                l.push(Span::styled(sidebar_field(agent, 10), HOME_META));
+                let room = (w as usize).saturating_sub(l.iter().map(Span::width).sum::<usize>() + 12);
+                l.extend(lit_words(&middle(model, room), &q, text_style));
+                lines.push(Line::from(l));
+            }
             Go::Connect(name) => {
                 lines.push(Line::from(vec![lead, Span::raw(format!("Connect machine context {name} · trust remote memory and cache recent messages"))]));
             }
@@ -3578,9 +3579,10 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u1
                 l.extend(lit_words(&label, &q, text_style));
                 lines.push(Line::from(l));
             }
-            Go::Do(name, _) => {
+            Go::Do(name, _) | Go::Does(name) => {
+                let blocked = matches!(row, Go::Does(_)) && app.ribbon_does().iter().any(|(n, _, why)| n == name && why.is_some());
                 let mut l = vec![lead];
-                l.extend(lit_words(name, &q, text_style));
+                l.extend(lit_words(name, &q, if blocked { HOME_META } else { text_style }));
                 lines.push(Line::from(l));
             }
             Go::File(path) => {
@@ -3596,16 +3598,6 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u1
             }
             Go::Thread(id) => {
                 let Some(h) = app.session.heads.iter().find(|h| h.id == *id) else { continue };
-                if !threads_begun {
-                    threads_begun = true;
-                    if k > 0 {
-                        lines.push(Line::from(""));
-                    }
-                    lines.push(Line::styled("Conversations here", HOME_TEXT.bold()));
-                    if k == pick {
-                        picked_line = lines.len();
-                    }
-                }
                 let right = format!("{}  {}  {}", ago(&h.active), h.agent, h.worktree);
                 let room = (w as usize).saturating_sub(right.chars().count() + 6);
                 let asked = if h.asked.is_empty() { "(nothing said yet)".to_string() } else { cut(&h.asked.replace('\n', " "), room) };
@@ -3623,6 +3615,8 @@ fn palette_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u1
         if let Some(line) = lines.last_mut() {
             let key = match row {
                 Go::Popup(p) => cut(p.hint(), w.saturating_sub(16) as usize),
+                Go::Model(a, m) if *a == app.session.agent && runs == Some(m) => "✓ Current".into(),
+                Go::Does(name) => app.ribbon_does().into_iter().find(|(n, ..)| n == name).and_then(|(.., why)| why).unwrap_or_default(),
                 Go::Do(_, k) if k.contains(' ') => app.keys.shown(k),
                 Go::Do(_, k) => app.keys.hint(k, "").trim_end().to_owned(),
                 _ => String::new(),
@@ -6364,7 +6358,7 @@ fn overlays(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item])
     let bottom = y - if app.overlay == Overlay::Palette || (!menu.is_empty() && !app.canvas_on()) { 1 } else { 3 };
     let top = match app.overlay {
         Overlay::Timeline => Some(timeline(app, frame, x, bottom, w)),
-        Overlay::Ribbon => None, // the ribbon draws its own
+        Overlay::Ribbon => None, // the panel draws its own
         Overlay::Modes => Some(modes_menu(app, frame, x, bottom, w)),
         Overlay::Split(right) => Some(split_menu(app, frame, x, bottom, w, right)),
         Overlay::Subs => {
@@ -6372,7 +6366,10 @@ fn overlays(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item])
             None
         }
         Overlay::Memory => Some(memory_card(app, frame, x, bottom, w)),
-        Overlay::Palette => Some(palette_card(app, frame, x, bottom, w)),
+        Overlay::Palette => {
+            let rows = app.palette();
+            Some(palette_card(app, frame, x, bottom, w, &rows, app.pick.min(rows.len().saturating_sub(1)).into()))
+        }
         Overlay::None if menu.first().is_some_and(|i| i.group == "files") => Some(path(app, frame, x, bottom, w, menu)),
         Overlay::None if !menu.is_empty() => Some(tree(app, frame, x, bottom, w, menu)),
         _ => None,

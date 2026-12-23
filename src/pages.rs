@@ -448,7 +448,7 @@ mod tests {
             app.page = Some((Kind::Designs, Box::new(Field { done: true, ..Default::default() })));
             app.open_palette();
             app.page_tick();
-            assert!(app.page.is_some() && app.overlay == crate::Overlay::Palette, "not while you search");
+            assert!(app.page.is_some() && app.overlay == crate::Overlay::Ribbon, "not while you search");
             app.overlay = crate::Overlay::None;
             app.page_tick();
             assert!(app.page.is_none());
@@ -753,7 +753,7 @@ mod tests {
             app.open_palette();
             assert!(drawn(&mut app).contains("the page's words"));
             let hits = app.hits.borrow();
-            assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Choice(_))));
+            assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Agent(_))));
             assert!(!hits.iter().any(|(_, h)| matches!(h, Hit::Page(_) | Hit::Row(_) | Hit::Fold | Hit::Sub(_))));
         });
     }

@@ -280,7 +280,7 @@ def menus(root: Path):
     t.paste("acme/arc-h\nignored")
     t.expect("acme/arc-high", absent="ignored")
     t.keys("Home", "X")
-    t.expect("No matching models")
+    t.expect("nothing matches")
     t.keys("BSpace")
     t.click("acme/arc-high")
     t.expect("New conversation")

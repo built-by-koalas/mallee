@@ -1887,6 +1887,43 @@ fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
     });
 }
 
+/// ⌃K opens the panel, and typing there finds models and commands alike. The row in hand is the same one however the list
+/// changes under it; once it is gone Enter does nothing.
+#[test]
+fn typing_in_the_panel_finds_models_and_commands_and_keeps_the_row_in_hand() {
+    alone("typing_in_the_panel_finds_models_and_commands_and_keeps_the_row_in_hand", || {
+        use crate::{Go, Overlay};
+        let (mut app, tx) = app();
+        let codex = |models: &[&str]| Msg::Agents(vec![mallee::agents::AgentInfo {
+            name: "codex".into(), installed: true, model: String::new(), efforts: vec![],
+            models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string() }).collect(),
+        }]);
+        let (model, command) = (|m: &str| Some(Go::Model("codex".into(), m.into())), Some(Go::Do("Review changes", "ctrl-r")));
+        hear(&mut app, &tx, codex(&["sol", "review-mini"]));
+        app.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert!(app.overlay == Overlay::Ribbon);
+        for c in "review".chars() { app.key(KeyCode::Char(c).into()); }
+        let rows = screen(&mut app).join("\n");
+        assert!(["Models", "review-mini", "Commands", "Review changes"].iter().all(|s| rows.contains(s)), "{rows}");
+        assert_eq!(app.found_row(), model("review-mini"));
+        app.key(KeyCode::Down.into());
+        assert_eq!(app.found_row(), command);
+        // others are found before it and after it
+        hear(&mut app, &tx, codex(&["review-max", "review-mini"]));
+        hear(&mut app, &tx, Msg::Everywhere("review".into(), vec![("Said in shop".into(), "/shop".into(), "c9".into())]));
+        assert_eq!(app.found_row(), command);
+        for _ in 0..2 { app.key(KeyCode::Up.into()); }
+        assert_eq!(app.found_row(), model("review-max"));
+        screen(&mut app);
+        hear(&mut app, &tx, codex(&["review-mini"]));
+        app.key(KeyCode::Enter.into());
+        assert!(app.found_row().is_none() && app.overlay == Overlay::Ribbon);
+        // an arrow chooses again
+        app.key(KeyCode::Down.into());
+        assert_eq!(app.found_row(), model("review-mini"));
+    });
+}
+
 /// A switch chosen at work stands with what waits, with what it waits for, until it is taken back; one that failed says why,
 /// until that is put away. alt ↑ takes the message first, which stands nearer.
 #[test]
@@ -1903,6 +1940,12 @@ fn a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back() {
         // on its way it can't be taken back, and no other is chosen
         assert!(says(&mut app, switch(At::Going, None, false)).contains("switching to luna"));
         assert!(!app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));
+        // the message that waits stands nearer: alt ↑ takes that, and the switch waits on
+        says(&mut app, switch(At::Waits, None, false));
+        app.session.queue.push("later".to_string().into());
+        app.take_back();
+        assert_eq!((app.session.queue.len(), app.input.text.as_str(), app.switch_waits()), (0, "later", true), "{}", app.session.note);
+        app.input.clear();
         for gone in [switch(At::Failed, None, true), switch(At::Done, None, false), Msg::Switch(0, None, None)] { assert_eq!(says(&mut app, gone), ""); }
     });
 }
