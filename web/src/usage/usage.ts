@@ -1,5 +1,5 @@
 // Pure formatting and ordering helpers for the /usage page.
-import type { UsageAgent, UsageBy, UsageCost, UsageLimit, UsageUsed, UsageWhy } from "../wire.ts";
+import type { UsageAgent, UsageBy, UsageCost, UsageLimit, UsageUsed } from "../wire.ts";
 
 export const DAY_OPTIONS = [1, 7, 30] as const;
 export type UsageDays = (typeof DAY_OPTIONS)[number];
@@ -113,12 +113,6 @@ export function limitTimeText(l: UsageLimit, now: Date): string {
   const asked = fmtClock(l.as_of, now);
   if (!asked) return base;
   return base ? `${base}, as of ${asked}` : `as of ${asked}`;
-}
-
-export function whyLabel(why: UsageWhy | undefined): string {
-  if (!why) return "Not known yet";
-  const text = why.replace(/'/g, "’");
-  return text.slice(0, 1).toUpperCase() + text.slice(1);
 }
 
 export function dayLabel(days: UsageDays): string {

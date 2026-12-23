@@ -28,7 +28,6 @@ import {
   totalTokens,
   USAGE_FULL_DAYS,
   usageStatusText,
-  whyLabel,
   type UsageDays,
 } from "./usage.ts";
 import "./usage.css";
@@ -59,45 +58,59 @@ function Limits({ agents, now }: { agents: readonly UsageAgent[]; now: Date }): 
     <section aria-labelledby="us-limits">
       <div class="us-hdr"><h2 id="us-limits">Limits</h2></div>
       {ordered.map((agent) => {
+        const failed = agent.ask_failed !== undefined && (
+          <div key={`${agent.name}-failed`} class="us-lim us-same">
+            <span class="us-agent" />
+            <span class="us-ask-err">{agent.ask_failed}</span>
+          </div>
+        );
         if (agent.limits.length === 0) {
           const subtitle = agentSubtitle(agent);
           return (
-            <div key={agent.name} class="us-lim">
-              <AgentNameCell name={agent.name} {...(subtitle !== undefined && { subtitle })} />
-              <span class="us-none">{whyLabel(agent.limits_why)}</span>
-            </div>
+            <Fragment key={agent.name}>
+              <div class="us-lim">
+                <AgentNameCell name={agent.name} {...(subtitle !== undefined && { subtitle })} />
+                <span class="us-none">{agent.limits_why ?? ""}</span>
+              </div>
+              {failed}
+            </Fragment>
           );
         }
         const multi = new Set(agent.limits.map((l) => l.account ?? "")).size > 1;
-        return agent.limits.map((lim, idx) => {
-          const prev = idx > 0 ? agent.limits[idx - 1] : undefined;
-          const same =
-            prev !== undefined &&
-            (prev.account ?? "") === (lim.account ?? "") &&
-            (prev.models?.join(",") ?? "") === (lim.models?.join(",") ?? "");
-          const pct = limitPercent(lim);
-          const hot = isLimitHot(lim);
-          const subtitle = agentSubtitle(agent, lim.account, multi, lim.models);
-          const time = limitTimeText(lim, now);
-          return (
-            <div key={`${agent.name}-${lim.account ?? ""}-${lim.name}-${idx}`} class={`us-lim${hot ? " us-full" : ""}${same ? " us-same" : ""}`}>
-              {same ? <span class="us-agent" /> : <AgentNameCell name={agent.name} {...(subtitle !== undefined && { subtitle })} />}
-              <span class="us-w">{lim.name}</span>
-              {pct !== undefined ? (
-                <>
-                  <progress class="us-bar" max={100} value={pct} aria-label={`${agent.name}, ${lim.name}, used`} />
-                  <b>{lim.reached ? "Reached" : `${Math.round(pct)}%`}</b>
-                </>
-              ) : (
-                <>
-                  <span />
-                  <span />
-                </>
-              )}
-              <span class="us-t">{time}</span>
-            </div>
-          );
-        });
+        return (
+          <Fragment key={agent.name}>
+            {agent.limits.map((lim, idx) => {
+              const prev = idx > 0 ? agent.limits[idx - 1] : undefined;
+              const same =
+                prev !== undefined &&
+                (prev.account ?? "") === (lim.account ?? "") &&
+                (prev.models?.join(",") ?? "") === (lim.models?.join(",") ?? "");
+              const pct = limitPercent(lim);
+              const hot = isLimitHot(lim);
+              const subtitle = agentSubtitle(agent, lim.account, multi, lim.models);
+              const time = limitTimeText(lim, now);
+              return (
+                <div key={`${agent.name}-${lim.account ?? ""}-${lim.name}-${idx}`} class={`us-lim${hot ? " us-full" : ""}${same ? " us-same" : ""}`}>
+                  {same ? <span class="us-agent" /> : <AgentNameCell name={agent.name} {...(subtitle !== undefined && { subtitle })} />}
+                  <span class="us-w">{lim.name}</span>
+                  {pct !== undefined ? (
+                    <>
+                      <progress class="us-bar" max={100} value={pct} aria-label={`${agent.name}, ${lim.name}, used`} />
+                      <b>{lim.reached ? "Reached" : `${Math.round(pct)}%`}</b>
+                    </>
+                  ) : (
+                    <>
+                      <span />
+                      <span />
+                    </>
+                  )}
+                  <span class="us-t">{time}</span>
+                </div>
+              );
+            })}
+            {failed}
+          </Fragment>
+        );
       })}
     </section>
   );

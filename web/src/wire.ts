@@ -460,7 +460,6 @@ export type Code =
 export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code };
 
 export type UsageBy = "agent" | "project" | "model" | "day" | "thread";
-export type UsageWhy = "not asked yet" | "not known yet" | "doesn't say";
 export interface UsageLimit {
   name: string;
   used_percent?: number;
@@ -473,7 +472,15 @@ export interface UsageLimit {
   as_of: string;
 }
 export interface UsagePlan { account?: string; name: string }
-export interface UsageAgent { name: AgentName; plans?: UsagePlan[]; limits: UsageLimit[]; limits_why?: UsageWhy }
+export interface UsageAgent {
+  name: AgentName;
+  plans?: UsagePlan[];
+  limits: UsageLimit[];
+  /** Ready to show when no limits are listed (e.g. `"not asked yet"`). */
+  limits_why?: string;
+  /** Ready to show when the last asking failed (e.g. `"asked 12:10: didn't answer"`). */
+  ask_failed?: string;
+}
 export interface UsageCost { usd: number; from: string; replies: number }
 export interface UsageUsed {
   agent?: AgentName;
