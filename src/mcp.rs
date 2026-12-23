@@ -74,7 +74,8 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
             }
             let all = crate::agents::all();
             let rules = crate::models::load()?;
-            let entries = crate::models::catalog(&all, &rules, &[]);
+            let mut entries = crate::models::catalog(&all, &rules, &[]);
+            crate::models::mark_limits(&mut entries);
             let text = crate::models::format_catalog(&entries, only, &s("words"), crate::models::SHORT_LIMIT);
             Ok(if text.is_empty() { "no matching models".into() } else { text })
         }
