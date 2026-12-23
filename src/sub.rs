@@ -190,7 +190,8 @@ pub fn stop_all() -> Result<(), String> {
     for p in &mains {
         // (its helper runs on, and would have nobody)
         if stay.iter().any(|(lead, _)| *lead == p.id) { stay.push(("", format!("{} not stopped: a helper of its still runs", p.agent))); continue; }
-        match end_agent(p) { Ok(()) => println!("{} stopped", p.agent), Err(e) => stay.push(("", format!("{} not stopped: {e}", p.agent))) }
+        let over = over(p);
+        match end_agent(p) { Ok(()) => println!("{} {}", p.agent, if over { "has already ended. Your shell stays open." } else { "stopped" }), Err(e) => stay.push(("", format!("{} not stopped: {e}", p.agent))) }
     }
     if !stay.is_empty() { return Err(stay.into_iter().map(|(_, e)| e).collect::<Vec<_>>().join("\n")); }
     if subs.is_empty() && mains.is_empty() {
@@ -657,7 +658,8 @@ pub fn under<'a>(panes: &'a [mux::Pane], agent: &str) -> Vec<&'a mux::Pane> {
     found
 }
 
-const OWN_SHELL: &str = "It runs in your own shell. End it there.";
+// (true of one that ended by itself too, where that can't be told)
+const OWN_SHELL: &str = "Mallee can't end it from here: it was started in your own shell. Look there.";
 
 /// What ends with an agent in a shell of the person's; none, it has ended by itself. Refused where that isn't sure.
 fn its(p: &mux::Pane) -> Result<Vec<crate::terminal_link::Process>, String> {
@@ -668,6 +670,9 @@ fn its(p: &mux::Pane) -> Result<Vec<crate::terminal_link::Process>, String> {
     let taken = p.terminal.as_ref().map(|sh| sh.group).filter(|g| *g != 0).or_else(|| adopted.strip_prefix("group:")?.parse().ok());
     crate::terminal_link::its_now(p.pid, &p.agent, taken).ok_or_else(|| OWN_SHELL.into())
 }
+
+/// Whether it is known to have ended by itself, in a shell of the person's.
+fn over(p: &mux::Pane) -> bool { p.own_shell() && its(p).is_ok_and(|its| its.is_empty()) }
 
 /// Whether `end_agent` would know what to end. Nothing is touched.
 pub fn may_end(p: &mux::Pane) -> Result<(), String> {
