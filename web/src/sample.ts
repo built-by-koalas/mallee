@@ -266,10 +266,11 @@ class Host {
   private takes = 0;
   /** The line is lost, for what waits. */
   private cut = false;
-  /** `switching`: one waits (till), and one failed (paths). `cutOff`: two agents have a thread (paths), or one of them was told nothing yet (watering) */
+  /** `switching`: one waits (till; watering, for more than its turn), and one failed (paths). `cutOff`: two agents have a thread (paths), or one of them was told nothing yet (watering) */
   private switches = new Map<string, NonNullable<OpenState["switch"]>>([
     ["till", { id: "s1", to: { agent: "claude", model: "sonnet", effort: "high" }, at: "waits" }],
-    ["paths", { id: "s2", to: { agent: "claude", model: "haiku", effort: "high" }, at: "failed", error: "claude didn’t take the new model. It goes on with opus." }],
+    ["paths", { id: "s2", to: { agent: "claude", model: "haiku", effort: "high" }, at: "failed", error: "that model can't be used now" }],
+    ["watering", { id: "s5", to: { agent: "agy", model: "helium", effort: "high" }, at: "waits", error: "words stand in its own box" }],
   ]);
   private two: OpenState["cut"] = { id: "s3", sides: [
     { pane: "%1", pid: 7, agent: "agy", model: "carbon", effort: "high", works: false, acted: Date.now() - 300_000 },
@@ -560,6 +561,8 @@ class Host {
       }
       case "switch": {
         const { to } = ask.params;
+        // (a rule written since the list came)
+        if (to.model === "haiku") return { error: "Your rule for claude:haiku says: never.", code: "rule" };
         this.rows = this.rows.map((r) => (r.thread === id ? { ...r, model: to.model, effort: to.effort } : r));
         this.after(100, () => this.state());
         return { at: "now", id: key };
@@ -669,6 +672,7 @@ class Host {
     }
     await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);
+    if (method === "switch" && typeof result === "object" && result !== null && "error" in result) return result as Told<M>;
     return (result === undefined ? { error: "The connection was lost on the way.", code: "maybe" } : { result }) as Told<M>;
   }
 

@@ -1238,6 +1238,14 @@ const rules = {
     p.on("console", (m) => m.text().startsWith("with") && heard.push(m.text()));
     await p.keyboard.press("Control+p");
     assert.deepEqual((await panel.locator(".sw-row").allTextContents()).length, 2, "only what this mallee can do");
+    // Refused by a rule of the person's that the list didn't have yet: said in its words, and closed again.
+    await panel.getByRole("radio", { name: "Haiku" }).check();
+    await panel.getByRole("button", { name: "Switch" }).click();
+    const refused = p.getByRole("alert").filter({ hasText: "Not switched to Haiku" });
+    await refused.getByText("Your rule for claude:haiku says: never.").waitFor();
+    await refused.getByRole("button", { name: "Close" }).click();
+    await refused.waitFor({ state: "detached" });
+    await p.keyboard.press("Control+p");
     await panel.getByRole("radio", { name: "Sonnet" }).check();
     await panel.getByRole("button", { name: "Switch" }).click();
     await p.locator("[data-switch]", { hasText: "sonnet" }).waitFor();
@@ -1277,9 +1285,11 @@ const rules = {
     await line.getByRole("button", { name: "Take it back" }).click();
     await line.waitFor({ state: "detached" });
     assert.equal(await p.locator(".queue li", { hasText: "Then the window" }).count(), 1);
+    await p.goto(`${AT}/t/watering?sample=switching`);
+    await line.getByText("waits: words stand in its own box").waitFor();
     await p.goto(`${AT}/t/paths?sample=switching`);
     await p.getByRole("alert").getByText("Not switched to haiku · high").waitFor();
-    await line.getByText("It goes on with opus.").waitFor();
+    await line.getByText("that model can't be used now").waitFor();
     await line.getByRole("button", { name: "Close" }).click();
     await line.waitFor({ state: "detached" });
   },
