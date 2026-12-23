@@ -198,7 +198,7 @@ def goes_on(m: Mallee, agent: str, t: Terminal, model: str, before: list[tuple[s
 
 def waits(t: Terminal, agent: str) -> bool:
     """mallee says that the switch to the first of its models goes at the turn's end."""
-    return re.search(rf"switches to {shops(agent)[0]}\b.* when {agent} is done", " ".join(whole(t).split())) is not None
+    return re.search(rf"switches to {shops(agent)[0]}\b.{{0,20}} when {agent} is done", " ".join(whole(t).split())) is not None
 
 
 def in_panel(t: Terminal, model: str) -> None:
@@ -652,7 +652,7 @@ if __name__ == "__main__":
     main(once(each(at_work, RESTARTED + TYPED) | each(mode_kept, RESTARTED) | each(start_fails, RESTARTED)
               | each(while_it_asks, RESTARTED + ("claude", "codex")) | each(just_sent, RESTARTED + TYPED) | each(another_at_work, RESTARTED + TYPED)
               | each(half_written, RESTARTED + ("claude",)) | each(own_shell, RESTARTED + ("claude",)) | each(helper_forked, ("claude", "opencode"))
-              | each(quiet_turn, TYPED + ("opencode",)) | {"quiet_turn_hooked_pi": with_mallee(lambda browser, m: quiet_turn(browser, m, "pi", True))}
+              | each(quiet_turn, RESTARTED + TYPED) | {"quiet_turn_hooked_pi": with_mallee(lambda browser, m: quiet_turn(browser, m, "pi", True))}
               | {"hand_refused": with_mallee(hand_refused), "left_at_its_limit": with_mallee(left_at_its_limit),
                  "left_with_a_number": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick")),
                  "left_from_the_list": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick", listed=True)),
