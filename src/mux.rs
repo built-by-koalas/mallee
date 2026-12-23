@@ -3132,11 +3132,12 @@ esac
             std::fs::write(dir.join("claude.py"), r#"
 import os, sys, tty
 tty.setraw(0)
-box, asks = b"", False
+box, asks, works = b"", False, False
 def draw():
     rule = "─" * 40
     if asks: return os.write(1, ("\x1b[2J\x1b[H%s\r\n Switch model?\r\n\r\n Your next response will be slower.\r\n\r\n ❯ 1. Yes, switch to Haiku 5.5\r\n   2. No, go back\r\n\r\n Enter to confirm · Esc to cancel" % rule).encode())
     os.write(1, ("\x1b[2J\x1b[H⏺ Done.\r\n%s\r\n❯ %s\r\n%s\r\n  ⏸ manual mode on" % (rule, box.decode(errors="ignore"), rule)).encode())
+    if works: os.write(1, "\x1b[H✻ Working… (12s · esc to interrupt)".encode())
 draw()
 while True:
     got = os.read(0, 4096)
@@ -3144,10 +3145,14 @@ while True:
     if asks:
         with open("lines", "ab") as f: f.write(b"key " + got + b"\n")
         asks, got = False, b""
+    if works and got == b"\x03":
+        works, got = False, b""
+        with open("lines", "ab") as f: f.write(b"esc\n")
     box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
     while b"\r" in box:
         line, box = box.split(b"\r", 1)
         asks = line.startswith(b"/model")
+        works = line == b"work"
         with open("lines", "ab") as f: f.write(line + b"\n")
     draw()
 "#).unwrap();
@@ -3158,16 +3163,83 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let it = || all_panes().into_iter().find(|p| p.id == pane).unwrap();
-            let other = crate::sub::switch_model(&it(), "codex", "shop-one");
-            let changed = (crate::sub::switch_model(&it(), "claude", "haiku"), tagged(&pane, "model"));
+            let other = crate::sub::switch_model(&it(), "codex", "shop-one").0;
+            let changed = (crate::sub::switch_model(&it(), "claude", "haiku").0, tagged(&pane, "model"));
+            // --now: the turn is cut off, the switch goes, and it is told to go on
+            tmux::run(&["send-keys", "-t", &pane, "-l", "work"]).unwrap();
+            tmux::run(&["send-keys", "-t", &pane, "Enter"]).unwrap();
+            for _ in 0..250 {
+                if capture(&pane).contains("esc to interrupt") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             tag(&pane, "state", "busy");
-            let waits = crate::sub::switch_model(&it(), "claude", "opus");
+            let at_once = crate::sub::switch_now(&it(), "claude", "sonnet");
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            // words typed there and not sent: no key, and nothing changes
+            tmux::run(&["send-keys", "-t", &pane, "-l", "work"]).unwrap();
+            tmux::run(&["send-keys", "-t", &pane, "Enter"]).unwrap();
+            for _ in 0..250 {
+                if capture(&pane).contains("esc to interrupt") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            tmux::run(&["send-keys", "-t", &pane, "-l", "half a thought"]).unwrap();
+            for _ in 0..250 {
+                if capture(&pane).contains("half a thought") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            tag(&pane, "state", "busy");
+            let drafted = crate::sub::switch_now(&it(), "claude", "haiku");
+            let kept = capture(&pane).contains("half a thought");
+            tag(&pane, "state", "busy");
+            let waits = crate::sub::switch_model(&it(), "claude", "opus").0;
             let lines = std::fs::read_to_string(dir.join("lines")).unwrap();
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(other, "not changed: it is claude, and this command keeps the kind of agent");
             assert_eq!(changed, ("changed".to_string(), "haiku".to_string()));
+            assert_eq!(at_once, "changed, and was told to go on");
+            assert!(drafted.starts_with("not changed: ") && kept, "{drafted}");
             assert_eq!(waits, "after this turn");
-            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1"]);
+            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1", "work", "esc", "/model sonnet", "key 1", "Your turn was cut off to switch your model. Go on with what you were doing.", "work"]);
+        });
+    }
+
+    #[test]
+    fn a_switched_claude_is_listed_on_the_model_it_replies_with() {
+        apart("a_switched_claude_is_listed_on_the_model_it_replies_with", || {
+            let here = std::env::var("MALLEE_NO").unwrap();
+            let pane = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "-c", &here, "exec sleep 60"]).unwrap().trim().to_string();
+            for (k, v) in [("agent", "claude"), ("started", "1"), ("session", "t1"), ("model", "claude-opus-5-6"), ("model_at", "1")] { tag(&pane, k, v); }
+            let it = || all_panes().into_iter().find(|p| p.id == pane).unwrap();
+            let before = crate::sub::model_now(&it());
+            let home = crate::readers::claude::dirs_of(&it().cwd).remove(0);
+            std::fs::create_dir_all(&home).unwrap();
+            let at = crate::readers::rfc3339(crate::session::now() + 5);
+            let line = |kind: &str| serde_json::json!({"type": kind, "sessionId": "t1", "uuid": kind, "timestamp": at, "cwd": it().cwd,
+                "message": {"role": kind, "id": "m1", "model": "claude-sonnet-5-6", "content": [{"type": "text", "text": "Count the plums"}], "usage": {"input_tokens": 1, "output_tokens": 1}}}).to_string();
+            std::fs::write(home.join("t1.jsonl"), format!("{}\n{}\n", line("user"), line("assistant"))).unwrap();
+            let after = crate::sub::model_now(&it());
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((before.as_str(), after.as_str()), ("claude-opus-5-6", "claude-sonnet-5-6"));
+        });
+    }
+
+    #[test]
+    fn helpers_started_after_and_new_get_that_model_and_no_other() {
+        apart("helpers_started_after_and_new_get_that_model_and_no_other", || {
+            let root = format!("/shop-{}", std::process::id());
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "opus").unwrap(), "opus");
+            crate::sub::hold_new(&root, "lead", "claude", Some("sonnet")).unwrap();
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "").unwrap(), "sonnet");
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "sonnet").unwrap(), "sonnet");
+            assert!(crate::sub::held_model(&root, "lead", "claude", "opus").unwrap_err().contains("held to sonnet"));
+            // another kind, and another lead's, are not held; the person's holds every lead
+            assert_eq!((crate::sub::held_model(&root, "lead", "codex", "").unwrap(), crate::sub::held_model(&root, "other", "claude", "opus").unwrap()), (String::new(), "opus".to_string()));
+            crate::sub::hold_new(&root, "", "claude", Some("haiku")).unwrap();
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "").unwrap(), "haiku");
+            crate::sub::hold_new(&root, "", "claude", None).unwrap();
+            crate::sub::hold_new(&root, "lead", "claude", None).unwrap();
+            assert_eq!(crate::sub::held_model(&root, "lead", "claude", "opus").unwrap(), "opus");
+            assert_eq!(crate::sub::as_json("shop1", "s1", "not changed: it asks"), serde_json::json!({"name": "shop1", "id": "s1", "result": "not changed", "why": "it asks"}));
         });
     }
 
