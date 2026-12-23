@@ -115,6 +115,27 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_of_each_maker_costs_what_its_page_says() {
+        let r = |model: &str, input, cache_read, write_short, write_long, output| Reply { at: DAY, model: model.into(), input, cache_read, write_short, write_long, output, ..Default::default() };
+        for (r, usd) in [
+            // 1,000 at $4, 10,000 at $0.20, 2,000 at $5, 1,000 at $8, 500 at $20
+            (r("claude-opus-5-6", 1000, 10_000, 2000, 1000, 500), 0.034),
+            // over 100,000 all of it at the long price: 1,000 at $0.50, 100,000 at $0.05, 1,000 at $2.50
+            (r("claude-haiku-5-5", 1000, 100_000, 0, 0, 1000), 0.008),
+            // 1,000 at $2, 10,000 at $0.10, 1,000 at $10; then 272,001 at $4 and 1,000 at $15
+            (r("gpt-6.2-sol", 1000, 10_000, 0, 0, 1000), 0.013),
+            (r("gpt-6.2-sol", 272_001, 0, 0, 0, 1000), 1.103004),
+            // 1,000 at $3, 10,000 at $0.15, 1,000 at $15
+            (r("gemini-4-neon-high", 1000, 10_000, 0, 0, 1000), 0.0195),
+            // from 200,000 on: 100,000 at $4, 100,000 at $1, 1,000 at $12
+            (r("grok-4.7", 100_000, 100_000, 0, 0, 1000), 0.512),
+        ] { assert!((prices().usd(&r).unwrap() - usd).abs() < 1e-9, "{} {:?}", r.model, prices().usd(&r)); }
+        // the last day of the old price, and the first of the new
+        let flash = |at| prices().usd(&Reply { at, ..r("gemini-3.8-flash", 1_000_000, 0, 0, 0, 0) }).unwrap();
+        assert_eq!((flash(1_798_761_599), flash(1_798_761_600)), (0.75, 1.5));
+    }
+
+    #[test]
     fn every_line_of_the_table_is_read_and_no_model_has_two_prices_on_one_day() {
         let table = include_str!("prices.tsv");
         let p = prices();
