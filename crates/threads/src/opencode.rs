@@ -409,7 +409,7 @@ fn summary(turns: &[Turn]) -> Option<super::Head> {
     }
     let (asked, said, n) = head_of(turns);
     let model = turns.iter().rev().find_map(|t| t.usage.as_ref()).map(|u| u.model.clone()).unwrap_or_default();
-    Some((asked, said, n, model))
+    Some((asked, said, n, model, 0))
 }
 
 /// When a session was begun, as last listed: it has no file of its own to tell.
@@ -449,7 +449,7 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
     super::save_kept();
     heads
         .into_iter()
-        .filter_map(|(s, h)| h.map(|(asked, said, turns, model)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked: super::named(&s.title, asked), said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
+        .filter_map(|(s, h)| h.map(|(asked, said, turns, model, _)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked: super::named(&s.title, asked), said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
         .collect()
 }
 

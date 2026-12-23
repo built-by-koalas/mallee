@@ -12,20 +12,32 @@ type Window = (String, Option<f64>, Option<i64>, bool, Vec<String>);
 
 /// Why an asking brought nothing. mallee's own words, never the agent's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Failed { NotInstalled, TooOld, NoAnswer, Unreadable }
+pub enum Failed { NotInstalled, TooOld, SignIn, NoAnswer, Unreadable }
 
 impl Failed {
-    fn says(self) -> &'static str {
-        match self { Failed::NotInstalled => "not installed here", Failed::TooOld => "needs agy 1.5.22", Failed::NoAnswer => "didn't answer", Failed::Unreadable => "its answer couldn't be read" }
+    fn says(self, agent: &str) -> String {
+        match self {
+            Failed::NotInstalled => "not installed here".into(),
+            Failed::TooOld => format!("needs {agent} {}", if agent == "grok" { "2.0.25" } else { "1.5.22" }),
+            Failed::SignIn => format!("sign in to {agent} first"),
+            Failed::NoAnswer => "didn't answer".into(),
+            Failed::Unreadable => "its answer couldn't be read".into(),
+        }
     }
 }
 
-/// What one agent told last. No account, no path, and none of its words.
+/// What an agent prints of its limits where nobody knows whether the percent is used or left: shown as its own words, never as
+/// a limit, so nothing is held back or chosen by it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Says { pub plan: Option<String>, pub words: String }
+
+/// What one agent told last. No account, no path, and none of its words but `Says`, which is read by its exact form.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Asked {
     /// when it told these windows; None: it never did
     at: Option<i64>,
     windows: Vec<Window>,
+    says: Option<Says>,
     /// the last asking, where that brought no limits
     failed: Option<(i64, Failed)>,
     /// how many tokens each of its models can hold, where it said that too, and when
@@ -46,7 +58,7 @@ fn keep(dir: &Path, agent: &str, limits: Result<&[Limit], Failed>, sizes: Option
         Ok(limits) => {
             // (0 is no end. One just past is one: that window is over)
             a.windows = limits.iter().map(|l| (l.name.clone(), l.used_percent, l.resets_at.filter(|at| *at > 0), l.reached, l.models.clone())).collect();
-            (a.at, a.failed) = (Some(now), None);
+            (a.at, a.says, a.failed) = (Some(now), None, None);
         }
         Err(why) => a.failed = Some((now, why)),
     }
@@ -54,14 +66,23 @@ fn keep(dir: &Path, agent: &str, limits: Result<&[Limit], Failed>, sizes: Option
         a.sizes.retain(|s| s.0 != *model);
         a.sizes.push((model.clone(), *size, now));
     }
-    folder(dir)?;
-    crate::save_cache(&file(dir, agent), &a)
+    save(dir, agent, &a)
 }
 
-/// What the page shows of an agent that is asked: its limits, why there are none, that the last asking failed; and whether it
+fn save(dir: &Path, agent: &str, a: &Asked) -> std::io::Result<()> {
+    folder(dir)?;
+    crate::save_cache(&file(dir, agent), a)
+}
+
+pub(super) fn keep_says(dir: &Path, agent: &str, says: Says, now: i64) -> std::io::Result<()> {
+    let a = read(dir, agent).unwrap_or_default();
+    save(dir, agent, &Asked { at: Some(now), windows: vec![], says: Some(says), failed: None, ..a })
+}
+
+/// What the page shows of an agent that is asked: its limits, or what it says in its own words, why there are none, that the last asking failed; and whether it
 /// has anything to show for having been asked.
 #[derive(Debug, PartialEq)]
-pub(super) struct Shown { pub limits: Vec<Limit>, pub why: Option<String>, pub failed: Option<String>, pub asked: bool }
+pub(super) struct Shown { pub limits: Vec<Limit>, pub plan: Option<String>, pub says: Option<String>, pub why: Option<String>, pub failed: Option<String>, pub asked: bool }
 
 /// None: this agent isn't one that is asked.
 pub(super) fn shown(agent: &str, offset: &impl Fn(i64) -> i64) -> Option<Shown> { show(&kept(), agent, super::now(), offset) }
@@ -71,14 +92,16 @@ fn show(dir: &Path, agent: &str, now: i64, offset: &impl Fn(i64) -> i64) -> Opti
     let a = read(dir, agent).unwrap_or_default();
     // (one that isn't here and never was has nothing to show)
     let asked = a.at.is_some() || a.failed.is_some_and(|f| f.1 != Failed::NotInstalled);
-    let failed = a.failed.map(|(at, why)| format!("asked {}: {}", clock(at, now, offset), why.says()));
-    let Some(at) = a.at else { return Some(Shown { why: Some(if asked { "not known yet" } else { "not asked yet" }.into()), failed, asked, limits: vec![] }) };
+    let failed = a.failed.map(|(at, why)| format!("asked {}: {}", clock(at, now, offset), why.says(agent)));
+    let Some(at) = a.at else { return Some(Shown { why: Some(if asked { "not known yet" } else { "not asked yet" }.into()), failed, asked, limits: vec![], plan: None, says: None }) };
     // (one that names no end, or no limit at all, holds for a day)
     let still = |end: Option<i64>| now < end.unwrap_or(at + DAY);
+    let Says { plan, words } = a.says.filter(|_| still(None)).unwrap_or(Says { plan: None, words: String::new() });
+    let says = (!words.is_empty()).then(|| format!("{agent} says: {words} · as of {}", clock(at, now, offset)));
     let none = a.windows.is_empty() && still(None);
     let limits: Vec<Limit> = a.windows.into_iter().filter(|w| still(w.2)).map(|(name, used_percent, resets_at, reached, models)| Limit { name, used_percent, resets_at, reached, models, account: String::new(), from, as_of: at }).collect();
-    let why = limits.is_empty().then(|| if none { "doesn't say".into() } else { format!("asked {}, out of date · ask again", clock(at, now, offset)) });
-    Some(Shown { limits, why, failed, asked })
+    let why = (limits.is_empty() && says.is_none()).then(|| if none { "doesn't say".into() } else { format!("asked {}, out of date · ask again", clock(at, now, offset)) });
+    Some(Shown { limits, plan, says, why, failed, asked })
 }
 
 /// How many tokens this model of the agent's can hold, by its last answer, and when that was. A model's size doesn't run out.
@@ -128,6 +151,14 @@ mod tests {
         assert!(!super::show(&dir, "opencode", NOW, &utc).unwrap().asked, "no row for one that isn't here");
         keep(&dir, "opencode", Err(Failed::NoAnswer), None, NOW).unwrap();
         assert_eq!(show("opencode", NOW).1, why("not known yet"));
+
+        // what grok says in its own words is no limit, and is over after a day like one without an end
+        keep_says(&dir, "grok", Says { plan: Some("Shopper".into()), words: "Weekly limit: 7%".into() }, NOW).unwrap();
+        let grok = |now| super::show(&dir, "grok", now, &utc).unwrap();
+        assert_eq!((grok(NOW + 5).says, grok(NOW + 5).plan, grok(NOW + 5).limits, grok(NOW + 5).why), (Some(format!("grok says: Weekly limit: 7% · as of {}", at(NOW, NOW + 5))), why("Shopper"), vec![], None));
+        assert_eq!((grok(NOW + DAY).says, grok(NOW + DAY).plan, grok(NOW + DAY).why), (None, None, Some(format!("asked {}, out of date · ask again", at(NOW, NOW + DAY)))));
+        keep(&dir, "grok", Err(Failed::TooOld), None, NOW + 6).unwrap();
+        assert_eq!((grok(NOW + 7).says.is_some(), grok(NOW + 7).failed), (true, Some(format!("asked {}: needs grok 2.0.25", at(NOW + 6, NOW + 7)))));
 
         // limits and sizes come by two askings, and each fails alone
         let sizes = |all: &[(&str, u64)]| all.iter().map(|(m, n)| (m.to_string(), *n)).collect::<Vec<_>>();

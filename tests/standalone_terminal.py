@@ -105,11 +105,11 @@ if test -f "$HOME/main"; then
     printf 'Which cases?\n❯ 1. Empty queries\n  2. All filters\nEnter to select · ↑/↓ to navigate · Esc to cancel\n'
     read choice
     tmux -S "$MALLEE_MUX_TMUX_SOCKET" set-option -p -t "$TMUX_PANE" @mallee_state "$was"
-    printf '\033[2J\033[H────────\n❯ \n────────\n? for shortcuts'
+    printf '\033[2J\033[H────────\n❯ \n────────\n? for shortcuts\n'
 else
     echo "$TMUX_PANE" > "$HOME/main"
     tmux -S "$MALLEE_MUX_TMUX_SOCKET" set-option -p -t "$TMUX_PANE" @mallee_state busy
-    printf '? for shortcuts\n❯ '
+    printf '? for shortcuts\n❯ \n'
 fi
 read line
 sleep 60
@@ -335,7 +335,6 @@ def pictures(root):
     home, repo, _, agent = prepare(root)
     agent.write_text(r'''#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/argv"
-stty -echo
 echo "? for shortcuts"
 while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
 ''')
@@ -373,7 +372,6 @@ def late_prompt(root):
     home, repo, _, _ = prepare(root)
     agent = home / "bin/pi"
     agent.write_text(r'''#!/bin/sh
-stty -echo
 echo "loading"
 while test ! -f "$HOME/up"; do sleep .1; done
 echo "? for shortcuts"

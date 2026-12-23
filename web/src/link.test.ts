@@ -40,7 +40,7 @@ test("a stream that says hello and ends is asked for less and less often, and th
 });
 
 test("a press goes again with the same key after a lost connection, but a Stop never does", async (t) => {
-  const asked: { method: string; key?: string }[] = [];
+  const asked: { method: string; key?: string; params?: { again?: number } }[] = [];
   Object.assign(globalThis, { addEventListener: () => {}, document: { hidden: false, addEventListener: () => {} } });
   t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
     if (path === "/api/stream") return new Response(new ReadableStream({ start: (to) => to.enqueue(new TextEncoder().encode(`{"event":"hello","stream":"s","host":"h","version":"0","os":"mac"}\n`)) }));
@@ -53,11 +53,14 @@ test("a press goes again with the same key after a lost connection, but a Stop n
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const link = connect(["k"], () => "tab", () => {})({ line: () => {}, status: (s) => s.at === "up" && up() });
   await stands;
+  t.mock.timers.reset();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const said = link.ask("say", { thread: "a", text: "one", draft: "", seen: 0, n: 1 }, "press-1");
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
   t.mock.timers.tick(500);
   assert.deepEqual(await said, { result: { through: 1 } });
   assert.deepEqual(asked.map((a) => a.key), ["press-1", "press-1"]);
+  assert.deepEqual(asked.map((a) => a.params?.again), [undefined, 500], "the terminal can have sent the same words meanwhile");
   const stop = await link.ask("interrupt", { thread: "a", target: { pane: "%1", pid: 1, agent: "claude", conv: "c" } }, "press-2");
   assert.deepEqual(["code" in stop && stop.code, asked.length], ["maybe", 3]);
   // (lost on the way, and not "nothing is connected": so the desk asks for it again)

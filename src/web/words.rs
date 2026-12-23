@@ -68,7 +68,14 @@ struct Sent {
     /// the same words before these may have arrived: so it is never said that they didn't
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     again: bool,
+    /// the model they were to wake their agent on: tried again, they go with it, or not at all
+    #[serde(skip_serializing_if = "Option::is_none")]
+    with: Option<Choice>,
 }
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Choice { agent: String, model: String, effort: String }
 
 impl Sent {
     fn unsure(&self) -> bool { self.through.is_none() && self.failed.is_none() }
@@ -114,6 +121,13 @@ impl To {
     fn is(&self, now: &Self) -> bool {
         (&self.pane, self.pid, &self.agent) == (&now.pane, now.pid, &now.agent) && (self.conv.is_empty() || self.conv == now.conv)
     }
+
+    /// The same agent on the same conversation, started again for another model.
+    fn goes_on_as(&self, now: &Self) -> bool {
+        self.agent == now.agent && (self.conv.is_empty() || self.conv == now.conv)
+            && now.pane.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            && crate::switching::took_over((&now.pane, now.pid), (&self.pane, self.pid), &self.conv)
+    }
 }
 
 const AN_EARLIER_START: &str = "This was written before Mallee was started again. Look before you send it.";
@@ -125,7 +139,12 @@ const GIVEN_BACK: &str = "Nothing was sent this time. Look in the conversation a
 type May<'a> = &'a dyn Fn(&str) -> Result<(), Value>;
 
 impl Words {
-    pub fn new(dir: PathBuf, run: String) -> Self { Self { dir, run, names: Mutex::default(), counts: Mutex::default(), went: Mutex::default() } }
+    pub fn new(dir: PathBuf, run: String) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        // (made by an earlier mallee, others can look into it. Where this fails so does every write, which says why)
+        let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)));
+        Self { dir, run, names: Mutex::default(), counts: Mutex::default(), went: Mutex::default() }
+    }
 
     /// The page's own words about them; `key` is that of what the person did, `may` whether this window can write there.
     /// None: not a method of these.
@@ -163,6 +182,7 @@ impl Words {
                             if let Some(age) = s.left.and_then(crate::acts::before_now) { told["age"] = json!(age); }
                         }
                         if let Some(from) = &s.from { told["from"] = json!(from); }
+                        if let Some(with) = &s.with { told["with"] = json!(with); }
                         told
                     }).collect();
                     let mut told = json!({"draft": k.draft, "queue": queue, "sent": sent});
@@ -241,11 +261,13 @@ impl Words {
             if k.doubtful(key) { return Ok(Some(super::maybe())); }
             if k.never.iter().any(|n| n == key) { return Err(super::refused(GIVEN_BACK, if thread == "new" { "not_started" } else { "changed" })); }
             // once from each place, whoever says it, also while nobody knows whether that arrived
+            let with = p.get("with").and_then(|c| Choice::deserialize(c).ok());
             let goes_on = p["goes_on"].as_str().map(|at| (at.to_owned(), key.to_owned()));
             if goes_on.iter().any(|new| k.gone_on.iter().any(|was| new.0 == was.0 && new.1 != was.1)) { return Err(super::refused(crate::serve::WENT_ON, "went_on")); }
             if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) {
                 // (tried again, they can be there; and the box has gone on since)
                 if s.failed.take().is_some() {
+                    s.with.clone_from(&with);
                     k.goes_on(goes_on);
                     return Ok(None);
                 }
@@ -257,7 +279,8 @@ impl Words {
             let done = |s: &Sent| has(&p["done"], &s.key);
             let again = k.sent.iter().any(|s| done(s) && (s.unsure() || s.again));
             k.sent.retain(|s| !done(s));
-            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), from: p["goes_on"].as_str().map(Into::into), again, left: crate::acts::before_now(p["again"].as_u64().unwrap_or(0)), ..Default::default() });
+            k.sent.push(Sent { key: key.into(), text: text.into(), seen: p["seen"].as_u64().unwrap_or(0), from: p["goes_on"].as_str().map(Into::into), again, left: crate::acts::before_now(p["again"].as_u64().unwrap_or(0)),
+                with, ..Default::default() });
             if !self.older(stream, now, p) {
                 match p["draft"].as_str() {
                     Some(draft) => k.left_with(text, draft, &p["over"]),
@@ -305,7 +328,7 @@ impl Words {
             let Some(w) = k.queue.first_mut().filter(|w| w.id == id && w.held.is_none()) else {
                 return changed("This message doesn't wait any more, or not as the first. Nothing was sent.");
             };
-            let why = if w.run != self.run { AN_EARLIER_START } else if !To::read(target).is_some_and(|now| w.to.is(&now)) { ANOTHER_AGENT } else { MAY_BE_THERE };
+            let why = if w.run != self.run { AN_EARLIER_START } else if !To::read(target).is_some_and(|now| w.to.is(&now) || w.to.goes_on_as(&now)) { ANOTHER_AGENT } else { MAY_BE_THERE };
             w.held = Some(why.into());
             w.maybe = why == MAY_BE_THERE;
             remember(&mut k.past, key);
@@ -989,6 +1012,21 @@ mod tests {
     }
 
     #[test]
+    fn words_that_did_not_go_still_have_the_model_they_were_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let with = json!({"agent": "claude", "model": "two", "effort": "high"});
+        page.ask("a", "say", "press-one", json!({"text": "Fix it", "with": with})).unwrap();
+        page.heard("press-one", json!({"error": "It runs by now.", "code": "gone"}));
+        // read by a window that never had them, after mallee was started again
+        let page = page.again();
+        assert_eq!((&page.kept("sent")[0]["with"], &page.kept("sent")[0]["failed"]), (&with, &json!("It runs by now.")));
+        // the same press again, now to the agent that runs
+        page.ask("a", "say", "press-one", json!({"text": "Fix it"})).unwrap();
+        assert!(page.kept("sent")[0].get("with").is_none());
+    }
+
+    #[test]
     fn a_new_threads_words_leave_the_box_before_it_is_there() {
         let dir = tempfile::tempdir().unwrap();
         let mut page = page(&dir);
@@ -1175,6 +1213,20 @@ mod tests {
         assert_eq!(page.ask("b", "kept", "", json!({"mine": ["send-first", "first-one", "send-late"]})).unwrap()["never"], json!(["send-late"]));
         assert_eq!(page.words.take("claude:c1", "second-one", &target, "send-late").unwrap_err()["code"], "changed");
         assert!(page.kept("queue")[0].get("held").is_none(), "nothing was written");
+    }
+
+    #[test]
+    fn nobody_else_can_look_into_the_folder_with_the_words() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |of: &Path| of.metadata().unwrap().permissions().mode() & 0o777;
+        let page = page(&dir);
+        page.ask("a", "draft", "", json!({"text": "Fix the cart"})).unwrap();
+        assert_eq!((mode(&page.words.dir), mode(&page.words.file("claude:c1"))), (0o700, 0o600));
+        // as an earlier mallee made it: the words in it stay
+        std::fs::set_permissions(&page.words.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let page = self::page(&dir);
+        assert_eq!((mode(&page.words.dir), page.kept("draft")), (0o700, json!("Fix the cart")));
     }
 
     #[test]

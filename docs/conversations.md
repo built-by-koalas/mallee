@@ -7,7 +7,16 @@
 
 ![New conversation: pick the agent, then say what it should do](screens/new-conversation.png)
 
-With an empty prompt, **Tab** opens the agent and model picker. **Tab** and **Shift+Tab** switch agents, **↑** **↓** pick a model, **←** **→** change effort where the model offers it, and typing searches across agents. **Enter** applies it; **Esc** goes back to your draft.
+With an empty prompt, **Tab** opens the panel with agent, model and effort. **↑** **↓** go from row to row, **←** **→** choose, and typing searches the models of every agent, the commands, the conversations and the files. **Enter** applies it; **Esc** goes back to your draft.
+
+A line under the choices says what a model is for. To have your own word there, write it in `~/.config/mallee/models.toml`; a model marked `never` is not started or switched to:
+
+```toml
+"claude:opus" = "first choice for the shop"
+"*:*fable*" = "never"
+```
+
+A model at its limit can't be chosen in the panel until the limit is over.
 
 ## Write and send
 
@@ -96,4 +105,4 @@ Facts that should outlast a conversation, such as a convention or a decision, ca
 - **Ctrl+Z** then **R** reconnects to an agent that exited.
 - What you typed and didn't send is in the prompt again when you open the thread. Queued messages wait there too. If the agent has ended, your next message starts it again in the same conversation.
 - **Ctrl+Z** then **D** brings back a draft, for example after a crash. It never sends anything. A queued message that may have gone out just as mallee ended is there too, for you to check and send. Drafts are kept in a private file under `~/.config/mallee/terminal-drafts` until they're sent or cleared.
-- **Delivery unconfirmed** means mallee couldn't tell whether a message arrived. Check the agent's own screen before sending again.
+- **Delivery unconfirmed** means mallee couldn't tell whether a message arrived. Check the agent's own screen before sending again. **Enter** sends what you typed since, never the earlier message again.

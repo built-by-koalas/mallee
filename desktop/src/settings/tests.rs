@@ -5,7 +5,7 @@ use mallee::agents::Model;
 use std::sync::Arc;
 
 fn agent(name: &str, installed: bool, models: &[&str]) -> AgentInfo {
-    let models = models.iter().map(|m| Model { id: (*m).into(), label: String::new() }).collect();
+    let models = models.iter().map(|m| Model { id: (*m).into(), label: String::new(), ..Default::default() }).collect();
     AgentInfo { name: name.into(), models, installed, ..Default::default() }
 }
 

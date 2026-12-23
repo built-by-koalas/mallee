@@ -36,12 +36,10 @@ export interface UsageProps {
   ask: Link["ask"];
   up: boolean;
   now: Date;
-  /** Wired only once the authenticated POST call for `usage::ask_all` lands. */
-  onAskAll?: () => void;
-  asking?: boolean;
 }
 
 const POLL_MS = 2000;
+const ASK_POLL_MS = 1000;
 
 function AgentNameCell({ name, subtitle }: { name: AgentName; subtitle?: string }): JSX.Element {
   return (
@@ -61,12 +59,14 @@ function Limits({
   up,
   onAskAll,
   asking,
+  claudeHint,
 }: {
   agents: readonly UsageAgent[];
   now: Date;
   up: boolean;
-  onAskAll?: (() => void) | undefined;
-  asking?: boolean | undefined;
+  onAskAll: () => void;
+  asking: boolean;
+  claudeHint?: string | undefined;
 }): JSX.Element {
   const ordered = sortAgents(agents);
   return (
@@ -76,8 +76,8 @@ function Limits({
         <button
           type="button"
           class="us-lnk"
-          disabled={!up || onAskAll === undefined || asking === true}
-          onClick={() => onAskAll?.()}
+          disabled={!up || asking}
+          onClick={onAskAll}
         >
           {asking ? "Asking…" : "Ask all"}
         </button>
@@ -89,6 +89,12 @@ function Limits({
             <span class="us-ask-err">{agent.ask_failed}</span>
           </div>
         );
+        const hint = agent.name === "claude" && claudeHint !== undefined && (
+          <div key="claude-hint" class="us-lim us-same">
+            <span class="us-agent" />
+            <span class="us-hint">{claudeHint}</span>
+          </div>
+        );
         if (agent.limits.length === 0) {
           const subtitle = agentSubtitle(agent);
           return (
@@ -98,6 +104,7 @@ function Limits({
                 <span class="us-none">{agent.limits_why ?? ""}</span>
               </div>
               {failed}
+              {hint}
             </Fragment>
           );
         }
@@ -134,6 +141,7 @@ function Limits({
               );
             })}
             {failed}
+            {hint}
           </Fragment>
         );
       })}
@@ -162,11 +170,12 @@ function TokenCells({ row }: { row: UsageUsed }): JSX.Element {
 }
 
 /** Token counts, plan limits and API-rate equivalents (never a bill). */
-export function Usage({ ask, up, now, onAskAll, asking }: UsageProps): JSX.Element {
+export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const [days, setDays] = useState<UsageDays>(USAGE_FULL_DAYS);
   const [by, setBy] = useState<UsageBy>("agent");
   const [data, setData] = useState<UsageAnswer>();
   const [counted30, setCounted30] = useState<number>();
+  const [askPressed, setAskPressed] = useState(false);
   const [error, setError] = useState<string>();
   const [openAgent, setOpenAgent] = useState<AgentName>();
   const [threads, setThreads] = useState<UsageUsed[]>();
@@ -184,8 +193,26 @@ export function Usage({ ask, up, now, onAskAll, asking }: UsageProps): JSX.Eleme
       setError(undefined);
       setData(told.result);
       setCounted30((prev) => nextCounted30(prev, wantDays, told.result.counted));
+      if (!told.result.asking) setAskPressed(false);
     });
   };
+
+  // Called only by pressing "Ask all" — never on opening or on a timer.
+  const askAll = (): void => {
+    if (!up || askPressed || data?.asking === true) return;
+    setAskPressed(true);
+    void ask("usage_ask", {}, crypto.randomUUID()).then((told) => {
+      if ("error" in told) {
+        setAskPressed(false);
+        setError(told.error);
+        return;
+      }
+      setError(undefined);
+      load(days, by);
+    });
+  };
+
+  const asking = askPressed || data?.asking === true;
 
   useEffect(() => {
     if (!up) return;
@@ -238,6 +265,35 @@ export function Usage({ ask, up, now, onAskAll, asking }: UsageProps): JSX.Eleme
     };
   }, [up, counting, days, by]);
 
+  // While "Ask all" runs, poll `usage` about once a second until `asking` becomes false.
+  useEffect(() => {
+    if (!up || data?.asking !== true) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = (): void => {
+      const id = ++seq.current;
+      void ask("usage", { days, by: [by] }).then((told) => {
+        if (cancelled) return;
+        if ("error" in told) {
+          timer = setTimeout(tick, ASK_POLL_MS);
+          return;
+        }
+        if (id === seq.current) {
+          setError(undefined);
+          setData(told.result);
+          setCounted30((prev) => nextCounted30(prev, days, told.result.counted));
+        }
+        if (told.result.asking) timer = setTimeout(tick, ASK_POLL_MS);
+        else setAskPressed(false);
+      });
+    };
+    timer = setTimeout(tick, ASK_POLL_MS);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [up, data?.asking, days, by]);
+
   useEffect(() => {
     if (!up || by !== "agent" || openAgent === undefined || currentIncomplete) {
       setThreads(undefined);
@@ -272,7 +328,7 @@ export function Usage({ ask, up, now, onAskAll, asking }: UsageProps): JSX.Eleme
           {data === undefined && error === undefined && <Rows count={6} label="Reading usage" />}
           {data !== undefined && (
             <>
-              <Limits agents={data.agents} now={now} up={up} onAskAll={onAskAll} asking={asking} />
+              <Limits agents={data.agents} now={now} up={up} onAskAll={askAll} asking={asking} claudeHint={data.claude_hint} />
               <section aria-labelledby="us-used">
                 <div class="us-hdr">
                   <h2 id="us-used">Used</h2>

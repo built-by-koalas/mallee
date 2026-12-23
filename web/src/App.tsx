@@ -19,6 +19,7 @@ import { resolveOs, terminalSteps } from "./start/logic.ts";
 import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
+import type { Switcher } from "./switch/Panel.tsx";
 import type { Row, ThreadId } from "./wire.ts";
 import { endedEarly, find, type Open, type World, unasked } from "./world.ts";
 
@@ -39,6 +40,8 @@ export interface Does {
   retry(): void;
   ask: Link["ask"];
   desk: Desk;
+  /** Missing where agent and model can't be switched from here. */
+  switcher?: (open: Open, row: Row | undefined) => Switcher | undefined;
   start(params: Params): void;
   /** Opens the thread again. `take`: also where another window has it. */
   open(thread: ThreadId, take: boolean): void;
@@ -123,14 +126,14 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
   const project = row ? (koala ? undefined : row.project) : (state?.project || undefined);
   return (
     <>
-      <Top title={title} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}</>}>
+      <Top title={title} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
         {state?.review && (total && total.added + total.removed > 0
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
-      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} desk={does.desk} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
+      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} box={does.desk.box(open.thread)} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
     </>
   );
 }

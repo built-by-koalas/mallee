@@ -63,8 +63,46 @@ pub(crate) enum Refusal {
     AnotherTurn(String),
     /// Nothing was typed: it was gone on from there already, or something newer was said to it.
     WentOn,
+    /// A switch of the model that wasn't made, nothing changed: its code, and why.
+    NotSwitched(&'static str, String),
     /// Anything else. Words that were being sent can stand in the agent's box.
     Message(String),
+}
+
+/// A model the list or the person's rules refuse.
+pub(crate) fn not_offered(no: crate::models::No) -> Refusal {
+    use crate::models::No;
+    let code = match no { No::Rule(_) => "rule", No::NotOffered(_) => "not_offered", No::Limit(..) => "limit" };
+    Refusal::NotSwitched(code, no.to_string())
+}
+
+/// A switch that was refused, as every other call says it.
+pub(crate) fn not_switched(why: crate::session::NotSwitched) -> Refusal {
+    use crate::session::NotSwitched::*;
+    let said = why.to_string();
+    match why {
+        Busy(_) => Refusal::Busy(said),
+        Asks(_) => Refusal::NotSwitched("asks", said),
+        Draft(_) => Refusal::Draft(said),
+        OwnScreen(_) => Refusal::OwnScreen(said),
+        Unsupported(_) if said == crate::switching::CUT => Refusal::NotSwitched("cut", said),
+        Unsupported(_) => Refusal::Unsupported(said),
+        Maybe(_) => Refusal::Maybe(said),
+        Gone(_) => Refusal::NotSwitched("gone", said),
+        NotOffered(no) => not_offered(no),
+        Failed(_) => Refusal::NotSwitched("failed", said),
+    }
+}
+
+#[test]
+fn a_switch_that_was_refused_has_a_code() {
+    use crate::session::NotSwitched::*;
+    // (a page takes an error without one for something that may have gone)
+    for (why, code) in [(Busy("x".into()), "busy"), (Asks("x".into()), "asks"), (Draft("x".into()), "draft"), (OwnScreen("x".into()), "own_screen"),
+        (Unsupported("x".into()), "unsupported"), (Gone("x".into()), "gone"), (Maybe("x".into()), "maybe"), (Failed("x".into()), "failed")] {
+        let reply = not_switched(why).reply(Value::Null);
+        assert_eq!((reply["code"].as_str(), reply["error"].as_str()), (Some(code), Some("x")));
+    }
 }
 
 pub(crate) const WENT_ON: &str = "Someone went on from there already, or wrote something since. Nothing was sent.";
@@ -93,6 +131,7 @@ impl Refusal {
             Self::Maybe(error) => json!({"id": id, "code": "maybe", "error": error}),
             Self::AnotherTurn(error) => json!({"id": id, "code": "another_turn", "error": error}),
             Self::WentOn => json!({"id": id, "code": "went_on", "error": WENT_ON}),
+            Self::NotSwitched(code, error) => json!({"id": id, "code": code, "error": error}),
             Self::Message(error) => json!({"id": id, "error": error}),
         }
     }
@@ -203,8 +242,9 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
         let _ = tx.send(Msg::Request(None));
     });
     let out = Output::new(std::fs::File::from(stdout), &s, Duration::from_secs(45));
-    let home = project.as_ref().filter(|_| sessions).map(|dir| Home::new(dir.clone()));
+    let mut home = project.as_ref().filter(|_| sessions).map(|dir| Home::new(dir.clone()));
     let key = if sessions { only_mallee(args.iter().any(|a| a == "--phone")) } else { None };
+    if let Some(home) = &mut home { home.web = args.iter().any(|a| a == "--web") && ["SSH_CONNECTION", "SSH_ORIGINAL_COMMAND"].iter().all(|k| std::env::var_os(k).is_none()); }
     let hello = project.as_ref().map(|_| if let Some(home) = &home { with_home(sessions_greeting(key), &home.host) }
         else { greeting(machines, crate::alone::projects(&crate::config_file("projects"))) });
     let inbox = project.map(|dir| {
@@ -330,7 +370,9 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
             }
             if s.sessions && let Msg::Agents(list) = &msg {
                 let host = home.as_ref().map_or("this computer", |h| h.host.as_str());
-                say(&mut out, &json!({"event":"agents", "agents":told_agents(list, host)}))?;
+                // (a phone chooses among whole names, and shows no rules)
+                let told = if home.as_ref().is_some_and(|h| h.web) { catalog_agents(list, host, &s.recent) } else { told_agents(list, host) };
+                say(&mut out, &json!({"event":"agents", "agents":told}))?;
             }
             if matches!(msg, Msg::Request(_)) {
                 next = Some(msg);
@@ -338,7 +380,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
             }
             let failure = match &msg {
                 Msg::Started(Err(e)) if s.sessions || s.starting.as_ref().is_some_and(|st| st.words.is_some() || st.conv.is_some()) => Some(e),
-                Msg::SendFailed(at, e) if *at == s.target().epoch => Some(e),
+                Msg::SendFailed(at, e) | Msg::HandedOn(at, Err(e)) if *at == s.target().epoch => Some(e),
                 _ => None,
             };
             if let Some(e) = failure {
@@ -462,6 +504,17 @@ pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Resul
     Ok(json!(true))
 }
 
+/// The agents as the browser's `agents` event tells them: enriched with `models::catalog`
+/// (per agent `usable`, `why`, `until`, `switches`, `more`; per model `rule`, `usable`, `why`,
+/// `until`, `efforts`), keeping `AgentInfo`'s existing fields and `missing` for uninstalled ones.
+pub(crate) fn catalog_agents(agents: &[agents::AgentInfo], machine: &str, recent: &[(String, String)]) -> Value {
+    let mut entries = crate::models::catalog_now(agents, recent);
+    crate::models::mark_limits(&mut entries);
+    let mut told = json!(entries);
+    say_missing(&mut told, machine);
+    told
+}
+
 /// The agents as a phone is told them: one that isn't there says so, and where.
 pub(crate) fn told_agents(agents: &[agents::AgentInfo], machine: &str) -> Value {
     let mut told = json!(agents);
@@ -504,15 +557,35 @@ pub(crate) fn composer(agents: &[agents::AgentInfo], machine: &str, folder: &std
     json!({"machine": machine, "agents": told})
 }
 
+/// The agent, model and effort a phone chose, of those it was told, preserving refusal kind [`crate::models::No`].
+pub(crate) fn choice_no(agents: &[agents::AgentInfo], p: &Value) -> Result<(String, String, String), crate::models::No> {
+    use crate::models::No;
+    let name = p["agent"].as_str().ok_or_else(|| No::NotOffered("Choose an agent.".into()))?;
+    let agent = agents
+        .iter()
+        .find(|a| a.name == name && a.installed)
+        .ok_or_else(|| No::NotOffered("Choose an installed agent.".into()))?;
+    let model = p["model"].as_str().ok_or_else(|| No::NotOffered("Choose a model.".into()))?;
+    let effort = p["effort"].as_str().ok_or_else(|| No::NotOffered("Choose an effort.".into()))?;
+    if !model.is_empty()
+        && !agent.models.iter().any(|m| {
+            m.id == model || (name == "agy" && agents::split_agy_effort(&m.id).is_some_and(|(b, _)| b == model))
+        })
+    {
+        return Err(No::NotOffered("Choose a listed model.".into()));
+    }
+    if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) {
+        return Err(No::NotOffered("Choose a listed effort.".into()));
+    }
+    let rules = crate::models::load().map_err(No::Rule)?;
+    let last = crate::session::last_chosen().filter(|(a, m)| a == &name && !m.is_empty()).map(|(_, m)| m);
+    let started = crate::models::may_start_person_in(&rules, &name, &model, effort, &agent.models, last.as_deref())?;
+    Ok((name.into(), started.model, effort.into()))
+}
+
 /// The agent, model and effort a phone chose, of those it was told.
 pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String, String, String), Refusal> {
-    let name = p["agent"].as_str().ok_or("Choose an agent.")?;
-    let agent = agents.iter().find(|a| a.name == name && a.installed).ok_or("Choose an installed agent.")?;
-    let model = p["model"].as_str().ok_or("Choose a model.")?;
-    let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
-    if !model.is_empty() && !agent.models.iter().any(|m| m.id == model) { return Err("Choose a listed model.".into()); }
-    if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
-    Ok((name.into(), model.into(), effort.into()))
+    choice_no(agents, p).map_err(|e| Refusal::Message(e.to_string()))
 }
 
 fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
@@ -629,10 +702,12 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         }
         "mode" => s.take_mode(text("mode").ok_or("mode: no mode")?),
         "model" if s.koala_project.is_some() && s.home() && s.starting.is_none() && s.conv.is_none() => {
-            s.model = text("model").ok_or("model: no model")?.into();
+            let model = text("model").ok_or("model: no model")?;
+            let started = crate::models::may_start_session(&s.agents, &s.agent, model, text("effort").unwrap_or(&s.effort), None, None).map_err(String::from)?;
+            s.model = started.model;
             if let Some(effort) = text("effort") { s.effort = effort.into(); }
         }
-        "model" => s.switch_model(text("model").ok_or("model: no model")?, text("effort")),
+        "model" => { s.try_switch(text("model").ok_or("model: no model")?, text("effort")).map_err(not_switched)?; }
         "hand" => s.hand(text("agent").ok_or("hand: no agent")?, text("model"), text("effort")),
         // the thread carried on by a new conversation (another agent, or the same), all of it or its first `keep` turns
         "fork" => s.fork(text("agent"), text("model"), text("effort"), p["keep"].as_u64().map(|n| n as usize)),
@@ -738,6 +813,10 @@ pub(crate) fn state(s: &Session) -> Value {
         let target = koala::Target::selected(s);
         if let Some(t) = &target { value["conv"] = json!(t.conv); }
         value["target"] = json!(target);
+    }
+    if let Some((id, sides)) = &s.cut { value["cut"] = json!({"id": id, "sides": sides}); }
+    else if let Some(w) = s.switch.as_ref().filter(|w| w.at != crate::switching::At::Done && !w.put_away) {
+        value["switch"] = json!({"id": w.id, "to": {"agent": if w.agent.is_empty() { s.runs() } else { &w.agent }, "model": w.model, "effort": w.effort}, "at": w.at, "error": w.why.map(|why| why.said())});
     }
     if let Some(open) = &s.opened {
         open.tell(s, &mut value);
@@ -867,7 +946,7 @@ mod tests {
             std::fs::write(skill.join("SKILL.md"), "---\ndescription: Tidies up\n---\n").unwrap();
         }
         let agent = |name: &str, installed| agents::AgentInfo { name: name.into(), installed, efforts: vec!["high".into()],
-            models: vec![agents::Model { id: "one".into(), label: "One".into() }], ..Default::default() };
+            models: vec![agents::Model { id: "one".into(), label: "One".into(), ..Default::default() }], ..Default::default() };
         let list = [agent("claude", true), agent("codex", true), agent("agy", true), agent("grok", true), agent("pi", false), agent("opencode", true)];
         let told = composer(&list, "MacBook", dir.path());
         assert_eq!(told["machine"], "MacBook");
@@ -924,7 +1003,7 @@ mod tests {
         say(&mut out, &opened(&s)).unwrap();
         Said::default().tell(&s, &mut out).unwrap();
         let agent = agents::AgentInfo { name: s.agent.clone(), installed: true, efforts: vec!["medium".into()],
-            models: vec![agents::Model { id: s.model.clone(), label: "Opus".into() }], ..Default::default() };
+            models: vec![agents::Model { id: s.model.clone(), label: "Opus".into(), ..Default::default() }], ..Default::default() };
         say(&mut out, &json!({"event":"agents","agents":[agent]})).unwrap();
         say(&mut out, &json!({"event":"koalas","koalas":[{"target":koala::Target::selected(&s), "model":s.model, "effort":s.effort,
             "title":"Checks", "doing":"Testing", "busy":false, "waiting":true, "current":true}]})).unwrap();
@@ -982,7 +1061,7 @@ mod tests {
         Said { sent: true, ..Default::default() }.tell(&s, &mut out).unwrap();
         // where a thread can start, and one started
         let agent = agents::AgentInfo { name: "claude".into(), installed: true, efforts: vec!["medium".into(), "high".into()],
-            models: vec![agents::Model { id: "opus".into(), label: "Opus".into() }], ..Default::default() };
+            models: vec![agents::Model { id: "opus".into(), label: "Opus".into(), ..Default::default() }], ..Default::default() };
         say(&mut out, &Answer { id: json!(11), result: home.places(&[agent]) }).unwrap();
         say(&mut out, &Answer { id: json!(12), result: json!({"thread": "pane:812:%14"}) }).unwrap();
         // at rest it has no target
@@ -1268,5 +1347,90 @@ mod tests {
         assert_eq!((same, others, before), ((false, true), [(true, false); 6], (true, false)));
         assert!(said.is_ok() && s.pending.is_none());
         assert_eq!(why.as_deref(), Some(mux::STILL_STARTING));
+    }
+
+    #[test]
+    fn catalog_agents_carries_catalog_fields_and_keeps_models_toml_errors() {
+        if std::env::var_os("MALLEE_SERVE_CATALOG_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(
+                cfg.join("models.toml"),
+                "\"claude:fable\" = \"never\"\n\"claude:opus\" = \"first choice for shop code\"\n",
+            )
+            .unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "serve::tests::catalog_agents_carries_catalog_fields_and_keeps_models_toml_errors", "--nocapture"])
+                .env("MALLEE_SERVE_CATALOG_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env_remove("CODEX_HOME")
+                .env_remove("CLAUDE_CONFIG_DIR")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let list = [
+            agents::AgentInfo {
+                name: "claude".into(),
+                installed: true,
+                efforts: vec!["low".into(), "high".into()],
+                models: vec![
+                    agents::Model { id: "opus".into(), label: "Opus".into(), ..Default::default() },
+                    agents::Model { id: "fable".into(), label: "Fable".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            },
+            agents::AgentInfo {
+                name: "agy".into(),
+                installed: true,
+                efforts: vec!["low".into(), "high".into()],
+                models: vec![
+                    agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
+                    agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            },
+            agents::AgentInfo { name: "pi".into(), installed: false, ..Default::default() },
+        ];
+        let told = catalog_agents(&list, "shop-box", &[]);
+        let claude = &told[0];
+        assert_eq!(claude["name"], "claude");
+        assert_eq!(claude["installed"], true);
+        assert_eq!(claude["efforts"], json!(["low", "high"]));
+        assert_eq!(claude["usable"], true);
+        assert_eq!(claude["switches"], "typed");
+        assert_eq!(claude["more"], 0);
+        assert!(claude.get("why").is_none());
+        assert!(claude.get("until").is_none());
+        assert_eq!(claude["models"][0]["id"], "opus");
+        assert_eq!(claude["models"][0]["rule"], "first choice for shop code");
+        assert_eq!(claude["models"][0]["usable"], true);
+        assert_eq!(claude["models"][1]["id"], "fable");
+        assert_eq!(claude["models"][1]["rule"], "never");
+        assert_eq!(claude["models"][1]["usable"], false);
+        assert_eq!(claude["models"][1]["why"], "your rule: never");
+        let agy = &told[1];
+        assert_eq!(agy["switches"], "restart");
+        assert_eq!(agy["models"][0]["id"], "gemini-4-carbon");
+        assert_eq!(agy["models"][0]["efforts"], json!(["low", "high"]));
+        let pi = &told[2];
+        assert_eq!(pi["usable"], false);
+        assert_eq!(pi["why"], "not installed");
+        assert_eq!(pi["missing"], "Not installed on shop-box");
+        // Broken models.toml marks every agent and model unusable with its error instead of ignoring rules.
+        let cfg = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap()).join("mallee/models.toml");
+        std::fs::write(&cfg, "bad = [\n").unwrap();
+        let broken = catalog_agents(&list, "shop-box", &[]);
+        for a in broken.as_array().unwrap() {
+            assert_eq!(a["usable"], false);
+            assert!(a["why"].as_str().is_some_and(|w| w.contains("models.toml")));
+            for m in a["models"].as_array().unwrap() {
+                assert_eq!(m["usable"], false);
+                assert!(m["why"].as_str().is_some_and(|w| w.contains("models.toml")));
+            }
+        }
     }
 }

@@ -262,26 +262,25 @@ def menus(root: Path):
     t = Terminal(home, cwd=root, args=("claude", "--new"))
     t.expect("opencode")
     t.keys("Tab")
-    t.expect("Search models across agents")
+    t.expect("Find a model")
     t.click("opencode")
     t.expect("acme/arc")
+    t.click("acme/arc")
     t.click(" high ")
+    t.keys("Enter")
     t.expect("New conversation")
     t.keys("Tab")
-    assert "✓ Current" in next(s for s in t.expect("acme/arc").splitlines() if "acme/arc" in s)
+    assert "Effort" in t.expect("acme/arc") and " high " in t.expect("Effort")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "16")
-    screen = t.expect("‹ high ›")
-    assert "effort" in screen and "…" not in screen.splitlines()[-1], screen
-    t.click("‹")
-    assert "Current · high" in t.expect("‹ medium ›")
-    t.keys("Right", "Right")
-    t.expect("‹ xhigh ›")
-    t.keys(*(["Down"] * 20))
-    t.expect("› lab/model-19", absent="Agent default")
+    screen = t.expect("Effort")
+    assert "choice" in screen and "…" not in screen.splitlines()[-1], screen
+    # one row down is Effort, and back up Model: its last one is brought into view
+    t.keys("Down", "Right", "Up", *(["Right"] * 21))
+    t.expect("lab/model-19")
     t.paste("acme/arc-h\nignored")
     t.expect("acme/arc-high", absent="ignored")
     t.keys("Home", "X")
-    t.expect("No matching models")
+    t.expect("nothing matches")
     t.keys("BSpace")
     t.click("acme/arc-high")
     t.expect("New conversation")
@@ -528,6 +527,17 @@ def recovery(root: Path):
             break
         time.sleep(.05)
     assert (repo / "received").read_text().splitlines() == ["lost receipt", "fresh message"]
+    # with words in the box already: they go by Enter, and the one before never again
+    t.expect("Delivery unconfirmed")
+    t.keys("third message")
+    t.expect("sends what you typed")
+    t.keys("Enter")
+    for _ in range(90):
+        if (repo / "received").read_text().splitlines()[-1] == "third message":
+            break
+        time.sleep(.05)
+    time.sleep(1)
+    assert (repo / "received").read_text().splitlines() == ["lost receipt", "fresh message", "third message"]
     print("PASS  unconfirmed delivery offers recovery without duplicating or resending the first message")
 
 
@@ -1304,8 +1314,9 @@ done
 def review_change(root: Path):
     from tui_terminal import prepare
     home, repo, _, agent = prepare(root, "pi")
-    # as pi does: its prompt first, then its task typed there (longer than a terminal's own line may be)
-    agent.write_text('#!/bin/sh\nstty -echo -icanon\necho "? for shortcuts"\nread -r line\nprintf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" "$line" > "$HOME/task.new"\nmv "$HOME/task.new" "$HOME/task"\nexec sleep 60\n')
+    # as pi does: its box first, then its task typed there (longer than a terminal's own line may be), gone from it at Enter
+    box = r"printf '\033[2J\033[H? for shortcuts\n%s\n\n%s\n\033[2A' " + " ".join(["─" * 40] * 2) + "\n"
+    agent.write_text('#!/bin/sh\nstty -icanon\n' + box + 'read -r line\n' + box + 'printf "%s\\n" "$MALLEE_REVIEW_AGENT" "$MALLEE_REVIEW_AUTHOR" "$@" "$line" > "$HOME/task.new"\nmv "$HOME/task.new" "$HOME/task"\nexec sleep 60\n')
     agent.chmod(0o700)
     def git(*args):
         subprocess.run(["git", *args], cwd=repo, env=environment(home), check=True)
@@ -3214,19 +3225,25 @@ def stops_and_answers(root: Path):
     (history / "First.jsonl").write_text(said("user", "First thread\nFirst message") + said("assistant", "All said."))
     # a turn of its own ends at once: esc in the stop menu would stop one that runs
     agent.write_text(f"#!{sys.executable}" + r'''
-import json, os, subprocess, sys, tty
+import json, os, signal, subprocess, sys, tty
 from pathlib import Path
 for key, value in (("session", sys.argv[2]), ("state", "done")):
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_" + key, value], check=True)
 thread = next(Path.home().glob(".claude/projects/*/First.jsonl"))
 tty.setraw(0)
 got = b""
-print("? for shortcuts\r\n\u276f ", end="", flush=True)
+typed = lambda: got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode(errors="ignore").rstrip("\r").replace("\r", "\n")
+# its box, with what is typed in it: words go only where that is seen to be empty
+def draw(*_):
+    os.write(1, ("\033[?2004h\033[2J\033[H? for shortcuts\n" + "─" * 40 + "\n\u276f " + typed() + "\n" + "─" * 40).replace("\n", "\r\n").encode())
+signal.signal(signal.SIGWINCH, draw)
+draw()
 while True:
     got += os.read(0, 4096)
+    draw()
     if not got.endswith(b"\r") or got.count(b"\x1b[200~") != got.count(b"\x1b[201~"): continue
-    text = got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode()[:-1].replace("\r", "\n")
-    got = b""
+    text, got = typed(), b""
+    draw()
     with thread.open("a") as f:
         for who, words in (("user", text), ("assistant", "Noted.")):
             f.write(json.dumps(dict(type=who, cwd=os.getcwd(), message=dict(role=who, stop_reason="end_turn", content=[dict(type="text", text=words)]))) + "\n")

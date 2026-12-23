@@ -172,7 +172,8 @@ def key():
     b = os.read(0, 64)
     with Path("received").open("ab") as f: f.write(b)
     return b
-show("? for shortcuts\n❯ ")
+# (a program that reads whole lines waits on an empty one: words are typed nowhere else)
+show("? for shortcuts\n❯ \n")
 Path("guide").write_bytes(fire("SessionStart"))
 task = input()
 if task != "Ask me before sending answers": raise ValueError(task)
@@ -450,7 +451,7 @@ def buttons_flow(root: Path):
     home, repo, cfg, agent = prepare(root)
     (cfg / "tui.toml").write_text('[[buttons]]\nlabel = "Settings"\nsend = "/layout"\n\n'
                                   '[[buttons]]\nlabel = "Mark it"\nrun = "touch marked"\n')
-    agent.write_text('#!/bin/sh\nprintf "? for shortcuts\\n❯ "\nread line\nsleep 60\n')
+    agent.write_text('#!/bin/sh\nprintf "? for shortcuts\\n❯ \\n"\nread line\nsleep 60\n')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo, args=("claude", "--say", "Hello"))
     # a late resize or loss of focus as it starts puts the buttons away again
@@ -472,7 +473,7 @@ def buttons_flow(root: Path):
 def drag_flow(root: Path):
     home, repo, cfg, agent = prepare(root)
     (cfg / "tui.toml").write_text("sidebar-open = true\n")
-    agent.write_text('#!/bin/sh\nprintf "? for shortcuts\\n❯ "\nread line\nsleep 60\n')
+    agent.write_text('#!/bin/sh\nprintf "? for shortcuts\\n❯ \\n"\nread line\nsleep 60\n')
     agent.chmod(0o700)
     t = Terminal(home, cwd=repo, args=("claude", "--say", "Hello"))
     t.expect("Hello")

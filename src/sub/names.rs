@@ -69,6 +69,15 @@ pub(crate) fn legacy(p: &Pane) -> String {
 }
 
 pub(crate) fn lock() -> Result<File, String> {
+    let file = lock_file()?;
+    file.lock().map_err(|e| format!("cannot claim a sub name: {e}"))?;
+    Ok(file)
+}
+
+/// `lock`, not waited for: None while anybody has it, this process too.
+pub(crate) fn try_lock() -> Option<File> { lock_file().ok().filter(|f| f.try_lock().is_ok()) }
+
+fn lock_file() -> Result<File, String> {
     // Clients of a named server can have different HOME and XDG settings.
     let socket = mux::under().socket().map(std::path::PathBuf::from);
     let dir = match socket.filter(|p| p.is_absolute()) {
@@ -82,9 +91,7 @@ pub(crate) fn lock() -> Result<File, String> {
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir).map_err(|e| e.to_string())?;
     let meta = dir.symlink_metadata().map_err(|e| e.to_string())?;
     if !meta.is_dir() || meta.mode() & 0o077 != 0 { return Err(format!("expected a private directory at {}", dir.display())); }
-    let file = File::open(&dir).map_err(|e| e.to_string())?;
-    file.lock().map_err(|e| format!("cannot claim a sub name: {e}"))?;
-    Ok(file)
+    File::open(&dir).map_err(|e| e.to_string())
 }
 
 // Compare members prepare in parallel. Only the brief open-and-label step holds the

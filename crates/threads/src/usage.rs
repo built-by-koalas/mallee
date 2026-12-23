@@ -68,14 +68,21 @@ pub fn at_limit(agent: &str, account: &str, model: &str) -> Option<Limit> {
     pick(limits(agent), account, model)
 }
 
+impl Limit {
+    /// Whether it holds for this model of its agent, by any name it is asked for. "": for all of the agent's.
+    pub fn holds_for(&self, model: &str) -> bool {
+        // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
+        let model = model.split('[').next().unwrap_or("");
+        // (one that ends with "/" is a maker's: all its models. pi's have their maker before them: gpt-5.4 is not gpt-5.4-mini, nor the same one of another maker, on another bill)
+        let holds = |m: &String| match m.rsplit_once('/') { Some((_, "")) => model.starts_with(m.as_str()), Some((_, name)) => m == model || name == model, None => m.contains(model) };
+        self.models.is_empty() || (!model.is_empty() && self.models.iter().any(holds))
+    }
+}
+
 fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
-    // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
-    let model = model.split('[').next().unwrap_or("");
-    // (one that ends with "/" is a maker's: all its models. pi's have their maker before them: gpt-5.4 is not gpt-5.4-mini, nor the same one of another maker, on another bill)
-    let holds = |m: &String| match m.rsplit_once('/') { Some((_, "")) => model.starts_with(m.as_str()), Some((_, name)) => m == model || name == model, None => m.contains(model) };
     limits.into_iter()
         .filter(|l| l.reached && l.resets_at.is_some() && l.account == account)
-        .filter(|l| l.models.is_empty() || (!model.is_empty() && l.models.iter().any(holds)))
+        .filter(|l| l.holds_for(model))
         .max_by_key(|l| l.resets_at)
 }
 
@@ -190,6 +197,9 @@ pub fn turn_refused(agent: &str, conversation: &str) -> Option<i64> {
     // (an agent at work writes all the time: its entries are looked into only where one can say it)
     if says_limit(&path) { read(agent, &path).ended } else { None }
 }
+
+/// The account whose files have this conversation; "" the usual one, also where it isn't found.
+pub fn account_of(agent: &str, conversation: &str) -> String { file_of(agent, conversation).map_or(String::new(), |(account, _)| account) }
 
 /// What became of a turn that was refused at a limit.
 #[derive(Clone, Debug, PartialEq)]

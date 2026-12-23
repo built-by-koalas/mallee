@@ -17,25 +17,30 @@ pub(crate) fn identity(pane: &str, agent: &str, pid: u32) -> String {
     said(pane, agent, pid).unwrap_or_else(|| mux::last_conv(pane, agent))
 }
 
-/// Whether the agent pinned there is at work, where nothing but its screen says whose conversation it has (pi, codex and
-/// opencode without mallee's hooks): until its reply stands there `matches` can't tell, and the agent isn't gone for that.
-pub(crate) fn works_unsaid(t: &session::Target) -> bool {
-    let Some((pid, _)) = &t.observing else { return false };
-    if t.terminal.is_some() || t.address().is_empty() || mux::last_conv(&t.pane, &t.agent) != t.address() || said(&t.pane, &t.agent, *pid).is_some() { return false; }
+/// The agent pinned there still runs, and nothing but its screen says whose conversation it has (pi, codex and opencode
+/// without mallee's hooks): `matches` can't tell while no reply stands under the last message, for it works, or was stopped
+/// before it said anything. It isn't gone for that. Whether it works; None: it is not so.
+pub(crate) fn there_unsaid(t: &session::Target) -> Option<bool> {
+    let (pid, _) = t.observing.as_ref()?;
+    if t.terminal.is_some() || t.address().is_empty() || mux::last_conv(&t.pane, &t.agent) != t.address() || said(&t.pane, &t.agent, *pid).is_some() { return None; }
     let parent = t.opened.as_ref().map_or("", |p| p.parent.as_str());
-    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == t.pane && p.pid == *pid && p.agent == t.agent) else { return false };
-    p.managed && p.parent == parent && p.stream.is_empty()
-        && (crate::sub::state(&p) == crate::sub::State::Working || t.agent == "pi" && pi_works(&crate::tmux::screen(&t.pane, "pi")))
+    let p = mux::all_panes().into_iter().find(|p| p.id == t.pane && p.pid == *pid && p.agent == t.agent)?;
+    (p.managed && p.parent == parent && p.stream.is_empty() && mux::alive(&p.id))
+        .then(|| crate::sub::state(&p) == crate::sub::State::Working || t.agent == "pi" && pi_works(&crate::tmux::screen(&t.pane, "pi")))
 }
 
-/// pi's spinner over its box: "⠹ Working ~s".
-// ponytail: read for that sentence alone. In `live::working` it would tell the list and the Inbox too that a pi without hooks
+/// pi's spinner over its box, "⠹ Working ~s", or since 0.85 in the box's upper edge, "── ⠹ Working ────": there also while it
+/// compacts or tries again.
+// ponytail: read for that sentence, and before anything is typed or closed there (`acts::draws_work`). In `live::working` it would tell the list and the Inbox too that a pi without hooks
 // works and is done: more than a sentence, and the notes say that they don't
-fn pi_works(screen: &str) -> bool {
+pub(crate) fn pi_works(screen: &str) -> bool {
+    let turns = |l: &str| l.starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     let lines: Vec<_> = screen.lines().collect();
+    let mut edges = lines.iter().rev().map(|l| l.trim()).filter(|l| l.starts_with('─') && l.ends_with('─'));
+    if edges.nth(1).is_some_and(crate::tmux::pi_edge) { return true; }
     let over = crate::tmux::editor("pi", &lines).map_or(0, |r| r.start.saturating_sub(1));
     lines[..over].iter().rev().map(|l| l.trim()).find(|l| !l.is_empty())
-        .is_some_and(|l| l.starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c)) && l.contains("Working"))
+        .is_some_and(|l| turns(l) && l.contains("Working"))
 }
 
 fn other_owns(panes: &[mux::Pane], t: &session::Target, id: &str) -> bool {
@@ -72,27 +77,6 @@ pub(crate) fn matches(t: &session::Target, pid: u32, stop: bool) -> bool {
         Some(Shown::End(end)) => !threads.iter().any(|c| c.id != cached && !other_owns(&panes, t, &c.id) && ends(c, &end)),
         shown => shown.is_some() || stop,
     }
-}
-
-/// Whether an agent that doesn't say its conversation shows another than this one on its screen, by its last message and reply,
-/// as for words that go to it (`matches`). False where that can't be told.
-// ponytail: one taken up by hand this moment (/resume) can still stand under the last one's words: without hooks nobody can tell
-pub(crate) fn shows_another(p: &mux::Pane, c: &readers::Conversation) -> bool {
-    let threads = readers::list(c.agent, std::slice::from_ref(&c.cwd));
-    let Some(this) = threads.iter().find(|t| t.id == c.id) else { return false };
-    let screen = crate::tmux::screen(&p.id, c.agent);
-    let on = |t: &readers::Conversation| shown(c.agent, &screen, &readers::read_end(t, 32 * 1024));
-    // what it shows was said there since it began
-    let pid = p.terminal.as_ref().map_or(p.pid, |sh| sh.group).to_string();
-    if on(this).is_some() { return false; }
-    // a copy of another (pi's /clone and /fork) has that one's exchanges too, and shows them while it works on its own next
-    let own: Vec<_> = readers::read(this).into_iter().filter(|t| t.kind == "asked").map(|t| t.text).collect();
-    let copied = |t: &readers::Conversation| readers::read_end(t, 32 * 1024).iter().rfind(|t| t.kind == "asked").is_none_or(|t| own.contains(&t.text));
-    threads.iter().filter(|t| t.id != c.id && crate::threads::may_have(t, &pid, false)).any(|t| match on(t) {
-        Some(Shown::Exchange) => !copied(t),
-        Some(Shown::End(end)) => !ends(this, &end) && !copied(t),
-        None => false,
-    })
 }
 
 /// What on a screen says whose conversation it is: its last message with the reply, or that message being scrolled
@@ -242,6 +226,14 @@ fn pi_works_while_its_spinner_stands_over_its_box() {
     for works in ["⠹ Working ~s", "⣻ Working...\n"] { assert!(pi_works(&screen(works)), "{works}"); }
     for rests in ["Done.", "Working on it, I wrote.", "⠹ Working ~s\n\nDone."] { assert!(!pi_works(&screen(rests)), "{rests}"); }
     assert!(!pi_works("⠹ Working ~s"), "no box of its own there");
+    let edged = |top: &str, draft: &str, foot: &str| format!("> Fix it\n\nDone.\n\n{top}\n{draft}\n{foot}\n0.0%/1.0M (auto)   gemini-4-neon • xhigh");
+    let (rule, more) = ("─".repeat(40), format!("─── ↓ 3 more {}", "─".repeat(27)));
+    for top in ["── ⠹ Working ───────────────────────────", "── ⠧ Auto-compacting... (esc to cancel) ─", "── ⠹ ───────── ↑ 2 more ────────────────", "───⠹────"] {
+        for foot in [&rule, &more] { assert!(pi_works(&edged(top, "and the fence", foot)), "{top}"); }
+    }
+    for top in [rule.as_str(), "─── ↑ 2 more ───────────────────────────"] { assert!(!pi_works(&edged(top, "⠹ Working", &rule)), "{top}"); }
+    // one that a reply quotes stands above both edges
+    assert!(!pi_works(&format!("── ⠹ Working ────\n{}", edged(&rule, "", &rule))));
 }
 
 #[test]
@@ -462,7 +454,7 @@ pub(crate) fn snapshot(root: &str) -> Value {
             if c.agent == "claude" { readers::claude::refresh(&mut c); }
             title = self::title(&c.asked);
             last = short(&c.said);
-            if !c.model.is_empty() { model = c.model; }
+            if !c.model.is_empty() && !p.marks_after(c.model_at) { model = c.model; }
         }
         let waiting = detail.sign_in || detail.asks.is_some() || (p.state == "asks" && !session::asks_but_works(&p.agent, &screen));
         // on one row, and seen to be cut

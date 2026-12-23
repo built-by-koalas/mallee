@@ -1,7 +1,7 @@
 //! What was last done to an agent, on its pane, where every mallee that types there sees it: the terminal and the browser
 //! follow one thread at once, and an agent takes a moment to show what was typed. All of this is looked at and written with
 //! the pane's input lock held, but for `hold`.
-use crate::{mux, readers::usage, sub};
+use crate::{mux, readers::usage, sub, switching};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -28,6 +28,13 @@ pub(crate) enum Act { Began, Steered, Stopped }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Mark { at: u128, by: u32, act: Act }
+
+/// When something was last typed there by mallee, or its screen last changed: a turn begun in its own window shows only there.
+// ponytail: a window made larger draws anew, and counts
+pub(crate) fn acted_at(pane: &str) -> Option<u64> {
+    let drawn = (mux::under() == mallee_mux::Mux::Tmux).then(|| crate::tmux::run(&["display-message", "-p", "-t", pane, "#{window_activity}"]).ok()?.trim().parse::<u64>().ok()).flatten();
+    drawn.map(|s| s * 1000).max(last(pane).and_then(|m| u64::try_from(m.at).ok()))
+}
 
 /// In milliseconds.
 pub fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
@@ -86,7 +93,8 @@ fn last(pane: &str) -> Option<Mark> { Mark::read(&mux::tagged(pane, "acted")) }
 pub(crate) fn last_at(pane: &str) -> Option<i64> { last(pane).filter(|m| m.act != Act::Stopped).map(|m| (m.at / 1000) as i64) }
 
 /// A person pressed Stop, whatever comes of it: nothing goes by itself to this agent until one sends something. Written
-/// before the wait for the lock, for a turn that ends meanwhile would let the next message go.
+/// before the wait for the lock, for a turn that ends meanwhile would let the next message go. Where another agent took this
+/// one's place just now, that one is stopped: `sub::replace` can have looked for this mark already.
 pub fn hold(pane: &str) {
     // (tmux takes no name for the pane it is asked from)
     if pane.is_empty() { return; }
@@ -95,12 +103,21 @@ pub fn hold(pane: &str) {
         mux::tag(pane, "held_at", &now().to_string());
         mux::tag(pane, "held", &pid.to_string());
     }
+    let mut next = mux::tagged(pane, "replaced_by");
+    // (closed by now, it says nothing more)
+    if next.is_empty() && mux::pid(pane).is_none() {
+        let new = |p: &mux::Pane| mux::tagged(&p.id, "replaced").split(' ').next() == Some(pane);
+        next = mux::all_panes().into_iter().find(new).map_or(String::new(), |p| p.id);
+    }
+    if next != pane { hold(&next); }
 }
 
-fn held_at(pane: &str) -> u128 { mux::tagged(pane, "held_at").parse().unwrap_or(0) }
-
 /// Stopped by a person at this time or later (`now`), and sent nothing since. A mark without a time is an older one.
-pub(crate) fn stopped_since(pane: &str, since: u128) -> bool { stopped(pane) && held_at(pane) >= since }
+pub(crate) fn stopped_since(pane: &str, since: u128) -> bool {
+    stopped(pane) && held_at(pane) >= since
+}
+
+pub(crate) const STOPPED_FIRST: &str = "Stopped before your message went. Nothing was sent.";
 
 /// Whether a person stopped the agent that is there now, and sent it nothing since.
 fn stopped(pane: &str) -> bool {
@@ -108,11 +125,11 @@ fn stopped(pane: &str) -> bool {
     !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
 }
 
-/// The agent started again in place of a stopped one is as stopped: what waits still waits for a person.
-pub(crate) fn carry_hold(old: &str, new: &str) { if stopped(old) { hold(new); } }
+/// The agent in place of one stopped `since` then is as stopped: what waits still waits for a person.
+pub(crate) fn carry_hold(old: &str, new: &str, since: u128) { if stopped_since(old, since) { hold(new); } }
 
 /// Why nothing goes by itself to an agent.
-enum Hold { Stopped, Limit(String), Failed }
+enum Hold { Stopped, Limit(String), Failed, Switch(switching::Switch) }
 
 /// A person stopped it, it is at its limit, or its last turn failed otherwise: the next message would fail too and be
 /// spent. The limit by its screen, for a codex whose hooks aren't trusted says it nowhere else.
@@ -123,13 +140,18 @@ fn hold_of(pane: &str) -> Option<Hold> {
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
     // in other words than those known, or none: its file says it, also where its hooks go on saying that it works
     let conversation = conversation(pane);
-    if !failed && refused_at(pane, &agent, &conversation).is_none() { return None; }
-    Some(match usage::refused(&agent, &conversation, 5) {
-        Some(usage::Refused::Until(l)) => Hold::Limit(goes_on_at(&l).map_or(NO_END.into(), |at| format!("It goes on {at}."))),
-        // (refused by its file, and nothing says at which limit)
-        None if usage::turn_refused(&agent, &conversation).is_some() => Hold::Limit(NO_END.into()),
-        _ => Hold::Failed,
-    })
+    let refused = failed || refused_at(pane, &agent, &conversation).is_some();
+    if refused {
+        match usage::refused(&agent, &conversation, 5) {
+            Some(usage::Refused::Until(l)) => return Some(Hold::Limit(goes_on_at(&l).map_or(NO_END.into(), |at| format!("It goes on {at}.")))),
+            // (refused by its file, and nothing says at which limit)
+            None if usage::turn_refused(&agent, &conversation).is_some() => return Some(Hold::Limit(NO_END.into())),
+            _ => {}
+        }
+    }
+    // (after the limit, which holds more: helpers' reports too)
+    if let Some(s) = switching::failed(pane) { return Some(Hold::Switch(s)); }
+    refused.then_some(Hold::Failed)
 }
 
 const NO_END: &str = "Its end is not known.";
@@ -170,7 +192,9 @@ pub(crate) fn may_ask(p: &mux::Pane) -> Result<(), String> {
 /// For a person's own message from the browser: also to one at its limit whose hooks and screen still say that it works. A
 /// question open there and a message of this moment hold it as ever. And whether it is at its limit.
 pub(crate) fn takes_a_persons(p: &mux::Pane) -> Result<bool, String> {
-    if !last_refused(p) { return at_rest(p).map(|()| false); }
+    // (pi takes a person's words into its turn, and the page doesn't know of one that only its spinner shows)
+    let unsaid = || p.agent == "pi" && !matches!(sub::state(p), sub::State::Working | sub::State::Waiting);
+    if !last_refused(p) { return at_rest(p).or_else(|e| if unsaid() { no_news(p, false) } else { Err(e) }).map(|()| false); }
     if sub::state(p) == sub::State::Waiting { return Err(BUSY.into()); }
     no_news(p, false).map(|()| true)
 }
@@ -189,6 +213,15 @@ fn said(refused: Option<&usage::Refused>) -> String {
         None => None,
     };
     at.map_or_else(|| format!("{}, end not known", sub::LIMIT), |at| format!("{}: goes on {at}", sub::LIMIT))
+}
+
+/// Why nothing should be started on this model now ("" the agent as a whole), in the same words: only a limit that is known to be
+/// reached, with its end, in seconds since 1970. `conversation`: of the account that has it, "" the usual one. Reads the
+/// agent's files: off the screen's thread.
+pub fn at_limit(agent: &str, conversation: &str, model: &str) -> Option<(String, i64)> {
+    let l = usage::at_limit(agent, &usage::account_of(agent, conversation), model)?;
+    let ends = l.resets_at?;
+    Some((said(Some(&usage::Refused::Until(l))), ends))
 }
 
 /// How an agent stands whose last turn was refused at its limit, in words: until when, or that it is over.
@@ -213,6 +246,7 @@ pub fn why_held(pane: &str) -> Option<String> {
         Hold::Stopped => HELD.into(),
         Hold::Limit(words) => format!("At its limit: {WAITS} {words}"),
         Hold::Failed => format!("Its last turn failed: {WAITS}"),
+        Hold::Switch(s) => format!("The switch to {} didn't happen{}: {WAITS}", if s.agent.is_empty() { &s.model } else { &s.agent }, s.why.map(|w| format!(", {}", w.said())).unwrap_or_default()),
     })
 }
 
@@ -221,22 +255,32 @@ pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 /// A person's message was sent, not only tried; they sent it at `since` (`now`). A Stop pressed after that, while it was typed,
 /// is of this turn, and holds on.
 pub fn goes_on(pane: &str, since: u128) {
-    if pane.is_empty() || stopped_since(pane, since) { return; }
+    if pane.is_empty() { return; }
+    switching::seen(pane);
+    if stopped_since(pane, since) { return; }
     mux::untag(pane, "held");
     // (pressed between that look and this: its time is written before its mark)
     if held_at(pane) >= since { hold(pane); }
 }
 
+/// (one from a clock that was set back since is an older one, or nothing a person sends would end it)
+pub(crate) fn held_at(pane: &str) -> u128 { mux::tagged(pane, "held_at").parse().ok().filter(|at| *at <= now()).unwrap_or(0) }
+
 /// Refused for what passes by itself soon.
-pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
+pub fn passes(why: &str) -> bool { [BUSY, JUST, switching::FIRST, switching::GOING].iter().any(|w| why.contains(w)) }
 
 /// At work by its hook or by its screen. `p` as it was listed just now.
 pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
 
 pub(crate) fn draws_work(p: &mux::Pane) -> bool {
-    let screen = mux::capture(&p.id);
+    let looks = || shows_work(&p.agent, &crate::tmux::screen(&p.id, &p.agent));
+    // (inside a turn, before it tries again or goes on compacted, pi has no spinner for a moment)
+    looks() || p.agent == "pi" && { std::thread::sleep(Duration::from_millis(150)); looks() }
+}
+
+fn shows_work(agent: &str, screen: &str) -> bool {
     // (stopped, the call it stopped at still stands above, as if it did that)
-    !crate::session::stopped_short(&p.agent, &screen) && crate::session::detail_of(&p.agent, &screen).working
+    !crate::session::stopped_short(agent, screen) && (crate::session::detail_of(agent, screen).working || agent == "pi" && crate::koala::pi_works(screen))
 }
 
 /// Words in the agent's box can be a message that was sent this moment, not drawn away yet.
@@ -262,7 +306,7 @@ pub(crate) fn no_news(p: &mux::Pane, own: bool) -> Result<(), String> {
 pub(crate) fn at_rest(p: &mux::Pane) -> Result<(), String> { rests(p, false) }
 
 /// Why a helper's report doesn't go to its lead now: a person stopped that, or it is at its limit, until the time it said
-/// itself. After another failure it goes: a lead that failed once would else wait for a person all night.
+/// itself. After another failure, of a turn or a switch, it goes: a lead that failed once would else wait for a person all night.
 // ponytail: one that goes into a turn that fails is told all the same; it stands in the lead's thread
 pub(crate) fn why_no_report(pane: &str) -> Option<String> {
     match hold_of(pane)? {
@@ -272,7 +316,7 @@ pub(crate) fn why_no_report(pane: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn may_report(p: &mux::Pane) -> Result<(), String> { why_no_report(&p.id).map_or_else(|| at_rest(p), Err) }
+pub(crate) fn may_report(p: &mux::Pane) -> Result<(), String> { why_no_report(&p.id).map_or_else(|| switching::may_go(&p.id).and_then(|()| at_rest(p)), Err) }
 
 /// Whether the time has come that it named, counted from the turn that was refused: "4:59 PM" said at 2 PM is today's,
 /// whenever that is looked at. Where the words name none, its file does; else it is over once a person sends something.
@@ -332,10 +376,10 @@ fn resets(words: &str, zone: &str, from: i64) -> Option<i64> {
 }
 
 /// For what goes by itself in the thread in front: a message that waited.
-pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| at_rest(p), Err) }
+pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| switching::may_go(&p.id).and_then(|()| at_rest(p)), Err) }
 
 /// For what goes by itself to any other: nobody here saw a turn end, one's own neither.
-pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| rests(p, true), Err) }
+pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| switching::may_go(&p.id).and_then(|()| rests(p, true)), Err) }
 
 #[derive(Debug, PartialEq)]
 enum Stop { Now, Look, Already, Still, Another, Ended }
@@ -534,6 +578,14 @@ pub(crate) fn a_turn_that_ended_is_unread_once(pane: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pi without mallee's hooks says no state: a switch or a message that waits would go into its turn.
+    #[test]
+    fn a_pi_without_hooks_works_while_its_spinner_turns() {
+        let screen = |over: &str| format!("> Fix it\n\n{over}\n────────\n \n────────\n0.0%/1.0M (auto)   gemini-4-neon • xhigh");
+        assert!(shows_work("pi", &screen("⠹ Working...")));
+        assert!(!shows_work("pi", &screen("Done.")) && !shows_work("claude", &screen("⠹ Working...")));
+    }
 
     #[test]
     fn a_stop_is_for_the_turn_it_was_pressed_for() {

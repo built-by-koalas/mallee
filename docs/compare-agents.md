@@ -22,11 +22,9 @@ Then review each worktree with **Ctrl+R** and keep the better one.
 
 ## Switch agent or model for one conversation
 
-With an empty prompt, press **Tab**: every agent you have and its models. **←** **→** change effort where the model offers it; type to search.
+Press **Ctrl+P**, or **Tab** with an empty prompt: agent, model and effort. **↑** **↓** go from row to row, **←** **→** choose; type to find a model, a command, a conversation or a file. A line says what will happen before you press Enter.
 
 ![The model picker](screens/models.png)
-
-**F2** goes back to the last model you used.
 
 ## A second opinion on a change
 

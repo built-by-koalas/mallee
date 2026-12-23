@@ -1,21 +1,21 @@
-//! "Ask all": agy and opencode tell the limits of their plan only to a program of their own, which then asks its maker
+//! "Ask all": agy, grok and opencode tell the limits of their plan only to a program of their own, which then asks its maker
 //! with the person's sign-in. So this runs when the person presses the key for it, and never by itself.
 
-use super::asked::{Failed, keep_asked};
+use super::asked::{Failed, Says, keep_asked, keep_says};
 use super::count::{folder, kept};
+use super::printed::grok_says;
 use super::{Limit, printed};
 use crate::Value;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 /// Those that are asked.
-// ponytail: not grok, until it is known what `grok usage` prints: its maker would be asked for what nobody can read
-pub const ASKED: [&str; 2] = ["agy", "opencode"];
+pub const ASKED: [&str; 3] = ["agy", "grok", "opencode"];
 const WITHIN: Duration = Duration::from_secs(30);
 /// More than any of them prints: the rest isn't read.
 const MOST: u64 = 4 << 20;
@@ -45,9 +45,13 @@ impl Begun {
             for agent in ASKED {
                 let dir = &dir;
                 s.spawn(move || {
-                    let (limits, sizes) = ask(agent, Path::new(agent), dir, WITHIN);
                     // (can't be kept: the page goes on saying what it did)
-                    let _ = keep_asked(agent, limits.as_deref().map_err(|f| *f), sizes.as_deref());
+                    let _ = if agent == "grok" {
+                        match ask_grok(Path::new(agent), dir, WITHIN) { Ok(says) => keep_says(&kept(), agent, says, super::now()), Err(why) => keep_asked(agent, Err(why), None) }
+                    } else {
+                        let (limits, sizes) = ask(agent, Path::new(agent), dir, WITHIN);
+                        keep_asked(agent, limits.as_deref().map_err(|f| *f), sizes.as_deref())
+                    };
                 });
             }
         });
@@ -60,12 +64,16 @@ type Told = (Result<Vec<Limit>, Failed>, Option<Vec<(String, u64)>>);
 /// What one of them tells. `program`: itself, or a test's stand-in.
 fn ask(agent: &str, program: &Path, dir: &Path, within: Duration) -> Told {
     let until = Instant::now() + within;
-    let run = |args: &[&str]| run(program, args, dir, until, agent != "opencode");
     match agent {
-        // (one before 1.1.11 would send these words to its model, as a message)
-        "agy" => (run(&["--version"]).and_then(|v| if new_enough(&v) { run(&["usage", "--json"]) } else { Err(Failed::TooOld) })
-            .and_then(|text| printed(agent, &text).ok_or(Failed::Unreadable)), None),
+        "agy" => {
+            let Ok(browser) = no_browser(dir) else { return (Err(Failed::NoAnswer), None) };
+            let run = |args: &[&str]| run(program, args, dir, until, true, Some(&browser));
+            // (one before 1.1.11 would send these words to its model, as a message)
+            (run(&["--version"]).and_then(|v| if new_enough(&v) { run(&["usage", "--json"]) } else { Err(Failed::TooOld) })
+                .and_then(|text| printed(agent, &text).ok_or_else(|| if wants_sign_in(&text) { Failed::SignIn } else { Failed::Unreadable })), None)
+        }
         "opencode" => {
+            let run = |args: &[&str]| run(program, args, dir, until, false, None);
             // (the first may start its server, which the second then finds)
             let json = |text: &String| serde_json::from_str::<Value>(text).unwrap_or_default();
             let limits = run(&["api", "GET", "/api/experimental/usage/limits"]);
@@ -77,36 +85,76 @@ fn ask(agent: &str, program: &Path, dir: &Path, within: Duration) -> Told {
     }
 }
 
+/// What grok tells, by the version whose print is known or a later one.
+fn ask_grok(program: &Path, dir: &Path, within: Duration) -> Result<Says, Failed> {
+    let until = Instant::now() + within;
+    let run = |args: &[&str]| run(program, args, dir, until, true, None);
+    // "grok 2.0.25 (…, public 1.0.116) [unified]"
+    let says = run(&["--version"])?;
+    let mut words = says.split_whitespace();
+    if words.next() != Some("grok") || !words.next().and_then(version).is_some_and(|v| v >= [2, 0, 25]) { return Err(Failed::TooOld); }
+    grok_says(&run(&["usage"])?).ok_or(Failed::Unreadable)
+}
+
+fn version(word: &str) -> Option<[u32; 3]> { word.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?.try_into().ok() }
+
+/// A script of mallee's own. Written by a program of its own: one started meanwhile by another thread would hold it open, and
+/// then it can't run.
+fn script(file: &Path, text: &str) -> std::io::Result<()> {
+    let done = Command::new("sh").args(["-c", "printf %s \"$1\" > \"$0\" && chmod 700 \"$0\""]).arg(file).arg(text).stdin(Stdio::null()).status()?;
+    if done.success() { Ok(()) } else { Err(std::io::Error::other("a script could not be written")) }
+}
+
+/// A folder of what programs open a browser with, which here open none and leave a mark: an agy that isn't signed in would
+/// put a window in front of the person.
+// ponytail: one that names /usr/bin/open by its whole path isn't caught
+fn no_browser(dir: &Path) -> std::io::Result<PathBuf> {
+    let bin = dir.join("no-browser");
+    folder(&bin)?;
+    for name in ["open", "xdg-open", "x-www-browser", "www-browser", "sensible-browser"] { script(&bin.join(name), "#!/bin/sh\n: > \"${0%/*}/opened\"\n")?; }
+    Ok(bin)
+}
+
+/// Whether what a program printed in place of an answer asks for a sign-in.
+fn wants_sign_in(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ["sign in", "signed in", "log in", "logged in", "login", "authenticat"].iter().any(|w| text.contains(w))
+}
+
 /// Whether this is what an agy that knows `usage --json` says of its version: one word with a number in it and no other, 1.5.22
 /// or later. What can't be read for sure isn't.
 fn new_enough(says: &str) -> bool {
-    let of = |word: &str| <[u32; 3]>::try_from(word.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>()?).ok();
     let numbers: Vec<&str> = says.split_whitespace().filter(|w| w.contains(|c: char| c.is_ascii_digit())).collect();
-    matches!(numbers[..], [one] if of(one).is_some_and(|v| v >= [1, 5, 22]))
+    matches!(numbers[..], [one] if version(one).is_some_and(|v| v >= [1, 5, 22]))
 }
 
 /// What a program prints, given nothing to read and no terminal: whole, and only if it ends well by `until`; else it is ended,
-/// with what it started where it is `whole`. What it says on stderr is dropped, for that can name the person's account.
-fn run(program: &Path, args: &[&str], dir: &Path, until: Instant, whole: bool) -> Result<String, Failed> {
+/// with what it started where it is `whole`. What it says on stderr is dropped, for that can name the person's account; with
+/// `browser` (of `no_browser`) it is looked at for a sign-in where no answer came, and dropped then. One that opens a browser
+/// is ended at once.
+fn run(program: &Path, args: &[&str], dir: &Path, until: Instant, whole: bool, browser: Option<&Path>) -> Result<String, Failed> {
+    let opened = browser.map(|b| b.join("opened"));
+    if let Some(f) = &opened { let _ = std::fs::remove_file(f); }
     // (its hooks, if it runs any, must not take the pane this mallee is in for its own)
     let mut ask = Command::new(program);
-    ask.args(args).current_dir(dir).env_remove("TMUX").env_remove("TMUX_PANE").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    ask.args(args).current_dir(dir).env_remove("TMUX").env_remove("TMUX_PANE").stdin(Stdio::null()).stdout(Stdio::piped())
+        .stderr(if browser.is_some() { Stdio::piped() } else { Stdio::null() });
+    if let Some(b) = browser {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let Ok(path) = std::env::join_paths(std::iter::once(b.to_path_buf()).chain(std::env::split_paths(&path))) else { return Err(Failed::NoAnswer) };
+        ask.env("PATH", path).env("BROWSER", b.join("open"));
+    }
     // a session of its own, which has no terminal: a sign-in it asks for can neither be drawn over mallee nor take its keys
     // SAFETY: setsid is one system call and touches no memory
     unsafe { ask.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into)); }
     let mut child = ask.spawn()
         .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Failed::NotInstalled } else { Failed::NoAnswer })?;
-    let (says, said) = channel::<Vec<u8>>();
-    if let Some(out) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let (mut out, mut part) = (out.take(MOST), vec![0; 64 << 10]);
-            while let Ok(n @ 1..) = out.read(&mut part) { if says.send(part[..n].to_vec()).is_err() { break; } }
-        });
-    }
+    let (said, complained) = (child.stdout.take().map(hear), child.stderr.take().map(hear));
+    let has_opened = || opened.as_ref().is_some_and(|f| f.exists());
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
-            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if Instant::now() < until && !has_opened() => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 // (all it started, for it can be a wrapper; opencode alone: a server it left running is the person's)
                 if whole { let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL); }
@@ -116,17 +164,34 @@ fn run(program: &Path, args: &[&str], dir: &Path, until: Instant, whole: bool) -
             }
         }
     };
-    if !ended { return Err(Failed::NoAnswer); }
-    // to its end, or as far as it came: a server it left can hold its output open
+    if has_opened() { return Err(Failed::SignIn); }
+    let text = said.map(heard).unwrap_or_default();
+    if !ended {
+        let all = [text, complained.map(heard).unwrap_or_default()].concat();
+        return Err(if browser.is_some() && wants_sign_in(&String::from_utf8_lossy(&all)) { Failed::SignIn } else { Failed::NoAnswer });
+    }
+    String::from_utf8(text).map_err(|_| Failed::Unreadable)
+}
+
+fn hear(out: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (says, said) = channel();
+    std::thread::spawn(move || {
+        let (mut out, mut part) = (out.take(MOST), vec![0; 64 << 10]);
+        while let Ok(n @ 1..) = out.read(&mut part) { if says.send(part[..n].to_vec()).is_err() { break; } }
+    });
+    said
+}
+
+/// To its end, or as far as it came: a server left running can hold its output open.
+fn heard(said: Receiver<Vec<u8>>) -> Vec<u8> {
     let (mut text, until) = (vec![], Instant::now() + Duration::from_secs(1));
     while let Ok(part) = said.recv_timeout(until.saturating_duration_since(Instant::now())) { text.extend(part); }
-    String::from_utf8(text).map_err(|_| Failed::Unreadable)
+    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     /// A stand-in in a folder of its own, that notes how it was called.
     fn stand_in(name: &str, does: &str) -> (PathBuf, PathBuf) {
@@ -134,9 +199,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mallee-ask-{}-{}", std::process::id(), NTH.fetch_add(1, SeqCst)));
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join(name);
-        // (written by a program of its own: one that another test starts meanwhile would hold it open, and it couldn't run)
-        let text = format!("#!/bin/sh\necho \"$*|$TMUX_PANE|$(pwd -P)\" >> \"$0.calls\"\n{does}\n");
-        assert!(Command::new("sh").args(["-c", "printf %s \"$1\" > \"$0\" && chmod +x \"$0\""]).arg(&program).arg(text).status().unwrap().success());
+        script(&program, &format!("#!/bin/sh\necho \"$*|$TMUX_PANE|$(pwd -P)\" >> \"$0.calls\"\n{does}\n")).unwrap();
         (dir, program)
     }
 
@@ -187,9 +250,40 @@ mod tests {
     }
 
     #[test]
+    fn an_agy_that_is_not_signed_in_opens_nothing_and_is_ended() {
+        for does in ["open https://example.com; sleep 20", "xdg-open https://example.com & sleep 20", "$BROWSER https://example.com", "echo 'Please sign in.' >&2; exit 1", "echo 'You are not logged in'"] {
+            let (dir, program) = stand_in("agy", &format!("[ $1 = --version ] && echo 1.6.3 && exit\n{does}"));
+            let begun = Instant::now();
+            let (limits, _) = ask("agy", &program, &dir, WITHIN);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(limits, Err(Failed::SignIn), "{does}");
+            assert!(begun.elapsed() < Duration::from_secs(5), "{does}: ended at once");
+        }
+    }
+
+    #[test]
+    fn grok_is_asked_where_its_print_is_known() {
+        const SAYS: &str = "[ $1 = usage ] && printf 'Plan: Shopper\\nWeekly limit: 7%%\\nNext reset: December 27, 09:30\\n' && exit";
+        for (version, usage, told) in [
+            ("grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]", SAYS, Ok("Weekly limit: 7% · resets December 27, 09:30")),
+            ("grok 2.0.24 (d45bc0d81417, public 2.0.99)", SAYS, Err(Failed::TooOld)),
+            ("2.0.25", SAYS, Err(Failed::TooOld)),
+            ("grok 2.1.0", "[ $1 = usage ] && echo 'Usage limits are managed by your team.' && exit", Err(Failed::Unreadable)),
+            ("grok 2.1.0", "[ $1 = usage ] && exit 1", Err(Failed::NoAnswer)),
+        ] {
+            let (dir, program) = stand_in("grok", &format!("{usage}\necho '{version}'"));
+            let got = ask_grok(&program, &dir, WITHIN);
+            let calls = std::fs::read_to_string(dir.join("grok.calls")).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(got.as_ref().map(|s| s.words.as_str()).map_err(|f| *f), told, "{version}");
+            assert_eq!(calls.lines().count(), if told == Err(Failed::TooOld) { 1 } else { 2 }, "{version}: {calls}");
+        }
+    }
+
+    #[test]
     fn it_has_no_terminal_and_ends_with_all_it_started() {
         let (dir, program) = stand_in("agy", "echo $$ $(ps -o pgid= -p $$) > \"$0.group\"; cut -d' ' -f6 /proc/$$/stat > \"$0.session\"; sleep 20 & echo $! > \"$0.started\"; wait");
-        let got = run(&program, &[], &dir, Instant::now() + Duration::from_millis(500), true);
+        let got = run(&program, &[], &dir, Instant::now() + Duration::from_millis(500), true, None);
         let read = |what: &str| std::fs::read_to_string(dir.join(format!("agy.{what}"))).unwrap();
         let (group, session, started) = (read("group"), read("session"), read("started"));
         std::fs::remove_dir_all(&dir).unwrap();
