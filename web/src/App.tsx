@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Changes } from "./changes/Changes.tsx";
 import { Go, Going } from "./Go.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
+import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
 import { Composer } from "./Composer.tsx";
 import { NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
@@ -75,6 +76,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} />
+            : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
             : <Choose world={world} />}
@@ -214,6 +216,8 @@ export function titleOf({ world, route }: Shown): string {
   const waits = (world.threads ?? []).filter((t) => t.state === "asks");
   const [one] = waits;
   if (one) return `◆ ${waits.length === 1 ? (one.koala ? "koala" : nameOf(one)) : `${waits.length} threads`} ${waits.length === 1 ? "waits" : "wait"} for you · mallee`;
+  if (route.at === "usage") return "Usage · mallee";
+  if (route.at === "inbox") return "Inbox · mallee";
   const thread = threadOf(route);
   const row = thread === undefined ? undefined : find(world.threads, thread);
   const name = row ? (row.koala ? "koala" : nameOf(row)) : (world.open?.thread === thread ? world.open?.state?.title : undefined);

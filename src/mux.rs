@@ -420,7 +420,7 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
     let space = tmux::session(root);
     let (place, name) = (space.clone(), agent.to_string());
     let mut env = vec!["env".to_string(), format!("MALLEE_MUX={}", mux.name())];
-    let mut argv = argv.to_vec();
+    let mut argv = crate::status_line::given(argv.to_vec(), cwd);
     if let (Some(at), Some(socket)) = (codex_at(&argv), mux.socket()) {
         argv.splice(at + 1..at + 1, codex_reaches(&socket));
     }
