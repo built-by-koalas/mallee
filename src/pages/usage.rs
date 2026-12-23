@@ -362,7 +362,7 @@ fn render_limits(
     let mut empty_groups: Vec<(String, Option<String>, Vec<&Agent>)> = Vec::new();
     let mut with_limits: Vec<&Agent> = Vec::new();
     for a in &ordered {
-        if a.limits.is_empty() && a.says.is_none() && narrow && !(a.name == "claude" && page.claude_hint.is_some()) {
+        if a.limits.is_empty() && narrow && !(a.name == "claude" && page.claude_hint.is_some()) {
             let why = a.limits_why.clone().unwrap_or_else(|| "not known yet".into());
             let failed = a.ask_failed.clone();
             if let Some(g) = empty_groups.iter_mut().find(|(gw, gf, _)| *gw == why && *gf == failed) {
@@ -386,69 +386,21 @@ fn render_limits(
     for agent in with_limits {
         if y >= max_y { break; }
         if agent.limits.is_empty() {
-            let mut spans = vec![Span::styled(agent.name.clone(), Style::new().fg(color(&agent.name)).bold())];
-            if let Some(says) = &agent.says {
-                if let Some(plan) = plan_of(agent, "") {
-                    spans.push(Span::styled(format!(" {plan}"), HOME_META));
-                }
-                let head_w: usize = spans.iter().map(Span::width).sum();
-                let mut rest = vec![Span::styled(says.clone(), HOME_TEXT)];
-                if let Some(failed) = &agent.ask_failed {
-                    rest.push(Span::styled(format!("  {failed}"), AMBER));
-                }
-                let rest_w: usize = rest.iter().map(Span::width).sum();
-                let pad = agent_w.saturating_sub(head_w);
-                if head_w + pad + 2 + rest_w <= w as usize {
-                    if pad > 0 { spans.push(Span::raw(" ".repeat(pad))); }
-                    spans.push(Span::raw("  "));
-                    spans.extend(rest);
-                    put(frame, x, y, w, Line::from(spans));
-                    y += 1;
-                } else {
-                    put(frame, x, y, w, Line::from(spans));
-                    y += 1;
-                    if y < max_y {
-                        let mut line = vec![Span::raw("  "), Span::styled(says.clone(), HOME_TEXT)];
-                        if let Some(failed) = &agent.ask_failed {
-                            let one_w: usize = line.iter().map(Span::width).sum::<usize>() + 2 + failed.chars().count();
-                            if one_w <= w as usize {
-                                line.push(Span::styled(format!("  {failed}"), AMBER));
-                                put(frame, x, y, w, Line::from(line));
-                                y += 1;
-                            } else {
-                                put(frame, x, y, w, Line::from(line));
-                                y += 1;
-                                if y < max_y {
-                                    put(frame, x, y, w, Line::styled(cut(&format!("  {failed}"), w as usize), AMBER));
-                                    y += 1;
-                                }
-                            }
-                        } else {
-                            put(frame, x, y, w, Line::from(line));
-                            y += 1;
-                        }
-                    }
-                }
-            } else {
-                let why = agent.limits_why.as_deref().unwrap_or("not known yet");
-                let head_w: usize = spans.iter().map(Span::width).sum();
-                if head_w < agent_w {
-                    spans.push(Span::raw(" ".repeat(agent_w - head_w)));
-                }
-                spans.push(Span::raw("  "));
-                spans.push(Span::styled(why.to_string(), HOME_META));
-                if let Some(failed) = &agent.ask_failed {
-                    spans.push(Span::styled(format!(" · {failed}"), AMBER));
-                }
-                let reserve = if (offer_ask || page.asking) && !drew_ask && matches!(agent.name.as_str(), "agy" | "grok" | "opencode") && (why == "not asked yet" || why.contains("out of date") || page.asking) {
-                    drew_ask = true;
-                    draw_ask_hint(app, frame, x, y, w, page.asking)
-                } else {
-                    0
-                };
-                put(frame, x, y, w.saturating_sub(reserve), Line::from(spans));
-                y += 1;
+            let why = agent.limits_why.as_deref().unwrap_or("not known yet");
+            let mut spans = vec![Span::styled(format!("{:<agent_w$}", agent.name), Style::new().fg(color(&agent.name)).bold())];
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(why.to_string(), HOME_META));
+            if let Some(failed) = &agent.ask_failed {
+                spans.push(Span::styled(format!(" · {failed}"), AMBER));
             }
+            let reserve = if (offer_ask || page.asking) && !drew_ask && matches!(agent.name.as_str(), "agy" | "grok" | "opencode") && (why == "not asked yet" || why.contains("out of date") || page.asking) {
+                drew_ask = true;
+                draw_ask_hint(app, frame, x, y, w, page.asking)
+            } else {
+                0
+            };
+            put(frame, x, y, w.saturating_sub(reserve), Line::from(spans));
+            y += 1;
             if agent.name == "claude" && let Some(hint) = page.claude_hint && y < max_y {
                 put(frame, x, y, w, Line::styled(cut(&format!("{:<agent_w$}  {hint}", ""), w as usize), HOME_META));
                 y += 1;
@@ -1011,11 +963,10 @@ mod tests {
                 plans: vec![],
                 limits: vec![Limit { name: "week".into(), used_percent: Some(23.0), resets_at: Some(NOW + 259_200), reached: false, models: vec![], account: String::new(), from: "agy's own answer", as_of: NOW - 60 }],
                 limits_why: None,
-                says: None,
                 ask_failed: None,
             }
         } else {
-            Agent { name: "agy".into(), plans: vec![], limits: vec![], limits_why: Some("not asked yet".into()), says: None, ask_failed: None }
+            Agent { name: "agy".into(), plans: vec![], limits: vec![], limits_why: Some("not asked yet".into()), ask_failed: None }
         };
         let grok = if asked {
             Agent {
@@ -1023,11 +974,10 @@ mod tests {
                 plans: vec![],
                 limits: vec![Limit { name: "week".into(), used_percent: Some(40.0), resets_at: None, reached: false, models: vec![], account: String::new(), from: "grok's own answer", as_of: NOW - 60 }],
                 limits_why: None,
-                says: None,
                 ask_failed: None,
             }
         } else {
-            Agent { name: "grok".into(), plans: vec![], limits: vec![], limits_why: Some("not asked yet".into()), says: None, ask_failed: None }
+            Agent { name: "grok".into(), plans: vec![], limits: vec![], limits_why: Some("not asked yet".into()), ask_failed: None }
         };
         Answer {
             as_of: NOW,
@@ -1044,7 +994,6 @@ mod tests {
                         Limit { name: "week".into(), used_percent: Some(12.0), resets_at: Some(NOW + 200_000), reached: false, models: vec![], account: "work".into(), from: "claude's session files", as_of: NOW },
                     ],
                     limits_why: None,
-                    says: None,
                     ask_failed: None,
                 },
                 Agent {
@@ -1052,13 +1001,12 @@ mod tests {
                     plans: vec![Plan { account: String::new(), name: "plus".into() }],
                     limits: vec![codex_limit],
                     limits_why: None,
-                    says: None,
                     ask_failed: None,
                 },
                 agy,
                 grok,
-                Agent { name: "opencode".into(), plans: vec![], limits: vec![], limits_why: Some("doesn't say".into()), says: None, ask_failed: None },
-                Agent { name: "pi".into(), plans: vec![], limits: vec![], limits_why: Some("doesn't say".into()), says: None, ask_failed: None },
+                Agent { name: "opencode".into(), plans: vec![], limits: vec![], limits_why: Some("doesn't say".into()), ask_failed: None },
+                Agent { name: "pi".into(), plans: vec![], limits: vec![], limits_why: Some("doesn't say".into()), ask_failed: None },
             ],
             at_api_rates: Some(217.44),
             no_price_for: vec!["glm-6".into()],
@@ -1193,24 +1141,6 @@ mod tests {
             no_model.by = vec![By::Model];
             let s = draw_text(&mut no_model, 120, 30);
             assert!(s.contains(usage::NO_MODEL) && s.contains("no price known"));
-
-            let says = "grok says: Weekly limit: 7% · resets December 27, 09:30 · as of 12:04";
-            let mut grok_says = sample_answer(30, None, false, false, false);
-            grok_says.agents.retain(|a| a.name != "grok");
-            grok_says.agents.push(Agent {
-                name: "grok".into(),
-                plans: vec![Plan { account: String::new(), name: "Shopper".into() }],
-                limits: vec![],
-                limits_why: None,
-                says: Some(says.into()),
-                ask_failed: Some("asked 12:10: didn't answer".into()),
-            });
-            for (w, h) in [(120, 30), (80, 24)] {
-                let s = draw_text(&mut blank_page(grok_says.clone()), w, h);
-                let grok_line = s.lines().find(|l| l.starts_with("grok")).unwrap();
-                assert!(s.contains(says) && s.contains("asked 12:10: didn't answer"), "{w}x{h}: {s}");
-                assert!(!grok_line.contains('█') && !grok_line.contains('░') && !s.contains("used") && !s.contains("left"));
-            }
         });
     }
 
