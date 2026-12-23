@@ -153,7 +153,7 @@ export function Composer({ open, box, desk, ask, up, name, failed, switcher }: {
           ))}
         </ul>
       )}
-      {two && <Two key={two.cut.id} {...two} agents={switcher?.agents ?? []} />}
+      {two && <Two key={two.cut.id} {...two} agents={switcher?.agents ?? []} stopping={box.stops === true} />}
       {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={switcher?.above ? switcher.onBack : stands.onBack} />}
       <div class="box">
         {switcher && switches && <Panel {...closing(switcher, () => setSwitches(false))} />}

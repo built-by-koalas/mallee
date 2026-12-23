@@ -265,7 +265,7 @@ class Host {
   private takes = 0;
   /** The line is lost, for what waits. */
   private cut = false;
-  /** `switching`: one waits (till), and one failed (paths). `cutOff`: two agents have a thread (paths) */
+  /** `switching`: one waits (till), and one failed (paths). `cutOff`: two agents have a thread (paths), or one of them was told nothing yet (watering) */
   private switches = new Map<string, NonNullable<OpenState["switch"]>>([
     ["till", { id: "s1", to: { agent: "claude", model: "sonnet", effort: "high" }, at: "waits" }],
     ["paths", { id: "s2", to: { agent: "claude", model: "haiku", effort: "high" }, at: "failed", error: "claude didn’t take the new model. It goes on with opus." }],
@@ -405,6 +405,10 @@ class Host {
       ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
       ...(this.kind === "switching" && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread }, ...(this.switches.has(r.thread) && { switch: this.switches.get(r.thread)! }) }),
       ...(this.kind === "cutOff" && r.thread === "paths" && { target: { pane: "%1", pid: 7, agent: "agy", conv: r.thread }, ...(this.two && { cut: this.two }) }),
+      ...(this.kind === "cutOff" && r.thread === "watering" && { target: { pane: "%3", pid: 11, agent: "agy", conv: r.thread }, cut: { id: "s4", sides: [
+        { pane: "%3", pid: 11, agent: "agy", model: "carbon", effort: "high", works: false },
+        { pane: "%4", pid: 12, agent: "grok", model: "grok-4.7", effort: "high", works: false, untold: true as const },
+      ] } }),
       ...(asked && { asks: asked }),
       ...(card?.where !== undefined && card.asks.request !== undefined && { answered: { request: card.asks.request, where: card.where } }),
       ...(this.kind !== "cards" && r.state === "asks" && {

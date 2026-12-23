@@ -11,7 +11,7 @@ interface Pressed { id: string; pane?: string; sent?: true; error?: string }
 const UNKNOWN = "Nobody knows whether that arrived. If this still stands here, press again.";
 
 /** How a switch stands by what mallee says, whoever chose it, with the ways out: put away, or one of two agents kept. */
-export function useStands(open: Open, ask: Link["ask"], desk: Desk): { above?: Above; onBack?: () => void; two?: Omit<TwoProps, "agents"> } {
+export function useStands(open: Open, ask: Link["ask"], desk: Desk): { above?: Above; onBack?: () => void; two?: Omit<TwoProps, "agents" | "stopping"> } {
   const [last, setPressed] = useState<Pressed>();
   const { thread, state } = open;
   const { cut, switch: it, target } = state ?? {};
