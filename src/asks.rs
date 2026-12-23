@@ -727,9 +727,11 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
             if keys == ["Enter"] && waits {
                 // (drawn anew since, the same box can't be told from the next one in the same words: that is what is said below)
                 let anew = prompt.check(redraw).is_err();
-                for _ in 0..20 {
+                // (gone only where a second look says so as well: an agent clears its screen before it draws the same box again)
+                let sent = std::time::Instant::now();
+                while sent.elapsed() < Duration::from_secs(2) {
                     std::thread::sleep(Duration::from_millis(100));
-                    if current().is_err() || hooked && permission(pane) != hook { return Ok(()); }
+                    if hooked && permission(pane) != hook || look(pane, agent, &a).is_none() { return Ok(()); }
                 }
                 // seen to be marked by the number, that was read and answered nothing: its Enter may still go
                 if picks && !marked && !anew && all_read(pane) && current().is_ok_and(|q| q.selected == n) {
@@ -980,6 +982,20 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     assert!(said[0].as_ref().is_err_and(|e| e.contains("still asks this")) && said[0] == said[1], "{said:?}");
     agent.typed("111112");
     the_look_after_an_answer_keeps_nobody_waiting(dir, asked);
+    a_box_drawn_again_after_a_blank_screen_still_asks(dir, asked);
+}
+
+/// The number goes, and half a second later its box is gone for a moment, and drawn again: that is no answer taken.
+#[cfg(test)]
+fn a_box_drawn_again_after_a_blank_screen_still_asks(dir: &std::path::Path, asked: &str) {
+    // (a frame each tenth of a second, from the third one on)
+    let frames: Vec<&str> = (0..60).map(|i| if (8..10).contains(&i) { "" } else { asked }).collect();
+    let agent = Late::new(dir, "codex", json!({"asked": [asked], "blinks": frames}));
+    agent.put("reads", "");
+    agent.put("then", "blinks");
+    let said = agent.answer(&agent.asks(), 1);
+    assert!(said.as_ref().is_err_and(|e| e.contains("still asks this")), "{said:?}");
+    agent.typed("1");
 }
 
 /// The pane's lock is free as soon as an answer is out, and `tried` alone holds its question while it is looked for.
