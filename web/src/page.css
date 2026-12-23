@@ -168,7 +168,6 @@ th { font-weight: 600; }
 .wait, .asked .by.wait { color: var(--wait); }
 .asked li { color: var(--t2); }
 .asked .picked { color: var(--t1); }
-.tick { color: var(--tint-t); }
 .now { display: flex; align-items: center; gap: 8px; margin-top: 20px; color: var(--t2); font-size: 14px; }
 .now.wait { display: block; color: var(--wait); }
 .now.wait span { color: var(--t3); }
