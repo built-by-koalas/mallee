@@ -49,6 +49,31 @@ const rules = {
     for (const row of all.slice(0, 4)) assert.match(row.at(-1), /^resets ((Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?\d\d:\d\d$/);
     assert.equal(await p.locator("progress").count(), 4, "no bar where nothing is known");
   },
+  async "it stands in the list with no threads at all, g u opens it, and the list of keys says so"() {
+    const p = await open("empty", { path: "/" });
+    const link = p.locator(".side").getByRole("link", { name: "Usage" });
+    await link.waitFor();
+    assert.equal(await p.locator(".side").getByRole("link", { name: "Inbox" }).count(), 0, "there is nothing in it");
+    await link.click();
+    await p.waitForURL(/\/usage(\?|$)/);
+    await p.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+    for (const kind of ["empty", "usage"]) {
+      const p = await open(kind, { path: "/" });
+      await p.locator(".side").getByRole("link", { name: "Usage" }).waitFor();
+      await p.keyboard.press("?");
+      await p.getByRole("dialog", { name: "Keys" }).getByText("the usage page").waitFor();
+      await p.keyboard.press("Escape");
+      await p.getByRole("dialog", { name: "Keys" }).waitFor({ state: "hidden" });
+      await p.keyboard.press("u");
+      await p.waitForTimeout(200);
+      assert.doesNotMatch(p.url(), /\/usage/, "u alone goes nowhere");
+      await p.keyboard.press("g");
+      await p.keyboard.press("u");
+      await p.waitForURL(/\/usage(\?|$)/);
+      await p.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+      assert.equal(await calls(p, "usage_ask"), 0, "nobody is asked by it");
+    }
+  },
   async "nobody is asked for limits until Ask all is pressed: not by opening, waiting, choosing, keys, coming back or a lost line"() {
     const p = await open();
     await p.waitForTimeout(2500);

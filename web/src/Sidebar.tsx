@@ -16,6 +16,7 @@ const SOME = 50;
 export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
   const { threads, open, host, now, route } = props;
   const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
+  const some = threads !== undefined && threads.length > 0;
   const all = threads && list(threads, now, props.projects);
   const [first, ...later] = all ? parts(all, props.came) : [];
   const older = all && olderOn(props.machines, host);
@@ -29,16 +30,17 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
       </div>
       <div class="list">
         {!all && <Rows count={8} label="Reading your threads" />}
-        {all && threads && threads.length > 0 && (
+        {all && (
           <div class="part">
-            <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
+            {some && <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
-            </Go>
+            </Go>}
+            {/* (limits and what was used are there without a thread too) */}
             <Go class="row" to={{ at: "usage" }} current={route.at === "usage" && "page"}>
               <Icon of="usage" /><span class="name">Usage</span>
             </Go>
-            <FindRow />
+            {some && <FindRow />}
             {first && koalas(first.koalas)}
           </div>
         )}

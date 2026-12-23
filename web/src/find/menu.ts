@@ -32,7 +32,7 @@ export function nextWaits(rows: readonly Row[], open: string | undefined): strin
   return next?.thread === open ? undefined : next?.thread;
 }
 
-export type Goes = "find" | "keys" | "menu" | "inbox" | "changes" | "waits";
+export type Goes = "find" | "keys" | "menu" | "inbox" | "usage" | "changes" | "waits";
 export interface Pressed {
   key: string; ctrl: boolean; meta: boolean; alt: boolean;
   /** held down, or a part of a word that is put together from several keys */
@@ -40,7 +40,7 @@ export interface Pressed {
   /** the keyboard is where words are written */
   writes: boolean;
 }
-const AFTER_G: Record<string, Goes> = { i: "inbox", r: "changes", n: "waits" };
+const AFTER_G: Record<string, Goes> = { i: "inbox", u: "usage", r: "changes", n: "waits" };
 
 /** `after`: whether a "g" was pressed just before. `mac`: the computer the browser is on; there Ctrl+K is the field's own. `letters`: off
  *  for somebody who speaks to the computer, for words would set them off. */

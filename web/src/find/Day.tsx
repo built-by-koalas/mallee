@@ -77,7 +77,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
     e.preventDefault();
     const row = rows?.find((r) => r.thread === open);
     if (goes === "find" || goes === "keys") setOver(goes);
-    else if (goes === "inbox") go({ at: "inbox" });
+    else if (goes === "inbox" || goes === "usage") go({ at: goes });
     else if (goes === "waits") {
       const next = nextWaits(rows ?? [], open);
       if (next !== undefined) go({ at: "thread", thread: next });
@@ -149,7 +149,7 @@ export function Day({ ask, rows, host, open, switches, up, go, children }: { ask
   );
 }
 
-/** Under Inbox, in the list. */
+/** Under Usage, in the list. */
 export function FindRow() {
   const here = useContext(Here);
   return here ? <button type="button" class="row" aria-haspopup="dialog" onClick={here.find}><Icon of="find" /><span class="name">Find</span><kbd class="count">{here.mac ? "⌘K" : "Ctrl K"}</kbd></button> : null;
