@@ -231,18 +231,4 @@ mod tests {
         assert!(Look::at(&t, &[mallees("%1", 1)]).end().is_ok_and(|p| p.id == "%1"));
         assert!(Look::at(&t, &[mallees("%1", 1), mallees("%2", 2)]).end().unwrap_err().contains("which one stays"));
     }
-
-    #[test]
-    fn one_that_the_person_just_ended_did_not_fail() {
-        let gone = mux::Pane { alive: Some(false), ..pane("%99999993", 99_999_993, "c1", "") };
-        assert_eq!(sub::state(&gone), sub::State::Failed);
-        mux::person_ends(&gone);
-        assert_eq!(sub::state(&gone), sub::State::Idle);
-        // another process there, and one much later in the same shell
-        assert_eq!(sub::state(&mux::Pane { pid: 99_999_994, ..gone.clone() }), sub::State::Failed);
-        let file = crate::config_file("locks").join(format!("ended-by-person-{}", crate::hex(gone.id.as_bytes())));
-        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(61)).unwrap();
-        assert_eq!(sub::state(&gone), sub::State::Failed);
-        std::fs::remove_file(file).unwrap();
-    }
 }

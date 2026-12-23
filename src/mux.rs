@@ -3182,6 +3182,23 @@ while True:
 
     /// In a shell of the person's the agent ends alone: what runs beside it goes on, and nothing is typed there any more.
     #[test]
+    fn one_that_the_person_just_ended_did_not_fail() {
+        // (in a home of its own: it writes)
+        apart("one_that_the_person_just_ended_did_not_fail", || {
+            let gone = Pane { id: "%99999993".into(), pid: 99_999_993, agent: "claude".into(), alive: Some(false), ..Default::default() };
+            assert_eq!(crate::sub::state(&gone), crate::sub::State::Failed);
+            person_ends(&gone);
+            assert_eq!(crate::sub::state(&gone), crate::sub::State::Idle);
+            // another process there, and one much later in the same shell
+            assert_eq!(crate::sub::state(&Pane { pid: 99_999_994, ..gone.clone() }), crate::sub::State::Failed);
+            let file = crate::config_file("locks").join(format!("ended-by-person-{}", crate::hex(gone.id.as_bytes())));
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(61)).unwrap();
+            assert_eq!(crate::sub::state(&gone), crate::sub::State::Failed);
+            std::fs::remove_file(file).unwrap();
+        });
+    }
+
+    #[test]
     fn an_agent_of_a_persons_own_shell_ends_alone() {
         apart("an_agent_of_a_persons_own_shell_ends_alone", || {
             let here = std::env::var("HOME").unwrap();
