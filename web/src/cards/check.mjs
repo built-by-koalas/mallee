@@ -815,9 +815,12 @@ Object.assign(rules, {
     await lost.getByText("Nobody knows whether that was done.").waitFor();
     assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
     const before = (await pressed(lost)).length;
-    await lost.getByRole("button", { name: "Look again" }).dblclick();
-    await lost.getByRole("button", { name: "Start the plan" }).waitFor();
-    assert.ok(await lost.evaluate(() => document.activeElement.closest(".q") !== null), "the keyboard is at the plan");
+    await lost.getByRole("button", { name: "Look again" }).focus();
+    await lost.keyboard.press("Enter");
+    // (a second press, meant for the first button, starts nothing)
+    await lost.getByRole("button", { name: "Start the plan" }).evaluate((b) => b.click());
+    assert.equal(await lost.evaluate(() => document.activeElement.id), "plan-rests", "the keyboard is at the plan");
+    await lost.waitForTimeout(400);
     assert.equal((await pressed(lost)).length, before, "nothing goes by itself");
   },
   async "a long plan at rest starts only once all of it was in view"() {
@@ -906,6 +909,7 @@ Object.assign(rules, {
     assert.ok(await p.evaluate(() => document.querySelector(".in-op").contains(document.activeElement)), "the keyboard goes on there");
     assert.deepEqual(opens, [{ thread: "ask-many", glance: true }]);
     // Its thread is opened as one, and Back is the inbox
+    await p.waitForTimeout(STILL);
     await p.locator(".in-op").getByRole("link", { name: "Open the thread" }).click();
     await p.waitForURL(/\/t\/ask-many/);
     await p.locator(".log .q").waitFor();
@@ -974,6 +978,8 @@ Object.assign(rules, {
     await p.locator(".in-op .q").waitFor();
     await p.waitForTimeout(STILL);
     await option(p, "Both").click();
+    await send(p).scrollIntoViewIfNeeded();
+    await p.waitForTimeout(STILL);
     await send(p).click();
     await p.locator(".q-noted", { hasText: "The question changed or closed. Nothing was sent." }).waitFor();
     assert.equal(await p.locator(".in-done").count(), 0);
