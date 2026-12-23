@@ -606,7 +606,7 @@ while True:
         if now.startswith("/edit ") and agent == "codex":   # an earlier message said anew: the same thread in a new file, and the old one is closed
             log, now = log.with_name(f"rollout-2026-12-23T00-00-01-{cid}_{cid}1.jsonl"), now[6:]
         shown = [*(row for row in shown if "Welcome" not in row), {"claude": "❯ ", "codex": "› ", "agy": "> ", "grok": "  ❯ ", "pi": " ", "opencode": "  ┃  "}[agent] + now]
-        says("user", now)
+        says("user", now.replace("\r", "\n"))   # (a paste comes with carriage returns; claude's own file has line breaks)
         tell(session=cid, state="busy")
         asking = "ask" in now and agent in QUESTION
         if asking:
