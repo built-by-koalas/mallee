@@ -72,6 +72,26 @@ async function working() {
 }
 
 const rules = {
+  async "from 1200 wide the changes stand beside the thread, a file's name there leads to its changes, and the list folds away under 1500"() {
+    for (const width of [1280, 1600]) {
+      const p = await browser.newPage({ viewport: { width, height: 860 } });
+      p.setDefaultTimeout(6000);
+      await p.goto(`${AT}/t/till?sample=changes`);
+      await p.locator(".main .nums").first().click();
+      await p.locator(".beside .beside-talk textarea").waitFor();
+      await p.locator(".beside-files .ch-card").first().waitFor();
+      assert.equal(await p.locator(".ch-files").isVisible(), width >= 1500, `${width}`);
+      await p.locator(".beside-talk .mc-leads", { hasText: "src/till.ts" }).first().click();
+      assert.equal(await p.evaluate(() => document.activeElement.textContent), "src/till.ts");
+      if (width < 1500) {
+        await p.locator(".ch-fold").click();
+        assert.equal(await p.locator(".ch-files").isVisible(), true);
+      }
+      await p.getByRole("link", { name: /Close/ }).click();
+      await p.locator(".beside").waitFor({ state: "detached" });
+      await p.close();
+    }
+  },
   async "stop all asks first, names who works, stops them, and lifting frees them again; at 390 the question's buttons are high enough"() {
     for (const width of [1280, 390]) {
       const p = await browser.newPage({ viewport: { width, height: 844 } });
@@ -97,7 +117,7 @@ const rules = {
     }
   },
   async "while the changes are open no row of the files moves: a new one comes below, one that is gone stays, and opened again all are in their places"() {
-    for (const width of [1200, 800, 420]) {
+    for (const width of [1199, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changes`);
       await p.locator(".ch-file-btn").first().waitFor();
@@ -126,7 +146,7 @@ const rules = {
     await p.locator(".ch-card").first().waitFor();
     p = await open("/t/labels?sample=shop");
     assert.equal(await p.locator(".nums").count(), 0);
-    p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    p = await browser.newPage({ viewport: { width: 1199, height: 860 } });
     await p.goto(`${AT}/t/till/changes?sample=shop`);
     await p.getByRole("button", { name: "till.ts src +3 −1", exact: true }).waitFor();
   },
@@ -158,7 +178,7 @@ const rules = {
     await p.close();
   },
   async "when a finding arrives on refresh nothing above moves, at 1200, 800 and 420"() {
-    for (const width of [1200, 800, 420]) {
+    for (const width of [1199, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changesFindingsRefresh`);
       const card = p.locator(".ch-card").first();
@@ -206,7 +226,7 @@ const rules = {
     await p.close();
   },
   async "with every file put back the head says so, over the rows that stay"() {
-    const p = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    const p = await browser.newPage({ viewport: { width: 1199, height: 700 } });
     await p.goto(`${AT}/t/till/changes?sample=changesBack`);
     const head = p.locator(".ch-files-head");
     await head.filter({ hasText: /^\d files? · / }).waitFor();
@@ -249,7 +269,7 @@ const rules = {
     assert.ok((await p.locator(".ch-empty-act a").boundingBox()).height >= 44);
   },
   async "the file being read stays where it is as the one above it grows and others come"() {
-    for (const width of [1200, 800, 420]) {
+    for (const width of [1199, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changes`);
       await p.locator(".ch-card").first().waitFor();
@@ -293,7 +313,7 @@ const rules = {
     }
   },
   async "nothing that can be pressed moves as the changes come"() {
-    for (const width of [1280, 420]) for (const at of ["till", "shed"]) {
+    for (const width of [1199, 420]) for (const at of ["till", "shed"]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });
       await p.addInitScript(() => {
         window.moved = [];
@@ -528,7 +548,7 @@ const rules = {
   },
   async "a new thread begins at a quick Enter, and no project that isn't there is taken for another"() {
     let p = await open("/new/shop?sample=shop");
-    await p.getByLabel("Agent").waitFor();
+    await p.getByLabel("Agent", { exact: true }).waitFor();
     await box(p).fill("Paint the door");
     await p.keyboard.press("Enter");
     await p.waitForURL(/\/t\/new/);
@@ -542,7 +562,7 @@ const rules = {
   },
   async "a start nobody knows of stays in its own project"() {
     const p = await open("/new/garden?sample=lostStart");
-    await p.getByLabel("Agent").waitFor();
+    await p.getByLabel("Agent", { exact: true }).waitFor();
     await box(p).fill("Weed it");
     await p.keyboard.press("Enter");
     await p.getByText(/Nobody knows yet/).waitFor();
