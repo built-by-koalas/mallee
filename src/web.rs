@@ -336,6 +336,8 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
     Some(match method {
         "open" | "read" | "review" | "plan" => json!({"thread": p["thread"]}),
         "home" | "places" => json!({}),
+        "commands" => json!({"thread": p["thread"], "agent": p["agent"]}),
+        "names" => json!({"thread": p["thread"], "typed": p["typed"]}),
         "say" => {
             let mut say = json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true});
             // (for a thread at rest: the model its agent is started with, and what the window showed as it was chosen)
@@ -1571,6 +1573,8 @@ mod tests {
         let to = json!({"agent": "claude", "model": "opus", "effort": "high"});
         assert_eq!(passed("switch", &json!({"to": {"agent": "claude", "model": "opus", "effort": "high", "argv": ["-x"]}, "mode": "auto"})).unwrap(),
             json!({"thread": null, "target": null, "from": {"agent": null, "model": null, "effort": null}, "to": to, "ends_programs": false}));
+        assert_eq!(passed("names", &json!({"thread": "claude:c1", "typed": "car", "folder": "/"})).unwrap(), json!({"thread": "claude:c1", "typed": "car"}));
+        assert_eq!(passed("commands", &json!({"thread": "claude:c1", "agent": "pi", "folder": "/"})).unwrap(), json!({"thread": "claude:c1", "agent": "pi"}));
         assert_eq!(passed("take_back", &json!({"id": "s1", "at": 1})).unwrap(), json!({"thread": null, "target": null, "id": "s1"}));
         assert_eq!(passed("fork", &json!({"text": "Go", "from": to, "mode": "auto", "folder": "/x", "never_asks": 1})).unwrap(),
             json!({"thread": null, "target": null, "text": "Go", "from": to, "to": null, "never_asks": false}));

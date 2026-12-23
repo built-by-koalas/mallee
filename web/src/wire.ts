@@ -449,6 +449,12 @@ export interface Calls {
   stop: { params: Record<string, never>; result: true };
   /** 4. The plan the open thread's agent gave last, whole */
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
+  /** What a `/` can go on with. `text` goes into the box and nothing is sent; without it, it needs the agent's own screen.
+   *  No `commands`: this agent can't be asked for them. `agent`: the one chosen in the box, else the thread's */
+  commands: { params: { thread: ThreadId; agent?: AgentName }; result: { agent: AgentName; commands?: { name: string; about: string; kind: "own" | "skill"; text?: string }[] } };
+  /** What an `@` can go on with: names of files in the thread's folder. `text` goes in place of the `@` and of `typed`, which is all
+   *  after it. One asked while another is on its way: that one is refused as `changed` */
+  names: { params: { thread: ThreadId; typed: string }; result: { names: { path: string; text: string; folder?: true; changed?: true }[] } };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
   /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */

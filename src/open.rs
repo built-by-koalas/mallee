@@ -261,6 +261,7 @@ pub(crate) struct Phone {
     /// `places` not answered yet, each until when it waits
     pub places: Vec<(Value, Instant)>,
     pub work: crate::start::Work,
+    names: Arc<crate::names::Names>,
     /// the threads begun from here: in the list soon, if they aren't yet
     begun: Vec<String>,
     /// it was told that a switch left the open thread two agents
@@ -429,6 +430,7 @@ impl Home {
             "fork" if self.web => self.may_fork(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
+            "commands" | "names" if self.web => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
     }
@@ -606,6 +608,7 @@ impl Home {
         if let Some(far) = &self.phone.far {
             if far.thread != thread && far.asked != thread { return Some(Err(Refusal::Gone)); }
             let machine = far.machine.clone();
+            if matches!(method, "commands" | "names") { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
             if !far.ready { return Some(Err(Refusal::Busy(format!("{machine} is not connected. Nothing was sent.")))); }
             return self.pass(&machine, method, p.clone(), id).err().map(Err);
         }
@@ -613,6 +616,22 @@ impl Home {
         if method == "plan" { return Some(plan(s)); }
         if matches!(method, "review" | "fix") && let Some(machine) = o.elsewhere() {
             return Some(Err(Refusal::Unsupported(format!("Its changes are on {machine}. Open the thread there."))));
+        }
+        if matches!(method, "commands" | "names") {
+            if let Some(machine) = o.elsewhere() { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
+            let agent = p["agent"].as_str().unwrap_or(&s.agent).to_owned();
+            if method == "commands" && !mux::AGENTS.contains(&&*agent) { return Some(Err(Refusal::Unsupported("Mallee doesn't know that agent.".into()))); }
+            let (commands, typed) = (method == "commands", p["typed"].as_str().unwrap_or("").to_owned());
+            let (folder, names, tx, id) = (o.folder().to_owned(), self.phone.names.clone(), s.tx.clone(), id.clone());
+            // (a disk can be slow, and git: as with `agents`, nobody waits for it)
+            std::thread::spawn(move || {
+                let told = if commands { Ok(crate::serve::commands(&agent, Path::new(&folder))) } else { names.told(&folder, &typed) };
+                let _ = tx.send(Msg::Home(News::Answered(match told {
+                    Ok(told) => json!({"id": id, "result": told}),
+                    Err(no) => no.reply(id),
+                })));
+            });
+            return None;
         }
         if method == "agents" {
             if let Some(machine) = o.elsewhere() {
@@ -1449,8 +1468,22 @@ mod tests {
         home.links = vec![Link::new("box".into())];
         ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
         assert_eq!(ask(&mut home, &mut s, 2, "agents", json!({"thread": "claude:b"}))[0]["code"], "gone");
+        // the page's `/` and `@`: of the thread that is open, and a phone hasn't them
+        assert!(ask(&mut home, &mut s, 9, "commands", json!({"thread": "claude:a"}))[0]["error"].is_string());
+        home.web = true;
+        std::fs::write(dir.path().join("cart.ts"), "").unwrap();
+        for (method, p, told) in [("commands", json!({"agent": "grok"}), json!({"agent": "grok"})), ("names", json!({"typed": "ca"}), json!({"names": [{"path": "cart.ts", "text": "@cart.ts "}]}))] {
+            let with = |thread: &str| { let mut p = p.clone(); p["thread"] = json!(thread); p };
+            assert_eq!(ask(&mut home, &mut s, 9, method, with("claude:b"))[0]["code"], "gone");
+            assert!(ask(&mut home, &mut s, 9, method, with("claude:a")).is_empty());
+            let line = loop { if let Msg::Home(News::Answered(line)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() { break line; } };
+            assert_eq!(line, json!({"id": 9, "result": told}));
+        }
+        assert_eq!(ask(&mut home, &mut s, 9, "commands", json!({"thread": "claude:a", "agent": "sh"}))[0]["code"], "unsupported");
         // run on another machine from a pane here: what is installed here says nothing of it
         home.sample_elsewhere(&mut s);
+        for method in ["commands", "names"] { assert_eq!(ask(&mut home, &mut s, 9, method, json!({"thread": "claude:a"}))[0]["code"], "unsupported"); }
+        home.web = false;
         let refused = ask(&mut home, &mut s, 3, "agents", json!({"thread": "claude:a"}));
         assert!(refused[0]["code"] == "unsupported" && refused[0]["error"].as_str().unwrap().contains("box"), "{refused:?}");
 

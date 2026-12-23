@@ -87,6 +87,43 @@ pub fn checkout_files(root: &std::path::Path) -> Result<Vec<String>, String> {
     Ok(tagged.iter().filter_map(|p| p.get(2..)).filter(|p| !deleted.contains(p)).map(String::from).collect())
 }
 
+/// Which of the files under this folder aren't as they were committed, or are new. None, where git can't say.
+pub fn checkout_changed(root: &std::path::Path) -> std::collections::HashSet<String> {
+    [&["diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--ignore-submodules", "HEAD"][..], &["ls-files", "-z", "--others", "--exclude-standard"]].iter()
+        .filter_map(|args| git(root, args)).flat_map(|names| String::from_utf8_lossy(&names).split_terminator('\0').map(String::from).collect::<Vec<_>>()).collect()
+}
+
+/// The files under a folder that is not in git, for @: hidden entries and
+/// common generated trees left out, breadth-first so the cap keeps shallow files.
+// ponytail: stops at 20000 files, so mallee opened in ~ does not walk the whole disk
+pub fn files_under(root: &std::path::Path) -> Vec<String> {
+    let (mut found, mut dirs) = (Vec::new(), std::collections::VecDeque::from([root.to_path_buf()]));
+    while let Some(dir) = dirs.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if !matches!(name.as_ref(), "node_modules" | "target" | "__pycache__") {
+                        dirs.push_back(path);
+                    }
+                }
+                Ok(t) if t.is_file() => found.extend(path.strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned())),
+                _ => {}
+            }
+            if found.len() >= 20000 {
+                return found;
+            }
+        }
+    }
+    found
+}
+
 fn listed(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>, String> {
     let mut flags = vec!["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard"];
     flags.extend_from_slice(args);
