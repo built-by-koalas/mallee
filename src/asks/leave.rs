@@ -254,6 +254,46 @@ pub(crate) fn tall_edit(agent: &str, a: &Asks) -> bool {
     agent == "claude" && a.drawn.is_empty() && mallee_driver::asks::approval(agent, a) && edits(a).is_some()
 }
 
+/// A conversation, and claude's calls in it, its helpers' too, that have no result yet.
+pub(super) type Open = (String, Vec<crate::readers::claude::Call>);
+
+/// None where not all of them are known.
+pub(super) fn open(pane: &str, agent: &str) -> Option<Open> {
+    use crate::mux::tagged;
+    if agent != "claude" || !mallee_mux::at::At::now().is_here() || !tagged(pane, "machine").is_empty() || !tagged(pane, "stream").is_empty() { return None; }
+    let session = super::conversation(pane, agent);
+    crate::readers::claude::open_calls(&session).map(|calls| (session, calls))
+}
+
+/// The calls one of which was answered, for the pane's mark: all that were open before the last look at it or right before
+/// the key, for of two helpers that ask in the same words nobody knows which one's box it was. None that began since: that is
+/// the next question's. Only where one is seen to be what the box asks about: else that one may not be written down yet.
+pub(super) fn answered(a: &Asks, looked: Option<Open>, goes: Option<Open>) -> Option<String> {
+    let ((session, mut calls), (now, more)) = (looked?, goes?);
+    if session != now { return None; }
+    calls.extend(more);
+    // (a helper's own call is open as long as it works, and asks nothing)
+    calls.retain(|c| !matches!(c.name.as_str(), "Task" | "Agent"));
+    let shown = squeezed(&format!("{} {}", a.text, a.drawn));
+    let says = |said: &serde_json::Value| said.as_str().map(squeezed).is_some_and(|s| !s.is_empty() && shown.contains(&s));
+    let file = edits(a);
+    let about = |c: &crate::readers::claude::Call| says(&c.input["command"]) || says(&c.input["url"])
+        || c.input["questions"].as_array().into_iter().flatten().any(|q| says(&q["question"]))
+        || file.as_ref().zip(c.input["file_path"].as_str()).is_some_and(|(shown, path)| squeezed(path).ends_with(shown.as_str()));
+    if !calls.iter().any(about) { return None; }
+    let mut ids: Vec<_> = calls.into_iter().map(|c| c.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    (plain(&session) && ids.iter().all(|id| plain(id))).then(|| format!("{session}:{}", ids.join(",")))
+}
+
+/// Whether each call that mark names has its result: then the question it was made at is over, whatever stands there now.
+pub(super) fn over(mark: &str) -> bool {
+    let Some((session, ids)) = mark.split(' ').nth(4).and_then(|calls| calls.split_once(':')) else { return false };
+    crate::readers::claude::open_calls(session).is_some_and(|open| open.iter().all(|c| ids.split(',').all(|id| id != c.id)))
+}
+
 /// The whole change such a box asks leave for, as claude's call gives it, with an `id` made of all of that. Only where one
 /// open call alone fits all the box shows, in its own transcript and its helpers'. Whatever isn't sure is None.
 /// The transcripts are read first and the box after them: what this says is so once both are.
