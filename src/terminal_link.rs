@@ -42,6 +42,89 @@ pub fn foreground(pid: u32) -> Option<u32> {
     std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok().filter(|&id| id > 1)
 }
 
+/// A process as `ps` tells it, with when it began: its number is another's later.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Process { pid: u32, parent: u32, group: u32, front: u32, began: String, runs: String }
+
+impl Process {
+    fn read(line: &str) -> Option<Self> {
+        let mut w = line.split_whitespace();
+        let mut n = || w.next()?.parse::<i64>().ok().map(|n| n.max(0) as u32);
+        let (pid, parent, group, front) = (n()?, n()?, n()?, n()?);
+        // (ended, and nobody asked how: it runs no more)
+        if w.next()?.starts_with('Z') { return None; }
+        let began = w.by_ref().take(5).collect::<Vec<_>>().join(" ");
+        Some(Self { pid, parent, group, front, began, runs: w.collect::<Vec<_>>().join(" ") })
+    }
+
+    fn is(&self, agent: &str) -> bool {
+        let name = |word: &str| word.rsplit('/').next().unwrap_or("").trim_end_matches(".js").to_owned();
+        let mut words = self.runs.split(' ');
+        let first = name(words.next().unwrap_or(""));
+        // (claude can go by its version)
+        first == agent || agent == "claude" && first.starts_with(|c: char| c.is_ascii_digit())
+            || matches!(first.as_str(), "node" | "bun" | "deno") && words.find(|w| !w.starts_with('-')).is_some_and(|w| name(w) == agent)
+    }
+}
+
+fn processes() -> Option<Vec<Process>> {
+    let columns = ["pid=", "ppid=", "pgid=", "tpgid=", "stat=", "lstart=", "args="];
+    let out = std::process::Command::new("ps").env("LC_ALL", "C").args(["-A", "-ww"]).args(columns.iter().flat_map(|c| ["-o", c])).output().ok()?;
+    let all: Vec<_> = String::from_utf8_lossy(&out.stdout).lines().filter_map(Process::read).collect();
+    (out.status.success() && !all.is_empty()).then_some(all)
+}
+
+/// The agent that was taken in as the job `taken` of the shell `shell`, and after it all it started; none, it has ended.
+/// None: it can't be told for sure. Never by what is in front now alone, and never the job as a whole: a script of the
+/// person's that started it is in that too.
+fn its(all: &[Process], shell: u32, agent: &str, taken: Option<u32>) -> Option<Vec<Process>> {
+    let root = all.iter().find(|p| p.pid == shell)?;
+    // (without a shell the pane's own process is the agent)
+    let taken = taken.or_else(|| root.is(agent).then_some(root.group))?;
+    let job: Vec<_> = all.iter().filter(|p| p.group == taken).collect();
+    if job.is_empty() { return Some(vec![]); }
+    let agents: Vec<_> = job.iter().copied().filter(|p| p.is(agent)).collect();
+    let mut first = agents.iter().copied().filter(|p| !agents.iter().any(|q| q.pid == p.parent));
+    let (Some(one), None) = (first.next(), first.next()) else { return None };
+    if root.front != taken { return None; }
+    let mut its = vec![one.clone()];
+    let mut i = 0;
+    while i < its.len() {
+        let more: Vec<_> = all.iter().filter(|p| p.parent == its[i].pid && !its.iter().any(|q| q.pid == p.pid)).cloned().collect();
+        its.extend(more);
+        i += 1;
+    }
+    Some(its)
+}
+
+/// `its`, as things are now.
+pub(crate) fn its_now(shell: u32, agent: &str, taken: Option<u32>) -> Option<Vec<Process>> { its(&processes()?, shell, agent, taken) }
+
+/// Asks them to end, and looks for 3 seconds whether the first one has. Never more than asked: killed, it would leave the
+/// person's shell without echo, and what it was writing half done.
+pub(crate) fn end(its: &[Process]) -> bool {
+    use rustix::process::{Pid, Signal, kill_process};
+    let Some(first) = its.first() else { return true };
+    // (`mallee stop` can be the agent's own)
+    for p in its.iter().filter(|p| p.pid != std::process::id()) {
+        if let Some(pid) = Pid::from_raw(p.pid as i32) { let _ = kill_process(pid, Signal::TERM); }
+    }
+    let began = std::time::Instant::now();
+    while began.elapsed() < std::time::Duration::from_secs(3) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if processes().is_some_and(|all| !all.iter().any(|p| (p.pid, &p.began) == (first.pid, &first.began))) { return true; }
+    }
+    false
+}
+
+/// An agent that ended without a word to its terminal leaves the mouse, its keys and its second screen to the shell.
+pub(crate) fn leaves_screen(pane: &str) {
+    let Ok(said) = crate::tmux::run(&["display", "-p", "-t", pane, "#{alternate_on} #{pane_tty}"]) else { return };
+    let Some((second, tty)) = said.trim().split_once(' ').filter(|(_, tty)| tty.starts_with("/dev/")) else { return };
+    let modes = format!("{}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[>4;0m\x1b[?25h", if second == "1" { "\x1b[?1049l" } else { "" });
+    if let Ok(mut to) = std::fs::OpenOptions::new().write(true).open(tty) { let _ = std::io::Write::write_all(&mut to, modes.as_bytes()); }
+}
+
 fn codex_title(title: &str) -> (&str, &'static str) {
     let title = title.trim();
     // The symbol between the brackets blinks while Codex waits for an answer.
@@ -120,6 +203,30 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_agent_that_was_taken_in_is_ended_and_what_it_started() {
+        let day = "Wed Dec 23 13:00:00 2026";
+        let table = |rows: &[&str]| rows.iter().filter_map(|r| { let (n, runs) = r.split_once(" | ").unwrap(); Process::read(&format!("{n} {day} {runs}")) }).collect::<Vec<_>>();
+        let of = |all: &[Process], agent: &str, taken| its(all, 10, agent, taken).map(|its| its.iter().map(|p| p.pid).collect::<Vec<_>>());
+        // a script of the person's started it, and runs something else beside
+        let all = table(&["1 0 1 -1 Ss | init", "10 1 10 20 Ss | -zsh", "11 10 11 20 S | npm run dev", "20 10 20 20 S+ | bash ./work.sh", "21 20 20 20 S+ | claude --resume",
+            "22 21 22 20 S | zsh -c npm test", "23 22 22 20 S | node /shop/test.js", "24 20 20 20 S+ | tee log", "25 21 20 20 Z+ | claude"]);
+        assert_eq!(of(&all, "claude", Some(20)), Some(vec![21, 22, 23]));
+        assert_eq!(all[4].began, day);
+        // another one is there than was taken in, or it is gone; nothing says which was taken in
+        assert_eq!((of(&all, "claude", Some(11)), of(&all, "claude", Some(99)), of(&all, "claude", None), of(&all, "codex", Some(20))), (None, Some(vec![]), None, None));
+        // laid aside with ctrl+z: the shell is in front
+        let aside = table(&["10 1 10 10 Ss+ | -zsh", "20 10 20 10 T | claude"]);
+        assert_eq!(of(&aside, "claude", Some(20)), None);
+        // node's codex is a program and the one it starts; a pane can be the agent's own
+        let codex = table(&["10 1 10 10 Ss+ | node --no-warnings /usr/bin/codex", "12 10 10 10 S+ | /usr/lib/codex/codex"]);
+        assert_eq!(of(&codex, "codex", None), Some(vec![10, 12]));
+        // on another machine, or two of them in one job
+        let far = table(&["10 1 10 20 Ss | -zsh", "20 10 20 20 S+ | ssh box claude"]);
+        let two = table(&["10 1 10 20 Ss | -zsh", "20 10 20 20 S+ | claude -p a", "21 10 20 20 S+ | claude -p b"]);
+        assert_eq!((of(&far, "claude", Some(20)), of(&two, "claude", Some(20))), (None, None));
+    }
 
     #[test]
     fn a_job_or_shell_tab_is_never_adopted_as_a_thread() {

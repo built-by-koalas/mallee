@@ -170,7 +170,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let p = sub(rest.first().ok_or(HELP)?)?;
             // its worktree put away from its own repository, wherever it was started
             let root = if mux::panes(&root).iter().any(|q| q.id == p.id) { root } else { folder_of(&p) };
-            println!("{}", end(&root, &p));
+            println!("{}", end(&root, &p)?);
             Ok(())
         }
         _ => Err(HELP.into()),
@@ -179,17 +179,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// `mallee stop`: every agent mallee runs in this worktree ended, subs first (their worktrees as
 /// mallee sub stop leaves them), then the agents they were started by. mallee's own session is
-/// left: only its agents' panes close, not the windows of yours beside them.
+/// left: only its agents' panes close, not the windows of yours beside them. One in a shell of yours ends alone.
 pub fn stop_all() -> Result<(), String> {
     let root = root()?;
     let (subs, mains): (Vec<_>, Vec<_>) = mux::panes(&root).into_iter().partition(|p| !p.parent.is_empty());
+    let mut stay = vec![];
     for p in &subs {
-        println!("{}", end(&root, p));
+        match end(&root, p) { Ok(said) => println!("{said}"), Err(e) => stay.push((p.parent.as_str(), e)) }
     }
     for p in &mains {
-        mux::close(&p.id);
-        println!("{} stopped", p.agent);
+        // (its helper runs on, and would have nobody)
+        if stay.iter().any(|(lead, _)| *lead == p.id) { stay.push(("", format!("{} not stopped: a helper of its still runs", p.agent))); continue; }
+        match end_agent(p) { Ok(()) => println!("{} stopped", p.agent), Err(e) => stay.push(("", format!("{} not stopped: {e}", p.agent))) }
     }
+    if !stay.is_empty() { return Err(stay.into_iter().map(|(_, e)| e).collect::<Vec<_>>().join("\n")); }
     if subs.is_empty() && mains.is_empty() {
         println!("no agent of mallee's runs here");
     }
@@ -262,7 +265,7 @@ fn remember_board(pane: &str, root: &str) {
 /// that can't be read.
 pub(crate) fn closable(p: &mux::Pane, conv: Option<&str>) -> Result<(), NotSwitched> {
     if p.alive == Some(false) { return Ok(()); }
-    if p.terminal.is_some() { return Err(NotSwitched::Unsupported(format!("Not switched: {} was started in your own terminal, which would close with it.", p.agent))); }
+    if p.own_shell() { return Err(NotSwitched::Unsupported(format!("Not switched: {} was started in your own terminal, which would close with it. End it there, or start a new thread.", p.agent))); }
     let screen = mux::capture(&p.id);
     // (at its limit it asks what to do about that: no turn is lost, and that is when it is left for another)
     let limit = limit_menu(p, &screen);
@@ -398,7 +401,8 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
     crate::acts::carry_hold(old, new, since);
     // (before the old one goes, or for a moment nobody has the conversation, and another agent could be started on it)
     if let Some(conv) = conv { mux::tag(new, "conv", conv); }
-    mux::close(old);
+    // (its place is taken by now: not closed after all, it is no reason to close the new one)
+    if let Err(e) = end_agent(p) { crate::session::log(format!("replaced, and still there: {e}")); }
     Ok(())
 }
 
@@ -653,6 +657,41 @@ pub fn under<'a>(panes: &'a [mux::Pane], agent: &str) -> Vec<&'a mux::Pane> {
     found
 }
 
+const OWN_SHELL: &str = "It runs in your own shell. End it there.";
+
+/// What ends with an agent in a shell of the person's; none, it has ended by itself. Refused where that isn't sure.
+fn its(p: &mux::Pane) -> Result<Vec<crate::terminal_link::Process>, String> {
+    if p.pid == 0 || mux::pid(&p.id) != Some(p.pid) { return Err(OWN_SHELL.into()); }
+    let adopted = mux::try_tagged(&p.id, "adopted")?;
+    let taken = p.terminal.as_ref().map(|sh| sh.group).filter(|g| *g != 0).or_else(|| adopted.strip_prefix("group:")?.parse().ok());
+    crate::terminal_link::its_now(p.pid, &p.agent, taken).ok_or_else(|| OWN_SHELL.into())
+}
+
+/// Whether `end_agent` would know what to end. Nothing is touched.
+pub fn may_end(p: &mux::Pane) -> Result<(), String> {
+    if !p.own_shell() || !mux::there(&p.id) { Ok(()) } else { its(p).map(|_| ()) }
+}
+
+/// The one way an agent ends, whoever asks. A pane that mallee opened is closed, by the mark it got then. Any other is the
+/// person's: the agent ends alone, with what it started, and the shell stays, no thread's any more. Where that can't be done
+/// it says so, and nothing is closed.
+// ponytail: up to 3 s on the caller's time, the screen's too, for one that doesn't end at once
+pub fn end_agent(p: &mux::Pane) -> Result<(), String> {
+    if mux::try_tagged(&p.id, "started")? == "1" { mux::close(&p.id); return Ok(()); }
+    if !mux::there(&p.id) { return Ok(()); }
+    if p.alive == Some(false) { mux::left(&p.id); return Ok(()); }
+    // (nothing is typed there while it ends, and then never again: `mux::left`)
+    let _input = mux::input(&p.id)?;
+    let its = its(p)?;
+    if !its.is_empty() {
+        crate::acts::hold(&p.id);
+        if !crate::terminal_link::end(&its) { return Err(format!("{} still runs: it didn't end when asked to. End it in your own shell.", p.agent)); }
+        crate::terminal_link::leaves_screen(&p.id);
+    }
+    mux::left(&p.id);
+    Ok(())
+}
+
 /// What came of asking to stop an agent with the subs the person was shown.
 pub enum Stopped {
     /// it ended, and those subs with it
@@ -668,8 +707,9 @@ pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String>
     let live = p.current(&panes)?;
     let subs = under(&panes, &live.id);
     if !same_panes(&subs, known) { return Ok(Stopped::Changed(subs.into_iter().cloned().collect())); }
-    for s in subs.iter().rev() { mux::close(&s.id); }
-    mux::close(&live.id);
+    may_end(live)?;
+    for s in subs.iter().rev() { end_agent(s).map_err(|e| format!("{}: {e}", if s.name.is_empty() { &s.agent } else { &s.name }))?; }
+    end_agent(live)?;
     // each asks its machine, which can take seconds: not on the caller's time
     let ended: Vec<_> = subs.iter().copied().chain([live]).cloned().collect();
     std::thread::spawn(move || ended.iter().for_each(forget));
@@ -1568,14 +1608,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
 }
 
 /// Ends a sub: its pane closed, and its worktree, where it has one, taken away when it left nothing
-/// there (else kept, and said how to take its work). What became of it, said.
-pub fn end(root: &str, p: &mux::Pane) -> String {
+/// there (else kept, and said how to take its work). What became of it, said; or that it runs on, and why.
+pub fn end(root: &str, p: &mux::Pane) -> Result<String, String> {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
-    mux::close(&p.id);
+    end_agent(p).map_err(|e| format!("Not stopped: {} {e}", if p.name.is_empty() { &p.agent } else { &p.name }))?;
     let stopped = format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine));
     forget(p);
-    stopped
+    Ok(stopped)
 }
 
 /// What git says in a folder, trimmed; "" when it fails.

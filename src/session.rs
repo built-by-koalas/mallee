@@ -3308,7 +3308,7 @@ impl Session {
             return self.refuse("Use mallee sub pass to hand work from a remote agent to another sub".into());
         }
         // (as in `switch_model`; a fork leaves it as it is)
-        if self.target().terminal.is_some() && !self.home() { return self.refuse(format!("{} was started in your own terminal, which would close with it: /fork leaves it open", self.agent)); }
+        if self.own_shell() && !self.home() { return self.refuse(format!("{} was started in your own terminal, which would close with it: /fork leaves it open", self.agent)); }
         if self.working() {
             return self.refuse(format!("{} is at work: esc stops it, then switch", self.agent));
         }
@@ -3876,7 +3876,7 @@ impl Session {
             Switch::Typing
         } else {
             // (closed, its pane would take the person's shell with it)
-            if self.target().terminal.is_some() { return Err(Unsupported(format!("{} was started in your own terminal: switch its model there", self.agent))); }
+            if self.own_shell() { return Err(Unsupported(format!("{} was started in your own terminal: switch its model there", self.agent))); }
             if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                 return Err(Unsupported("A remote agent cannot restart locally to switch models".into()));
             }
@@ -4409,6 +4409,12 @@ impl Session {
                 && p.conversation().is_empty() && p.id != self.pane() && !self.left.contains(&p.id),
             None => false,
         }
+    }
+
+    /// Its agent was started by hand in a shell of the person's, whatever that session is called: never closed for another.
+    fn own_shell(&self) -> bool {
+        let t = self.target();
+        t.terminal.is_some() || !t.pane.is_empty() && mux::alive(&t.pane) && mux::try_tagged(&t.pane, "started").is_ok_and(|mark| mark != "1")
     }
 
     /// Whether the first message waits for the agent started as mallee opened.
