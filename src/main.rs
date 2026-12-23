@@ -695,6 +695,8 @@ struct Question {
     /// its words have gone to the agent
     sent: bool,
     paused: Option<compose::Composer>,
+    /// the numbers just typed, that chose an option: typed on at once they begin words of your own ("10 minutes")
+    digits: String,
     offset: std::cell::Cell<usize>,
     overflow: std::cell::Cell<usize>,
     offscreen: std::cell::Cell<bool>,
@@ -765,6 +767,8 @@ impl Question {
     fn type_words(&mut self, text: &str) {
         let field = self.words.get_or_insert_with(|| self.paused.take().unwrap_or_default());
         self.error = None;
+        let digits = std::mem::take(&mut self.digits);
+        if !text.is_empty() { field.insert(&digits); }
         field.insert(text);
         self.refused = false;
     }
@@ -3349,6 +3353,7 @@ impl App {
         if self.question.sending || n == 0 || n as usize > a.options.len() { return; }
         let i = n as usize - 1;
         self.question.pick = Some(i);
+        self.question.digits.clear();
         self.question.follow.set(true);
         self.question.error = None;
         if self.session.own_key() == Some(n.to_string()) {
@@ -3547,6 +3552,8 @@ impl App {
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
+        // (any key but the next one typed on lets go of them)
+        let mut digits = std::mem::take(&mut self.question.digits);
         self.question.follow.set(true);
         match action.unwrap_or(KeyCode::Null) {
             KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
@@ -3560,12 +3567,22 @@ impl App {
             KeyCode::Backspace if multi => self.question.reset_checks(),
             KeyCode::Esc => self.question.error = self.session.target().close_menu(a).err(),
             _ => if let KeyCode::Char(c) = key {
-                // a number only chooses, and is never a word: beside words of your own Enter sends the choice
+                // a number chooses: beside words of your own Enter sends the choice, and typed on at once it was their
+                // beginning. Never the one that chose those words themselves
                 if let Some(n) = c.to_digit(10).filter(|&n| n > 0 && n as usize <= a.options.len()) {
                     // (words begun before stay aside, for when their own choice is taken)
-                    if own && !multi { self.question.pick = Some(n as usize - 1); } else { self.answer(n.into()); }
+                    if own && !multi {
+                        self.question.pick = Some(n as usize - 1);
+                        if self.session.own_key() != Some(n.to_string()) {
+                            digits.push(c);
+                            self.question.digits = digits;
+                        }
+                    } else { self.answer(n.into()); }
                 }
-                else if own { self.question.type_words(&c.to_string()); }
+                else if own {
+                    self.question.digits = digits;
+                    self.question.type_words(&c.to_string());
+                }
                 // no field for words here: they are the message box's, and no digit or ↵ among them answers
                 else if !c.is_whitespace() { self.words_beside(&c.to_string()); }
             }

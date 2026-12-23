@@ -689,7 +689,7 @@ def number(root: Path):
     def unsent(): return "Chosen" not in g.t.expect("")
     g.say("ask which suite")
     g.t.expect("Type something")
-    # A number only chooses: marked, and sent by Enter.
+    # It could begin words of your own: marked, and sent by Enter.
     g.t.keys("2")
     g.t.expect("❯ 2  Integration")
     time.sleep(.5)
@@ -713,10 +713,11 @@ def number(root: Path):
     g.t.expect("Message claude")
     g.say("ask a third time")
     g.t.expect("Type something")
-    g.t.keys("-l", "two beds")
-    g.t.expect("two beds")
-    g.t.keys(*["BSpace"] * 8, "Escape")
-    g.t.expect("Type something", absent="two beds")
+    # A number typed on at once begins your words; a space is a character too.
+    g.t.keys("-l", "2 beds")
+    g.t.expect("2 beds")
+    g.t.keys(*["BSpace"] * 6, "Escape")
+    g.t.expect("Type something", absent="2 beds")
     # The same from the Inbox; a click is the choice.
     for typed in (True, False):
         g.t.keys("C-l")

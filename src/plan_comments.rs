@@ -601,8 +601,8 @@ fn what_is_typed_while_an_answer_is_on_its_way_waits_in_the_message_box() {
 }
 
 #[test]
-fn a_number_only_chooses_and_is_never_a_word() {
-    alone("a_number_only_chooses_and_is_never_a_word", || {
+fn a_number_chooses_and_typed_on_at_once_begins_your_words() {
+    alone("a_number_chooses_and_typed_on_at_once_begins_your_words", || {
         let (mut app, _tx) = app();
         app.keys = crate::keys::Keys::from("[questions]\ndown='j'\nup='k'").0;
         drawn(&mut app, suites("Which suite?"));
@@ -619,6 +619,22 @@ fn a_number_only_chooses_and_is_never_a_word() {
         assert!(!app.question.sending);
         types(&mut app, "\n");
         assert!(app.question.sending && app.answer_words.is_none(), "{:?}", app.question.error);
+        // typed on at once, a number that chose an ordinary option was the first of your words
+        let typed = |first: &str, then: &str| {
+            let (mut app, _tx) = self::app();
+            drawn(&mut app, suites("Which suite?"));
+            if !first.is_empty() { types(&mut app, first); app.key(KeyCode::Esc.into()); }
+            for c in then.chars() { app.key(if c == '↓' { KeyCode::Down } else { KeyCode::Char(c) }.into()); }
+            (field(&app).map(String::from), app.question.pick)
+        };
+        for words in ["10 minutes", "1 but slower", "12 minutes"] { assert_eq!(typed("", words).0.as_deref(), Some(words)); }
+        // two numbers are the later choice, till they are typed on
+        assert_eq!(typed("", "12"), (None, Some(1)));
+        // another key between: the number only chose
+        assert_eq!(typed("", "1↓but slower").0.as_deref(), Some("but slower"));
+        // behind words that wait, the number with them; that of the words themselves never
+        assert_eq!(typed("not sure, maybe ", "10 minutes").0.as_deref(), Some("not sure, maybe 10 minutes"));
+        assert_eq!(typed("not sure, ", "3maybe").0.as_deref(), Some("not sure, maybe"));
     });
 }
 
