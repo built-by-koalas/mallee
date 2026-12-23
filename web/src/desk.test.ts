@@ -1726,7 +1726,7 @@ test("C21: an agent that ended goes on once: the list may still say that it ende
 
 test("to go on from elsewhere waits for what was sent before, and isn't sent behind words nobody knows of", async (t) => {
   const mallee = new Mallee();
-  mallee.keeps.say({ text: "Count the till", draft: "", over: [] }, "one-press");
+  mallee.keeps.say({ thread: "a", text: "Count the till", draft: "", over: [] }, "one-press");
   const { answer, give } = later();
   mallee.told["kept"] = answer;
   const desk = new Desk(mallee.ask, () => {}, memory());

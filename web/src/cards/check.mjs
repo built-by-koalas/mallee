@@ -943,7 +943,7 @@ Object.assign(rules, {
     await p.locator(".in-op .q-option").first().waitFor();
     const end = () => p.locator(".scroll").last().evaluate((b) => b.scrollTo(0, b.scrollHeight));
     await end();
-    assert.ok((await p.locator("#q-title").boundingBox()).height > 844, "taller than the window");
+    assert.ok((await p.locator(".in-op").boundingBox()).height > 1200, "taller than the window, wherever it stands");
     await option(p, "The first half").click();
     await p.waitForTimeout(STILL);
     await end();
