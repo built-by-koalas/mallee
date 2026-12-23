@@ -578,19 +578,6 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
 /// How well a query matches: its letters in order, case aside; the lower the
 /// closer (all of it together, then the shortest stretch holding them), None
 /// when it does not.
-/// An agent's limits as they are said, the one that holds or is nearest to it first: "week 82%, until Wed 01:00".
-fn limits_said(mut limits: Vec<readers::usage::Limit>, now: i64, offset: impl Fn(i64) -> i64) -> Vec<String> {
-    let full = |l: &readers::usage::Limit| if l.reached { f64::INFINITY } else { l.used_percent.unwrap_or(-1.0) };
-    limits.sort_by(|a, b| full(b).total_cmp(&full(a)));
-    limits.iter().map(|l| {
-        // (another account than the usual one is named)
-        let of = if l.account.is_empty() { String::new() } else { format!("{}: ", l.account) };
-        let much = if l.reached { " reached".into() } else { l.used_percent.map_or(String::new(), |p| format!(" {p:.0}%")) };
-        let until = l.resets_at.map_or(String::new(), |at| format!(", until {}", readers::clock(at, now, &offset)));
-        format!("{of}{}{much}{until}", l.name)
-    }).collect()
-}
-
 /// The models of the agents that what is typed finds: (the agent's place, the model), the closest first,
 /// each word matching the agent or the model, one used (`recent`) first among equals.
 fn found_models(q: &str, agents: &[(String, Vec<String>)], recent: &[(String, String)]) -> Vec<(usize, String)> {
@@ -638,6 +625,19 @@ fn fuzzy(query: &str, text: &str) -> Option<usize> {
         }
     }
     best.map(|span| 1000 + span)
+}
+
+/// An agent's limits as they are said, the one that holds or is nearest to it first: "week 82%, until Wed 01:00".
+fn limits_said(mut limits: Vec<readers::usage::Limit>, now: i64, offset: impl Fn(i64) -> i64) -> Vec<String> {
+    let full = |l: &readers::usage::Limit| if l.reached { f64::INFINITY } else { l.used_percent.unwrap_or(-1.0) };
+    limits.sort_by(|a, b| full(b).total_cmp(&full(a)));
+    limits.iter().map(|l| {
+        // (another account than the usual one is named)
+        let of = if l.account.is_empty() { String::new() } else { format!("{}: ", l.account) };
+        let much = if l.reached { " reached".into() } else { l.used_percent.map_or(String::new(), |p| format!(" {p:.0}%")) };
+        let until = l.resets_at.map_or(String::new(), |at| format!(", until {}", readers::clock(at, now, &offset)));
+        format!("{of}{}{much}{until}", l.name)
+    }).collect()
 }
 
 /// The files under a folder that is not in git, for @: hidden entries and
@@ -6090,7 +6090,7 @@ impl App {
         self.close_filter();
         self.pick = 0;
         // (these are beside a page or over it; anything else is of the thread, or takes its place)
-        let beside = matches!(row, Go::Do("Toggle sidebar" | "Focus sidebar" | "Focus worktree / show all" | "Show one worktree" | "Jobs and servers"
+        let beside = matches!(row, Go::Does("Usage") | Go::Do("Toggle sidebar" | "Focus sidebar" | "Focus worktree / show all" | "Show one worktree" | "Jobs and servers"
             | "Keyboard shortcuts" | "Right sidebar · Files, Changes, Review, Notes", _));
         let tab = self.page.is_some() && self.tabs.strip.active != 0;
         if !beside && !self.leave_page() { return; }
@@ -7514,11 +7514,14 @@ impl App {
                 }
                 // (at its limit another agent can take over: that is chosen in the panel)
                 KeyCode::Char('p') if self.session.asks_of_limit() => {}
-                KeyCode::Char('p') => {
+                // (⌃K is the panel's on an empty box alone: else it would cut the draft behind the card)
+                KeyCode::Char('k') if !self.input.text.is_empty() => return,
+                KeyCode::Char('k') if self.session.asks_of_limit() => {}
+                KeyCode::Char('p' | 'k') => {
                     if !self.question.sending { self.question.error = Some(SWITCH_AFTER.into()); }
                     return self.session.dirty = true;
                 }
-                KeyCode::Char('u' | 'a' | 'e' | 'k' | 'j') => return,
+                KeyCode::Char('u' | 'a' | 'e' | 'j') => return,
                 KeyCode::Char('v') => return self.question.error = Some("Paste text here. Attach images in the next message.".into()),
                 _ => {}
             }
