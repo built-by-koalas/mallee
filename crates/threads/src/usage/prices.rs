@@ -52,12 +52,22 @@ impl Prices {
     }
 }
 
-/// Whether an agent's id is this model: itself, or with its effort or the day it came out behind it. No other ending: a
+/// Whether an agent's id is this model: itself, or with its effort or the day it came out (20260423, 2026-04-23) behind it. No other ending: a
 /// "-mini" is another model, and a "-max" can be one.
 fn same(model: &str, id: &str) -> bool {
     let Some(rest) = id.strip_prefix(model) else { return false };
-    rest.split('-').skip(1).all(|r| ["minimal", "low", "medium", "high", "xhigh"].contains(&r) || (r.len() == 8 && r.bytes().all(|b| b.is_ascii_digit())))
-        && (rest.is_empty() || rest.starts_with('-'))
+    if !rest.is_empty() && !rest.starts_with('-') { return false; }
+    let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+    let ends: Vec<&str> = rest.split('-').skip(1).collect();
+    let mut ends = &ends[..];
+    loop {
+        ends = match ends {
+            [] => return true,
+            [y, m, d, more @ ..] if digits(y, 4) && digits(m, 2) && digits(d, 2) => more,
+            [one, more @ ..] if ["minimal", "low", "medium", "high", "xhigh"].contains(one) || digits(one, 8) => more,
+            _ => return false,
+        };
+    }
 }
 
 fn line(l: &str) -> Option<Price> {
@@ -104,7 +114,7 @@ mod tests {
     #[test]
     fn a_model_without_a_price_has_none_and_is_not_taken_for_another() {
         let p = Prices::read(TABLE);
-        for (model, known) in [("maker/luna-high", true), ("luna-20261101", true), ("Luna[1m]", true), ("luna-max", false), ("luna-high-fast", false), ("lunar", false), ("", false)] {
+        for (model, known) in [("maker/luna-high", true), ("luna-20261101", true), ("maker/luna-2026-11-01", true), ("luna-2026-11-01-high", true), ("luna-2026-11", false), ("luna-mini-2026-11-01", false), ("Luna[1m]", true), ("luna-max", false), ("luna-high-fast", false), ("lunar", false), ("", false)] {
             assert_eq!(p.usd(&reply(model, DAY, 1)).is_some(), known, "{model}");
         }
         // no price for what comes from the cache: none for the reply; without that it has one

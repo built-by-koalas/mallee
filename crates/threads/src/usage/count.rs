@@ -35,9 +35,12 @@ pub struct Answer {
     /// what all of it would cost by the makers' public API prices, in dollars; never what was spent. None: no price known
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at_api_rates: Option<f64>,
-    /// the models that sum is without, by their ids; "" for replies that name none
+    /// the models that sum is without, by their ids
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_price_for: Vec<String>,
+    /// how many requests it is without because they name no model (pi and opencode, summing up what was said)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub no_model: u64,
     /// the day those prices were read
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prices_of: Option<String>,
@@ -105,6 +108,8 @@ pub struct Used {
     pub at_api_rates: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_price_for: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub no_model: u64,
     /// None: the agent gives none
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
@@ -287,7 +292,8 @@ fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64
     let without: BTreeSet<&String> = used.iter().flat_map(|u| &u.no_price_for).collect();
     let no_price_for = without.into_iter().cloned().collect();
     let at_api_rates = used.iter().filter_map(|u| u.at_api_rates).reduce(|a, b| a + b);
-    Ok(Answer { as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted })
+    let no_model = used.iter().map(|u| u.no_model).sum();
+    Ok(Answer { as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, no_model, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted })
 }
 
 /// The offset of each time from `from` to `to`, asked for as few times as can be: clocks change once in a month at most.
@@ -494,6 +500,7 @@ fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64)
         (row.input, row.cache_read, row.cache_write, row.output, row.replies) = (row.input + r.input, row.cache_read + r.cache_read, row.cache_write + r.write_short + r.write_long, row.output + r.output, row.replies + 1);
         match prices().usd(&r) {
             Some(usd) => *row.at_api_rates.get_or_insert_default() += usd,
+            None if r.model.is_empty() => row.no_model += r.calls.max(1),
             None => if !row.no_price_for.contains(&r.model) { row.no_price_for.push(r.model.clone()) },
         }
         if let Some(usd) = r.usd {
@@ -964,6 +971,8 @@ mod tests {
         u.sort_by(|a, b| a.model.cmp(&b.model));
         assert_eq!(u.iter().map(|u| (u.model.as_deref(), u.replies, u.input, u.cache_write, u.output)).collect::<Vec<_>>(),
             [(None, 3, 30, 21, 12), (Some("garden/luna"), 1, 10, 7, 2), (Some("shop/sol"), 2, 20, 14, 8)]);
+        // told apart: models without a price by their names, and how many requests name none
+        assert_eq!(u.iter().map(|u| (u.no_price_for.join(", "), u.no_model)).collect::<Vec<_>>(), [(String::new(), 3), ("garden/luna".into(), 0), ("shop/sol".into(), 0)]);
         let one = super::pi(all[0].to_string().as_bytes(), 1).unwrap();
         assert_eq!((one.write_short, one.write_long), (2, 5));
     }
