@@ -505,6 +505,9 @@ impl Home {
         let agent = to["agent"].as_str().unwrap_or("");
         let (model, effort) = wanted(s, to)?;
         if !crate::switching::plain(&model) || !crate::switching::plain(&effort) { return no("That is no model's name. Nothing was started."); }
+        // one of its own that no list has: `mallee thread fork` takes that by itself, and by its name it wouldn't
+        let listed = s.agents.iter().any(|a| a.name == agent && a.models.iter().any(|m| m.id == model));
+        let model = if agent == s.agent && model == s.model && !listed { String::new() } else { model };
         // never more allowed than the thread it comes from
         let may = s.may(&s.agent);
         if agent == "pi" && !may.is_empty() && p["never_asks"] != true {
@@ -512,6 +515,7 @@ impl Home {
         }
         let mode = if agent == "pi" { "" } else { crate::agents::helper_mode(agent, may) };
         crate::start::words(p).map_err(|e| Refusal::NotSwitched("failed", e.said()))?;
+        crate::models::check_slash_model(agent, p["text"].as_str().unwrap_or("")).map_err(|e| Refusal::NotSwitched("rule", e))?;
         let head = head(&o.t);
         let folder = if head.conv.cwd.is_empty() { head.cwd } else { head.conv.cwd };
         Ok(json!(crate::threads::Fork { lead: target.pane, conv: target.conv, folder, agent: agent.into(), model, effort, mode: mode.into() }))
@@ -1307,6 +1311,10 @@ mod tests {
         assert_eq!(fork(&home, &s, &forks_but("to", Value::Null))["model"], "one", "none named: what the thread runs on");
         for (p, why) in [(forks_but("from", choice("opencode", "two", "high")), "changed"), (forks_but("to", choice("opencode", "--auto", "")), "not_offered"),
             (forks_but("thread", json!("claude:b")), "gone"), (forks_but("text", json!(" ")), "failed")] { assert_eq!(fork(&home, &s, &p), why, "{p}"); }
+        s.model = "of old".into();
+        let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of old", "high")); p["to"] = Value::Null; p });
+        assert_eq!([&own["agent"], &own["model"]], ["opencode", ""], "its own, that is listed no more");
+        s.model = "one".into();
         s.agents.push(crate::agents::AgentInfo { name: "pi".into(), ..s.agents[0].clone() });
         let mut pi = forks_but("to", choice("pi", "two", "high"));
         assert_eq!(fork(&home, &s, &pi), "never_asks");

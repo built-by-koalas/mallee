@@ -602,8 +602,8 @@ impl Server {
         let Ok(mut answer) = answer.lock() else { return maybe() };
         if let Some(told) = &*answer { return told.clone(); }
         let told = act();
-        // a start is known by its key on disk too: asked again it goes on where it failed, and gives a thread that began
-        if told.get("result").is_some() || !(what.starts_with("start ") || nothing_was_sent(&told)) { *answer = Some(told.clone()); }
+        // a start and a fork are known by their key on disk too: asked again it goes on where it failed, and gives a thread that began
+        if told.get("result").is_some() || !(what.starts_with("start ") || what.starts_with("fork ") || nothing_was_sent(&told)) { *answer = Some(told.clone()); }
         told
     }
 
@@ -710,10 +710,16 @@ impl Server {
                 to.goes(key)
             }
             "fork" => {
-                let told = stream.ask(method, params, None, false);
-                let Ok(fork) = serde_json::from_value::<crate::threads::Fork>(told["result"].clone()) else { return told };
-                // done here whatever becomes of the window, and answered once the new one has the words or keeps them for it
-                match crate::threads::fork_for(key, &fork, p["text"].as_str().unwrap_or("")) {
+                let began = match crate::threads::forked(&crate::threads::web_forks(), key) {
+                    Some(began) => began,
+                    None => {
+                        let told = stream.ask(method, params, None, false);
+                        let Ok(fork) = serde_json::from_value::<crate::threads::Fork>(told["result"].clone()) else { return told };
+                        // done here whatever becomes of the window, and answered once the new one has the words or keeps them for it
+                        crate::threads::fork_for(key, &fork, p["text"].as_str().unwrap_or(""))
+                    }
+                };
+                match began {
                     Ok(thread) => json!({"result": {"thread": thread}}),
                     Err(crate::serve::Refusal::Message(why)) => refused(&why, "failed"),
                     Err(why) => json!({"error": why.reply(Value::Null)["error"], "code": "maybe"}),

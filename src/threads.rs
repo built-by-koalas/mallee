@@ -82,19 +82,36 @@ pub fn run(rest: &[String]) -> Result<(), String> {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Fork { pub lead: String, pub conv: String, pub folder: String, pub agent: String, pub model: String, pub effort: String, pub mode: String }
 
+pub(crate) fn web_forks() -> std::path::PathBuf { crate::config_file("web-forks") }
+
 /// A helper of the thread's agent that goes on with the thread, as ⌃F gives it one: which thread it is. `key` is the press: with it
-/// again none is started a second time, by another `mallee web` neither. An error but `Maybe`: none runs, and nobody has the words.
+/// again (`forked`) none is started a second time, by another `mallee web` neither. An error but `Maybe`: none runs with the words.
 pub(crate) fn fork_for(key: &str, fork: &Fork, words: &str) -> Result<String, Refusal> {
-    fork_with(&crate::executable().map_err(|e| e.to_string())?, &crate::config_file("web-forks"), key, fork, words)
+    fork_with(&crate::executable().map_err(|e| e.to_string())?, &web_forks(), key, fork, words)
+}
+
+/// The pane of the one that was started for this press.
+fn pressed(key: &str) -> Result<Option<crate::mux::Pane>, String> {
+    Ok(crate::mux::try_all_panes()?.into_iter().find(|p| crate::mux::tagged(&p.id, "press") == key))
+}
+
+/// What came of this press, if it began anything: asked before the thread is looked at again, which can be at work by now.
+pub(crate) fn forked(keys: &std::path::Path, key: &str) -> Option<Result<String, Refusal>> {
+    let not_yet = "Nothing was started.";
+    match crate::start::once(keys, key, || Err(not_yet.into()), |_| Err(not_yet.into())) {
+        Ok(thread) => Some(Ok(thread)),
+        Err(Refusal::Maybe(why)) => Some(pressed(key).ok().flatten().map(|p| crate::home::named(&p)).ok_or(Refusal::Maybe(why))),
+        Err(_) => None,
+    }
 }
 
 /// By a program of its own: that one is in the thread's folder and under its agent, and goes on if this one ends.
 pub(crate) fn fork_with(mallee: &std::path::Path, keys: &std::path::Path, key: &str, fork: &Fork, words: &str) -> Result<String, Refusal> {
     use std::{io::Write, process::{Command, Stdio}};
     let maybe = || Refusal::Maybe("It may have been forked. Look for it in the list before you do it again.".into());
-    let there = || crate::mux::try_all_panes().map(|all| all.into_iter().find(|p| p.parent == fork.lead && crate::mux::tagged(&p.id, "press") == key));
     let folder = || if std::path::Path::new(&fork.folder).is_dir() { Ok(fork.folder.clone()) } else { Err("Its folder is gone. Nothing was started.".into()) };
-    let began = crate::start::once(keys, key, folder, |folder| {
+    if let Some(known) = forked(keys, key) { return known; }
+    crate::start::once(keys, key, folder, |folder| {
         let mut run = Command::new(mallee);
         run.args(["thread", "fork", &fork.conv, "--agent", &fork.agent, "--for-press", key]);
         for (option, value) in [("--model", &fork.model), ("--effort", &fork.effort), ("--mode", &fork.mode)] {
@@ -105,9 +122,12 @@ pub(crate) fn fork_with(mallee: &std::path::Path, keys: &std::path::Path, key: &
         // not on its command line, which any program can read; and as JSON, for half of it is nothing then
         if let Some(mut to) = run.stdin.take() { let _ = to.write_all(serde_json::json!(words).to_string().as_bytes()); }
         let Ok(out) = run.wait_with_output() else { return Err(maybe()) };
-        match there().map_err(|_| maybe())? {
-            // (ended from outside, it has left the words with the new one's pane, or `there` finds none)
-            Some(new) if out.status.success() || out.status.code().is_none() => Ok(crate::home::named(&new)),
+        let killed = out.status.code().is_none();
+        match pressed(key).map_err(|_| maybe())? {
+            // (its words are kept with its pane before it is marked)
+            Some(new) if out.status.success() || killed => Ok(crate::home::named(&new)),
+            // killed between the two: one can be there, with the words, and no mark says so
+            None if killed => Err(maybe()),
             new => {
                 // it never took the words: a second try would leave this one idle
                 if let Some(new) = new { crate::mux::close(&new.id); }
@@ -115,11 +135,7 @@ pub(crate) fn fork_with(mallee: &std::path::Path, keys: &std::path::Path, key: &
                 Err(if why.is_empty() { "The new agent ended as it started.".into() } else { why.into() })
             }
         }
-    });
-    match began {
-        Err(Refusal::Maybe(_)) if let Ok(Some(new)) = there() => Ok(crate::home::named(&new)),
-        began => began,
-    }
+    })
 }
 
 /// `flag`'s value in `args`, taken out of them with it.
