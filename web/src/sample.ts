@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -275,6 +275,7 @@ class Host {
   private kept = new Map<string, Keeps>();
   private said = new Map<string, Turn[]>();
   private stopped = false;
+  private pid = 1;
   private takes = 0;
   /** The line is lost, for what waits. */
   private cut = false;
@@ -375,6 +376,8 @@ class Host {
         this.connected();
       });
     }
+    // (the agent is started anew while it works: a Stop that names the one before is refused)
+    if (this.kind === "retargets") this.after(1000, () => { this.pid = 2; this.state(); });
     if (this.kind === "lost") {
       this.after(3000, () => {
         this.up = false;
@@ -471,7 +474,7 @@ class Host {
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
       ...(r.held && this.halts[0] && { held: this.halts[0] }),
-      ...(r.live && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread } }),
+      ...(r.live && { target: { pane: "%1", pid: this.pid, agent: r.agent, conv: r.thread } }),
       ...(this.kind === "planRests" && { plan: !this.begun.has(r.thread) }),
       ...(this.kind === "modes" && {
         target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread }, ...(modes && { modes }),
@@ -675,6 +678,7 @@ class Host {
           this.state();
           return true;
         }
+        if (this.kind === "retargets" && ask.params.target.pid !== this.pid) return { error: "Its agent is another one now. Nothing was stopped.", code: "gone" };
         this.stopped = true;
         this.rows = this.rows.map((r) => (r.thread === id ? { ...r, state: "idle", doing: "" } : r));
         this.after(500, () => {
