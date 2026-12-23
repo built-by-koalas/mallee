@@ -516,7 +516,10 @@ const GO_ON: &str = "Your turn was cut off to switch your model. Go on with what
 pub(crate) fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
     if p.agent != agent || observe(p).0 != State::Working { return switch_model(p, agent, model).0; }
     // (nothing is interrupted for a switch that can't be)
-    let can = crate::halt::asked(&p.id).map(drop).and_then(|()| crate::models::may_switch(agent, model, "", Some(&model_now(p))).map(drop).map_err(|e| e.to_string())).and_then(|()| interrupt(p));
+    let can = crate::halt::asked(&p.id).map(drop).and_then(|()| crate::models::may_switch(agent, model, "", Some(&model_now(p))).map(drop).map_err(|e| e.to_string()))
+        // (the key that stops it clears its box: words somebody typed and hasn't sent are left, and it works on)
+        .and_then(|()| crate::tmux::box_screen(&p.id, &p.agent).and_then(|s| crate::tmux::check_box(&p.agent, &s, true)))
+        .and_then(|()| interrupt(p));
     if let Err(why) = can { return format!("not changed: {why}"); }
     // (claude, stopped, tells its hooks nothing: at rest once its screen is)
     if p.agent == "claude" { crate::acts::rests_after_stop(p); }

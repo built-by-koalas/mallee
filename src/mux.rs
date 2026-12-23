@@ -3175,6 +3175,21 @@ while True:
             tag(&pane, "state", "busy");
             let at_once = crate::sub::switch_now(&it(), "claude", "sonnet");
             std::thread::sleep(std::time::Duration::from_secs(4));
+            // words typed there and not sent: no key, and nothing changes
+            tmux::run(&["send-keys", "-t", &pane, "-l", "work"]).unwrap();
+            tmux::run(&["send-keys", "-t", &pane, "Enter"]).unwrap();
+            for _ in 0..250 {
+                if capture(&pane).contains("esc to interrupt") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            tmux::run(&["send-keys", "-t", &pane, "-l", "half a thought"]).unwrap();
+            for _ in 0..250 {
+                if capture(&pane).contains("half a thought") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            tag(&pane, "state", "busy");
+            let drafted = crate::sub::switch_now(&it(), "claude", "haiku");
+            let kept = capture(&pane).contains("half a thought");
             tag(&pane, "state", "busy");
             let waits = crate::sub::switch_model(&it(), "claude", "opus").0;
             let lines = std::fs::read_to_string(dir.join("lines")).unwrap();
@@ -3182,8 +3197,9 @@ while True:
             assert_eq!(other, "not changed: it is claude, and this command keeps the kind of agent");
             assert_eq!(changed, ("changed".to_string(), "haiku".to_string()));
             assert_eq!(at_once, "changed, and was told to go on");
+            assert!(drafted.starts_with("not changed: ") && kept, "{drafted}");
             assert_eq!(waits, "after this turn");
-            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1", "work", "esc", "/model sonnet", "key 1", "Your turn was cut off to switch your model. Go on with what you were doing."]);
+            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1", "work", "esc", "/model sonnet", "key 1", "Your turn was cut off to switch your model. Go on with what you were doing.", "work"]);
         });
     }
 
