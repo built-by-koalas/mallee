@@ -122,6 +122,36 @@ const rules = {
       await p.close();
     }
   },
+  async "an open thread removed from the list stays open with its heading, message box and question, and never says removed or moved"() {
+    const p = await open("/t/window?sample=parity");
+    await p.getByRole("heading", { name: "Dress the window" }).waitFor();
+    await p.getByRole("heading", { name: "Keep the old sign?" }).waitFor();
+    assert.equal(await p.locator(".side a[href='/t/window']").count(), 0);
+    await p.getByRole("heading", { name: "Dress the window" }).waitFor();
+    await p.getByRole("textbox", { name: "Message to opencode" }).waitFor();
+    assert.equal(await p.getByText(/removed or moved/).count(), 0);
+    await p.getByText("4 put away in the terminal.").waitFor();
+    await p.close();
+    const gone = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await gone.goto(`${AT}/t/nope?sample=gone`);
+    await gone.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
+    assert.equal(await gone.getByText(/removed or moved/).count(), 0);
+    await gone.close();
+  },
+  async "sidebar shows older and put-away counts, pinned threads first, and muted threads only call for a question"() {
+    const p = await open("/t/till?sample=parity");
+    await p.getByText("71 older threads aren’t shown here. Find them in the terminal with Ctrl+K.").waitFor();
+    await p.getByText("3 put away in the terminal.").waitFor();
+    const shopLinks = await p.locator("section[aria-label='shop'] a.thread").evaluateAll((all) => all.map((e) => e.getAttribute("href")));
+    assert.equal(shopLinks[0], "/t/shed", "pinned old thread stands first in shop");
+    const watering = p.locator("a.thread[href='/t/watering']");
+    assert.ok(!(await watering.evaluate((e) => e.classList.contains("unread"))), "muted thread is never unread");
+    assert.match(await watering.innerText(), /muted/);
+    await p.goto(`${AT}/inbox?sample=parity`);
+    await p.locator(".main").getByText("Seed packets by season").waitFor();
+    assert.equal(await p.locator(".main").getByText("Water the beds").count(), 0, "muted unread stays out of Inbox");
+    await p.close();
+  },
   async "with every file put back the head says so, over the rows that stay"() {
     const p = await browser.newPage({ viewport: { width: 1200, height: 700 } });
     await p.goto(`${AT}/t/till/changes?sample=changesBack`);

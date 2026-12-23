@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "parity", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -243,6 +243,7 @@ class Host {
   private more = false;
   /** `changesFail`: each other time the changes are read it fails */
   private reviews = 0;
+  private away = 3;
   private readonly kind: Kind;
   private readonly hears: Hears;
 
@@ -253,6 +254,14 @@ class Host {
     if (kind === "cards") {
       this.rows = CARDS.map((c, i) => row(c.thread, c.title, { state: "asks", asks: c.asks.text, live: true, active: now() - i * min }));
       this.asked = new Map(CARDS.map((c) => [c.thread, c.asks]));
+    }
+    if (kind === "parity") {
+      this.rows = shop().map((r) =>
+        r.thread === "shed" ? { ...r, pinned: true }
+        : r.thread === "watering" ? { ...r, muted: true }
+        : r.thread === "seeds" ? { ...r, muted: true }
+        : r,
+      );
     }
     if (kind === "many") {
       for (let i = 0; i < 400; i++) this.rows.push(row(`n${i}`, `Count shelf ${i + 1}`, { active: now() - i * 11 * min, state: i % 50 === 7 ? "unread" : "idle" }));
@@ -316,8 +325,13 @@ class Host {
     if (this.kind !== "quiet" && this.rows.length > 0) this.tick(1);
   }
 
+  private machines(): { name: string; more?: number; away?: number }[] | undefined {
+    return this.kind === "parity" ? [{ name: "macbook", more: 71, away: this.away }] : undefined;
+  }
+
   private home(): void {
-    this.hears.line({ event: "home", host: "macbook", threads: this.rows });
+    const machines = this.machines();
+    this.hears.line({ event: "home", host: "macbook", threads: this.rows, ...(machines !== undefined && { machines }) });
   }
 
   /** What works goes on. */
@@ -325,7 +339,8 @@ class Host {
     this.after(1000, () => {
       if (this.up) {
         this.rows = this.rows.map((r) => (r.state === "working" ? { ...r, active: now(), doing: `${n} of 421 tests` } : r));
-        this.hears.line({ event: "home", host: "macbook", changes: true, threads: this.rows.filter((r) => r.state === "working") });
+        const machines = this.machines();
+        this.hears.line({ event: "home", host: "macbook", changes: true, threads: this.rows.filter((r) => r.state === "working"), ...(machines !== undefined && { machines }) });
         if (this.open === "till") {
           this.hears.line({ event: "turn", turn: { ...TILL[10], ...turn(11, "tool", "Ran npm test -- till", { note: "npm test -- till", status: "running", lines: 5 + n, output: Array.from({ length: 5 + n }, (_, i) => `till: receipt ${i + 1} ... ok`).join("\n") }) } });
           this.state();
@@ -486,6 +501,23 @@ class Host {
     if (method === "open" && thread !== undefined) {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
       this.after(this.kind === "slow" ? 2500 : 60, () => this.tell(thread));
+      if (this.kind === "parity" && thread === "window") {
+        this.after(800, () => {
+          this.rows = this.rows.filter((r) => r.thread !== "window");
+          this.away = 4;
+          this.hears.line({ event: "home", host: "macbook", threads: [], changes: true, gone: ["window"], machines: [{ name: "macbook", more: 71, away: this.away }] });
+          this.hears.line({
+            event: "state", thread: "window", title: "Dress the window", machine: "macbook", project: "shop", worktree: "", cwd: "~/src/shop",
+            agent: "opencode", model: "", effort: "", mode: "", busy: false, stopping: false, interrupted: false, starting: false,
+            sign_in: false, background: 0, writing: "", doing: "", unconfirmed: false,
+            target: { pane: "%1", pid: 1, agent: "opencode", conv: "window" },
+            asks: {
+              request: "q-away", kind: "question", text: "Keep the old sign?", options: ["Yes", "No"], notes: [], selected: 1, multi: false,
+              ticked: [], tabs: [], tab: 0, custom: true, no_plan: true, asked_by: { name: "", agent: "opencode" }, machine: "macbook", cwd: "~/src/shop",
+            },
+          });
+        });
+      }
     }
     if (method === "review") {
       this.reviews++;

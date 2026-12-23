@@ -106,3 +106,16 @@ test("after Stop not confirmed, once the agent ends by itself, a new turn shows 
 test("the box that is shown while the page still connects is the same one once its thread is asked for", () => {
   for (const world of [{}, close(ask({}, "b"))]) assert.equal(unasked(world, "a").view, ask(world, "a").open?.view);
 });
+
+test("home keeps machines counts and removing a row from threads leaves the open thread intact", () => {
+  let w = after(opened("a"), home([{ thread: "a", title: "Dress the window" }], { machines: [{ name: "macbook", more: 71, away: 3 }] }), stateOf("a", { title: "Dress the window" }));
+  assert.deepEqual(w.machines, [{ name: "macbook", more: 71, away: 3 }]);
+  w = after(w, home([], { changes: true, gone: ["a"], machines: [{ name: "macbook", more: 71, away: 4 }] }));
+  assert.equal(find(w.threads, "a"), undefined);
+  assert.deepEqual(w.machines, [{ name: "macbook", more: 71, away: 4 }]);
+  assert.equal(w.open?.thread, "a");
+  assert.equal(w.open?.refused, undefined);
+  assert.equal(w.open?.state?.title, "Dress the window");
+  w = after(w, home([], { changes: true }));
+  assert.equal(w.machines, undefined);
+});

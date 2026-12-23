@@ -23,8 +23,22 @@ export interface List {
 const URGENT: readonly RowState[] = ["asks", "failed", "working", "unread", "idle"];
 const most = (states: RowState[]): RowState => URGENT.find((s) => states.includes(s)) ?? "idle";
 
-/** What a row and all under it want. */
-export const wants = (node: Node): RowState => most([node.row.state, ...node.subs.map(wants)]);
+/** What a row and all under it want. A muted row only calls for a question. */
+export const wants = (node: Node): RowState => {
+  const own: RowState = node.row.muted ? (node.row.state === "asks" ? "asks" : "idle") : node.row.state;
+  return most([own, ...node.subs.map(wants)]);
+};
+
+/** Total older and put-away threads not shown in `threads` across machines. */
+export function hiddenCounts(machines: readonly { more?: number; away?: number }[] | undefined): { more: number; away: number } {
+  let more = 0;
+  let away = 0;
+  for (const m of machines ?? []) {
+    more += m.more ?? 0;
+    away += m.away ?? 0;
+  }
+  return { more, away };
+}
 
 /** Since when it is where it stands. One that works is written to all the time: by `active` two of them would keep changing places. */
 const at = (row: Row): number => (row.state === "working" ? (row.since ?? row.active) : row.active);
@@ -42,7 +56,10 @@ export function list(rows: readonly Row[], now: Date, names: readonly string[] =
     const above = node.row.parent ? nodes.get(node.row.parent) : undefined;
     (above && above !== node ? above.subs : roots).push(node);
   }
-  const latest = (a: Node, b: Node): number => at(b.row) - at(a.row) || (a.row.thread < b.row.thread ? -1 : 1);
+  const latest = (a: Node, b: Node): number =>
+    Number(Boolean(b.row.pinned)) - Number(Boolean(a.row.pinned))
+    || at(b.row) - at(a.row)
+    || (a.row.thread < b.row.thread ? -1 : 1);
   for (const node of nodes.values()) node.subs.sort(latest);
   roots.sort(latest);
 
@@ -53,8 +70,8 @@ export function list(rows: readonly Row[], now: Date, names: readonly string[] =
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime() / 1000;
   const dayOf = (n: Node): Project["days"][number]["name"] => {
-    // What wants something is never put away under an earlier day.
-    if (wants(n) !== "idle" || at(n.row) >= today) return "Today";
+    // What is pinned or wants something is never put away under an earlier day.
+    if (n.row.pinned || wants(n) !== "idle" || at(n.row) >= today) return "Today";
     return at(n.row) >= yesterday ? "Yesterday" : "Earlier";
   };
   const its = Map.groupBy(own, (n) => n.row.project);

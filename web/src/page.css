@@ -69,6 +69,8 @@ summary { list-style: none; color: var(--t3); }
 summary::-webkit-details-marker { display: none; }
 .earlier { padding-left: 32px; color: var(--t3); }
 .earlier .icon { width: 12px; height: 12px; }
+.side-notes { padding: 10px 12px 0; display: flex; flex-direction: column; gap: 4px; }
+.side-note { color: var(--t3); font-size: 12px; line-height: 16px; }
 
 .top { flex: none; display: flex; align-items: center; gap: 6px; height: 39px; padding: 0 20px; border-bottom: 1px solid var(--line); }
 .title { display: flex; gap: 4px; min-width: 0; }
