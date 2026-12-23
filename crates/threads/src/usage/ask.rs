@@ -68,7 +68,7 @@ fn ask(agent: &str, program: &Path, dir: &Path, within: Duration) -> Told {
                 .and_then(|text| printed(agent, &text).ok_or_else(|| if wants_sign_in(&text) { Failed::SignIn } else { Failed::Unreadable })), None)
         }
         "grok" => {
-            let run = |args: &[&str]| run(program, args, dir, until, true, None);
+            let run = |args: &[&str]| run(program, args, dir, until, false, None);
             (run(&["--version"]).and_then(|v| if grok_enough(&v) { run(&["usage"]) } else { Err(Failed::TooOld) })
                 .and_then(|text| printed(agent, &text).ok_or(Failed::Unreadable)), None)
         }
@@ -151,7 +151,8 @@ fn run(program: &Path, args: &[&str], dir: &Path, until: Instant, whole: bool, b
             Ok(Some(status)) => break status.success(),
             Ok(None) if Instant::now() < until && !has_opened() => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                // (all it started, for it can be a wrapper; opencode alone: a server it left running is the person's)
+                // (all it started, for it can be a wrapper; opencode and grok alone: a server they left running is the person's, and
+                // another window of theirs can be using it)
                 if whole { let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL); }
                 let _ = child.kill();
                 let _ = child.wait();
