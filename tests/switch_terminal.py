@@ -73,7 +73,22 @@ def drawn():'''),
 '''))
 
 
+def shops(agent: str) -> tuple[str, str]:
+    """Two models that it lists: mallee switches to no other. claude's are the names that mallee knows itself."""
+    return ("haiku", "sonnet") if agent == "claude" else ("shop-one", "shop-two")
+
+
+def lists(m: Mallee, agent: str) -> None:
+    """Its list, where mallee keeps it (codex: where codex does)."""
+    file, listed = m.home / f".cache/mallee/driver/models-{agent}.json", json.dumps([{"id": one, "label": one} for one in shops(agent)])
+    if agent == "codex":
+        file, listed = m.home / ".codex/models_cache.json", json.dumps({"models": [dict(slug=one, display_name=one, visibility="list", priority=n) for n, one in enumerate(shops(agent))]})
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(listed)
+
+
 def switching(m: Mallee, agent: str) -> None:
+    if agent != "claude": lists(m, agent)
     program = m.home / "bin" / agent
     if program.is_symlink(): program.unlink()
     program.write_text(SWITCHED)
@@ -182,28 +197,17 @@ def goes_on(m: Mallee, agent: str, t: Terminal, model: str, before: list[tuple[s
 
 
 def waits(t: Terminal, agent: str) -> bool:
-    """mallee says that the switch to shop-one goes at the turn's end."""
-    return f"switches to shop-one when {agent} is done" in " ".join(whole(t).split())
+    """mallee says that the switch to the first of its models goes at the turn's end."""
+    return re.search(rf"switches to {shops(agent)[0]}\b.{{0,20}} when {agent} is done", " ".join(whole(t).split())) is not None
 
 
 def in_panel(t: Terminal, model: str) -> None:
     """By the panel: Ctrl-P, the model's name, and Enter once the line there says that the agent goes on with it."""
     t.keys("C-p")
-    web_beside.until(lambda: "esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
+    web_beside.until(lambda: "Esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
     t.keys("-l", model)
     web_beside.until(lambda: f"with {model}" in " ".join(whole(t).split()), lambda: f"{model} isn't offered:\n{whole(t)}")
     t.keys("Enter")
-
-
-def offers(m: Mallee, agent: str) -> str:
-    """The panel offers only what the agent lists: "shop-one", for claude one of the names that mallee knows itself."""
-    if agent == "claude": return "haiku"
-    file, listed = m.home / f".cache/mallee/driver/models-{agent}.json", json.dumps([{"id": "shop-one", "label": "shop-one"}])
-    if agent == "codex":
-        file, listed = m.home / ".codex/models_cache.json", json.dumps({"models": [dict(slug="shop-one", display_name="shop-one", visibility="list", priority=1)]})
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(listed)
-    return "shop-one"
 
 
 def restarted(m: Mallee, before: list[tuple[str, str, str]], t: Terminal, model: str) -> str:
@@ -223,7 +227,7 @@ def at_work(browser: Browser, m: Mallee, agent: str) -> None:
     is kept each time. What is sent then, from both, arrives once."""
     m.agent("Count the pears")
     switching(m, agent)
-    offered = offers(m, agent)
+    one, two = shops(agent)
     t = begins_in_terminal(m, agent, "Paint the gate", stay=True)
     first = launched(m)[0]
     pane = first[0]
@@ -232,7 +236,7 @@ def at_work(browser: Browser, m: Mallee, agent: str) -> None:
     time.sleep(2)
     with window(browser, m) as w:
         w.thread("Paint the gate").click()
-        sends(t, "/model shop-one")
+        sends(t, f"/model {shops(agent)[0]}")
         time.sleep(3)
         assert waits(t, agent), f"not said that it waits:\n{whole(t)}"
         assert typed(m) == [], f"typed in the middle of its turn: {typed(m)}"
@@ -240,22 +244,22 @@ def at_work(browser: Browser, m: Mallee, agent: str) -> None:
         assert "/model" not in boxed(t), f"the command still stands in the box: {boxed(t)!r}"   # (empty, the box shows a hint)
         writes(t, "And the fence")
         t.keys("C-p")   # (the panel comes over the words, and goes)
-        web_beside.until(lambda: "esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
+        web_beside.until(lambda: "Esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
         t.keys("C-p")
         time.sleep(1.5)
         assert boxed(t) == "And the fence", f"Ctrl-P took the words: {boxed(t)!r}\n{whole(t)}"
         (m.home / "go").touch()
         web_beside.until(lambda: "Done with it." in right_of(t), lambda: f"its turn never came to its end:\n{whole(t)}")
-        pane = goes_on(m, agent, t, "shop-one", [first], [])
+        pane = goes_on(m, agent, t, shops(agent)[0], [first], [])
         if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost by the switch that waited: {launched(m)[-1]}\n{screen(m, pane)}"
         assert boxed(t) == "And the fence", f"the switch that waited took the words: {boxed(t)!r}\n{whole(t)}"
         t.keys("Enter")
         told_just(m, agent, t, ["Paint the gate", "And the fence"])
         rests(m, agent, pane, t)
-        pane = switches(m, agent, t, "shop-two")
-        if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost with shop-two: {launched(m)[-1]}\n{screen(m, pane)}"
+        pane = switches(m, agent, t, two)
+        if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost with {two}: {launched(m)[-1]}\n{screen(m, pane)}"
         writes(t, "Mow the lawn")
-        pane = switches(m, agent, t, offered, in_panel)
+        pane = switches(m, agent, t, one, in_panel)
         if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost by the panel: {launched(m)[-1]}"
         assert boxed(t) == "Mow the lawn", f"the switch took the words: {boxed(t)!r}\n{whole(t)}"
         t.keys("Enter")
@@ -280,7 +284,7 @@ def mode_kept(browser: Browser, m: Mallee, agent: str) -> None:
     for i, mode in enumerate(MODES[agent]):
         put_in(m, agent, pane, mode)
         time.sleep(1.5)
-        pane = switches(m, agent, t, f"shop-{i}")
+        pane = switches(m, agent, t, shops(agent)[i % 2])
         # (its first is also what it has with no flag, here; a real one can have another by its settings: the flag has to be there)
         said = {("agy", "auto"): "--mode auto", ("grok", "default"): "--permission-mode default"}.get((agent, mode), "")
         kept = shows_mode(agent, mode, screen(m, pane)) and said in launched(m)[-1][2]
@@ -295,7 +299,7 @@ def start_fails(browser: Browser, m: Mallee, agent: str) -> None:
     switching(m, agent)
     t = begins_in_terminal(m, agent, "Paint the gate, quick", stay=True)
     rests(m, agent, launched(m)[0][0], t)
-    pane, before = switches(m, agent, t, "shop-one"), launched(m)
+    pane, before = switches(m, agent, t, shops(agent)[0]), launched(m)
     (m.home / "fails").touch()
     sends(t, "/model shop-two")
     said = feet(t, 15)
@@ -320,7 +324,7 @@ def while_it_asks(browser: Browser, m: Mallee, agent: str) -> None:
     switching(m, agent)
     t = begins_in_terminal(m, agent, "Paint the gate, quick", stay=True)
     rests(m, agent, launched(m)[0][0], t)
-    for model in ("shop-one", "shop-two"): pane = switches(m, agent, t, model)
+    for model in shops(agent): pane = switches(m, agent, t, model)
     sends(t, "And the fence, ask")
     t.expect("asks you")
     time.sleep(3)
@@ -346,18 +350,17 @@ def another_at_work(browser: Browser, m: Mallee, agent: str) -> None:
     other = "opencode" if agent == "codex" else "codex"
     m.agent("Count the pears")
     for one in (agent, other): switching(m, one)
-    offered = offers(m, other)   # (the only one that lists it)
     t = begins_in_terminal(m, agent, "Paint the gate", stay=True)
     [first] = launched(m)
     time.sleep(2)
     writes(t, "And the fence")
     t.keys("C-p")
-    web_beside.until(lambda: "esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
-    t.keys("-l", offered)
+    web_beside.until(lambda: "Esc back" in foot(t), lambda: f"no panel:\n{whole(t)}")
+    t.keys("-l", f"{other} {shops(other)[0]}")
     web_beside.until(lambda: f"Stop {agent} first." in whole(t), lambda: f"not said why not:\n{whole(t)}")
     t.keys("Enter")
     time.sleep(3)
-    assert f"Stop {agent} first." in whole(t) and "esc back" in foot(t), f"Enter did something:\n{whole(t)}"
+    assert f"Stop {agent} first." in whole(t) and "Esc back" in foot(t), f"Enter did something:\n{whole(t)}"
     def nothing(when: str) -> None:
         label = str(mux(m.home, "show-options", "-pqv", "-t", first[0], "@mallee_switch")).strip()
         assert launched(m) == [first] and first[0] in panes(m), f"{when}: closed, or another started: {launched(m)}, open {panes(m)}"
@@ -372,6 +375,27 @@ def another_at_work(browser: Browser, m: Mallee, agent: str) -> None:
     assert boxed(t) == "And the fence", f"the words are gone: {boxed(t)!r}\n{whole(t)}"
 
 
+def quiet_turn(browser: Browser, m: Mallee, agent: str, hooked: bool = False) -> None:
+    """A long turn with no news (one command that runs): a message queued in mallee's window waits for its end, and mallee never takes
+    the turn for over. 14 s: after 10 without news mallee looks whether it still works."""
+    m.agent("Count the pears")
+    switching(m, agent)
+    if hooked: (m.home / "hooked").touch()
+    t = begins_in_terminal(m, agent, "Paint the gate", stay=True)
+    pane = launched(m)[0][0]
+    writes(t, "And the fence")
+    t.keys("M-Enter")
+    over, end = "", time.monotonic() + 14
+    while time.monotonic() < end:
+        assert all_told(m, agent) == ["Paint the gate"], f"told in the middle of its turn: {got(m, agent)}\n{whole(t)}"
+        if not over and "Esc stop" not in foot(t): over = foot(t)
+        time.sleep(.3)
+    state = str(mux(m.home, "show-options", "-pqv", "-t", pane, "@mallee_state")).strip()
+    (m.home / "go").touch()
+    told_just(m, agent, t, ["Paint the gate", "And the fence"])
+    assert not over and (not hooked or state == "busy"), f"taken for over while it worked: its state {state!r}, mallee said {over!r}"
+
+
 def just_sent(browser: Browser, m: Mallee, agent: str) -> None:
     """A message, and the switch right behind it, before the agent shows that it works: the switch waits and says so, is neither refused nor
     carried out in between, and goes at the end of that message's turn. The message arrives once."""
@@ -383,7 +407,7 @@ def just_sent(browser: Browser, m: Mallee, agent: str) -> None:
     rests(m, agent, pane, t)
     writes(t, "And the fence")
     t.keys("Enter")
-    t.keys("-l", "/model shop-one")
+    t.keys("-l", f"/model {shops(agent)[0]}")
     t.keys("Enter")
     said = feet(t, 4)
     print("      says:", said, flush=True)
@@ -394,7 +418,7 @@ def just_sent(browser: Browser, m: Mallee, agent: str) -> None:
     assert typed(m) == [], f"typed in the middle of its turn: {typed(m)}"
     (m.home / "go").touch()
     web_beside.until(lambda: "Done with it." in right_of(t).split("And the fence", 1)[-1], lambda: f"its turn never came to its end:\n{whole(t)}")
-    goes_on(m, agent, t, "shop-one", before, [])
+    goes_on(m, agent, t, shops(agent)[0], before, [])
     told_just(m, agent, t, ["Paint the gate, quick", "And the fence"])
 
 
@@ -407,7 +431,7 @@ def half_written(browser: Browser, m: Mallee, agent: str) -> None:
     rests(m, agent, first[0], t)
     mux(m.home, "send-keys", "-t", first[0], "-l", "And the f")
     time.sleep(1.5)
-    sends(t, "/model shop-one")
+    sends(t, f"/model {shops(agent)[0]}")
     said = feet(t, 5)
     print("      says:", said, flush=True)
     why = f"words may stand in {agent}'s own box" if agent in RESTARTED else "Unsent text in Terminal"
@@ -418,7 +442,7 @@ def half_written(browser: Browser, m: Mallee, agent: str) -> None:
     mux(m.home, "send-keys", "-t", first[0], "Enter")
     told_just(m, agent, t, ["Paint the gate, quick", "And the fence, quick"])
     rests(m, agent, first[0], t)
-    if agent in RESTARTED: switches(m, agent, t, "shop-one")
+    if agent in RESTARTED: switches(m, agent, t, shops(agent)[0])
 
 
 def picks(t: Terminal, command: str) -> None:
@@ -468,7 +492,7 @@ def hands(browser: Browser, m: Mallee, agent: str, mode: str, to: str, flag: str
     if (to, mode) == ("opencode", "plan"): assert '"default_agent": "plan"' in new[2], new[2]
     if to in RESTARTED:
         rests(m, to, new[0], t)
-        switches(m, to, t, "shop-one")
+        switches(m, to, t, shops(to)[0])
         assert flag in launched(m)[-1][2] and (to != "opencode" or "--auto" not in launched(m)[-1][2]), f"{flag} is lost with another model: {launched(m)[-1][2]}"
 
 
@@ -592,11 +616,11 @@ def own_shell(browser: Browser, m: Mallee, agent: str) -> None:
     t.expect("Done with it.")
     time.sleep(2)
     print("      opened:", launched(m), "\n     ", mux(m.home, "list-panes", "-a", "-F", "#{pane_id} #{session_name} #{pane_current_command} started=#{@mallee_started} agent=#{@mallee_agent} adopted=#{@mallee_adopted}").split("\n"), flush=True)
-    sends(t, "/model shop-one")
+    sends(t, f"/model {shops(agent)[0]}")
     if agent in RESTARTED:
         said = feet(t, 4)
         assert any(f"{agent} was started in your own terminal" in one for one in said), f"not said why: {said}"
-    else: web_beside.until(lambda: typed(m) == ["/model shop-one"], lambda: whole(t))
+    else: web_beside.until(lambda: typed(m) == [f"/model {shops(agent)[0]}"], lambda: whole(t))
     alive("after /model")
     if boxed(t).startswith("/"): t.keys("C-u")
     sends(t, f"/harness {other}")
@@ -628,6 +652,7 @@ if __name__ == "__main__":
     main(once(each(at_work, RESTARTED + TYPED) | each(mode_kept, RESTARTED) | each(start_fails, RESTARTED)
               | each(while_it_asks, RESTARTED + ("claude", "codex")) | each(just_sent, RESTARTED + TYPED) | each(another_at_work, RESTARTED + TYPED)
               | each(half_written, RESTARTED + ("claude",)) | each(own_shell, RESTARTED + ("claude",)) | each(helper_forked, ("claude", "opencode"))
+              | each(quiet_turn, RESTARTED + TYPED) | {"quiet_turn_hooked_pi": with_mallee(lambda browser, m: quiet_turn(browser, m, "pi", True))}
               | {"hand_refused": with_mallee(hand_refused), "left_at_its_limit": with_mallee(left_at_its_limit),
                  "left_with_a_number": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick")),
                  "left_from_the_list": with_mallee(lambda browser, m: left_at_its_limit(browser, m, "2 pears are left, quick", listed=True)),
