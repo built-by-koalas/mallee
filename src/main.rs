@@ -3332,11 +3332,12 @@ impl App {
         self.session.dirty = true;
     }
 
-    fn step_tab(&mut self, by: isize) {
+    pub(crate) fn step_tab(&mut self, by: isize) {
         let n = self.session.tabs.len() as isize;
         if n < 2 { return; }
-        let at = self.session.tabs.iter().position(|t| t.pane == self.session.pane()).unwrap_or(0) as isize;
-        self.to_tab((at + by).rem_euclid(n) as usize);
+        // (a sub that ended is no tab any more: from there it goes back to the main agent, never round to another sub)
+        let Some(at) = self.session.tabs.iter().position(|t| t.pane == self.session.in_hand()) else { return self.to_tab(0) };
+        self.to_tab((at as isize + by).rem_euclid(n) as usize);
     }
 
     /// Whether the question in hand takes no yes from here, and then the choice that is its no, where one can be sent. Its
