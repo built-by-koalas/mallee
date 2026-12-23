@@ -138,6 +138,7 @@ fn hold_of(pane: &str) -> Option<Hold> {
     if stopped(pane) { return Some(Hold::Stopped); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
+    if let Some(at) = menu_until(pane, &agent, || mux::capture(pane)) { return Some(Hold::Limit(at.map_or(NO_END.into(), |at| format!("It goes on {at}.")))); }
     // in other words than those known, or none: its file says it, also where its hooks go on saying that it works
     let conversation = conversation(pane);
     let refused = failed || refused_at(pane, &agent, &conversation).is_some();
@@ -182,10 +183,11 @@ pub(crate) fn last_refused(p: &mux::Pane) -> bool {
 /// For what an agent sends to another (`mallee sub ask`): not to one at its limit, for as long as that is the last thing in its
 /// own file, whatever was sent since. A person's own words go to it all the same: they may have bought more.
 pub(crate) fn may_ask(p: &mux::Pane) -> Result<(), String> {
+    if let Some(says) = menu_says(&p.id, &p.agent, || mux::capture(&p.id)) { return Err(format!("{} is {says}. Nothing was sent.", p.actor())); }
     if !last_refused(p) { return Ok(()); }
     match usage::refused(&p.agent, p.conversation(), 5) {
         Some(usage::Refused::Over) => Ok(()),
-        r => Err(format!("{}'s {}. Nothing was sent.", p.actor(), said(r.as_ref()))),
+        r => Err(format!("{} is {}. Nothing was sent.", p.actor(), said(r.as_ref()))),
     }
 }
 
@@ -212,8 +214,25 @@ fn said(refused: Option<&usage::Refused>) -> String {
         Some(usage::Refused::Until(l)) => goes_on_at(l),
         None => None,
     };
-    at.map_or_else(|| format!("{}, end not known", sub::LIMIT), |at| format!("{}: goes on {at}", sub::LIMIT))
+    until_said(at)
 }
+
+fn until_said(at: Option<String>) -> String {
+    at.map_or_else(|| format!("{}, end not known", sub::AT_LIMIT), |at| format!("{} until {at}", sub::AT_LIMIT))
+}
+
+/// agy tells its limit on its screen alone, by a menu that stands there: until when, None where that isn't known. Another
+/// machine's clock isn't this one's.
+fn menu_until(pane: &str, agent: &str, screen: impl FnOnce() -> String) -> Option<Option<String>> {
+    if agent != "agy" { return None; }
+    let screen = screen();
+    mallee_threads::usage::menu_stands(agent, &screen).then(|| {
+        mallee_threads::usage::on_screen(agent, &screen).filter(|_| mux::tagged(pane, "machine").is_empty()).and_then(|l| goes_on_at(&l))
+    })
+}
+
+/// `menu_until` in the words of every list.
+pub(crate) fn menu_says(pane: &str, agent: &str, screen: impl FnOnce() -> String) -> Option<String> { menu_until(pane, agent, screen).map(until_said) }
 
 /// Why nothing should be started on this model now ("" the agent as a whole), in the same words: only a limit that is known to be
 /// reached, with its end, in seconds since 1970. `conversation`: of the account that has it, "" the usual one. Reads the
@@ -221,7 +240,8 @@ fn said(refused: Option<&usage::Refused>) -> String {
 pub fn at_limit(agent: &str, conversation: &str, model: &str) -> Option<(String, i64)> {
     let l = usage::at_limit(agent, &usage::account_of(agent, conversation), model)?;
     let ends = l.resets_at?;
-    Some((said(Some(&usage::Refused::Until(l))), ends))
+    // (of a model, not of an agent)
+    Some((format!("{}: goes on {}", sub::LIMIT, goes_on_at(&l)?), ends))
 }
 
 /// How an agent stands whose last turn was refused at its limit, in words: until when, or that it is over.
@@ -231,11 +251,15 @@ pub(crate) fn until(agent: &str, conversation: &str) -> String { said(usage::ref
 /// say. For every list: nobody need have it open.
 pub fn limited(p: &mux::Pane) -> Option<String> {
     refused_at(&p.id, &p.agent, p.conversation()).map(|_| until(&p.agent, p.conversation()))
+        .or_else(|| menu_says(&p.id, &p.agent, || mux::capture(&p.id)))
 }
 
-/// The agents listed as at work or failed that are at their limit, marked so. Off the screen's thread.
+/// The agents listed as at work or failed that are at their limit, marked so; agy, which has no hooks, whatever it is listed
+/// as. Off the screen's thread.
+// ponytail: one look at each agy's screen every 2 s
 pub fn limits(panes: &mut [mux::Pane]) {
-    for p in panes.iter_mut().filter(|p| matches!(sub::State::word(&p.state), Some(sub::State::Working | sub::State::Failed))) {
+    let may_be = |p: &&mut mux::Pane| p.agent == "agy" && p.alive != Some(false) || matches!(sub::State::word(&p.state), Some(sub::State::Working | sub::State::Failed));
+    for p in panes.iter_mut().filter(may_be) {
         if let Some(says) = limited(p) { (p.state, p.limit) = ("failed".into(), says); }
     }
 }

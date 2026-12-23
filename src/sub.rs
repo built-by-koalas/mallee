@@ -1835,6 +1835,7 @@ enum Phase {
 }
 
 pub(crate) const LIMIT: &str = "limit reached";
+pub(crate) const AT_LIMIT: &str = "at its limit";
 
 fn said_phase(p: &Phase) -> String {
     match p {
@@ -1945,6 +1946,7 @@ pub(crate) fn background_question(p: &mux::Pane, screen: &str) -> bool {
 }
 
 fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> State {
+    if mallee_threads::usage::menu_stands(&p.agent, screen) { return State::Failed; }
     if d.asks.is_some() || d.sign_in || background_question(p, screen) { return State::Waiting; }
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     let state = match State::hook(hook) {
@@ -2477,7 +2479,7 @@ pub struct Tab {
 
 impl Tab {
     /// That it ended at its limit, and until when: in words.
-    pub fn limit(&self) -> Option<&str> { (self.state == "ended" && (self.said.starts_with(LIMIT) || self.said == crate::acts::OVER)).then_some(&self.said) }
+    pub fn limit(&self) -> Option<&str> { (self.state == "ended" && (self.said.starts_with(LIMIT) || self.said.starts_with(AT_LIMIT) || self.said == crate::acts::OVER)).then_some(&self.said) }
 }
 
 /// Follows the subs of the agent mallee shows (its pane from `shown()`; the main agent's, while a sub

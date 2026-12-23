@@ -1022,7 +1022,7 @@ pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
     crate::switching::may_type(pane, None)?;
     let asked = try_asked(pane)?;
     let screen = tmux::screen(pane, agent);
-    if !takes_words(Some(owner.current(&try_all_panes()?)?), agent, &screen) { return Err(format!("{NO_PROMPT} Nothing was sent.")); }
+    if !takes_words(Some(owner.current(&try_all_panes()?)?), agent, &screen) { return Err(format!("{} Nothing was sent.", no_prompt(agent, &screen))); }
     if tmux::pasted_alone(agent, &screen, words) != Some(true) { return Ok(false); }
     crate::acts::mark(pane, crate::acts::Act::Began);
     match enter_unless_asked(pane, &asked) {
@@ -1045,7 +1045,7 @@ fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>) 
         let p = owner.current(&panes).map_err(|e| (panes.iter().all(|p| p.id != *pane), e))?;
         let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane]).map_err(unread)?;
         let now = try_asked(pane).map_err(unread)?;
-        if !takes_words(Some(p), agent, &screen) || newer(&now, &asked) { return Err((false, NO_PROMPT.into())); }
+        if !takes_words(Some(p), agent, &screen) || newer(&now, &asked) { return Err((false, no_prompt(agent, &screen))); }
         Ok(())
     };
     // How often it may still be looked at again, 5 seconds in all; None before anything is pasted, when a refusal loses
@@ -1117,6 +1117,11 @@ fn stands(pane: &str, agent: &str, screen: &str, words: &str) -> bool {
 }
 
 const NO_PROMPT: &str = "The agent is no longer at a chat prompt. Check Terminal.";
+
+/// Why its screen takes no words now.
+fn no_prompt(agent: &str, screen: &str) -> String {
+    if mallee_threads::usage::menu_stands(agent, screen) { format!("{agent} is {}. Check Terminal.", crate::sub::AT_LIMIT) } else { NO_PROMPT.into() }
+}
 
 /// Whether words typed on this screen are a message: at a question, the Enter after them would take its marked choice.
 fn takes_words(p: Option<&Pane>, agent: &str, screen: &str) -> bool {
@@ -1191,7 +1196,8 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: 
             Some(owner) => Some(owner.current(&panes)?),
             None => panes.iter().find(|p| p.id == pane && p.agent == agent),
         };
-        if takes_words(p, agent, &capture(pane)) && !asked_since(pane, &asked) { Ok(()) } else { Err(NO_PROMPT.to_string()) }
+        let screen = capture(pane);
+        if takes_words(p, agent, &screen) && !asked_since(pane, &asked) { Ok(()) } else { Err(no_prompt(agent, &screen)) }
     };
     ready()?;
     if mux == Mux::Hc && asked.1 { return Err(HC_ASKS.into()); }
@@ -1588,6 +1594,43 @@ mod tests {
     }
 
     #[test]
+    fn agy_at_its_limit_says_so() {
+        apart("agy_at_its_limit_says_so", || {
+            let p = resting("agy", "");
+            tag(&p.id, "agent", "agy");
+            untag(&p.id, "state");
+            let (rule, tty) = ("─".repeat(40), tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap());
+            let draws = |waits: &str, mark: &str| {
+                std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H{rule}\r\n>\r\n{rule}\r\nQuota limit reached  (Google AI Pro)\r\n\r\n> Upgrade your plan\r\n  {waits}\r\n\r\nKeyboard: ↑/↓ Navigate  enter Select  esc Close\r\n\r\n  auto · Gemini 4 Neon · {mark}\r\n")).unwrap();
+                for _ in 0..100 {
+                    if capture(&p.id).contains(mark) { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            };
+            let listed = || all_panes().into_iter().find(|q| q.id == p.id).unwrap();
+            let says = || { let mut all = vec![listed()]; crate::acts::limits(&mut all); (all[0].state.clone(), all[0].limit.clone()) };
+            // (its menu names a day by this machine's clock)
+            let at = crate::session::now() + 3 * 86400;
+            let day = crate::types::rfc3339(at + crate::readers::offset(at));
+            let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][day[5..7].parse::<usize>().unwrap() - 1];
+            draws(&format!("Wait until quota resets {month} {} at 6:40 PM", day[8..10].trim_start_matches('0')), "high");
+            let known = says();
+            let state = crate::sub::state(&listed());
+            let told = crate::sub::tell(&listed(), "WORDS");
+            let held = crate::acts::why_held(&p.id);
+            draws("Wait until quota resets soon", "low");
+            let unknown = says();
+            let typed = typed("agy");
+            let _ = tmux::run(&["kill-server"]);
+            assert!(known.0 == "failed" && known.1.starts_with("at its limit until ") && known.1.ends_with(" 18:40"), "{known:?}");
+            assert_eq!((state, unknown.1.as_str()), (crate::sub::State::Failed, "at its limit, end not known"));
+            assert!(told.as_ref().is_err_and(|e| e.contains("is at its limit until ") && e.ends_with("18:40. Nothing was sent.")), "{told:?}");
+            assert!(held.as_ref().is_some_and(|h| h.starts_with("At its limit: ") && h.contains("18:40")), "{held:?}");
+            assert_eq!(typed, "");
+        });
+    }
+
+    #[test]
     fn a_report_is_not_spent_on_a_lead_that_only_its_file_says_is_at_its_limit() {
         apart("a_report_is_not_spent_on_a_lead_that_only_its_file_says_is_at_its_limit", || {
             let now = crate::session::now();
@@ -1658,8 +1701,8 @@ mod tests {
             draws_words(&p, "late", 3);
             let late = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
             let _ = tmux::run(&["kill-server"]);
-            assert!(refused.0 == crate::sub::State::Failed && refused.1.starts_with("limit reached: goes on "), "{refused:?}");
-            assert!(refusals.iter().all(|r| r.as_ref().is_err_and(|e| (e.contains("At its limit") || e.contains("limit reached: ")))), "{refusals:?}");
+            assert!(refused.0 == crate::sub::State::Failed && refused.1.starts_with("at its limit until "), "{refused:?}");
+            assert!(refusals.iter().all(|r| r.as_ref().is_err_and(|e| (e.contains("At its limit") || e.contains("at its limit until ")))), "{refusals:?}");
             assert_eq!(nothing, "");
             assert!(told[0].is_none() && told[1].as_ref().is_some_and(|k| k.ends_with(":limit")) && told[2] == told[1], "{told:?}");
             assert_eq!(past.as_deref(), Some(crate::acts::OVER));
@@ -1718,7 +1761,7 @@ mod tests {
             let after = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
             let once = typed("gate").matches("WORDS").count();
             let _ = tmux::run(&["kill-server"]);
-            assert!(asked.as_ref().is_err_and(|e| e.contains("limit reached, end not known")), "{asked:?}");
+            assert!(asked.as_ref().is_err_and(|e| e.contains("at its limit, end not known")), "{asked:?}");
             assert!(report.as_ref().is_err_and(|e| e.contains("At its limit")), "{report:?}");
             assert_eq!((nothing.as_str(), works), ("", Ok(())));
             assert_eq!((after, once), (Ok(()), 1));
@@ -1818,7 +1861,7 @@ mod tests {
             let (alone, nothing) = (takes(), typed("gate"));
             let _ = tmux::run(&["kill-server"]);
             assert!(added.is_ok(), "{added:?}");
-            assert!(given.as_ref().is_err_and(|e| e.contains("limit reached: goes on ")), "{given:?}");
+            assert!(given.as_ref().is_err_and(|e| e.contains("at its limit until ")), "{given:?}");
             assert!(tasks.len() == 1 && tasks[0].by.is_empty() && !tasks[0].done, "the task waits still, for another");
             assert_eq!((first, alone), (Some(helpers[1].id.clone()), None), "a start takes the other, or none");
             assert_eq!(nothing, "");
@@ -1941,7 +1984,7 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             for (waits, asked, nothing, own, went) in said {
                 assert!(waits.as_ref().is_err_and(|e| e.contains("At its limit: ")), "{waits:?}");
-                assert!(asked.as_ref().is_err_and(|e| e.contains("limit reached: goes on ")), "{asked:?}");
+                assert!(asked.as_ref().is_err_and(|e| e.contains("at its limit until ")), "{asked:?}");
                 assert_eq!(nothing, "");
                 assert!(own.is_ok() && went.contains("WORDS"), "{own:?} {went}");
             }

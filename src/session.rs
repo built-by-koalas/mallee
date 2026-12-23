@@ -815,7 +815,8 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+        let limit = crate::acts::menu_says(&t.pane, &t.agent, || seen.clone());
+        let state = WindowState { working: working && limit.is_none(), limit, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
             // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
             draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
@@ -3507,7 +3508,7 @@ impl Session {
     }
 
     /// That it is at its limit and until when, or that this is over, in words, while its last turn has ended so.
-    pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().filter(|_| self.hook != "busy") }
+    pub fn at_limit(&self) -> Option<&str> { self.limit.as_deref().or(self.state.limit.as_deref()).filter(|_| self.hook != "busy") }
 
     /// A stop it has not followed for a while, so that it is said and can be tried again.
     pub fn stop_failed(&mut self) -> bool {
@@ -4910,6 +4911,11 @@ mod tests {
         s.state.working = true;
         assert!(read(&mut s) && !read(&mut s));
         assert_eq!((s.hook.as_str(), s.at_limit()), ("failed", Some("limit reached: goes on 16:59")));
+        // (agy: by its screen alone, for as long as it stands there)
+        (s.limit, s.state.limit) = (None, Some("at its limit until Sun 18:40".into()));
+        assert_eq!(s.at_limit(), Some("at its limit until Sun 18:40"));
+        s.state.limit = None;
+        assert_eq!(s.at_limit(), None);
         s.take(Msg::Refused(e, None));
         assert!(read(&mut s), "another turn");
     }
