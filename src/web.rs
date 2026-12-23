@@ -48,7 +48,7 @@ const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = false;
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
-const OFF: &[&str] = &["stop_look", "stop_work", "stop_close", "lift"];
+const OFF: &[&str] = &[];
 /// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
 pub(crate) const EVERYWHERE: &str = "everywhere";
 /// A line at least this often, by which the page knows that it is still connected.
@@ -1992,8 +1992,8 @@ mod tests {
         assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift"]);
         assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "usage", "older", "search", "thread_ends", "stop_look"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
-        // off, a call is refused whatever comes with it. Only "Stop all" is, though the page has it: until its server side is read
-        assert!(OFF.iter().filter(|off| all.iter().any(|(n, _)| n == *off)).eq(["stop_look", "stop_work", "stop_close", "lift"].iter()));
+        // off, a call is refused whatever comes with it; and one the page has can't be off
+        assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));
         let server = Server { off: &["plan_start"], ..server };
         let told = server.ask(&Ask { stream: "closed".into(), key: Some("one-press".into()), method: "plan_start".into(), params: json!({"thread": "claude:c1"}) });
         assert_eq!(told["code"], "unsupported");
