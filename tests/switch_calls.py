@@ -526,6 +526,7 @@ def first_press(browser: Browser, m: Mallee, part: int) -> None:
             def asks() -> None:
                 at_once.wait()
                 answers.append(w.ask(SWITCH, {"thread": thread, "target": state["target"], **to_switch(runs(state), chosen("agy", other))}))
+            t.keys("C-u")   # (what was refused can stand in its box still)
             def presses() -> None:
                 at_once.wait()
                 t.keys("-l", f"/model {other}")
@@ -538,8 +539,8 @@ def first_press(browser: Browser, m: Mallee, part: int) -> None:
             starts, told = len(launched(m)) - before, f"part {part}, round {n}: asked with {runs(state)}, the page was told {answers}, the terminal said {said}"
             print(f"      {told}: {starts} started", flush=True)
             assert starts < 2 and len(alive(m, cid)) == 1, f"{told}: {starts} started, alive {alive(m, cid)}"
+            if not starts or "result" not in answers[0]: refused_now(answers[0])
             if not starts:
-                refused_now(answers[0])
                 assert terminals_own(other, said), f"nobody switched, and the terminal said nothing of it: {told}\n{whole(t)}"
             before, other = len(launched(m)), next(model for model in LISTED[:2] if model != on())
             by = "page" if (part + n) % 2 else "terminal"
@@ -563,6 +564,15 @@ def first_press(browser: Browser, m: Mallee, part: int) -> None:
             told_once(m, words)
 
 
+def old_one_in(w: Tab, state: Json) -> Json:
+    """What this window is told of the thread, as long as that is the agent of `state`; else `state`."""
+    for _ in range(50):
+        own = w.told("state")
+        if (own.get("target") or {}).get("pane") == state["target"]["pane"]: return own
+        time.sleep(.01)
+    return state
+
+
 @tells_all
 def races(browser: Browser, m: Mallee, part: int) -> None:
     """9. Fifty times, in five parts, two choose at the same moment, each another model: two windows, in turn with the page and the
@@ -584,7 +594,9 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
                 at_once.wait()
                 if who == "two" or second == "terminal": time.sleep(ahead)
                 if who == "two": takes.append(w.ask("open", {"thread": thread, "take": True}))
-                answers[who] = w.ask(SWITCH, {"thread": thread, "target": state["target"], **to_switch(now, chosen("agy", chose[who]))})
+                # (each by its own window's state, as a page does. One that is late has the old agent on its screen still, never the new one)
+                shown = state if who == "one" else old_one_in(w, state)
+                answers[who] = w.ask(SWITCH, {"thread": thread, "target": shown["target"], **to_switch(runs(shown), chosen("agy", chose[who]))})
             if second == "terminal": writes(t, f"/model {chose[second]}")
             def types() -> None:
                 at_once.wait()
