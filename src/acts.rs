@@ -123,7 +123,7 @@ fn hold_of(pane: &str) -> Option<Hold> {
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
     if !failed { return None; }
     // in other words than those known, or none: its file says it
-    Some(match usage::refused(&agent, &mux::tagged(pane, "conv")) {
+    Some(match usage::refused(&agent, &mux::tagged(pane, "conv"), 5) {
         Some(usage::Refused::Until(l)) => Hold::Limit(format!("It {}.", goes_on(&l))),
         _ => Hold::Failed,
     })
@@ -135,7 +135,7 @@ fn goes_on(l: &usage::Limit) -> String {
 
 /// When it goes on, of an agent whose last turn was refused at its limit.
 pub(crate) fn until(agent: &str, conversation: &str) -> String {
-    match usage::refused(agent, conversation) {
+    match usage::refused(agent, conversation, 60) {
         Some(usage::Refused::Until(l)) => goes_on(&l),
         _ => "it can go on now".into(),
     }
@@ -239,7 +239,7 @@ fn limit_over(pane: &str, words: &str) -> bool {
     // (how far this machine is from UTC, which std doesn't say)
     let zone = std::process::Command::new("date").arg("+%z").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     // ("resets Mon 3pm", or no time at all: its file has it to the second)
-    resets(words, &zone, from).map_or_else(|| usage::refused(&mux::tagged(pane, "agent"), &mux::tagged(pane, "conv")) == Some(usage::Refused::Over), |at| now >= at)
+    resets(words, &zone, from).map_or_else(|| usage::refused(&mux::tagged(pane, "agent"), &mux::tagged(pane, "conv"), 5) == Some(usage::Refused::Over), |at| now >= at)
 }
 
 /// When a limit is over by its agent's words ("try again at Dec 26th, 2026 4:59 PM", "resets 4:59pm", "resets Dec 26 at

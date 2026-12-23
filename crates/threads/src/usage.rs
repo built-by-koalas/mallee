@@ -67,21 +67,21 @@ fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
 
 /// Every limit known now, reached or not, of each account; one whose time has come is gone. None at all: not known.
 pub fn limits(agent: &str) -> Vec<Limit> {
-    let mut all = known(agent, 0);
+    let mut all = known(agent, 0, 5);
     all.retain(|l| l.resets_at.is_none_or(|at| now() < at));
     all
 }
 
 fn now() -> i64 { std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 
-/// The limits read a moment ago at most, and after `since`; one whose time has just come is among them still.
-fn known(agent: &str, since: i64) -> Vec<Limit> {
+/// The limits read `age` seconds ago at most, and after `since`; one whose time has just come is among them still.
+fn known(agent: &str, since: i64, age: i64) -> Vec<Limit> {
     type Read = Vec<(String, i64, Vec<Limit>)>;
     static READ: Mutex<Read> = Mutex::new(Vec::new());
     // (locked while reading, so that those who ask at once wait for one reading)
     let mut read = READ.lock().unwrap();
     let now = now();
-    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && (0..5).contains(&(now - at)) && *at > since) { return l.clone(); }
+    if let Some((_, _, l)) = read.iter().find(|(a, at, _)| a == agent && (0..age).contains(&(now - at)) && *at > since) { return l.clone(); }
     let found = limits_in(agent, &homes(agent), now);
     read.retain(|(a, ..)| a != agent);
     read.push((agent.to_string(), now, found.clone()));
@@ -115,11 +115,12 @@ pub fn turn_refused(agent: &str, conversation: &str) -> Option<i64> {
 pub enum Refused { Until(Limit), Over }
 
 /// Whether this conversation's last turn was refused at a limit, as its file says, and whether that still holds (a minute
-/// longer than the time given, to be sure). None: it wasn't, or its file isn't found.
-pub fn refused(agent: &str, conversation: &str) -> Option<Refused> {
+/// longer than the time given, to be sure). None: it wasn't, or its file isn't found. The account's other threads, which say
+/// that too, are looked through again after `age` seconds: that is a look at every file of the week.
+pub fn refused(agent: &str, conversation: &str, age: i64) -> Option<Refused> {
     let (account, path) = file_of(agent, conversation)?;
     let last = read(agent, &path).refused.last()?.clone();
-    Some(still(&last, known(agent, last.at).into_iter().filter(|l| l.account == account)))
+    Some(still(&last, known(agent, last.at, age).into_iter().filter(|l| l.account == account)))
 }
 
 fn still(last: &Refusal, known: impl Iterator<Item = Limit>) -> Refused {
@@ -135,10 +136,18 @@ fn file_of(agent: &str, conversation: &str) -> Option<(String, PathBuf)> {
     let key = (agent.to_string(), conversation.to_string());
     if let Some((at, found)) = FOUND.lock().unwrap().get_or_insert_default().get(&key)
         && (found.as_ref().is_some_and(|f| f.1.exists()) || (found.is_none() && at.elapsed() < Duration::from_secs(10))) { return found.clone(); }
-    let found = homes(agent).into_iter().find_map(|(account, home)| {
-        let named = |p: &PathBuf| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(conversation));
-        files(&home.join(folder), 0).into_iter().map(|f| f.0).find(named).map(|p| (account, p))
-    });
+    // (one look through the folders for all who ask in that time)
+    type Listed = HashMap<String, (Instant, Vec<(String, PathBuf)>)>;
+    static LISTED: Mutex<Option<Listed>> = Mutex::new(None);
+    let found = {
+        let mut listed = LISTED.lock().unwrap();
+        let listed = listed.get_or_insert_default();
+        if listed.get(agent).is_none_or(|l| l.0.elapsed() >= Duration::from_secs(10)) {
+            let all = homes(agent).into_iter().flat_map(|(account, home)| files(&home.join(folder), 0).into_iter().map(move |f| (account.clone(), f.0))).collect();
+            listed.insert(agent.to_string(), (Instant::now(), all));
+        }
+        listed[agent].1.iter().find(|(_, p)| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(conversation))).cloned()
+    };
     FOUND.lock().unwrap().get_or_insert_default().insert(key, (Instant::now(), found.clone()));
     found
 }
