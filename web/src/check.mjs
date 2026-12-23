@@ -1385,7 +1385,7 @@ const rules = {
   },
   async "the list at 390 wide, light and dark: Inbox, Usage and Find together, each row 44 high, nothing cut off or on top of another"() {
     const grounds = [];
-    for (const colorScheme of ["light", "dark"]) for (const kind of ["shop", "listed"]) {
+    for (const colorScheme of ["light", "dark"]) for (const kind of ["shop", "listed", "parity"]) {
       const at = `${kind}, ${colorScheme}`;
       const p = await browser.newPage({ viewport: { width: 390, height: 844 }, colorScheme });
       p.setDefaultTimeout(6000);
@@ -1408,7 +1408,7 @@ const rules = {
         const low = [...rows, ...side.querySelectorAll(".foot button, .fold, .day-dots")].filter((e) => box(e).height < 43.5).map((e) => `${text(e) || e.ariaLabel}: ${box(e).height}`);
         const out = [...side.querySelectorAll("*")].filter((e) => !e.closest("svg") && box(e).width > 0 && (box(e).left < -0.5 || box(e).right > innerWidth + 0.5)).map((e) => text(e) || e.className);
         // Only a thread's own title may be too long for its row, and then the whole of it is told.
-        const cut = [...side.querySelectorAll(".name, .count, h2, h4, .elsewhere")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" && !(e.matches(".thread .name") && e.title !== "")).map(text);
+        const cut = [...side.querySelectorAll(".name, .count, h2, h4, .elsewhere")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" && !(e.matches(".thread .name") && e.title !== "" && e.textContent.startsWith(e.title) && !e.title.endsWith("…"))).map(text);
         /** What is drawn in a row, each with its place: words as far as they are seen, pictures, and the button at the end. */
         const drawn = (row) => {
           const all = [...row.querySelectorAll("svg, .logo, .koala, .day-dots")].filter((e) => !e.parentElement.closest("svg, .day-dots")).map((e) => ({ what: e.tagName, at: box(e) }));
@@ -1422,8 +1422,11 @@ const rules = {
           return all.filter(({ at }) => at.right - at.left > 1);
         };
         const touch = [], over = [];
+        let end = -Infinity;
         for (const line of side.querySelectorAll(".line, .list .row:not(.line .row)")) {
           const its = drawn(line), all = box(line);
+          if (all.top < end - 0.5) over.push(`${text(line)}: on the row before`);
+          end = all.bottom;
           for (const [i, a] of its.entries()) {
             if (a.at.top < all.top - 0.5 || a.at.bottom > all.bottom + 0.5) over.push(a.what);
             for (const b of its.slice(i + 1)) if (Math.min(a.at.right, b.at.right) - Math.max(a.at.left, b.at.left) > 0.5 && Math.min(a.at.bottom, b.at.bottom) - Math.max(a.at.top, b.at.top) > 2) touch.push(`${a.what} | ${b.what}`);
@@ -1438,7 +1441,7 @@ const rules = {
       grounds.push(seen.ground);
       await p.close();
     }
-    assert.deepEqual([grounds[0] === grounds[1], grounds[0] === grounds[2]], [true, false], `light and dark: ${grounds.join(", ")}`);
+    assert.deepEqual([new Set(grounds.slice(0, 3)).size, new Set(grounds.slice(3)).size, grounds[0] === grounds[3]], [1, 1, false], `light and dark: ${grounds.join(", ")}`);
   },
   async "to pi goes only with a second yes, which doesn't stay for another choice, and the message box says who gets it"() {
     const p = await open("/t/paths?sample=shop");
