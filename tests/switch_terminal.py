@@ -614,6 +614,7 @@ def helper_from_the_panel(browser: Browser, m: Mallee) -> None:
     web_beside.until(lambda: old not in panes(m), lambda: f"the old one was never closed: {launched(m)}\n{whole(t)}")
     time.sleep(2)
     assert len(launched(m)) == before + 1 and told() == 1, f"not once: {launched(m)}, told {got(m, 'agy')}"
+    assert words not in str(got(m, "claude")), f"a claude was told it too: {got(m, 'claude')}"
     new = launched(m)[-1][0]
     assert {new, own, lead} <= set(panes(m)), f"{new}, {own} or {lead} is gone: {panes(m)}"
     label = lambda pane, key: str(mux(m.home, "display", "-pt", pane, f"#{{@mallee_{key}}}")).strip()
