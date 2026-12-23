@@ -49,6 +49,7 @@ h1:focus-visible, .lands > :focus-visible { outline: 0; }
 .row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 12px; flex: 1; min-width: 0; cursor: pointer; }
 button.row { width: 100%; text-align: left; }
 .quiet { color: var(--t2); }
+.elsewhere { padding: 12px 12px 0; color: var(--t3); font-size: 12px; overflow-wrap: anywhere; }
 .folder, .folder:hover { cursor: default; background: none; }
 .row:hover { background: var(--hov); }
 .row[aria-current] { background: var(--sel); }
@@ -69,8 +70,6 @@ summary { list-style: none; color: var(--t3); }
 summary::-webkit-details-marker { display: none; }
 .earlier { padding-left: 32px; color: var(--t3); }
 .earlier .icon { width: 12px; height: 12px; }
-.side-notes { padding: 10px 12px 0; display: flex; flex-direction: column; gap: 4px; }
-.side-note { color: var(--t3); font-size: 12px; line-height: 16px; }
 
 .top { flex: none; display: flex; align-items: center; gap: 6px; height: 39px; padding: 0 20px; border-bottom: 1px solid var(--line); }
 .title { display: flex; gap: 4px; min-width: 0; }

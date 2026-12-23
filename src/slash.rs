@@ -43,6 +43,12 @@ pub const OWN: &[(&str, &str, bool, &str)] = &[
     ("stop", "end the agent and its subs, and leave mallee (mallee stop: every agent here)", true, ""),
 ];
 
+/// Whether the first word is a command some agent has itself, as far as mallee knows them.
+pub fn of_an_agent(text: &str) -> bool {
+    let first = text.split_whitespace().next().and_then(|word| word.strip_prefix('/'));
+    first.is_some_and(|name| crate::mux::AGENTS.iter().any(|agent| builtins(agent).iter().any(|own| own.0 == name) || native(agent).iter().any(|(_, names)| names.split(' ').any(|own| own == name))))
+}
+
 /// What main.rs's `place_command` does.
 pub const PLACE_COMMANDS: [&str; 7] = ["places", "go", "dash", "remove", "all", "next", "auto"];
 
@@ -334,6 +340,23 @@ pub fn files(input: &str, all: &[String]) -> Vec<Item> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_skill_that_is_a_link_is_read_and_one_without_an_end_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (skills, commands, mine) = (dir.path().join(".claude/skills"), dir.path().join(".claude/commands"), dir.path().join("mine/water-beds"));
+        for d in [&skills, &commands, &mine] { std::fs::create_dir_all(d).unwrap(); }
+        std::fs::write(mine.join("SKILL.md"), format!("---\ndescription: Waters\n---\n{}", "long ".repeat(50_000))).unwrap();
+        std::os::unix::fs::symlink(&mine, skills.join("water-beds")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", commands.join("no-end.md")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(commands.join("a-pipe.md")).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = dir.path().to_owned();
+        std::thread::spawn(move || tx.send(super::skills("claude", &root)));
+        let found = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("it hangs");
+        let about = |name: &str| found.iter().find(|s| s.name == name).unwrap().about.clone();
+        assert_eq!((about("water-beds"), about("no-end"), about("a-pipe")), ("Waters".into(), String::new(), String::new()));
+    }
+
     #[test]
     fn every_command_the_terminal_takes_itself_is_known_as_mallees() {
         let (_, submit) = include_str!("main.rs").split_once("text.strip_prefix('/').filter(|_| command)").unwrap();

@@ -687,11 +687,24 @@ pub fn may_end(p: &mux::Pane) -> Result<(), String> {
 /// it says so, and nothing is closed.
 // ponytail: up to 3 s on the caller's time, the screen's too, for one that doesn't end at once
 pub fn end_agent(p: &mux::Pane) -> Result<(), String> {
-    if mux::try_tagged(&p.id, "started")? == "1" { mux::close(&p.id); return Ok(()); }
-    if !mux::there(&p.id) { return Ok(()); }
-    if p.alive == Some(false) { mux::left(&p.id); return Ok(()); }
+    if closed(p)? { return Ok(()); }
     // (nothing is typed there while it ends, and then never again: `mux::left`)
     let _input = mux::input(&p.id)?;
+    end_own(p)
+}
+
+/// `end_agent`, for one that holds the lock on what is typed there.
+fn end_held(p: &mux::Pane) -> Result<(), String> { if closed(p)? { Ok(()) } else { end_own(p) } }
+
+/// Ended with its pane, which mallee opened, or gone already; false: it runs in a shell of the person's.
+fn closed(p: &mux::Pane) -> Result<bool, String> {
+    if mux::try_tagged(&p.id, "started")? == "1" { mux::close(&p.id); return Ok(true); }
+    if !mux::there(&p.id) { return Ok(true); }
+    if p.alive == Some(false) { mux::left(&p.id); return Ok(true); }
+    Ok(false)
+}
+
+fn end_own(p: &mux::Pane) -> Result<(), String> {
     let its = its(p)?;
     if !its.is_empty() {
         crate::acts::hold(&p.id);
@@ -708,18 +721,33 @@ pub enum Stopped {
     All,
     /// others are under it now: nothing was ended
     Changed(Vec<mux::Pane>),
+    /// one was asked to end and may run on, and why; those before it have ended
+    Part(String),
 }
+
+/// By its name, else as its agent.
+pub(crate) fn called(p: &mux::Pane) -> &str { if p.name.is_empty() { &p.agent } else { &p.name } }
 
 /// Ends the agent named and the subs under it, the lowest first, where they are still those `known`;
 /// every checkout stays, whatever is in it.
-pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String> {
+pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String> { stop_each(p, known, end_agent) }
+
+/// `stop_agent`, for one that holds the lock on what is typed to each of them.
+pub(crate) fn stop_held(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String> { stop_each(p, known, end_held) }
+
+/// An error: nothing was ended.
+fn stop_each(p: &mux::Pane, known: &[mux::Pane], end: fn(&mux::Pane) -> Result<(), String>) -> Result<Stopped, String> {
     let panes = mux::try_all_panes()?;
     let live = p.current(&panes)?;
     let subs = under(&panes, &live.id);
     if !same_panes(&subs, known) { return Ok(Stopped::Changed(subs.into_iter().cloned().collect())); }
-    may_end(live)?;
-    for s in subs.iter().rev() { end_agent(s).map_err(|e| format!("{}: {e}", if s.name.is_empty() { &s.agent } else { &s.name }))?; }
-    end_agent(live)?;
+    for p in subs.iter().copied().chain([live]) { may_end(p).map_err(|e| if p.id == live.id { e } else { format!("{}: {e}", called(p)) })?; }
+    for s in subs.iter().rev() {
+        mux::person_ends(s);
+        if let Err(e) = end(s) { return Ok(Stopped::Part(format!("{}: {e}", called(s)))); }
+    }
+    mux::person_ends(live);
+    if let Err(e) = end(live) { return Ok(Stopped::Part(e)); }
     // each asks its machine, which can take seconds: not on the caller's time
     let ended: Vec<_> = subs.iter().copied().chain([live]).cloned().collect();
     std::thread::spawn(move || ended.iter().for_each(forget));
@@ -2189,7 +2217,8 @@ pub fn observe(p: &mux::Pane) -> (State, Option<Question>) {
 }
 
 fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
-    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return (State::Failed, None); }
+    // (one that the person ended didn't fail: its pane can be there a moment longer)
+    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return (if mux::person_ended(p) { State::Idle } else { State::Failed }, None); }
     if !p.stream.is_empty() {
         let q = stream_question(&p.stream);
         return (if q.is_some() { State::Waiting } else { State::hook(&p.state) }, q);
@@ -2209,6 +2238,7 @@ fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
 /// Where a sub is now, and its screen: its hooks say first (busy, asks, done), else its screen.
 fn phase(p: &mux::Pane) -> (Phase, String) {
     if !mux::alive(&p.id) {
+        if mux::person_ended(p) { return (Phase::Ended("the person stopped it. Don't start it again unless they ask for it".into()), String::new()); }
         let screen = mux::capture(&p.id);
         return (Phase::Ended(mux::last_said(&p.id)), screen);
     }

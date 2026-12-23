@@ -80,6 +80,8 @@ pub struct Thread {
     pub unread: Vec<(String, String)>,
     /// archived or hidden, or under one that is: not in the list, and opened by its address
     pub away: bool,
+    /// of those that are away: archived, not hidden until it replies
+    pub archived: bool,
 }
 
 /// What this machine keeps about its threads, for a list that shows them as the terminal's does (`sidebar::Marks`). Only
@@ -109,7 +111,7 @@ impl Marks {
             id.to_owned()
         };
         let asking: HashSet<String> = threads.iter().filter(|t| t.row.state == State::Asks).map(|t| top(&t.row.thread)).collect();
-        let mut away = HashSet::new();
+        let (mut away, mut archived) = (HashSet::new(), HashSet::new());
         for t in threads.iter_mut().filter(|t| !t.row.koala && t.row.parent.is_none() && t.pane.as_ref().is_none_or(|p| p.parent.is_empty())) {
             let id = if t.head.conv.id.is_empty() { &t.head.id } else { &t.head.conv.id };
             if id.is_empty() { continue; }
@@ -119,9 +121,13 @@ impl Marks {
             let asks = asking.contains(&t.row.thread);
             if !asks && (self.archived.contains(id) || kept::still_hidden(&self.hidden, id, t.row.active, t.row.state == State::Working, false)) {
                 away.insert(t.row.thread.clone());
+                if self.archived.contains(id) { archived.insert(t.row.thread.clone()); }
             }
         }
-        for t in threads { t.away = away.contains(&top(&t.row.thread)); }
+        for t in threads {
+            let top = top(&t.row.thread);
+            (t.away, t.archived) = (away.contains(&top), archived.contains(&top));
+        }
     }
 }
 
@@ -361,7 +367,7 @@ const AT_REST: usize = 100;
 
 /// The rows a phone is sent, the latest first as they come: every one that runs, is pinned or wants something, all above
 /// it, and the latest at rest, of each folder and in all; and how many were left out.
-fn latest(threads: &[&Thread]) -> (Vec<Row>, u64) {
+pub(crate) fn latest(threads: &[&Thread]) -> (Vec<Row>, u64) {
     let rows = || threads.iter().map(|t| &t.row);
     let above: HashMap<&str, &str> = rows().filter_map(|r| Some((r.thread.as_str(), r.parent.as_deref()?))).collect();
     let mut kept: HashSet<String> = HashSet::new();
@@ -522,7 +528,7 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
             at: pane.filter(|_| machine.is_empty()).map(|p| format!("{}#{}", h.cwd, p.id)),
             was: None, pinned: false, muted: false,
         };
-        found.push((Thread { row, pane: pane.cloned(), head: h, unread, away: false }, parent.to_owned()));
+        found.push((Thread { row, pane: pane.cloned(), head: h, unread, away: false, archived: false }, parent.to_owned()));
     }
     // One id, one thread: a conversation copied to another folder is the live one, else the last written to;
     // two agents in the same one are told apart by their panes, the older pane's the conversation's id

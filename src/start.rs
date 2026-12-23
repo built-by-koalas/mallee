@@ -177,6 +177,11 @@ fn koalas(p: &Value, last: Option<(String, String)>, agents: &[AgentInfo]) -> Va
 #[derive(Default, Serialize, Deserialize)]
 struct Kept { cwd: Option<String>, begun: bool, thread: Option<String> }
 
+/// Whether an agent began under this key, or may have: `once` types nothing for it any more.
+pub(crate) fn began(dir: &Path, key: &str) -> bool {
+    std::fs::read(dir.join(key)).ok().and_then(|text| serde_json::from_slice::<Kept>(&text).ok()).is_some_and(|k| k.begun || k.thread.is_some())
+}
+
 /// Starts under `key` once: again with it gives the thread it gave. A second one waits for the first. After a
 /// start that failed it is tried again, in the folder made then; never after one that may have begun.
 pub(crate) fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, Refusal>) -> Result<String, Refusal> {
@@ -229,6 +234,7 @@ mod tests {
         // it failed before an agent was there: tried again, in the same new worktree
         let keys = dir.path().join("keys");
         assert_eq!(once(&keys, "first-key", place, |_| Err("no agent".into())), Err("no agent".into()));
+        assert!(!began(&keys, "first-key") && !began(&keys, "no-key"));
         // two at the same time, then one more
         thread::scope(|t| for _ in 0..2 {
             t.spawn(|| assert_eq!(once(&keys, "first-key", place, |cwd| {
@@ -244,6 +250,7 @@ mod tests {
         // ended in the middle of it: nobody knows, so not again
         let _ = thread::scope(|t| t.spawn(|| once(&keys, "third-key", place, |_| panic!("killed"))).join());
         assert!(once(&keys, "third-key", || unreachable!(), |_| unreachable!()).is_err_and(|e| matches!(e, Refusal::Maybe(_))));
+        assert!(began(&keys, "first-key") && began(&keys, "third-key"));
     }
 
     #[test]
