@@ -270,7 +270,9 @@ pub(crate) fn closable(p: &mux::Pane, conv: Option<&str>) -> Result<(), String> 
     let in_tmux = mux::under() == mallee_mux::Mux::Tmux;
     if in_tmux { tmux::check_unattached(&p.id).map_err(|e| format!("Not switched: {e}"))?; }
     if !p.stream.is_empty() || limit { return Ok(()); }
-    tmux::check_phone_input(&p.id, &p.agent, &screen).map_err(|_| format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent))
+    // (surely empty, as before anything is typed there)
+    let empty = if in_tmux { tmux::box_screen(&p.id, &p.agent).and_then(|s| tmux::check_box(&p.agent, &s, true)) } else { tmux::check_box(&p.agent, &screen, false) };
+    empty.map_err(|_| format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent))
 }
 
 /// claude at its limit asks what to do: its own menu as the question on its screen, right under the words of the limit.
@@ -682,7 +684,6 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
 }
 
 /// Enter can leave words in the box they were typed in: after a \ it is a line break, after an @name it picks a file.
-// ponytail: codex's box is seen only where it draws rules around it; where it doesn't, Enter counts as taken
 fn left_its_box(p: &mux::Pane, words: &str) -> Result<(), String> {
     let stands = || match p.agent.as_str() {
         "claude" | "codex" => tmux::check_draft(&p.id, &p.agent).is_err(),
