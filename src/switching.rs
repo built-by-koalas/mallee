@@ -95,6 +95,9 @@ pub struct Switch {
 impl Switch {
     /// Whether it is typed into the agent that runs, else that one makes room for another.
     fn types(&self, agent: &str) -> bool { self.agent.is_empty() && agents::typed_switch(agent, &self.model, &self.effort).is_some() }
+
+    /// Only the effort was chosen, as far as can be told: an agent that is started again for it is named its model as well.
+    fn effort_only(&self) -> bool { self.model == self.was.0 && !self.effort.is_empty() }
 }
 
 /// The one of the agent that runs in this pane now. No answer, or one that can't be read, is not "none".
@@ -179,7 +182,7 @@ fn takes_place(old: &str, new: &str, s: &Switch, held: bool) -> Result<(), Strin
     // (handed over, it has a conversation of its own, and says what it runs on before anyone goes along)
     if !s.agent.is_empty() { names(new, &s.model, &s.effort, Some(s.browser)); }
     sub::replace(&mux::cwd(old), old, new, &s.model, Some(s.conv.as_str()).filter(|_| s.agent.is_empty()), 0)?;
-    if s.agent.is_empty() { chosen(new, &mux::tagged(new, "agent"), &s.conv, &s.model, &s.effort, false); }
+    if s.agent.is_empty() { chosen(new, &mux::tagged(new, "agent"), &s.conv, &s.model, &s.effort, s.effort_only()); }
     // (or every message to it would be refused as to one that is starting)
     mux::untag(new, "starting");
     mux::untag(new, MADE_FOR);
@@ -544,7 +547,7 @@ impl Job {
             // (`passes_on`; the old one is gone)
             Ok(Some(new)) => {
                 mux::untag(&new, MADE_FOR);
-                if s.agent.is_empty() { chosen(&new, &self.agent, &s.conv, &s.model, &s.effort, false); }
+                if s.agent.is_empty() { chosen(&new, &self.agent, &s.conv, &s.model, &s.effort, s.effort_only()); }
                 Ok(())
             }
             Err(no) => self.held.put(Some(&match (passes(&no), &no) {

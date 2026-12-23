@@ -3229,6 +3229,49 @@ while True:
         });
     }
 
+    /// grok is started again for an effort, and named the model it is on: that one is kept only where the person chose it.
+    #[test]
+    fn an_effort_chosen_alone_for_grok_keeps_no_model() {
+        apart("an_effort_chosen_alone_for_grok_keeps_no_model", || {
+            use crate::session::{Msg, Session, Target};
+            let here = std::env::var("HOME").unwrap();
+            let bin = std::path::Path::new(&here).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let box_ = "Done.\n  ╭────────╮\n  │ ❯      │\n  ╰── Grok 4.7 ─╯\n  Shift+Tab:mode";
+            std::fs::write(std::path::Path::new(&here).join("screen"), box_).unwrap();
+            let program = bin.join("grok");
+            std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *--reasoning-effort*) ;; *) exit 1;; esac\ncat '{here}/screen'\nexec sleep 60\n")).unwrap();
+            std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            // the effort alone, for an agent that runs or for one that ended; what is kept of it then
+            let kept_after = |id: &str, pane: String| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = Target { pane, agent: "grok".into(), ..Default::default() };
+                let mut s = Session::new(here.clone().into(), "grok".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+                s.conv = Some(Conversation { agent: "grok", id: id.into(), cwd: here.clone(), ..Default::default() });
+                s.model = "grok-4.7".into();
+                s.switch_effort("grok-4.7", "high");
+                while let Ok(msg) = s.rx.recv_timeout(std::time::Duration::from_secs(40)) {
+                    let up = matches!(msg, Msg::Started(_) | Msg::HandedOn(..));
+                    s.take(msg);
+                    if up { break; }
+                }
+                // (it came up, or nothing kept would prove nothing)
+                assert_eq!((alive(&s.pane()), s.effort.as_str()), (true, "high"), "{id}: {}", s.note);
+                crate::kept::values("chosen").into_iter().find(|(of, _)| of == id).map(|(_, said)| said)
+            };
+            let runs = |name: &str| shown(name, "grok", box_);
+            let nobodys = [kept_after("g1", runs("one")), kept_after("g2", String::new())];
+            for id in ["g3", "g4"] { crate::switching::chosen(&runs(id), "grok", id, "grok-4.7", "low", false); }
+            let chosen = [kept_after("g3", runs("three")), kept_after("g4", String::new())];
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(nobodys, [None, None]);
+            for said in chosen {
+                let said = said.unwrap_or_default();
+                assert!(said.contains(r#""model":"grok-4.7""#) && said.contains(r#""effort":"high""#), "{said}");
+            }
+        });
+    }
+
     /// A hand-over goes on with a person's message. A Stop pressed since they sent it holds that too, from wherever it came.
     #[test]
     fn a_stop_during_a_hand_over_holds_its_message() {
