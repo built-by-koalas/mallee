@@ -257,8 +257,11 @@ fn later(had: Note, new: &Chosen, alone: bool) -> Note {
 }
 
 /// Each new thread whose conversation is known and written by now keeps what it was begun on, and its pane's note goes. Reads that
-/// transcript, once for each note: off the screen's thread.
+/// transcript, once for each note, and again only while it has no turns: off the screen's thread.
 pub(crate) fn begun(panes: &[mux::Pane], conversations: &[readers::Conversation]) {
+    // the conversations that had no turns yet as they were read, and when they were written to last: read again once that changed
+    type Bare = std::collections::HashMap<(String, u32), (String, i64)>;
+    static BARE: std::sync::Mutex<Option<Bare>> = std::sync::Mutex::new(None);
     let Ok(notes) = mux::by_label(BEGUN_ON) else { return };
     for (pane, said) in notes {
         let Some(p) = panes.iter().find(|p| p.id == pane) else { continue };
@@ -266,7 +269,12 @@ pub(crate) fn begun(panes: &[mux::Pane], conversations: &[readers::Conversation]
         // (another agent in that pane, or nothing that can be read)
         let Some(note) = note else { mux::untag(&pane, BEGUN_ON); continue };
         let Some(c) = conversations.iter().find(|c| c.agent == p.agent && c.id == p.conversation()) else { continue };
-        if began_since(note.up, &readers::read(c)) {
+        let (key, seen) = ((pane.clone(), p.pid), (c.id.clone(), c.active));
+        if BARE.lock().unwrap().get_or_insert_default().get(&key) == Some(&seen) { continue; }
+        let turns = readers::read(c);
+        // (listed before its first message is in, or it can't be read: neither says whose the note is, so it waits)
+        if turns.is_empty() { BARE.lock().unwrap().get_or_insert_default().insert(key, seen); continue; }
+        if began_since(note.up, &turns) {
             let chosen = Chosen { conv: c.id.clone(), ..note.chosen };
             let kept = crate::kept::settle_value(CHOSEN, &c.id, |had| {
                 // (looked at again: another mallee can have been here, or something else was chosen, since the note was read)
@@ -282,10 +290,10 @@ pub(crate) fn begun(panes: &[mux::Pane], conversations: &[readers::Conversation]
 }
 
 /// Whether this conversation began after the agent was `up`: no reply in it is older, or says no time. (/resume typed into the agent's own
-/// window opens an older one in the same pane.) One that can't be read didn't, as far as anyone knows.
+/// window opens an older one in the same pane.)
 fn began_since(up: i64, turns: &[readers::Turn]) -> bool {
     let reply = |t: &&readers::Turn| matches!(t.kind.as_str(), "said" | "tool" | "thought");
-    !turns.is_empty() && turns.iter().filter(reply).all(|t| crate::types::seconds(&t.at).is_some_and(|at| at >= up))
+    turns.iter().filter(reply).all(|t| crate::types::seconds(&t.at).is_some_and(|at| at >= up))
 }
 
 fn keep_chosen(conv: &str, said: Option<String>) {
@@ -1032,8 +1040,8 @@ mod tests {
         let (old, new) = ("1970-01-01T00:01:39Z", "1970-01-01T00:01:40Z");
         let begins = |turns: &[readers::Turn]| began_since(100, turns);
         assert!(begins(&[turn("asked", new)]) && begins(&[turn("asked", new), turn("said", new), turn("tool", new)]));
-        // an older reply, one without a time, and nothing to read
-        for turns in [vec![turn("said", old), turn("said", new)], vec![turn("said", new), turn("tool", "")], vec![]] { assert!(!begins(&turns), "{turns:?}"); }
+        // an older reply, and one without a time
+        for turns in [vec![turn("said", old), turn("said", new)], vec![turn("said", new), turn("tool", "")]] { assert!(!begins(&turns), "{turns:?}"); }
     }
 
     #[test]

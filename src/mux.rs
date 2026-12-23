@@ -3239,7 +3239,7 @@ while True:
             let home = std::path::Path::new(&here);
             let says = home.join(".claude/sessions");
             std::fs::create_dir_all(&says).unwrap();
-            let ids = ["new", "old", "unread", "later", "other", "switched"];
+            let ids = ["new", "old", "bare", "later", "other", "switched"];
             let (year, soon) = ("2020-01-01T10:00:00.000Z", "2099-01-01T10:00:00.000Z");
             let mut threads = vec![];
             for id in ids {
@@ -3255,10 +3255,11 @@ while True:
                 let line = |kind: &str, at: &str| serde_json::json!({"type": kind, "sessionId": id, "uuid": format!("{kind}{at}"), "timestamp": at, "cwd": here,
                     "message": {"role": kind, "id": format!("m{at}"), "model": "claude-opus-5-6", "content": [{"type": "text", "text": "Count the plums"}], "usage": {"input_tokens": 1, "output_tokens": 1}}}).to_string();
                 let first = if id == "old" { year } else { soon };
-                if id != "unread" { std::fs::write(&file, [line("user", first), line("assistant", first), line("user", soon)].map(|l| l + "\n").concat()).unwrap(); }
+                // (one is listed before its first message is in)
+                std::fs::write(&file, if id == "bare" { String::new() } else { [line("user", first), line("assistant", first), line("user", soon)].map(|l| l + "\n").concat() }).unwrap();
                 threads.push((pane, Conversation { agent: "claude", id: id.into(), file, cwd: here.clone(), asked: id.into(), active: 200, ..Default::default() }));
             }
-            let (panes, all): (Vec<_>, Vec<_>) = threads.into_iter().unzip();
+            let (panes, mut all): (Vec<_>, Vec<_>) = threads.into_iter().unzip();
             let notes = || panes.iter().filter(|p| !tagged(p, "begun_on").is_empty()).count();
             let mut sources = crate::catalog::Sources::default();
             sources.look();
@@ -3266,7 +3267,12 @@ while True:
             // (all but the one with another agent in its pane wait for their conversation)
             let waits = notes();
             sources.name_begun(&all);
-            let left = notes();
+            let left = (notes(), crate::kept::values("chosen").iter().any(|(id, _)| id == "bare"));
+            // its first message comes
+            std::fs::copy(&all[0].file, &all[2].file).unwrap();
+            all[2].active += 1;
+            sources.name_begun(&all);
+            let then = notes();
             let kept = crate::kept::values("chosen");
             let _ = tmux::run(&["kill-server"]);
             let on = |id: &str| kept.iter().find(|(of, _)| of == id).map(|(_, said)| {
@@ -3274,8 +3280,8 @@ while True:
                 ["model", "effort"].map(|k| v[k].as_str().unwrap().to_string())
             });
             let to = |model: &str, effort: &str| Some([model.to_string(), effort.to_string()]);
-            assert_eq!((waits, left), (5, 0));
-            assert_eq!(ids.map(on), [to("opus", "high"), None, None, to("haiku", ""), None, to("sonnet", "")]);
+            assert_eq!((waits, left, then), (5, (1, false), 0));
+            assert_eq!(ids.map(on), [to("opus", "high"), None, to("opus", "high"), to("haiku", ""), None, to("sonnet", "")]);
         });
     }
 
