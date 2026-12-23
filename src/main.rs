@@ -2416,20 +2416,34 @@ impl App {
         let same = model.is_empty() || view::current_model(&models, s.model_to_be()).is_some_and(|i| models[i] == model);
         let effort = self.ribbon_effort.as_ref().filter(|e| self.input.text.is_empty() && (other || !same || **e != s.effort));
         if s.home() && !(s.disconnected() && other) || !other && same && effort.is_none() { return None; }
-        if s.state.asks.is_some() { return Some(Err("Answer the question first.".into())); }
-        if s.working() { return Some(Err(if other { format!("Stop {now} first.") } else { format!("{now} is at work. Switch its model when it is done.") })); }
+        let named = [if same { s.model_to_be() } else { &model }].into_iter().chain(effort.map(|e| e.as_str())).collect::<Vec<_>>().join(" · ");
+        // another one was picked already and starts with the next message: until then there is a way back, and nothing else to stop it
+        if let Some(h) = &s.hand_next {
+            if h.from == agent { return Some(Ok(format!("Back to {agent} as it was. Nothing has gone to {now}."))); }
+            if !other { return Some(if named.is_empty() { Err("Choose a model with that effort.".into()) } else { Ok(format!("{now} starts on {named} with this message.")) }); }
+        }
+        let restarts = !other && mallee::agents::typed_switch(now, "", "").is_none();
+        // (what `hand` and `try_switch` refuse is refused here, before Enter)
+        if (other || restarts) && !s.home() {
+            if self.thread_pane().is_some_and(|p| !p.machine.is_empty()) { return Some(Err(format!("{} runs on another machine and can't be switched from here.", s.runs()))); }
+            if s.target().terminal.is_some() { return Some(Err(format!("{} was started in your own terminal, which would close with it.", s.runs()))); }
+        }
+        if s.state.asks.is_some() && !(other && s.asks_of_limit()) { return Some(Err("Answer the question first.".into())); }
+        if s.working() { return Some(Err(if other { format!("Stop {} first.", s.runs()) } else { format!("{now} is at work. Switch its model when it is done.") })); }
         if s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
         if !other && same && s.model_to_be().is_empty() { return Some(Err("Choose a model with that effort.".into())); }
-        let model = [if same { s.model_to_be() } else { &model }].into_iter().chain(effort.map(|e| e.as_str())).collect::<Vec<_>>().join(" · ");
+        if restarts && s.conv.is_none() { return Some(Err(format!("Say something first: {now} takes a model as it starts."))); }
+        let stay = format!("Thoughts and tool output stay with {}.", s.runs());
         Some(Ok(if other && agent == "pi" {
             // (all of it in the first sentence, which stands in a narrow window too)
-            format!("pi takes over with this message, and never asks first. Thoughts and tool output stay with {now}.")
+            if s.pi_was_said() { format!("pi takes over with this message, and never asks first. {stay}") }
+            else { format!("pi never asks first, and may want a second Enter; then it takes over with this message. {stay}") }
         } else if other {
-            format!("{agent} takes over with this message. Thoughts and tool output stay with {now}.")
-        } else if mallee::agents::typed_switch(now, "", "").is_some() {
-            format!("{now} goes on with {model} from your next message.")
+            format!("{agent} takes over with this message. {stay}")
+        } else if restarts {
+            format!("Starts {now} again on this conversation, with {named}.")
         } else {
-            format!("Starts {now} again on this conversation, with {model}.")
+            format!("{now} goes on with {named} from your next message.")
         }))
     }
 
@@ -9465,7 +9479,7 @@ mod tests {
             app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
             assert_eq!(app.switch_line(), Some(Ok("claude takes over with this message. Thoughts and tool output stay with codex.".into())));
             app.ribbon.0 = app.ribbon_agents().iter().position(|a| a == "pi").unwrap();
-            assert!(app.switch_line().is_some_and(|l| l.is_ok_and(|l| l.starts_with("pi takes over with this message, and never asks first."))));
+            assert!(app.switch_line().is_some_and(|l| l.is_ok_and(|l| l.starts_with("pi never asks first, and may want a second Enter;"))));
             app.ribbon.0 = app.ribbon_agents().iter().position(|a| a == "claude").unwrap();
             // at work Enter does nothing, and the line says why
             app.session.busy = true;
@@ -9488,10 +9502,21 @@ mod tests {
             app.key(KeyCode::Enter.into());
             assert!(app.later.take().is_some());
             assert_eq!(app.input.text, "keep this message");
-            // another agent starts with the next message: a command would be that message
+            // what is refused after Enter is said before it
+            app.key(ctrl_p);
+            app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+            app.session.target.lock().unwrap().terminal = Some(Default::default());
+            assert!(app.switch_line().is_some_and(|l| l.is_err_and(|l| l.contains("your own terminal"))));
+            app.session.target.lock().unwrap().terminal = None;
+            app.close_filter();
             app.session.hand("claude", None, None);
             assert!(app.session.hand_next.is_some(), "{}", app.session.note);
             app.key(ctrl_p);
+            app.ribbon = (app.ribbon_agents().iter().position(|a| a == "codex").unwrap(), 0);
+            assert_eq!(app.switch_line(), Some(Ok("Back to codex as it was. Nothing has gone to claude.".into())));
+            app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+            assert_eq!(app.switch_line(), None);
+            // another agent starts with the next message: a command would be that message
             for row in ["Compact", "New conversation"] {
                 assert!(app.ribbon_does().iter().any(|r| r.0 == row && r.2.as_deref() == Some("claude starts with your next message")), "{row}");
                 app.ribbon_row = super::Row::Does(row);

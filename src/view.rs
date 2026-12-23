@@ -3266,7 +3266,8 @@ fn ribbon(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
 
 fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
     let (agents, (ai, _), session) = (app.ribbon_agents(), app.ribbon, &app.session);
-    let own = agents.get(ai) == Some(&session.agent);
+    // (one picked to take over with the next message doesn't run yet)
+    let own = agents.get(ai) == Some(&session.agent) && session.runs() == session.agent;
     let (families, held) = app.ribbon_families();
     let runs = current_model(&session.models_of(&session.agent), &session.model).filter(|_| own);
     let models = families.iter().map(|(name, es)| {
@@ -3275,7 +3276,7 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, says: bool) {
         (if name.is_empty() { "default".into() } else { name.clone() }, es.iter().any(|(_, i)| Some(*i) == runs), Hit::Model(at))
     }).collect();
     let mut rows = vec![
-        (crate::Row::Agent, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), *a == session.agent, Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
+        (crate::Row::Agent, "Agent", agents.iter().enumerate().map(|(i, a)| (a.clone(), a == session.runs(), Hit::Agent(i))).collect::<Vec<_>>(), Some(ai)),
         (crate::Row::Model, "Model", models, Some(held)),
     ];
     let efforts: Vec<_> = app.ribbon_efforts().into_iter().enumerate()
