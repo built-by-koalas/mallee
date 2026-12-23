@@ -202,6 +202,31 @@ pub fn with_mode(agent: &str, mode: &str, mut argv: Vec<String>) -> Result<Vec<S
     Ok(if (agent, mode) == ("opencode", "ask") { opencode_asking(argv) } else { argv })
 }
 
+/// The command of an agent started again on its conversation, in the mode its screen showed (`live::modes`) and, for
+/// opencode, whose screen doesn't say whether it asks, as it was `started`. One that asks where neither says.
+pub fn in_shown_mode(agent: &str, shown: &str, started: &str, model: &str, mut argv: Vec<String>) -> Vec<String> {
+    if agent == "opencode" {
+        if shown == "plan" { argv = crate::agents::opencode_as(argv, model, "plan"); }
+        if started == "ask" { return opencode_asking(argv); }
+        if started == "auto" { argv.push("--auto".into()); }
+        return argv;
+    }
+    let flags: &[&str] = match (agent, shown) {
+        ("agy", "auto") => &["--mode", "auto"],
+        ("agy", "accept edits") => &["--mode", "accept-edits"],
+        ("grok", "auto-review") => &["--permission-mode", "auto"],
+        ("grok", "always-approve") => &["--always-approve"],
+        // its ask mode can't be started in: plan changes nothing either
+        ("grok", "ask") => &["--permission-mode", "plan"],
+        _ => {
+            argv.extend(mode_flags(agent, if shown == "plan" { "plan" } else { "ask" }).unwrap_or_default());
+            return argv;
+        }
+    };
+    argv.extend(flags.iter().map(|f| f.to_string()));
+    argv
+}
+
 /// What an agent started in a mode asks the person, said to them before it starts.
 pub fn asks(agent: &str, mode: &str) -> String {
     match (agent, mode) {

@@ -252,7 +252,7 @@ pub fn opencode_as(argv: Vec<String>, model: &str, agent: &str) -> Vec<String> {
     out
 }
 
-pub use crate::commands::{mode_flags, with_mode};
+pub use crate::commands::{in_shown_mode, mode_flags, with_mode};
 
 /// The command line that starts an agent on a model and an effort; `then`
 /// is what it goes on with (a conversation taken up), put before them.
@@ -334,6 +334,30 @@ mod tests {
         assert!(models("claude").contains(&"opus".to_string()));
         assert_eq!(models("agy"), ["gemini-4-neon-high"]);
         assert!(models("grok").is_empty());
+    }
+
+    #[test]
+    fn an_agent_started_again_keeps_the_mode_its_screen_shows() {
+        let again = |agent: &str, shown: &str, started: &str| in_shown_mode(agent, shown, started, "m", argv(agent, "m", "", &[])).join(" ");
+        for (agent, shown, says) in [
+            ("agy", "auto", "--mode auto"), ("agy", "plan", "--mode plan"), ("agy", "accept edits", "--mode accept-edits"),
+            ("agy", "ask", r#""toolPermission":"request-review""#),
+            ("grok", "auto-review", "--permission-mode auto"), ("grok", "always-approve", "--always-approve"),
+            ("grok", "default", "--permission-mode default"), ("grok", "plan", "--permission-mode plan"), ("grok", "ask", "--permission-mode plan"),
+            ("opencode", "plan", r#""default_agent":"plan""#),
+            // not known: one that asks
+            ("agy", "", r#""toolPermission":"request-review""#), ("grok", "", "--permission-mode default"),
+        ] { assert!(again(agent, shown, "").contains(says), "{agent} {shown}: {}", again(agent, shown, "")); }
+        // each mode a screen can show is one of those above
+        for agent in ["agy", "grok"] {
+            for (shown, _) in crate::live::modes(agent) { assert_ne!(again(agent, shown, ""), argv(agent, "m", "", &[]).join(" "), "{agent} {shown}"); }
+        }
+        // opencode's screen says Build whether it asks or not
+        assert!(!again("opencode", "build", "").contains("policies"));
+        assert!(again("opencode", "build", "ask").contains(r#""resource":"shell:*""#));
+        assert!(again("opencode", "build", "auto").ends_with("--auto"));
+        let both = again("opencode", "plan", "ask");
+        assert!(both.contains(r#""default_agent":"plan""#) && both.contains(r#""resource":"edit:*""#), "{both}");
     }
 
     #[test]

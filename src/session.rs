@@ -3327,11 +3327,10 @@ impl Session {
                     Ok(turn) => turn,
                     Err(e) => return self.note = e,
                 };
-                let mut argv = agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv));
-                // opencode keeps the agent it was in (plan) when it starts again
-                if self.agent == "opencode" && self.mode == "plan" {
-                    argv = agents::opencode_as(argv, model, "plan");
-                }
+                // in the mode it is in this moment (the last one seen, where its screen is gone)
+                let (shown, started) = if self.home() { (None, String::new()) } else { (live::mode(&self.agent, &mux::capture(&own)), mux::tagged(&own, "mode")) };
+                let shown = shown.unwrap_or_else(|| self.mode.clone());
+                let argv = agents::in_shown_mode(&self.agent, &shown, &started, model, agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv)));
                 self.again(argv, model, &effort_now, conv, turn);
             }
         }

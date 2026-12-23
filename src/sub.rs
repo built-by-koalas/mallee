@@ -270,7 +270,9 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str) -> Result<(
             if key == "boards" && value != assigned { return Err("the task board changed during the switch, try again".into()); }
             if !value.is_empty() { mux::tag(new, key, &value); }
         }
-        for (k, v) in [("space", p.session.as_str()), ("worktree", &p.worktree), ("branch", &p.branch), ("task", &p.task), ("model", model)] {
+        // the same agent started again: what it was started in goes on
+        let mode = if p.agent == next.agent { tag(old, "mode") } else { String::new() };
+        for (k, v) in [("space", p.session.as_str()), ("mode", mode.as_str()), ("worktree", &p.worktree), ("branch", &p.branch), ("task", &p.task), ("model", model)] {
             if !v.is_empty() { mux::tag(new, k, v); }
         }
         mux::tag(new, "since", &now().to_string());
