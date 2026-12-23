@@ -13,9 +13,6 @@
 use serde::Serialize;
 use std::path::Path;
 
-/// Date when mallee's own model descriptions were last read from public docs.
-pub const ABOUT_ON: &str = "2026-12-23";
-
 const GEMINI_NEON_ABOUT: &str = "Hard work in many steps, finished fast.";
 const GEMINI_CARBON_ABOUT: &str = "Google's strongest at hard problems that need long thought.";
 const GEMINI_HELIUM_ABOUT: &str = "Fast: everyday tasks, also complex ones, and many at once.";
@@ -23,45 +20,48 @@ const GEMINI_HYDROGEN_ABOUT: &str = "Quick, for everyday coding.";
 const ORCHESTRATOR_ABOUT: &str = "One model plans and reviews, a faster one does the steps.";
 
 /// mallee's approved descriptions (words.md, 23 December 2026) for models whose agent reports none.
-/// Used only when the agent gives no description of its own.
-const MALLEE_ABOUT: &[(&str, &str, &str)] = &[
+/// Each row is `(agent, model, text, date)`. Used only when the agent gives no description of its own.
+const MALLEE_ABOUT: &[(&str, &str, &str, &str)] = &[
     // claude (short names and the four exact current full names only)
-    ("claude", "opus", "The usual first choice: coding and other work in several steps."),
-    ("claude", "sonnet", "Lighter tasks that are clearly described."),
-    ("claude", "haiku", "Fast, for simple tasks."),
-    ("claude", "fable", "The hardest and longest tasks."),
-    ("claude", "claude-opus-5-6", "The usual first choice: coding and other work in several steps."),
-    ("claude", "claude-sonnet-5-6", "Lighter tasks that are clearly described."),
-    ("claude", "claude-haiku-5-5", "Fast, for simple tasks."),
-    ("claude", "claude-fable-5-2", "The hardest and longest tasks."),
+    ("claude", "opus", "The usual first choice: coding and other work in several steps.", "2026-12-23"),
+    ("claude", "sonnet", "Lighter tasks that are clearly described.", "2026-12-23"),
+    ("claude", "haiku", "Fast, for simple tasks.", "2026-12-23"),
+    ("claude", "fable", "The hardest and longest tasks.", "2026-12-23"),
+    ("claude", "claude-opus-5-6", "The usual first choice: coding and other work in several steps.", "2026-12-23"),
+    ("claude", "claude-sonnet-5-6", "Lighter tasks that are clearly described.", "2026-12-23"),
+    ("claude", "claude-haiku-5-5", "Fast, for simple tasks.", "2026-12-23"),
+    ("claude", "claude-fable-5-2", "The hardest and longest tasks.", "2026-12-23"),
     // agy (same sentence for every effort)
-    ("agy", "gemini-4-neon", GEMINI_NEON_ABOUT),
-    ("agy", "gemini-4-carbon", GEMINI_CARBON_ABOUT),
-    ("agy", "gemini-helium", GEMINI_HELIUM_ABOUT),
-    ("agy", "gemini-4-hydrogen", GEMINI_HYDROGEN_ABOUT),
-    ("agy", "gemini-pro-orchestrator-neon", ORCHESTRATOR_ABOUT),
-    ("agy", "gemini-pro-orchestrator", ORCHESTRATOR_ABOUT),
-    ("agy", "claude-opus-5-5", "Can plan and review in Orchestrator."),
-    ("agy", "claude-sonnet-5-5", "Can carry out the steps in Orchestrator."),
+    ("agy", "gemini-4-neon", GEMINI_NEON_ABOUT, "2026-12-23"),
+    ("agy", "gemini-4-carbon", GEMINI_CARBON_ABOUT, "2026-12-23"),
+    ("agy", "gemini-helium", GEMINI_HELIUM_ABOUT, "2026-12-23"),
+    ("agy", "gemini-4-hydrogen", GEMINI_HYDROGEN_ABOUT, "2026-12-23"),
+    ("agy", "gemini-pro-orchestrator-neon", ORCHESTRATOR_ABOUT, "2026-12-23"),
+    ("agy", "gemini-pro-orchestrator", ORCHESTRATOR_ABOUT, "2026-12-23"),
+    ("agy", "claude-opus-5-5", "Can plan and review in Orchestrator.", "2026-12-23"),
+    ("agy", "claude-sonnet-5-5", "Can carry out the steps in Orchestrator.", "2026-12-23"),
     // grok (its own four plus the exact same four Gemini models)
-    ("grok", "grok-4.7", "Hard, long work; checks its own results."),
-    ("grok", "grok-4.6", "An older one. For most new work its maker advises 4.7."),
-    ("grok", "grok-4.5", "An older one. For most new work its maker advises 4.7."),
-    ("grok", "composer-2.5", "Everyday coding, where speed and cost matter most."),
-    ("grok", "gemini-4-neon", GEMINI_NEON_ABOUT),
-    ("grok", "gemini-4-carbon", GEMINI_CARBON_ABOUT),
-    ("grok", "gemini-helium", GEMINI_HELIUM_ABOUT),
-    ("grok", "gemini-4-hydrogen", GEMINI_HYDROGEN_ABOUT),
+    ("grok", "grok-4.7", "Hard, long work; checks its own results.", "2026-12-23"),
+    ("grok", "grok-4.6", "An older one. For most new work its maker advises 4.7.", "2026-12-23"),
+    ("grok", "grok-4.5", "An older one. For most new work its maker advises 4.7.", "2026-12-23"),
+    ("grok", "composer-2.5", "Everyday coding, where speed and cost matter most.", "2026-12-23"),
+    ("grok", "gemini-4-neon", GEMINI_NEON_ABOUT, "2026-12-23"),
+    ("grok", "gemini-4-carbon", GEMINI_CARBON_ABOUT, "2026-12-23"),
+    ("grok", "gemini-helium", GEMINI_HELIUM_ABOUT, "2026-12-23"),
+    ("grok", "gemini-4-hydrogen", GEMINI_HYDROGEN_ABOUT, "2026-12-23"),
 ];
 
-/// mallee's own description for `(agent, id)`, if approved in `MALLEE_ABOUT`.
-pub fn mallee_about(agent: &str, id: &str) -> Option<&'static str> {
+/// mallee's own `(description, date)` for `(agent, id)`, if approved in `MALLEE_ABOUT`.
+pub fn mallee_about(agent: &str, id: &str) -> Option<(&'static str, &'static str)> {
     let key = if agent == "agy" {
         crate::agents::split_agy_effort(id).map_or(id, |(base, _)| base)
     } else {
         id
     };
-    MALLEE_ABOUT.iter().find(|(a, m, _)| *a == agent && *m == key).map(|(_, _, text)| *text)
+    MALLEE_ABOUT
+        .iter()
+        .find(|(a, m, _, _)| *a == agent && *m == key)
+        .map(|(_, _, text, date)| (*text, *date))
 }
 
 /// At most this many models are shown per agent in short listings (`mallee agents`, MCP `models`).
@@ -610,8 +610,8 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                     let secondary = recent_pos.unwrap_or(idx);
                     let (about, about_from, about_on) = if !m.about.is_empty() {
                         (m.about.clone(), m.about_from.clone(), m.about_on.clone())
-                    } else if let Some(text) = mallee_about(&a.name, &m.id) {
-                        (text.to_string(), "mallee".to_string(), ABOUT_ON.to_string())
+                    } else if let Some((text, date)) = mallee_about(&a.name, &m.id) {
+                        (text.to_string(), "mallee".to_string(), date.to_string())
                     } else {
                         (String::new(), String::new(), String::new())
                     };
@@ -1070,7 +1070,7 @@ mod tests {
     fn mallee_words_fill_gaps_only_and_skip_unknown_or_older_versions() {
         use crate::agents::{AgentInfo, Model};
         // Approved sentences for claude short + exact current full names only.
-        assert_eq!(mallee_about("claude", "opus"), Some("The usual first choice: coding and other work in several steps."));
+        assert_eq!(mallee_about("claude", "opus"), Some(("The usual first choice: coding and other work in several steps.", "2026-12-23")));
         assert_eq!(mallee_about("claude", "claude-opus-5-6"), mallee_about("claude", "opus"));
         assert_eq!(mallee_about("claude", "claude-sonnet-5-6"), mallee_about("claude", "sonnet"));
         assert_eq!(mallee_about("claude", "claude-haiku-5-5"), mallee_about("claude", "haiku"));
@@ -1081,17 +1081,17 @@ mod tests {
         assert_eq!(mallee_about("claude", "claude-haiku-4-5"), None);
         assert_eq!(mallee_about("claude", "shop-unknown"), None);
         // agy: same sentence across efforts; orchestrators and Claude 5.5 entries.
-        assert_eq!(mallee_about("agy", "gemini-4-carbon-high"), Some("Google's strongest at hard problems that need long thought."));
+        assert_eq!(mallee_about("agy", "gemini-4-carbon-high"), Some(("Google's strongest at hard problems that need long thought.", "2026-12-23")));
         assert_eq!(mallee_about("agy", "gemini-4-carbon-low"), mallee_about("agy", "gemini-4-carbon"));
-        assert_eq!(mallee_about("agy", "gemini-pro-orchestrator-neon"), Some("One model plans and reviews, a faster one does the steps."));
+        assert_eq!(mallee_about("agy", "gemini-pro-orchestrator-neon"), Some(("One model plans and reviews, a faster one does the steps.", "2026-12-23")));
         assert_eq!(mallee_about("agy", "gemini-pro-orchestrator"), mallee_about("agy", "gemini-pro-orchestrator-neon"));
-        assert_eq!(mallee_about("agy", "claude-opus-5-5"), Some("Can plan and review in Orchestrator."));
-        assert_eq!(mallee_about("agy", "claude-sonnet-5-5"), Some("Can carry out the steps in Orchestrator."));
+        assert_eq!(mallee_about("agy", "claude-opus-5-5"), Some(("Can plan and review in Orchestrator.", "2026-12-23")));
+        assert_eq!(mallee_about("agy", "claude-sonnet-5-5"), Some(("Can carry out the steps in Orchestrator.", "2026-12-23")));
         // grok: own four + exact same four Gemini models; other makers have none.
-        assert_eq!(mallee_about("grok", "grok-4.7"), Some("Hard, long work; checks its own results."));
-        assert_eq!(mallee_about("grok", "grok-4.6"), Some("An older one. For most new work its maker advises 4.7."));
-        assert_eq!(mallee_about("grok", "grok-4.5"), Some("An older one. For most new work its maker advises 4.7."));
-        assert_eq!(mallee_about("grok", "composer-2.5"), Some("Everyday coding, where speed and cost matter most."));
+        assert_eq!(mallee_about("grok", "grok-4.7"), Some(("Hard, long work; checks its own results.", "2026-12-23")));
+        assert_eq!(mallee_about("grok", "grok-4.6"), Some(("An older one. For most new work its maker advises 4.7.", "2026-12-23")));
+        assert_eq!(mallee_about("grok", "grok-4.5"), Some(("An older one. For most new work its maker advises 4.7.", "2026-12-23")));
+        assert_eq!(mallee_about("grok", "composer-2.5"), Some(("Everyday coding, where speed and cost matter most.", "2026-12-23")));
         assert_eq!(mallee_about("grok", "gemini-4-neon"), mallee_about("agy", "gemini-4-neon"));
         assert_eq!(mallee_about("grok", "gemini-4-argon"), None);
         assert_eq!(mallee_about("grok", "claude-opus-5-5"), None);
