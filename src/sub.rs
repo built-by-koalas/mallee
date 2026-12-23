@@ -328,6 +328,9 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
         if pane.parent == old { mux::tag(&pane.id, "parent", new); }
         if pane.from == from { mux::tag(&pane.id, "from", &id_of(new)); }
     }
+    // Before the look at the Stop mark: one pressed after that look finds the new one by these (`acts::hold`)
+    mux::tag(new, "replaced", &format!("{old} {} {}", p.pid, crate::koala::Target::of(p).conv));
+    mux::tag(old, "replaced_by", new);
     // (handed over, it goes on with a person's message)
     if conv.is_some() { crate::acts::carry_hold(old, new); }
     mux::close(old);

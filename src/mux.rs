@@ -1699,16 +1699,17 @@ esac
             s.started(Ok(new.clone()));
             let turn = other.join().unwrap();
             let after = (alive(&old), tagged(&new, "conv"), unopened(&conv, |_| false).is_err());
-            // another keeps the turn all the while: it goes through all the same, with what was said meanwhile
+            // another keeps the turn all the while: the old one stays, and it says why
             let held = start_turn().unwrap();
             s.starting = Some(crate::session::Starting { agent: "codex".into(), model: String::new(), effort: String::new(), words: Some("And the plums".into()), replaces: Some((new.clone(), String::new())), conv: Some(conv) });
             s.started(Ok(third.clone()));
             drop(held);
-            let kept = (alive(&new), tagged(&third, "conv"), s.first.clone());
+            let kept = (alive(&new), alive(&third), s.pane() == new, s.first.clone());
             let _ = tmux::run(&["kill-server"]);
             assert!(turn.as_ref().is_err_and(|e| e.contains("is starting an agent")), "{turn:?}");
             assert_eq!(after, (false, "x1".into(), true), "{}", s.note);
-            assert_eq!(kept, (false, "x1".into(), Some("And the plums".into())), "{}", s.note);
+            assert_eq!(kept, (true, false, true, None), "{}", s.note);
+            assert!(s.note.starts_with("Not switched: ") && s.note.contains("is starting an agent"), "{}", s.note);
         });
     }
 
@@ -1931,10 +1932,20 @@ esac
             tag(&old, "conv", "x1");
             crate::acts::hold(&old);
             let stopped = switch("third");
+            // pressed as the old one was closed, or right before, after it was looked for: it holds for the new one
+            let new = all_panes().into_iter().find(|p| tagged(&p.id, "replaced").starts_with(&format!("{old} "))).unwrap().id;
+            let late = [false, true].map(|there| {
+                crate::acts::goes_on(&new);
+                let pressed = if there { let pane = pane("late"); tag(&pane, "replaced_by", &new); pane } else { old.clone() };
+                let before = crate::acts::held(&new);
+                crate::acts::hold(&pressed);
+                (before, crate::acts::held(&new))
+            });
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(working, (true, false, "one".into(), "Not switched: The agent is at work.".into(), false));
             assert_eq!(elsewhere, (true, false, "one".into(), "Not switched: the agent is in another conversation now.".into(), false));
             assert_eq!(stopped, (false, true, "two".into(), "agy is on two".into(), true), "a Stop holds for the new one too");
+            assert_eq!(late, [(false, true); 2]);
         });
     }
 

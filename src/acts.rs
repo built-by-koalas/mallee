@@ -50,11 +50,19 @@ pub(crate) fn mark(pane: &str, act: Act) {
 fn last(pane: &str) -> Option<Mark> { Mark::read(&mux::tagged(pane, "acted")) }
 
 /// A person pressed Stop, whatever comes of it: nothing goes by itself to this agent until one sends something. Written
-/// before the wait for the lock, for a turn that ends meanwhile would let the next message go.
+/// before the wait for the lock, for a turn that ends meanwhile would let the next message go. Where another agent took this
+/// one's place just now, that one is stopped: `sub::replace` can have looked for this mark already.
 pub fn hold(pane: &str) {
     // (tmux takes no name for the pane it is asked from)
     if pane.is_empty() { return; }
-    if let Some(pid) = mux::pid(pane) { mux::tag(pane, "held", &pid.to_string()); }
+    let next = if let Some(pid) = mux::pid(pane) {
+        mux::tag(pane, "held", &pid.to_string());
+        mux::tagged(pane, "replaced_by")
+    } else {
+        let new = |p: &mux::Pane| mux::tagged(&p.id, "replaced").split(' ').next() == Some(pane);
+        mux::all_panes().into_iter().find(new).map_or(String::new(), |p| p.id)
+    };
+    if next != pane { hold(&next); }
 }
 
 /// Whether a person stopped the agent that is there now, and sent it nothing since.
