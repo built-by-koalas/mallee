@@ -1312,12 +1312,12 @@ mod tests {
         assert_eq!(fork(&home, &s, &forks_but("to", Value::Null))["model"], "one", "none named: what the thread runs on");
         for (p, why) in [(forks_but("from", choice("opencode", "two", "high")), "changed"), (forks_but("to", choice("opencode", "--auto", "")), "not_offered"),
             (forks_but("thread", json!("claude:b")), "gone"), (forks_but("text", json!(" ")), "failed")] { assert_eq!(fork(&home, &s, &p), why, "{p}"); }
-        s.model = "of old".into();
-        let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of old", "high")); p["to"] = Value::Null; p });
+        s.model = "of-old".into();
+        let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of-old", "high")); p["to"] = Value::Null; p });
         assert_eq!([&own["agent"], &own["model"]], ["opencode", ""], "its own, that is listed no more");
         let listed = std::mem::take(&mut s.agents[0].models);
-        let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of old", "high")); p["to"] = Value::Null; p });
-        assert_eq!(own["model"], "of old", "no list yet: it goes by its name");
+        let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of-old", "high")); p["to"] = Value::Null; p });
+        assert_eq!(own["model"], "of-old", "no list yet: it goes by its name");
         (s.model, s.agents[0].models) = ("one".into(), listed);
         s.agents.push(crate::agents::AgentInfo { name: "pi".into(), ..s.agents[0].clone() });
         let mut pi = forks_but("to", choice("pi", "two", "high"));

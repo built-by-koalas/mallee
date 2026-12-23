@@ -2423,8 +2423,9 @@ while True:
             // stopped, and two mallees see in the same moment that it rests
             crate::acts::hold(&old);
             std::thread::scope(|s| for _ in 0..2 { s.spawn(|| switching::carry_with(&old, find).unwrap()); });
-            let new = made("s1");
-            let after = (alive(&old), starts(), new.iter().map(|p| is(p)).collect::<Vec<_>>());
+            // (carried out, nothing says any more for which switch it was made)
+            let new: Vec<_> = by_label("replaced").unwrap().into_iter().filter(|(_, by)| by.split(' ').next() == Some(old.as_str())).map(|(p, _)| p).collect();
+            let after = (made("s1").len(), alive(&old), starts(), new.iter().map(|p| is(p)).collect::<Vec<_>>());
             let goes = (tagged(&new[0], "conv"), crate::acts::held(&new[0]), tagged(&new[0], "follower"));
             let project = (tagged(&new[0], "koala_project"), std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap(), tagged(&new[0], switching::MADE_FOR));
             // and so do messages that wait in the browser for just that one
@@ -2584,7 +2585,7 @@ while True:
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(busy, Some((At::Waits, None)));
             assert_eq!(asks, (Some((At::Waits, Some(Why::Asks))), 0));
-            assert_eq!(after, (false, 1, vec![Some((At::Done, None))]));
+            assert_eq!(after, (0, false, 1, vec![Some((At::Done, None))]));
             assert_eq!(goes, ("ses_1".into(), true, String::new()));
             assert_eq!(project, ("/shop".into(), "x/shop\n".into(), String::new()));
             assert_eq!(comes, (switching::GOING.into(), switching::GOING.into(), true));
@@ -2780,7 +2781,7 @@ while True:
             let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "claude", id: id.into(), cwd: folder.into(),
                 file: std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap()).join("x1.jsonl"), ..Default::default() });
             let old = resting("old", "").id;
-            tag(&old, "conv", "x1");
+            tag(&old, "session", "x1");
             let over = Over { pane: old.clone(), pid: pid(&old).unwrap(), conv: "x1".into(), folder: here.clone(), project: String::new(), from: "claude".into(),
                 was: ("one".into(), String::new()), agent: "claude".into(), model: "sonnet".into(), effort: String::new() };
             let read_all = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
@@ -2798,7 +2799,7 @@ while True:
             for name in ["dies", "argv"] { std::fs::remove_file(dir.join(name)).unwrap(); }
             // stopped while the recap is written: it has the place, and the words come back whole
             let other = resting("other", "").id;
-            tag(&other, "conv", "x1");
+            tag(&other, "session", "x1");
             let stopped = std::thread::scope(|t| {
                 let goes = t.spawn(|| switching::hand_over_with("h6", &Over { pane: other.clone(), pid: pid(&other).unwrap(), ..over.clone() }, "Go on", find));
                 for _ in 0..200 { if !read_all("argv").is_empty() { break; } std::thread::sleep(std::time::Duration::from_millis(50)); }
@@ -2986,7 +2987,7 @@ while True:
             let late = [false, true].map(|there| {
                 crate::acts::goes_on(&new, crate::acts::now());
                 let pressed = if there { let pane = pane("late"); tag(&pane, "replaced_by", &new); pane } else { old.clone() };
-                let before = crate::acts::held(&new);
+                let before = crate::acts::why_held(&new);
                 crate::acts::hold(&pressed);
                 (before, crate::acts::held(&new))
             });
@@ -2994,7 +2995,7 @@ while True:
             assert_eq!(working, (true, false, "one".into(), "Not switched: The agent is at work.".into(), false));
             assert_eq!(elsewhere, (true, false, "one".into(), "Not switched: the agent is in another conversation now.".into(), false));
             assert_eq!(stopped, (false, true, "two".into(), "agy is on two".into(), true), "a Stop holds for the new one too");
-            assert_eq!(late, [(false, true); 2]);
+            assert_eq!(late, [(None, true), (None, true)]);
         });
     }
 
