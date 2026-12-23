@@ -15,6 +15,7 @@ import { QuestionCard } from "./cards/Question.tsx";
 import { RestPlan } from "./cards/Rest.tsx";
 import type { Link } from "./link.ts";
 import { Go } from "./Go.tsx";
+import { clock } from "./stop/words.ts";
 import type { AgentName, Row, Turn } from "./wire.ts";
 import { blocks, command, fileOf, label, marker, sameBlock, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
@@ -88,7 +89,7 @@ function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: numb
   if (s.sign_in) return <p class="now wait">◆ {s.agent} asks you to sign in. Do that in its own terminal.</p>;
   if (s.asks) return null;
   if (!s.busy && !s.starting) {
-    const says = open.note || (s.interrupted ? `You stopped ${s.agent}. What it changed so far is kept.` : "");
+    const says = open.note || (s.interrupted ? `You stopped ${s.held ? `all agents${s.held.at > 0 ? ` at ${clock(s.held.at)}` : ""}` : s.agent}. What ${s.held ? s.agent : "it"} changed so far is kept.` : "");
     return says ? <p class="now">{says}</p> : null;
   }
   if (!live) return <p class="now">{koala ? <Koala thinks={false} /> : <Logo agent={s.agent} />}Was working when this was last heard of</p>;

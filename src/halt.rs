@@ -268,6 +268,8 @@ pub struct Met {
     pub kept: Vec<String>,
     /// broken off by the stop that is over them, and not written to since
     pub broken_off: usize,
+    /// of those, to how many "Go on" would go once this stop is lifted
+    pub goes_on: usize,
     /// servers and tests: they go on
     pub jobs: Vec<String>,
     /// since when it is stopped
@@ -302,7 +304,7 @@ pub fn look() -> Result<Vec<Met>, String> {
         let there = |of: &Option<String>| at == EVERYWHERE || of.as_ref().is_none_or(|of| *of == at);
         let mut met = Met { stopped: halts.iter().find(|h| h.place == at).map(|h| h.at), ..Default::default() };
         let mut runs = std::collections::BTreeSet::new();
-        for (p, (_, how)) in panes.iter().zip(&seen).filter(|(_, (of, _))| there(of)) {
+        for (p, (seen_in, how)) in panes.iter().zip(&seen).filter(|(_, (of, _))| there(of)) {
             let kept = mux::tagged(&p.id, "pending");
             met.agents.push((p.id.clone(), p.pid, Stood::of(p, How::Rests).thread));
             met.kept.push(format!("{} {kept}", p.id));
@@ -313,7 +315,12 @@ pub fn look() -> Result<Vec<Met>, String> {
                 Some(How::Rests) | None => {}
             }
             met.tasks += usize::from(!kept.is_empty());
-            met.broken_off += usize::from(broken_off(p));
+            if broken_off(p) {
+                met.broken_off += 1;
+                // (not one that another stop holds too, nor one at work or asking)
+                let other = halts.iter().any(|h| h.place != at && (h.place == EVERYWHERE || Some(&h.place) == seen_in.as_ref()));
+                met.goes_on += usize::from(how.is_none() && !other);
+            }
         }
         met.runs = runs.len();
         met.jobs = jobs.iter().filter(|j| j.status.live() && there(&place(&j.run.wt))).map(|j| j.run.name.clone()).collect();
@@ -365,13 +372,15 @@ pub fn lift_and_go_on(place: &str, at: u64, who: Who) -> Result<(usize, Vec<Stri
     let theirs: Vec<_> = members(&halt, mux::try_all_panes()?).into_iter().filter(broken_off).collect();
     // (only who took the stop away tells anybody)
     lift_shown(place, at)?;
-    let theirs: Vec<_> = theirs.into_iter().filter(|p| of(&p.id).is_none() && how(p).is_none()).collect();
+    let (theirs, others): (Vec<_>, Vec<_>) = theirs.into_iter().partition(|p| of(&p.id).is_none() && how(p).is_none());
     let told: Vec<Result<(), String>> = std::thread::scope(|s| {
         let tells: Vec<_> = theirs.iter().map(|p| s.spawn(move || sub::tell_by(p, "Go on", who).map_err(|e| format!("{}: {e}", p.actor())))).collect();
         tells.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("One of them couldn't be told.".into()))).collect()
     });
-    let missed: Vec<String> = told.into_iter().filter_map(Result::err).collect();
-    Ok((theirs.len() - missed.len(), missed))
+    let mut missed: Vec<String> = told.into_iter().filter_map(Result::err).collect();
+    let reached = theirs.len() - missed.len();
+    missed.extend(others.iter().map(|p| format!("{}: not told. It is stopped still, or it works or asks by now.", p.actor())));
+    Ok((reached, missed))
 }
 
 /// How long agents are told to stop, one that starts meanwhile too. Who works on after that is named.

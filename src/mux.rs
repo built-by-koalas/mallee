@@ -2203,7 +2203,7 @@ mod tests {
             assert_eq!((before.agents.len(), before.works, before.steps, before.runs, before.tasks, before.broken_off, before.stopped), (4, 1, 1, 1, 1, 0, None), "{before:?}");
             assert_eq!(before.asks.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["asks"]);
             assert_eq!((stopped.works, stopped.broken_off, stopped.stopped, keys), (0, 1, Some(halt.at), 1), "{stopped:?}");
-            assert_eq!(held, [Ok((0, vec![])), Err(crate::halt::ANOTHER.into())]);
+            assert!(matches!(&held[0], Ok((0, not)) if not.len() == 1) && held[1] == Err(crate::halt::ANOTHER.into()), "{held:?}");
             assert_eq!((told, others), (Ok((1, vec![])), [0; 3]));
             assert_eq!(refused, (Err(crate::halt::CHANGED.into()), 0, true));
             assert_eq!((closed, none), (Ok((5, vec![])), 0));
