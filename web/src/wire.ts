@@ -10,6 +10,8 @@ export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
 
 /** A thread in the list. `title` is display text, the name given in the terminal where there is one; `thread` alone identifies it. */
 export interface Row {
+  /** a stop of all agents is over it, and it wasn't written to since */
+  held?: true;
   thread: ThreadId;
   /** the id it was listed under until its agent named the conversation: what was kept under that moves here */
   was?: ThreadId;
