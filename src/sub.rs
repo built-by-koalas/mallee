@@ -176,7 +176,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("{}", close::close(&root, &p)?);
             Ok(())
         }
-        "resume" => close::resume(rest.first().map(String::as_str)).map(|said| println!("{said}")),
+        "resume" => {
+            let asker = if crate::halt::by_agent() {
+                let own = me();
+                Some(mux::try_all_panes()?.iter().find(|p| p.id == own).map(|p| crate::koala::Target::of(p).conv).unwrap_or_default())
+            } else { None };
+            close::resume(rest.first().map(String::as_str), asker.as_deref()).map(|said| println!("{said}"))
+        }
         "stop" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
             // its worktree put away from its own repository, wherever it was started

@@ -1,7 +1,7 @@
 //! mallee sub close and resume: a helper put away, and taken up again with its conversation, its name and its place
 //! under its lead. Nothing is typed to one that comes back, and nothing comes back by itself.
 use super::{tag, under};
-use crate::{agents, mux, readers, session};
+use crate::{agents, halt, mux, readers, session, tmux};
 use std::path::PathBuf;
 
 /// What is kept of a closed helper, a file each.
@@ -48,6 +48,9 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
     let helpers: Vec<&str> = under(&panes, &p.id).iter().map(|h| super::called(h)).collect();
     if !helpers.is_empty() { return not(format!("it has helpers of its own ({}). Close them first.", helpers.join(", "))); }
     if !p.machine.is_empty() || !p.stream.is_empty() { return not("one on another machine, or headless, can't be taken up again yet.".into()); }
+    // (held until it has ended: a task sent meanwhile would be lost with it)
+    let _input = mux::input(&p.id)?;
+    if let Err(e) = tmux::check_draft(&p.id, &p.agent) { return not(e); }
     if !super::at_rest(p) { return not("it is at work, asks something, or waits for its task. mallee sub wait it, or interrupt it, first.".into()); }
     let mut one = vec![p.clone()];
     super::place_sessions(&mut one);
@@ -70,7 +73,7 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
     // written first, so that a crash in between doesn't lose it; taken away again where it didn't end
     let to = file(&kept.conv);
     std::fs::create_dir_all(folder()).and_then(|()| std::fs::write(&to, serde_json::to_vec(&kept)?)).map_err(|e| format!("{} not closed: {}: {e}", p.name, to.display()))?;
-    if let Err(e) = super::end_agent(p) {
+    if let Err(e) = super::end_held(p) {
         let _ = std::fs::remove_file(to);
         return not(e);
     }
@@ -78,9 +81,11 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
 }
 
 /// Starts a closed helper on its conversation again, asking leave as before or more: its name, or its conversation's id.
-/// Without one, those that are closed.
-pub(crate) fn resume(key: Option<&str>) -> Result<String, String> {
-    let all = closed();
+/// Without one, those that are closed. `asker`: the conversation of the agent that asks, which has its own helpers
+/// alone; none, a person asks.
+pub(crate) fn resume(key: Option<&str>, asker: Option<&str>) -> Result<String, String> {
+    let mut all = closed();
+    if let Some(own) = asker { all.retain(|c| !own.is_empty() && c.lead == own); }
     let Some(key) = key else {
         let rows: Vec<String> = all.iter().map(|c| format!("{:<16}  {:<8}  {}  [{}]  {}", c.name, c.agent, c.task, c.cwd, c.conv)).collect();
         return Ok(if rows.is_empty() { "no closed helpers".into() } else { rows.join("\n") });
@@ -103,7 +108,7 @@ pub(crate) fn resume(key: Option<&str>) -> Result<String, String> {
         let argv = agents::in_shown_mode(conv.agent, mode, "ask", &c.model, argv);
         let argv = super::interactive_argv(argv, None, "", &c.cwd, "");
         let parent = lead.map_or("-", |l| &l.id);
-        let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, Some((parent, &c.name)))?;
+        let pane = mux::open_with_parent(&c.root, &c.cwd, conv.agent, &argv, Some((parent, &c.name)), halt::Who::of_command())?;
         mux::starts_up(&pane);
         for (k, v) in [("conv", &c.conv), ("task", &c.task), ("model", &c.model), ("effort", &c.effort), ("worktree", &c.worktree), ("base", &c.base), ("branch", &c.branch)] {
             if !v.is_empty() { mux::tag(&pane, k, v); }

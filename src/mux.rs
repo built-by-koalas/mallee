@@ -1438,16 +1438,20 @@ mod tests {
             untag(&helper, "pending");
             crate::sub::close::close(&here, &p).unwrap();
             assert!(!there(&helper));
-            assert!(crate::sub::close::resume(None).unwrap().starts_with("painter "));
+            assert!(crate::sub::close::resume(None, None).unwrap().starts_with("painter "));
+            // an agent has its own helpers alone
+            assert_eq!(crate::sub::close::resume(None, Some(conv)).unwrap(), "no closed helpers");
+            assert!(crate::sub::close::resume(Some("painter"), Some(conv)).is_err() && crate::sub::close::resume(Some("painter"), Some("")).is_err());
+            assert!(crate::sub::close::resume(None, Some(lead_conv)).unwrap().starts_with("painter "));
             std::fs::remove_file(dir.join("typed")).unwrap();
-            let said = crate::sub::close::resume(Some("painter")).unwrap();
+            let said = crate::sub::close::resume(Some("painter"), Some(lead_conv)).unwrap();
             let back: Vec<_> = listed().into_iter().filter(|p| p.name == "painter").collect();
             assert_eq!((back.len(), back[0].parent.as_str(), back[0].conv.as_str()), (1, lead.as_str(), conv), "{said}");
             let args = std::fs::read_to_string(dir.join("args")).unwrap();
             assert!(args.contains(&format!("--resume {conv}")), "{args}");
             assert_eq!(std::fs::read_to_string(dir.join("typed")).unwrap(), "", "nothing is sent to it");
             // no second agent on the conversation
-            assert!(crate::sub::close::resume(Some("painter")).is_err());
+            assert!(crate::sub::close::resume(Some("painter"), None).is_err());
             let _ = tmux::run(&["kill-server"]);
         });
     }
