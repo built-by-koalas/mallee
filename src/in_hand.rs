@@ -279,6 +279,33 @@ fn back_from_a_sub_that_ended_is_the_main_agent() {
     });
 }
 
+/// A sub that ended with a sub of its own, before its end is heard: the watcher tells of no tabs, not of it as the main agent.
+#[cfg(test)]
+#[test]
+fn an_ended_sub_is_not_the_main_agent_of_its_own_subs() {
+    crate::plan_comments::alone("an_ended_sub_is_not_the_main_agent_of_its_own_subs", || {
+        let tmux = |args: &[&str]| String::from_utf8(std::process::Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+        let main = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", "sleep 60"]);
+        let [sub, below] = [(); 2].map(|()| tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "own:", "sleep 60"]));
+        for (pane, parent) in [(&main, ""), (&sub, &main), (&below, &sub)] {
+            tmux(&["set-option", "-p", "-t", pane, "@mallee_agent", "codex"]);
+            if !parent.is_empty() { tmux(&["set-option", "-p", "-t", pane, "@mallee_parent", parent]); }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (root, shown) = (std::env::current_dir().unwrap().to_string_lossy().into_owned(), sub.clone());
+        // (it watches on until the test's own process ends)
+        std::thread::spawn(move || mallee::sub::watch(root, move || shown.clone(), |_, _, _| {}, move |tabs, _| { let _ = tx.send(tabs); }));
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().into_iter().map(|t| (t.pane, t.children.len())).collect::<Vec<_>>();
+        let lives = next();
+        tmux(&["kill-pane", "-t", &sub]);
+        // (one may have been told of as it ended)
+        let ended = [(); 2].map(|()| next());
+        tmux(&["kill-server"]);
+        assert_eq!(lives, [(main, 0), (sub, 1)], "its own sub is known");
+        assert!(ended[1].is_empty(), "{ended:?}");
+    });
+}
+
 /// A sub's tab in front: its thread is not the one `mallee <agent>` opens, and who asks for the main one has this mallee
 /// end for it, subs and all, where only the main one was given up.
 #[cfg(test)]

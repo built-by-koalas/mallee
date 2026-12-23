@@ -2267,7 +2267,8 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
     loop {
         let cur = shown();
         let main = match tag(&cur, "parent") {
-            p if p.is_empty() => cur,
+            // (a sub that ended took its label along: it is no main agent of its own subs for that)
+            p if p.is_empty() => if !cur.is_empty() && mux::alive(&cur) { cur } else { String::new() },
             p => p,
         };
         // every session's: a sub started in another repository (the koala agent's are) is this one's too
