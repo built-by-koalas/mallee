@@ -2541,7 +2541,7 @@ while True:
 "#).unwrap();
             // (no recap is written here)
             let program = bin.join("claude");
-            std::fs::write(&program, "#!/bin/sh\ncase \"$1\" in -p) [ -f \"$MALLEE_NO/slow\" ] && sleep 3; exit 1;; esac\necho \"$*\" >> \"$MALLEE_NO/argv\"\ncd \"$MALLEE_NO\"; exec python3 new.py\n").unwrap();
+            std::fs::write(&program, "#!/bin/sh\ncase \"$1\" in -p) [ -f \"$MALLEE_NO/slow\" ] && sleep 3; exit 1;; esac\necho \"$*\" >> \"$MALLEE_NO/argv\"\ncd \"$MALLEE_NO\"; [ -f dies ] && tmux set-option -p -t \"$TMUX_PANE\" remain-on-exit on; exec python3 new.py\n").unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let file = dir.join("x1.jsonl");
             std::fs::write(&file, format!("{}\n", serde_json::json!({"type": "user", "uuid": "u1", "sessionId": "x1", "cwd": here, "timestamp": "2026-12-23T08:00:00.000Z",
@@ -2563,7 +2563,7 @@ while True:
             // up, and it ends while the recap is written
             for name in ["slow", "dies"] { std::fs::write(dir.join(name), "").unwrap(); }
             let ended = switching::hand_over_with("h5", &over, "Go on", find);
-            let ended = (matches!(&ended, Err(NotSwitched::Failed(why)) if why.ends_with("Nothing was sent.")), alive(&old), read_all("argv").lines().count(), read_all("told"), by_label(switching::MADE_FOR).unwrap().iter().any(|(p, _)| alive(p)));
+            let ended = (matches!(&ended, Err(NotSwitched::Failed(why)) if why == "claude ended as it started. Nothing was sent."), alive(&old), read_all("argv").lines().count(), read_all("told"), by_label(switching::MADE_FOR).unwrap().iter().any(|(p, _)| alive(p)));
             for name in ["dies", "argv"] { std::fs::remove_file(dir.join(name)).unwrap(); }
             // stopped while the recap is written: it has the place, and the words come back whole
             let other = resting("other", "").id;

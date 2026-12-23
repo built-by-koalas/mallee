@@ -175,7 +175,7 @@ fn takes_place(old: &str, new: &str, s: &Switch, held: bool) -> Result<(), Strin
         if !of.is_empty() { mux::tag(new, k, &of); }
     }
     // (handed over, it has a conversation of its own, and says what it runs on before anyone goes along)
-    if !s.agent.is_empty() { names(new, s); }
+    if !s.agent.is_empty() { names(new, &s.model, &s.effort, Some(s.browser)); }
     sub::replace(&mux::cwd(old), old, new, &s.model, Some(s.conv.as_str()).filter(|_| s.agent.is_empty()), 0)?;
     // (or every message to it would be refused as to one that is starting)
     mux::untag(new, "starting");
@@ -183,10 +183,10 @@ fn takes_place(old: &str, new: &str, s: &Switch, held: bool) -> Result<(), Strin
     Ok(())
 }
 
-/// What the agent a conversation is handed to runs on, and who handed it over.
-fn names(new: &str, s: &Switch) {
-    for (k, v) in [("model", &s.model), ("effort", &s.effort)] { if !v.is_empty() { mux::tag(new, k, v); } }
-    mux::tag(new, "handed", if s.browser { "browser" } else { "1" });
+/// What the agent a conversation is handed to runs on, and, where it takes another's place, whether the browser did that.
+fn names(new: &str, model: &str, effort: &str, browser: Option<bool>) {
+    for (k, v) in [("model", model), ("effort", effort)] { if !v.is_empty() { mux::tag(new, k, v); } }
+    if let Some(browser) = browser { mux::tag(new, "handed", if browser { "browser" } else { "1" }); }
 }
 
 /// The living agent that was started for this switch.
@@ -504,10 +504,10 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: readers::Conversation, text
     let new = up.unwrap_or_else(|| Err("The agent did not start.".into())).map_err(failed)?;
     let ready = || {
         let pane = mux::try_all_panes().map_err(failed)?.into_iter().find(|p| p.id == new).ok_or_else(|| failed("The agent closed as it started. Nothing was sent.".into()))?;
+        // (a recap takes up to a minute: it can have ended since it was up. At its limit a person's own message still goes)
+        if !pane.alive.unwrap_or_else(|| mux::alive(&new)) { return Err(failed(format!("{} ended as it started. Nothing was sent.", over.agent))); }
         match sub::observe(&pane).0 {
             sub::State::Waiting => return Err(failed(format!("{} asks something first. Start it once in a terminal and answer that. Nothing was sent.", over.agent))),
-            // (a recap takes up to a minute: it can have ended since it was up)
-            sub::State::Failed => return Err(failed(format!("{} ended, or can't work now. Look at it in a terminal. Nothing was sent.", over.agent))),
             _ if crate::session::no_models(&over.agent, &mux::capture(&new)) => return Err(failed(format!("{} has no models yet. Sign in to it in a terminal. Nothing was sent.", over.agent))),
             _ => {}
         }
@@ -517,7 +517,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: readers::Conversation, text
     };
     ready().inspect_err(|_| mux::close(&new))?;
     // before anyone can follow to it
-    if let Some(switch) = switch { names(&new, switch); }
+    names(&new, &over.model, &over.effort, switch.map(|s| s.browser));
     s.take(Msg::Started(Ok(new.clone())));
     if s.pane() != new { return Err(failed(s.note.clone())); }
     mux::untag(&new, MADE_FOR);

@@ -409,7 +409,7 @@ export interface Calls {
   queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; over?: string[]; n?: number }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
-  /** 3. */
+  /** 3. With `cut` in the state also the other one of the two, by its pane, pid and agent */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
   /** The same agent goes on with another model or effort, all three as in the list; `from` as the state says them, else
    *  `changed`. `now`: it is being done, `waits`: once its turn ends. How it goes on is in the state's `switch`, by `id`, and only

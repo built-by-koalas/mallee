@@ -405,12 +405,21 @@ impl Home {
                 let machine = far.machine.clone();
                 return self.pass(&machine, method, json!({}), id).err().map(Err);
             }
+            // (Stop works on both of two agents: the other one than the window is at isn't the open thread's)
+            "interrupt" if self.web && self.other_of_two(s, p).is_some() => return self.of_a_switch(s, method, p, id).err().map(Err),
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
             "switch" => self.may_switch(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
+    }
+
+    /// Of two agents a cut off switch left, the one this names, where it is not the one that is open: its pane and its name.
+    fn other_of_two(&self, s: &Session, p: &Value) -> Option<(String, String)> {
+        let of = &p["target"];
+        let side = s.cut.as_ref()?.1.iter().find(|side| of["pane"] == *side.pane && of["pid"] == side.pid && side.pane != s.pane())?;
+        Some((side.pane.clone(), side.agent.clone()))
     }
 
     /// A waiting or failed switch put away, or one of two agents kept after one that was cut off. For the browser of this
@@ -429,6 +438,9 @@ impl Home {
             if p["sides"] != json!(two.each_ref().map(|(pane, pid)| json!({"pane": pane, "pid": pid}))) { return Err(changed()); }
             let (stays, at) = (two.iter().find(|(pane, _)| p["pane"] == **pane).ok_or_else(changed)?.0.clone(), at.clone());
             Box::new(move || switching::keep(&stays, &at, two.each_ref().map(|(pane, pid)| (pane.as_str(), *pid))))
+        } else if method == "interrupt" {
+            let (pane, agent) = self.other_of_two(s, p).ok_or(Refusal::Gone)?;
+            Box::new(move || { crate::acts::hold(&pane); crate::acts::stop(&pane, &agent) })
         } else {
             let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
             if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
@@ -438,6 +450,7 @@ impl Home {
         self.phone.work.go(move || {
             let told = match work() {
                 Ok(()) => json!({"id": id, "result": true}),
+                Err(e) if e == crate::acts::ANOTHER_TURN => Refusal::AnotherTurn(e).reply(id),
                 Err(e) => Refusal::NotSwitched(switching::code(&e), e).reply(id),
             };
             let _ = tx.send(Msg::Home(News::Answered(told)));
@@ -1183,6 +1196,14 @@ mod tests {
         let epoch = s.target().epoch;
         s.take(Msg::Ended(epoch, String::new()));
         assert_eq!(error(&mut home, &mut s), "There is no conversation to resume.");
+        // Stop on either of them, and on no third
+        s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
+        let stop = |pane: &str, pid: u32| json!({"thread": "claude:a", "target": {"pane": pane, "pid": pid, "agent": "claude", "conv": "a"}});
+        let other = |home: &Home, s: &Session, p: &Value| home.other_of_two(s, p).map(|(pane, _)| pane);
+        assert_eq!([stop("%2", 8), stop("%2", 9), stop("%3", 8)].map(|p| other(&home, &s, &p)), [Some("%2".into()), None, None]);
+        let was = std::mem::replace(&mut s.target.lock().unwrap().pane, "%2".into());
+        assert_eq!([stop("%2", 8), stop("%1", 7)].map(|p| other(&home, &s, &p)), [None, Some("%1".into())], "the open one goes the usual way");
+        s.target.lock().unwrap().pane = was;
     }
 
     /// Only what stands in the list, for the agent and the model the window was shown. (No name goes from here to a command line)
