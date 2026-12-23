@@ -1101,8 +1101,11 @@ export class Desk {
     return this.inLine(thread, async () => {
       const box = this.kept(thread);
       this.set(thread, { takes: box.takes.map(({ due, ...t }) => (due && t.id !== id ? { ...t, due } : t)) });
-      // (it doesn't wait any more: what is kept says why)
-      if (!box.queue.some((w) => w.id === id)) return this.reads(this.at(thread));
+      if (!box.queue.some((w) => w.id === id)) {
+        // (it never got there, and is in the box again; else what is kept says why it doesn't wait any more)
+        if (!has(box.text, one.text)) return this.reads(this.at(thread));
+        return this.set(thread, { takes: this.kept(thread).takes.filter((t) => t.id !== id) });
+      }
       this.set(thread, { taking: [...box.taking, id] });
       this.due(thread);
       this.save(thread, PAUSE);
