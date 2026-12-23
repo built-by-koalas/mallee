@@ -1658,7 +1658,8 @@ impl std::fmt::Display for NotSwitched {
 pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str, alone: bool) {
     let screen = mux::capture(&t.pane);
     if !screen.trim().is_empty() && !asks::may_ask(&t.agent, &screen) {
-        crate::switching::names(&t.pane, model, effort, None);
+        // (a model nobody typed is only thought to be the one: it isn't marked anew over a reply that says another)
+        crate::switching::names(&t.pane, if alone { "" } else { model }, effort, None);
         crate::switching::chosen(&t.pane, &t.agent, &t.conversation, model, effort, alone);
     }
 }
@@ -2154,8 +2155,10 @@ impl Session {
         let words = plan.words(&reply);
         if reply == crate::plan::Reply::Start { self.plan_starting = Some(plan.key()); }
         if self.pane().is_empty() || self.home() || self.starting.is_some() || self.hand_next.is_some() || self.withheld_context.is_some() {
-            // ponytail: words that go along to another agent aren't held here, and not looked at again
-            if reply == crate::plan::Reply::Start { self.start_held = Some(plan); }
+            // ponytail: with what is handed over to another agent it isn't looked at again: refused there, the conversation it goes
+            // with would be lost. Better once that is held back for the next words
+            let alone = self.hand_next.is_none() && self.withheld_context.is_none();
+            self.start_held = (alone && reply == crate::plan::Reply::Start).then_some(plan);
             self.say(&words);
             return Ok(());
         }
@@ -3911,7 +3914,7 @@ impl Session {
     }
 
     /// The effort alone was chosen, for the agent thought to be on this `model`: the person can have set another in its own screen,
-    /// so none is typed. One on its way to it goes along.
+    /// so none is typed. One on its way to it goes along; and codex takes both in one line.
     pub fn switch_effort(&mut self, model: &str, effort: &str) {
         let alone = model == self.model;
         if (self.working() || self.told()) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, Some(effort)); }
@@ -5308,6 +5311,20 @@ mod tests {
             };
             assert_eq!(matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED), changed);
         }
+        // along with a conversation handed over it goes whole, changed or not: that one stands in the same words
+        s.withheld_context = Some("Read the file first.".into());
+        (s.plan_starting, s.start_held) = (None, Some(seen.0.clone()));
+        s.reply_plan(crate::plan::Reply::Start).unwrap();
+        assert!(s.start_held.is_none());
+        let first = s.first.take().unwrap();
+        assert!(first.starts_with("Read the file first.") && first.contains(&words), "{first}");
+        write("# Sheds", 1_700_000_020);
+        s.send_held(&first, Some(Held::First(first.clone())));
+        let came = loop {
+            let msg = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            if matches!(msg, Msg::SendFailed(..) | Msg::Unsent(..)) { break msg; }
+        };
+        assert!(!matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

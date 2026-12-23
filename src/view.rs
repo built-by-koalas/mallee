@@ -3312,7 +3312,8 @@ fn panel(app: &App, frame: &mut Frame, x: u16, base: u16, w: u16) -> u16 {
     app.panel_shows.set(if inner < 5 || w < 12 { PanelShows::Nothing } else if inner < 8 { PanelShows::Choice } else { PanelShows::All });
     // (what stands round it is only looked at: a click there closes the panel. A helper's Yes could be pressed under a box that
     // hides what it asks)
-    app.hits.borrow_mut().retain(|(r, _)| !Rect::new(text, grid::RULE + 1, wide, under.saturating_sub(grid::RULE + 1)).intersects(*r));
+    let foot = if app.panel_shows.get() == PanelShows::Nothing { base } else { under };
+    app.hits.borrow_mut().retain(|(r, _)| !Rect::new(text, grid::RULE + 1, wide, foot.saturating_sub(grid::RULE + 1)).intersects(*r));
     if app.panel_shows.get() == PanelShows::Nothing {
         clear_menu(app, frame, x, base.saturating_sub(1), w, base + 1);
         put(frame, text, base, wide, Line::styled(PANEL_LOW, Style::new().fg(Color::Yellow)));
@@ -7166,6 +7167,8 @@ pub(crate) mod tests {
     fn nothing_behind_the_panel_takes_a_click_in_a_narrow_window_either() {
         crate::plan_comments::alone("view::tests::nothing_behind_the_panel_takes_a_click_in_a_narrow_window_either", || {
             let (mut app, _tx) = crate::plan_comments::app();
+            // (a draft of several rows, which has no room there either)
+            app.input.set("Paint the gate and then the fence");
             app.open_ribbon();
             for (w, room) in [(11, false), (60, true)] {
                 app.hits.borrow_mut().clear();
