@@ -192,7 +192,8 @@ pub fn rm_fact_in(dir: &Path, global: bool, expected: &Fact) -> Result<Fact, Str
 pub fn suggest(c: &crate::readers::Conversation) -> Result<Vec<String>, String> {
     let thread = crate::threads::carry(c);
     let ask = format!("{thread}\n\n---\nFrom this conversation, list the facts and decisions worth remembering in later conversations about this repository: things settled by the person, conventions, where things are, what did not work. At most 6, one per line, each one sentence, no numbering or bullets. Leave out what the code or git history already says plainly. If there are none, reply with nothing.");
-    let out = std::process::Command::new("claude").args(["-p", "--no-session-persistence", "--tools", "", "--model", "haiku"]).arg(ask).output().map_err(|e| format!("mallee memory suggest: claude: {e}"))?;
+    let model = crate::models::may_start("claude", "haiku", false)?.model;
+    let out = std::process::Command::new("claude").args(["-p", "--no-session-persistence", "--tools", "", "--model", &model]).arg(ask).output().map_err(|e| format!("mallee memory suggest: claude: {e}"))?;
     let said = String::from_utf8_lossy(&out.stdout);
     Ok(said.lines().map(|l| l.trim().trim_start_matches(['-', '*', '•']).trim().to_string()).filter(|l| !l.is_empty()).collect())
 }

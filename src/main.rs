@@ -7,7 +7,7 @@
 //! with /harness. tmux.rs, readers/, asks.rs and handoff.rs are mallee's.
 
 // what has no screen is mallee's library (src/lib.rs); named here as it was, for the screen's modules
-pub use mallee::{agents, alone, asks, board, commands, compose, drafts, handoff, hc, headless, herdr, hooks, live, mcp, memory, places, mux, readers, recap, show, slash, sub, threads, tmux, types};
+pub use mallee::{agents, alone, asks, board, commands, compose, drafts, handoff, hc, headless, herdr, hooks, live, mcp, memory, models, places, mux, readers, recap, show, slash, sub, threads, tmux, types};
 pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
@@ -2552,11 +2552,12 @@ impl App {
         if let Some((_, sides)) = &s.cut { return Some(Err(format!("{} Choose first which one stays.", cut::cut_off(sides)))); }
         if s.state.asks.is_some() && !(other && s.asks_of_limit()) { return Some(Err("Answer the question first.".into())); }
         if s.switch.as_ref().is_some_and(|s| s.at == mallee::switching::At::Going) { return Some(Err(format!("{} is being switched. Choose again in a moment.", s.runs()))); }
-        if s.working() && other { return Some(Err(format!("Stop {} first.", s.runs()))); }
-        if !s.working() && s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
+        let turn = s.working() || s.told();
+        if turn && other { return Some(Err(format!("Stop {} first.", s.runs()))); }
+        if !turn && s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
         if !other && same && s.model_to_be().is_empty() { return Some(Err("Choose a model with that effort.".into())); }
         if restarts && s.conv.is_none() { return Some(Err(format!("Say something first: {now} takes a model as it starts."))); }
-        if s.working() { return Some(Ok(format!("{now} works to the end of this turn, then goes on with {named}."))); }
+        if turn { return Some(Ok(format!("{now} works to the end of this turn, then goes on with {named}."))); }
         let stay = format!("Thoughts and tool output stay with {}.", s.runs());
         Some(Ok(if other && agent == "pi" {
             // (all of it in the first sentence, which stands in a narrow window too)
@@ -2575,14 +2576,20 @@ impl App {
         self.overlay = Overlay::None;
         let agents = self.ribbon_agents();
         let Some(agent) = agents.get(self.ribbon.0).cloned() else { return };
-        let model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
+        let mut model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
         let effort = self.ribbon_effort.take();
         // (one that ended here still has its conversation: another agent takes that over)
         if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
+            if let Some(m) = model.as_deref() {
+                match models::may_start_session(&self.session.agents, &agent, m, effort.as_deref().unwrap_or(""), None, None) {
+                    Ok(started) => model = Some(started.model),
+                    Err(e) => return self.session.note = e.to_string(),
+                }
+            }
             self.session.skills = slash::skills(&agent, &self.session.root);
             self.session.agent = agent;
             self.session.model = model.unwrap_or_default();
-            if let Some(effort) = effort { self.session.effort = effort; }
+            self.session.effort = mallee::session::switch_effort_now(&self.session.agent, &self.session.model, effort.as_deref(), &self.session.effort);
             remember(&self.session.agent, &self.session.model);
             let (a, m) = (self.session.agent.clone(), self.session.model.clone());
             self.session.used(&a, &m);
@@ -8366,16 +8373,7 @@ fn run() -> Result<(), String> {
         return mcp::run();
     }
     if all.first().is_some_and(|a| a == "agents") {
-        // every agent mallee knows, with its models and efforts: for mallee's clients
-        let list = agents::all();
-        if all.iter().any(|a| a == "--json") {
-            println!("{}", serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?);
-        } else {
-            for a in list.iter().filter(|a| a.installed) {
-                println!("{:<9} {}", a.name, a.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join("  "));
-            }
-        }
-        return Ok(());
+        return models::run_cli(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "stop") {
         return sub::stop_all();
@@ -9806,5 +9804,90 @@ mod input_tests {
             }
             assert_eq!(keys, "abc");
         });
+    }
+}
+
+#[cfg(test)]
+mod models_door_tests {
+    use super::*;
+
+    #[test]
+    fn ribbon_refuses_never_model_and_return_draft_restores_words() {
+        if std::env::var_os("MALLEE_MAIN_DOOR_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "models_door_tests::ribbon_refuses_never_model_and_return_draft_restores_words", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_MAIN_DOOR_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_DATA_HOME", home.path())
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let root = std::env::current_dir().unwrap();
+        let (tx, _rx) = mpsc::channel();
+        let mut session = mallee::Session::new(root.clone(), "claude".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+        session.agents = vec![
+            mallee::agents::AgentInfo {
+                name: "claude".into(),
+                installed: true,
+                models: vec![
+                    mallee::agents::Model { id: "sonnet".into(), label: "Sonnet".into(), ..Default::default() },
+                    mallee::agents::Model { id: "fable".into(), label: "Fable".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            },
+            mallee::agents::AgentInfo {
+                name: "agy".into(),
+                installed: true,
+                efforts: vec!["low".into(), "high".into()],
+                models: vec![
+                    mallee::agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
+                    mallee::agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            },
+        ];
+        session.model = "sonnet".into();
+        let (refresh_machines, _) = mpsc::sync_channel(1);
+        let (refresh_projects, _) = mpsc::channel();
+        let mut app = App::new(session, tui::Layout::default(), Arc::default(), Arc::default(), refresh_machines, refresh_projects);
+        // Ribbon index: agent 0 = claude; model 0 = "", 1 = sonnet, 2 = fable.
+        app.ribbon = (0, 2);
+        app.take_ribbon();
+        assert!(app.session.note.contains("never"), "{}", app.session.note);
+        assert_eq!(app.session.model, "sonnet");
+        assert!(mallee::session::last_chosen().is_none_or(|(_, m)| m != "fable"));
+        // Must 3 case 1: picking agy gemini-4-carbon-low on home replaces old effort "max" with "low".
+        app.session.effort = "max".into();
+        app.ribbon = (1, 1);
+        app.take_ribbon();
+        assert_eq!(
+            (app.session.agent.as_str(), app.session.model.as_str(), app.session.effort.as_str()),
+            ("agy", "gemini-4-carbon-low", "low"),
+            "{}",
+            app.session.note
+        );
+        // return_draft restores unsent words into the composer box.
+        let scope = root.join("drafts/shop-conv");
+        let mut sent = compose::Composer::default();
+        sent.set("shop unsent words".into());
+        let mut active = None;
+        drafts::checkpoint(&mut active, &scope, &sent).unwrap();
+        let draft = active.unwrap();
+        app.outgoing = Some((draft, sent));
+        app.input = compose::Composer::default();
+        app.return_draft();
+        assert_eq!(app.input.text, "shop unsent words");
+        assert!(app.outgoing.is_none());
     }
 }

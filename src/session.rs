@@ -1575,13 +1575,18 @@ pub enum NotSwitched {
     Gone(String),
     /// typed, and nobody knows whether it arrived
     Maybe(String),
+    /// by the agent's list or the person's rules
+    NotOffered(crate::models::No),
     Failed(String),
 }
 
 impl std::fmt::Display for NotSwitched {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let (Self::Busy(e) | Self::Asks(e) | Self::Draft(e) | Self::OwnScreen(e) | Self::Unsupported(e) | Self::Gone(e) | Self::Maybe(e) | Self::Failed(e)) = self;
-        f.write_str(e)
+        let said: &str = match self {
+            Self::Busy(e) | Self::Asks(e) | Self::Draft(e) | Self::OwnScreen(e) | Self::Unsupported(e) | Self::Gone(e) | Self::Maybe(e) | Self::Failed(e) => e,
+            Self::NotOffered(no) => no.message(),
+        };
+        f.write_str(said)
     }
 }
 
@@ -2965,6 +2970,15 @@ impl Session {
     pub fn target(&self) -> Target {
         self.target.lock().unwrap().clone()
     }
+    fn last_model_for(&self, agent: &str) -> Option<String> {
+        self.recent
+            .iter()
+            .rev()
+            .find(|(a, m)| a == agent && !m.is_empty())
+            .map(|(_, m)| m.clone())
+            .or_else(|| last_chosen().filter(|(a, m)| a == agent && !m.is_empty()).map(|(_, m)| m))
+    }
+
     /// A replacement helper starts in the old helper's checkout, even from koala's tab.
     fn launch_next(&mut self, start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
         let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
@@ -3082,8 +3096,20 @@ impl Session {
         if self.pi_first_said(&from, &to) { return; }
         // the same agent keeps its model and effort unless others are named
         let same = to == was_agent;
+        let model_named = model.is_some();
         let model = model.map(String::from).unwrap_or_else(|| if same { was_model.clone() } else { String::new() });
-        let effort = effort.map(String::from).unwrap_or_else(|| if same { was_effort.clone() } else { String::new() });
+        let effort = match effort {
+            Some(e) => e.to_string(),
+            None if to == "agy" && model_named => agents::split_agy_effort(&model).map(|(_, e)| e.to_string()).unwrap_or_default(),
+            None if same => was_effort.clone(),
+            None => String::new(),
+        };
+        let last = self.last_model_for(&to);
+        let current = same.then_some(was_model.as_str());
+        let model = match crate::models::may_start_session(&self.agents, &to, &model, &effort, current, last.as_deref()) {
+            Ok(started) => started.model,
+            Err(e) => return self.note = e.to_string(),
+        };
         let h = match self.hand_next.take() {
             Some(mut h) => {
                 if self.before.last().is_some_and(|t| t.kind == "switch") {
@@ -3145,7 +3171,11 @@ impl Session {
         let had = !self.target().conversation.is_empty() && self.cleared_from.is_none();
         self.cleared_from = None;
         if !head.model.is_empty() {
-            self.runs_on().0.clone_from(&head.model);
+            // (agy's name says its effort as well)
+            let runs = self.runs().to_string();
+            let (model, effort) = self.runs_on();
+            model.clone_from(&head.model);
+            *effort = switch_effort_now(&runs, model, None, effort);
         }
         let (agent, model) = (self.runs().to_string(), self.runs_on().0.clone());
         self.used(&agent, &model);
@@ -3195,6 +3225,11 @@ impl Session {
             return self.refuse(format!("{} is at work: esc stops it, then switch", self.agent));
         }
         if let Some(s) = &self.starting { return self.refuse(format!("{} is starting: switch once it runs", s.agent)); }
+        let last = self.last_model_for(agent);
+        let model = match crate::models::may_start_session(&self.agents, agent, model.unwrap_or(""), effort.unwrap_or(""), None, last.as_deref()) {
+            Ok(started) => (!started.model.is_empty()).then_some(started.model),
+            Err(e) => return self.refuse(e.to_string()),
+        };
         let from = self.hand_next.as_ref().map_or(self.agent.clone(), |h| h.from.clone());
         // (on the home with nothing said, it takes nobody's place)
         if !(self.home() && self.before.is_empty() && self.live.is_empty()) && self.pi_first_said(&from, agent) { return; }
@@ -3215,7 +3250,7 @@ impl Session {
                 fork: false,
             },
         };
-        self.pass_to(h, agent, model.unwrap_or(""), effort.unwrap_or(""));
+        self.pass_to(h, agent, model.as_deref().unwrap_or(""), effort.unwrap_or(""));
     }
 
     /// No agent is started yet: mallee is on its home.
@@ -3579,6 +3614,21 @@ impl Session {
     /// The first thing said on the home starts the agent, told it once it
     /// is ready; what you said is on screen at once.
     pub fn start(&mut self, text: Option<&str>) {
+        let last = self.last_model_for(&self.agent);
+        let current = last.as_deref().filter(|m| !self.model.is_empty() && *m == self.model);
+        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) {
+            Ok(started) => {
+                if !started.model.is_empty() {
+                    self.model = started.model;
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.note = msg.clone();
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, msg));
+                return;
+            }
+        }
         self.hand_started = text.map(|_| Instant::now());
         self.starting = Some(Starting { agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(), words: text.map(str::to_owned), replaces: None, conv: None });
         let now = (self.agent.clone(), self.model.clone(), self.effort.clone());
@@ -3649,20 +3699,33 @@ impl Session {
 
     /// `try_switch`, a refusal said in the note.
     pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
-        // (a message on its way to an agent that is there is a turn as well, before it is seen at work)
-        let told = self.pending.is_some() && self.starting.is_none() && self.first.is_none() && self.state.asks.is_none();
-        if (self.working() || told) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, effort); }
+        if (self.working() || self.told()) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, effort); }
         if let Err(why) = self.try_switch(model, effort) { self.refuse(why.to_string()); }
+    }
+
+    /// A message is on its way to the agent that is there: a turn as well, before it is seen at work.
+    pub fn told(&self) -> bool {
+        self.pending.is_some() && self.starting.is_none() && self.first.is_none() && self.state.asks.is_none() && !self.home() && self.hand_next.is_none()
+    }
+
+    /// The model by its whole name and the effort it goes on with, where the list and the person's rules allow them.
+    fn allowed(&self, model: &str, effort: Option<&str>) -> Result<(String, String), NotSwitched> {
+        // (agy's own is in the model's name)
+        let asked = effort.unwrap_or(if self.agent == "agy" { "" } else { &self.effort });
+        let started = crate::models::may_start_session(&self.agents, &self.agent, model, asked, Some(&self.model), None).map_err(NotSwitched::NotOffered)?;
+        let model = if started.model.is_empty() { model.to_string() } else { started.model };
+        let effort = switch_effort_now(&self.agent, &model, effort, &self.effort);
+        Ok((model, effort))
     }
 
     /// Chosen while the agent is at work: it waits on its pane, and is carried out as it rests by whoever sees that first.
     fn switch_waits(&mut self, model: &str, effort: Option<&str>) {
         let (t, tx) = (self.target(), self.tx.clone());
+        // (the effort it has goes along: an agent that is started again would lose it)
+        let (model, effort) = match self.allowed(model, effort) { Ok(to) => to, Err(why) => return self.refuse(why.to_string()) };
         let switch = crate::switching::Switch {
             id: match sub::session_id() { Ok(id) => id, Err(e) => return self.refuse(e) },
-            pid: 0, conv: t.conversation.clone(), model: model.into(),
-            // (the one it has goes along: an agent that is started again would lose it)
-            effort: effort.unwrap_or(&self.effort).into(),
+            pid: 0, conv: t.conversation.clone(), model, effort,
             was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
         };
         self.switch_chosen = switch.id.clone();
@@ -3681,10 +3744,9 @@ impl Session {
         use NotSwitched::*;
         // (one that takes over with the next message isn't there yet: nothing is typed into the one that is)
         if self.hand_next.is_some() {
-            self.model = model.into();
-            if let Some(effort) = effort { self.effort = effort.into(); }
+            (self.model, self.effort) = self.allowed(model, effort)?;
             self.dirty = true;
-            self.note = format!("{} starts on {model} with what you say next", self.agent);
+            self.note = format!("{} starts on {} with what you say next", self.agent, self.model);
             return Ok(Switch::Next);
         }
         let typed = agents::typed_switch(&self.agent, model, effort.unwrap_or("")).is_some();
@@ -3694,6 +3756,8 @@ impl Session {
         if self.state.asks.is_some() { return Err(Asks("Answer the question first, then switch the model".into())); }
         // (what is on its way would go to the one that is closed, and a second start would lose the first)
         if self.sending() { return Err(Busy(format!("{} is about to get your message or to start: switch its model after that", self.agent))); }
+        let (model, effort_now) = self.allowed(model, effort)?;
+        let model = model.as_str();
         let switch = if typed {
             if self.home() { return Err(Gone(format!("{} isn't running: say something first, then switch its model", self.agent))); }
             let (t, tx) = (self.target(), self.tx.clone());
@@ -3713,7 +3777,6 @@ impl Session {
             if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                 return Err(Unsupported("A remote agent cannot restart locally to switch models".into()));
             }
-            let effort_now = effort.map_or(self.effort.clone(), String::from);
             let conv = self.conv.clone().ok_or_else(|| Gone(format!("say something first: {} takes a model as it starts", self.agent)))?;
             // (its own one is closed for the new one)
             let own = self.pane();
@@ -3825,6 +3888,14 @@ impl Session {
     pub fn warm_up(&mut self) {
         if !self.home() || self.agent.is_empty() || self.starting.is_some() {
             return;
+        }
+        let last = self.last_model_for(&self.agent);
+        let current = last.as_deref().filter(|m| !self.model.is_empty() && *m == self.model);
+        let Ok(started) = crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) else {
+            return;
+        };
+        if !started.model.is_empty() {
+            self.model = started.model;
         }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
         launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, false, None, true, String::new());
@@ -4207,6 +4278,22 @@ impl Session {
     /// What was said after a switch: the conversation written out, the agent
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
+        let last = self.last_model_for(&self.agent);
+        let current = (self.agent == h.was.0).then_some(h.was.1.as_str());
+        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) {
+            Ok(started) => {
+                if !started.model.is_empty() {
+                    self.model = started.model;
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.hand_next = Some(h);
+                self.note = msg.clone();
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, msg));
+                return;
+            }
+        }
         self.hand_began = Some(crate::acts::now());
         // (one the browser hands over: its own switch stands there, and it was looked at under that)
         let goes = || if !self.made_for.is_empty() { Ok(()) } else { crate::switching::may_type(&self.pane(), None).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string())) };
@@ -4267,6 +4354,19 @@ impl Session {
             replaces: (!h.fork && !self.home()).then(|| (self.pane(), String::new())),
             conv: None,
         }, argv, None);
+    }
+}
+
+/// Effective effort after picking or switching a model: for `agy`, when no effort was named,
+/// keep the id's own ending rather than carrying an older effort beside it.
+pub fn switch_effort_now(agent: &str, model: &str, effort: Option<&str>, current_effort: &str) -> String {
+    if agent == "agy" {
+        effort
+            .map(String::from)
+            .or_else(|| agents::split_agy_effort(model).map(|(_, e)| e.to_string()))
+            .unwrap_or_else(|| current_effort.to_string())
+    } else {
+        effort.map_or_else(|| current_effort.to_string(), String::from)
     }
 }
 
@@ -5683,5 +5783,93 @@ impl Session {
         let (agent, model) = (s.agent.clone(), s.model.clone());
         s.used(&agent, &model);
         Ok(s)
+    }
+
+    #[test]
+    fn launch_next_does_not_recheck_model() {
+        if std::env::var_os("MALLEE_LAUNCH_NEXT_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::launch_next_does_not_recheck_model", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_LAUNCH_NEXT_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("PATH", "")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let (tx, _rx) = mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+        s.agents = vec![agents::AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            models: vec![agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() }],
+            ..Default::default()
+        }];
+        s.launch_next(
+            Starting { agent: "agy".into(), model: "hidden-shop-model".into(), effort: "high".into(), words: None, replaces: None, conv: None },
+            vec!["agy".into()],
+            None,
+        );
+        assert!(s.starting.is_some() && !s.note.contains("has no model"), "{}", s.note);
+    }
+
+    #[test]
+    fn found_and_fork_use_agy_model_ending_instead_of_old_effort() {
+        if std::env::var_os("MALLEE_AGY_EFFORT_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::found_and_fork_use_agy_model_ending_instead_of_old_effort", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_AGY_EFFORT_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("PATH", "")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let agy_info = vec![agents::AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            efforts: vec!["low".into(), "high".into()],
+            models: vec![
+                agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
+                agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        }];
+        // Case 2: found sets effort from the agy model's ending.
+        let (tx, _rx) = mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+        s.agents = agy_info.clone();
+        s.effort = "low".into();
+        s.found(ConversationHead { id: "shop-agy".into(), agent: "agy".into(), model: "gemini-4-carbon-high".into(), ..Default::default() });
+        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-high", "high"));
+        // Case 3: fork with a model named and no effort does not carry the old effort.
+        let (tx, _rx) = mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
+        s.agents = agy_info;
+        s.model = "gemini-4-carbon-high".into();
+        s.effort = "high".into();
+        s.fork(Some("agy"), Some("gemini-4-carbon-low"), None, None);
+        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-low", "low"), "{}", s.note);
     }
 }

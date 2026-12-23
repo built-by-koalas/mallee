@@ -96,8 +96,9 @@ pub(crate) fn write_text(kind: Kind, text: String) -> Option<String> {
     }
     // mallee's hooks speak to the tmux pane they run in: this claude has none.
     // Run outside the repository, so it is not counted among its conversations.
+    let model = crate::models::may_start("claude", "haiku", false).ok()?.model;
     let mut child = Command::new("claude")
-        .args(["-p", "--model", "haiku", "--no-session-persistence", "--tools", "", "--", &format!("{}{VOICE}", ask(kind))])
+        .args(["-p", "--model", &model, "--no-session-persistence", "--tools", "", "--", &format!("{}{VOICE}", ask(kind))])
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
         .current_dir(std::env::temp_dir())

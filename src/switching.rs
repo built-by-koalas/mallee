@@ -293,6 +293,9 @@ pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> 
 /// Whether the agent can be switched now. No lock is needed to ask.
 fn look(pane: &str, agent: &str, s: &Switch) -> Result<(), NotSwitched> {
     if !mux::tagged(pane, "stream").is_empty() { return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} takes its model only as it starts."))); }
+    // the list and the person's rules as they are now, at work too: they can have changed since it was chosen
+    let (to, own) = if s.agent.is_empty() { (agent, Some(s.was.0.as_str())) } else { (s.agent.as_str(), None) };
+    if !s.model.is_empty() { crate::models::may_switch(to, &s.model, &s.effort, own).map_err(NotSwitched::NotOffered)?; }
     let typed = s.types(agent);
     if !typed && !mux::tagged(pane, "machine").is_empty() {
         return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} runs on another machine, and can't be started again from here.")));
@@ -315,7 +318,7 @@ fn passes(no: &NotSwitched) -> Option<Option<Why>> {
         NotSwitched::Asks(_) => Some(Some(Why::Asks)),
         NotSwitched::Draft(_) => Some(Some(Why::Draft)),
         NotSwitched::OwnScreen(_) => Some(Some(Why::OwnScreen)),
-        NotSwitched::Unsupported(_) | NotSwitched::Gone(_) | NotSwitched::Maybe(_) | NotSwitched::Failed(_) => None,
+        NotSwitched::Unsupported(_) | NotSwitched::Gone(_) | NotSwitched::Maybe(_) | NotSwitched::NotOffered(_) | NotSwitched::Failed(_) => None,
     }
 }
 
@@ -388,6 +391,7 @@ impl Job {
                 (None, NotSwitched::Maybe(_)) => Switch { at: At::Failed, why: Some(Why::Maybe), ..s },
                 (None, NotSwitched::Gone(_)) => Switch { at: At::Failed, why: Some(Why::Elsewhere), ..s },
                 (None, NotSwitched::Unsupported(_)) => Switch { at: At::Failed, why: Some(Why::Never), ..s },
+                (None, NotSwitched::NotOffered(_)) => Switch { at: At::Failed, why: Some(Why::NotOffered), ..s },
                 (None, _) => Switch { at: At::Failed, why: Some(if self.typed { Why::NotTyped } else { Why::NotStarted }), ..s },
             })),
         };
@@ -403,7 +407,8 @@ impl Job {
         let (tx, rx) = std::sync::mpsc::channel();
         let target = Target { pane: old.clone(), agent: self.agent.clone(), conversation: s.conv.clone(), ..Default::default() };
         let mut session = Session::new(root.into(), self.agent.clone(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
-        (session.conv, session.made_for) = (Some(conv), s.id.clone());
+        // (its own model passes, also where no list has it: only the effort changes)
+        (session.conv, session.made_for, session.model) = (Some(conv), s.id.clone(), s.was.0.clone());
         session.koala_project = Some(mux::tagged(old, "koala_project")).filter(|p| !p.is_empty()).map(Into::into);
         session.try_switch(&s.model, Some(s.effort.as_str()).filter(|e| !e.is_empty()))?;
         loop {
@@ -578,7 +583,7 @@ fn carry(pane: &str, find: Find) -> Result<(), String> {
             // (tmux didn't answer: the next look)
             Ok(None) | Err(NotSwitched::Failed(_)) => Ok(()),
             Err(no) => {
-                let why = if matches!(no, NotSwitched::Gone(_)) { Why::Elsewhere } else { Why::Never };
+                let why = match no { NotSwitched::Gone(_) => Why::Elsewhere, NotSwitched::NotOffered(_) => Why::NotOffered, _ => Why::Never };
                 Held::take(pane)?.ok_or(GOING)?.put(Some(&Switch { at: At::Failed, why: Some(why), ..s }))
             }
         },

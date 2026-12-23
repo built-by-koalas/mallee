@@ -886,6 +886,7 @@ pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
 
 fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
+    if by.is_none() { crate::models::check_slash_model(agent, text)?; }
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by); }
     crate::switching::may_type(pane, by)?;
     let asked = asked(pane);
@@ -1017,6 +1018,7 @@ const HC_ASKS: &str = "The agent may still ask for something, and hc presses Ent
 // ponytail: hc pastes and presses Enter in one go (`hc send`; it has no paste alone), so there is no look between the two:
 // a question that comes up just then can still get it, and where the agent may be asking already nothing is sent
 fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: Option<&crate::switching::Held>) -> Result<(), String> {
+    if by.is_none() { crate::models::check_slash_model(agent, text)?; }
     let mux = under();
     can_look(mux)?;
     crate::switching::may_type(pane, by)?;
@@ -2074,7 +2076,7 @@ while True:
             let later = || untag(&pane, "acted");
             for n in 0..5 {
                 later();
-                let job = switching::choose(&pane, chosen(format!("s{n}"), &format!("model{n}"), "high", ("opus", "high"))).unwrap().expect("it rests");
+                let job = switching::choose(&pane, chosen(format!("s{n}"), &format!("claude-shop-{n}"), "high", ("opus", "high"))).unwrap().expect("it rests");
                 refused += u32::from(say(&pane, "claude", &format!("words{n}")).is_err_and(|e| crate::acts::passes(&e)));
                 let runs = std::thread::spawn(move || job.run());
                 for _ in 0..200 {
@@ -2102,7 +2104,18 @@ while True:
             let waits = ["w1", "w2"].map(|id| switching::choose(&pane, chosen(id.into(), "haiku", "", ("opus", "low"))).unwrap().is_none());
             let other = switching::take_back(&pane, "w1").is_err();
             let back = switching::take_back(&pane, "w2").is_ok() && switching::read(&pane) == Ok(None);
-            // so does one chosen in the terminal
+            // one the list doesn't have is refused at once, at work too; one that waits is given up when a rule comes meanwhile
+            let unknown = switching::choose(&pane, chosen("n".into(), "shop-nope", "", ("opus", "low"))).err();
+            let own = switching::choose(&pane, chosen("o".into(), "shop-nope", "high", ("shop-nope", "low"))).unwrap().is_none();
+            switching::choose(&pane, chosen("r".into(), "haiku", "", ("opus", "low"))).unwrap();
+            let rules = crate::config_file("models.toml");
+            std::fs::create_dir_all(rules.parent().unwrap()).unwrap();
+            std::fs::write(&rules, "\"claude:haiku\" = \"never\"\n").unwrap();
+            switching::carry_with(&pane, |_, _, _| None).unwrap();
+            let ruled = switching::read(&pane).unwrap().map(|s| (s.id, s.at, s.why));
+            std::fs::remove_file(&rules).unwrap();
+            switching::write(&pane, None).unwrap();
+            // so does one chosen in the terminal wait
             let (tx, rx) = std::sync::mpsc::channel();
             let target = crate::session::Target { pane: pane.clone(), agent: "claude".into(), conversation: "t1".into(), ..Default::default() };
             let mut window = crate::session::Session::new(dir.clone(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
@@ -2125,12 +2138,15 @@ while True:
             let kept = switching::read(&pane);
             let lines = std::fs::read_to_string(dir.join("lines")).unwrap();
             let _ = tmux::run(&["kill-server"]);
-            let mut said: Vec<String> = (0..5).flat_map(|n| [format!("/model model{n}"), format!("words{n}")]).collect();
+            let mut said: Vec<String> = (0..5).flat_map(|n| [format!("/model claude-shop-{n}"), format!("words{n}")]).collect();
             said.push("/effort low".into());
             said.extend(["/model opus".into(), "/effort low".into()]);
             assert_eq!(lines.lines().collect::<Vec<_>>(), said);
             assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));
             assert_eq!((waits, other, back), ([true; 2], true, true));
+            assert!(matches!(unknown, Some(crate::session::NotSwitched::NotOffered(crate::models::No::NotOffered(_)))), "{unknown:?}");
+            assert!(own, "only its effort changes");
+            assert_eq!(ruled, Some(("r".into(), At::Failed, Some(switching::Why::NotOffered))));
             assert_eq!(behind, (true, Some(("m".into(), At::Waits))));
             assert!(matches!(handed, Some(crate::session::NotSwitched::Busy(_))), "{handed:?}");
             for waits in from_terminal { assert_eq!(waits, Some((At::Waits, "haiku".into(), "low".into(), ("opus".into(), "low".into())))); }
@@ -2570,7 +2586,7 @@ while True:
             let old = resting("old", "").id;
             tag(&old, "conv", "x1");
             let over = Over { pane: old.clone(), pid: pid(&old).unwrap(), conv: "x1".into(), folder: here.clone(), project: String::new(), from: "claude".into(),
-                was: ("one".into(), String::new()), agent: "claude".into(), model: "two".into(), effort: String::new() };
+                was: ("one".into(), String::new()), agent: "claude".into(), model: "sonnet".into(), effort: String::new() };
             let read_all = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
             // at work it is refused, and nothing waits for that
             tag(&old, "state", "busy");
@@ -2598,7 +2614,7 @@ while True:
             // mallee ended in the middle, then the old agent does: the new one has the place, and what waits is held
             let (left, half) = (shown("left", "agy", AGY), resting("half", "").id);
             tag(&left, "conv", "x1");
-            switching::write(&left, Some(&switching::Switch { id: "h7".into(), pid: pid(&left).unwrap(), conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(),
+            switching::write(&left, Some(&switching::Switch { id: "h7".into(), pid: pid(&left).unwrap(), conv: "x1".into(), model: "sonnet".into(), effort: String::new(), was: Default::default(),
                 at: At::Going, why: None, put_away: false, browser: true, agent: "claude".into() })).unwrap();
             tag(&half, switching::MADE_FOR, "h7");
             let untold = switching::choice(&left).unwrap().map(|(_, sides)| sides.map(|s| s.untold));
@@ -2631,17 +2647,17 @@ while True:
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(beside, (true, String::new()));
             assert!(matches!(&rested, Ok(HandedOver { unsaid: None, .. })), "{rested:?}");
-            assert_eq!((there, rest), (vec![("two".to_string(), String::new(), String::new())], (1, true)));
+            assert_eq!((there, rest), (vec![("sonnet".to_string(), String::new(), String::new())], (1, true)));
             assert_eq!(busy, (true, true));
             assert_eq!(lost, (true, Some((At::Failed, "h2".to_string()))));
             assert_eq!(untouched, (true, String::new(), String::new()));
             assert_eq!(ended, (true, true, 1, String::new(), false), "it ended meanwhile");
             assert_eq!(stopped, (true, String::new()));
-            assert_eq!(cut, (Some([false, true]), true, "browser".to_string(), "two".to_string(), String::new()));
+            assert_eq!(cut, (Some([false, true]), true, "browser".to_string(), "sonnet".to_string(), String::new()));
             assert!(matches!(&said, Ok(HandedOver { thread, unsaid: None }) if thread.starts_with("pane:")), "{said:?}");
             assert_eq!((argv.lines().count(), told.lines().count()), (1, 1), "{argv} {told}");
-            assert!(argv.contains("--model two") && told.contains("/handoffs/") && told.trim_end().ends_with("Go on with the search"), "{argv} {told}");
-            assert_eq!(labels, Some(("browser".into(), "two".into(), String::new(), String::new(), true)));
+            assert!(argv.contains("--model sonnet") && told.contains("/handoffs/") && told.trim_end().ends_with("Go on with the search"), "{argv} {told}");
+            assert_eq!(labels, Some(("browser".into(), "sonnet".into(), String::new(), String::new(), true)));
             assert!(closed && again);
         });
     }
@@ -2835,5 +2851,27 @@ while True:
         assert!(c.iter().step_by(2).all(|f| f == "-c"));
         assert!(c.contains(&r#"permissions.mallee.network.unix_sockets={"/private/tmp/tmux-501/default"="allow"}"#.to_string()));
         assert!(c.contains(&"features.network_proxy=true".to_string()));
+    }
+
+    #[test]
+    fn say_to_locked_and_say_elsewhere_refuse_slash_model_never() {
+        if std::env::var_os("MALLEE_MUX_SLASH_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "mux::tests::say_to_locked_and_say_elsewhere_refuse_slash_model_never", "--nocapture"])
+                .env("MALLEE_MUX_SLASH_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let pane = Pane { id: "%999".into(), agent: "claude".into(), ..Default::default() };
+        assert!(matches!(say_to_locked(&pane, "/model fable"), Err(e) if e.contains("never")));
+        assert!(matches!(say_elsewhere(&pane.id, &pane.agent, Some(&pane), "/model fable"), Err(e) if e.contains("never")));
     }
 }
