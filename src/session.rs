@@ -1672,6 +1672,7 @@ fn steps_mode(to: &str, was: Option<String>, most: usize, may: impl Fn() -> bool
 }
 
 /// Whether shift+tab only changes the mode now: on claude's question about an edit, and on its plan, it says yes to all edits.
+// ponytail: a question drawn between this look and the key, some ms, still gets it
 fn takes_tab(t: &Target) -> bool {
     let screen = mux::capture(&t.pane);
     !screen.trim().is_empty() && !asks::may_ask(&t.agent, &screen) && t.check_input().is_ok()
@@ -3975,11 +3976,9 @@ impl Session {
             self.note = if self.plan_next { "pi has no plan mode: your next message asks it for a plan to approve".into() } else { "your next message goes as it is".into() };
             return;
         }
+        if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
         // codex's own command: its modes are not read off its screen
-        if self.agent == "codex" && mode == "plan" {
-            if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
-            return self.send("/plan");
-        }
+        if self.agent == "codex" && mode == "plan" { return self.send("/plan"); }
         let target = self.target();
         let (pane, agent, mode) = (self.pane(), self.agent.clone(), mode.to_string());
         self.note = format!("{agent} goes into {mode}…");
@@ -3997,7 +3996,9 @@ impl Session {
                 return;
             }
             if target.check_input().is_err() { return; }
-            let _ = tx.send(Msg::Failed(if agent == "claude" && mode == "plan" {
+            let _ = tx.send(Msg::Failed(if asks::may_ask(&agent, &mux::capture(&pane)) {
+                "Answer the question first".into()
+            } else if agent == "claude" && mode == "plan" {
                 "claude's plan mode cannot be set from here: ask it for a plan in words".into()
             } else {
                 format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")
