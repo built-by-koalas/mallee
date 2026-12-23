@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 pub const BUSY: &str = "The agent is at work.";
 /// Another process typed a moment ago: at work on that, or done with it already.
 pub(crate) const JUST: &str = "Another message has just gone there.";
-pub const HELD: &str = "Its last turn was stopped or failed: it waits until you send something.";
+pub const HELD: &str = "Stopped: it waits until you send something.";
+/// The end of every reason for which nothing goes by itself (`why_held`).
+pub const WAITS: &str = "it waits until you send something.";
 pub(crate) const ANOTHER_TURN: &str = "Another message has just gone. Press Stop again to stop that.";
 /// Pressed soon after another Stop. (claude, stopped before it answers, counts as at work a moment longer) Said alone, without "Couldn't stop": the
 /// first one may well be stopping it.
@@ -55,14 +57,30 @@ pub fn hold(pane: &str) {
     if let Some(pid) = mux::pid(pane) { mux::tag(pane, "held", &pid.to_string()); }
 }
 
-/// Whether nothing goes by itself to it: a person stopped it, or its last turn failed (at its limit, signed out), where
-/// the next message would fail too and be spent. Every queue asks here, the terminal's and the browser's.
-pub fn held(pane: &str) -> bool {
-    if pane.is_empty() { return false; }
-    if mux::tagged(pane, "state") == "failed" { return true; }
+/// Why nothing goes by itself to an agent.
+enum Hold { Stopped, Limit(String), Failed }
+
+/// A person stopped it, it is at its limit, or its last turn failed otherwise: the next message would fail too and be
+/// spent. The limit by its screen, for a codex whose hooks aren't trusted says it nowhere else.
+fn hold_of(pane: &str) -> Option<Hold> {
+    if pane.is_empty() { return None; }
     let by = mux::tagged(pane, "held");
-    !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
+    if !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by) { return Some(Hold::Stopped); }
+    let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
+    if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
+    failed.then_some(Hold::Failed)
 }
+
+/// Why nothing goes by itself to it, said to a person. Every queue asks here, the terminal's and the browser's.
+pub fn why_held(pane: &str) -> Option<String> {
+    Some(match hold_of(pane)? {
+        Hold::Stopped => HELD.into(),
+        Hold::Limit(words) => format!("At its limit: {WAITS} {words}"),
+        Hold::Failed => format!("Its last turn failed: {WAITS}"),
+    })
+}
+
+pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 
 /// A person's message was sent, not only tried.
 pub fn goes_on(pane: &str) { if !pane.is_empty() { mux::untag(pane, "held"); } }
@@ -94,10 +112,10 @@ fn rests(p: &mux::Pane, own: bool) -> Result<(), String> {
 pub(crate) fn at_rest(p: &mux::Pane) -> Result<(), String> { rests(p, false) }
 
 /// For what goes by itself in the thread in front: a message that waited, a helper's report.
-pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { if held(&p.id) { Err(HELD.into()) } else { at_rest(p) } }
+pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| at_rest(p), Err) }
 
 /// For what goes by itself to any other: nobody here saw a turn end, one's own neither.
-pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { if held(&p.id) { Err(HELD.into()) } else { rests(p, true) } }
+pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| rests(p, true), Err) }
 
 #[derive(Debug, PartialEq)]
 enum Stop { Now, Look, Already, Still, Another, Ended }

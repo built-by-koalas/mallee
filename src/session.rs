@@ -1950,7 +1950,7 @@ impl Session {
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
             target.check_phone()?;
-            if waited && crate::acts::held(&p.id) { return Err(Held(crate::acts::HELD.into())); }
+            if waited && let Some(why) = crate::acts::why_held(&p.id) { return Err(Held(why)); }
             let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
             if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(Busy(CHECK.into())); }
             mux::reach(&p.id).map_err(Busy)?;
@@ -1964,7 +1964,7 @@ impl Session {
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
         if waited {
-            crate::acts::may_go(&listed).map_err(|e| if e == crate::acts::HELD { Held(e) } else { Busy(e) })?;
+            crate::acts::may_go(&listed).map_err(|e| if e.contains(crate::acts::WAITS) { Held(e) } else { Busy(e) })?;
         } else if !steer {
             crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
         }

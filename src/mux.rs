@@ -1190,6 +1190,33 @@ mod tests {
         });
     }
 
+    /// A codex refused at its limit, whose hooks aren't trusted: no word of its state on its pane. Its limit is over `at`.
+    fn at_its_limit(at: &str) -> Pane {
+        let p = resting("own", "");
+        let rule = "─".repeat(40);
+        let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+        std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H› Trim the API\r\n\r\n■ You've hit your usage limit. {at}\r\n\r\n{rule}\r\n› \r\n{rule}\r\n  GPT-6.3-Astra\r\n")).unwrap();
+        tag(&p.id, "agent", "codex");
+        untag(&p.id, "state");
+        for _ in 0..100 {
+            if capture(&p.id).contains("GPT-6.3") { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        all_panes().into_iter().find(|q| q.id == p.id).unwrap()
+    }
+
+    #[test]
+    fn nothing_that_waits_is_spent_on_a_codex_at_its_limit_without_hooks() {
+        apart("nothing_that_waits_is_spent_on_a_codex_at_its_limit_without_hooks", || {
+            let p = at_its_limit("Try again at 4:59 PM.");
+            let said = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_go);
+            let typed = typed("own");
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(typed, "");
+            assert!(said.as_ref().is_err_and(|e| e.contains("limit") && e.contains("waits until you send something") && e.contains("4:59 PM")), "{said:?}");
+        });
+    }
+
     #[test]
     fn a_message_not_drawn_away_yet_is_no_draft_of_a_person() {
         apart("a_message_not_drawn_away_yet_is_no_draft_of_a_person", || {
