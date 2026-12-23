@@ -101,6 +101,8 @@ pub enum Msg {
     /// the conversation the window has open, found under this epoch
     Found(u64, ConversationHead),
     Identified(u64, String),
+    /// the agent under this epoch was told to go on with this model, and this effort if one was named
+    Switched(u64, String, Option<String>),
     /// the conversation followed is on another model now (grok switched to one in its usage)
     Model(u64, String),
     /// every agent mallee knows, with its models and efforts
@@ -2564,6 +2566,7 @@ impl Session {
                 let (agent, model) = (self.agent.clone(), self.model.clone());
                 self.used(&agent, &model);
             }
+            Msg::Switched(e, model, effort) if e == epoch => self.is_on(model, effort),
             Msg::Agents(agents) => self.agents = agents,
             Msg::Suggested(from, facts) => self.suggested = Some((from, Some(facts))),
             Msg::Failed(e) => self.note = e,
@@ -2654,7 +2657,7 @@ impl Session {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
             }
-            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Ended(..) => {}
+            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::Ended(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
             Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
@@ -3137,10 +3140,6 @@ impl Session {
         let at = used.iter().position(|m| *m == self.model).map_or(0, |i| (i + 1) % used.len());
         let next = used[at].clone();
         self.switch_model(&next, None);
-        // refused: its note says why
-        if self.model != next { return; }
-        let after = &used[(at + 1) % used.len()];
-        self.note = format!("F2  {} is on {next}   F2 again: {after}", self.agent);
     }
 
     pub fn pane(&self) -> String {
@@ -3301,14 +3300,18 @@ impl Session {
     /// Switches the agent in hand to another model: typed into it where it
     /// takes that, else it is started again on its conversation with it.
     pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
-        let effort_now = effort.map_or(self.effort.clone(), String::from);
+        let switching = format!("Switching {} to {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
         match agents::typed_switch(&self.agent, model, effort.unwrap_or("")) {
             Some(lines) => {
-                let t = self.target();
+                let (t, tx) = (self.target(), self.tx.clone());
+                let (model, effort) = (model.to_string(), effort.map(String::from));
+                self.model_chosen = now();
                 later(&self.tx, move || {
                     mux::wait_started(&t.pane, || false)?;
                     let _input = mux::input(&t.pane)?;
-                    lines.iter().try_for_each(|l| t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, l)))
+                    lines.iter().try_for_each(|l| t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, l)))?;
+                    let _ = tx.send(Msg::Switched(t.epoch, model, effort));
+                    Ok(())
                 });
             }
             None => {
@@ -3320,6 +3323,7 @@ impl Session {
                 if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
+                let effort_now = effort.map_or(self.effort.clone(), String::from);
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
                 // (its own one is closed for the new one)
                 let own = self.pane();
@@ -3334,12 +3338,19 @@ impl Session {
                 self.again(argv, model, &effort_now, conv, turn);
             }
         }
-        self.model = model.into();
+        // the name shown stays the one it runs on until it goes on with the other
+        self.note = switching;
+    }
+
+    /// The agent goes on with this model now, and this effort if one was named.
+    fn is_on(&mut self, model: String, effort: Option<String>) {
+        self.note = format!("{} is on {model}{}", self.agent, effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
         self.model_chosen = now();
-        self.effort = effort_now;
+        if let Some(effort) = effort { self.effort = effort; }
         let agent = self.agent.clone();
-        self.used(&agent, model);
-        self.note = format!("{} is on {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
+        self.used(&agent, &model);
+        self.model = model;
+        self.dirty = true;
     }
 
     /// The agent put into a mode: shift+tab on its own screen until it says that mode.
@@ -3721,11 +3732,14 @@ impl Session {
             self.live_from = Some(now() - 2);
         }
         self.agent = s.agent;
+        // started again on its conversation for another model
+        let switched = (s.conv.is_some() && s.replaces.is_some()).then(|| (s.model.clone(), s.effort.clone()));
         self.model = s.model;
         if !self.phone() { remember(&self.agent, &self.model); }
         self.effort = s.effort;
         self.skills = slash::skills(&self.agent, &self.root);
         self.note.clear();
+        if let Some((model, effort)) = switched { self.is_on(model, (!effort.is_empty()).then_some(effort)); }
         self.retarget_with(pane.clone(), tmux::terminal(&pane));
         if let Some(c) = s.conv {
             // A resumed thread bypasses look(). Keep its title and turns out of other panes.
@@ -4403,6 +4417,27 @@ mod tests {
         s.switch_model("two", None);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()),
             ("agy is about to get your message or to start: switch its model after that", "one", true));
+    }
+
+    #[test]
+    fn a_model_is_named_only_once_the_agent_was_told_it() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "claude".into(), ..Default::default() }));
+        let mut s = Session::new("/x".into(), "claude".into(), target, tx, rx);
+        (s.model, s.effort) = ("sonnet".into(), "low".into());
+        s.switch_model("opus", Some("high"));
+        assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), ("Switching claude to opus · high", "sonnet", "low"));
+        // it could not be typed: the old name stays, the reason stands there
+        let came = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        let Msg::Failed(why) = &came else { panic!("not told that it failed") };
+        let why = why.clone();
+        s.take(came);
+        assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), (why.as_str(), "sonnet", "low"));
+        // told to another thread's agent: not this one's
+        s.take(Msg::Switched(1, "opus".into(), None));
+        assert_eq!(s.model, "sonnet");
+        s.take(Msg::Switched(0, "opus".into(), Some("high".into())));
+        assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), ("claude is on opus · high", "opus", "high"));
     }
 
     #[test]
