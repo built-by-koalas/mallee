@@ -110,6 +110,9 @@ pub fn turn_refused(agent: &str, conversation: &str) -> Option<i64> {
     if says_limit(&path) { read(agent, &path).ended } else { None }
 }
 
+/// The account whose files have this conversation; "" the usual one, also where it isn't found.
+pub fn account_of(agent: &str, conversation: &str) -> String { file_of(agent, conversation).map_or(String::new(), |(account, _)| account) }
+
 /// What became of a turn that was refused at a limit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refused { Until(Limit), Over }
