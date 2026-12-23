@@ -198,9 +198,16 @@ pub fn begin(place: &str) -> Result<Halt, String> {
 }
 
 /// What waited may go. A stop of everything and one of a project are two: each is lifted for itself.
-pub fn lift(place: &str) -> Result<(), String> {
-    let mut lifted = change(|all| all.retain(|h| h.place != place))?;
-    lifted.retain(|h| h.place == place);
+pub fn lift(place: &str) -> Result<(), String> { lift_where(place, None) }
+
+/// Only the one that was shown: one begun anew meanwhile stands.
+pub fn lift_shown(place: &str, at: u64) -> Result<(), String> { lift_where(place, Some(at)) }
+
+fn lift_where(place: &str, at: Option<u64>) -> Result<(), String> {
+    let it = |h: &Halt| h.place == place && at.is_none_or(|at| h.at == at);
+    let mut lifted = change(|all| all.retain(|h| !it(h)))?;
+    lifted.retain(it);
+    if at.is_some() && lifted.is_empty() { return Err(ANOTHER.into()); }
     // (killed before this, an agent stays stopped as by its own Stop: a person's words end that)
     if !lifted.is_empty() {
         for p in mux::all_panes() {
@@ -248,16 +255,17 @@ impl Stood {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Met {
     pub place: String,
-    /// every agent there, by its pane and process
-    pub agents: Vec<(String, u32)>,
+    /// every agent there, by its pane, process and thread
+    pub agents: Vec<(String, u32, String)>,
     /// at work, those of a factory run aside
     pub works: usize,
     /// agents of factory runs at work on a step, and of how many runs
     pub steps: usize,
     pub runs: usize,
     pub asks: Vec<Stood>,
-    /// tasks kept for helpers
+    /// tasks kept for helpers, and each agent's in its words
     pub tasks: usize,
+    pub kept: Vec<String>,
     /// broken off by the stop that is over them, and not written to since
     pub broken_off: usize,
     /// servers and tests: they go on
@@ -267,11 +275,13 @@ pub struct Met {
 }
 
 impl Met {
-    /// These very agents: who closes them has seen no others.
+    /// These very agents, as many at work and with as much kept: who closes them has seen no others.
     pub fn stamp(&self) -> String {
-        let mut all: Vec<String> = self.agents.iter().map(|(id, pid)| format!("{id}.{pid}")).collect();
+        let mut all: Vec<String> = self.agents.iter().map(|(id, pid, thread)| format!("{id}.{pid}.{thread}")).collect();
         all.sort();
-        all.join(" ")
+        let mut kept = self.kept.clone();
+        kept.sort();
+        format!("{} {} {} {}", all.join(" "), self.works, self.steps, kept.join(" "))
     }
 }
 
@@ -293,15 +303,17 @@ pub fn look() -> Result<Vec<Met>, String> {
         let mut met = Met { stopped: halts.iter().find(|h| h.place == at).map(|h| h.at), ..Default::default() };
         let mut runs = std::collections::BTreeSet::new();
         for (p, (_, how)) in panes.iter().zip(&seen).filter(|(_, (of, _))| there(of)) {
-            met.agents.push((p.id.clone(), p.pid));
+            let kept = mux::tagged(&p.id, "pending");
+            met.agents.push((p.id.clone(), p.pid, Stood::of(p, How::Rests).thread));
+            met.kept.push(format!("{} {kept}", p.id));
             match how {
                 Some(How::Works(_)) => met.works += 1,
                 Some(How::Step) => { met.steps += 1; runs.insert(p.factory.clone()); }
                 Some(How::Asks) => met.asks.push(Stood::of(p, How::Asks)),
                 Some(How::Rests) | None => {}
             }
-            met.tasks += usize::from(!mux::tagged(&p.id, "pending").is_empty());
-            met.broken_off += usize::from(broken_off(&p.id));
+            met.tasks += usize::from(!kept.is_empty());
+            met.broken_off += usize::from(broken_off(p));
         }
         met.runs = runs.len();
         met.jobs = jobs.iter().filter(|j| j.status.live() && there(&place(&j.run.wt))).map(|j| j.run.name.clone()).collect();
@@ -310,7 +322,10 @@ pub fn look() -> Result<Vec<Met>, String> {
     }).collect())
 }
 
-fn broken_off(pane: &str) -> bool { !mux::tagged(pane, "broken_off").is_empty() && of(pane).is_some() }
+/// The very agent that this stop broke off, and nobody has written to since.
+fn broken_off(p: &mux::Pane) -> bool { mux::tagged(&p.id, "broken_off") == broke(p) && of(&p.id).is_some() }
+
+fn broke(p: &mux::Pane) -> String { format!("{}:{}", p.pid, p.conversation()) }
 
 pub const CHANGED: &str = "Other agents work here by now. Nothing was closed.";
 
@@ -341,13 +356,16 @@ pub fn close_all(place: &str, stamp: &str) -> Result<(usize, Vec<Stood>), String
     Ok((closed, left))
 }
 
-/// Lifts the stop, and tells those that it broke off to go on, by the word of the person who pressed it now. How many were
-/// told, and why another wasn't.
-pub fn lift_and_go_on(place: &str) -> Result<(usize, Vec<String>), String> {
-    let halt = all().into_iter().find(|h| h.place == place).ok_or("Nothing is stopped here.")?;
-    let theirs: Vec<_> = members(&halt, mux::try_all_panes()?).into_iter().filter(|p| broken_off(&p.id)).collect();
-    lift(place)?;
-    let who = Who::now();
+pub const ANOTHER: &str = "That stop isn't the one that stands now. Nothing was lifted.";
+
+/// Lifts the stop that was shown (`at`), and tells those that it broke off to go on, by the word of the person who pressed it.
+/// How many were told, and why another wasn't.
+pub fn lift_and_go_on(place: &str, at: u64, who: Who) -> Result<(usize, Vec<String>), String> {
+    let halt = all().into_iter().find(|h| h.place == place && h.at == at).ok_or(ANOTHER)?;
+    let theirs: Vec<_> = members(&halt, mux::try_all_panes()?).into_iter().filter(broken_off).collect();
+    // (only who took the stop away tells anybody)
+    lift_shown(place, at)?;
+    let theirs: Vec<_> = theirs.into_iter().filter(|p| of(&p.id).is_none() && how(p).is_none()).collect();
     let told: Vec<Result<(), String>> = std::thread::scope(|s| {
         let tells: Vec<_> = theirs.iter().map(|p| s.spawn(move || sub::tell_by(p, "Go on", who).map_err(|e| format!("{}: {e}", p.actor())))).collect();
         tells.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("One of them couldn't be told.".into()))).collect()
@@ -534,6 +552,13 @@ fn by_a_person() -> Result<(), String> {
 /// The project's folder a command goes by on other machines, none for everything.
 fn root_of(place: &str) -> Result<Option<String>, String> { if place == EVERYWHERE { Ok(None) } else { sub::root().map(Some) } }
 
+/// The folder of a place's project, for who isn't in it. None: everything.
+pub(crate) fn root_dir(place: &str) -> Option<String> {
+    let path = Path::new(place);
+    let dir = if path.file_name().is_some_and(|n| n == ".git") { path.parent().unwrap_or(path) } else { path };
+    (place != EVERYWHERE).then(|| dir.to_string_lossy().into_owned())
+}
+
 /// A project as a person knows it: its main checkout's folder.
 pub fn named(place: &str) -> String {
     let path = Path::new(place);
@@ -631,7 +656,7 @@ fn tell_to_stop(p: &mux::Pane) -> Result<(), String> {
     let panes = mux::try_all_panes()?;
     let live = p.current(&panes)?;
     if sub::observe(live).0 == sub::State::Waiting || of(&live.id).is_none() { return Ok(()); }
-    let stopped = || mux::tag(&live.id, "broken_off", "1");
+    let stopped = || mux::tag(&live.id, "broken_off", &broke(live));
     if !live.stream.is_empty() { return sub::interrupt(live).map(|()| stopped()); }
     if mux::capture(&live.id).trim().is_empty() { return Err(UNREAD.into()); }
     acts::stop(&live.id, &live.agent)?;

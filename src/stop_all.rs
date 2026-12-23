@@ -217,9 +217,10 @@ impl App {
             }
             Act::Lift | Act::GoOn => {
                 let go_on = act == Act::GoOn;
+                let (Some(at), who) = (menu.met().stopped, halt::Who::now()) else { return };
                 self.session.note = format!("Lifting the stop of {}…", what(&place));
                 std::thread::spawn(move || {
-                    let mut note = match if go_on { halt::lift_and_go_on(&place) } else { halt::lift(&place).map(|()| (0, vec![])) } {
+                    let mut note = match if go_on { halt::lift_and_go_on(&place, at, who) } else { halt::lift_shown(&place, at).map(|()| (0, vec![])) } {
                         Ok((_, missed)) => std::iter::once("Lifted. What waited goes now".to_string()).chain(missed).collect::<Vec<_>>().join(" · "),
                         Err(e) => format!("The stop was not lifted: {e}"),
                     };

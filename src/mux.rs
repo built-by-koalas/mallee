@@ -2088,13 +2088,17 @@ mod tests {
             });
             let (stopped, keys) = (met(), typed("works").len());
             untag(&helper.id, "pending");
+            // the project stopped too, then lifted with "Go on": everything's stop holds them still. And only once
+            let project = crate::halt::place(&cwd(&works.id)).unwrap();
+            let second = crate::halt::begin(&project).unwrap();
+            let held = [(); 2].map(|()| crate::halt::lift_and_go_on(&project, second.at, crate::halt::Who::now()));
             let told = {
                 let tty = tmux::run(&["display-message", "-p", "-t", &works.id, "#{pane_tty}"]).unwrap();
                 std::thread::spawn(move || for (wanted, shows) in [("Go on", "Go on"), ("\r", "     ")] {
                     for _ in 0..1000 { if typed("works").contains(wanted) { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
                     std::fs::write(tty.trim(), format!("\x1b[3;3H{shows}")).unwrap();
                 });
-                crate::halt::lift_and_go_on(EVERYWHERE)
+                crate::halt::lift_and_go_on(EVERYWHERE, halt.at, crate::halt::Who::now())
             };
             let others = ["rests", "asks", "run"].map(|name| typed(name).len());
             // all closed: not where others are there by now, and then nothing is stopped either
@@ -2107,6 +2111,7 @@ mod tests {
             assert_eq!((before.agents.len(), before.works, before.steps, before.runs, before.tasks, before.broken_off, before.stopped), (4, 1, 1, 1, 1, 0, None), "{before:?}");
             assert_eq!(before.asks.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["asks"]);
             assert_eq!((stopped.works, stopped.broken_off, stopped.stopped, keys), (0, 1, Some(halt.at), 1), "{stopped:?}");
+            assert_eq!(held, [Ok((0, vec![])), Err(crate::halt::ANOTHER.into())]);
             assert_eq!((told, others), (Ok((1, vec![])), [0; 3]));
             assert_eq!(refused, (Err(crate::halt::CHANGED.into()), 0, true));
             assert_eq!((closed, none), (Ok((5, vec![])), 0));
