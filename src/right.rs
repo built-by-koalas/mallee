@@ -907,7 +907,7 @@ impl Sidebar {
             put(frame, x, 3, w, filter_line);
         }
         let mut y = 5;
-        if let Some(error) = &self.error { return put(frame, x, y, w, Line::styled(error.as_str(), Style::new().yellow())); }
+        if let Some(error) = &self.error { return put(frame, x, y, w, Line::styled(cut(error, w as usize), Style::new().yellow())); }
         if self.rows.is_empty() && self.loading.is_some() { return put(frame, x, y, w, Line::styled("Loading…", dim())); }
         let empty_now = if self.section == Section::Changes { self.change_rows.is_empty() } else { self.visible.is_empty() };
         if empty_now {
@@ -958,7 +958,12 @@ impl Sidebar {
                         Line::styled(format!("{indent}{arrow}{label}"), if e.file.is_none() && i != self.at { dim() } else { Style::new() })
                     }
                     Row::Change(file, _) => change(file, w as usize),
-                    Row::Note { slug, title, .. } => Line::from(vec![Span::raw(slug.as_str()), Span::styled(format!("  {title}"), dim())]),
+                    Row::Note { slug, title, .. } => {
+                        let slug = cut(slug, w as usize);
+                        let room = (w as usize).saturating_sub(Span::raw(&slug).width() + 2);
+                        let title = if room > 1 { cut(title, room) } else { String::new() };
+                        Line::from(vec![Span::raw(slug), Span::styled(format!("  {title}"), dim())])
+                    }
                 };
                 lines.push((Some(i), line));
             }
