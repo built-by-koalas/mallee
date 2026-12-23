@@ -142,7 +142,14 @@ fn empty_box(agent: &str, screen: &str, menus: bool) -> Option<bool> {
 /// codex's dim hint says that its box is empty, also where the box itself can't be read. Not for the page and the phone: they
 /// press Enter only on words they see there.
 /// Its sign is another at effort "ultra".
-fn codex_hints(screen: &str) -> bool { screen.lines().rev().find(|l| plain_start(l).starts_with(['›', '»'])).is_some_and(codex_hint) }
+/// Pictures of a message taken up again stand over it, and the hint is drawn all the same: that box is not empty.
+fn codex_hints(screen: &str) -> bool {
+    let rows: Vec<&str> = screen.lines().collect();
+    let Some(sign) = rows.iter().rposition(|l| plain_start(l).starts_with(['›', '»'])) else { return false };
+    codex_hint(rows[sign]) && !rows[..sign].iter().rev().map(|l| plain(l)).find(|l| !l.trim().is_empty()).is_some_and(|l| pictures(&l))
+}
+
+fn pictures(row: &str) -> bool { row.trim_start().starts_with("[Image #") }
 
 fn codex_hint(line: &str) -> bool {
     let line = &plain_start(line).replacen('»', "›", 1);
@@ -285,7 +292,7 @@ fn boxed(agent: &str, after: &str) -> Option<(String, String)> {
         _ => line.trim(),
     }).collect::<Vec<_>>().join(" ");
     let prompt = match agent {
-        "claude" | "codex" | "grok" => text.trim().strip_prefix(['❯', '›'])?.trim(),
+        "claude" | "codex" | "grok" => text.trim().strip_prefix(['❯', '›', '»'])?.trim(),
         "agy" => text.trim().strip_prefix('>').unwrap_or(&text).trim(),
         _ => text.trim(),
     };
@@ -403,7 +410,8 @@ fn plain(styled: &str) -> String {
 
 /// Where codex knows the terminal's own colour it draws no edges, but fills its box with another, an empty row over and under
 /// what is typed. Here those two rows are the rules it draws elsewhere, so that the box is read in one way. Its sign is bold; one
-/// that is dim too, or red, begins a message sent before, filled as the box is.
+/// that is dim too, or red, begins a message sent before, filled as the box is. Left as it is, and so not read: a sign with nothing
+/// behind it, for an empty box has its hint and a long draft can be scrolled to its empty rows; and a box with pictures in it.
 fn edged(styled: &str) -> String {
     struct Row { text: String, fill: Option<String>, sign: bool }
     let mut look = Look::default();
@@ -412,7 +420,7 @@ fn edged(styled: &str) -> String {
         let mut one = true;
         look.along(line, |c, look| {
             if row.text.is_empty() {
-                row.sign = c == '›' && look.bold && !look.dim && !matches!(look.text.as_deref(), Some("31" | "5;1"));
+                row.sign = matches!(c, '›' | '»') && look.bold && !look.dim && !matches!(look.text.as_deref(), Some("31" | "5;1"));
                 row.fill = look.fill.clone();
             }
             one &= row.fill == look.fill;
@@ -430,6 +438,10 @@ fn edged(styled: &str) -> String {
     let top = rows[..sign].iter().rposition(|r| !filled(r) || empty(r)).filter(|&i| empty(&rows[i]));
     let end = sign + rows[sign..].iter().take_while(|r| filled(r)).count() - 1;
     let Some(top) = top.filter(|_| end > sign && empty(&rows[end])) else { return styled.into() };
+    // (an arrow at the edge says that there is more of it)
+    let nothing = |text: &str| text.trim_matches([' ', '↑', '↓']).is_empty();
+    let bare = nothing(rows[sign].text.trim_start_matches(['›', '»'])) && rows[sign + 1..end].iter().all(|r| nothing(&r.text));
+    if bare || rows[..top].last().is_some_and(|r| pictures(&r.text)) { return styled.into(); }
     let rule = "─".repeat(40);
     styled.lines().enumerate().map(|(i, line)| format!("{}\n", if i == top || i == end { rule.as_str() } else { line })).collect()
 }
@@ -516,9 +528,9 @@ fn draft(screen: &str) -> Option<bool> {
 
 fn occupied(lines: &[&str]) -> Option<bool> {
     let body: Vec<_> = lines.iter().map(|line| plain_start(plain_start(line).trim()).trim()).collect();
-    let prompt = body.iter().find(|l| l.starts_with(['❯', '›']))?;
+    let prompt = body.iter().find(|l| l.starts_with(['❯', '›', '»']))?;
     let continuation = body.iter().filter(|l| !l.is_empty()).count() > 1;
-    let mut rest = prompt.strip_prefix(['❯', '›'])?.trim_start();
+    let mut rest = prompt.strip_prefix(['❯', '›', '»'])?.trim_start();
     while let Some((sgr, tail)) = rest.strip_prefix("\x1b[").and_then(|s| s.split_once('m')) {
         if matches!(sgr, "2" | "0;2") || sgr.starts_with("2;") { return Some(continuation); }
         rest = tail.trim_start();
@@ -774,6 +786,19 @@ mod tests {
             assert!(after_paste("codex", "", &plain(&edged(&gone)), "Water the beds", false).is_none(), "{gone}");
         }
         assert!(check_phone_prompt("codex", &filled("And the f")).is_err());
+        // its other sign, at effort "ultra": read in the same way
+        let ultra = |typed: &str| edged(&codex(typed).replace("\x1b[48;5;236m\n\x1b[1m›", "\x1b[48;5;236m\n\x1b[1m»"));
+        assert!(ultra(hint).contains('»') && check_phone_prompt("codex", &ultra(hint)).is_ok() && check_box("codex", &ultra(hint), true).is_ok());
+        assert!(check_phone_prompt("codex", &ultra("And the f")).is_err() && check_box("codex", &ultra("And the f"), true).is_err());
+        assert!(after_paste("codex", "", &plain(&ultra("Water the beds")), "Water the beds", false).is_some());
+        // no hint, so a long draft scrolled to its empty rows; and pictures over the hint
+        let edge = format!("{}\x1b[2m↑\x1b[0m\x1b[48;5;236m", " ".repeat(90));
+        let pictured = codex(hint).replace("\x1b[48;5;236m\n", "\x1b[48;5;236m\n  \x1b[36m[Image #1]\x1b[39m\n\n");
+        assert!(pictured.contains("[Image #1]"));
+        for screen in [codex(""), codex("\n\n"), codex(&edge), codex(&format!("{edge}\n")), pictured, format!("{wide}\n  [Image #1]\n\n› {hint}\n{wide}\n  gpt-6")] {
+            let screen = edged(&screen);
+            assert!(check_box("codex", &screen, true).is_err() && check_phone_prompt("codex", &screen).is_err(), "{screen}");
+        }
         let draft = [
             ("claude", format!("{titled}\n❯ And the f\n{wide}\n  ? for shortcuts")), ("codex", format!("{wide}\n› And the f\n{wide}\n  gpt-6")), ("codex", codex("And the f")),
             ("codex", codex("")), ("pi", format!("── ⠹ Working {}\nAnd the f\n{wide}", "─".repeat(87))), ("agy", format!("{wide}\n> And the f\n{wide}")), ("grok", grok("And the f")),

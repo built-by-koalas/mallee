@@ -270,9 +270,9 @@ pub(crate) fn closable(p: &mux::Pane, conv: Option<&str>) -> Result<(), String> 
     let in_tmux = mux::under() == mallee_mux::Mux::Tmux;
     if in_tmux { tmux::check_unattached(&p.id).map_err(|e| format!("Not switched: {e}"))?; }
     if !p.stream.is_empty() || limit { return Ok(()); }
-    // (surely empty, as before anything is typed there)
-    let empty = if in_tmux { tmux::box_screen(&p.id, &p.agent).and_then(|s| tmux::check_box(&p.agent, &s, true)) } else { tmux::check_box(&p.agent, &screen, false) };
-    empty.map_err(|_| format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent))
+    // (surely empty, as before anything is typed there; and where a hint has no colour it can be a draft, which would be lost)
+    let look = if in_tmux { tmux::box_screen(&p.id, &p.agent) } else { Ok(screen) };
+    look.and_then(|s| tmux::check_box(&p.agent, &s, true)).map_err(|_| format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent))
 }
 
 /// claude at its limit asks what to do: its own menu as the question on its screen, right under the words of the limit.
