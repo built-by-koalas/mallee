@@ -85,11 +85,11 @@ impl Opened {
         if let Some(jobs) = &self.jobs {
             state["jobs"] = jobs.iter().map(|j| json!({"name": j.run.name, "program": j.run.program, "status": j.status.label(), "started": j.run.started})).collect();
         }
-        // only where the agent says how much it can hold: codex. Once compacted, and when its window is full, it says 0 of
+        // only where the agent says how much it can hold: codex, and claude to its status line. Once compacted, and when its window is full, it says 0 of
         // each: not known until its next reply
-        if let Some(u) = s.live.values().rev().find_map(|t| t.usage.as_ref()).filter(|u| u.window > 0) {
+        if let Some((u, most)) = s.live.values().rev().find_map(|t| t.usage.as_ref()).and_then(|u| Some((u, s.holds(u)?))) {
             let held = u.input + u.cache_read + u.cache_write + u.out;
-            if held > 0 { state["context"] = json!({"held": held, "most": u.window}); }
+            if held > 0 { state["context"] = json!({"held": held, "most": most}); }
         }
         // run on another machine from a pane here: its conversation is kept there
         if self.elsewhere().is_some() { state["transcript"] = json!(false); }
