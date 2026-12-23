@@ -72,7 +72,7 @@ These are in the terminal app:
 - Searching your threads, and opening older ones the list doesn't show
 - Renaming, pinning and archiving threads
 - Changing the model, effort or mode of a thread that has begun
-- Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. The agent's own commands, such as `/compact`, you can type; there is no menu for them.
+- Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. A skill of your own with the same name can't be called from the browser either. The agent's own commands, such as `/compact`, you can type; there is no menu for them.
 - Naming a file with **@** from a menu
 - Answering in the Inbox. In the browser it takes you to the thread, and you answer there.
 - Worktrees and stacks
