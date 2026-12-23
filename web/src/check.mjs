@@ -350,6 +350,45 @@ const rules = {
     assert.equal(await said(p, "Then this").count(), 1);
     assert.equal(await p.locator(".queue li").count(), 0);
   },
+  async "one that is taken back says that it may still go until mallee answers, and then what became of it"() {
+    const taking = "Taking it back. It may still be sent until Mallee answers.";
+    for (const [text, told] of [["Kept", undefined], ["Gone", "It was already sent, so it couldn’t be taken back."], ["Lost", "It wasn’t taken back, and still waits to be sent."]]) for (const width of [1440, 390]) {
+      const p = await open("/t/window?sample=takesBack");
+      await p.setViewportSize({ width, height: 860 });
+      await box(p).fill("Go");
+      await box(p).press("Enter");
+      await stop(p).waitFor();
+      await box(p).fill(text);
+      await box(p).press("Alt+Enter");
+      const row = p.locator(".queue li", { hasText: text });
+      const cross = row.getByRole("button", { name: /Take it back/ });
+      await cross.waitFor();
+      await p.waitForTimeout(200);
+      const height = (await row.boundingBox()).height;
+      await cross.focus();
+      await p.keyboard.press("Enter");
+      const says = row.getByText(taking);
+      await says.waitFor({ state: "attached" });
+      assert.equal(await says.evaluate((e) => getComputedStyle(e).visibility), "hidden", "not at once");
+      assert.ok(await cross.isDisabled());
+      assert.equal(await row.getByRole("button", { name: "Send now" }).count(), 0);
+      await says.waitFor();
+      assert.ok(await p.getByRole("status").filter({ hasText: taking }).count() > 0, "read aloud");
+      assert.ok((await row.boundingBox()).height <= height + 1, `${width}: the row grew`);
+      assert.equal(await p.evaluate(() => document.activeElement.tagName), "TEXTAREA");
+      if (told === undefined) await p.waitForFunction((t) => document.querySelector("textarea").value === t, text);
+      else {
+        await p.getByRole("status").getByText(told).waitFor();
+        await box(p).pressSequentially("On");
+        assert.ok(await p.getByText(told).isVisible(), "until it was seen");
+        await p.getByRole("button", { name: "Close this" }).click();
+        await p.getByText(told).waitFor({ state: "detached" });
+      }
+      assert.equal(await p.getByText(taking).count(), 0);
+      assert.equal(await row.count(), text === "Lost" ? 1 : 0);
+      await p.close();
+    }
+  },
   async "words that weren't typed, or perhaps were, say so and can come back"() {
     let p = await open("/t/window?sample=deaf");
     await box(p).fill("Hello");
