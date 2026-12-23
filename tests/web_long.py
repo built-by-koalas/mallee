@@ -13,12 +13,13 @@ import threading
 import time
 from typing import Any, Callable
 
-from playwright.sync_api import Browser, Error, Route, expect
+from playwright.sync_api import Browser, Error, Locator, Route, expect
 
+import phone_home
 import web_beside
 from tui_terminal import BIN, Terminal, end_servers, ends_cleanly
 from phone_home import mux
-from web_harness import Mallee, Server, Window, main, window
+from web_harness import Mallee, NotHere, Server, Window, main, window
 from web_pages import in_one_place, inbox, once_in_the_box, tag, takes, types, with_mallee
 
 # what a person sees moved though nobody scrolled it: the page itself, or a part that has no scroll bar of its own
@@ -462,30 +463,526 @@ def agy_asks(browser: Browser, m: Mallee) -> None: without_hooks(browser, m, "ag
 def grok_asks(browser: Browser, m: Mallee) -> None: without_hooks(browser, m, "grok", asks=True)
 
 
-def begun_in_the_browser(browser: Browser, m: Mallee, agent: str) -> None:
-    """agy or grok begun in the browser, with no terminal of mallee's ever: it is ONE thread, with its name, at work."""
+# claude, codex, pi, agy, grok or opencode 2, by the name it is started with, none with hooks: it sets no state on its pane, and says
+# whose conversation it has only as the real one does (claude's session file, agy's lock, grok's lease, the tag of mallee's plugin for
+# opencode's window; codex and pi not at all). It has a
+# box, takes what is typed or pasted into it, and queues that while it works. A turn is over a second after the file "go" is there;
+# one with "quick" in its words does not wait for that. Resumed, it goes on with that conversation. "begun" has each start.
+PLAIN = r"""#!/usr/bin/env python3
+import json, os, re, select, subprocess, sys, time, tty
+from pathlib import Path
+home, cwd, agent = Path.home(), os.getcwd(), Path(sys.argv[0]).name
+kept = lambda: [json.loads(f.read_text()) for f in sorted((home / "opencode-kept").glob("ses_*.json"))]
+if agent == "opencode" and sys.argv[1:2] == ["api"]: sys.exit(print(json.dumps(dict(data=[k["info"] for k in kept()], cursor={}))))
+if agent == "opencode" and sys.argv[1:3] == ["session", "export"]: sys.exit(print(json.dumps(next(k for k in kept() if k["info"]["id"] == sys.argv[3]))))
+pane, mine = os.environ["TMUX_PANE"], "ses_" if agent == "opencode" else agent + "-"
+old = re.search(rf"(?<![a-z]){mine}\d+", " ".join(sys.argv[1:]))
+cid = old[0] if old else mine + pane[1:]
+with (home / "begun").open("a") as out: print(json.dumps([agent, pane, cid]), file=out)
+folder = re.sub("[^a-zA-Z0-9]", "-", cwd)
+stamp = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+host, base = home / ".grok/agent-host", home / ".gemini/antigravity-cli"
+def place(cid): return {"claude": home / ".claude/projects" / folder / (cid + ".jsonl"), "agy": base / "brain" / cid / ".system_generated/logs/transcript_full.jsonl",
+       "codex": home / f".codex/sessions/2026/12/23/rollout-2026-12-23T00-00-00-{cid}.jsonl", "pi": home / ".pi/agent/sessions" / ("-" + cwd.replace("/", "-") + "--") / f"stamp_{cid}.jsonl",
+       "grok": host / "projects" / folder.lstrip("-") / "agent-transcripts" / cid / (cid + ".jsonl"), "opencode": home / "opencode-kept" / (cid + ".json")}[agent]
+log = place(cid)
+def write(file, text, how="a"):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open(how) as out: out.write(text)
+def says(role, text):
+    first = not log.exists()
+    if agent == "opencode":
+        at = int(time.time() * 1000)
+        was = dict(info=dict(id=cid, title=text, location=dict(directory=cwd), time=dict(created=at, updated=at, busy=at, idle=0)), messages=[]) if first else json.loads(log.read_text())
+        was["messages"].append(dict(type="user", text=text, time=dict(created=at)) if role == "user" else dict(type="assistant", time=dict(created=at), content=[dict(type="text", text=text)]))
+        was["info"]["time"].update(updated=at, **{"busy" if role == "user" else "idle": at})
+        write(log, json.dumps(was), "w")
+        write(Path(os.environ["XDG_DATA_HOME"]) / "opencode/opencode.db", cid + "\n")
+        subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_session", cid], check=True)
+        return
+    if agent == "claude": rows = [dict(type=role, uuid=f"{cid}-{time.time_ns()}", sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role=role, content=text if role == "user" else [dict(type="text", text=text)]))]
+    elif agent == "codex": rows = [dict(type="session_meta", timestamp=stamp(), payload=dict(id=cid, cwd=cwd))] * first + [dict(type="response_item", timestamp=stamp(), payload=dict(type="message", role=role, content=[dict(type="input_text" if role == "user" else "output_text", text=text)]))]
+    elif agent == "pi": rows = [dict(type="session", id=cid, cwd=cwd, timestamp=stamp())] * first + [dict(type="message", timestamp=stamp(), message=dict(role=role, content=text))]
+    elif agent == "agy":
+        rows = [dict(step_index=time.time_ns() // 1000, created_at=stamp(), **(dict(type="USER_INPUT", source="USER_EXPLICIT", content="<USER_REQUEST>\n" + text + "\n</USER_REQUEST>") if role == "user" else dict(type="PLANNER_RESPONSE", source="MODEL", content=text)))]
+        if first: write(base / "history.jsonl", json.dumps(dict(conversationId=cid, workspace=cwd)) + "\n")
+    else:
+        rows = [dict(role=role, message=dict(content=[dict(type="text", text="<user_query>" + text + "</user_query>" if role == "user" else text)]))]
+        if first: write(host / "sessions" / cid / "meta.json", json.dumps(dict(title=text)), "w")
+    write(log, "".join(json.dumps(row) + "\n" for row in rows))
+def tell(**tags):
+    # what mallee's hooks say on its pane (that the real ones do is codex_done's and pi_done's to show); agy and grok have none
+    if (home / "hooked").exists() and agent in ("claude", "codex", "pi"):
+        for key, value in tags.items(): subprocess.run(["tmux", "set", "-p", "-t", pane, "@mallee_" + key, value], check=True)
+def opened():
+    global held
+    if agent == "claude": write(home / f".claude/sessions/{os.getpid()}.json", json.dumps(dict(pid=os.getpid(), sessionId=cid, cwd=cwd)), "w")
+    if agent == "grok": write(host / "session-leases" / cid, str(os.getpid()), "w")
+    if agent == "agy":
+        (base / "presence").mkdir(parents=True, exist_ok=True)
+        held = open(base / "presence" / (cid + ".lock"), "w")   # (the one before is closed with it)
+    tell(session=cid, state="")
+opened()
+rule, shown, box, queue, now, until, n, last = "─" * 100, ["Welcome \u276f"], "", [], "", 0.0, 0, ""
+def draw():
+    global last
+    turn = "⣻⢿⡿⣟"[n % 4]
+    works = bool(now)
+    rows = {"claude": ([f"✻ Smooshing… ({n}s · ↓ 186 tokens)", ""] * works, [rule, "❯ " + box, rule, "  ? for shortcuts"]),
+            "codex": ([f"• Working ({n}s • esc to interrupt)", ""] * works, [rule, "› " + box, rule, "  gpt-6 · ~/garden"]),
+            "pi": ([turn + " Working...", ""] * works, [rule, box, rule, "0.0%/1.0M (auto)              (radius) gemini-4-neon • xhigh"]),
+            "agy": ([turn + "  Running command..."] * works, [rule, "> " + box, rule, ("esc to cancel" if works else "? for shortcuts") + "        auto · Gemini 4 Neon · low"]),
+            "grok": ([f"   {turn} Thinking… {n}s" + " " * 17 + f"{n}s [stop]"] * works, ["  ╭" + "─" * 60 + "╮", "  │ ❯ " + box.ljust(57) + "│", "  ╰" + "─" * 40 + " Grok 4.7 (high) ─╯", "  Shift+Tab:mode  │  " + "Ctrl+c:cancel  │  " * works + "Ctrl+x:shortcuts"]),
+            "opencode": ([], ["  ┃  " + box, "  ┃", "  ┃  Build · Kimi K3.1 Pro OpenCode Go", "  ╹" + "▀" * 90, "   ⬝⬝■■ esc interrupt" if works else "  ~/garden:main"])}[agent]
+    title = {"claude": (turn if works else "✳") + " garden", "codex": (turn + " " if works else "") + "garden"}.get(agent, "")
+    screen = (f"\033]0;{title}\007" if title else "") + "\033[2J\033[H" + "\r\n".join([*shown[-14:], "", *rows[0], *rows[1]])
+    if screen != last: os.write(1, screen.encode())
+    last = screen
+tty.setraw(0)
+os.write(1, b"\033[?2004h")
+typed, pasting = "", False
+while True:
+    if not now and queue:
+        now, n, until = queue.pop(0), 0, 0.0
+        if now == "/clear":   # a new conversation in the same pane
+            cid, now, shown = cid + "9", "", ["Welcome"]
+            log = place(cid)
+            opened()
+            continue
+        shown = [*(row for row in shown if "Welcome" not in row), {"claude": "❯ ", "codex": "› ", "agy": "> ", "grok": "  ❯ ", "pi": " ", "opencode": "  ┃  "}[agent] + now]
+        says("user", now)
+        tell(session=cid, state="busy")
+    if now and not until and ("quick" in now or (home / "go").exists()): until = time.monotonic() + 1
+    if now and until and time.monotonic() > until:
+        says("assistant", "Done with it.")
+        shown, now = [*shown, "  Done with it."], ""
+        tell(state="done")
+    draw()
+    if not select.select([0], [], [], .3)[0]:
+        n += 1
+        continue
+    typed += os.read(0, 65536).decode(errors="ignore")
+    for part in re.findall(r"\033\[20[01]~|\033\[[0-9;]*[A-Za-z~]|\033|\r|[^\033\r]+", typed):
+        if part in ("\033[200~", "\033[201~"): pasting = part == "\033[200~"
+        elif part == "\r" and not pasting:
+            words, box = box.strip(), ""
+            if words:
+                write(home / ("chat-" + home.name + "-" + pane[1:] + ".input"), words + "\n")
+                queue.append(words)
+        elif part.startswith("\033"): pass
+        elif part == "\x15": box = ""
+        elif set(part) == {"\x7f"}: box = box[:-len(part)]
+        else: box += "".join(c for c in part if c >= " " or c == "\r")
+    typed = ""
+"""
+
+
+def begins(w: Window, agent: str, words: str) -> None:
+    """A new thread of this agent, begun in the browser as a person does it, in the folder itself."""
+    w.threads.get_by_role("link", name="New thread").or_(w.threads.get_by_role("button", name="New thread")).last.click()
+    agents = w.page.get_by_role("combobox", name="Agent")
+    expect(agents.locator("option").filter(has_text=re.compile("^" + agent))).to_have_count(1)
+    label = next(a for a in agents.locator("option").all_inner_texts() if a.split(" ")[0] == agent)
+    agents.select_option(label=label)
+    w.page.get_by_role("combobox", name="Where it works").select_option(label="In the folder itself")
+    w.page.get_by_role("textbox", name="What should be done").fill(words)
+    w.button("Start").click()
+
+
+def of_agent(m: Mallee, agent: str) -> list[list[str]]:
+    """Its starts: the pane and the conversation of each."""
+    file = m.home / "begun"
+    return [row[1:] for row in map(json.loads, file.read_text().splitlines()) if row[0] == agent] if file.exists() else []
+
+
+def got(m: Mallee, agent: str) -> dict[str, list[str]]:
+    """What was typed into each of its panes, and sent."""
+    said = {}
+    for pane, _ in of_agent(m, agent):
+        file = m.home / f"chat-{m.home.name}-{pane[1:]}.input"
+        said[pane] = file.read_text().splitlines() if file.exists() else []
+    return said
+
+
+def plain(m: Mallee, agent: str) -> None:
     program = m.home / "bin" / agent
-    program.write_text(BARE.replace('print("\u276f ", flush=True)', "draw(*foot(False)); print()"))   # (its box is there from the start)
+    if program.is_symlink(): program.unlink()
+    program.write_text(PLAIN)
     program.chmod(0o755)
+
+
+def says_in(t: Terminal) -> str:
+    """What stands beside the list; or in the whole tab, where a thread was not opened and it says why."""
+    whole = " ".join(t.tmux("capture-pane", "-pJ", "-t", t.target).split())
+    return whole if "mallee: " in whole and "PROJECTS" not in whole else " ".join(right_of(t).split())
+
+
+def writes_in(m: Mallee, w: Window | None, where: str, name: str, words: str) -> Terminal | None:
+    """The thread opened by its name, in the browser or in a terminal of mallee's started now, and a message sent there."""
+    if where == "browser":
+        assert w
+        w.thread(name).click()
+        expect(w.title).to_have_text(name)
+        w.wait(1)
+        w.box.fill(words)
+        w.box.press("Enter")
+        return None
+    t = Terminal(m.home, cwd=m.repo)
+    t.expect("main checkout")
+    for _ in range(4):   # (the checkout can be folded, and a click on it turns that round)
+        time.sleep(2)
+        if name in t.tmux("capture-pane", "-pt", t.target): break
+        t.click("main checkout")
+    t.click(name)
+    web_beside.until(lambda: name in right_of(t) or "mallee: " in says_in(t), lambda: t.tmux("capture-pane", "-pt", t.target))
+    time.sleep(2)
+    if "mallee: " in says_in(t): return t   # (refused as it is opened: there is no box to write in)
+    t.paste(words)
+    t.expect(words)
+    t.keys("Enter")
+    return t
+
+
+def begins_in_terminal(m: Mallee, agent: str, words: str) -> None:
+    """The same in a terminal of mallee's, which is closed then: the agent goes on."""
+    t = Terminal(m.home, cwd=m.repo)
+    t.expect("PROJECTS")
+    time.sleep(1)
+    t.click("    New thread  ")
+    t.expect("New conversation")
+    t.keys("/agent " + agent, "Enter")
+    t.expect(f"What should {agent} work on?")
+    t.keys("-l", words)
+    t.expect(words)
+    t.keys("Enter")
+    web_beside.until(lambda: [words] in got(m, agent).values(), lambda: t.tmux("capture-pane", "-pt", t.target))
+    time.sleep(3)
+    t.tmux("kill-session", "-t", t.target)
+
+
+def begun_in_terminal(browser: Browser, m: Mallee, agent: str, where: str) -> None: begun_there(browser, m, agent, where, "terminal")
+
+
+def unnamed(w: Window) -> Locator:
+    """The row of a pane whose conversation mallee doesn't know, "New thread": by where it leads, as the way to begin one has that name too."""
+    return w.threads.locator('a[href*="/t/pane"]')
+
+
+def must_refuse(m: Mallee, agent: str) -> bool:
+    """codex and pi without hooks never say whose conversation their pane has: a message in the thread's named row is refused while
+    such a one, begun by the browser or the phone, is open. The notes say so, and that its row "New thread" takes it."""
+    return agent in ("codex", "pi") and not (m.home / "hooked").exists()
+
+
+def refused(said: str) -> None:
+    said = said.replace("\u2019", "'")
+    for part in ("doesn't say which conversation it shows", "Nothing was sent"): assert part in said, f"refused without {part!r}: {said[-420:]}"
+
+
+def both_arrive(m: Mallee, agent: str, both: dict[str, list[str]]) -> None:
+    """What each of its panes got is exactly this, 20 s at most from now, and still so 2 s later."""
+    end = time.monotonic() + 20
+    while got(m, agent) != both and time.monotonic() < end: time.sleep(.2)
+    time.sleep(2)
+    assert got(m, agent) == both, f"told {got(m, agent)}, not {both}"
+
+
+def begun_there_hooked(browser: Browser, m: Mallee, agent: str, where: str) -> None:
+    (m.home / "hooked").touch()
+    begun_there(browser, m, agent, where)
+
+
+def begun_there_rests(browser: Browser, m: Mallee, agent: str, where: str) -> None: begun_there(browser, m, agent, where, rests=True)
+
+
+def begun_there(browser: Browser, m: Mallee, agent: str, where: str, begun: str = "browser", rests: bool = False) -> None:
+    """Begun in the browser and at work, left, and then opened by its name, `where`, and written to: there is ONE agent, it gets
+    both messages, once each, by what it got itself; and it is one thread, with its name. (But see must_refuse.)"""
     m.agent("Count the pears")
+    plain(m, agent)
+    words = "And the fence"
     with window(browser, m) as w:
         w.open("Count the pears")
-        w.threads.get_by_role("link", name="New thread").or_(w.threads.get_by_role("button", name="New thread")).last.click()
-        w.page.get_by_role("combobox", name="Agent").select_option(label=agent)
-        w.page.get_by_role("combobox", name="Where it works").select_option(label="In the folder itself")
-        w.page.get_by_role("textbox", name="What should be done").fill("Paint the gate")
-        w.button("Start").click()
-        works = w.threads.get_by_role("link").filter(has=w.page.get_by_role("img", name="working"))
-        expect(works).to_have_count(1, timeout=20_000)
-        expect(works).to_contain_text("Paint the gate", timeout=10_000)
-        expect(w.title).to_have_text("Paint the gate")
+        if begun == "browser": begins(w, agent, "Paint the gate")
+        else: begins_in_terminal(m, agent, "Paint the gate")
+        w.until("the first message never came", lambda: list(got(m, agent).values()) == [["Paint the gate"]])
+        if rests: (m.home / "go").touch()   # (its first turn is over when it is written to again)
+        w.wait(3)
+        w.open("Count the pears")
+        expect(w.thread("Paint the gate")).to_have_count(1, timeout=10_000)
+        t = writes_in(m, w, where, "Paint the gate", words)
+        w.wait(6)
+        shows = lambda: " ".join(w.page.get_by_role("main").inner_text().split()) if t is None else says_in(t)
+        starts, first = of_agent(m, agent), of_agent(m, agent)[0][0]
+        # (its row says that it works; of pi without hooks nobody can know it)
+        works = w.thread("Paint the gate").get_by_role("img", name="working").count() == 1 or agent == "pi" and not (m.home / "hooked").exists()
+        print(f"      once written: starts {starts}, told {got(m, agent)}; {where}: {shows()[:330]!r}", flush=True)
+        if begun == "browser" and must_refuse(m, agent):
+            assert len(starts) == 1, f"a second {agent} was started on the same conversation: {starts}"
+            assert got(m, agent) == {first: ["Paint the gate"]}, got(m, agent)
+            refused(shows())
+            there = (shows() + (w.box.input_value() if t is None else "")).count(words)
+            assert there == 1 or t is not None and there == 0, f"the words are back {there} times: {shows()[-330:]}"
+            unnamed(w).click()
+            w.wait(1)
+            w.box.fill(words)
+            w.box.press("Enter")
+            (m.home / "go").touch()
+            both_arrive(m, agent, {first: ["Paint the gate", words]})
+            assert len(of_agent(m, agent)) == 1, of_agent(m, agent)
+            print("      refused in its named row by the sentence; in the row New thread both arrived", flush=True)
+            return
+        (m.home / "go").touch()
+        try: both_arrive(m, agent, {first: ["Paint the gate", words]})
+        except AssertionError as e: raise AssertionError(f"{e}; {where} says: {shows()[-330:]}; starts {of_agent(m, agent)}") from None
+        assert len(of_agent(m, agent)) == 1, f"a second {agent} was started on the same conversation: {of_agent(m, agent)}"
+        assert tag(m, first, "agent") == agent, "the first agent was ended"
+        assert rests or works, "its row stood there as at rest while its agent worked"
         expect(w.thread("Paint the gate")).to_have_count(1)
+        assert unnamed(w).count() == 0, f"it is in the list twice: {w.threads.get_by_role('link').all_inner_texts()}"
 
 
-def agy_begun(browser: Browser, m: Mallee) -> None: begun_in_the_browser(browser, m, "agy")
+def resumed_beside_silent(browser: Browser, m: Mallee, agent: str, where: str) -> None: resumed_beside(browser, m, agent, where, silent=True)
 
 
-def grok_begun(browser: Browser, m: Mallee) -> None: begun_in_the_browser(browser, m, "grok")
+def after_clear(browser: Browser, m: Mallee, agent: str, where: str) -> None:
+    """/clear in the agent's own terminal, and another thing asked there: that thread is the pane's, and written to it is told to
+    it; the one before is nobody's now, and is taken up by an agent of its own. (Not for codex and pi without hooks: a known limit,
+    nothing outside them says that there was a /clear.)"""
+    m.agent("Count the pears")
+    plain(m, agent)
+    (m.home / "go").touch()
+    with window(browser, m) as w:
+        w.open("Count the pears")
+        begins(w, agent, "Paint the gate")
+        w.until("the first message never came", lambda: list(got(m, agent).values()) == [["Paint the gate"]])
+        w.wait(3)
+        w.open("Count the pears")
+        [[pane, first]] = of_agent(m, agent)
+        for words in ("/clear", "Pick the plums"):
+            mux(m.home, "send-keys", "-t", pane, words, "Enter")
+            w.wait(1)
+        w.wait(4)
+        t = writes_in(m, w, where, "Pick the plums", "And the figs")
+        w.wait(6)
+        heard = says_in(t) if t else " ".join(w.page.get_by_role("main").inner_text().split())
+        print(f"      starts {of_agent(m, agent)}, told {got(m, agent)}\n      HEARD {heard[-420:]!r}", flush=True)
+        assert len(of_agent(m, agent)) == 1, f"a second {agent} was started on the conversation after /clear: {of_agent(m, agent)}"
+        assert got(m, agent)[pane] == ["Paint the gate", "/clear", "Pick the plums", "And the figs"], (got(m, agent), heard[-300:])
+        if t: t.tmux("kill-session", "-t", t.target)
+        writes_in(m, w, where, "Paint the gate", "And the fence")
+        w.wait(8)
+        starts = of_agent(m, agent)
+        print(f"      then starts {starts}, told {got(m, agent)}", flush=True)
+        assert "And the fence" not in got(m, agent)[pane], "the old thread's message went into the new conversation"
+        assert len(starts) == 2 and starts[1][1] == first and got(m, agent)[starts[1][0]] == ["And the fence"], (starts, got(m, agent))
+
+
+def resumed_beside(browser: Browser, m: Mallee, agent: str, where: str, silent: bool = False) -> None:
+    """A thread whose agent has ended is taken up again when it is written to, though another of the same agent, begun in the
+    browser, works in the same folder (or `silent`, one that nobody has spoken to yet): that one gets nothing of it."""
+    m.agent("Count the pears")
+    plain(m, agent)
+    pane = m.agent("Water the beds, quick", program=agent)
+    web_beside.until(lambda: "Done with it." in str(mux(m.home, "capture-pane", "-pt", pane)), lambda: str(mux(m.home, "capture-pane", "-pt", pane)))
+    ended = of_agent(m, agent)[0][1]
+    mux(m.home, "kill-pane", "-t", pane)
+    time.sleep(6)   # (what is told apart by time has some seconds of grace)
+    with window(browser, m) as w:
+        w.open("Count the pears")
+        if silent: m.agent(program=agent)
+        else:
+            begins(w, agent, "Paint the gate")
+            w.until("the other never began", lambda: ["Paint the gate"] in got(m, agent).values())
+        w.wait(3)
+        w.open("Count the pears")
+        other = of_agent(m, agent)[1][0]
+        t = writes_in(m, w, where, "Water the beds, quick", "And the lawn, quick")
+        w.wait(8)
+        said = " ".join((w.page.get_by_role("main").inner_text() if t is None else right_of(t)).split())
+        print(f"      starts {of_agent(m, agent)}, told {got(m, agent)}; {where}: {said[:330]!r}", flush=True)
+        assert got(m, agent)[other] == ([] if silent else ["Paint the gate"]), "the other agent got what was not for it"
+        starts = of_agent(m, agent)
+        assert len(starts) == 3 and starts[2][1] == ended, f"it was not taken up again: {starts}"
+        assert got(m, agent)[starts[2][0]] == ["And the lawn, quick"], got(m, agent)
+
+
+def done_without(browser: Browser, m: Mallee, agent: str) -> None:
+    """claude or codex with mallee's hooks off, only the browser open and on another thread: done, it is in the Inbox."""
+    m.agent("Count the pears")
+    plain(m, agent)
+    pane = m.agent("Paint the gate", program=agent)
+    mux(m.home, "set", "-pt", pane, "@mallee_conv", of_agent(m, agent)[0][1])   # (as mallee's terminal leaves it there)
+    with window(browser, m) as w:
+        w.open("Count the pears")
+        w.wait(6)
+        print(f"      seen at work in the list: {w.thread('Paint the gate').get_by_role('img', name='working').count() == 1}", flush=True)
+        (m.home / "go").touch()
+        done = inbox(w).get_by_role("region", name="Done, not looked at yet").get_by_role("link", name=re.compile("Paint the gate"))
+        expect(done).to_have_count(1, timeout=20_000)
+        done.click()
+        expect(w.title).to_have_text("Paint the gate")
+        w.wait(3)
+        expect(inbox(w)).to_contain_text("Nothing waits for you")
+        assert tag(m, pane, "state") == "", "it has a state after all"
+
+
+def claude_without_hooks_done(browser: Browser, m: Mallee) -> None: done_without(browser, m, "claude")
+
+
+def codex_without_hooks_done(browser: Browser, m: Mallee) -> None: done_without(browser, m, "codex")
+
+
+def pi_without_hooks_is_not_told(browser: Browser, m: Mallee) -> None:
+    """A known limit, and the notes say so: nothing tells mallee that a pi without hooks works, so that it is done isn't told either.
+    (This one's window has no title. A real pi's with a spinner in it would be read.) Red once mallee can tell: then the notes change."""
+    m.agent("Count the pears")
+    plain(m, "pi")
+    pane = m.agent("Paint the gate", program="pi")
+    mux(m.home, "set", "-pt", pane, "@mallee_conv", of_agent(m, "pi")[0][1])
+    with window(browser, m) as w:
+        w.open("Count the pears")
+        w.wait(6)
+        expect(w.thread("Paint the gate")).to_have_count(1)
+        expect(w.thread("Paint the gate").get_by_role("img", name="working")).to_have_count(0)
+        (m.home / "go").touch()
+        web_beside.until(lambda: "Done with it." in str(mux(m.home, "capture-pane", "-pt", pane)), lambda: "it never ended")
+        w.wait(10)
+        expect(inbox(w)).to_contain_text("Nothing waits for you")
+
+
+def everyday(browser: Browser, m: Mallee, agent: str, hooks: bool, since: bool, where: str) -> None:
+    """(See must_refuse for codex and pi without hooks.) Three of one agent at work in a folder, one of them begun by a mallee that never labelled it (0.4.4, over the phone); and a
+    thread of the same agent there that has ended, before all of them began or (`since`) while the unlabelled one ran. Written to, it
+    goes on: one agent for it, the words once, and nothing of it to the three."""
+    m.agent("Count the pears")
+    plain(m, agent)
+    if hooks: (m.home / "hooked").touch()
+    screen = lambda pane: str(mux(m.home, "capture-pane", "-pt", pane))
+    now = lambda: str(int(time.time()))
+    def ends() -> str:
+        pane = m.agent("Water the beds, quick", program=agent, since=now())
+        web_beside.until(lambda: "Done with it." in screen(pane), lambda: screen(pane))
+        cid = of_agent(m, agent)[-1][1]
+        mux(m.home, "set", "-pt", pane, "@mallee_conv", cid)
+        time.sleep(1)
+        mux(m.home, "kill-pane", "-t", pane)
+        time.sleep(6)   # (what is told apart by time has some seconds of grace)
+        return cid
+    if not since: ended = ends()
+    three = [m.agent("Paint the gate", program=agent, since=now())]
+    if since:
+        time.sleep(6)
+        ended = ends()
+    for words in ("Mend the roof", "Sweep the path"):
+        three.append(m.agent(words, program=agent, since=now()))
+        mux(m.home, "set", "-pt", three[-1], "@mallee_conv", of_agent(m, agent)[-1][1])
+    time.sleep(2)
+    before, words = len(of_agent(m, agent)), "And the lawn, quick"
+    if where == "phone":
+        phone_home.binary = BIN
+        phone = phone_home.Phone(m.home)
+        try:
+            assert phone.ask("watch")["result"] is True
+            thread = phone_home.row(phone.home(lambda h: phone_home.row(h, "Water the beds, quick")), "Water the beds, quick")["thread"]
+            assert phone.ask("open", thread=thread).get("result") is True
+            time.sleep(2)
+            heard = str(phone.ask("say", thread=thread, text=words))
+            time.sleep(7)
+        finally: phone.close()
+    elif where == "terminal":
+        t = writes_in(m, None, where, "Water the beds, quick", words)
+        time.sleep(9)
+        heard = says_in(t)
+    else:
+        with window(browser, m) as w:
+            w.open("Count the pears")
+            writes_in(m, w, where, "Water the beds, quick", words)
+            w.wait(9)
+            heard = " ".join((w.page.get_by_role("main").inner_text() + " " + w.box.input_value()).split())
+    new, told = of_agent(m, agent)[before:], got(m, agent)
+    print(f"      new {new}, told {told}\n      HEARD {heard[-420:]}", flush=True)
+    assert all(len(told[pane]) == 1 for pane in three), f"one of the three got what was not for it: {told}"
+    if since and must_refuse(m, agent):   # (the silent one could have this very thread open: accepted, and in the notes)
+        assert new == [], f"it was not refused: {new}, {told}"
+        refused(heard)
+        assert all(len(told[pane]) == 1 for pane in three), told
+        # (the phone keeps them itself: it heard an error)
+        assert where == "phone" or heard.count(words) == 1 or where == "terminal" and heard.count(words) == 0, f"the words are back {heard.count(words)} times: {heard[-300:]}"
+        return
+    assert len(new) == 1 and new[0][1] == ended, f"REFUSED: it did not go on: {new}, {heard[-300:]}"
+    assert told[new[0][0]] == [words], told
+
+
+def everydays() -> dict[str, Callable[[Browser], None]]:
+    def one(agent: str, hooks: bool, since: bool, where: str) -> Callable[[Browser], None]: return with_mallee(lambda browser, m: everyday(browser, m, agent, hooks, since, where))
+    return {f"everyday_{agent}_{'on' if hooks else 'off'}_{'since' if since else 'older'}_{where}": one(agent, hooks, since, where)
+            for agent in ("agy", "codex", "claude", "pi") for hooks in ((False,) if agent == "agy" else (False, True)) for since in (False, True) for where in ("browser", "terminal", "phone")}
+
+
+def begun_on_the_phone(browser: Browser, m: Mallee, agent: str, rests: bool = False) -> None:
+    """Begun over the phone's door and at work, then written to there in the row that has its name: one agent, which gets both
+    messages once (one refused while it works is said again once it rests), and one row. (But see must_refuse.)"""
+    plain(m, agent)
+    phone_home.binary = BIN
+    phone = phone_home.Phone(m.home)
+    try:
+        assert phone.ask("watch")["result"] is True
+        here = phone.ask("places")["result"]["machines"][0]
+        garden = next(p for p in here["projects"] if p["name"] == "garden")
+        ask = dict(machine=here["name"], project=garden["id"], worktree="", agent=agent, model="", effort="")
+        assert "result" in phone.ask("start", **ask, text="Paint the gate", key="0a1b2c3d-gate")
+        web_beside.until(lambda: ["Paint the gate"] in got(m, agent).values(), lambda: str(got(m, agent)))
+        if rests: (m.home / "go").touch()
+        time.sleep(4)
+        thread = phone_home.row(phone.home(lambda h: phone_home.row(h, "Paint the gate")), "Paint the gate")["thread"]
+        assert phone.ask("open", thread=thread).get("result") is True
+        time.sleep(1.5)
+        target = phone.state(lambda r: thread in (r.get("thread"), r.get("was")))["target"]
+        [[first, _]] = of_agent(m, agent)
+        if must_refuse(m, agent):
+            said = phone.ask("say", thread=thread, text="And the fence", **(dict(target=target) if target else {}))
+            time.sleep(6)
+            assert "error" in said, f"it was not refused: {said}, {got(m, agent)}"
+            refused(said["error"])
+            assert got(m, agent) == {first: ["Paint the gate"]} and len(of_agent(m, agent)) == 1, (got(m, agent), of_agent(m, agent))
+            (m.home / "go").touch()
+            time.sleep(4)
+            unnamed = phone_home.row(phone.home(lambda h: phone_home.row(h, "New thread")), "New thread")["thread"]
+            assert phone.ask("open", thread=unnamed).get("result") is True
+            at = phone.state(lambda r: unnamed in (r.get("thread"), r.get("was")) and r["target"])
+            said = phone.ask("say", thread=at["thread"], target=at["target"], text="And the fence")
+            assert "result" in said, said
+            both_arrive(m, agent, {first: ["Paint the gate", "And the fence"]})
+            assert len(of_agent(m, agent)) == 1, of_agent(m, agent)
+            print("      refused in its named row by the sentence; in the row New thread both arrived", flush=True)
+            return
+        to = dict(thread=thread, text="And the fence", **(dict(target=target) if target else {}))
+        said = phone.ask("say", **to)
+        time.sleep(6)
+        assert len(of_agent(m, agent)) == 1, f"a second {agent} was started on the same conversation: {of_agent(m, agent)}"
+        (m.home / "go").touch()
+        time.sleep(4)
+        if "error" in said:
+            print(f"      refused while it worked: {said}", flush=True)
+            # (as the phone does it: to where the thread is told to be now)
+            now = next(r for r in reversed(phone.events) if r.get("event") == "state")
+            print(f"      its state now: {json.dumps(now)[:300]}", flush=True)
+            said = phone.ask("say", thread=now["thread"], text="And the fence", **(dict(target=now["target"]) if now["target"] else {}))
+        time.sleep(5)
+        told = [line for lines in got(m, agent).values() for line in lines]
+        print(f"      starts {of_agent(m, agent)}, told {got(m, agent)}, the phone heard {said}", flush=True)
+        assert len(of_agent(m, agent)) == 1, f"a second {agent} was started on the same conversation: {of_agent(m, agent)}"
+        assert told == ["Paint the gate", "And the fence"], f"told {told}, and the phone heard {said}"
+        rows = [r["title"] for r in json.loads(json.dumps(phone.home(lambda h: phone_home.row(h, "Paint the gate")))).get("threads", [])]
+        assert rows.count("Paint the gate") == 1 and "New thread" not in rows, f"its rows: {rows}"
+    finally: phone.close()
+
+
+def for_each(play: Callable[[Browser, Mallee, str, str], None], agents: tuple[str, ...] = ("claude", "codex", "pi", "agy", "grok", "opencode")) -> dict[str, Callable[[Browser], None]]:
+    """One scene for each agent, from the browser and from the terminal: begun_there_agy_browser and so on."""
+    def one(agent: str, where: str) -> Callable[[Browser], None]: return with_mallee(lambda browser, m: play(browser, m, agent, where))
+    return {f"{play.__name__}_{agent}_{where}": one(agent, where) for agent in agents for where in ("browser", "terminal")}
 
 
 # codex, pi or opencode, by the name it is started with, with mallee's REAL hooks as `mallee hooks on` wrote them: codex runs the
@@ -978,10 +1475,26 @@ def taken_back_on_its_way_in(browser: Browser, m: Mallee) -> None:
     assert not reds, "\n".join(reds)
 
 
+def once(scenes: dict[str, Callable[[Browser], None]]) -> dict[str, Callable[[Browser], None]]:
+    """In Chromium alone: these ask what mallee does, not what a browser makes of the page."""
+    def only(scene: Callable[[Browser], None]) -> Callable[[Browser], None]:
+        def play(browser: Browser) -> None:
+            if browser.browser_type.name != "chromium": raise NotHere("in Chromium alone: it is about mallee, not the page")
+            scene(browser)
+        return play
+    return {name: only(scene) for name, scene in scenes.items()}
+
+
 if __name__ == "__main__":
     ends_cleanly()
     main({s.__name__: s for s in (long_question, late_there, model_there, held_words_end, held_words_end_window, next_goes_too_browser, next_goes_too_terminal, esc_there)}
          | {s.__name__: with_mallee(s) for s in (line_lost_as_it_is_sent, line_lost_as_it_is_taken_back, taken_back_on_its_way_in, inbox_stays_read, read_in_browser_terminal_in_thread, read_in_browser_terminal_in_inbox,
                                                      read_in_terminal_from_thread, read_in_terminal_from_inbox,
                                                      agy_done, grok_done, agy_asks, grok_asks, codex_done, pi_done, opencode_1_done, opencode_2_done, opencode_2_asks, opencode_2_wants,
-                                                     agy_begun, grok_begun)})
+                                                     claude_without_hooks_done, codex_without_hooks_done, pi_without_hooks_is_not_told)}
+         | {name: scene for name, scene in (for_each(begun_there) | for_each(begun_there_rests)).items() if name.endswith("_browser")}
+         | once({name: scene for name, scene in (for_each(begun_there) | for_each(begun_there_rests)).items() if name.endswith("_terminal")}
+                | for_each(begun_there_hooked, ("claude", "codex", "pi")) | for_each(begun_in_terminal)
+                | {f"begun_on_the_phone_{'rests_' if rests else ''}{agent}": with_mallee(lambda browser, m, agent=agent, rests=rests: begun_on_the_phone(browser, m, agent, rests))
+                   for rests in (False, True) for agent in ("claude", "codex", "pi", "agy", "grok", "opencode")}
+                | for_each(resumed_beside) | for_each(resumed_beside_silent) | for_each(after_clear, ("claude", "agy", "grok", "opencode")) | everydays()))
