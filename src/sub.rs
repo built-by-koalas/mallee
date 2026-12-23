@@ -1421,7 +1421,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         forked = c.id.clone();
         match crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
             Some(fork) => then = fork,
-            None => task = format!("{}\n\nYour task now: {task}", crate::threads::carry(c)),
+            None => task = carried_on(&crate::threads::carry(c), &task),
         }
         let _ = writeln!(out, "carrying on {} ({} · {}){}", headline(&c.asked), c.agent, crate::threads::id_of(c), if then.is_empty() { ", given as words" } else { ", its own fork" });
     }
@@ -2606,9 +2606,25 @@ pub fn reported(pane: &str) -> String {
     tag(pane, "reported")
 }
 
+/// A task with the thread it goes on from before it. A picture that was named in that thread has only its name here: by its path
+/// the whole thread would go on the agent's command line (`given`), or the old picture with the task.
+fn carried_on(thread: &str, task: &str) -> String {
+    let told: String = thread.split_inclusive(char::is_whitespace).map(|w| if tmux::names_image(w, false) { w.rsplit('/').next().unwrap_or(w) } else { w }).collect();
+    format!("{told}\n\nYour task now: {task}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_named_in_an_earlier_thread_puts_none_of_it_on_a_command_line() {
+        let thread = "PERSON: like /shop/mug band.png and\n/shop/pictures/mug.PNG\nAGENT: Done: src/mug.rs, /shop/texts.csv\n";
+        let words = carried_on(thread, "Paint the shelf");
+        assert!(!tmux::names_image(&words, false), "{words}");
+        assert_eq!(words, "PERSON: like /shop/mug band.png and\nmug.PNG\nAGENT: Done: src/mug.rs, /shop/texts.csv\n\n\nYour task now: Paint the shelf");
+        assert!(tmux::names_image(&carried_on(thread, "Paint it like /shop/shelf.png"), false), "one that the task names still counts");
+    }
 
     #[test]
     fn a_task_left_behind_by_its_answer_says_that_the_answer_went() {
