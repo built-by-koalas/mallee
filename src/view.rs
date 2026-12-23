@@ -3787,7 +3787,9 @@ fn stack_page(app: &App, frame: &mut Frame) {
 /// /memory: what every agent here starts with, yours then this repository's, each
 /// fact's thread, and how each agent has it. Drawn up from the bottom, as the timeline is.
 fn memory_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
-    let facts = crate::memory::listed();
+    let dir = app.checkout().to_path_buf();
+    let facts = crate::memory::listed_in(&dir);
+    *app.memory_drawn.borrow_mut() = (dir, facts.clone());
     let pick = app.pick.min(facts.len().saturating_sub(1));
     let mut lines: Vec<Line> = vec![Line::from(vec![Span::styled("memory", Style::new().bold()), Span::styled(format!("   what every agent here starts with · {} facts", facts.len()), dim())]), Line::from("")];
     if facts.is_empty() {
@@ -5120,7 +5122,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
     let board_rows = if board.is_empty() { 0 } else { 3 + board.len() as u16 + board.iter().filter(|b| b.done && !b.came_to.is_empty()).count() as u16 };
     // memory: its facts, those kept from this conversation's thread shown
     let thread: String = app.session.tabs.first().map(|t| t.thread.trim_start_matches("ses_").chars().take(8).collect()).unwrap_or_default();
-    let facts: Vec<crate::memory::Fact> = crate::memory::listed().into_iter().map(|(_, f)| f).collect();
+    let facts: Vec<crate::memory::Fact> = crate::memory::listed_in(app.checkout()).into_iter().map(|(_, f)| f).collect();
     let here: Vec<&crate::memory::Fact> = facts.iter().filter(|f| !thread.is_empty() && f.from == thread).collect();
     let memory_rows = if facts.is_empty() { 0 } else { 3 + here.len().min(2) as u16 + 1 };
     let last = bottom.saturating_sub(4 + (board_rows + memory_rows).min(bottom / 2));
