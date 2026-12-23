@@ -16,7 +16,7 @@ fn projects() -> Vec<PathBuf> {
 
 /// A call as claude's transcript has it: its tool, and all it was given.
 #[derive(Clone, Debug)]
-pub struct Call { id: String, pub name: String, pub input: Value }
+pub struct Call { pub id: String, pub name: String, pub input: Value }
 
 /// The calls of conversation `session` and of all its helpers that have no result yet. None where not all of them can be
 /// known: a transcript that isn't read whole, a line still being written, or a team, whose others write elsewhere.
