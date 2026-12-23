@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { comes, list, nothing, parts, wants } from "./list.ts";
+import { comes, list, nothing, olderOn, parts, wants } from "./list.ts";
 import type { Row } from "./wire.ts";
 
 const NOW = new Date(2026, 11, 22, 9);
@@ -90,4 +90,10 @@ test("muted clears only unread in wants (matching src/sidebar.rs:724)", () => {
   assert.equal(wants({ row: row("m3", { muted: true, state: "working" }), subs: [] }), "working");
   assert.equal(wants({ row: row("m4", { muted: true, state: "asks" }), subs: [] }), "asks");
   assert.equal(wants({ row: row("m5", { muted: true, state: "unread" }), subs: [{ row: row("h", { state: "unread" }), subs: [] }] }), "unread");
+});
+
+test("older threads of another computer: said where they are, and only if there are any", () => {
+  assert.equal(olderOn([{ name: "laptop", more: 9 }, { name: "box" }], "laptop"), undefined);
+  assert.equal(olderOn([{ name: "laptop", more: 9 }, { name: "fedora", more: 2 }], "laptop"), "Older threads on fedora are only in the terminal");
+  assert.equal(olderOn([{ name: "box", more: 1 }, { name: "fedora", more: 2 }], "laptop"), "Older threads on box and fedora are only in the terminal");
 });

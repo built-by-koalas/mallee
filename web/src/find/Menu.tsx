@@ -49,10 +49,15 @@ export function Name({ name, onSave, onDone }: { name: string; onSave: (name: st
   const [saves, setSaves] = useState(false);
   /** The last press was beside the field. Without one, and with nothing else that has the keyboard, its row was only moved in the list. */
   const aside = useRef(false);
+  const latest = useRef(() => {});
   useLayoutEffect(() => {
     field.current?.focus();
     field.current?.select();
-    const press = (e: Event): void => { aside.current = e.target !== field.current; };
+    const press = (e: Event): void => {
+      aside.current = e.target !== field.current;
+      // ("Done" over a phone's keyboard took it away before: then no blur comes)
+      if (aside.current && document.activeElement !== field.current) latest.current();
+    };
     addEventListener("pointerdown", press, true);
     return () => removeEventListener("pointerdown", press, true);
   }, []);
@@ -72,6 +77,7 @@ export function Name({ name, onSave, onDone }: { name: string; onSave: (name: st
       if (document.activeElement === document.body) field.current?.focus();
     });
   };
+  latest.current = () => { if (why === undefined) save(); };
   return (
     <span class="ren">
       <input

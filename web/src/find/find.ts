@@ -1,6 +1,6 @@
 // Finding a thread by its title or by what was said in it. Pure, but for `look`, which asks.
 import { nameOf } from "../list.ts";
-import type { Calls, Method, Row } from "../wire.ts";
+import type { Calls, Method, Row, ThreadId } from "../wire.ts";
 import type { FindAsk, FindCalls, Listed, Said } from "./calls.ts";
 
 /** So many of those in the list stand there before anything is typed. */
@@ -87,22 +87,50 @@ export async function look(ask: FindAsk, words: string, wanted: () => boolean, t
   } while (sought.at === "looks");
 }
 
-/** The list once mallee has said yes: it tells of it by itself only up to two seconds later. */
-export function done<M extends Method>(rows: Row[], method: M, params: Calls[M]["params"]): Row[] {
-  const on = (thread: string, to: (r: Row) => Row | undefined): Row[] => rows.flatMap((r) => (r.thread === thread ? (to(r) ?? []) : [r]));
-  if (method === "rename") {
-    const { thread, name } = params as FindCalls["rename"]["params"];
-    // (its own title only mallee knows)
-    return name === "" ? rows : on(thread, (r) => ({ ...r, ...(r.parent === undefined ? { title: name } : { name }) }));
+/** What mallee said yes to lies over its list for so long: it looks only every two seconds, and tells only what changed for it. */
+const LIES = 3000;
+
+export class Laid {
+  /** By thread and what of it: Undo takes the place of what it undoes. */
+  private readonly its = new Map<string, { to: (rows: Row[]) => Row[]; until: number }>();
+
+  /** Whether anything lies there now that didn't. */
+  lays<M extends Method>(method: M, params: Calls[M]["params"], now: number): boolean {
+    const lay = (thread: ThreadId, what: string, to: (rows: Row[]) => Row[]): true => {
+      this.its.set(`${what} ${thread}`, { to, until: now + LIES });
+      return true;
+    };
+    const change = (thread: ThreadId, to: (r: Row) => Row) => (rows: Row[]): Row[] => rows.map((r) => (r.thread === thread ? to(r) : r));
+    if (method === "rename") {
+      const { thread, name } = params as FindCalls["rename"]["params"];
+      // (its own title only mallee knows)
+      return lay(thread, "name", name === "" ? (rows) => rows : change(thread, (r) => ({ ...r, ...(r.parent === undefined ? { title: name } : { name }) })));
+    }
+    if (method === "thread_delete") {
+      const { thread } = params as FindCalls["thread_delete"]["params"];
+      return lay(thread, "deleted", (rows) => rows.filter((r) => r.thread !== thread));
+    }
+    if (method !== "mark") return false;
+    const mark = params as FindCalls["mark"]["params"];
+    const { thread } = mark;
+    if ("pinned" in mark) return lay(thread, "pinned", change(thread, ({ pinned: _, ...r }) => ({ ...r, ...(mark.pinned && { pinned: true as const }) })));
+    if ("muted" in mark) return lay(thread, "muted", change(thread, ({ muted: _, ...r }) => ({ ...r, ...(mark.muted && { muted: true as const }) })));
+    const [what, away] = "archived" in mark ? ["archived", mark.archived] : ["hidden", mark.hidden];
+    return lay(thread, what, away ? (rows) => without(rows, thread) : (rows) => rows);
   }
-  if (method === "thread_delete") return on((params as FindCalls["thread_delete"]["params"]).thread, () => undefined);
-  if (method !== "mark") return rows;
-  const { thread, ...its } = params as FindCalls["mark"]["params"];
-  return on(thread, (r) => {
-    // (one that asks stays in the list)
-    if (("archived" in its && its.archived) || ("hidden" in its && its.hidden)) return r.state === "asks" ? r : undefined;
-    const { pinned, muted, ...rest } = r;
-    const [pins, mutes] = ["pinned" in its ? its.pinned : pinned, "muted" in its ? its.muted : muted];
-    return { ...rest, ...(pins && { pinned: true as const }), ...(mutes && { muted: true as const }) };
-  });
+
+  over(rows: Row[], now: number): Row[] {
+    for (const [key, { until }] of this.its) if (until <= now) this.its.delete(key);
+    return [...this.its.values()].reduce((all, { to }) => to(all), rows);
+  }
+}
+
+/** Put away with all it started, but not while one of them asks: src/home.rs. */
+function without(rows: Row[], thread: ThreadId): Row[] {
+  const its = new Set([thread]);
+  for (let had = 0; had !== its.size;) {
+    had = its.size;
+    for (const r of rows) if (r.parent !== undefined && its.has(r.parent)) its.add(r.thread);
+  }
+  return rows.some((r) => its.has(r.thread) && r.state === "asks") ? rows : rows.filter((r) => !its.has(r.thread));
 }

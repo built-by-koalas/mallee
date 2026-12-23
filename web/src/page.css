@@ -49,6 +49,7 @@ h1:focus-visible, .lands > :focus-visible { outline: 0; }
 .row { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 12px; flex: 1; min-width: 0; cursor: pointer; }
 button.row { width: 100%; text-align: left; }
 .quiet { color: var(--t2); }
+.elsewhere { padding: 12px 12px 0; color: var(--t3); font-size: 12px; overflow-wrap: anywhere; }
 .folder, .folder:hover { cursor: default; background: none; }
 .row:hover { background: var(--hov); }
 .row[aria-current] { background: var(--sel); }
