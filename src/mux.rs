@@ -1963,15 +1963,15 @@ esac
             let _ = tmux::run(&["kill-server"]);
             for (agent, empty, written) in boxes {
                 assert_eq!(empty, Ok(()), "{agent}");
-                assert_eq!(written, Err(format!("Not switched: words may stand in {agent}'s own box. Finish or clear them there first.")));
+                assert_eq!(written.map_err(|e| e.to_string()), Err(format!("Not switched: words may stand in {agent}'s own box. Finish or clear them there first.")));
             }
             assert!(unread.is_err(), "a box that can't be read counts as full");
             for (name, look) in looks {
                 assert_eq!(look.is_ok(), matches!(name, "said" | "menu"), "at a limit, {name}: {look:?}");
             }
-            assert_eq!(sent, Err(format!("Not switched: {}", crate::acts::JUST)));
+            assert_eq!(sent.map_err(|e| e.to_string()), Err(format!("Not switched: {}", crate::acts::JUST)));
             assert_eq!(behind, Ok(()));
-            assert_eq!(in_front, Err(format!("Not switched: {}", tmux::OWN_SCREEN)));
+            assert_eq!(in_front.map_err(|e| e.to_string()), Err(format!("Not switched: {}", tmux::OWN_SCREEN)));
         });
     }
 
@@ -2197,8 +2197,8 @@ while True:
             let goes = (tagged(&new[0], "conv"), crate::acts::held(&new[0]), tagged(&new[0], "follower"));
             let project = (tagged(&new[0], "koala_project"), std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap(), tagged(&new[0], switching::MADE_FOR));
             // and so do messages that wait in the browser for just that one
-            let goes = |conv: &str, was: &str| switching::took_over((&new[0], u64::from(pid(&new[0]).unwrap())), (was, was_pid), conv);
-            let queued = [goes("ses_1", &old), goes("", &old), goes("ses_2", &old), goes("ses_1", &new[0]), switching::took_over((&new[0], 1), (&old, was_pid), "ses_1")];
+            let its = |conv: &str, was: &str| switching::took_over((&new[0], u64::from(pid(&new[0]).unwrap())), (was, was_pid), conv);
+            let queued = [its("ses_1", &old), its("", &old), its("ses_2", &old), its("ses_1", &new[0]), switching::took_over((&new[0], 1), (&old, was_pid), "ses_1")];
             // that terminal goes along, and never says that the agent ended
             let mut ended = false;
             for _ in 0..100 {
@@ -2289,19 +2289,19 @@ while True:
             tag(&half, "state", "done");
             let others = keep(&left, "c1", [&left, &old]).is_err() && alive(&half);
             // a terminal has the new one in hand as the old one is kept
-            let mut window = shows(&half);
-            (window.model, window.effort) = ("two".into(), "high".into());
-            window.queue.push("later".to_string().into());
-            window.watch(false);
+            let mut kept_by = shows(&half);
+            (kept_by.model, kept_by.effort) = ("two".into(), "high".into());
+            kept_by.queue.push("later".to_string().into());
+            kept_by.watch(false);
             keep(&left, "c1", [&left, &half]).unwrap();
             let mut ended = false;
             for _ in 0..100 {
-                if window.pane() == left { break; }
-                if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); window.take(msg); }
+                if kept_by.pane() == left { break; }
+                if let Ok(msg) = kept_by.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, crate::session::Msg::Ended(..)); kept_by.take(msg); }
             }
             // (nobody knows here what the old one runs on: not the new one's name)
-            let goes_back = (window.pane() == left, ended, window.model.clone() + &window.effort, window.queue.len());
-            window.target.lock().unwrap().pane.clear();
+            let goes_back = (kept_by.pane() == left, ended, kept_by.model.clone() + &kept_by.effort, kept_by.queue.len());
+            kept_by.target.lock().unwrap().pane.clear();
             let kept_old = (alive(&left), alive(&half), is(&left), switching::choice(&left).unwrap().is_none(), refuses(&left));
             // the new one, a helper whose lead and own helper go with it, left right before the old one was closed
             let (left, half) = cut(2);
@@ -2659,7 +2659,7 @@ while True:
                 if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, Msg::Ended(..)); window.take(msg); }
             }
             let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len(), window.live_from, window.note.clone());
-            let shown: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
+            let marks: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
             // another one has it in hand: said as it is, and the next message starts nobody
             tag(&new, "follower", &std::os::unix::process::parent_id().to_string());
             late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
@@ -2686,7 +2686,7 @@ while True:
             assert_eq!((before, after), (None, [Some(new), None]));
             assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, "claude took over from agy, in the browser · codex is no longer picked".into()), "and nothing of the new conversation is hidden as old");
             let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
-            assert_eq!(shown, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
+            assert_eq!(marks, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
             assert_eq!(late, (true, true, true));
         });
     }

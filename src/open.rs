@@ -810,7 +810,7 @@ impl Home {
                 }
                 return;
             }
-            News::Answered(told) => self.phone.out.push(told),
+            News::Answered(told) => self.phone.out.push(told.clone()),
             News::Reviewed(id, read) => {
                 self.phone.out.push(match read {
                     Ok(review) => json!({"id": id, "result": review}),
@@ -1774,7 +1774,7 @@ mod tests {
         home.threads = vec![at_rest("a", dir.path())];
         let looked = |ago, kept| std::cell::Cell::new(Some((Instant::now().checked_sub(Duration::from_secs(ago)).unwrap(), kept)));
         for (ago, kept, told) in [(11, true, true), (11, false, false), (1, true, false)] {
-            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], jobs: None, starting: None, review: looked(ago, kept) }));
+            s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: home.threads[0].clone(), helpers: vec![], jobs: None, starting: None, chosen: None, review: looked(ago, kept) }));
             s.dirty = false;
             home.refresh(&mut s);
             assert_eq!(s.dirty, told, "{ago} {kept}");
