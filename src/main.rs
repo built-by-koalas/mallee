@@ -57,7 +57,7 @@ enter sends, and steers it while it works · alt enter waits for its turn to end
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
 ⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
 esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
-⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P the / menu · F2 the next model you used · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
+⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P agent and model · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
 ⌃C clears, stops, or twice quits · PgUp/PgDn scroll";
 
@@ -164,8 +164,8 @@ pub enum Hit {
     Model(usize),
     Effort(usize),
     Search,
-    /// the picker's recent row: the nth model used
-    Recent(usize),
+    /// a row of the switch panel under its choices, or the choices taken
+    RibbonRow(Row),
     /// an answer to what the agent asks
     Answer(u64),
     QuestionBody,
@@ -213,6 +213,11 @@ pub enum Overlay {
     Split(bool),
 }
 
+/// A row of the switch panel: a choice, or what can be done with the conversation, by its name. Those come and go while the
+/// panel is open, and a key or a click means the one that was seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row { Agent, Model, Effort, Does(&'static str) }
+
 /// The agent's terminal in a tmux pane beside mallee; its own screen where there is no tmux.
 const SPLIT_TERMINAL: &str = "Agent terminal in a split";
 /// ⌃K's commands: what each is called, and its keys as keys.toml writes them (or the command that does it).
@@ -221,9 +226,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("koala · runs your agents everywhere", ""),
     ("Show the plan", ""),
     ("Read the thread", "ctrl-g"),
-    ("Switch agent and model", "tab"),
+    ("Switch agent and model", "ctrl-p"),
     ("Mode", "shift-tab"),
-    ("Next model", "f2"),
     ("Review changes", "ctrl-r"),
     ("Stack", "/stack"),
     ("Projects and worktrees", "/projects"),
@@ -907,6 +911,9 @@ struct App {
     links: Option<Vec<(String, view::Link)>>,
     /// the ribbon's agent and model in hand
     ribbon: (usize, usize),
+    ribbon_row: Row,
+    /// an effort picked there that is no part of the model's name
+    ribbon_effort: Option<String>,
     mode_pick: usize,
     question: Question,
     /// the recap opened under the title line
@@ -1163,6 +1170,8 @@ impl App {
             popup_choices: Vec::new(),
             links: None,
             ribbon: (0, 0),
+            ribbon_row: Row::Model,
+            ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
             came: None,
@@ -1536,14 +1545,112 @@ impl App {
         self.ribbon.1 = es.iter().find(|(e, _)| *e == effort).unwrap_or(&es[0]).1;
     }
 
-    /// ←→ in the picker: the next effort of the family in hand; false where it has only one.
-    fn ribbon_effort(&mut self, right: bool) -> bool {
+    /// The efforts of the model in hand, and where each stands in the list if it is part of the model's name (agy's), else
+    /// as the agent takes them beside any model.
+    fn ribbon_efforts(&self) -> Vec<(String, Option<usize>)> {
         let (fams, held) = self.ribbon_families();
-        let Some((_, es)) = fams.get(held).filter(|(_, es)| es.len() > 1) else { return false };
-        let at = es.iter().position(|(_, i)| *i == self.ribbon.1).unwrap_or(0);
-        let to = if right { (at + 1).min(es.len() - 1) } else { at.saturating_sub(1) };
-        self.ribbon.1 = es[to].1;
-        true
+        if let Some((_, es)) = fams.get(held).filter(|(_, es)| es.iter().any(|(e, _)| !e.is_empty())) {
+            return es.iter().map(|(e, i)| (if e.is_empty() { "auto".into() } else { e.clone() }, Some(*i))).collect();
+        }
+        let agent = self.ribbon_agents().get(self.ribbon.0).cloned().unwrap_or_default();
+        // (agy's go by the name alone)
+        if agent == "agy" { return vec![]; }
+        self.session.agents.iter().find(|a| a.name == agent).map(|a| a.efforts.iter().map(|e| (e.clone(), None)).collect()).unwrap_or_default()
+    }
+
+    /// Which of `ribbon_efforts` is in hand: the one picked, else the one that runs with this model.
+    fn ribbon_effort_at(&self) -> Option<usize> {
+        let runs = self.ribbon_agents().get(self.ribbon.0) == Some(&self.session.agent) && self.ribbon_stays();
+        let named = self.ribbon_effort.as_ref().or(Some(&self.session.effort).filter(|_| runs));
+        self.ribbon_efforts().iter().position(|(e, i)| i.map_or(named == Some(e), |i| i == self.ribbon.1))
+    }
+
+    fn take_effort(&mut self, at: usize) {
+        match self.ribbon_efforts().get(at).cloned() {
+            Some((_, Some(model))) => self.ribbon.1 = model,
+            Some((effort, None)) => self.ribbon_effort = Some(effort),
+            None => {}
+        }
+    }
+
+    /// The model in hand is the one the thread's agent is on, or is going to; "" names none.
+    fn ribbon_stays(&self) -> bool {
+        let models = self.session.models_of(&self.session.agent);
+        models.get(self.ribbon.1).is_none_or(|m| m.is_empty()) || view::current_model(&models, self.session.model_to_be()) == Some(self.ribbon.1)
+    }
+
+    /// The rows under the choice: what can be done with this conversation, its key, and why not now.
+    fn ribbon_does(&self) -> Vec<(&'static str, &'static str, Option<String>)> {
+        let s = &self.session;
+        if s.home() { return vec![]; }
+        let (works, now) = (s.working(), &s.agent);
+        // (a command is a message: it would go with the one on its way, or be the one another agent takes over with)
+        let not_now = if s.state.asks.is_some() { Some("answer the question first".to_string()) }
+            else if s.hand_next.is_some() { Some(format!("{now} starts with your next message")) }
+            else if s.sending() { Some("after your message".into()) }
+            else { None };
+        let mut rows = if works { vec![("Stop", "esc", None)] } else { vec![] };
+        if slash::builtins(now).iter().any(|(n, _)| *n == "compact") { rows.push(("Compact", "", not_now.clone().or(works.then(|| format!("when {now} is done"))))); }
+        rows.push(("New conversation", "", not_now.or(works.then(|| format!("stop {now} first")))));
+        rows.push(("Fork to a helper", "ctrl-f", None));
+        rows.push(("Review changes", "ctrl-r", None));
+        rows.push(("Commands and skills", "/", None));
+        rows
+    }
+
+    /// ↑↓: the row before or after; one with nothing to choose is passed by.
+    fn ribbon_step(&mut self, down: bool) {
+        let mut rows = vec![Row::Agent, Row::Model];
+        if !self.ribbon_efforts().is_empty() { rows.push(Row::Effort); }
+        rows.extend(self.ribbon_does().into_iter().map(|(what, ..)| Row::Does(what)));
+        let at = rows.iter().position(|r| *r == self.ribbon_row).unwrap_or(1);
+        self.ribbon_row = rows[if down { (at + 1).min(rows.len() - 1) } else { at.saturating_sub(1) }];
+    }
+
+    /// ←→: the choice before or after in the row in hand.
+    fn ribbon_turn(&mut self, right: bool) {
+        match self.ribbon_row {
+            Row::Agent => {
+                let n = self.ribbon_agents().len().max(1);
+                self.ribbon_agent((self.ribbon.0 + if right { 1 } else { n - 1 }) % n);
+            }
+            Row::Model => self.ribbon_family(right),
+            Row::Effort => {
+                let last = self.ribbon_efforts().len().saturating_sub(1);
+                self.take_effort(match self.ribbon_effort_at() {
+                    Some(at) => if right { (at + 1).min(last) } else { at.saturating_sub(1) },
+                    None => if right { 0 } else { last },
+                });
+            }
+            Row::Does(_) => {}
+        }
+    }
+
+    /// An agent in hand: on what runs now if it is the thread's own, else on its own default.
+    fn ribbon_agent(&mut self, i: usize) {
+        let own = self.ribbon_agents().get(i) == Some(&self.session.agent);
+        let model = if own { view::current_model(&self.session.models_of(&self.session.agent), self.session.model_to_be()).unwrap_or(0) } else { 0 };
+        (self.ribbon, self.ribbon_effort) = ((i, model), None);
+    }
+
+    /// A row under the choice, done once the panel is away. What is written stays in the box.
+    fn ribbon_do(&mut self, what: &str) {
+        let command = match what {
+            "Stop" => return self.session.interrupt(),
+            "Fork to a helper" => return self.session.fork_thread(),
+            "Review changes" => {
+                let r = self.unpark(false);
+                return self.show_review(r, true);
+            }
+            "Commands and skills" => return self.native_menu("/".into()),
+            "Compact" => "/compact",
+            _ => slash::clear_word(&self.session.agent),
+        };
+        let draft = std::mem::take(&mut self.input);
+        self.input.set(command);
+        self.submit();
+        self.input = draft;
+        self.edited();
     }
 
     /// What is typed in the picker, found across every agent's models: (agent, model), the
@@ -1553,11 +1660,44 @@ impl App {
         found_models(&self.input.text, &agents, &self.session.recent)
     }
 
-    /// The picker on an agent and one of its models, the search let go of.
+    /// The agent and model in hand by name.
+    fn ribbon_picked(&self) -> Option<(String, String)> {
+        if !self.input.text.is_empty() {
+            let (ai, model) = self.ribbon_found().get(self.ribbon.1).cloned()?;
+            return Some((self.ribbon_agents().get(ai)?.clone(), model));
+        }
+        let agent = self.ribbon_agents().get(self.ribbon.0)?.clone();
+        let model = self.session.models_of(&agent).get(self.ribbon.1)?.clone();
+        Some((agent, model))
+    }
+
+    /// The same in hand in a new list. Gone from it, what runs now is, and Enter changes nothing. What was drawn before
+    /// takes no click any more.
+    fn ribbon_again(&mut self, picked: Option<(String, String)>) {
+        self.hits.borrow_mut().clear();
+        // (nothing had matched what is typed: now something may)
+        if picked.is_none() && !self.input.text.is_empty() { return self.ribbon.1 = 0; }
+        let agents = self.ribbon_agents();
+        let place = picked.and_then(|(agent, model)| {
+            let ai = agents.iter().position(|a| *a == agent)?;
+            if !self.input.text.is_empty() { return self.ribbon_found().iter().position(|(a, m)| *a == ai && *m == model).map(|k| (self.ribbon.0, k)); }
+            self.session.models_of(&agent).iter().position(|m| *m == model).map(|k| (ai, k))
+        });
+        match place {
+            Some(place) => self.ribbon = place,
+            None => {
+                self.input.clear();
+                self.ribbon_row = Row::Model;
+                self.ribbon_agent(agents.iter().position(|a| *a == self.session.agent).unwrap_or(0));
+            }
+        }
+    }
+
+    /// The picker on an agent and one of its models.
     fn ribbon_to(&mut self, agent: &str, model: &str) {
-        self.input.clear();
         let ai = self.ribbon_agents().iter().position(|a| a == agent).unwrap_or(0);
         self.ribbon = (ai, self.session.models_of(agent).iter().position(|m| m == model).unwrap_or(0));
+        self.ribbon_effort = None;
     }
 
     /// The dashboard's lines: every worktree mallee knows of this repository, on every machine, what
@@ -2241,7 +2381,7 @@ impl App {
         let agents = self.ribbon_agents();
         let ai = agents.iter().position(|a| *a == self.session.agent).unwrap_or(0);
         let mi = view::current_model(&self.session.models_of(&agents[ai]), &self.session.model).unwrap_or(0);
-        self.ribbon = (ai, mi);
+        (self.ribbon, self.ribbon_row, self.ribbon_effort) = ((ai, mi), Row::Model, None);
         self.open_filter(Overlay::Ribbon);
     }
 
@@ -2280,7 +2420,52 @@ impl App {
     fn dock_to(&mut self, i: usize) {
         let Some(agent) = self.ribbon_agents().get(i).cloned() else { return };
         self.ribbon = (i, self.session.models_of(&agent).iter().position(|m| *m == self.session.model).unwrap_or(0));
+        self.ribbon_effort = None;
         self.take_ribbon();
+    }
+
+    /// What Enter does with the agent and model in hand on the ribbon, or why it does nothing. None where nothing would
+    /// change, or no conversation goes on: there it is only what the first message starts.
+    // ponytail: at work it is refused; once a switch can wait (switch-state) the line says that it will
+    fn switch_line(&self) -> Option<Result<String, String>> {
+        let s = &self.session;
+        let (ai, model) = if self.input.text.is_empty() { (self.ribbon.0, None) } else { self.ribbon_found().get(self.ribbon.1).cloned().map(|(a, m)| (a, Some(m)))? };
+        let agent = self.ribbon_agents().get(ai).cloned()?;
+        let model = model.or_else(|| s.models_of(&agent).get(self.ribbon.1).cloned()).unwrap_or_default();
+        let (now, other) = (&s.agent, agent != s.agent);
+        let models = s.models_of(now);
+        let same = model.is_empty() || view::current_model(&models, s.model_to_be()).is_some_and(|i| models[i] == model);
+        let effort = self.ribbon_effort.as_ref().filter(|e| self.input.text.is_empty() && (other || !same || **e != s.effort));
+        if s.home() && !(s.disconnected() && other) || !other && same && effort.is_none() { return None; }
+        let named = [if same { s.model_to_be() } else { &model }].into_iter().chain(effort.map(|e| e.as_str())).collect::<Vec<_>>().join(" · ");
+        // another one was picked already and starts with the next message: until then there is a way back, and nothing else to stop it
+        if let Some(h) = &s.hand_next {
+            if h.from == agent { return Some(Ok(format!("Back to {agent} as it was. Nothing has gone to {now}."))); }
+            if !other { return Some(if named.is_empty() { Err("Choose a model with that effort.".into()) } else { Ok(format!("{now} starts on {named} with this message.")) }); }
+        }
+        let restarts = !other && mallee::agents::typed_switch(now, "", "").is_none();
+        // (what `hand` and `try_switch` refuse is refused here, before Enter)
+        if (other || restarts) && !s.home() {
+            if self.thread_pane().is_some_and(|p| !p.machine.is_empty()) { return Some(Err(format!("{} runs on another machine and can't be switched from here.", s.runs()))); }
+            if s.target().terminal.is_some() { return Some(Err(format!("{} was started in your own terminal, which would close with it.", s.runs()))); }
+        }
+        if s.state.asks.is_some() && !(other && s.asks_of_limit()) { return Some(Err("Answer the question first.".into())); }
+        if s.working() { return Some(Err(if other { format!("Stop {} first.", s.runs()) } else { format!("{now} is at work. Switch its model when it is done.") })); }
+        if s.sending() { return Some(Err(format!("{now} is about to get your message. Switch after that."))); }
+        if !other && same && s.model_to_be().is_empty() { return Some(Err("Choose a model with that effort.".into())); }
+        if restarts && s.conv.is_none() { return Some(Err(format!("Say something first: {now} takes a model as it starts."))); }
+        let stay = format!("Thoughts and tool output stay with {}.", s.runs());
+        Some(Ok(if other && agent == "pi" {
+            // (all of it in the first sentence, which stands in a narrow window too)
+            if s.pi_was_said() { format!("pi takes over with this message, and never asks first. {stay}") }
+            else { format!("pi never asks first, and may want a second Enter; then it takes over with this message. {stay}") }
+        } else if other {
+            format!("{agent} takes over with this message. {stay}")
+        } else if restarts {
+            format!("Starts {now} again on this conversation, with {named}.")
+        } else {
+            format!("{now} goes on with {named} from your next message.")
+        }))
     }
 
     fn take_ribbon(&mut self) {
@@ -2288,20 +2473,26 @@ impl App {
         let agents = self.ribbon_agents();
         let Some(agent) = agents.get(self.ribbon.0).cloned() else { return };
         let model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
+        let effort = self.ribbon_effort.take();
         // (one that ended here still has its conversation: another agent takes that over)
         if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
             self.session.skills = slash::skills(&agent, &self.session.root);
             self.session.agent = agent;
             self.session.model = model.unwrap_or_default();
+            if let Some(effort) = effort { self.session.effort = effort; }
             remember(&self.session.agent, &self.session.model);
             let (a, m) = (self.session.agent.clone(), self.session.model.clone());
             self.session.used(&a, &m);
         } else if agent == self.session.agent {
-            if let Some(m) = model.filter(|m| m != self.session.model_to_be()) {
-                self.session.switch_model(&m, None);
+            let stays = self.ribbon_stays();
+            let effort = effort.filter(|e| !stays || *e != self.session.effort);
+            match model.filter(|_| !stays) {
+                Some(m) => self.session.switch_model(&m, effort.as_deref()),
+                None if effort.is_some() => self.session.switch_model(&self.session.model_to_be().to_string(), effort.as_deref()),
+                None => {}
             }
         } else {
-            self.session.hand(&agent, model.as_deref(), None);
+            self.session.hand(&agent, model.as_deref(), effort.as_deref());
         }
     }
 
@@ -2585,7 +2776,10 @@ impl App {
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             // (refused after its question had gone: there is nothing left to finish)
             let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
+            // (the list of agents comes anew while the panel is open: its choice is kept by name, not by its place)
+            let picked = (self.overlay == Overlay::Ribbon && matches!(msg, Msg::Agents(_))).then(|| self.ribbon_picked());
             let msg = self.session.take(msg);
+            if let Some(picked) = picked { self.ribbon_again(picked); }
             if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
@@ -2832,7 +3026,7 @@ impl App {
         if self.queue_waits_for_you() && !self.unqueue(0) { return; }
         // a command is what was typed starting with /, not a message an image's path begins once sent
         let command = self.input.text.trim_start().starts_with('/');
-        if !command && self.session.state.asks.is_some() {
+        if !command && self.session.state.asks.is_some() && !self.session.leaves_limit() {
             // said where the note's place is the question's keys
             return self.question.error = Some("Answer the question before sending another message".into());
         }
@@ -3125,6 +3319,9 @@ impl App {
         else { &self.session.agent }
     }
 
+    /// Who works or asks in this thread now, by name (`Session::runs`).
+    fn running_name(&self) -> &str { if self.current_sub().is_none() && !self.is_koala() { self.session.runs() } else { self.agent_name() } }
+
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
@@ -3346,7 +3543,7 @@ impl App {
     /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
     pub(crate) fn there(&self) -> Option<Option<u64>> {
         let a = self.session.state.asks.as_ref()?;
-        asks::unread(&self.session.agent, a).then(|| asks::no(&self.session.agent, a).filter(|_| a.prompt.is_some()))
+        asks::unread(self.session.runs(), a).then(|| asks::no(self.session.runs(), a).filter(|_| a.prompt.is_some()))
     }
 
     /// At each step of the loop, and before each key. A choice made before it stood still is made anew; words of yours stay.
@@ -3401,7 +3598,7 @@ impl App {
         let (now, mark) = (self.session.state.asks.as_ref(), &self.session.state.moved_on);
         // the same one, drawn anew under another id: it is not gone. (An agy's id is its call's: another is another question,
         // and there the hold on the pane lets a second answer go)
-        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.agent != "agy" || was.prompt == now.prompt));
+        let anew = was.zip(now).is_some_and(|(was, now)| asks::same_content(was, now) && (self.session.runs() != "agy" || was.prompt == now.prompt));
         if anew { return; }
         if let Some(was) = was && asks::by_another(mark) && *mark != self.marks.1 && (*mark != self.marks.0 || asks::marks(mark, was)) {
             self.closed = Some(Instant::now());
@@ -3483,7 +3680,7 @@ impl App {
             if self.question.on_plan && self.plan_pick().is_none() {
                 return self.question.error = Some("The plan changed. Pick its line again".into());
             }
-            if self.question.on_plan && mallee::plan::approval(&self.session.agent, a) {
+            if self.question.on_plan && mallee::plan::approval(self.session.runs(), a) {
                 let text = words.text.clone();
                 if let Some(reply) = self.plan_commented(&text) {
                     let sent = self.session.reply_plan(reply);
@@ -3668,7 +3865,7 @@ impl App {
             self.session.note = BEHIND.into();
             return false;
         }
-        if self.session.state.asks.is_some() {
+        if self.session.state.asks.is_some() && !self.session.leaves_limit() {
             self.session.note = "Answer the question before sending another message".into();
             return false;
         }
@@ -5873,7 +6070,6 @@ impl App {
                 "Read the thread" => self.session.note = "nothing to read yet".into(),
                 "Switch agent and model" => self.open_ribbon(),
                 "Mode" => self.open_modes(),
-                "Next model" => self.session.next_model(),
                 "Review changes" => {
                     let r = self.unpark(false);
                     self.show_review(r, true);
@@ -6007,6 +6203,7 @@ impl App {
                 }
             }
             (Overlay::Palette, KeyCode::Char('k')) if key.modifiers.contains(KeyModifiers::CONTROL) => self.close_filter(),
+            (Overlay::Ribbon, KeyCode::Char('p')) if key.modifiers.contains(KeyModifiers::CONTROL) => self.close_filter(),
             (Overlay::Palette | Overlay::Ribbon, k @ (KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End)) if !self.input.text.is_empty() => self.input.field_key(k),
             (Overlay::Palette | Overlay::Ribbon, k @ (KeyCode::Backspace | KeyCode::Delete | KeyCode::Char(_))) => {
                 match k {
@@ -6174,7 +6371,6 @@ impl App {
                 self.input.insert(&c.to_string());
                 self.filter_changed();
             }
-            // ←→ its family's efforts; tab, or ←→ on a family of one, the agents
             // searching: ↑↓ through what was found across the agents; no tabs or efforts until it is let go
             (Overlay::Ribbon, KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab) if !self.input.text.is_empty() => {
                 let n = self.ribbon_found().len();
@@ -6184,15 +6380,8 @@ impl App {
                     _ => self.ribbon.1,
                 };
             }
-            (Overlay::Ribbon, KeyCode::Right | KeyCode::Left) if self.ribbon_effort(key.code == KeyCode::Right) => {}
-            (Overlay::Ribbon, KeyCode::Tab | KeyCode::Right) => {
-                let n = self.ribbon_agents().len().max(1);
-                self.ribbon = ((self.ribbon.0 + 1) % n, 0);
-            }
-            (Overlay::Ribbon, KeyCode::BackTab | KeyCode::Left) => {
-                let n = self.ribbon_agents().len().max(1);
-                self.ribbon = ((self.ribbon.0 + n - 1) % n, 0);
-            }
+            (Overlay::Ribbon, k @ (KeyCode::Right | KeyCode::Left)) => self.ribbon_turn(k == KeyCode::Right),
+            (Overlay::Ribbon, k @ (KeyCode::Tab | KeyCode::BackTab)) => self.ribbon_step(k == KeyCode::Tab),
             (Overlay::Subs, KeyCode::Up | KeyCode::Char('k')) => self.sub_pick = self.sub_pick.saturating_sub(1),
             (Overlay::Subs, KeyCode::Down | KeyCode::Char('j')) => self.sub_pick = (self.sub_pick + 1).min(self.session.sub_rows().len().saturating_sub(1)),
             // an agent: into its chat; a subagent of the one shown: its thread, in place
@@ -6254,20 +6443,37 @@ impl App {
                     self.session.take_mode(m);
                 }
             }
-            (Overlay::Ribbon, KeyCode::Up | KeyCode::Down) => self.ribbon_family(key.code == KeyCode::Down),
-            (Overlay::Ribbon, KeyCode::Enter) => {
-                // searching: the agent and model found in hand, for taking it after the picker shuts
-                if !self.input.text.is_empty() {
-                    let Some((ai, m)) = self.ribbon_found().get(self.ribbon.1).cloned() else { return };
-                    let agent = self.ribbon_agents()[ai].clone();
-                    self.ribbon_to(&agent, &m);
+            (Overlay::Ribbon, KeyCode::Up | KeyCode::Down) => self.ribbon_step(key.code == KeyCode::Down),
+            (Overlay::Ribbon, KeyCode::Enter) if self.input.text.is_empty() && matches!(self.ribbon_row, Row::Does(_)) => {
+                let Row::Does(what) = self.ribbon_row else { return };
+                match self.ribbon_does().into_iter().find(|(name, ..)| *name == what) {
+                    Some((_, _, None)) => {
+                        self.close_filter();
+                        self.ribbon_do(what);
+                    }
+                    Some(_) => {}
+                    // the turn ended this moment, and Stop with it: never what stands in its place now
+                    None => self.ribbon_row = Row::Model,
                 }
+            }
+            (Overlay::Ribbon, KeyCode::Enter) => {
+                // (the line under the models says why)
+                if matches!(self.switch_line(), Some(Err(_))) { return; }
+                // (by name: the list can come anew before it is taken)
+                let Some((agent, model)) = self.ribbon_picked() else { return };
+                let effort = self.ribbon_effort.take().filter(|_| self.input.text.is_empty());
                 if !self.session.home() {
-                    let to = self.ribbon_agents().get(self.ribbon.0).cloned().unwrap_or_default();
-                    self.session.note = if to == self.session.agent { format!("switching {to}'s model…") } else { format!("handing over to {to}…") };
+                    self.session.note = if agent == self.session.agent { format!("switching {agent}'s model…") } else { format!("handing over to {agent}…") };
                 }
                 self.close_filter();
-                self.later = Some(Box::new(|app: &mut App| app.take_ribbon()));
+                self.later = Some(Box::new(move |app: &mut App| {
+                    if !app.ribbon_agents().contains(&agent) || !app.session.models_of(&agent).contains(&model) {
+                        return app.session.note = format!("{} isn't offered any more. Nothing was changed.", if model.is_empty() { &agent } else { &model });
+                    }
+                    app.ribbon_to(&agent, &model);
+                    app.ribbon_effort = effort;
+                    app.take_ribbon();
+                }));
             }
             _ => {}
         }
@@ -6584,7 +6790,7 @@ impl App {
             Some(Hit::PlanLine(i)) => {
                 let line = self.plan_lines.borrow().get(i).cloned();
                 self.plan_line = if self.plan_pick() == line.as_deref() { None } else { self.session.plan().map(|p| p.key()).zip(line) };
-                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(&self.session.agent, a)) {
+                if self.session.state.asks.as_ref().is_some_and(|a| mallee::plan::approval(self.session.runs(), a)) {
                     if self.plan_line.is_some() { self.question.type_words(""); } else { self.question.back(); }
                     self.question.on_plan = self.plan_line.is_some();
                 }
@@ -6695,19 +6901,24 @@ impl App {
             Some(Hit::Agent(i)) if self.input.text.is_empty() && self.ribbon.0 == i => self.overlay_key(enter),
             Some(Hit::Agent(i)) => {
                 self.input.clear();
-                self.ribbon = (i, 0);
+                self.ribbon_row = Row::Agent;
+                self.ribbon_agent(i);
             }
-            Some(Hit::Effort(i)) => self.ribbon.1 = i,
+            Some(Hit::Effort(i)) => {
+                self.ribbon_row = Row::Effort;
+                self.take_effort(i);
+            }
+            Some(Hit::RibbonRow(k)) => {
+                self.ribbon_row = k;
+                self.overlay_key(enter);
+            }
+            // (one that is in hand, or found by typing: taken)
+            Some(Hit::Model(k)) if self.input.text.is_empty() && self.ribbon.1 != k => (self.ribbon_row, self.ribbon.1) = (Row::Model, k),
             Some(Hit::Search) => if let Some((rect, _)) = target {
                 self.input.field_click(rect.width, m.column - rect.x, true);
             }
             Some(Hit::Model(k)) => {
                 self.ribbon.1 = k;
-                self.overlay_key(enter);
-            }
-            Some(Hit::Recent(k)) => {
-                let Some((a, m)) = self.session.recent_models().get(k).cloned() else { return };
-                self.ribbon_to(&a, &m);
                 self.overlay_key(enter);
             }
             Some(Hit::Answer(n)) if self.there().is_some() => {
@@ -7227,15 +7438,7 @@ impl App {
                 self.edited();
             }
             KeyCode::Enter if self.canvas_on() && menu.is_empty() && !alt => self.submit(),
-            KeyCode::Char('p') if ctrl => {
-                if self.input.text.is_empty() && self.input.images.is_empty() {
-                    self.input.set("/");
-                    self.edited();
-                } else {
-                    self.session.note = "Send or clear your message first".into();
-                }
-            }
-            KeyCode::F(2) => self.session.next_model(),
+            KeyCode::Char('p') if ctrl => self.open_ribbon(),
             KeyCode::Char('\\' | '4') if ctrl => self.offered_screen(),
             KeyCode::Char('o') if ctrl => { self.unfold_tools = !self.unfold_tools; self.session.dirty = true; }
             KeyCode::Char('t') if ctrl => { self.unfold_thought = !self.unfold_thought; self.session.dirty = true; }
@@ -9234,38 +9437,147 @@ mod tests {
         assert!(fuzzy("gaf", "gpt-6-astra-fast").unwrap() < fuzzy("gaf", "gpt-6-astra-healthcare-flex").unwrap());
     }
 
+    /// An effort can be picked alone where the agent takes one beside its model; agy's is part of the name.
     #[test]
-    fn ctrl_p_refuses_while_the_box_has_a_message() {
-        crate::plan_comments::alone("tests::ctrl_p_refuses_while_the_box_has_a_message", || {
+    fn an_effort_is_picked_beside_the_model() {
+        crate::plan_comments::alone("tests::an_effort_is_picked_beside_the_model", || {
+            use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+            let (mut app, tx) = crate::plan_comments::app();
+            let agent = |name: &str, models: &[&str], efforts: &[&str]| mallee::agents::AgentInfo {
+                name: name.into(), installed: true, model: String::new(), efforts: efforts.iter().map(|e| e.to_string()).collect(),
+                models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string() }).collect(),
+            };
+            app.session.agents = vec![agent("codex", &["sol", "luna"], &["low", "high"]), agent("agy", &["neon-low", "neon-high", "carbon"], &["low", "high"])];
+            (app.session.model, app.session.effort) = ("sol".into(), "low".into());
+            app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+            assert_eq!((app.ribbon, app.ribbon_effort_at(), app.switch_line()), ((0, 1), Some(0), None));
+            for key in [KeyCode::Down, KeyCode::Right] { app.key(key.into()); }
+            assert_eq!(app.switch_line(), Some(Ok("codex goes on with sol · high from your next message.".into())));
+            // let go of: the next choice is without it
+            app.key(KeyCode::Esc.into());
+            app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+            app.key(KeyCode::Right.into());
+            assert_eq!(app.switch_line(), Some(Ok("codex goes on with luna from your next message.".into())));
+            // the list comes anew with others before them: the same one is in hand, and one that is gone is not replaced
+            let was = app.session.agents.clone();
+            let mut now = vec![agent("claude", &["opus"], &[]), agent("codex", &["astra", "sol", "luna"], &["low", "high"])];
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(now.clone()));
+            assert_eq!((app.ribbon, app.switch_line()), ((1, 3), Some(Ok("codex goes on with luna from your next message.".into()))));
+            now[1].models.pop();
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(now));
+            assert_eq!((app.ribbon, app.switch_line()), ((1, 2), None));
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(was.clone()));
+            assert_eq!(app.ribbon, (0, 1));
+            // typed before the list has it: the words stay, and it is found as it comes
+            app.input.set("plum");
+            app.filter_changed();
+            assert_eq!(app.ribbon_picked(), None);
+            let plum = vec![agent("claude", &["opus"], &[]), agent("codex", &["sol", "plum"], &["low", "high"])];
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(plum));
+            assert_eq!((app.input.text.as_str(), app.ribbon_picked()), ("plum", Some(("codex".into(), "plum".into()))));
+            // gone while it is in hand: Enter is not for the row that was in hand before the words
+            app.ribbon_row = super::Row::Does("Compact");
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(was.clone()));
+            assert_eq!((app.input.text.as_str(), app.ribbon, app.ribbon_row), ("", (0, 1), super::Row::Model));
+            // the list comes between Enter and the switch: the one chosen is taken, or none, and what is written stays
+            app.close_filter();
+            for (list, model, effort) in [(vec![agent("codex", &["astra", "sol", "luna"], &["low", "high"])], "luna", Some("high")), (vec![agent("codex", &["astra", "sol"], &["low", "high"])], "sol", None)] {
+                app.session.agents = was.clone();
+                app.session.conv = None;
+                (app.session.agent, app.session.model, app.session.effort) = ("codex".into(), "sol".into(), "low".into());
+                app.session.target.lock().unwrap().pane.clear();
+                app.input.set("add mul");
+                app.open_ribbon();
+                for key in [KeyCode::Right, KeyCode::Down, KeyCode::Right, KeyCode::Right] { app.key(key.into()); }
+                assert_eq!(app.ribbon_picked(), Some(("codex".into(), "luna".into())));
+                app.key(KeyCode::Enter.into());
+                let later = app.later.take().unwrap();
+                crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(list));
+                later(&mut app);
+                assert_eq!((app.session.model.as_str(), app.session.effort.as_str()), (model, effort.unwrap_or("low")), "{}", app.session.note);
+                assert_eq!(app.input.text, "add mul");
+            }
+            app.input.clear();
+            app.session.agents = was;
+            app.session.target.lock().unwrap().pane = "no such pane".into();
+            app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+            // agy: the effort chooses the name, and a model without one has no such row
+            for key in [KeyCode::Up, KeyCode::Right, KeyCode::Down, KeyCode::Right] { app.key(key.into()); }
+            assert_eq!((app.ribbon, app.ribbon_efforts().len()), ((1, 1), 2));
+            for key in [KeyCode::Down, KeyCode::Right] { app.key(key.into()); }
+            assert_eq!((app.ribbon, app.ribbon_effort.is_none()), ((1, 2), true));
+            for key in [KeyCode::Up, KeyCode::Right, KeyCode::Down] { app.key(key.into()); }
+            assert_eq!(app.ribbon, (1, 3));
+            assert!(matches!(app.ribbon_row, super::Row::Does(_)), "past the row that isn't there");
+        });
+    }
+
+    #[test]
+    fn ctrl_p_opens_the_switch_over_a_message_and_says_what_enter_does() {
+        crate::plan_comments::alone("tests::ctrl_p_opens_the_switch_over_a_message_and_says_what_enter_does", || {
             use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
             let (mut app, _tx) = crate::plan_comments::app();
             let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
-
-            // words in the box: nothing opened, nothing touched, note explains why
-            app.input.set("keep this message");
+            // the words are there again, however it is left
+            for leave in [ctrl_p, KeyCode::Esc.into()] {
+                app.input.set("keep this message");
+                app.key(ctrl_p);
+                assert!(app.overlay == super::Overlay::Ribbon && app.input.text.is_empty());
+                app.key(leave);
+                assert!(app.overlay == super::Overlay::None);
+                assert_eq!(app.input.text, "keep this message");
+            }
+            // on what runs now there is nothing to say
+            app.session.target.lock().unwrap().pane = "no such pane".into();
             app.key(ctrl_p);
+            assert_eq!(app.switch_line(), None);
+            app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+            assert_eq!(app.switch_line(), Some(Ok("claude takes over with this message. Thoughts and tool output stay with codex.".into())));
+            app.ribbon.0 = app.ribbon_agents().iter().position(|a| a == "pi").unwrap();
+            assert!(app.switch_line().is_some_and(|l| l.is_ok_and(|l| l.starts_with("pi never asks first, and may want a second Enter;"))));
+            app.ribbon.0 = app.ribbon_agents().iter().position(|a| a == "claude").unwrap();
+            // at work Enter does nothing, and the line says why
+            app.session.busy = true;
+            app.key(KeyCode::Enter.into());
+            assert!(app.overlay == super::Overlay::Ribbon && app.later.is_none() && app.session.agent == "codex");
+            assert_eq!(app.switch_line(), Some(Err("Stop codex first.".into())));
+            // rows under it are walked with ↑↓, and one that can't be done now does nothing either
+            let stop = super::Row::Does("Stop");
+            for _ in 0..3 { if app.ribbon_row != stop { app.key(KeyCode::Down.into()); } }
+            assert_eq!(app.ribbon_row, stop);
+            app.ribbon_row = super::Row::Does("New conversation");
+            app.key(KeyCode::Enter.into());
+            assert!(app.overlay == super::Overlay::Ribbon);
+            // the turn ends as Stop is pressed: not what stands in its place now
+            app.ribbon_row = stop;
+            app.session.busy = false;
+            app.key(KeyCode::Enter.into());
+            assert!(app.overlay == super::Overlay::Ribbon && app.session.pending.is_none() && !app.session.sending());
+            assert_eq!(app.ribbon_row, super::Row::Model);
+            app.key(KeyCode::Enter.into());
+            assert!(app.later.take().is_some());
             assert_eq!(app.input.text, "keep this message");
-            assert!(app.picker_draft.is_none());
-            assert!(app.menu().is_empty());
-            assert_eq!(app.session.note, "Send or clear your message first");
-
-            // an image alone also counts as a message in the box
-            app.session.note.clear();
-            app.input.clear();
-            app.input.images.push("/tmp/a.png".into());
+            // what is refused after Enter is said before it
             app.key(ctrl_p);
-            assert!(app.input.text.is_empty());
-            assert_eq!(app.input.images, vec!["/tmp/a.png"]);
-            assert!(app.picker_draft.is_none());
-            assert_eq!(app.session.note, "Send or clear your message first");
-
-            // empty box: opens / as before
-            app.input.images.clear();
-            app.session.note.clear();
+            app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+            app.session.target.lock().unwrap().terminal = Some(Default::default());
+            assert!(app.switch_line().is_some_and(|l| l.is_err_and(|l| l.contains("your own terminal"))));
+            app.session.target.lock().unwrap().terminal = None;
+            app.close_filter();
+            app.session.hand("claude", None, None);
+            assert!(app.session.hand_next.is_some(), "{}", app.session.note);
             app.key(ctrl_p);
-            assert_eq!(app.input.text, "/");
-            assert!(!app.menu().is_empty());
-            assert!(app.picker_draft.is_none());
+            app.ribbon = (app.ribbon_agents().iter().position(|a| a == "codex").unwrap(), 0);
+            assert_eq!(app.switch_line(), Some(Ok("Back to codex as it was. Nothing has gone to claude.".into())));
+            app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
+            assert_eq!(app.switch_line(), None);
+            // another agent starts with the next message: a command would be that message
+            for row in ["Compact", "New conversation"] {
+                assert!(app.ribbon_does().iter().any(|r| r.0 == row && r.2.as_deref() == Some("claude starts with your next message")), "{row}");
+                app.ribbon_row = super::Row::Does(row);
+                app.key(KeyCode::Enter.into());
+                assert!(app.overlay == super::Overlay::Ribbon && app.session.hand_next.is_some() && !app.session.sending(), "{row}");
+            }
         });
     }
 

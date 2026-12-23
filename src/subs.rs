@@ -295,7 +295,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
             else if quick.is_none() { (format!("Open {} to answer", s.name), Style::new().fg(Color::Yellow)) }
             else if let Some(refused) = refused { (refused.to_string(), Style::new().fg(Color::Yellow)) }
             else if stale { (CHANGED.to_string(), Style::new().fg(Color::Yellow)) }
-            else if app.session.state.asks.is_some() { (format!("Answer {} first", app.agent_name()), view::grey()) }
+            else if app.session.state.asks.is_some() { (format!("Answer {} first", app.running_name()), view::grey()) }
             // (reading as vim does, Tab goes from fold to fold)
             else if app.nav.is_some() { ("Click to answer".into(), view::grey()) }
             else if !keyed { (app.keys.hint("tab", if fits { "or click to answer" } else { "or click to answer · a yes needs all of it shown" }), view::grey()) }
