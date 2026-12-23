@@ -361,6 +361,7 @@ fn bar_spans(l: &Limit, width: usize) -> Vec<Span<'static>> {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_limits(
     page: &UsagePage,
     app: &App,
@@ -461,9 +462,7 @@ fn render_limits(
                 head.extend(bar_spans(l, bar_w));
                 head.push(Span::raw("  "));
                 let val = limit_value(l);
-                let val_style = if l.reached {
-                    AMBER.bold()
-                } else if limit_is_amber(l) {
+                let val_style = if limit_is_amber(l) {
                     AMBER.bold()
                 } else if l.used_percent.is_none() {
                     HOME_META
