@@ -137,9 +137,23 @@ pub(crate) fn go_on(shown: &[Closed]) -> Vec<String> {
     shown.iter().map(|c| close::start(c, halt::Who::now()).unwrap_or_else(|e| e)).collect()
 }
 
-/// One row each, in straight columns: name, agent, task, and the folder last.
-fn rows(lost: &[Closed]) -> Vec<String> {
-    let cells: Vec<[String; 3]> = lost.iter().map(|c| [plain(c.called()), c.agent.clone(), plain(&c.task).chars().take(40).collect()]).collect();
+/// As long as a sub's name can be.
+const NAME: usize = 16;
+
+/// One row each, in straight columns: name, agent, task, and the folder last. One without a name goes by its thread's
+/// `title`, cut to a name's width.
+fn rows(lost: &[Closed], title: impl Fn(&Closed) -> String) -> Vec<String> {
+    let name = |c: &Closed| {
+        let own = plain(c.called());
+        if !own.is_empty() { return own; }
+        let title = plain(&title(c));
+        match title.trim() {
+            "" => "no name".into(),
+            t if t.chars().count() > NAME => t.chars().take(NAME - 1).chain(['…']).collect(),
+            t => t.into(),
+        }
+    };
+    let cells: Vec<[String; 3]> = lost.iter().map(|c| [name(c), c.agent.clone(), plain(&c.task).chars().take(40).collect()]).collect();
     let wide = |i: usize| cells.iter().map(|c| c[i].chars().count()).max().unwrap_or(0);
     let (name, agent, task) = (wide(0), wide(1), wide(2));
     cells.iter().zip(lost).map(|([n, a, t], c)| {
@@ -196,9 +210,11 @@ pub fn ask() {
     let (lost, unlisted) = take();
     if lost.is_empty() { return; }
     println!("These were working:");
-    for row in rows(&lost) { println!("{row}"); }
+    for row in rows(&lost, |c| close::conversation(&c.agent, &c.conv, &c.cwd).map(|t| t.asked).unwrap_or_default()) { println!("{row}"); }
     if unlisted { println!("agy and grok aren't in this list."); }
     println!("They come back in their conversations and ask before they change anything. Nothing is sent to them.");
+    // (it has no such question to put: `agents::may`)
+    if lost.iter().any(|c| c.agent == "pi") { println!("pi asks for nothing: it changes things without asking."); }
     let everywhere = halt::all().iter().any(|h| h.place == halt::EVERYWHERE);
     let places = lost.iter().filter_map(|c| halt::over(&c.cwd)).map(|h| plain(&halt::named(&h.place))).collect();
     if let Some(line) = stopped(everywhere, places) { println!("{line}"); }
@@ -227,7 +243,10 @@ fn only_a_server_that_surely_runs_no_more_is_gone() {
 fn the_list_stands_in_columns_and_a_stop_names_its_project() {
     let one = |name: &str, task: &str, cwd: &str| Closed { name: name.into(), agent: "claude".into(), task: task.into(), cwd: cwd.into(), ..Default::default() };
     let koala = Closed { root: session::config_file("agent").to_string_lossy().into_owned(), ..one("", "", "/home/agent") };
-    assert_eq!(rows(&[koala, one("painter", "Paint the shelf", "/shop")]),
+    let lead = |conv: &str| Closed { conv: conv.into(), ..one("", "", "/shop") };
+    assert_eq!(rows(&[lead("a"), lead("b")], |c| if c.conv == "a" { "Mind the shop while I am out".into() } else { String::new() }),
+        ["  Mind the shop w…  claude  /shop", "  no name           claude  /shop"]);
+    assert_eq!(rows(&[koala, one("painter", "Paint the shelf", "/shop")], |_| String::new()),
         ["  koala    claude                   /home/agent", "  painter  claude  Paint the shelf  /shop"]);
     assert_eq!(stopped(false, vec!["shop".into(), "shop".into()]).unwrap(), "The agents of shop are stopped: nothing goes to them until you lift that.");
     assert!(stopped(true, vec!["shop".into()]).unwrap().starts_with("All agents are") && stopped(false, vec![]).is_none());
