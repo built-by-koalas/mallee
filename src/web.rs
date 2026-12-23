@@ -366,7 +366,9 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
         });
     }
     let ans = usage::so_far(days, &by).map_err(|e| format!("Couldn't read usage: {e}"))?;
-    serde_json::to_value(ans).map_err(|e| e.to_string())
+    let mut told = serde_json::to_value(ans).map_err(|e| e.to_string())?;
+    told["asking"] = usage::asking().into();
+    Ok(told)
 }
 
 /// What is passed on of a request, with only the fields it has. None: not a method of the page's.
@@ -568,7 +570,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "usage_ask") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -615,6 +617,12 @@ impl Server {
                 Ok(told) => json!({"result": told}),
                 Err(e) => json!({"error": e}),
             };
+        }
+        if method == "usage_ask" {
+            // (it starts programs with the person's own sign-in: only for their press, in a window that is open here)
+            if !self.streams.lock().unwrap().contains_key(&ask.stream) { return lost(); }
+            mallee_threads::usage::ask_all_aside();
+            return json!({"result": true});
         }
         if method == "visible" {
             let stream = self.streams.lock().unwrap().get(&ask.stream).cloned();
@@ -1500,6 +1508,16 @@ mod tests {
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
         for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
+    }
+
+    #[test]
+    fn agents_are_asked_for_their_limits_only_by_a_press_in_an_open_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let ask = |key: Option<&str>| server.ask(&Ask { stream: "closed".into(), key: key.map(Into::into), method: "usage_ask".into(), params: json!({}) });
+        assert_eq!(ask(None)["error"], "Send a key of its own with each thing done.");
+        assert_eq!(ask(Some("one-press")), lost());
+        assert!(!mallee_threads::usage::asking(), "nobody was asked");
     }
 
     #[test]

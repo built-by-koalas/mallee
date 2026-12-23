@@ -409,6 +409,10 @@ export interface Calls {
   review: { params: { thread: ThreadId }; result: Changes };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
+  /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
+   *  the button, never as the page opens or on a timer. Answered at once: `usage` says `asking` until they have told, half a
+   *  minute at most */
+  usage_ask: { params: Record<string, never>; result: true };
   /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
   answer: { params: { thread: ThreadId; target: Target; question: Question } & ({ n: number[] } | { text: string; ticked?: boolean[] }); result: true };
 }
@@ -513,6 +517,8 @@ export interface UsageAnswer {
   by: UsageBy[];
   counted?: number;
   agents: UsageAgent[];
+  /** "Ask all" is on its way: ask `usage` again until it is false */
+  asking?: boolean;
   at_api_rates?: number;
   no_price_for?: string[];
   /** Requests without a model name (left out of `at_api_rates`). */

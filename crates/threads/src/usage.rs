@@ -6,7 +6,7 @@ mod asked;
 mod count;
 mod prices;
 mod printed;
-pub use ask::{ASKED, ask_all, asking};
+pub use ask::{ASKED, ask_all, ask_all_aside, asking};
 pub use asked::{Failed, keep_asked, size_asked};
 pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, Used, answer, counting, so_far};
 pub use printed::printed;

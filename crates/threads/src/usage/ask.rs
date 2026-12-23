@@ -27,25 +27,32 @@ pub fn asking() -> bool { ASKING.load(SeqCst) }
 
 /// Asks each of them once, all at the same time, and keeps what they answer; back when the last one has, half a minute at most.
 /// Pressed again meanwhile it does nothing: false.
-pub fn ask_all() -> bool {
-    if ASKING.swap(true, SeqCst) { return false; }
-    struct Done;
-    impl Drop for Done { fn drop(&mut self) { ASKING.store(false, SeqCst); } }
-    let _done = Done;
-    // in an empty folder of mallee's own: what a project sets up for its agents has no part in this
-    let dir = kept().join("ask");
-    if folder(&dir).is_err() { return false; }
-    std::thread::scope(|s| {
-        for agent in ASKED {
-            let dir = &dir;
-            s.spawn(move || {
-                let (limits, sizes) = ask(agent, Path::new(agent), dir, WITHIN);
-                // (can't be kept: the page goes on saying what it did)
-                let _ = keep_asked(agent, limits.as_deref().map_err(|f| *f), sizes.as_deref());
-            });
-        }
-    });
-    true
+pub fn ask_all() -> bool { begin().is_some_and(|b| b.ask()) }
+
+/// The same for one who doesn't wait: `asking` is so from here on, until the last has answered.
+pub fn ask_all_aside() { if let Some(b) = begin() { std::thread::spawn(move || b.ask()); } }
+
+struct Begun;
+impl Drop for Begun { fn drop(&mut self) { ASKING.store(false, SeqCst); } }
+fn begin() -> Option<Begun> { (!ASKING.swap(true, SeqCst)).then(|| Begun) }
+
+impl Begun {
+    fn ask(self) -> bool {
+        // in an empty folder of mallee's own: what a project sets up for its agents has no part in this
+        let dir = kept().join("ask");
+        if folder(&dir).is_err() { return false; }
+        std::thread::scope(|s| {
+            for agent in ASKED {
+                let dir = &dir;
+                s.spawn(move || {
+                    let (limits, sizes) = ask(agent, Path::new(agent), dir, WITHIN);
+                    // (can't be kept: the page goes on saying what it did)
+                    let _ = keep_asked(agent, limits.as_deref().map_err(|f| *f), sizes.as_deref());
+                });
+            }
+        });
+        true
+    }
 }
 
 type Told = (Result<Vec<Limit>, Failed>, Option<Vec<(String, u64)>>);
@@ -131,6 +138,14 @@ mod tests {
         let text = format!("#!/bin/sh\necho \"$*|$TMUX_PANE|$(pwd -P)\" >> \"$0.calls\"\n{does}\n");
         assert!(Command::new("sh").args(["-c", "printf %s \"$1\" > \"$0\" && chmod +x \"$0\""]).arg(&program).arg(text).status().unwrap().success());
         (dir, program)
+    }
+
+    #[test]
+    fn one_asking_at_a_time() {
+        let first = begin().unwrap();
+        assert!(asking() && begin().is_none() && !ask_all());
+        drop(first);
+        assert!(!asking());
     }
 
     #[test]
