@@ -1,0 +1,126 @@
+//! What the same tokens would cost by the makers' public API prices: a table read by hand before each version, never fetched.
+
+use super::count::Reply;
+use crate::rfc3339;
+use std::sync::LazyLock;
+
+/// A model's price from one day to another, in dollars for a million tokens; None: its maker gives none.
+struct Price {
+    model: String,
+    from: String,
+    until: Option<String>,
+    usual: Rates,
+    /// for a request of this length and more
+    long: Option<(u64, Rates)>,
+    fast_times: Option<f64>,
+    read_on: String,
+}
+
+struct Rates { input: Option<f64>, cache_read: Option<f64>, write_short: Option<f64>, write_long: Option<f64>, output: Option<f64> }
+
+pub(super) struct Prices(Vec<Price>);
+
+static PRICES: LazyLock<Prices> = LazyLock::new(|| Prices::read(include_str!("prices.tsv")));
+
+/// The table that came with this mallee.
+pub(super) fn prices() -> &'static Prices { &PRICES }
+
+impl Prices {
+    /// One line a price; one that can't be read is left out, and a test says so.
+    fn read(table: &str) -> Self {
+        Self(table.lines().filter(|l| !l.starts_with('#')).filter_map(line).collect())
+    }
+
+    /// The last day the makers' pages were read.
+    pub(super) fn read_on(&self) -> Option<&str> { self.0.iter().map(|p| p.read_on.as_str()).max() }
+
+    /// What this reply would have cost that day. None: no price known, and none is guessed.
+    pub(super) fn usd(&self, r: &Reply) -> Option<f64> {
+        let day = &rfc3339(r.at)[..10];
+        let id = r.model.rsplit('/').next()?.split('[').next()?.to_lowercase();
+        let p = self.0.iter().filter(|p| same(&p.model, &id) && p.from.as_str() <= day && p.until.as_deref().is_none_or(|u| day < u)).max_by_key(|p| p.model.len())?;
+        // a step goes by the length of the one request, and then holds for all of it
+        // ponytail: of a sum of several requests by their average; one long among short ones isn't seen
+        let rates = match &p.long { Some((from, long)) if r.given() / r.calls.max(1) >= *from => long, _ => &p.usual };
+        let mut usd = 0.0;
+        for (tokens, rate) in [(r.input, rates.input), (r.cache_read, rates.cache_read), (r.write_short, rates.write_short), (r.write_long, rates.write_long), (r.output, rates.output)] {
+            if tokens > 0 { usd += tokens as f64 * rate? / 1e6; }
+        }
+        if r.fast { usd *= p.fast_times?; }
+        Some(usd)
+    }
+}
+
+/// Whether an agent's id is this model: itself, or with its effort or the day it came out behind it. No other ending: a
+/// "-mini" is another model.
+fn same(model: &str, id: &str) -> bool {
+    let Some(rest) = id.strip_prefix(model) else { return false };
+    rest.split('-').skip(1).all(|r| ["minimal", "low", "medium", "high", "xhigh", "max"].contains(&r) || (r.len() == 8 && r.bytes().all(|b| b.is_ascii_digit())))
+        && (rest.is_empty() || rest.starts_with('-'))
+}
+
+fn line(l: &str) -> Option<Price> {
+    let f: Vec<&str> = l.split('\t').collect();
+    let [model, from, until, a, b, c, d, e, long_from, la, lb, lc, ld, le, fast, read_on, _link] = f[..] else { return None };
+    let rates = |all: [&str; 5]| {
+        let [input, cache_read, write_short, write_long, output] = all.map(|n| n.parse().ok());
+        Rates { input, cache_read, write_short, write_long, output }
+    };
+    Some(Price {
+        model: model.into(), from: from.into(), until: (until != "-").then(|| until.into()), usual: rates([a, b, c, d, e]),
+        long: long_from.parse().ok().map(|n| (n, rates([la, lb, lc, ld, le]))), fast_times: fast.parse().ok(), read_on: read_on.into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Made up: no maker's prices.
+    const TABLE: &str = "#model\n\
+        luna\t2026-01-01\t2026-12-23\t10\t1\t12.5\t20\t50\t-\t-\t-\t-\t-\t-\t2\t2026-12-22\tx\n\
+        luna\t2026-12-23\t-\t20\t2\t25\t40\t100\t1001\t40\t4\t50\t80\t200\t-\t2026-12-23\tx\n\
+        luna-mini\t2026-01-01\t-\t1\t-\t-\t-\t5\t-\t-\t-\t-\t-\t-\t-\t2026-12-22\tx\n";
+    const DAY: i64 = 1_798_000_000; // 2026-12-23
+
+    fn reply(model: &str, at: i64, input: u64) -> Reply { Reply { at, model: model.into(), input, cache_read: 100, write_short: 10, write_long: 5, output: 20, ..Default::default() } }
+
+    #[test]
+    fn each_kind_of_token_has_its_price_of_that_day_and_of_that_length() {
+        let p = Prices::read(TABLE);
+        let usd = |r: &Reply| p.usd(r).map(|u| (u * 1e6).round());
+        // 800*10 + 100*1 + 10*12.5 + 5*20 + 20*50
+        assert_eq!(usd(&reply("luna", DAY - 86400, 800)), Some(9325.0));
+        assert_eq!(usd(&Reply { fast: true, ..reply("luna", DAY - 86400, 800) }), Some(18650.0));
+        // the day after, twice as much; 885 given and 115 more is 1000, not long yet, and one more is, for all of it
+        assert_eq!(usd(&reply("luna", DAY, 800)), Some(18650.0));
+        assert_eq!((usd(&reply("luna", DAY, 885)), usd(&reply("luna", DAY, 886))), (Some(20350.0), Some(40740.0)));
+        // two requests told as one: neither is long
+        assert_eq!(usd(&Reply { calls: 2, ..reply("luna", DAY, 886) }), Some(20370.0));
+        assert_eq!(p.read_on(), Some("2026-12-23"));
+    }
+
+    #[test]
+    fn a_model_without_a_price_has_none_and_is_not_taken_for_another() {
+        let p = Prices::read(TABLE);
+        for (model, known) in [("maker/luna-high", true), ("luna-20261101", true), ("Luna[1m]", true), ("luna-max-fast", false), ("lunar", false), ("", false)] {
+            assert_eq!(p.usd(&reply(model, DAY, 1)).is_some(), known, "{model}");
+        }
+        // no price for what comes from the cache: none for the reply; without that it has one
+        assert_eq!(p.usd(&reply("luna-mini", DAY, 1)), None);
+        assert_eq!(p.usd(&Reply { cache_read: 0, write_short: 0, write_long: 0, ..reply("luna-mini", DAY, 1) }), Some((1.0 + 20.0 * 5.0) / 1e6));
+        // no price for its higher speed
+        assert_eq!(p.usd(&Reply { fast: true, ..reply("luna", DAY, 1) }), None);
+    }
+
+    #[test]
+    fn every_line_of_the_table_is_read_and_no_model_has_two_prices_on_one_day() {
+        let table = include_str!("prices.tsv");
+        let p = prices();
+        assert_eq!(p.0.len(), table.lines().filter(|l| !l.starts_with('#')).count());
+        for (i, a) in p.0.iter().enumerate() {
+            assert!(a.usual.input.is_some() == a.usual.output.is_some() && a.read_on.len() == 10 && a.from.len() == 10, "{}", a.model);
+            for b in &p.0[i + 1..] { assert!(a.model != b.model || a.until.as_ref().is_some_and(|u| *u <= b.from) || b.until.as_ref().is_some_and(|u| *u <= a.from), "{}", a.model); }
+        }
+    }
+}

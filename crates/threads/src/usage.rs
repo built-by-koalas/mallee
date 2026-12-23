@@ -2,7 +2,8 @@
 //! provider. What isn't known is left out, not 0.
 
 mod count;
-pub use count::{Agent, Answer, By, Cost, DAYS, NotCounted, Used, answer, counting, so_far};
+mod prices;
+pub use count::{Agent, Answer, By, Cost, DAYS, NotCounted, Used, Why, answer, counting, so_far};
 
 use crate::{Value, homes, rfc3339, seconds};
 use serde::{Deserialize, Serialize, Serializer};

@@ -106,6 +106,14 @@ pub(crate) fn counted(file: &Path) -> (String, String, Vec<Value>) {
     (id, cwd, turns)
 }
 
+/// What a turn was given that didn't come from the cache: grok's input is all of it, the cached and what went into the cache
+/// with it, unless its total says that they stand beside it.
+pub(crate) fn fresh(turn: &Value) -> u64 {
+    let n = |k: &str| turn[k].as_u64().unwrap_or(0);
+    let (input, cached) = (n("inputTokens"), n("cachedReadTokens") + n("cacheCreationTokens"));
+    if turn["totalTokens"].as_u64().is_some_and(|t| t == input + cached + n("outputTokens")) && cached > 0 { input } else { input.saturating_sub(cached) }
+}
+
 /// A folder as grok names its sessions' folder: URL-encoded.
 fn encoded(cwd: &str) -> String {
     cwd.bytes()
@@ -171,7 +179,7 @@ fn by_turn(turns: &mut [Turn], usage: &Value) {
         let n = |key: &str| u[key].as_u64().unwrap_or(0);
         turns[last].usage = Some(Box::new(Usage {
             model: u["primaryModelId"].as_str().unwrap_or("").to_string(),
-            input: n("inputTokens"),
+            input: fresh(u),
             out: n("outputTokens"),
             cache_read: n("cachedReadTokens"),
             cache_write: n("cacheCreationTokens"),

@@ -1,6 +1,7 @@
 //! What was used: every reply once, from what each agent writes itself. Kept beside the threads, a month of it, so that only
 //! what is new is read: of a reply its number, time, thread, model and tokens, and no word of what was said.
 
+use super::prices::prices;
 use super::{Limit, limits, time};
 use crate::{Value, clock_day, mtime_ms, offset, rfc3339, seconds};
 use memchr::{memchr, memmem, memrchr};
@@ -31,6 +32,18 @@ pub struct Answer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub counted: Option<u32>,
     pub agents: Vec<Agent>,
+    /// what all of it would cost by the makers' public API prices, in dollars; never what was spent. None: no price known
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_api_rates: Option<f64>,
+    /// the models that sum is without, by their ids; "" for replies that name none
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_price_for: Vec<String>,
+    /// the day those prices were read
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prices_of: Option<String>,
+    /// what agents say it cost themselves, one for each that does
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own_cost: Vec<Cost>,
     pub used: Vec<Used>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_counted: Vec<NotCounted>,
@@ -42,7 +55,20 @@ pub struct Agent {
     pub limits: Vec<Limit>,
     /// why none is known, where none is
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub limits_why: Option<String>,
+    pub limits_why: Option<Why>,
+}
+
+/// Why something isn't known, which is never 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Why {
+    /// only its own program knows, and that is asked on a key press alone
+    #[serde(rename = "not asked yet")]
+    NotAsked,
+    /// it says so with a reply, or when one is reached
+    #[serde(rename = "not known yet")]
+    NotYet,
+    #[serde(rename = "doesn't say")]
+    Never,
 }
 
 /// What was used by one agent, project, model, day or thread: only what the rows are by is named.
@@ -71,6 +97,11 @@ pub struct Used {
     pub cache_write: u64,
     pub output: u64,
     pub replies: u64,
+    /// as in `Answer`; None: no price known for any of it
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_api_rates: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_price_for: Vec<String>,
     /// None: the agent gives none
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
@@ -90,44 +121,46 @@ pub struct NotCounted { pub machine: String, pub why: String }
 /// A reply, kept one by one: what it would cost goes by how long each request was, and is worked out when it is shown.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "Line", into = "Line")]
-struct Reply {
+pub(crate) struct Reply {
     /// its id, hashed: the same in every file it stands in
-    id: u64,
-    at: i64,
+    pub id: u64,
+    pub at: i64,
     /// hashed too
-    thread: u64,
-    model: String,
+    pub thread: u64,
+    pub model: String,
     /// not from the cache
-    input: u64,
-    cache_read: u64,
+    pub input: u64,
+    pub cache_read: u64,
     /// into the cache, all of it where the agent tells no kinds apart
-    write_short: u64,
+    pub write_short: u64,
     /// into the cache for longer (claude: an hour)
-    write_long: u64,
+    pub write_long: u64,
     /// with what it thought
-    output: u64,
+    pub output: u64,
     /// what the agent itself says it cost
-    usd: Option<f64>,
+    pub usd: Option<f64>,
     /// asked for at a higher speed, which costs more
-    fast: bool,
+    pub fast: bool,
+    /// how many requests this is the sum of, where the agent tells only that; 0: one
+    pub calls: u64,
 }
 
 /// `Reply` as it is written, a line each.
-type Line = (u64, i64, u64, String, u64, u64, u64, u64, u64, Option<f64>, bool);
+type Line = (u64, i64, u64, String, u64, u64, u64, u64, u64, Option<f64>, bool, u64);
 
 impl From<Line> for Reply {
-    fn from((id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast): Line) -> Self {
-        Self { id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast }
+    fn from((id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast, calls): Line) -> Self {
+        Self { id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast, calls }
     }
 }
 
 impl From<Reply> for Line {
-    fn from(r: Reply) -> Self { (r.id, r.at, r.thread, r.model, r.input, r.cache_read, r.write_short, r.write_long, r.output, r.usd, r.fast) }
+    fn from(r: Reply) -> Self { (r.id, r.at, r.thread, r.model, r.input, r.cache_read, r.write_short, r.write_long, r.output, r.usd, r.fast, r.calls) }
 }
 
 impl Reply {
     /// All it was given.
-    fn given(&self) -> u64 { self.input + self.cache_read + self.write_short + self.write_long }
+    pub fn given(&self) -> u64 { self.input + self.cache_read + self.write_short + self.write_long }
 
     /// The same one, read again or in another file: its largest count, its first time, and the thread that began first.
     fn merge(&mut self, r: Reply, began: impl Fn(u64) -> (i64, i64, String)) {
@@ -215,20 +248,22 @@ fn gives_way() {
 }
 
 fn told(days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64, counted: Option<u32>) -> std::io::Result<Answer> {
-    let (files, used) = sum(&kept(), days, by, now, offset)?;
+    let (files, used, own_cost) = sum(&kept(), days, by, now, offset)?;
     let there: HashSet<&str> = files.values().map(|f| f.agent.as_str()).collect();
     let agents = crate::AGENTS.iter().filter_map(|a| {
         let limits = limits(a);
         if limits.is_empty() && !there.contains(a) { return None; }
         let why = match *a {
-            "claude" => "its files only say when one is reached",
-            "codex" => "none told in the last 7 days",
-            "agy" | "grok" => "not in its files",
-            _ => "it has none of its own",
+            "claude" | "codex" => Why::NotYet,
+            "agy" | "grok" => Why::NotAsked,
+            _ => Why::Never,
         };
-        Some(Agent { name: a.to_string(), limits_why: limits.is_empty().then(|| why.into()), limits })
+        Some(Agent { name: a.to_string(), limits_why: limits.is_empty().then_some(why), limits })
     }).collect();
-    Ok(Answer { as_of: now, days, by: by.to_vec(), counted, agents, used, not_counted: vec![] })
+    let without: BTreeSet<&String> = used.iter().flat_map(|u| &u.no_price_for).collect();
+    let no_price_for = without.into_iter().cloned().collect();
+    let at_api_rates = used.iter().filter_map(|u| u.at_api_rates).reduce(|a, b| a + b);
+    Ok(Answer { as_of: now, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted: vec![] })
 }
 
 /// The offset of each time from `from` to `to`, asked for as few times as can be: clocks change once in a month at most.
@@ -383,7 +418,7 @@ fn each(dir: &Path, files: &Files, start: i64, mut give: impl FnMut(&str, Reply)
 }
 
 /// The files, and what was used, by what is kept. Nothing kept yet: none.
-fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64) -> std::io::Result<(Files, Vec<Used>)> {
+fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64) -> std::io::Result<(Files, Vec<Used>, Vec<Cost>)> {
     if !dir.exists() { return Ok(Default::default()); }
     let files = files_kept(dir);
     let threads: HashMap<u64, (&String, &File)> = files.iter().map(|(path, f)| (hash(&f.thread), (path, f))).collect();
@@ -400,6 +435,7 @@ fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64)
     // what a row is by; the row, the threads started from its own, and its agents
     type Rows = HashMap<Vec<Option<String>>, (Used, HashSet<u64>, BTreeSet<String>)>;
     let mut rows: Rows = HashMap::new();
+    let mut own: BTreeMap<String, Cost> = BTreeMap::new();
     let first = clock_day(now, offset) - i64::from(days) + 1;
     each(dir, &files, starts(days, now, offset), |agent, r| {
         let day = clock_day(r.at, offset);
@@ -417,7 +453,13 @@ fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64)
             (Used { agent: k[0].clone(), project: k[1].clone(), model: k[2].clone(), day: k[3].clone(), thread: k[4].clone(), title, ..Default::default() }, HashSet::new(), BTreeSet::new())
         });
         (row.input, row.cache_read, row.cache_write, row.output, row.replies) = (row.input + r.input, row.cache_read + r.cache_read, row.cache_write + r.write_short + r.write_long, row.output + r.output, row.replies + 1);
+        match prices().usd(&r) {
+            Some(usd) => *row.at_api_rates.get_or_insert_default() += usd,
+            None => if !row.no_price_for.contains(&r.model) { row.no_price_for.push(r.model.clone()) },
+        }
         if let Some(usd) = r.usd {
+            let c = own.entry(agent.to_string()).or_insert_with(|| Cost { usd: 0.0, from: agent.to_string(), replies: 0 });
+            (c.usd, c.replies) = (c.usd + usd, c.replies + 1);
             let c = row.cost.get_or_insert_with(|| Cost { usd: 0.0, from: agent.to_string(), replies: 0 });
             (c.usd, c.replies) = (c.usd + usd, c.replies + 1);
             if !c.from.split(", ").any(|a| a == agent) { c.from = format!("{}, {agent}", c.from); }
@@ -435,7 +477,7 @@ fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64)
     let most = |u: &Used| u.input + u.cache_read + u.cache_write + u.output;
     out.sort_by(|a, b| b.day.cmp(&a.day).then(most(b).cmp(&most(a))).then_with(|| (&a.agent, &a.project, &a.model, &a.thread).cmp(&(&b.agent, &b.project, &b.model, &b.thread))));
     drop(threads);
-    Ok((files, out))
+    Ok((files, out, own.into_values().collect()))
 }
 
 /// A folder's project: its repository, for a worktree the one it is of; without one the folder itself.
@@ -468,7 +510,7 @@ fn read_on(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
             let of = hash(&file.thread);
             let new = turns.iter().filter(|t| t.1 as u64 >= file.total).map(|(id, at, t)| {
                 let n = |k: &str| t[k].as_u64().unwrap_or(0);
-                Reply { id: hash(id), at: *at, thread: of, model: t["primaryModelId"].as_str().unwrap_or("").into(), input: n("inputTokens"), cache_read: n("cachedReadTokens"), write_short: n("cacheCreationTokens"), output: n("outputTokens"), ..Default::default() }
+                Reply { id: hash(id), at: *at, thread: of, model: t["primaryModelId"].as_str().unwrap_or("").into(), input: crate::grok::fresh(t), cache_read: n("cachedReadTokens"), write_short: n("cacheCreationTokens"), output: n("outputTokens"), calls: n("modelCalls"), ..Default::default() }
             }).collect();
             file.total = turns.iter().map(|t| t.1).max().unwrap_or(0) as u64;
             keep(new, file)
@@ -596,7 +638,7 @@ fn claude(line: &[u8], of: u64) -> Option<Reply> {
     let write_long = u.cache_creation.map_or(0, |w| w.ephemeral_1h_input_tokens).min(u.cache_creation_input_tokens);
     Some(Reply {
         id: hash(&id), at: seconds(&timestamp)?, thread: of, model, input: u.input_tokens, cache_read: u.cache_read_input_tokens,
-        write_short: u.cache_creation_input_tokens - write_long, write_long, output: u.output_tokens, usd: None, fast: u.speed.as_deref() == Some("fast"),
+        write_short: u.cache_creation_input_tokens - write_long, write_long, output: u.output_tokens, usd: None, fast: u.speed.as_deref() == Some("fast"), calls: 0,
     })
 }
 
@@ -732,6 +774,16 @@ mod tests {
     }
 
     #[test]
+    fn groks_input_is_counted_without_what_came_from_the_cache() {
+        let turn = |total: u64| json!({"inputTokens": 1000, "cachedReadTokens": 700, "cacheCreationTokens": 100, "outputTokens": 50, "totalTokens": total});
+        // the total says whether the cached is in the input or beside it
+        assert_eq!((crate::grok::fresh(&turn(1050)), crate::grok::fresh(&turn(1850))), (200, 1000));
+        let mut none = turn(0);
+        none.as_object_mut().unwrap().remove("totalTokens");
+        assert_eq!(crate::grok::fresh(&none), 200);
+    }
+
+    #[test]
     fn how_long_it_is_kept_and_how_fast_it_came_stay_with_each_reply() {
         let mut e = claude("m1", 50, 5);
         e["message"]["usage"]["cache_creation"] = json!({"ephemeral_5m_input_tokens": 3, "ephemeral_1h_input_tokens": 4});
@@ -780,6 +832,7 @@ mod tests {
         let pi = |id: &str, cost: f64| json!({"type": "message", "id": id, "timestamp": rfc3339(NOW - 50), "message": {"provider": "local", "model": "fast", "usage": {"input": 10, "output": 2, "cost": {"total": cost}}}});
         h.add("s/1_x.jsonl", &[json!({"type": "session", "id": "x", "timestamp": rfc3339(NOW - 60), "cwd": "/src/shop"}), pi("a", 0.25), pi("b", 0.0), pi("a", 0.25)]);
         let u = h.used(&[("pi", "s/1_x.jsonl")], 1, &[By::Agent, By::Model], 0);
+        assert_eq!((u[0].at_api_rates, u[0].no_price_for.clone()), (None, vec!["local/fast".to_string()]));
         assert_eq!((u[0].model.as_deref(), u[0].replies, u[0].cost.clone()), (Some("local/fast"), 2, Some(Cost { usd: 0.25, from: "pi".into(), replies: 1 })));
     }
 
