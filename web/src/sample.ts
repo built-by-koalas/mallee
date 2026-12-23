@@ -863,6 +863,7 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[], counted =
     without: "Without GLM 6: no price known.",
     prices_of: "2026-12-23",
     ...(kind === "usagePlan" && days === 30 && { plan_times: [{ agent: "claude", times: "about 1.5" }, { agent: "codex", times: "about 2.6" }] }),
+    ...(kind === "usagePlan" && { own_prices: "With your own price for glm-6.", own_wrong: "models.toml: the price of dear can't be read and is left out." }),
     own_cost: [
       { from: "opencode", usd: usd(6.62), replies: s(20) },
       { from: "pi", usd: usd(2.1), replies: s(18) },
