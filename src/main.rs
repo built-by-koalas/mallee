@@ -2270,7 +2270,7 @@ impl App {
         // (one that ended here still has its conversation: another agent takes that over)
         if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
             if let Some(m) = model.as_deref() {
-                match models::may_start(&agent, m, false) {
+                match models::may_start_session(&self.session.agents, &agent, m, None, None) {
                     Ok(started) => model = Some(started.model),
                     Err(e) => return self.session.note = e,
                 }

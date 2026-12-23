@@ -100,7 +100,8 @@ impl Home {
         let machine = p["machine"].as_str().ok_or("Choose a machine.")?;
         if machine != self.host {
             if let (Some(a), Some(m)) = (p["agent"].as_str(), p["model"].as_str()) && !m.is_empty() {
-                crate::models::may_start(a, m, false)?;
+                let rules = crate::models::load()?;
+                crate::models::allow_with(&rules, a, m)?;
             }
             let link = self.links.iter().find(|l| l.name == machine).ok_or("Choose a listed machine.")?;
             if link.state == Reach::Old { return Err(Refusal::Unsupported(format!("Mallee on {machine} is older. Update it to start threads there."))); }

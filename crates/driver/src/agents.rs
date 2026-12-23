@@ -561,8 +561,8 @@ pub fn resolve_in_list_with_label(agent: &str, name: &str, list: &[Model]) -> Re
     if let Some(m) = list.iter().find(|m| m.id == base) {
         return Ok((format!("{}{suffix}", m.id), m.label.clone(), true));
     }
-    // claude's `best` alias isn't listed as a separate model id; keep it for rule checking.
-    if agent == "claude" && base.eq_ignore_ascii_case("best") {
+    // claude's `best` and `opusplan` aliases aren't listed as separate model ids; keep them for rule checking.
+    if agent == "claude" && (base.eq_ignore_ascii_case("best") || base.eq_ignore_ascii_case("opusplan")) {
         return Ok((name.to_string(), String::new(), false));
     }
     // agy base name (without effort suffix) matches a family of `<name>-<effort>` entries.
@@ -608,18 +608,9 @@ pub fn resolve_in_list_with_label(agent: &str, name: &str, list: &[Model]) -> Re
 
 /// Resolves `name` against `list`. Returns `(model_id, unchecked)` where `unchecked` is true when
 /// the name was allowed without being in `list`.
-pub fn resolve_in_list(agent: &str, name: &str, list: &[Model]) -> Result<(String, bool), String> {
+#[cfg(test)]
+fn resolve_in_list(agent: &str, name: &str, list: &[Model]) -> Result<(String, bool), String> {
     resolve_in_list_with_label(agent, name, list).map(|(id, _, checked)| (id, !checked))
-}
-
-/// The model a name means for an agent, plus whether it went through unchecked (claude full names
-/// or when no catalog is available). Ambiguous substrings and unknown names are refused.
-pub fn resolve_model_checked(agent: &str, name: &str) -> Result<(String, bool), String> {
-    // (none named: the agent isn't run for its list, which can take long, or never come)
-    if name.is_empty() {
-        return Ok((String::new(), false));
-    }
-    resolve_in_list(agent, name, &models_for(agent))
 }
 
 /// opencode's full interface on a model, as an agent (plan, build): it takes

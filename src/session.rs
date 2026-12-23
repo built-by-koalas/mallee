@@ -2763,7 +2763,7 @@ impl Session {
     /// A replacement helper starts in the old helper's checkout, even from koala's tab.
     fn launch_next(&mut self, mut start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
         let last = self.last_model_for(&start.agent);
-        match crate::models::may_start_person(&start.agent, &start.model, last.as_deref()) {
+        match crate::models::may_start_session(&self.agents, &start.agent, &start.model, None, last.as_deref()) {
             Ok(started) => {
                 if !started.model.is_empty() {
                     start.model = started.model;
@@ -2849,7 +2849,8 @@ impl Session {
         let model = model.map(String::from).unwrap_or_else(|| if same { was_model.clone() } else { String::new() });
         let effort = effort.map(String::from).unwrap_or_else(|| if same { was_effort.clone() } else { String::new() });
         let last = self.last_model_for(&to);
-        let model = match crate::models::may_start_person(&to, &model, last.as_deref()) {
+        let current = same.then_some(was_model.as_str());
+        let model = match crate::models::may_start_session(&self.agents, &to, &model, current, last.as_deref()) {
             Ok(started) => started.model,
             Err(e) => return self.note = e,
         };
@@ -2960,7 +2961,7 @@ impl Session {
         }
         if let Some(s) = &self.starting { return self.note = format!("{} is starting: switch once it runs", s.agent); }
         let last = self.last_model_for(agent);
-        let model = match crate::models::may_start_person(agent, model.unwrap_or(""), last.as_deref()) {
+        let model = match crate::models::may_start_session(&self.agents, agent, model.unwrap_or(""), None, last.as_deref()) {
             Ok(started) => (!started.model.is_empty()).then_some(started.model),
             Err(e) => return self.note = e,
         };
@@ -3263,7 +3264,7 @@ impl Session {
     /// is ready; what you said is on screen at once.
     pub fn start(&mut self, text: Option<&str>) {
         let last = self.last_model_for(&self.agent);
-        match crate::models::may_start_person(&self.agent, &self.model, last.as_deref()) {
+        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, None, last.as_deref()) {
             Ok(started) => {
                 if !started.model.is_empty() {
                     self.model = started.model;
@@ -3352,7 +3353,7 @@ impl Session {
             if self.working() { return self.note = format!("{} is at work: esc stops it, then switch its model", self.agent); }
             if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
         }
-        let started = match crate::models::may_start(&self.agent, model, false) {
+        let started = match crate::models::may_start_session(&self.agents, &self.agent, model, Some(&self.model), None) {
             Ok(s) => s,
             Err(e) => return self.note = e,
         };
@@ -3462,9 +3463,15 @@ impl Session {
 
     /// On the home as mallee opens: the agent started at once, the first message then needs not wait for it.
     pub fn warm_up(&mut self) {
-        let last = self.last_model_for(&self.agent);
-        if !self.home() || self.agent.is_empty() || self.starting.is_some() || crate::models::may_start_person(&self.agent, &self.model, last.as_deref()).is_err() {
+        if !self.home() || self.agent.is_empty() || self.starting.is_some() {
             return;
+        }
+        let last = self.last_model_for(&self.agent);
+        let Ok(started) = crate::models::may_start_session(&self.agents, &self.agent, &self.model, None, last.as_deref()) else {
+            return;
+        };
+        if !started.model.is_empty() {
+            self.model = started.model;
         }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
         launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, false, None, true);
@@ -3840,7 +3847,7 @@ impl Session {
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
         let last = self.last_model_for(&self.agent);
-        match crate::models::may_start_person(&self.agent, &self.model, last.as_deref()) {
+        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, None, last.as_deref()) {
             Ok(started) => {
                 if !started.model.is_empty() {
                     self.model = started.model;
