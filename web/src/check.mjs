@@ -475,6 +475,37 @@ const rules = {
       assert.deepEqual(await p.far(), [0, 0]);
     }
   },
+  async "nothing in the list that can be pressed moves as the folders come, in time or late"() {
+    for (const [kind, late] of [["shop", false], ["folders", true]]) {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 1400 } });
+      await p.addInitScript(() => {
+        window.list = { moved: [], first: undefined, folders: undefined };
+        const tops = new Map();
+        const look = () => {
+          const { list } = window;
+          const rows = [...document.querySelectorAll(".side .list a, .side .list button")];
+          if (rows.length > 0) list.first ??= performance.now();
+          if ([...document.querySelectorAll(".side h3")].some((e) => e.textContent === "bakery")) list.folders ??= performance.now();
+          for (const row of rows) {
+            // (where it belongs: a new one comes in with a small move of its own)
+            let top = 0;
+            for (let e = row; e; e = e.offsetParent) top += e.offsetTop;
+            if (tops.has(row) && tops.get(row) !== top) list.moved.push(`${row.textContent}: ${tops.get(row)} to ${top}`);
+            tops.set(row, top);
+          }
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      });
+      await p.goto(`${AT}/?sample=${kind}`);
+      await p.locator(".side h3", { hasText: "bakery" }).waitFor();
+      await p.waitForTimeout(400);
+      const { moved, first, folders } = await p.evaluate(() => window.list);
+      assert.deepEqual(moved, [], kind);
+      assert.equal(folders - first > 300, late, `${kind}: rows ${first}, folders ${folders}`);
+      await p.close();
+    }
+  },
   async "who scrolls up from the end isn't taken back, also where something is drawn before that is heard"() {
     const p = await open("/t/till?sample=long");
     await p.locator(".log .scroll").waitFor();
