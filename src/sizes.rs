@@ -131,7 +131,7 @@ fn sweep(name: &str) -> Option<String> {
             let mut f = terminal.get_frame();
             view::draw(&mut app, &mut f);
             if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(&app, &mut f); }
-            if let Some(help) = &mut app.help { view::help(help, &app.keys, &mut f); }
+            if let Some(help) = &mut app.help { view::help(help, &app.keys, app.layout.vim_keys, &mut f); }
             // the right sidebar covers a screen under 100 columns; from there the thread beside it is whole, its last sign at the margin
             if name == "files" && w >= 40 && h >= 16 {
                 let (x, sign) = if w < 100 { (2, "F") } else { (w - (w / 3).max(32) - 3, "◨") };

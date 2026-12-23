@@ -1908,3 +1908,37 @@ fn ctrl_c_after_ctrl_z_cancels_and_double_prefix_sends_literal_key() {
         assert!(!app.prefix && app.input.at == 0);
     });
 }
+
+#[test]
+fn help_and_status_line_name_the_keys_that_work() {
+    alone("help_and_status_line_name_the_keys_that_work", || {
+        assert!(crate::COMMANDS.contains(&("Conversations here", "ctrl-z l")));
+        assert!(crate::COMMANDS.contains(&("Read the thread", "ctrl-g")));
+
+        let render_help = |vim_keys: bool| {
+            let mut h = crate::Help { filter: "normal mode".into(), ..Default::default() };
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(64, 24)).unwrap();
+            t.draw(|f| view::help(&mut h, &crate::keys::Keys::default(), vim_keys, f)).unwrap();
+            t.backend().to_string()
+        };
+        assert!(!render_help(false).contains("Normal mode"));
+        assert!(render_help(true).contains("Normal mode"));
+
+        let render_bar = |app: &mut App| {
+            app.cols = 120;
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+            t.draw(|f| view::draw(app, f)).unwrap();
+            let b = t.backend().buffer();
+            (0..120).map(|x| b[(x, 31)].symbol()).collect::<String>()
+        };
+        let (mut app, _tx) = app();
+        assert!(render_bar(&mut app).contains("⌃L inbox"));
+        app.toggle_right();
+        let with_right = render_bar(&mut app);
+        assert!(with_right.contains("⌃Z X inbox") && !with_right.contains("⌃L inbox"), "{with_right:?}");
+        app.close_right();
+        app.review = Some(crate::review::Review::new(app.session.root.clone(), "worktree"));
+        let with_review = render_bar(&mut app);
+        assert!(with_review.contains("⌃Z X inbox") && !with_review.contains("⌃L inbox"), "{with_review:?}");
+    });
+}

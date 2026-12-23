@@ -217,10 +217,10 @@ pub enum Overlay {
 const SPLIT_TERMINAL: &str = "Agent terminal in a split";
 /// ⌃K's commands: what each is called, and its keys as keys.toml writes them (or the command that does it).
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("Conversations here", "up"),
+    ("Conversations here", "ctrl-z l"),
     ("koala · runs your agents everywhere", ""),
     ("Show the plan", ""),
-    ("Read the thread", "esc"),
+    ("Read the thread", "ctrl-g"),
     ("Switch agent and model", "tab"),
     ("Mode", "shift-tab"),
     ("Next model", "f2"),
@@ -8583,7 +8583,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             }
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
             if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
-            if let Some(help) = &mut app.help { view::help(help, &app.keys, f); }
+            if let Some(help) = &mut app.help { view::help(help, &app.keys, app.layout.vim_keys, f); }
             if let Some(edit) = &app.layout_edit { view::layout_editor(app, edit, f); }
             if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
             // In another host, paint only Mallee's own cells and leave its tmux settings alone.
