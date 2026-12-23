@@ -1773,8 +1773,9 @@ pub struct Session {
     pub(crate) made_for: String,
     /// a conversation goes over to another agent with a message, on a thread of its own: only that one knows whether the words went
     pub(crate) passing: bool,
-    /// model and effort for the agent of the conversation taken up next, and for no agent that runs already
-    pub(crate) wakes_on: Option<(String, String)>,
+    /// model and effort for the agent of the conversation taken up next, and for no agent that runs already; and whether of the two
+    /// only the effort was chosen
+    pub(crate) wakes_on: Option<(String, String, bool)>,
     /// what the one being started again on its conversation is started on: that conversation, and the model and effort, or why
     /// they aren't sent; and whether of the two only the effort was chosen. Set anew at each such start
     woken: Option<(String, Result<(String, String), String>, bool)>,
@@ -2059,7 +2060,7 @@ impl Session {
         // (what was picked since it ended isn't known to fit: the choice from before is not put in its place)
         let picked = self.ended.is_some() && self.conv.as_ref().is_some_and(|c| c.id == h.conv.id) && (&self.model, &self.effort) != (&self.ended_on.0, &self.ended_on.1);
         self.woken = match wakes_on {
-            Some(to) => Some((String::new(), Ok(to), false)),
+            Some((model, effort, alone)) => Some((String::new(), Ok((model, effort)), alone)),
             None if picked => None,
             None => crate::switching::again_on(&h.conv).map(|(conv, to)| (conv, to, false)),
         };

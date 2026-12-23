@@ -2890,7 +2890,7 @@ while True:
             let chosen = |id: &str| {
                 let mut s = shows("");
                 let conv = Conversation { agent: "opencode", id: id.into(), cwd: here.clone(), file: std::path::Path::new(&here).join(id), ..Default::default() };
-                s.wakes_on = Some(("three".into(), String::new()));
+                s.wakes_on = Some(("three".into(), String::new(), false));
                 s.take_up(crate::session::head(conv, &[]), false);
                 s
             };
@@ -3326,14 +3326,20 @@ while True:
             let program = bin.join("grok");
             std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *--reasoning-effort*) ;; *) exit 1;; esac\ncat '{here}/screen'\nexec sleep 60\n")).unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-            // the effort alone, for an agent that runs or for one that ended; what is kept of it then
-            let kept_after = |id: &str, pane: String| {
+            // the effort alone, for an agent that runs or for one that ended; what is kept of it then. `wakes`: chosen with the
+            // words that wake it, and whether the effort alone was
+            let kept_after = |id: &str, pane: String, wakes: Option<bool>| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let target = Target { pane, agent: "grok".into(), ..Default::default() };
                 let mut s = Session::new(here.clone().into(), "grok".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
-                s.conv = Some(Conversation { agent: "grok", id: id.into(), cwd: here.clone(), ..Default::default() });
-                s.model = "grok-4.7".into();
-                s.switch_effort("grok-4.7", "high");
+                let conv = Conversation { agent: "grok", id: id.into(), cwd: here.clone(), ..Default::default() };
+                if let Some(alone) = wakes {
+                    s.wakes_on = Some(("grok-4.7".into(), "high".into(), alone));
+                    s.take_up(crate::session::head(conv, &[]), false);
+                } else {
+                    (s.conv, s.model) = (Some(conv), "grok-4.7".into());
+                    s.switch_effort("grok-4.7", "high");
+                }
                 while let Ok(msg) = s.rx.recv_timeout(std::time::Duration::from_secs(40)) {
                     let up = matches!(msg, Msg::Started(_) | Msg::HandedOn(..));
                     s.take(msg);
@@ -3344,11 +3350,11 @@ while True:
                 crate::kept::values("chosen").into_iter().find(|(of, _)| of == id).map(|(_, said)| said)
             };
             let runs = |name: &str| shown(name, "grok", box_);
-            let nobodys = [kept_after("g1", runs("one")), kept_after("g2", String::new())];
-            for id in ["g3", "g4"] { crate::switching::chosen(&runs(id), "grok", id, "grok-4.7", "low", false); }
-            let chosen = [kept_after("g3", runs("three")), kept_after("g4", String::new())];
+            let nobodys = [kept_after("g1", runs("one"), None), kept_after("g2", String::new(), None), kept_after("g5", String::new(), Some(true))];
+            for id in ["g3", "g4", "g6"] { crate::switching::chosen(&runs(id), "grok", id, "grok-4.7", "low", false); }
+            let chosen = [kept_after("g3", runs("three"), None), kept_after("g4", String::new(), None), kept_after("g6", String::new(), Some(true)), kept_after("g7", String::new(), Some(false))];
             let _ = tmux::run(&["kill-server"]);
-            assert_eq!(nobodys, [None, None]);
+            assert_eq!(nobodys, [None, None, None]);
             for said in chosen {
                 let said = said.unwrap_or_default();
                 assert!(said.contains(r#""model":"grok-4.7""#) && said.contains(r#""effort":"high""#), "{said}");
