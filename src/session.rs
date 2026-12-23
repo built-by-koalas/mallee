@@ -2753,6 +2753,10 @@ impl Session {
     }
     /// A replacement helper starts in the old helper's checkout, even from koala's tab.
     fn launch_next(&mut self, start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
+        if let Err(e) = crate::models::allow(&start.agent, &start.model) {
+            self.note = e;
+            return;
+        }
         let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
         let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
         let replacing_sub = sub.is_some();
@@ -3230,6 +3234,10 @@ impl Session {
     /// The first thing said on the home starts the agent, told it once it
     /// is ready; what you said is on screen at once.
     pub fn start(&mut self, text: Option<&str>) {
+        if let Err(e) = crate::models::allow(&self.agent, &self.model) {
+            self.note = e;
+            return;
+        }
         self.hand_started = text.map(|_| Instant::now());
         self.starting = Some(Starting { agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(), words: text.map(str::to_owned), replaces: None, conv: None });
         let now = (self.agent.clone(), self.model.clone(), self.effort.clone());
@@ -3301,6 +3309,10 @@ impl Session {
     /// Switches the agent in hand to another model: typed into it where it
     /// takes that, else it is started again on its conversation with it.
     pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
+        if let Err(e) = crate::models::allow(&self.agent, model) {
+            self.note = e;
+            return;
+        }
         let effort_now = effort.map_or(self.effort.clone(), String::from);
         match agents::typed_switch(&self.agent, model, effort.unwrap_or("")) {
             Some(lines) => {
@@ -3409,7 +3421,7 @@ impl Session {
 
     /// On the home as mallee opens: the agent started at once, the first message then needs not wait for it.
     pub fn warm_up(&mut self) {
-        if !self.home() || self.agent.is_empty() || self.starting.is_some() {
+        if !self.home() || self.agent.is_empty() || self.starting.is_some() || crate::models::allow(&self.agent, &self.model).is_err() {
             return;
         }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
@@ -3811,6 +3823,11 @@ impl Session {
         } else {
             text.to_string()
         };
+        if let Err(e) = crate::models::allow(&self.agent, &self.model) {
+            self.hand_next = Some(h);
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+            return;
+        }
         if said {
             self.handed = words.clone();
         }

@@ -849,6 +849,7 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let resume = match p.agent.as_str() { "codex" => "resume", "pi" => "--session", _ => "--resume" };
     let then = [p.agent.clone(), resume.into(), last_session(p)?];
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
+    crate::models::allow(&p.agent, &p.model)?;
     let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
     let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
@@ -1066,6 +1067,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     crate::trace("sub args");
     let named = model.clone();
     model = crate::agents::resolve_model(agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
+    crate::models::allow(agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
     if model != named {
         let _ = writeln!(out, "{agent}: {named} is {model}");
     }

@@ -110,6 +110,7 @@ fn resume(args: &[String]) -> Result<(), String> {
         None => return Err(format!("{} was had in {}, which is gone: {USE}", id_of(c), c.cwd)),
     };
     let c = readers::copied(c, &to)?;
+    crate::models::allow(c.agent, &model)?;
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
     let turn = crate::mux::resuming(&c, |_| false)?;
     let pane = crate::mux::open(&to, &to, c.agent, &argv)?;

@@ -508,6 +508,7 @@ pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String,
     let effort = p["effort"].as_str().ok_or("Choose an effort.")?;
     if !model.is_empty() && !agent.models.iter().any(|m| m.id == model) { return Err("Choose a listed model.".into()); }
     if !effort.is_empty() && !agent.efforts.iter().any(|e| e == effort) { return Err("Choose a listed effort.".into()); }
+    crate::models::allow(&name, &model)?;
     Ok((name.into(), model.into(), effort.into()))
 }
 
