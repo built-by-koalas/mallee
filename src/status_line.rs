@@ -1,13 +1,17 @@
 //! `mallee status-line`: mallee's own line in front of claude's. claude tells its limits and how much it can hold to its
 //! status line alone, so a claude started here is given one that keeps those numbers (`usage::keep_line`) and hands all of it
-//! on to the person's own. Given as it starts, never written into anybody's settings.
+//! on to the person's own. Given as it starts, in a file of mallee's own, never written into anybody's settings.
 
 use crate::kept;
 use serde_json::{Value, json};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const LIST: &str = "status-line";
+const DIR: &str = "claude-line";
+/// Longer than a claude is left running.
+const OLD: Duration = Duration::from_secs(30 * 86_400);
 
 /// On unless turned off.
 fn on() -> bool { !kept::ids(LIST).iter().any(|l| l == "off") }
@@ -35,15 +39,37 @@ pub(crate) fn given(argv: Vec<String>, cwd: &str) -> Vec<String> {
     if !on() { return argv; }
     let user = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")));
-    with(argv, Path::new(cwd), user.as_deref())
+    with(argv, Path::new(cwd), user.as_deref(), |settings| {
+        let whose = format!("{cwd}\0{}", user.as_deref().unwrap_or(Path::new("")).display());
+        keep(&crate::local_http::private(DIR)?, &whose, settings)
+    })
 }
 
-fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>) -> Vec<String> {
+/// The file claude reads its line from: the person's own command stands in it, which can hold a key, and everybody on this
+/// computer sees a program's arguments. One for each folder a claude is started in, written anew each time.
+fn keep(dir: &Path, whose: &str, settings: &str) -> std::io::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    // (named by a hash, below: nothing else that lies there is ours. And not by what is in it: a name is seen by all)
+    let ours = |f: &std::fs::DirEntry| f.file_name().to_str().is_some_and(|n| n.starts_with(".line-") || n.strip_suffix(".json").is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit())));
+    let old = |f: &std::fs::DirEntry| f.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|t| t > OLD);
+    for f in std::fs::read_dir(dir)?.flatten().filter(|f| ours(f) && old(f)) { let _ = std::fs::remove_file(f.path()); }
+    let name = crate::hex(&Sha256::digest(whose));
+    // whole, then in its place. (0600: tempfile's own)
+    let mut tmp = tempfile::Builder::new().prefix(".line-").tempfile_in(dir)?;
+    tmp.write_all(settings.as_bytes())?;
+    let file = dir.join(name + ".json");
+    tmp.persist(&file).map_err(|e| e.error)?;
+    Ok(file)
+}
+
+fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>, keep: impl FnOnce(&str) -> std::io::Result<PathBuf>) -> Vec<String> {
     let Some(at) = argv.iter().position(|w| w != "env" && !w.contains('=')).filter(|at| argv[*at] == "claude") else { return argv };
     let end = argv.iter().position(|w| w == "--").unwrap_or(argv.len());
     if argv[at..end].iter().any(|w| w == "--settings" || w.starts_with("--settings=")) { return argv; }
     let settings = json!({ "statusLine": line(own(cwd, user)) }).to_string();
-    argv.splice(end..end, ["--settings".to_string(), settings]);
+    // (one that can't be kept: claude starts as it would without mallee)
+    let Some(file) = keep(&settings).ok().and_then(|f| f.into_os_string().into_string().ok()) else { return argv };
+    argv.splice(end..end, ["--settings".to_string(), file]);
     argv
 }
 
@@ -74,11 +100,30 @@ mod tests {
     #[test]
     fn only_a_claude_started_here_is_given_the_line() {
         let dir = tempfile::tempdir().unwrap();
-        let with = |line: &str| with(words(line), dir.path(), None);
+        let file = dir.path().join("line.json");
+        let with = |line: &str| with(words(line), dir.path(), None, |s| std::fs::write(&file, s).map(|()| file.clone()));
         let given = with("env MALLEE_KOALA_PROJECT=/src/shop claude --resume a -- --settings");
         assert_eq!((given[..6].join(" "), given[7..].join(" ")), ("env MALLEE_KOALA_PROJECT=/src/shop claude --resume a --settings".into(), "-- --settings".into()));
-        assert_eq!(serde_json::from_str::<Value>(&given[6]).unwrap(), json!({"statusLine": {"type": "command", "command": "mallee status-line >/dev/null"}}));
+        assert_eq!(given[6], file.to_str().unwrap());
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap(), json!({"statusLine": {"type": "command", "command": "mallee status-line >/dev/null"}}));
         for other in ["ssh box claude", "sh -c claude", "codex --no-daemon", "claude --settings {}", "claude --settings={}"] { assert_eq!(with(other), words(other)); }
+    }
+
+    #[test]
+    fn its_file_is_the_persons_alone_and_the_folder_does_not_grow() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let there = || { let mut n: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); n.sort(); n };
+        let first = keep(dir.path(), "/src/shop", "one").unwrap();
+        assert_eq!((keep(dir.path(), "/src/shop", "two").unwrap(), std::fs::read_to_string(&first).unwrap()), (first.clone(), "two".into()));
+        assert_eq!((first.metadata().unwrap().permissions().mode() & 0o777, there().len()), (0o600, 1));
+        // a month on, another folder's start clears it away; what isn't mallee's stays
+        std::fs::write(dir.path().join("mine.json"), "").unwrap();
+        let long_ago = std::time::SystemTime::now() - OLD - Duration::from_secs(60);
+        for f in [first.clone(), dir.path().join("mine.json")] { std::fs::File::options().write(true).open(f).unwrap().set_modified(long_ago).unwrap(); }
+        let second = keep(dir.path(), "/src/bakery", "three").unwrap();
+        assert!(!first.exists() && second.exists());
+        assert_eq!(there(), { let mut n = vec!["mine.json".to_string(), second.file_name().unwrap().to_str().unwrap().into()]; n.sort(); n });
     }
 
     #[test]
