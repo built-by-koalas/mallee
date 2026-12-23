@@ -49,6 +49,49 @@ const rules = {
     for (const row of all.slice(0, 4)) assert.match(row.at(-1), /^resets ((Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?\d\d:\d\d$/);
     assert.equal(await p.locator("progress").count(), 4, "no bar where nothing is known");
   },
+  async "it stands in the list with no threads at all, g u opens it, and the list of keys says so"() {
+    const p = await open("empty", { path: "/" });
+    const link = p.locator(".side").getByRole("link", { name: "Usage" });
+    await link.waitFor();
+    assert.equal(await p.locator(".side").getByRole("link", { name: "Inbox" }).count(), 0, "there is nothing in it");
+    await link.click();
+    await p.waitForURL(/\/usage(\?|$)/);
+    await p.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+    for (const kind of ["empty", "usage"]) {
+      const p = await open(kind, { path: "/" });
+      await p.locator(".side").getByRole("link", { name: "Usage" }).waitFor();
+      await p.keyboard.press("?");
+      await p.getByRole("dialog", { name: "Keys" }).getByText("the usage page").waitFor();
+      await p.keyboard.press("Escape");
+      await p.getByRole("dialog", { name: "Keys" }).waitFor({ state: "hidden" });
+      await p.keyboard.press("u");
+      await p.waitForTimeout(200);
+      assert.doesNotMatch(p.url(), /\/usage/, "u alone goes nowhere");
+      await p.keyboard.press("g");
+      await p.keyboard.press("u");
+      await p.waitForURL(/\/usage(\?|$)/);
+      await p.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+      assert.equal(await calls(p, "usage_ask"), 0, "nobody is asked by it");
+    }
+  },
+  async "on a phone with no threads the first page has a link to it, and Back comes back; nowhere else"() {
+    const phone = { viewport: { width: 390, height: 844 } };
+    const link = (p) => p.locator(".main").getByRole("link", { name: "Usage", exact: true });
+    const p = await open("empty", { path: "/", ...phone });
+    await link(p).waitFor();
+    assert.ok((await link(p).boundingBox()).height >= 44, "too low for a finger");
+    await link(p).click();
+    await p.waitForURL(/\/usage(\?|$)/);
+    await p.getByRole("heading", { name: "Usage", level: 1 }).waitFor();
+    await p.getByRole("link", { name: "Back" }).click();
+    await link(p).waitFor();
+    assert.equal(await calls(p, "usage_ask"), 0);
+    for (const [kind, path, more] of [["empty", "/", {}], ["usage", "/start", phone]]) {
+      const p = await open(kind, { path, ...more });
+      await p.locator(".ws-do").waitFor();
+      assert.equal(await link(p).count(), 0, `${kind} ${path}`);
+    }
+  },
   async "nobody is asked for limits until Ask all is pressed: not by opening, waiting, choosing, keys, coming back or a lost line"() {
     const p = await open();
     await p.waitForTimeout(2500);
@@ -155,6 +198,18 @@ const rules = {
       const [limit, used] = [await p.locator(".us-lim").last().boundingBox(), await p.locator("#us-used").boundingBox()];
       assert.ok(used.y - limit.y - limit.height >= 24, `${look.viewport.width}: ${used.y - limit.y - limit.height} px apart`);
     }
+  },
+  async "at 390 a finger has 44 to press a button above and below, and in the table all of its row"() {
+    const p = await open("usage", { viewport: { width: 390, height: 844 } });
+    await p.locator(".us-table").waitFor();
+    const low = (of, far) => p.locator(of).evaluateAll((all, far) => all.flatMap((b) => {
+      b.scrollIntoView({ block: "center" });
+      const r = b.getBoundingClientRect(), [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+      return [-far, 0, far].filter((d) => document.elementFromPoint(x, y + d)?.closest("button") !== b).map((d) => `${b.textContent} ${d}`);
+    }), far);
+    assert.equal(await p.locator(".us-seg button").count(), 8);
+    assert.deepEqual(await low(".us-seg button, .us-lnk", 21), []);
+    assert.deepEqual(await low(".us-row-btn", 18), []);
   },
   async "the sum is at API rates and no bill, the table adds up, and what has no price or isn't counted says so"() {
     const p = await open();

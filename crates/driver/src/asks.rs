@@ -444,12 +444,17 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
             cursor = opts.len() as u64;
         }
     }
+    // the field under claude's plan holds a comment of many rows: it ends at the blank row over the keys, which stand last
+    // (with a rule under it, it is an old one in the conversation: claude's message box stands there)
+    let field = at.last().filter(|_| agent == "claude" && cursor > 0 && lines[..first].iter().rfind(|l| drawn(l)).is_some_and(|l| l.trim() == "Would you like to proceed?"))
+        .and_then(|&i| lines[i + 1..].iter().rposition(|l| l.trim().is_empty()).map(|blank| i + 1 + blank))
+        .filter(|&end| lines[end..].iter().any(|l| hint(l)) && !lines[last..].iter().any(|l| l.trim().starts_with("────")));
     // under each numbered option, the words saying what it means (claude's questions draw them)
     let notes: Vec<String> = at
         .iter()
         .enumerate()
         .map(|(k, &i)| {
-            let end = at.get(k + 1).copied().unwrap_or((i + 3).min(lines.len()));
+            let end = at.get(k + 1).copied().unwrap_or((i + 3).max(field.unwrap_or(0)).min(lines.len()));
             lines[i + 1..end].iter().filter(|l| drawn(l) && !hint(l)).map(|l| l.trim_matches(FRAME)).collect::<Vec<_>>().join(" ")
         })
         .collect();
@@ -497,7 +502,7 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
         }
     }
     // drawn last, the agent's hints and status under it: no more than a few lines
-    if lines[last + 1..].iter().filter(|l| drawn(l)).count() > 8 {
+    if lines[last.max(field.unwrap_or(0)) + 1..].iter().filter(|l| drawn(l)).count() > 8 {
         return None;
     }
     let above = &lines[..first];
@@ -950,6 +955,9 @@ mod tests {
         assert_eq!(on(confirm).unwrap().text, "Switch model?");
         // a numbered list in what it said, its prompt under it, asks nothing
         assert!(on("⏺ Steps:\n  1. read\n  2. change\n────\n❯ \n────\n  ? for shortcuts\n").is_none());
+        // nor does claude's question about a plan from before, with what it said since and its message box under it
+        let before = format!(" Would you like to proceed?\n\n ❯ 1. Yes, and use auto mode\n   2. Yes, manually approve edits\n   3. Tell Claude what to change\n{}\n────\n❯ \n────\n  esc to interrupt\n", "  a bed is dug\n".repeat(12));
+        assert!(by("claude", &before).is_none());
         // grok's, each option taken with its key
         let grok = "   Do you trust the contents of this directory?\n        /private/tmp/k/r\n   Grok Build may run or modify contents in this directory,\n       posing security risks.\n      Yes, proceed                 y\n      No, quit                     n\n\n                         Grok Build  2.0.6 [unified]\n";
         let a = on(grok).unwrap();

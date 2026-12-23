@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { comes, hiddenCounts, list, nothing, parts, wants } from "./list.ts";
+import { comes, list, nothing, olderOn, parts, wants } from "./list.ts";
 import type { Row } from "./wire.ts";
 
 const NOW = new Date(2026, 11, 22, 9);
@@ -82,7 +82,7 @@ test("pinned threads stand first in their project even when old", () => {
   assert.deepEqual(shop?.days.map((d) => [d.name, d.threads.map((n) => n.row.thread)]), [["Today", ["pin-new", "pin-old", "new"]]]);
 });
 
-test("muted clears only unread in wants (matching src/sidebar.rs:724), and hiddenCounts sums more and away", () => {
+test("muted clears only unread in wants (matching src/sidebar.rs:724)", () => {
   // In the terminal, mute clears only the unread mark (sidebar.rs:724, home.rs:118):
   // working, failed and asks stay truthful on the row and when folded under a parent.
   assert.equal(wants({ row: row("m1", { muted: true, state: "unread" }), subs: [] }), "idle");
@@ -90,6 +90,10 @@ test("muted clears only unread in wants (matching src/sidebar.rs:724), and hidde
   assert.equal(wants({ row: row("m3", { muted: true, state: "working" }), subs: [] }), "working");
   assert.equal(wants({ row: row("m4", { muted: true, state: "asks" }), subs: [] }), "asks");
   assert.equal(wants({ row: row("m5", { muted: true, state: "unread" }), subs: [{ row: row("h", { state: "unread" }), subs: [] }] }), "unread");
-  assert.deepEqual(hiddenCounts(undefined), { more: 0, away: 0 });
-  assert.deepEqual(hiddenCounts([{ more: 71, away: 3 }, { more: 4 }]), { more: 75, away: 3 });
+});
+
+test("older threads of another computer: said where they are, and only if there are any", () => {
+  assert.equal(olderOn([{ name: "laptop", more: 9 }, { name: "box" }], "laptop"), undefined);
+  assert.equal(olderOn([{ name: "laptop", more: 9 }, { name: "fedora", more: 2 }], "laptop"), "Older threads on fedora are only in the terminal");
+  assert.equal(olderOn([{ name: "box", more: 1 }, { name: "fedora", more: 2 }], "laptop"), "Older threads on box and fedora are only in the terminal");
 });

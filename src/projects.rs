@@ -384,6 +384,7 @@ pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &
                 button(K::Esc, if !filter.is_empty() { "clear" } else if trees { "back" } else { "close" });
                 if top == 1 && !filter.is_empty() && y == h - 2 { f.render_widget(Paragraph::new(format!("Filter: {filter}")), line(h - 1)); }
             }
+            crate::view::lit(f.buffer_mut());
         }).map_err(|e| e.to_string())?;
         // threads arriving redraw the page; keys and the mouse are waited for meanwhile
         let mut came = false;

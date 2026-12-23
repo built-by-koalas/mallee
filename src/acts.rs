@@ -99,9 +99,7 @@ pub fn hold(pane: &str) {
     // (tmux takes no name for the pane it is asked from)
     if pane.is_empty() { return; }
     if let Some(pid) = mux::pid(pane) {
-        // (a label of its own: a mallee from before it compares all of "held". First, or the mark would have the time of an older one)
-        mux::tag(pane, "held_at", &now().to_string());
-        mux::tag(pane, "held", &pid.to_string());
+        mark_as(pane, pid, now());
     }
     let mut next = mux::tagged(pane, "replaced_by");
     // (closed by now, it says nothing more)
@@ -112,6 +110,15 @@ pub fn hold(pane: &str) {
     if next != pane { hold(&next); }
 }
 
+fn mark_as(pane: &str, pid: u32, at: u128) {
+    // (a label of its own: a mallee from before it compares all of "held". First, or the mark would have the time of an older one)
+    mux::tag(pane, "held_at", &at.to_string());
+    mux::tag(pane, "held", &pid.to_string());
+}
+
+/// The mark of a Stop of all agents, by its time (`halt::mark`).
+pub(crate) fn mark_held(pane: &str, at: u128) { if let Some(pid) = mux::pid(pane) { mark_as(pane, pid, at); } }
+
 /// Stopped by a person at this time or later (`now`), and sent nothing since. A mark without a time is an older one.
 pub(crate) fn stopped_since(pane: &str, since: u128) -> bool {
     stopped(pane) && held_at(pane) >= since
@@ -120,7 +127,7 @@ pub(crate) fn stopped_since(pane: &str, since: u128) -> bool {
 pub(crate) const STOPPED_FIRST: &str = "Stopped before your message went. Nothing was sent.";
 
 /// Whether a person stopped the agent that is there now, and sent it nothing since.
-fn stopped(pane: &str) -> bool {
+pub(crate) fn stopped(pane: &str) -> bool {
     let by = mux::tagged(pane, "held");
     !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
 }
@@ -129,15 +136,17 @@ fn stopped(pane: &str) -> bool {
 pub(crate) fn carry_hold(old: &str, new: &str, since: u128) { if stopped_since(old, since) { hold(new); } }
 
 /// Why nothing goes by itself to an agent.
-enum Hold { Stopped, Limit(String), Failed, Switch(switching::Switch) }
+enum Hold { Stopped, All, Limit(String), Failed, Switch(switching::Switch) }
 
 /// A person stopped it, it is at its limit, or its last turn failed otherwise: the next message would fail too and be
 /// spent. The limit by its screen, for a codex whose hooks aren't trusted says it nowhere else.
 fn hold_of(pane: &str) -> Option<Hold> {
     if pane.is_empty() { return None; }
+    if crate::halt::of(pane).is_some() { return Some(Hold::All); }
     if stopped(pane) { return Some(Hold::Stopped); }
     let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
     if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
+    if let Some(at) = menu_until(pane, &agent, || mux::capture(pane)) { return Some(Hold::Limit(at.map_or(NO_END.into(), |at| format!("It goes on {at}.")))); }
     // in other words than those known, or none: its file says it, also where its hooks go on saying that it works
     let conversation = conversation(pane);
     let refused = failed || refused_at(pane, &agent, &conversation).is_some();
@@ -182,10 +191,11 @@ pub(crate) fn last_refused(p: &mux::Pane) -> bool {
 /// For what an agent sends to another (`mallee sub ask`): not to one at its limit, for as long as that is the last thing in its
 /// own file, whatever was sent since. A person's own words go to it all the same: they may have bought more.
 pub(crate) fn may_ask(p: &mux::Pane) -> Result<(), String> {
+    if let Some(says) = menu_says(&p.id, &p.agent, || mux::capture(&p.id)) { return Err(format!("{} is {says}. Nothing was sent.", p.actor())); }
     if !last_refused(p) { return Ok(()); }
     match usage::refused(&p.agent, p.conversation(), 5) {
         Some(usage::Refused::Over) => Ok(()),
-        r => Err(format!("{}'s {}. Nothing was sent.", p.actor(), said(r.as_ref()))),
+        r => Err(format!("{} is {}. Nothing was sent.", p.actor(), said(r.as_ref()))),
     }
 }
 
@@ -212,8 +222,25 @@ fn said(refused: Option<&usage::Refused>) -> String {
         Some(usage::Refused::Until(l)) => goes_on_at(l),
         None => None,
     };
-    at.map_or_else(|| format!("{}, end not known", sub::LIMIT), |at| format!("{}: goes on {at}", sub::LIMIT))
+    until_said(at)
 }
+
+fn until_said(at: Option<String>) -> String {
+    at.map_or_else(|| format!("{}, end not known", sub::AT_LIMIT), |at| format!("{} until {at}", sub::AT_LIMIT))
+}
+
+/// agy tells its limit on its screen alone, by a menu that stands there: until when, None where that isn't known. Another
+/// machine's clock isn't this one's.
+fn menu_until(pane: &str, agent: &str, screen: impl FnOnce() -> String) -> Option<Option<String>> {
+    if agent != "agy" { return None; }
+    let screen = screen();
+    mallee_threads::usage::menu_stands(agent, &screen).then(|| {
+        mallee_threads::usage::on_screen(agent, &screen).filter(|_| mux::tagged(pane, "machine").is_empty()).and_then(|l| goes_on_at(&l))
+    })
+}
+
+/// `menu_until` in the words of every list.
+pub(crate) fn menu_says(pane: &str, agent: &str, screen: impl FnOnce() -> String) -> Option<String> { menu_until(pane, agent, screen).map(until_said) }
 
 /// Why nothing should be started on this model now ("" the agent as a whole), in the same words: only a limit that is known to be
 /// reached, with its end, in seconds since 1970. `conversation`: of the account that has it, "" the usual one. Reads the
@@ -221,7 +248,8 @@ fn said(refused: Option<&usage::Refused>) -> String {
 pub fn at_limit(agent: &str, conversation: &str, model: &str) -> Option<(String, i64)> {
     let l = usage::at_limit(agent, &usage::account_of(agent, conversation), model)?;
     let ends = l.resets_at?;
-    Some((said(Some(&usage::Refused::Until(l))), ends))
+    // (of a model, not of an agent)
+    Some((format!("{}: goes on {}", sub::LIMIT, goes_on_at(&l)?), ends))
 }
 
 /// How an agent stands whose last turn was refused at its limit, in words: until when, or that it is over.
@@ -231,11 +259,15 @@ pub(crate) fn until(agent: &str, conversation: &str) -> String { said(usage::ref
 /// say. For every list: nobody need have it open.
 pub fn limited(p: &mux::Pane) -> Option<String> {
     refused_at(&p.id, &p.agent, p.conversation()).map(|_| until(&p.agent, p.conversation()))
+        .or_else(|| menu_says(&p.id, &p.agent, || mux::capture(&p.id)))
 }
 
-/// The agents listed as at work or failed that are at their limit, marked so. Off the screen's thread.
+/// The agents listed as at work or failed that are at their limit, marked so; agy, which has no hooks, whatever it is listed
+/// as. Off the screen's thread.
+// ponytail: one look at each agy's screen every 2 s
 pub fn limits(panes: &mut [mux::Pane]) {
-    for p in panes.iter_mut().filter(|p| matches!(sub::State::word(&p.state), Some(sub::State::Working | sub::State::Failed))) {
+    let may_be = |p: &&mut mux::Pane| p.agent == "agy" && p.alive != Some(false) || matches!(sub::State::word(&p.state), Some(sub::State::Working | sub::State::Failed));
+    for p in panes.iter_mut().filter(may_be) {
         if let Some(says) = limited(p) { (p.state, p.limit) = ("failed".into(), says); }
     }
 }
@@ -244,6 +276,7 @@ pub fn limits(panes: &mut [mux::Pane]) {
 pub fn why_held(pane: &str) -> Option<String> {
     Some(match hold_of(pane)? {
         Hold::Stopped => HELD.into(),
+        Hold::All => crate::halt::HELD.into(),
         Hold::Limit(words) => format!("At its limit: {WAITS} {words}"),
         Hold::Failed => format!("Its last turn failed: {WAITS}"),
         Hold::Switch(s) => format!("The switch to {} didn't happen{}: {WAITS}", if s.agent.is_empty() { &s.model } else { &s.agent }, s.why.map(|w| format!(", {}", w.said())).unwrap_or_default()),
@@ -257,6 +290,7 @@ pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 pub fn goes_on(pane: &str, since: u128) {
     if pane.is_empty() { return; }
     switching::seen(pane);
+    crate::halt::let_go(pane, since);
     if stopped_since(pane, since) { return; }
     mux::untag(pane, "held");
     // (pressed between that look and this: its time is written before its mark)
@@ -311,6 +345,7 @@ pub(crate) fn at_rest(p: &mux::Pane) -> Result<(), String> { rests(p, false) }
 pub(crate) fn why_no_report(pane: &str) -> Option<String> {
     match hold_of(pane)? {
         Hold::Stopped => Some(HELD.into()),
+        Hold::All => Some(crate::halt::HELD.into()),
         Hold::Limit(words) if !limit_over(pane, &words) => Some(format!("At its limit. {words}")),
         _ => None,
     }
@@ -402,6 +437,7 @@ static SEEN: Mutex<Option<Mark>> = Mutex::new(None);
 /// Stops its turn, or finds that it is being stopped. A message that was only just sent is waited for.
 pub(crate) fn stop(pane: &str, agent: &str) -> Result<(), String> {
     loop {
+        mux::may_key(pane, agent)?;
         let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or("The agent has ended")?;
         let last = last(pane);
         let seen = SEEN.lock().unwrap().clone();

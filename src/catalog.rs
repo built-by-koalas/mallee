@@ -35,6 +35,7 @@ pub(crate) fn name_begun(panes: &mut [mux::Pane], conversations: &[readers::Conv
         }
         SEEN.lock().unwrap().get_or_insert_default().insert(key, now);
     }
+    crate::switching::begun(panes, conversations);
 }
 
 #[derive(Clone, Default)]

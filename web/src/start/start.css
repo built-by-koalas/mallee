@@ -215,6 +215,10 @@
   outline-offset: 2px;
 }
 
+.ws-b:not(.pri, .quiet) {
+  font-size: inherit;
+}
+
 .ws-b.pri {
   background: var(--pri);
   color: var(--on-pri);
@@ -500,7 +504,16 @@
     min-height: 44px;
     padding: 0 16px;
   }
+  .ws-b:not(.pri, .quiet) {
+    padding: 0 12px;
+  }
   .ws-dlg li button {
     height: 46px;
   }
+}
+
+/* Only where the list isn't beside it, and can't be gone back to: on a phone, with no threads. */
+.ws-usage { display: none; }
+@media (max-width: 720px) {
+  [data-at="none"] .ws-usage { display: inline-flex; align-items: center; min-height: 44px; margin-top: 12px; }
 }

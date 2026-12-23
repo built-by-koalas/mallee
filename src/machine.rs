@@ -283,21 +283,24 @@ fn roots() -> Result<Roots, String> {
     }
 }
 
-pub fn folder(root: &str, name: &str) -> Result<String, String> {
+pub fn folder(root: &str, name: &str) -> Result<String, String> { folder_known(root, name).map(|(dir, _)| dir) }
+
+/// And whether that was said (`machine map`): else it is only where the project would be.
+pub(crate) fn folder_known(root: &str, name: &str) -> Result<(String, bool), String> {
     let mappings = roots()?;
     let mapped = |path: &str| mappings.get(path).and_then(|r| r.get(name));
-    if let Some(path) = mapped(root) { return Ok(path.clone()); }
+    if let Some(path) = mapped(root) { return Ok((path.clone(), true)); }
     // A linked checkout exists only here. The other machine has the main repository, which is also
     // what `machine map` records.
     let main = if Path::new(root).join(".git").is_file() {
         mallee_branches::Repo::open(Path::new(root)).ok().map(|r| r.root.to_string_lossy().into_owned())
     } else { None };
     let root = main.as_deref().unwrap_or(root);
-    if let Some(path) = mapped(root) { return Ok(path.clone()); }
+    if let Some(path) = mapped(root) { return Ok((path.clone(), true)); }
     let home = std::env::var("HOME").unwrap_or_default();
     match root.strip_prefix(&home).filter(|s| !home.is_empty() && (s.is_empty() || s.starts_with('/'))) {
-        Some(rel) => Ok(format!("~{rel}")),
-        None => Ok(root.to_string()),
+        Some(rel) => Ok((format!("~{rel}"), false)),
+        None => Ok((root.to_string(), false)),
     }
 }
 
@@ -313,9 +316,11 @@ pub fn target(name: &str) -> Result<Machine, String> {
 pub(crate) const WITHIN: Duration = Duration::from_secs(15);
 
 /// A line run on a machine, saying in `Err` whether the line itself started.
-pub(crate) fn request_checked(m: &Machine, line: &str) -> Result<String, (Error, bool)> {
+pub(crate) fn request_checked(m: &Machine, line: &str) -> Result<String, (Error, bool)> { request_within(m, line, WITHIN) }
+
+pub(crate) fn request_within(m: &Machine, line: &str, within: Duration) -> Result<String, (Error, bool)> {
     probe(&m.ssh).map_err(|e| (e, false))?;
-    let ran = mallee_machines::machines::run(&m.at(), &["sh", "-c", line], Some(WITHIN));
+    let ran = mallee_machines::machines::run(&m.at(), &["sh", "-c", line], Some(within));
     // gone meanwhile, or what the line itself said: only ssh's own word is that it is offline
     if matches!(ran, Err(Error::TooLong(_) | Error::Failed(Failure { code: Some(255), .. }))) { let _ = probe(&m.ssh); }
     ran.map_err(|e| (e, true))

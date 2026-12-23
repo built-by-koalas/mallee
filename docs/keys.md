@@ -85,6 +85,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **/** | Agent commands |
 | **Y** | Turn stats |
 | **%** | Usage |
+| **!** | Stop all agents, or lift that stop |
 | **:** | Commands |
 | **?** | This list |
 

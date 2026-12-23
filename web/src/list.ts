@@ -1,5 +1,6 @@
 // The sidebar's order: koala, then each project with its threads by their day, helpers under who started them.
 import type { Row, RowState, ThreadId } from "./wire.ts";
+import type { World } from "./world.ts";
 
 export interface Node {
   row: Row;
@@ -28,17 +29,6 @@ export const wants = (node: Node): RowState => {
   const own: RowState = node.row.muted && node.row.state === "unread" ? "idle" : node.row.state;
   return most([own, ...node.subs.map(wants)]);
 };
-
-/** Total older and put-away threads not shown in `threads` across machines. */
-export function hiddenCounts(machines: readonly { more?: number; away?: number }[] | undefined): { more: number; away: number } {
-  let more = 0;
-  let away = 0;
-  for (const m of machines ?? []) {
-    more += m.more ?? 0;
-    away += m.away ?? 0;
-  }
-  return { more, away };
-}
 
 /** Since when it is where it stands. One that works is written to all the time: by `active` two of them would keep changing places. */
 const at = (row: Row): number => (row.state === "working" ? (row.since ?? row.active) : row.active);
@@ -123,3 +113,10 @@ export function parts({ koalas, projects }: List, came: Came): List[] {
 
 export const holds = (node: Node, thread: ThreadId | undefined): boolean =>
   node.row.thread === thread || node.subs.some((n) => holds(n, thread));
+
+/** Find looks only on this computer. Where another one has older threads, the list says where they are. */
+export function olderOn(machines: World["machines"], host: string | undefined): string | undefined {
+  const names = (machines ?? []).filter((m) => m.name !== host && (m.more ?? 0) > 0).map((m) => m.name);
+  const last = names.pop();
+  return last === undefined ? undefined : `Older threads on ${names.length > 0 ? `${names.join(", ")} and ` : ""}${last} are only in the terminal`;
+}

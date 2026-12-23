@@ -80,6 +80,8 @@ pub struct Thread {
     pub unread: Vec<(String, String)>,
     /// archived or hidden, or under one that is: not in the list, and opened by its address
     pub away: bool,
+    /// of those that are away: archived, not hidden until it replies
+    pub archived: bool,
 }
 
 /// What this machine keeps about its threads, for a list that shows them as the terminal's does (`sidebar::Marks`). Only
@@ -109,7 +111,7 @@ impl Marks {
             id.to_owned()
         };
         let asking: HashSet<String> = threads.iter().filter(|t| t.row.state == State::Asks).map(|t| top(&t.row.thread)).collect();
-        let mut away = HashSet::new();
+        let (mut away, mut archived) = (HashSet::new(), HashSet::new());
         for t in threads.iter_mut().filter(|t| !t.row.koala && t.row.parent.is_none() && t.pane.as_ref().is_none_or(|p| p.parent.is_empty())) {
             let id = if t.head.conv.id.is_empty() { &t.head.id } else { &t.head.conv.id };
             if id.is_empty() { continue; }
@@ -119,9 +121,13 @@ impl Marks {
             let asks = asking.contains(&t.row.thread);
             if !asks && (self.archived.contains(id) || kept::still_hidden(&self.hidden, id, t.row.active, t.row.state == State::Working, false)) {
                 away.insert(t.row.thread.clone());
+                if self.archived.contains(id) { archived.insert(t.row.thread.clone()); }
             }
         }
-        for t in threads { t.away = away.contains(&top(&t.row.thread)); }
+        for t in threads {
+            let top = top(&t.row.thread);
+            (t.away, t.archived) = (away.contains(&top), archived.contains(&top));
+        }
     }
 }
 
@@ -287,7 +293,10 @@ impl Home {
         let mut before: HashMap<&str, &Value> = rows_of(&was).collect();
         let new: Vec<&Value> = rows_of(&self.last).filter(|(id, row)| before.remove(id) != Some(row)).map(|(_, row)| row).collect();
         let gone: Vec<&str> = before.into_keys().collect();
-        Some(json!({"event": "home", "changes": true, "host": self.host, "machines": self.last["machines"], "threads": new, "gone": gone}))
+        let mut told = json!({"event": "home", "changes": true, "host": self.host, "machines": self.last["machines"], "threads": new, "gone": gone});
+        // (whole each time: missing, nothing is stopped)
+        if let Some(stopped) = self.last.get("stopped") { told["stopped"] = stopped.clone(); }
+        Some(told)
     }
 
     fn list(&self) -> Value {
@@ -301,7 +310,13 @@ impl Home {
         let mut machines = vec![machine(&self.host, Reach::Ok, "", left_out)];
         if away > 0 { machines[0]["away"] = json!(away); }
         machines.extend(self.links.iter().map(|l| machine(&l.name, l.state, &l.said, l.more)));
-        json!({"event": "home", "host": self.host, "machines": machines, "threads": self.beside(mine)})
+        let mut list = json!({"event": "home", "host": self.host, "machines": machines, "threads": self.beside(mine)});
+        let stopped: Vec<Value> = crate::halt::all().into_iter().map(|h| {
+            if h.place == crate::halt::EVERYWHERE { json!({"place": crate::web::EVERYWHERE, "at": h.at}) }
+            else { json!({"place": h.place, "name": crate::halt::named(&h.place), "at": h.at}) }
+        }).collect();
+        if !stopped.is_empty() { list["stopped"] = stopped.into(); }
+        list
     }
 
     /// This machine's rows with the others' after them.
@@ -361,7 +376,7 @@ const AT_REST: usize = 100;
 
 /// The rows a phone is sent, the latest first as they come: every one that runs, is pinned or wants something, all above
 /// it, and the latest at rest, of each folder and in all; and how many were left out.
-fn latest(threads: &[&Thread]) -> (Vec<Row>, u64) {
+pub(crate) fn latest(threads: &[&Thread]) -> (Vec<Row>, u64) {
     let rows = || threads.iter().map(|t| &t.row);
     let above: HashMap<&str, &str> = rows().filter_map(|r| Some((r.thread.as_str(), r.parent.as_deref()?))).collect();
     let mut kept: HashSet<String> = HashSet::new();
@@ -522,7 +537,7 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
             at: pane.filter(|_| machine.is_empty()).map(|p| format!("{}#{}", h.cwd, p.id)),
             was: None, pinned: false, muted: false,
         };
-        found.push((Thread { row, pane: pane.cloned(), head: h, unread, away: false }, parent.to_owned()));
+        found.push((Thread { row, pane: pane.cloned(), head: h, unread, away: false, archived: false }, parent.to_owned()));
     }
     // One id, one thread: a conversation copied to another folder is the live one, else the last written to;
     // two agents in the same one are told apart by their panes, the older pane's the conversation's id
@@ -902,7 +917,7 @@ mod tests {
     fn a_thread_too_old_for_the_list_is_there_to_open_and_counted() {
         let s = sources(vec![]);
         let all = || (0..130).map(|n| saved(&format!("c{n}"), if n < 70 { "/src/shop" } else { "/src/shop.cart" }, 1000 - n)).collect::<Vec<_>>();
-        assert_eq!(s.heads(all(), 0).len(), 120, "the terminal's and the desktop's");
+        assert_eq!(s.heads(all(), 0).len(), 120);
         let mut home = Home::new("/x".into());
         (home.watched, home.read) = (true, true);
         home.threads = threads(&s, s.every_head(all(), 0), "MacBook", None, 2000, &mut Seen::default(), |_, _| Default::default());

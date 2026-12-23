@@ -22,6 +22,10 @@ pub enum MachineTag { #[default] Another, Always, Off }
 #[serde(rename_all = "lowercase")]
 pub enum Background { Black, Transparent, Solid }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme { #[default] Dark, Light }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode { Canvas, Chat }
@@ -176,6 +180,7 @@ pub struct Layout {
     pub tabs_width: u16,
     pub tabs_new_button: bool,
     pub background: Background,
+    pub theme: Theme,
     pub hints: bool,
     pub mode: Mode,
     /// Esc at rest reads the thread, or edits the message, with vim's keys
@@ -223,6 +228,7 @@ impl Default for Layout {
             tabs_width: 25,
             tabs_new_button: true,
             background: Background::Black,
+            theme: Theme::Dark,
             hints: true,
             mode: if fs::read_to_string(config_file("write")).is_ok_and(|s| s.trim() == "canvas") { Mode::Canvas } else { Mode::Chat },
             vim_keys: false,
@@ -398,6 +404,7 @@ mallee layout set canvas.tool.claude:Edit inherit
 
 vim-keys true lets Esc at rest read the thread, or edit your message, with vim's keys.
 Background is black by default, transparent (use the terminal background) or solid (dark grey).
+Theme is dark by default; light is for a light terminal: light grounds, dark words.
 Questions in both modes accept confirm (true to preview before sending), notes
 (all or focused) and rows (6–40 or 0 for auto). Focused notes require confirmation.
 Use chat.* and canvas.* independently. For tools use folded, expanded or hidden.
@@ -509,6 +516,7 @@ const WINDOW: &[Field] = &[
     ("centered", "Center thread", TOGGLE),
     ("accent", "Accent", &["", "#68b3ae", "#f09871", "#d4b168", "#84c395", "#88aff8", "#bc99ef"]),
     ("background", "Background", &["black", "transparent", "solid"]),
+    ("theme", "Theme", &["dark", "light"]),
 ];
 const QUESTIONS: &[Field] = &[
     ("confirm", "Confirm before sending", TOGGLE),
@@ -671,6 +679,8 @@ mod tests {
         assert_eq!(changed.background, Background::Solid);
         assert_eq!(parse(&edited("", &start, &changed).unwrap()).unwrap(), changed);
         assert!(set(&start, &["background", "opaque"]).is_err());
+        assert_eq!(set(&start, &["theme", "light"]).unwrap().theme, super::Theme::Light);
+        assert!(set(&start, &["theme", "auto"]).is_err());
     }
 
     #[test]

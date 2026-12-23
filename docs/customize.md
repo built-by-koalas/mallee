@@ -13,6 +13,7 @@ You can also ask an agent: *"Put the sidebar on the right and keep Chat quiet."*
 ```sh
 mallee layout set sidebar right width 100
 mallee layout set background solid          # black (the default), transparent or solid
+mallee layout set theme light               # dark (the default), or light for a light terminal
 mallee layout set chat.thoughts hidden chat.output-lines 6
 mallee layout show                          # the current settings and the file's path
 mallee layout undo
@@ -44,6 +45,7 @@ tabs-machine = "another"     # another, always or off
 tabs-width = 25              # longest title: 10–40, or 0 for all of it
 tabs-new-button = true       # show + New tab at the right end
 background = "black"   # black, transparent (your terminal's own) or solid (dark grey)
+theme = "dark"         # light: dark words on light grounds, for a light terminal
 width = 100                  # conversation width; 0 (the default) for full width, prose still wrapping at 100
 centered = true
 vim-keys = false             # true: Esc at rest is vim's normal mode

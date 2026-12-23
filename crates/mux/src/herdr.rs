@@ -406,23 +406,6 @@ impl Herdr {
         self.core(&args).map(|_| ()).map_err(|e| format!("press in {pane}: {e}"))
     }
 
-    /// Types text into a terminal of the session's, Enter after it when `enter`; one no longer the
-    /// session's is refused.
-    pub fn answer(self, session: &str, pane: &str, text: &str, enter: bool) -> Result<(), String> {
-        let gone = || format!("{session}: the pane that signalled is gone");
-        let s = self.space(session).ok_or_else(gone)?;
-        if !s.tabs.iter().any(|t| t.terminals.iter().any(|x| x == pane)) {
-            return Err(gone());
-        }
-        if enter {
-            return self.core(&["send", pane, text]).map(|_| ());
-        }
-        let chars: Vec<String> = text.chars().map(String::from).collect();
-        let mut args = vec!["keys", pane];
-        args.extend(chars.iter().map(String::as_str));
-        self.core(&args).map(|_| ())
-    }
-
     /// What a terminal is, kept on it as the labels mallee.kind and mallee.label.
     pub fn mark(self, pane: &str, what: &What) -> Result<(), String> {
         let kind = format!("mallee.kind={}", what.kind.name());
@@ -517,13 +500,6 @@ fn option_label(name: &str) -> String {
     format!("mallee.opt.{}", name.trim_start_matches('@'))
 }
 
-/// Whether Herdr holds mallee's sessions on this computer: a space of the app's named mallee-<…>, or,
-/// with only hc, terminals laid out as mallee's (an address with a machine in it is another's).
-pub fn has_sessions() -> bool {
-    let h = Herdr { core_only: false };
-    h.spaces().iter().any(|s| s.name.starts_with("mallee-")) || h.core_terminals(&[]).iter().any(|t| !t.contains('/'))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,9 +574,6 @@ mod tests {
         h.kill("mallee-bondi").unwrap();
         h.press("t2", "2 a").unwrap();
         assert!(h.press("t2", "é").is_err(), "a character hc has no key for is refused, not dropped");
-        h.answer("mallee-bondi", "t2", "yes", true).unwrap();
-        h.answer("mallee-bondi", "t2", "1", false).unwrap();
-        assert!(h.answer("mallee-bondi", "t7", "1", false).is_err(), "a terminal not the session's is refused");
         h.restart_pane("mallee-bondi", "t2", "/w", None, &["claude".into()]).unwrap();
         let said: Vec<String> = calls.borrow().iter().filter(|c| !c.ends_with(" ls") && !c.starts_with("hc get")).cloned().collect();
         assert_eq!(said, [
@@ -614,8 +587,6 @@ mod tests {
             r#"herdr-app do space.new {"name":"mallee-new","folder":"/n","machine":"","focus":false}"#,
             r#"herdr-app do space.close {"id":"sp1","confirmed":true}"#,
             "hc keys t2 2 space a",
-            "hc send t2 yes",
-            "hc keys t2 1",
             "hc kill t2",
             r#"herdr-app do tab.new {"space":"sp1","name":"claude","folder":"/w","argv":["claude"],"focus":false}"#,
             "hc label t9 mallee.kind=agent mallee.label=claude",

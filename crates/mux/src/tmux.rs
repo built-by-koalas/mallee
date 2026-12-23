@@ -589,9 +589,6 @@ pub fn window_pane(session: &str, window: &str) -> Option<String> {
     run(&["display-message", "-p", "-t", &id, "#{pane_id}"]).ok().map(|o| o.trim().to_string()).filter(|o| !o.is_empty())
 }
 
-/// What a session is styled with: tmux's palette, so a light or dark terminal colours it.
-const SESSION_STYLE: [(&str, &str); 6] = [("status", "on"), ("status-position", "bottom"), ("status-justify", "left"), ("status-style", "fg=default,bg=default"), ("status-left", " #[fg=default,bold]#S#[default]  "), ("status-left-length", "40")];
-
 /// What tmux calls a pane, and a window it names after its active pane: its label; else "shell",
 /// or the command it runs, and its folder. A format, so tmux shows it as the pane goes.
 pub const TITLE: &str = "#{?@mallee_label,#{@mallee_label},#{?#{m/r:^-?(zsh|bash|sh|fish|dash)$,#{pane_current_command}},shell,#{pane_current_command}} · #{b:pane_current_path}}";
@@ -610,16 +607,6 @@ fn window_style() -> [(&'static str, String); 9] {
     ]
 }
 
-/// The right of a mallee session's status line: nothing to see, but `<mallee> status-line --quiet` run
-/// there every few seconds, which has the session remembered while it is in front. "" for a
-/// session on another machine, or a test's binary.
-pub fn quiet_status(mallee: &str, remote: bool) -> String {
-    if remote || mallee.is_empty() || mallee.ends_with(".test") {
-        return String::new();
-    }
-    format!("#({} status-line --quiet \"#{{pane_current_path}}\")", crate::quote(mallee))
-}
-
 /// tmux's commands that set a target's options (a window's or a session's), joined by `;`.
 fn setting(args: &mut Vec<String>, target: &str, window: bool, options: &[(&str, String)]) {
     for (k, v) in options {
@@ -632,20 +619,6 @@ fn setting(args: &mut Vec<String>, target: &str, window: bool, options: &[(&str,
         }
         args.extend(["-t".into(), target.into(), k.to_string(), v.clone()]);
     }
-}
-
-/// mallee's look on this session and its windows only, `right` the right of its status line (see
-/// `quiet_status`): one ask of tmux.
-pub fn style(session: &str, right: &str) -> Result<(), String> {
-    let t = target(session, "");
-    let mut args = vec![];
-    let mut session_style: Vec<(&str, String)> = SESSION_STYLE.iter().map(|(k, v)| (*k, v.to_string())).collect();
-    session_style.push(("status-right", right.to_string()));
-    setting(&mut args, &t, false, &session_style);
-    for w in run(&["list-windows", "-t", &t, "-F", "#{window_id}"])?.split_whitespace() {
-        setting(&mut args, w, true, &window_style());
-    }
-    run(&args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ()).map_err(|e| format!("style {session}: {e}"))
 }
 
 /// What a pane is, kept on it as its options @mallee_kind and @mallee_label.
@@ -834,19 +807,6 @@ pub fn paste(pane: &str, text: &str) -> Result<(), String> {
         return Err(format!("paste to {pane}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     run(&["paste-buffer", "-p", "-d", "-b", &buffer, "-t", pane]).map(|_| ()).map_err(|e| format!("paste to {pane}: {e}"))
-}
-
-/// Types text into a pane of the session, Enter after it when `enter`; a pane no longer the
-/// session's is refused, its id may have gone to something else.
-pub fn answer(session: &str, pane: &str, text: &str, enter: bool) -> Result<(), String> {
-    if run(&["display-message", "-p", "-t", pane, "#{session_name}"]).map(|o| o.trim().to_string()).as_deref() != Ok(session) {
-        return Err(format!("{session}: the pane that signalled is gone"));
-    }
-    press(pane, text)?;
-    if enter {
-        keys(pane, &["Enter"])?;
-    }
-    Ok(())
 }
 
 /// Starts this Mac's tmux server through launchd when none runs, before a session is started in

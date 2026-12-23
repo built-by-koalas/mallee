@@ -1,6 +1,7 @@
 import type { VNode } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Changes } from "./changes/Changes.tsx";
+import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { Usage } from "./usage/Usage.tsx";
@@ -19,6 +20,7 @@ import { resolveOs, terminalSteps } from "./start/logic.ts";
 import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
+import { offered } from "./switch/logic.ts";
 import type { Switcher } from "./switch/Panel.tsx";
 import type { Row, ThreadId } from "./wire.ts";
 import { endedEarly, find, type Open, type World, unasked } from "./world.ts";
@@ -36,7 +38,10 @@ export interface Shown {
 }
 
 export interface Does {
-  go(to: Route): void;
+  /** `instead`: Back doesn't come to the page that is left. */
+  go(to: Route, instead?: boolean): void;
+  /** "Go on" for one that ended early, from the inbox. */
+  goOn(thread: ThreadId): void;
   retry(): void;
   ask: Link["ask"];
   desk: Desk;
@@ -67,18 +72,21 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   }
   const open = world.open;
   const row = open && find(world.threads, open.thread);
+  // (in the inbox only its question is)
+  const here = route.at === "inbox" ? undefined : open;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
   return (
     <Going.Provider value={does.go}>
       <Live.Provider value={up}>
+      <Day ask={does.ask} rows={world.threads} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Sidebar threads={listed} projects={projects} machines={world.machines} came={came} open={open?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
+        <Sidebar threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
-            : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} />
+            : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
@@ -86,8 +94,9 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         </main>
         <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
         <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />
-        <p class="hidden" role="status">{up && open && !open.refused ? hears(open, row) : ""}</p>
+        <p class="hidden" role="status">{up && here && !here.refused ? hears(here, row) : ""}</p>
       </div>
+      </Day>
       </Live.Provider>
     </Going.Provider>
   );
@@ -126,10 +135,11 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
   const project = row ? (koala ? undefined : row.project) : (state?.project || undefined);
   return (
     <>
-      <Top title={title} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
+      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
         {state?.review && (total && total.added + total.removed > 0
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
+        {row && <Dots row={row} />}
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}

@@ -69,4 +69,8 @@
   .us-no { font-size: 12px; }
   .us-sum { font-size: 24px; line-height: 30px; }
   .us-seg button { padding: 5px 8px; font-size: 13px; }
+  /* A finger's 44, and nothing moves. (The rows of the table stand 38 apart: 44 would reach into the next one.) */
+  .us-seg button, .us-lnk { position: relative; }
+  .us-seg button::after, .us-lnk::after { content: ""; position: absolute; inset: calc(50% - 22px) 0; }
+  .us-row-btn { min-height: 38px; margin: -1px 0; }
 }

@@ -102,6 +102,43 @@ pub fn checkout_files(root: &std::path::Path) -> Result<Vec<String>, String> {
     Ok(tagged.iter().filter_map(|p| p.get(2..)).filter(|p| !deleted.contains(p)).map(String::from).collect())
 }
 
+/// Which of the files under this folder aren't as they were committed, or are new. None, where git can't say.
+pub fn checkout_changed(root: &std::path::Path) -> std::collections::HashSet<String> {
+    [&["diff", "--name-only", "-z", "--relative", "--no-ext-diff", "--ignore-submodules", "HEAD"][..], &["ls-files", "-z", "--others", "--exclude-standard"]].iter()
+        .filter_map(|args| git(root, args)).flat_map(|names| String::from_utf8_lossy(&names).split_terminator('\0').map(String::from).collect::<Vec<_>>()).collect()
+}
+
+/// The files under a folder that is not in git, for @: hidden entries and
+/// common generated trees left out, breadth-first so the cap keeps shallow files.
+// ponytail: stops at 20000 files, so mallee opened in ~ does not walk the whole disk
+pub fn files_under(root: &std::path::Path) -> Vec<String> {
+    let (mut found, mut dirs) = (Vec::new(), std::collections::VecDeque::from([root.to_path_buf()]));
+    while let Some(dir) = dirs.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if !matches!(name.as_ref(), "node_modules" | "target" | "__pycache__") {
+                        dirs.push_back(path);
+                    }
+                }
+                Ok(t) if t.is_file() => found.extend(path.strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned())),
+                _ => {}
+            }
+            if found.len() >= 20000 {
+                return found;
+            }
+        }
+    }
+    found
+}
+
 fn listed(root: &std::path::Path, args: &[&str]) -> Result<Vec<String>, String> {
     let mut flags = vec!["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard"];
     flags.extend_from_slice(args);
@@ -694,13 +731,16 @@ pub(crate) fn mallee_line(words: &[&str]) -> String {
 }
 
 /// mallee run on a machine with these words: what it said, or its exit code and why not.
-fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> {
+fn mallee_on(m: &mallee_machines::machines::Machine, words: &[&str]) -> Result<String, (i32, String)> { line_on(m, &mallee_line(words), hosts::WITHIN) }
+
+/// The same for a whole shell line.
+pub(crate) fn line_on(m: &mallee_machines::machines::Machine, line: &str, within: std::time::Duration) -> Result<String, (i32, String)> {
     if m.ssh.is_empty() || m.ssh.starts_with('-') { return Err((1, "invalid SSH target".into())); }
-    hosts::request_checked(m, &mallee_line(words)).map_err(|(e, started)| {
+    hosts::request_within(m, line, within).map_err(|(e, started)| {
         // only an exit code of the line's own says how it ended: cut off (255 is ssh's), it may have done it, offline or not
         let ended = matches!(&e, mallee_machines::Error::Failed(mallee_machines::Failure { code: Some(c), .. }) if *c != 255);
         let why = hosts::why_offline(m, &e).unwrap_or_else(|| match &e {
-            mallee_machines::Error::TooLong(t) if *t == hosts::WITHIN => format!("{} is slow to answer.", m.name),
+            mallee_machines::Error::TooLong(t) if *t >= hosts::WITHIN => format!("{} is slow to answer.", m.name),
             _ => e.to_string(),
         });
         (e.exit_code(), if started && !ended { format!("{why} What was sent {} there.", hosts::MAYBE_SENT) } else { why })
@@ -799,15 +839,17 @@ fn valid_label(s: &str) -> bool {
     !s.is_empty() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
 }
 
-/// `mallee worktree <read|answer|tell|preview|remove|attach|new> <dir> <worktree> [<n> | <words…> | <from>]`: what another
-/// machine's mallee asks of a worktree here. read says its agent's screen (JSON); answer presses an
-/// option's number in what it asks; tell says words to it; remove takes the worktree away as
+/// `mallee worktree <read|tell|preview|remove|attach|new> <dir> <worktree> [<n> | <words…> | <from>]`: what another
+/// machine's mallee asks of a worktree here. read says its agent's screen (JSON); tell says words to it; remove takes the worktree away as
 /// /remove does; attach is this terminal on its session; new makes it, on that branch. What was done, said.
-pub fn run(args: &[String]) -> Result<String, String> {
+pub fn run(args: &[String]) -> Result<String, String> { run_for(args, false) }
+
+/// `person`: it comes from a screen of the person's (the phone's), not from a command, which gives fewer answers (`sub::by_command`).
+pub(crate) fn run_for(args: &[String], person: bool) -> Result<String, String> {
     const RENAME: &str = "mallee worktree rename [<worktree>] <display-name|--clear>";
     const NEW: &str = "mallee worktree new [<dir>] <branch> [--from <base>] [--with <agent|shell> [--say <task>]]";
     const PREFIX: &str = "mallee worktree prefix [<prefix> | --clear]   e.g. team/ for new branches in this project";
-    const USAGE: &str = "mallee worktree <read|answer|tell|preview|remove|attach> <dir> <worktree> [<n> | <words…>]";
+    const USAGE: &str = "mallee worktree <read|tell|preview|remove|attach> <dir> <worktree> [<n> | <words…>]";
     if args.is_empty() || matches!(args, [flag] if flag == "--help" || flag == "-h") {
         let places = crate::session::config_file("places.toml");
         return Ok(format!("{NEW}\n{RENAME} (keeps folder and branch)\n{PREFIX}\nmallee worktrees [--json] [<dir>]\n{USAGE}\n\nIn Mallee, press Ctrl+Z then N to create a worktree or Ctrl+Z then W to browse.\nFor new folders, edit {} and add names to the list, e.g. names = [\"sydney\", \"perth\", \"canberra\"]. Use letters, digits, - or _. First available wins. Set names = [] for branch names.", places.display()));
@@ -947,6 +989,8 @@ pub fn run(args: &[String]) -> Result<String, String> {
         "inbox-answer" | "inbox-open" | "inbox-tell" => {
             let [id, args @ ..] = more else { return Err(USAGE.into()) };
             let win = w.windows.iter().find(|win| win.pane == *id && !id.is_empty()).ok_or("The agent's terminal changed")?;
+            // (an agent can run these too)
+            let who = if verb == "inbox-open" { crate::halt::Who::Itself } else { crate::halt::asked(id)? };
             match (verb.as_str(), args) {
                 ("inbox-open", []) => {
                     use std::os::unix::process::CommandExt;
@@ -961,11 +1005,19 @@ pub fn run(args: &[String]) -> Result<String, String> {
                     // an older Mallee gave out ids that a second question in the same words shares
                     let prompt = asks::pane_prompt(id, &win.agent, &a).ok_or("Cannot verify this question. Answer it in Terminal.")?;
                     if asks::exact_id(&prompt, &a) != *expected { return Err(CHANGED.into()); }
-                    asks::reply_locked(input, id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None)?;
+                    if !person {
+                        let asker = mux::all_panes().into_iter().find(|p| p.id == *id).ok_or("The agent's terminal changed")?;
+                        // (another machine's Inbox comes by here too, and shows this)
+                        crate::sub::by_command(&asker, &a, None, &asks::Reply::Choices(vec![n]))
+                            .map_err(|_| "Only the person can answer this, in this agent's own terminal on its machine. Nothing was sent.")?;
+                    }
+                    asks::reply_locked(input, id, &win.agent, &a, &asks::Reply::Choices(vec![n]), Some(&prompt), None, who)?;
                     Ok(format!("Answered {} in {name}", win.agent))
                 }
                 ("inbox-tell", [agent, words]) if *agent == win.agent => {
-                    mux::say(id, agent, words).map(|_| format!("told {agent} in {name}"))
+                    mux::say(id, agent, words, who)?;
+                    who.went(id);
+                    Ok(format!("told {agent} in {name}"))
                 }
                 // (a mallee before this refuses a word more, and types nothing)
                 ("inbox-tell", [agent, words, conversation]) if *agent == win.agent => {
@@ -982,14 +1034,12 @@ pub fn run(args: &[String]) -> Result<String, String> {
             let p = pane()?;
             serde_json::to_string(&Screen { screen: mux::capture(&p.id), agent: p.agent }).map_err(|e| e.to_string())
         }
-        "answer" => {
-            let n = more.first().and_then(|n| n.parse().ok()).ok_or(USAGE)?;
-            let p = pane()?;
-            crate::asks::answer(&p.id, &p.agent, n).map(|_| format!("answered {n} in {name}"))
-        }
         "tell" => {
             let p = pane()?;
-            mux::say(&p.id, &p.agent, &more.join(" ")).map(|_| format!("told {} in {name}", p.agent))
+            let who = crate::halt::asked(&p.id)?;
+            mux::say(&p.id, &p.agent, &more.join(" "), who)?;
+            who.went(&p.id);
+            Ok(format!("told {} in {name}", p.agent))
         }
         "attach" => {
             use std::os::unix::process::CommandExt;
@@ -1277,6 +1327,17 @@ mod tests {
         assert_eq!(typed(), "xxx");
         let now = told();
         assert_eq!(now["options"], json!(["Basic", "All"]));
+        // an agent of a factory run: no command answers it, also not another machine's
+        mux::tag(id, "factory", "0a1b2c3d");
+        assert!(answer(now["prompt"].as_str().unwrap()).unwrap_err().contains("Only the person"));
+        // the phone's way, taken by an agent, is a command too
+        let phone = || crate::serve::inbox_answer(&repo, &json!({"worktree": "shop", "pane": id, "prompt": now["prompt"], "n": 1}));
+        // SAFETY: this process runs this test alone.
+        unsafe { std::env::set_var(mux::FACTORY, "0a1b2c3d"); }
+        assert!(phone().unwrap_err().contains("Only the person"));
+        unsafe { std::env::remove_var(mux::FACTORY); }
+        assert_eq!(typed(), "xxx");
+        mux::tag(id, "factory", "");
         answer(now["prompt"].as_str().unwrap()).unwrap();
         assert_eq!(typed(), "xxx1");
         until("gone");
@@ -1628,7 +1689,7 @@ mod tests {
         assert!(ask(&["--help"]).unwrap().contains("mallee worktree new"));
         assert!(ask(&["new", "--help"]).unwrap().contains("--from"));
         assert_eq!(ask(&["read", &dir, "nowhere"]), Err("no worktree called nowhere".into()));
-        assert!(ask(&["answer", &dir, "bondi", "x"]).unwrap_err().starts_with("mallee worktree <read"));
+        assert!(ask(&["answer", &dir, "bondi", "1"]).unwrap_err().starts_with("mallee worktree <read"));
         assert_eq!(ask(&["remove", &dir, "shop"]), Err("shop is the main checkout".into()));
         let _ = std::fs::remove_dir_all(&top);
     }

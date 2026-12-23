@@ -325,7 +325,7 @@ pub fn models_for(agent: &str) -> Vec<Model> {
 pub const AGENTS: &[&str] = &["claude", "codex", "pi", "opencode", "agy", "grok"];
 
 /// Every agent, with what it can be started with; one that could not be looked for is not
-/// installed (`try_all` says why).
+/// installed.
 pub fn all() -> Vec<AgentInfo> {
     listed(|name| Ok(installed(name)), models_for).unwrap_or_default()
 }
@@ -360,12 +360,6 @@ pub fn known() -> Vec<AgentInfo> {
         _ => models_for(agent),
     })
     .unwrap_or_default()
-}
-
-/// Every agent, with what it can be started with; what went wrong when they could not be looked
-/// for (the prefix before them failing), not each one not installed.
-pub fn try_all() -> Result<Vec<AgentInfo>, String> {
-    listed(found, models_for)
 }
 
 fn listed(found: impl Fn(&str) -> Result<bool, String> + Sync, models: impl Fn(&str) -> Vec<Model> + Sync) -> Result<Vec<AgentInfo>, String> {
@@ -696,23 +690,30 @@ pub fn switches(agent: &str) -> &'static str {
 
 /// What is typed into a running agent to switch it; None for one that takes
 /// a model only as it starts (opencode, agy): it is started again on its conversation.
+/// `model` "": the effort alone, and the model stays the one it is on.
 pub fn typed_switch(agent: &str, model: &str, effort: &str) -> Option<Vec<String>> {
     match agent {
-        "claude" => {
-            let mut l = vec![format!("/model {model}")];
+        "claude" | "pi" => {
+            let mut l = vec![];
+            if !model.is_empty() {
+                l.push(format!("/model {model}"));
+            }
             if !effort.is_empty() {
-                l.push(format!("/effort {effort}"));
+                l.push(format!("{} {effort}", if agent == "pi" { "/thinking" } else { "/effort" }));
             }
             Some(l)
         }
-        "pi" => {
-            let mut l = vec![format!("/model {model}")];
-            if !effort.is_empty() {
-                l.push(format!("/thinking {effort}"));
+        // (without a model it stays on the one it is on, since codex takes these at all: openai/codex#54378)
+        "codex" => {
+            let mut l = "/model".to_string();
+            if !model.is_empty() {
+                l += &format!(" {model}");
             }
-            Some(l)
+            if !effort.is_empty() {
+                l += &format!(" --reasoning={effort}");
+            }
+            Some(vec![l])
         }
-        "codex" => Some(vec![if effort.is_empty() { format!("/model {model}") } else { format!("/model {model} --reasoning={effort}") }]),
         _ => None,
     }
 }
@@ -965,6 +966,9 @@ mod tests {
         let resume = vec!["claude".to_string(), "--resume".into(), "x".into()];
         assert_eq!(argv("claude", "opus", "", &resume), ["claude", "--resume", "x", "--model", "opus"]);
         assert!(typed_switch("agy", "m", "").is_none());
+        for (agent, both, alone) in [("claude", "/model m, /effort high", "/effort high"), ("pi", "/model m, /thinking high", "/thinking high"), ("codex", "/model m --reasoning=high", "/model --reasoning=high")] {
+            assert_eq!([("m", "high"), ("", "high"), ("m", "")].map(|(m, e)| typed_switch(agent, m, e).unwrap().join(", ")), [both, alone, "/model m"], "{agent}");
+        }
         assert_eq!(model_line("gemini-4-neon-low\tGemini 4 Neon (Low)").unwrap().label, "Gemini 4 Neon (Low)");
         assert_eq!(model_line("openai/gpt-6-luna").unwrap().label, "gpt-6-luna");
         let cache = br#"{"models":[{"slug":"b","display_name":"B","visibility":"list","priority":2},{"slug":"h","display_name":"H","visibility":"hide","priority":0},{"slug":"a","display_name":"A","visibility":"list","priority":1}]}"#;

@@ -29,6 +29,15 @@ export function groupInbox(rows: readonly Row[]): InboxGroups {
   return { waiting, failed, unread };
 }
 
+/** Its question can be answered in the inbox. A helper's is its lead's, and one on another computer has its own page there. */
+export const opensHere = (row: Row, host: string | undefined): boolean => row.state === "asks" && row.parent === undefined && row.machine === host;
+
+/** What opens once `thread` was answered: the one after it, else the first of the others. */
+export function nextHere(waiting: readonly Row[], thread: string, host: string | undefined): Row | undefined {
+  const at = waiting.findIndex((r) => r.thread === thread);
+  return [...waiting.slice(at + 1), ...waiting.slice(0, Math.max(at, 0))].find((r) => opensHere(r, host));
+}
+
 /** Main line of an Inbox item, falling back to plain words when the agent sent none. */
 export function inboxHeadline(row: Row): string {
   if (row.state === "asks") return row.asks?.trim() || "Waiting for your answer";

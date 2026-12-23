@@ -74,6 +74,16 @@ class Terminal:
         self.tmux("load-buffer", "-", data=text)
         self.tmux("paste-buffer", "-p", "-t", self.target)
 
+    def refused(self, key: str, why: str, nothing_sent):
+        """A key that sends nothing, pressed till it says why: for a moment after an answer it says that this one is on its way."""
+        for _ in range(12):
+            self.keys(key)
+            time.sleep(.5)
+            assert nothing_sent(), self.expect("")
+            screen = self.expect("")
+            if why in screen: return
+        raise AssertionError(f"{key} never said {why!r}\n{screen}")
+
     def click(self, label: str, just_before=lambda: None):
         screen = self.expect(label)
         if label.startswith(("Send ", "Next ·", "Don't run")):
@@ -272,9 +282,12 @@ time.sleep(60)
     t.keys("k")
     t.keys("F4")
     first = t.expect("Fast checks.")
-    assert "Includes the database" not in first and "F4 choose" in first
+    # (nothing is chosen in the next question: its foot names the keys that choose, and F4 only then)
+    assert "Includes the database" not in first and "kj choose" in first and "F4 choose" not in first, first
+    time.sleep(1)
     t.click("Integration")
     second = t.expect("Includes the database.")
+    assert "F4 choose" in second, second
     for option in ("Unit", "Integration"):
         assert first.split(option)[0].count("\n") == second.split(option)[0].count("\n"), second
     t.keys("k")
@@ -320,12 +333,13 @@ time.sleep(60)
     t.expect("Where to run?")
     # (nothing is chosen in it, nor on the last page: neither goes on by itself)
     time.sleep(1)
-    t.click("Local")
+    t.keys("1")
     t.click("Next · 1")
     t.expect("Review answers")
     time.sleep(1)
-    t.keys("F4")
-    t.expect("Choose an answer first")
+    received = (repo / "received").read_bytes()
+    # (said so while a draft stands there)
+    t.refused("F4", "Your words are in the message box", lambda: (repo / "received").read_bytes() == received)
     t.keys("1", "F4")
     t.expect("next draft")
     wait_state("done")

@@ -540,18 +540,47 @@ fn without_a_screen(agent: &str, command: &str) -> bool {
     }
 }
 
+/// A command of an agent's, or a skill. Without `text` it needs a screen that only the agent's terminal shows.
+struct Offered { name: String, about: String, text: Option<String>, own: bool }
+
+/// The agent's own, then the skills it finds in `folder`.
+fn offered(agent: &str, folder: &std::path::Path) -> Vec<Offered> {
+    use crate::slash;
+    let own = slash::builtins(agent);
+    let mut all: Vec<_> = own.iter().map(|(name, about)| Offered { name: name.to_string(), about: koala::short(about), text: without_a_screen(agent, name).then(|| format!("/{name}")), own: true }).collect();
+    all.extend(slash::skills(agent, folder).into_iter().filter(|s| !own.iter().any(|(name, _)| *name == s.name))
+        .map(|s| Offered { about: koala::short(&s.about), text: Some(slash::call_skill(agent, &s.name, "")), name: s.name, own: false }));
+    all
+}
+
+/// The commands of one agent for the page's `/`. Taken, their `text` only comes into the box, and is sent as any words are.
+/// So what `say` refuses there as mallee's own isn't one of them, and nothing here ends or clears a conversation. What
+/// changes what the agent may do, or takes something back, has no `text`. No `commands`: they can't be listed.
+pub(crate) fn commands(agent: &str, folder: &std::path::Path) -> Value {
+    use crate::slash;
+    if slash::builtins(agent).is_empty() { return json!({"agent": agent}); }
+    // (a skill by the name of one of these would be the agent's command)
+    let theirs: Vec<String> = slash::native(agent).iter().flat_map(|(_, names)| names.split(' ')).map(|name| format!("/{name}")).collect();
+    let plain = |name: &str| name.len() <= 64 && name.chars().all(|c| c.is_alphanumeric() || "-_.:".contains(c));
+    let rows: Vec<Value> = offered(agent, folder).into_iter().filter(|c| {
+        let typed = c.text.clone().unwrap_or_else(|| format!("/{}", c.name));
+        plain(&c.name) && !slash::of_mallee(&typed) && (c.own || !theirs.contains(&typed))
+    }).take(500).map(|c| {
+        let about: String = c.about.chars().filter(|c| !crate::names::misleads(*c)).collect();
+        let mut row = json!({"name": c.name, "about": about, "kind": if c.own { "own" } else { "skill" }});
+        if let Some(text) = c.text { row["text"] = json!(text); }
+        row
+    }).collect();
+    json!({"agent": agent, "commands": rows})
+}
+
 /// Every agent a thread in `folder` can go on with, each with its commands and what to type for one: its own, then the
 /// skills it finds there. agy's and grok's can't be listed: they have no `commands`.
 pub(crate) fn composer(agents: &[agents::AgentInfo], machine: &str, folder: &std::path::Path) -> Value {
-    use crate::slash;
     let mut told = told_agents(agents, machine);
     for (a, info) in told.as_array_mut().into_iter().flatten().zip(agents) {
-        let own = slash::builtins(&info.name);
-        if own.is_empty() || !info.installed { continue; }
-        let command = |name: &str, about: &str, text: String| json!({"name": name, "about": koala::short(about), "text": text});
-        let mut all: Vec<Value> = own.iter().filter(|(name, _)| without_a_screen(&info.name, name)).map(|(name, about)| command(name, about, format!("/{name}"))).collect();
-        all.extend(slash::skills(&info.name, folder).iter().filter(|s| !own.iter().any(|(name, _)| *name == s.name))
-            .map(|s| command(&s.name, &s.about, slash::call_skill(&info.name, &s.name, ""))));
+        if crate::slash::builtins(&info.name).is_empty() || !info.installed { continue; }
+        let all: Vec<Value> = offered(&info.name, folder).into_iter().filter_map(|c| Some(json!({"name": c.name, "about": c.about, "text": c.text?}))).collect();
         a["commands"] = json!(all);
     }
     json!({"machine": machine, "agents": told})
@@ -588,11 +617,11 @@ pub(crate) fn choice(agents: &[agents::AgentInfo], p: &Value) -> Result<(String,
     choice_no(agents, p).map_err(|e| Refusal::Message(e.to_string()))
 }
 
-fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
+pub(crate) fn inbox_answer(dir: &std::path::Path, p: &Value) -> Result<Value, String> {
     let field = |key: &str| p[key].as_str().map(str::to_owned).ok_or_else(|| format!("Missing {key}"));
     let n = p["n"].as_u64().ok_or("Choose a numbered option")?;
-    crate::alone::run(&["inbox-answer".into(), dir.to_string_lossy().into_owned(), field("worktree")?,
-        field("pane")?, field("prompt")?, n.to_string()]).map(Value::String)
+    crate::alone::run_for(&["inbox-answer".into(), dir.to_string_lossy().into_owned(), field("worktree")?,
+        field("pane")?, field("prompt")?, n.to_string()], !crate::sub::by_an_agent()).map(Value::String)
 }
 
 fn read_answer(mut question: Asks, shown: &Value, p: &Value) -> Result<(Asks, crate::asks::Reply), String> {
@@ -730,12 +759,16 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
             let shown = state(s)["asks"].take();
             if opened && p["question"].is_object() && !(crate::asks::unchanged(&p["question"], &shown) && crate::open::plan_as_read(s, &p["question"], &shown)) { return Err(Refusal::Changed); }
             let (expected, reply) = read_answer(a, &shown, p)?;
+            if crate::sub::by_an_agent() {
+                let pane = mux::all_panes().into_iter().find(|p| p.id == s.pane()).ok_or("The agent is no longer there. Nothing was sent.")?;
+                crate::sub::by_command(&pane, &expected, p["question"]["request"].as_str().filter(|_| !pane.stream.is_empty()), &reply)?;
+            }
             if opened {
                 let request = p["question"]["request"].as_str().ok_or("This question can only be answered on its own screen.")?;
                 // refusing is always open; for all else, what it lets run is known whole
                 let refuses = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["deny"].clone()]));
                 // (its Start asks this for itself: `open::Home::reply_plan`)
-                if shown["plan"] == true && !refuses && matches!(&reply, crate::asks::Reply::Choices(_)) && let Some((plan, text, _)) = s.phone_plan() { plan.may_start(&text)?; }
+                if (shown["plan"] == true || s.plan_question().is_some()) && !refuses && matches!(&reply, crate::asks::Reply::Choices(_)) { s.may_approve(p["question"]["plan_version"].is_string())?; }
                 // an edit taller than its window, by the change that was shown whole, and only for this once
                 if !p["question"]["change"].is_null() && p["question"]["change"] != shown["change"] { return Err(Refusal::Changed); }
                 let once = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["once"].clone()]));
@@ -937,6 +970,31 @@ mod tests {
         tmux(&["kill-server"]);
         assert!(said.is_ok() && s.state.asks.is_some());
         assert_eq!(why.as_deref(), Some(crate::session::ON_CARD));
+    }
+
+    #[test]
+    fn the_pages_commands_are_none_that_end_a_conversation_or_change_what_the_agent_may_do() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["copy-check", "sandbox", "fix", "two words", "turned\u{202e}"] {
+            let skill = dir.path().join(".claude/skills").join(name);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "---\ndescription: Reads\u{202e} the words\n---\n").unwrap();
+        }
+        let of = |agent: &str, name: &str| commands(agent, dir.path())["commands"].as_array().unwrap().iter().find(|c| c["name"] == name).cloned();
+        assert_eq!(of("claude", "copy-check"), Some(json!({"name": "copy-check", "about": "Reads the words", "kind": "skill", "text": "/copy-check"})));
+        // (claude's own /sandbox, mallee's /fix, and names that would be other words once typed)
+        for name in ["sandbox", "fix", "two words", "turned\u{202e}"] { assert!(of("claude", name).is_none(), "{name}"); }
+        assert_eq!(of("claude", "compact").unwrap()["text"], "/compact");
+        for (agent, name) in [("claude", "permissions"), ("claude", "add-dir"), ("claude", "rewind"), ("claude", "cost"), ("codex", "approvals"), ("opencode", "undo"), ("opencode", "redo")] {
+            assert!(of(agent, name).unwrap().get("text").is_none(), "{agent} {name}");
+        }
+        for agent in ["claude", "codex", "pi", "opencode"] {
+            for c in commands(agent, dir.path())["commands"].as_array().unwrap() {
+                if let Some(text) = c["text"].as_str() { assert!(!crate::slash::of_mallee(text), "{agent}: {text} is refused as it is sent"); }
+            }
+            for name in ["clear", "new", "quit", "exit"] { assert!(of(agent, name).is_none(), "{agent} {name}"); }
+        }
+        for agent in ["agy", "grok"] { assert_eq!(commands(agent, dir.path()), json!({"agent": agent})); }
     }
 
     #[test]

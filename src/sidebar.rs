@@ -1842,8 +1842,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     let footer = rows.len() - 3;
     let tall = full.height >= 16;
     let top = if tall { grid::RULE + 1 } else { 1 };
-    let end = bottom - 3 - u16::from(tall);
+    // over the foot: what is stopped, else who works and how to stop them all
+    let halt = crate::stop_all::line(app, rows.iter().filter(|r| r.glyph == Some(sub::State::Working) && r.item != Item::Inbox).count());
+    let end = bottom - 3 - u16::from(tall) - u16::from(halt.is_some());
     let room = (end - top) as usize;
+    if let Some((line, word)) = halt {
+        let at = end + u16::from(tall);
+        put(frame, x, at, w, line);
+        put(frame, x + w.saturating_sub(word.len() as u16 + 1), at, word.len() as u16, Line::styled(word, home_key()));
+        hit(app, x, at, w, 1, Hit::HaltOpen);
+    }
     let at = rows.iter().position(|r| Some(&r.item) == app.left_at.as_ref());
     let anchor = at.filter(|&i| i < footer).or_else(|| rows.iter().position(|r| r.selected)).unwrap_or(0);
     // the blank row over PROJECTS: kept unless the window is too short to spare it

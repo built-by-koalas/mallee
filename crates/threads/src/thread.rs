@@ -214,9 +214,25 @@ impl Index {
 type Hits = std::collections::HashMap<String, (Vec<String>, Index)>;
 static HITS: std::sync::LazyLock<std::sync::Mutex<Hits>> = std::sync::LazyLock::new(Default::default);
 
-fn index(c: &Conversation, words: &[String]) -> Index {
+/// By which a conversation's index is known, and where it is kept.
+fn index_of(c: &Conversation) -> (String, std::path::PathBuf) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let key = format!("{}:{}:{}", c.agent, c.id, c.file.display());
+    let mut hash = DefaultHasher::new();
+    key.hash(&mut hash);
+    let path = crate::kept_file().with_file_name("said-3").join(format!("{:016x}.json", hash.finish()));
+    (key, path)
+}
+
+/// Its words are no longer kept for the search: it was deleted.
+pub fn forget(c: &Conversation) {
+    let (key, path) = index_of(c);
+    HITS.lock().unwrap().remove(&key);
+    let _ = std::fs::remove_file(path);
+}
+
+fn index(c: &Conversation, words: &[String]) -> Index {
+    let (key, path) = index_of(c);
     let meta = c.file.metadata().ok();
     let size = meta.as_ref().map_or(0, |m| m.len());
     let stamp = (c.active, c.turns, meta.and_then(|m| m.modified().ok()));
@@ -226,9 +242,6 @@ fn index(c: &Conversation, words: &[String]) -> Index {
     {
         return hits;
     }
-    let mut hash = DefaultHasher::new();
-    key.hash(&mut hash);
-    let path = crate::kept_file().with_file_name("said-3").join(format!("{:016x}.json", hash.finish()));
     let mut index = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Index>(&b).ok())
         .filter(|i| i.key == key).unwrap_or_default();
     if index.key == key && index.size == size && index.stamp == stamp {
@@ -286,7 +299,8 @@ fn said(c: &Conversation, words: &[String]) -> Vec<Spoken> {
     index.words
 }
 
-fn contains(text: &str, words: &[String]) -> bool {
+/// Whether it says every word, each given in lower case, at a word's start.
+pub fn contains(text: &str, words: &[String]) -> bool {
     let text = text.to_lowercase();
     words.iter().all(|w| word_at(&text, w, 0).is_some())
 }

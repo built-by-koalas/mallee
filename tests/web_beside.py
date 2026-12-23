@@ -44,7 +44,7 @@ def patched(agent, *changes):
 # ten; a "mute" one is over without a word, its hook still busy; "deafer" is ten seconds; a "taker" reads its
 # keys at once and acts on them ten seconds later ("taker60": sixty), a spinner running all the while; a "thrower" loses
 # the first key; "run 1.5" wants to run the same command twice, 1.5 s apart ("run long 1.5": one of 200 lines; "run bare 1.5": the first one's result isn't written down), "tick" asks for several, "tick bar" with claude's bar and its review; "edit 1.5" to edit a file twice, in boxes taller than the window; "helpers": two ask at once, the hook of the second comes while the first one's box stands, for ten seconds; "sticky" words stand in its box
-# for two more; "plan" asks to start a plan, "plan older" in other words; a command begins no turn, and is in the conversation only with "sonnet";
+# for two more; "plan" asks to start a plan, "plan older" in other words, "plan file" with a file beside its words, "plan wordless file" with only that, "plan rests file" is sent back and rests; a command begins no turn, and is in the conversation only with "sonnet";
 # an "unread" one, and its Stop, get into the conversation four seconds after that Stop, and what it says of the Stop leaves
 # its screen a second before, as when a menu opens there; a "broken" turn fails; "/compact" works for five seconds, and no hook tells of it.
 words_terminal.CLAUDE = patched(
@@ -79,9 +79,13 @@ words_terminal.CLAUDE = patched(
     # ("work tough" is slow to stop, two seconds; "work lost" loses the first Stop)
     ("def stop():\n    global busy\n    if not busy: return\n", "def stop(now=False):\n    global busy, tough, lost, read_at\n    if not busy: return\n    if 'tough' in busy and not now: tough = tough or time.time() + 2; return\n    if 'lost' in busy and lost != busy: lost = busy; return\n"),
     ('        if words.startswith("ask"):\n', '''        if words.startswith("plan"):
-            asks, plan = True, words
-            write("assistant", [dict(type="tool_use", id="p1", name="ExitPlanMode", input=dict(plan="# The shop\\n\\n1. Paint the gate"))], model="claude-opus-5-6", stop_reason="tool_use")
-            hook("PermissionRequest", tool_name="ExitPlanMode")
+            given = dict(plan="# The shop\\n\\n1. Paint the gate\\n2. Hang the sign")
+            if "file" in words:
+                file = home / ".claude/plans/shop.md"; file.parent.mkdir(parents=True, exist_ok=True); file.write_text(given["plan"]); given["planFilePath"] = str(file)
+            if "wordless" in words: del given["plan"]
+            write("assistant", [dict(type="tool_use", id="p1", name="ExitPlanMode", input=given)], model="claude-opus-5-6", stop_reason="tool_use")
+            if "rests" in words: write("user", [dict(type="tool_result", tool_use_id="p1", is_error=True, content="Not yet")]); reply("The plan is written")
+            else: asks, plan = True, words; hook("PermissionRequest", tool_name="ExitPlanMode")
         elif words.startswith(("run", "edit")): runs, gap, edits = 2, float(words.split()[-1]), words.startswith("edit"); bare = "bare" in words; command = "\\n".join(f"echo step {n}" for n in range(1, 201)) if "long" in words else "cargo test"; leave()
         elif words.startswith("doors"):
             asks, plan, wall = True, "doors", ""
@@ -233,9 +237,9 @@ class Window:
             elif kind == "turn": self.turns[line["turn"]["n"]] = line["turn"]
             elif kind == "state": self.state = line
 
-    def do(self, method, **params):
+    def do(self, method, press=None, **params):
         link = http.client.HTTPConnection(self.web.host, timeout=130)
-        body = json.dumps(dict(stream=self.stream, method=method, params=params, key=str(uuid.uuid4())))
+        body = json.dumps(dict(stream=self.stream, method=method, params=params, key=press or str(uuid.uuid4())))
         link.request("POST", "/api/do", body, {"X-Mallee-Key": self.web.key, "Origin": f"http://{self.web.host}", "Content-Type": "application/json"})
         return json.loads(link.getresponse().read())
 
@@ -1422,8 +1426,8 @@ def key_after(g):
         said = "choose again" if "Choose again" in foot else "another input" if "Another input" in foot else "nothing said"
         assert got in (b"1", b"12"), (wait, got)
         seen.append(f"{wait} s: {'went' if got == b'12' else 'not taken, ' + said}")
-        # (the terminal sees the next one a moment later than the agent has the key: up to 0.4 s nobody can have read it)
-        if got == b"12" and wait <= .4 or got == b"1" and (wait >= 2 or said != "choose again"): bad.append(seen[-1])
+        # (the terminal sees the next one a moment later than the agent has the key, and takes none for its first 0.7 s)
+        if got == b"12" and wait <= .6 or got == b"1" and (wait >= 2 or said != "choose again"): bad.append(seen[-1])
         pressing.join()
         if got == b"1":
             g.t.keys("2")
@@ -1717,8 +1721,7 @@ def mute(g):
     print("PASS  a turn that ended without a word is over after 12 s: the browser's next message goes")
 
 
-def no_yes(g, words):
-    """Plans are off: whatever its approval says, no choice given in the browser reaches the agent."""
+def plan_shown(g, words):
     g.say(words)
 
     def shown():
@@ -1727,25 +1730,104 @@ def no_yes(g, words):
 
     until(shown, "the plan's question in the browser")
     time.sleep(2)
-    asked, before = shown(), g.keys()
+    return shown(), g.keys()
+
+
+def no_yes(g, asked, before, code):
+    """No Yes to `asked` is taken, and none reaches the agent."""
     for n in (1, 2):
         told = g.window.answer(asked, n)
-        assert told.get("code") == "unsupported" and told.get("error"), f"a Yes to a plan, taken: {told}, for {asked}"
+        assert told.get("code") == code and told.get("error"), f"a Yes to a plan, not refused as {code}: {told}, for {asked}"
     time.sleep(1)
     assert g.keys() == before, f"a Yes to a plan reached the agent: {g.keys()[len(before):]}"
-    return asked, told
+    return told
 
 
 def plan_marked(g):
-    asked, told = no_yes(g, "plan the shop")
-    assert asked.get("plan") is True, f"a plan, told as any question: {asked}"
-    print("PASS  a plan is marked as one, so its card offers no Yes, and the server takes none:", told)
+    """Its Yes goes once, for the version that was shown and no other."""
+    asked, before = plan_shown(g, "plan the shop")
+    assert asked.get("plan") is True and isinstance(asked.get("plan_version"), str), f"a plan, told as any question: {asked}"
+    for other in (dict(asked, plan_version="another"), {k: v for k, v in asked.items() if k != "plan_version"}):
+        no_yes(g, other, before, "changed")
+    told = g.window.answer(asked, 2)
+    assert "result" in told, told
+    until(lambda: g.keys() != before, "the Yes to the plan")
+    again = g.window.answer(asked, 2)
+    time.sleep(2)
+    assert g.keys() == before + b"2", f"not one Yes: {g.keys()[len(before):]}, the second: {again}"
+    print("PASS  a plan is marked as one, and its Yes goes once, for the version shown and no other; again:", again)
 
 
 def plan_older(g):
     """In the words of another claude."""
-    asked, told = no_yes(g, "plan older shop")
+    asked, before = plan_shown(g, "plan older shop")
+    told = no_yes(g, asked, before, "unsupported")
     print("PASS  a plan in other words: the server takes no Yes either:", told, "marked:", asked.get("plan"))
+
+
+def plan_file_written(g):
+    """Written to while claude asks: the page has the words of its call, and a Yes is to those."""
+    asked, before = plan_shown(g, "plan file shop")
+    file = g.home / ".claude/plans/shop.md"
+    file.write_text("# The shop\n\n1. Burn the gate\n")
+    time.sleep(1.5)
+    now, read = g.window.state["asks"], g.window.do("plan", thread=g.window.thread)["result"]
+    assert "Paint the gate" in read["markdown"] and "Burn" not in read["markdown"], read
+    assert read["version"] == now["plan_version"] == asked["plan_version"], (read["version"], now, asked)
+    told = g.window.answer(now, 2)
+    assert "result" in told, told
+    until(lambda: g.keys() != before, "the Yes to the plan")
+    time.sleep(1)
+    assert g.keys() == before + b"2", g.keys()[len(before):]
+    print("PASS  a plan's file written to while claude asks: the words of its call are shown, and the Yes is to those")
+
+
+def plan_wordless(g):
+    """A call that gives only a file: what it asks a Yes for can't be shown, so there is none."""
+    asked, before = plan_shown(g, "plan wordless file shop")
+    assert "plan_version" not in asked, asked
+    told = no_yes(g, asked, before, "unsupported")
+    print("PASS  claude's plan without the words of its call takes no Yes:", told)
+
+
+def plan_replies(g):
+    """A plan that waits, its agent at rest: comments and Start from a page."""
+    w, file = g.window, g.home / ".claude/plans/shop.md"
+    w.say("plan rests file shop")
+    until(lambda: "plan rests file shop" in g.told() and w.state.get("plan"), "the plan in the browser")
+    g.quiet()
+    def do(method, press=None, **more): return w.do(method, press, **dict(dict(thread=w.thread, target=w.state["target"], version=read()["version"]), **more))
+    def read(): return w.do("plan", thread=w.thread)["result"]
+    seen, before, told = read(), g.keys(), g.told()
+    gate, sign = dict(n=1, line="1. Paint the gate", words="Green"), dict(n=2, line="2. Hang the sign", words="Higher")
+    # written to between the look and the press
+    file.write_text(seen["markdown"] + "\n3. Burn the till\n")
+    for method, more in (("plan_start", {}), ("plan_comment", dict(comments=[gate]))):
+        no = do(method, version=seen["version"], **more)
+        assert no.get("code") == "changed", (method, no)
+    # to another agent than the one there, and a line that isn't in it: none of them goes
+    other = dict(w.state["target"], pid=1)
+    assert [do("plan_start", target=t).get("code") for t in (other, None)] == ["gone", "gone"]
+    no = do("plan_comment", comments=[gate, dict(line="4. Sell the shop", words="No")])
+    assert no.get("code") == "failed", no
+    time.sleep(1)
+    assert g.keys() == before and g.told() == told, "something was typed"
+    # two comments are one message, and a press sent twice is one
+    press = str(uuid.uuid4())
+    for _ in range(2): assert do("plan_comment", press, comments=[gate, sign]).get("result") is True, w.events[-1]
+    until(lambda: len(g.told()) > len(told), "the comments")
+    g.quiet()
+    [said] = g.told()[len(told):]
+    assert said.startswith("On the plan: Green") and "Higher" in said and "Paint the gate" in said and "Hang the sign" in said, said
+    press = str(uuid.uuid4())
+    for _ in range(2): assert do("plan_start", press, version=read()["version"]).get("result") is True, w.events[-1]
+    until(lambda: len(g.told()) > len(told) + 1, "the Start")
+    g.quiet()
+    [start] = g.told()[len(told) + 1:]
+    assert start.startswith("Start the plan"), start
+    again = do("plan_start")
+    assert again.get("error") and len(g.told()) == len(told) + 2, again
+    print("PASS  a plan's comments go as one message and its Start once, both only for the version and the agent shown; started, again:", again)
 
 
 # Another agent that asks one question: its screen as the parser's own tests have it. A digit chooses and Enter sends, or
@@ -2113,7 +2195,7 @@ def other_names(root):
     print("PASS  the browser follows the thread of a mallee with another name, and of one without a host of its own")
 
 
-SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, esc_there_codex, late_here, late_there, failed_there, own_command, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older,
+SCENES = [one_answer, late_answer, both_send, both_queues, closed_while_sending, seen, listed, stop_holds, stop_holds_there, stop_then_enter, stop_then_press, stop_then_press_short, esc_there_terminal, esc_there_browser, esc_there_codex, late_here, late_there, failed_there, own_command, stop_while_typing, stop_twice, deaf, deaf_browser_first, deaf_terminal_first, deaf_two_windows, slow_taker, slow_taker60, thrown, two_helpers, two_helpers_own, same_command, same_command_terminal, same_command_no, tall_edits, tall_edits_no, tall_edits_terminal, ticks, ticks_bar, after_held, held_told, next_other, key_after, inbox_again, inbox_again_back, inbox_words, too_early, early_tab, words_browser, words_terminal_, mute, plan_marked, plan_older, plan_file_written, plan_wordless, plan_replies,
           plain_claude, plain_codex, plain_codex_beside, plain_agy, plain_grok, plain_opencode,
           alike_codex, alike_agy, alike_grok, alike_opencode, agy_late_browser, agy_late_terminal, agy_late_sub, other_names]
 

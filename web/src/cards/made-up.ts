@@ -16,9 +16,13 @@ export interface MadeUp {
   named?: string;
   /** Its answer is given, and the agent asks on. */
   deaf?: true;
+  /** Another window has it open. */
+  taken?: true;
   plan?: string;
   /** Of the plan mallee gives. */
   version?: string;
+  /** Another plan took its place just before a comment came. */
+  next?: { version: string; plan: string };
   /** The plan isn't there yet when it is asked for first. */
   late?: true;
   /** What was said before it asks. */
@@ -79,6 +83,8 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-wait", title: "Still being drawn", asks: drawn },
   { thread: "ask-tall", title: "A question taller than the window", asks: asks("r10", `Which of these is right?\n${Array.from({ length: 70 }, (_, i) => `${i + 1}. The shelf by the door holds ${i + 3} pots.`).join("\n")}`, ["The first half", "The second half"]) },
   { thread: "ask-plan", title: "A plan to agree to", version: "v1", plan: "## Round once\n\n1. Add the rows first\n2. Round the total\n3. Mend the test in `till.test.ts`", asks: asks("r11", "Would you like to proceed?", ["Yes, and accept edits", "Yes, and ask for each edit", "Tell claude what to change"], { plan: true, plan_version: "v1", custom: false }) },
+  { thread: "ask-other-plan", title: "A plan that was changed", version: "v1", plan: "1. Add the rows first\n2. Round the total\n3. Mend the test", asks: asks("r42", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }), next: { version: "v2", plan: "1. Mend the test first\n2. Round the total" } },
+  { thread: "ask-plan-lost", title: "A comment nobody knows of", version: "v1", plan: "1. Add the rows first", asks: asks("r43", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }), told: { error: "The connection was lost on the way.", code: "maybe" } },
   { thread: "ask-noplan", title: "A plan that isn’t there", asks: asks("r12", "Would you like to proceed?", ["Yes", "No"], { plan: true, custom: false }) },
   { thread: "ask-answered", title: "It may have its answer", asks: which, told: { error: "It may have your answer already. Look in the thread.", code: "answered" } },
   { thread: "ask-late-there", title: "Too late after the terminal", asks: which, told: { error: "Finish it in its own terminal if this stays.", code: "answered" }, then: { ms: 6000 }, where: "terminal" },
@@ -119,5 +125,7 @@ export const CARDS: MadeUp[] = [
   ] },
   { thread: "ask-named-late", title: "Its id comes after all", asks: comes, then: { ms: 8000, asks: leave("r41", "npm test") } },
   { thread: "ask-held-unnamed", title: "Held and without an id", asks: { ...comes, held: true } },
+  { thread: "ask-taken", title: "Open somewhere else", asks: { ...which, request: "r45" }, taken: true },
+  { thread: "ask-line", title: "One very long line", asks: asks("r46", `Which of these is right? ${Array.from({ length: 90 }, (_, i) => `Shelf ${i + 1} by the door holds ${i + 3} pots.`).join(" ")}`, ["The first half", "The second half"]) },
   { thread: "ask-deaf", title: "An agent that asks on", asks: which, deaf: true },
 ];

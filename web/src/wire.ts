@@ -1,6 +1,8 @@
 /** What mallee's server and this page say to each other. The server passes on the stream it gives a phone (`mallee
  *  connect --koala --sessions`, docs/commands.md), so a name here is the name there. Nothing else in the page reads JSON. */
 
+import type { FindCalls } from "./find/calls.ts";
+
 export type ThreadId = string;
 export type AgentName = "claude" | "codex" | "agy" | "grok" | "opencode" | "pi" | (string & {});
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
@@ -36,9 +38,9 @@ export interface Row {
   /** its agent runs */
   live: boolean;
   helpers: number;
-  /** pinned in the terminal: it stands first in its project */
+  /** pinned, here or in the terminal: it stands first in its project */
   pinned?: true;
-  /** muted in the terminal: it is never `unread`, and nothing calls for the person on its account but a question */
+  /** muted, here or in the terminal: it is never `unread`, and nothing calls for the person on its account but a question */
   muted?: true;
 }
 
@@ -92,6 +94,9 @@ export interface Turn {
   patch?: string;
   /** the patch is only its beginning: the lines added and removed in all */
   cut?: [number, number];
+  /** what the person added to these words. A sent message with files is known again by their ids, not by its words; and as with
+   *  words only by a turn after its own `through`, each turn for one message: the same picture can be sent twice */
+  added?: { id: string; name: string }[];
   /** of a thought */
   seconds?: number;
   /** Markdown */
@@ -147,8 +152,8 @@ export interface Question {
   /** which plan that is: a choice may be offered only beside the text `plan` gives with this same `version`. Missing: not
    *  known, and it can only be answered in its own terminal */
   plan_version?: string;
-  /** known by the agent's tool to approve no plan. While plans are off, a question without it gets no answer here, and of
-   *  what has it false only `deny` goes: the server refuses the rest as `unsupported`, for its own terminal */
+  /** known by the agent's tool to approve no plan. Where neither this nor `plan` is true, a question gets no answer here, and
+   *  of what has it false only `deny` goes: the server refuses the rest as `unsupported`, for its own terminal */
   no_plan?: boolean;
 }
 
@@ -168,6 +173,9 @@ export interface Side extends Choice {
   acted?: number;
 }
 
+/** `does`: what it is for, in a few words. `free`: it does things there before it asks */
+export interface ModeOf { id: string; does: string; free: boolean }
+
 /** The open thread, besides its turns. Whole each time. */
 export interface OpenState {
   event: "state";
@@ -183,6 +191,10 @@ export interface OpenState {
   model: string;
   effort: string;
   mode: string;
+  /** the modes it can be put into from here. Missing: only in its own terminal */
+  modes?: ModeOf[];
+  /** why none of them can be chosen just now, for as long as it is there */
+  mode_why?: string;
   busy: boolean;
   /** a stop is on its way */
   stopping: boolean;
@@ -214,6 +226,8 @@ export interface OpenState {
   cut?: { id: string; sides: [Side, Side] };
   /** missing at rest: a message then starts its agent again on this conversation */
   target?: Target;
+  /** its agent gave a plan that isn't started: `plan` has it */
+  plan?: boolean;
   helpers?: Row[];
   files?: ChangedFile[];
   /** when this turn began, seconds since 1970 */
@@ -324,10 +338,27 @@ export interface Places {
   }[];
 }
 
+/** A picture or a file that was added to a message: `POST /api/file` answers `{ result: Added }`, or an error with its code.
+ *  The body is its bytes, as `application/octet-stream`, 1 byte to 20 MB. Beside the key it has `x-mallee-stream`, the window's, and
+ *  `x-mallee-thread` and `x-mallee-name`, each by `encodeURIComponent`; the thread is the open one, or "new". Once it is answered it
+ *  stands in that thread's box: `kept` has it, and a `draft` needn't name it. Two at once in all, else `busy`: try that one
+ *  again. `big`: over 20 MB. `full`: no room */
+export interface Added {
+  id: string;
+  /** made harmless: this is what the agent reads */
+  name: string;
+  size: number;
+  /** of a picture */
+  type?: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  width?: number;
+  height?: number;
+}
+
 /** A message that waits for its agent. The server keeps it, so another window and the next start have it too. */
 export interface Waiting {
   id: string;
   text: string;
+  files?: Added[];
   /** why neither it nor any after it goes by itself: it may be there already, or half typed. Never sent again: the person
    *  looks, then takes it out (`unqueue`) or says it anew */
   held?: string;
@@ -341,6 +372,7 @@ export interface Sent {
   /** of the `say` or `start` they went with */
   key: string;
   text: string;
+  files?: Added[];
   /** the last turn the page had then */
   seen: number;
   /** sent for sure. Never told of words an agent was started for */
@@ -356,11 +388,12 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
-export interface Calls {
+export interface Calls extends FindCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
-   *  or loaded again are still on their way there: after a second the page says "Still sending" */
-  open: { params: { thread: ThreadId; take?: true }; result: true };
+   *  or loaded again are still on their way there: after a second the page says "Still sending".
+   *  `glance`: only its question is shown, in the inbox: it isn't read by that, and its agent isn't in sight */
+  open: { params: { thread: ThreadId; take?: true; glance?: true }; result: true };
   /** 1. Follows none */
   home: { params: Record<string, never>; result: true };
   /** 1. Where a thread can start, and with which agents */
@@ -432,6 +465,9 @@ export interface Calls {
   /** After a switch that was cut off: `pane` is the one that STAYS, the other is closed. `id` and `sides` as in the state's
    *  `cut`, in its order; others by now: `changed`. `failed`: `error` says why, and nothing was closed. Sends nothing */
   keep: { params: { thread: ThreadId; id: string; pane: string; sides: [Pick<Side, "pane" | "pid">, Pick<Side, "pane" | "pid">] }; result: true };
+  /** Its agent at rest goes into another of its `modes`; `from` as the state says it, else `changed`. `never_asks`: the person said
+   *  yes to one that is `free`. Answered with what its screen says after, which can be another than `to` */
+  mode: { params: { thread: ThreadId; target: Target; from: string; to: string; never_asks?: true }; result: { mode: string } };
   /** 3. Its words leave the draft of "new", if they are all of it, and are in `sent` of "new" before it begins; in `sent` of the
    *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
    *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
@@ -451,6 +487,20 @@ export interface Calls {
   stop: { params: Record<string, never>; result: true };
   /** 4. The plan the open thread's agent gave last, whole */
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
+  /** Tells its agent, at rest, to begin with that plan, of the `version` that was shown and no other. `asks`: its agent asks about it, and
+   *  is answered instead. `failed`: nothing went. `maybe`: something may have */
+  plan_start: { params: { thread: ThreadId; target: Target; version: string }; result: true };
+  /** 1 to 20 comments on that plan, as one message: all of them or none. `version` as `plan` gave it, else `changed`. `line` is one of
+   *  its lines, whole, and `n` its number where it is one of the `steps`. While its agent asks about the plan, or at rest */
+  plan_comment: { params: { thread: ThreadId; target: Target; version: string; comments: { n?: number; line: string; words: string }[] }; result: true };
+  /** What a `/` can go on with. `text` goes into the box and nothing is sent; without it, it needs the agent's own screen.
+   *  No `commands`: this agent can't be asked for them. `agent`: the one chosen in the box, else the thread's */
+  commands: { params: { thread: ThreadId; agent?: AgentName }; result: { agent: AgentName; commands?: { name: string; about: string; kind: "own" | "skill"; text?: string }[] } };
+  /** What an `@` can go on with: names of files in the thread's folder. `text` goes in place of the `@` and of `typed`, which is all
+   *  after it. One asked while another is on its way: that one is refused as `changed` */
+  names: { params: { thread: ThreadId; typed: string }; result: { names: { path: string; text: string; folder?: true; changed?: true }[] } };
+  /** Takes one out of the box. It is deleted, unless words that wait or went have it */
+  unadd: { params: { thread: ThreadId | "new"; id: string }; result: true };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
@@ -467,7 +517,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, fork, take_back and keep. */
+ *  switch, fork, take_back, keep, mode, plan_start, plan_comment, rename, mark, thread_end and thread_delete. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

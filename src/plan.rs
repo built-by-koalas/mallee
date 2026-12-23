@@ -66,13 +66,11 @@ impl Plan {
     /// Whether a Start approves what the person was `shown`, and nothing else: the file could be read, says the same still, and is
     /// what claude asks about. A comment needs none of it.
     pub fn may_start(&self, shown: &str) -> Result<(), String> {
-        let now = self.read().ok_or_else(|| self.unseen())?;
-        if self.asked.as_ref().is_some_and(|a| !same(a, &now)) { return Err(self.unseen()); }
+        let now = self.read().ok_or_else(|| unseen(&self.agent))?;
+        if self.asked.as_ref().is_some_and(|a| !same(a, &now)) { return Err(unseen(&self.agent)); }
         if !same(shown, &now) { return Err(CHANGED.into()); }
         Ok(())
     }
-
-    fn unseen(&self) -> String { format!("This plan can't be approved from here: {} may be asking about another version. Answer it in the terminal.", self.agent) }
 
     /// Whether claude's box, seen on its screen just now, asks for a yes to this plan: its open call is in the transcript by then,
     /// in these words. The box can stand there before its call was read, over a plan that was sent back.
@@ -80,7 +78,7 @@ impl Plan {
         let turns = self.turns().unwrap_or_default();
         let call = turns.iter().rev().take_while(|t| t.kind != "asked").find(|t| t.name == "ExitPlanMode").filter(|t| matches!(t.status.as_str(), "" | "running"));
         let words = call.and_then(|t| t.plan.as_deref()).filter(|w| !w.trim().is_empty());
-        words.filter(|w| self.read().is_some_and(|now| same(w, &now))).map(|_| ()).ok_or_else(|| self.unseen())
+        words.filter(|w| self.read().is_some_and(|now| same(w, &now))).map(|_| ()).ok_or_else(|| unseen(&self.agent))
     }
 
     /// `reply` about it as words, for an agent not at its own approval.
@@ -95,11 +93,17 @@ impl Plan {
     /// after it, is one not yet seen. Reads the whole transcript.
     pub fn current(&self) -> bool {
         if let From::File(f) = &self.from && changed(f) != Some(self.version) { return false; }
-        // nothing to read again where there is no transcript
-        let Some(turns) = self.turns() else { return true };
         // a transcript on another machine, or one not read by its file alone, has nothing more to say
-        find(&self.agent, &self.log, turns.iter()).is_none_or(|now| now.from == self.from && !now.started)
+        self.again().is_none_or(|now| now.from == self.from && !now.started)
     }
+
+    /// Whether claude's last call still asks for a yes to these `words`, wherever its file is by now. Reads the whole transcript.
+    pub fn still_asks(&self, words: &str) -> bool {
+        self.again().is_none_or(|now| !now.started && match &now.from { From::Turn(text) => text == words, From::File(_) => now.asked.as_deref() == Some(words) })
+    }
+
+    /// The plan its transcript gives last. None: nothing to read again.
+    fn again(&self) -> Option<Plan> { find(&self.agent, &self.log, self.turns()?.iter()) }
 
     /// Its transcript, read anew. None: there is none.
     fn turns(&self) -> Option<Vec<Turn>> {
@@ -108,6 +112,9 @@ impl Plan {
         Some(readers::read(&readers::Conversation { agent, id, file: self.log.clone(), ..Default::default() }))
     }
 }
+
+/// To whoever says yes to a plan that `agent` may not be asking about.
+pub fn unseen(agent: &str) -> String { format!("This plan can't be approved from here: {agent} may be asking about another version. Answer it in the terminal.") }
 
 /// Line by line: line breaks of another kind, or spaces before them, are no other plan.
 fn same(a: &str, b: &str) -> bool { a.trim().lines().map(str::trim_end).eq(b.trim().lines().map(str::trim_end)) }
@@ -451,6 +458,16 @@ pub fn approval(agent: &str, a: &Asks) -> bool {
 /// given only where the words of its call are shown (`Session::plan_question`), so not in a list or on a helper's card.
 pub fn claudes(agent: &str, a: &Asks) -> bool {
     agent == "claude" && a.text.contains("Would you like to proceed?") && a.options.iter().any(|o| o == "Yes, manually approve edits")
+}
+
+/// Whether an agent's own screen asks for a yes to its plan, by its question alone, whatever its options have become.
+pub fn wants_yes(agent: &str, a: &Asks) -> bool {
+    match agent {
+        "claude" => a.text.contains("Would you like to proceed?"),
+        "codex" => a.text.contains("Implement this plan?"),
+        "grok" => a.text == mallee_driver::asks::GROK_PLAN,
+        _ => false,
+    }
 }
 
 /// Says `reply` about `plan` to the agent in `pane`: through the agent's own approval of that plan while

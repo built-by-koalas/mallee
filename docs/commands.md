@@ -15,6 +15,8 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee web [<thread>] [--no-open]` | Open mallee [in the browser](browser.md) on this computer; `--no-open` only prints the address |
 | `mallee web stop` | Close it there; agents go on |
 | `mallee stop` | End every agent mallee runs here |
+| `mallee stop --work` | Stop the work of all agents of this project, in all its worktrees. They stay open, and mallee starts and sends nothing by itself there until you lift it, also after a restart. Questions stay open; servers and tests go on. With `--everywhere`: of all projects on this computer. Your other machines are stopped with it, and it names each one that wasn't |
+| `mallee lift` | Lift that: what waited goes. The agents that were stopped rest until you write to them. With `--everywhere`: the stop of all projects. On your other machines too; one that isn't reached is named, and the same command lifts it later. An agent can't lift it |
 | `mallee version` | Which mallee is running, and any others on your PATH |
 | `mallee update [--check]` | Look for, or install, a new release |
 | `mallee hooks [status \| on \| off] [--dry-run]` | Mallee's hooks in your agents' settings |
@@ -64,8 +66,15 @@ The quotes around a model's name are needed, as many have a dot in them. What ca
 | `mallee factory start <workflow> … --confirm <stamp>` | Start what the preview showed. Refused when anything changed since |
 | `mallee factory show [<run>] [--json]` | The runs here, or one with its steps, evidence and question |
 | `mallee factory open <run>` | Show it, and carry it on if its process died |
-| `mallee factory answer <key> <option> [--reason <words>]` | Answer the question it asks, by the key `show` prints. Refused when what it is about changed |
 | `mallee factory stop <run>` | Stop it. Its worktree and commits stay |
+
+What a run asks, only you answer, in Mallee in the terminal: **Ctrl+L** opens the Inbox, **Enter** opens the run, a number chooses, and **Enter** sends. No command answers it. If what the question is about has changed, nothing is sent and you see the new question.
+
+**What Mallee can't make sure.** An agent runs as you, on your computer. Mallee refuses an answer that comes from a command, and that stops mistakes and shortcuts. It doesn't stop an agent that sets out to get around it. Such an agent can press keys in Mallee's own terminal through tmux, ask Mallee for a browser address, change the files a run is kept in, or do without Mallee and merge by itself.
+
+Mallee knows a plan's own question from claude, codex and grok. If opencode, agy or pi asks whether to start on a plan, Mallee takes it for any other question, and the agent that started it can answer. `mallee connect` and `mallee serve` started by an agent give only the answers a command may give; a browser address that an agent asked for is not held back.
+
+If that must not happen, the lock has to be somewhere the agent can't reach. Run agents as another user or on another machine, or protect the branch where it is hosted, with an approval whose login isn't on this computer.
 
 ## Conversations
 
@@ -160,10 +169,11 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub rename <name> <new-name>` | Change the live name while keeping the task, thread and IDs |
 | `mallee sub wait [<name>…] [--timeout s]` | Wait until a sub replies or asks something |
 | `mallee sub ask <name> "<more>"` | Send its next message |
-| `mallee sub answer <name> --ask <id> <n \| words>` | Answer its question; the id is printed with it |
+| `mallee sub answer <name> --ask <id> <n \| words>` | Answer its question; the id is printed with it. A yes to a plan is refused, and so is any answer to an agent of a factory run: those are yours, in the Inbox |
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
+| `mallee sub model <agent:model> <name>… \| --all \| --from <agent:model>` | Switch subs of that kind to the model; each keeps its conversation. Where claude then asks "Switch model?", mallee answers yes for you; not while all agents are stopped |
 | `mallee sub pass <from> <to> "<note>"` | Hand one's reply to another |
 | `mallee sub board [add \| give \| take \| done]` | Share tasks between you and your subs |
 

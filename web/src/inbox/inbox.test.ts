@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Row } from "../wire.ts";
-import { groupInbox, inboxAgo, inboxHeadline, inboxMeta } from "./inbox.ts";
+import { groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere } from "./inbox.ts";
 
 const NOW = 1_766_400_000_000;
 const ago = (minutes: number): number => NOW / 1000 - minutes * 60;
@@ -76,4 +76,14 @@ test("muted threads only appear in Inbox for a question", () => {
   assert.deepEqual(got.waiting.map((r) => r.thread), ["m-ask"]);
   assert.deepEqual(got.failed, []);
   assert.deepEqual(got.unread, []);
+});
+
+test("after an answer the next question opens that can be answered here, and never the same one", () => {
+  const asks = (thread: string, more: Partial<Row> = {}): Row => row(thread, { state: "asks", ...more });
+  const all = [asks("a"), asks("helper", { parent: "a" }), asks("far", { machine: "box" }), asks("b"), asks("c")];
+  assert.deepEqual(all.filter((r) => opensHere(r, "laptop")).map((r) => r.thread), ["a", "b", "c"]);
+  assert.equal(nextHere(all, "a", "laptop")?.thread, "b");
+  assert.equal(nextHere(all, "c", "laptop")?.thread, "a", "round again");
+  assert.equal(nextHere([asks("a")], "a", "laptop"), undefined);
+  assert.equal(nextHere([asks("b")], "a", "laptop")?.thread, "b", "its row can be gone already");
 });

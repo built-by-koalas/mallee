@@ -8,6 +8,9 @@ const READ = 300;
 
 export const who = (q: Question): string => q.asked_by.name || q.asked_by.agent;
 
+/** Its title is mallee's own words, not the agent's. */
+export const ours = (q: Question): boolean => q.plan === true || q.kind === "permission";
+
 export function title(q: Question): string {
   if (q.plan) return `${who(q)} has a plan. May it start?`;
   const change = q.kind === "permission" ? changeOf(q) : undefined;

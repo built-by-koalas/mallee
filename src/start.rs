@@ -121,7 +121,7 @@ impl Home {
         let (agent, model, effort) = serve::choice(&s.agents, koalas.as_ref().unwrap_or(p))?;
         let key = p["key"].as_str().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
             .ok_or("Send a key of its own with each new thread.")?.to_owned();
-        let (tx, id, project) = (s.tx.clone(), id.clone(), self.project.clone());
+        let (tx, id, project, pressed) = (s.tx.clone(), id.clone(), self.project.clone(), crate::acts::now());
         self.phone.work.go(move || {
             let mut unsaid = None;
             let made = || match &place {
@@ -132,7 +132,7 @@ impl Home {
             let thread = once(&crate::config_file("phone-starts"), &key, made, |cwd| {
                 let koala = (place == Place::Koala).then_some(project);
                 let typed = std::cell::Cell::new(false);
-                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), call: Default::default() }, &typed);
+                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), pressed, call: Default::default() }, &typed);
                 let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) };
                 unsaid = said.err().map(|e| (e, typed.get()));
                 // gone again already: its words say why
@@ -176,6 +176,11 @@ fn koalas(p: &Value, last: Option<(String, String)>, agents: &[AgentInfo]) -> Va
 /// What came of a phone's `start`, kept on disk: a retry comes on another connection, to another process.
 #[derive(Default, Serialize, Deserialize)]
 struct Kept { cwd: Option<String>, begun: bool, thread: Option<String> }
+
+/// Whether an agent began under this key, or may have: `once` types nothing for it any more.
+pub(crate) fn began(dir: &Path, key: &str) -> bool {
+    std::fs::read(dir.join(key)).ok().and_then(|text| serde_json::from_slice::<Kept>(&text).ok()).is_some_and(|k| k.begun || k.thread.is_some())
+}
 
 /// Starts under `key` once: again with it gives the thread it gave. A second one waits for the first. After a
 /// start that failed it is tried again, in the folder made then; never after one that may have begun.
@@ -229,6 +234,7 @@ mod tests {
         // it failed before an agent was there: tried again, in the same new worktree
         let keys = dir.path().join("keys");
         assert_eq!(once(&keys, "first-key", place, |_| Err("no agent".into())), Err("no agent".into()));
+        assert!(!began(&keys, "first-key") && !began(&keys, "no-key"));
         // two at the same time, then one more
         thread::scope(|t| for _ in 0..2 {
             t.spawn(|| assert_eq!(once(&keys, "first-key", place, |cwd| {
@@ -244,6 +250,7 @@ mod tests {
         // ended in the middle of it: nobody knows, so not again
         let _ = thread::scope(|t| t.spawn(|| once(&keys, "third-key", place, |_| panic!("killed"))).join());
         assert!(once(&keys, "third-key", || unreachable!(), |_| unreachable!()).is_err_and(|e| matches!(e, Refusal::Maybe(_))));
+        assert!(began(&keys, "first-key") && began(&keys, "third-key"));
     }
 
     #[test]

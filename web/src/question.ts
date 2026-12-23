@@ -138,6 +138,10 @@ export class Steady {
   }
   /** `repeat`: a key that is held down. */
   counts(question: string, now: number, repeat = false): boolean {
-    return !repeat && this.#seen && question === this.#question && this.#since !== undefined && now - this.#since >= STILL;
+    return this.#seen && this.still(question, now, repeat);
+  }
+  /** For what is no yes: all stands still, whatever of it was in view. */
+  still(question: string, now: number, repeat = false): boolean {
+    return !repeat && question === this.#question && this.#since !== undefined && now - this.#since >= STILL;
   }
 }

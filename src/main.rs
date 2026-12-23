@@ -28,6 +28,7 @@ mod review;
 mod right;
 mod sidebar;
 mod stop;
+mod stop_all;
 mod subs;
 mod tabs;
 mod terminals;
@@ -37,7 +38,7 @@ mod usage_cmd;
 mod view;
 
 use next::{Queued, Telling};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -134,6 +135,9 @@ pub enum Hit {
     /// the stop menu, and what is chosen in it
     Stop,
     StopAct(stop::Act),
+    HaltAct(stop_all::Act),
+    /// the line at the sidebar's foot
+    HaltOpen,
     Latest,
     Question(usize),
     /// a place on the page shown, by its own number
@@ -267,6 +271,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Right sidebar · Files, Changes, Review, Notes", "ctrl-z i"),
     ("Agents, board, memory", "ctrl-s"),
     ("Stop the turn, the agent or the thread", "ctrl-x"),
+    ("Stop all agents", "ctrl-z !"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
     (SPLIT_TERMINAL, ""),
@@ -282,6 +287,26 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Edit keys…", ""),
     ("Quit", "ctrl-d"),
 ];
+
+/// The look at a thread that the person is asked whether to delete.
+struct DeleteLook {
+    thread: String,
+    n: u64,
+    /// the sidebar's question, else ⌥X
+    menu: bool,
+    /// `kept::written`; None: opencode is being asked for it, beside the screen
+    seen: Option<Result<String, String>>,
+}
+
+/// A thread being deleted, and what stops once it is.
+struct Leaving {
+    head: ConversationHead,
+    subs: Vec<mux::Pane>,
+    /// its agent's pane, and whether the row was an agent's own
+    own: Option<(mux::Pane, bool)>,
+}
+
+const LOOKING: &str = "looking at opencode's messages…";
 
 /// Another mallee is asked for this thread; the one in hand stays usable until it answers.
 struct Asking {
@@ -633,37 +658,6 @@ fn fuzzy(query: &str, text: &str) -> Option<usize> {
     best.map(|span| 1000 + span)
 }
 
-/// The files under a folder that is not in git, for @: hidden entries and
-/// common generated trees left out, breadth-first so the cap keeps shallow files.
-// ponytail: stops at 20000 files, so mallee opened in ~ does not walk the whole disk
-fn files_under(root: &Path) -> Vec<String> {
-    let (mut found, mut dirs) = (Vec::new(), VecDeque::from([root.to_path_buf()]));
-    while let Some(dir) = dirs.pop_front() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') {
-                continue;
-            }
-            let path = e.path();
-            match e.file_type() {
-                Ok(t) if t.is_dir() => {
-                    if !matches!(name.as_ref(), "node_modules" | "target" | "__pycache__") {
-                        dirs.push_back(path);
-                    }
-                }
-                Ok(t) if t.is_file() => found.extend(path.strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned())),
-                _ => {}
-            }
-            if found.len() >= 20000 {
-                return found;
-            }
-        }
-    }
-    found
-}
-
 fn checkout_pane(panes: &str, dir: &str, follower: Option<&str>) -> Option<String> {
     panes.lines().filter_map(|line| {
         let mut cols = line.splitn(4, '\t');
@@ -920,7 +914,10 @@ struct App {
     pub stack_naming: Option<bool>,
     pub stack_pr: Vec<String>,
     pub stack_out: Option<String>,
-    deleting: Option<String>,
+    deleting: Option<DeleteLook>,
+    /// deleted beside the screen, which opencode is asked for
+    leaving: Option<Leaving>,
+    looks: u64,
     overlay: Overlay,
     draft: Option<drafts::Draft>,
     /// Keep the autosave locked while waiting for the agent's transcript.
@@ -965,6 +962,7 @@ struct App {
     /// the recap opened under the title line
     pub recap_open: bool,
     stop: Option<stop::Menu>,
+    halting: Option<stop_all::Menu>,
     /// the composer's first row and the one after its last, as drawn: the stop menu keeps off them
     composer_at: std::cell::Cell<(u16, u16)>,
     help: Option<Help>,
@@ -1199,6 +1197,8 @@ impl App {
             stack: vec![],
             stack_page: Default::default(),
             deleting: None,
+            leaving: None,
+            looks: 0,
             overlay: Overlay::None,
             draft: None,
             outgoing: None,
@@ -1294,6 +1294,7 @@ impl App {
             sub_answer: Default::default(),
             card_rows: Default::default(),
             stop: None,
+            halting: None,
             composer_at: Default::default(),
             sub_changed: Default::default(),
             sub_card: None,
@@ -1405,13 +1406,49 @@ impl App {
         self.set_apart_head(c, h);
     }
 
-    /// A thread's transcript kept aside, and the thread off every list here.
-    fn delete_thread(&mut self, h: &ConversationHead) -> Result<(), String> {
-        mallee::kept::delete(&h.conv)?;
-        self.session.heads.retain(|x| x.id != h.id);
-        self.sidebar.forget(&h.id);
+    /// How a thread is written now, before the person says yes to deleting it.
+    fn look_before_delete(&mut self, h: &ConversationHead, menu: bool) {
+        self.looks += 1;
+        let (n, conv, tx) = (self.looks, h.conv.clone(), self.session.tx.clone());
+        let beside = conv.agent == "opencode";
+        let seen = (!beside).then(|| mallee::kept::written(&conv));
+        self.deleting = Some(DeleteLook { thread: h.id.clone(), n, menu, seen });
+        if beside { std::thread::spawn(move || { let _ = tx.send(Msg::Written(n, mallee::kept::written(&conv))); }); }
+    }
+
+    /// A thread's transcript kept aside; then what the question named is stopped, so a refused delete stops nothing.
+    /// opencode's beside the screen: it is asked twice more.
+    fn delete_thread(&mut self, leaving: Leaving, seen: String) {
+        if self.leaving.is_some() { return self.session.note = "another thread is being deleted: wait for it".into(); }
+        let (conv, tx) = (leaving.head.conv.clone(), self.session.tx.clone());
+        let beside = conv.agent == "opencode";
+        self.leaving = Some(leaving);
+        let delete = move || mallee::kept::delete(&conv, &seen).map(drop);
+        if !beside { return self.deleted(delete()); }
+        self.session.note = "opencode is deleting it…".into();
+        std::thread::spawn(move || { let _ = tx.send(Msg::Deleted(delete())); });
+    }
+
+    /// The delete is done, or was refused: the thread off every list here.
+    fn deleted(&mut self, done: Result<(), String>) {
+        let Some(Leaving { head, subs, own }) = self.leaving.take() else { return };
+        self.session.dirty = true;
+        if let Err(e) = done { return self.session.note = e; }
+        self.session.heads.retain(|x| x.id != head.id);
+        self.sidebar.forget(&head.id);
         self.session.note = "deleted: kept in ~/.local/share/mallee/deleted".into();
-        Ok(())
+        self.stop_named(&subs, own.as_ref());
+    }
+
+    /// What ⌥X says of its look.
+    fn looked(&mut self) {
+        let Some(d) = self.deleting.as_ref().filter(|d| !d.menu) else { return };
+        self.session.note = match &d.seen {
+            None => LOOKING.into(),
+            Some(Ok(_)) => "⌥X again deletes it (its file kept in ~/.local/share/mallee/deleted)".into(),
+            Some(Err(e)) => e.clone(),
+        };
+        if matches!(d.seen, Some(Err(_))) { self.deleting = None; }
     }
 
     /// set_apart on one thread, from this project or another the sidebar shows.
@@ -1421,17 +1458,17 @@ impl App {
             'p' => ("pinned", true, "pinned"),
             'a' if self.archived.contains(&h.id) => ("archived", false, "back from the archive"),
             'a' => ("archived", true, "archived · still searchable"),
-            'x' if self.deleting.as_deref() != Some(&h.id) => {
-                self.deleting = Some(h.id.clone());
-                return self.session.note = "⌥X again deletes it (its file kept in ~/.local/share/mallee/deleted)".into();
-            }
             'x' => {
-                self.deleting = None;
-                if h.running {
-                    return self.session.note = "its agent is running: stop it first".into();
+                match self.deleting.take().filter(|d| !d.menu && d.thread == h.id) {
+                    None => self.look_before_delete(&h, false),
+                    Some(d) if d.seen.is_none() => self.deleting = Some(d),
+                    Some(_) if h.running => return self.session.note = "its agent is running: stop it first".into(),
+                    Some(d) => return match d.seen.unwrap_or_else(|| Err(LOOKING.into())) {
+                        Ok(seen) => self.delete_thread(Leaving { head: h, subs: vec![], own: None }, seen),
+                        Err(e) => self.session.note = e,
+                    },
                 }
-                if let Err(e) = self.delete_thread(&h) { self.session.note = e; }
-                return;
+                return self.looked();
             }
             _ => return,
         };
@@ -2152,8 +2189,11 @@ impl App {
         for t in self.auto.clone() {
             let Some(row) = self.dash_rows().into_iter().find(|r| !r.foreign && r.target == t) else { continue };
             let Some(a) = self.details.get(&row.key).and_then(|d| d.asks.as_ref()) else { continue };
-            if asks::manual_only(a) || mallee::plan::claudes(&row.agent, a) { continue; }
+            if asks::manual_only(a) || mallee::plan::claudes(&row.agent, a) || pages::factory::has(self, &row.pane) { continue; }
             let Some(i) = a.options.iter().position(|o| o.to_lowercase().starts_with("yes")) else { continue };
+            // (all agents are stopped: a yes would set it to work)
+            let pane = self.details.get(&row.key).map_or("", |d| d.pane.as_str());
+            if if pane.is_empty() { mallee::halt::over(&self.checkout().to_string_lossy()) } else { mallee::halt::of(pane) }.is_some() { continue; }
             let (text, n) = (a.text.clone(), i as u64 + 1);
             if self.answered.get(&t).is_some_and(|(q, at)| *q == text && at.elapsed() < Duration::from_secs(10)) {
                 continue;
@@ -2788,7 +2828,7 @@ impl App {
     /// Whether something else than the thread has the keys.
     fn behind(&self) -> bool {
         self.dash || self.left_at.is_some() || self.page.is_some() || self.overlay != Overlay::None
-            || self.stop.is_some() || self.jobs.is_some() || self.tabs_listed()
+            || self.stop.is_some() || self.halting.is_some() || self.jobs.is_some() || self.tabs_listed()
     }
 
     /// Its thread is in front again: a key for what was there till now is no answer to what it asks.
@@ -3199,6 +3239,12 @@ impl App {
                         self.run_queue();
                     }
                 }
+                Msg::Written(n, seen) => if let Some(d) = self.deleting.as_mut().filter(|d| d.n == n) {
+                    d.seen = Some(seen);
+                    self.session.dirty = true;
+                    self.looked();
+                }
+                Msg::Deleted(done) => self.deleted(done),
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)
@@ -3655,6 +3701,7 @@ impl App {
         }
         self.layout = layout;
         view::use_accent(&self.layout.accent);
+        view::use_theme(self.layout.theme);
         self.selection = None;
         self.session.dirty = true;
     }
@@ -5337,6 +5384,7 @@ impl App {
             '/' => self.native_menu("/".into()),
             'y' => self.tool(Hit::TurnStats),
             '%' => { self.open_page(&pages::Kind::Usage); }
+            '!' => self.open_halt(),
             ':' => self.open_palette(),
             's' => self.open_stack(),
             'v' => self.tool(Hit::Control('r')),
@@ -6400,6 +6448,7 @@ impl App {
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
                 "Stop the turn, the agent or the thread" => self.open_stop(),
+                "Stop all agents" => self.open_halt(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
                 SPLIT_TERMINAL => self.tool(Hit::Terminal),
@@ -6789,6 +6838,7 @@ impl App {
         match action {
             Hit::Leader('i') => self.click_right(),
             Hit::Leader(c) => self.leader_key(c),
+            Hit::HaltOpen => self.open_halt(),
             Hit::Control(c) => {
                 self.left_at = None;
                 self.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
@@ -6954,6 +7004,15 @@ impl App {
             }
             return;
         }
+        if self.halting.is_some() {
+            if let MouseEventKind::Down(button) = m.kind {
+                match hit {
+                    Some(Hit::HaltAct(act)) if button == MouseButton::Left => self.halt_act(act),
+                    _ => self.halting = None,
+                }
+            }
+            return;
+        }
         if self.stop.is_some() {
             if let MouseEventKind::Down(button) = m.kind {
                 match hit {
@@ -7048,7 +7107,7 @@ impl App {
         }
         // a click that is not one of these is the thread's (the head stays drawn over a page): the page goes first
         let beside = match hit {
-            None | Some(Hit::Page(_) | Hit::Left(_) | Hit::SideMenu(..) | Hit::SideAll(_) | Hit::SideKey(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::ShowKeys | Hit::Leader(_)) => true,
+            None | Some(Hit::Page(_) | Hit::Left(_) | Hit::SideMenu(..) | Hit::SideAll(_) | Hit::SideKey(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::ShowKeys | Hit::Leader(_) | Hit::HaltOpen) => true,
             Some(Hit::Choice(_) | Hit::Timeline(_) | Hit::Archive | Hit::Back | Hit::Search | Hit::Draft(..) | Hit::Document(_) | Hit::CloseDocument(_)) => self.overlay != Overlay::None,
             _ => false,
         };
@@ -7388,6 +7447,7 @@ impl App {
             return;
         }
         if self.tabs_listed() { return self.tab_list_key(key); }
+        if self.halting.is_some() { return self.halt_key(key); }
         if self.stop.is_some() { return self.stop_key(key); }
         if std::mem::take(&mut self.prefix) {
             if !self.keys.starts_panes(key) {
@@ -7982,7 +8042,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee worktrees: the repository's worktrees and mallee's agents in them, as another machine's mallee asks.\n\
                      mallee projects: the folders mallee was opened in, the last first.\n\
                      Leaving: ⌃C ⌃C or /quit leaves the agent running; /stop ends it and its subs and leaves;\n\
-                     mallee stop ends every agent mallee runs here.\n\nDefault shortcuts · use /help for your current keys and /layout for appearance\n{HELP}"
+                     mallee stop ends every agent mallee runs here.\nmallee stop --work stops their work and leaves them open; mallee lift lifts that.\n\nDefault shortcuts · use /help for your current keys and /layout for appearance\n{HELP}"
                 );
                 std::process::exit(0);
             }
@@ -8325,6 +8385,8 @@ fn new_tab_menu(exe: &str) -> String {
 fn shell_style(host: &mut Command, layout: &tui::Layout) {
     use tui::Bar;
     let accent = if layout.accent.is_empty() { "colour117" } else { &layout.accent };
+    let accent = view::lit_tmux(layout.theme, accent);
+    let accent = accent.as_str();
     let bg = view::background(layout.background).map_or("default".to_owned(), |c| c.to_string());
     let base = format!("bg={bg},fg=default");
     let tab = tmux_tab_format(false, accent, layout);
@@ -8332,7 +8394,7 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
     let row = status_row(layout);
     let position = if layout.tabs == Bar::Bottom { "bottom" } else { "top" };
     let rows = match layout.tabs { Bar::Top => "2", Bar::Bottom => "on", Bar::Hidden => "off" };
-    host.args(["set", "-g", "status-position", position,
+    let args: &[&str] = &["set", "-g", "status-position", position,
                ";", "set", "-g", "status", rows,
                ";", "set", "-g", "status-format[0]", &row,
                ";", "set", "-g", "status-format[1]", " ",
@@ -8353,7 +8415,8 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
                // Reserve two real cells per pane without changing shell prompts or obscuring output.
                ";", "set", "-gwq", "pane-scrollbars-position", "left",
                ";", "set", "-gwq", "pane-scrollbars-style", &format!("fg={bg},bg={bg},width=1,pad=1"),
-               ";", "set", "-gwq", "pane-scrollbars", "on"]);
+               ";", "set", "-gwq", "pane-scrollbars", "on"];
+    host.args(args.iter().map(|a| view::lit_tmux(layout.theme, a)));
 }
 
 /// koala's home, made ready, entered; the repository mallee was run in, so work said without a place is done there.
@@ -8537,7 +8600,14 @@ fn run() -> Result<(), String> {
         return models::run_cli(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "stop") {
-        return sub::stop_all();
+        // (a word it doesn't know ends nobody: it can be a slip in --work)
+        return if all.len() == 1 { sub::stop_all() } else { mallee::halt::stop_command(&all[1..]) };
+    }
+    if all.first().is_some_and(|a| a == "lift") {
+        return mallee::halt::lift_command(&all[1..]);
+    }
+    if all.first().is_some_and(|a| a == "halt") {
+        return mallee::halt::there_command(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "projects") {
         // the folders mallee has been opened in, alone, the last opened first (mallee keeps them)
@@ -8734,6 +8804,7 @@ fn run() -> Result<(), String> {
     let layout_error = layout.as_ref().err().cloned();
     let layout = layout.unwrap_or_default();
     view::use_accent(&layout.accent);
+    view::use_theme(layout.theme);
     let mut app = App::new(opened, layout, files, watch, refresh_machines, refresh_projects);
     (app.repo, app.place, app.opened_in, app.koala_first, app.inbox_checking) = (repo, place, opened_in.clone(), koala_first, args.dash);
 
@@ -8881,7 +8952,7 @@ const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_se
 
 fn list_files(files: Arc<Mutex<Vec<String>>>, root: PathBuf) {
     thread::spawn(move || {
-        let listed = alone::checkout_files(&root).unwrap_or_else(|_| files_under(&root));
+        let listed = alone::checkout_files(&root).unwrap_or_else(|_| alone::files_under(&root));
         *files.lock().unwrap() = listed;
     });
 }
@@ -8961,7 +9032,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
     let (mut keys_seen, mut keys_written) = (Instant::now(), keys::Keys::written());
     let mut layout_written = tui::written();
     let host_key = |l: &tui::Layout| {
-        (l.tabs, l.background, l.accent.clone(), l.tabs_state, l.tabs_agent, l.tabs_number, l.tabs_project, l.tabs_machine, l.tabs_width, l.tabs_new_button)
+        (l.tabs, l.background, l.accent.clone(), l.tabs_state, l.tabs_agent, l.tabs_number, l.tabs_project, l.tabs_machine, l.tabs_width, l.tabs_new_button, l.theme)
     };
     let mut host_style = host_key(&app.layout);
     let mut laid = Duration::ZERO;
@@ -9217,9 +9288,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
             // In another host, paint only Mallee's own cells and leave its tmux settings alone.
             if app.host_socket.is_none() && let Some(bg) = view::background(app.layout.background) {
-                for cell in &mut f.buffer_mut().content {
-                    if cell.bg == ratatui::style::Color::Reset { cell.set_bg(bg); }
-                }
+                view::fill_ground(f.buffer_mut(), bg);
             }
             if let Some(sel) = &app.selection && sel.start != sel.end {
                 let text = view::mouse_selection(f, &app.rows.borrow(), sel);
@@ -9229,6 +9298,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     _ => {}
                 }
             }
+            view::lit(f.buffer_mut());
         }).map_err(|e| e.to_string())?; }
         app.goes_on();
         if let Some(text) = copy && let Some(sel) = &mut app.selection {
@@ -9730,7 +9800,7 @@ mod tests {
         std::fs::write(dir.join("node_modules/pkg/index.js"), "").unwrap();
         std::fs::write(dir.join("target/debug/bin"), "").unwrap();
         std::fs::write(dir.join("c.md"), "").unwrap();
-        let mut f = super::files_under(&dir);
+        let mut f = super::alone::files_under(&dir);
         f.sort();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(f, ["c.md", "src/a.rs"]);

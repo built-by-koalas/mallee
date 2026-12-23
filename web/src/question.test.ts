@@ -112,6 +112,7 @@ test("a press counts once the question was seen and all stood still", () => {
   const send = new Steady();
   assert.equal(send.shows("one", 0), true);
   assert.equal(send.counts("one", 5000), false, "its end was never in view");
+  assert.deepEqual([send.still("one", STILL - 1), send.still("one", STILL), send.still("one", STILL, true), send.still("two", STILL)], [false, true, false, false], "a comment asks only that all stands still");
   send.seen(5000);
   assert.equal(send.counts("one", 5000 + STILL - 1), false);
   assert.equal(send.counts("one", 5000 + STILL), true);

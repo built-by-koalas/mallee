@@ -1,5 +1,5 @@
 //! mallee-driver: starts and drives coding agents (claude, codex, pi, opencode, agy, grok), for
-//! mallee, mallee, and anything else that runs them. Nothing here knows where an agent's screen is
+//! mallee and anything else that runs them. Nothing here knows where an agent's screen is
 //! (tmux, Herdr, a pane of its own): what runs it gives this the screen and types what this says.
 //!
 //!   agents    each agent's command line: model, effort, a conversation taken up, its models
@@ -7,9 +7,7 @@
 //!   live      its screen read: the reply being written, what it does, its mode, at work or not
 //!   asks      what its screen asks, and the keys that answer it
 //!   headless  claude driven over stream-json: started, told, interrupted, its questions answered
-//!   setups    the models and efforts agents were started with, the usual first
 //!   accounts  an agent's several sign-ins, each its own folder, and which one to start with
-//!   declared  agents declared as data (a plugin's): started, switched, their accounts
 //!
 //! It depends on no other brick; what an agent has said is read from its transcript by mallee-threads.
 
@@ -18,10 +16,8 @@ pub mod agents;
 pub mod at;
 pub mod asks;
 pub mod commands;
-pub mod declared;
 pub mod headless;
 pub mod live;
-pub mod setups;
 pub use agents::{AgentInfo, Model};
 
 use serde::Deserialize;

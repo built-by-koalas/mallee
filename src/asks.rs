@@ -622,18 +622,24 @@ pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<
 pub(crate) type Asked<'a> = Option<&'a dyn Fn() -> bool>;
 
 pub(crate) fn reply_for(pane: &str, agent: &str, expected: &Asks, reply: &Reply, asked: Asked) -> Result<(), String> {
+    // (as of now: waiting for the pane takes time, and a stop pressed meanwhile is the later word)
+    let who = crate::halt::Who::of_command();
     // The next tab can appear while the last answer still waits for its redraw.
     let before = permission(pane);
     let input = crate::mux::queued_input(pane)?;
     if permission(pane) != before { return Err(crate::sub::CHANGED.into()); }
-    reply_locked(input, pane, agent, expected, reply, None, asked)
+    reply_locked(input, pane, agent, expected, reply, None, asked, who)
 }
 
 /// With the pane's input lock, given back as soon as the answer is out: from then on `tried` holds this question, and no other.
-pub(crate) fn reply_locked(input: std::fs::File, pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>, asked: Asked) -> Result<(), String> {
+/// `who` answers, and when: the one a person answers goes on, whatever else is stopped.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reply_locked(input: std::fs::File, pane: &str, agent: &str, expected: &Asks, reply: &Reply, request: Option<&str>, asked: Asked, who: crate::halt::Who) -> Result<(), String> {
     let before = crate::mux::tagged(pane, "tried");
     let said = reply_under(pane, agent, expected, reply, request, asked);
     let was = crate::mux::tagged(pane, "tried");
+    // (before a stop that still looks for agents at work gets the lock, and breaks off what was just allowed)
+    if said.is_ok() { who.went(pane); }
     drop(input);
     // (one that pressed nothing has nothing to look for)
     if was != before { look_gone(pane, agent, &was); }
@@ -675,6 +681,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
                 prompt.check(true)?;
                 // redraws say nothing of grok's review (steady): see that its keys are off before typing a letter
                 if a.text == mallee_driver::asks::GROK_PLAN && !takes_words(parse(pane, agent, &crate::mux::capture(pane)).as_ref()) { return Err(CHANGED.into()); }
+                crate::mux::may_key(pane, agent)?;
                 prompt.goes();
                 return crate::mux::under().say(pane, agent, text);
             }
@@ -909,6 +916,7 @@ while True:
     });
     one_answer_until_the_agent_took_it(&dir, &codex("colour", 1), &codex("colour", 2));
     ticks_and_a_notice_are_held_by_what_answers_them(&dir);
+    a_long_comment_on_claudes_plan_goes(&dir);
 }
 
 /// A made-up agent: it draws the frames of its `mode` in turn, reads its keys once there is a file `reads`, and a key moves
@@ -1347,6 +1355,36 @@ fn ticks_and_a_notice_are_held_by_what_answers_them(dir: &std::path::Path) {
     agent.typed(&format!("{keys}\r"));
 }
 
+/// A comment takes as many rows in claude's field as it needs. Enter goes only where all of it stands there, the mark on its row.
+#[cfg(test)]
+fn a_long_comment_on_claudes_plan_goes(dir: &std::path::Path) {
+    let plan = |on: u64, rows: &[String]| {
+        let mark = |n| if n == on { "❯" } else { " " };
+        format!("{}\n   Ready to code?\n   Here is Claude's plan:\n\n   1. Dig the bed\n   2. Water it\n\n  ────────────\n   Would you like to proceed?\n\n   {} 1. Yes, and use auto mode\n   {} 2. Yes, manually approve edits\n   {} 3. {}\n        shift+tab to approve with this feedback\n\n   ctrl+g to edit in Nvim · ~/.claude/plans/shop.md · esc to cancel",
+            "▔".repeat(100), mark(1), mark(2), mark(3), rows.join("\n        "))
+    };
+    let empty = ["Tell Claude what to change".to_string()];
+    // its rows; the row marked once it stands there, and how many of its rows are missing
+    for (n, on, missing) in [(1, 3, 0), (3, 3, 0), (8, 3, 0), (8, 1, 0), (8, 3, 1)] {
+        let rows: Vec<String> = (1..=n).map(|i| format!("bed {i} first,")).collect();
+        let text = rows.join(" ");
+        let agent = Late::new(dir, "claude", json!({"asked": [plan(1, &empty)], "field": [plan(3, &empty)], "words": [plan(on, &rows[..n - missing])]}));
+        agent.hook("plan");
+        agent.put("then", "field");
+        agent.put("reads", "");
+        let asked = agent.asks();
+        let said = std::thread::scope(|t| {
+            let said = t.spawn(|| reply(&agent.pane, "claude", &asked, &Reply::Words(text.clone())));
+            while agent.own.join("then").exists() && !said.is_finished() { std::thread::sleep(Duration::from_millis(5)); }
+            agent.put("then", "words");
+            said.join().unwrap()
+        });
+        let goes = on == 3 && missing == 0;
+        assert_eq!(said.is_ok(), goes, "{n} {on} {missing}: {said:?}\n{}", crate::mux::capture(&agent.pane));
+        agent.typed(&format!("3{text}{}", if goes { "\r" } else { "" }));
+    }
+}
+
 fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
     let mut expected = before.clone();
     let Some(option) = expected.options.get_mut(n as usize - 1) else { return false };
@@ -1544,14 +1582,7 @@ fn replies_follow_the_question_and_the_final_selection() {
     for ns in [vec![], vec![0], vec![4], vec![2, 2]] { assert!(changes(&a, &ns).is_err()); }
 }
 
-/// One click from the CLI toggles a checkbox rather than submitting the whole checklist.
-pub fn answer(pane: &str, agent: &str, n: u64) -> Result<(), String> {
-    let a = on_pane(pane, agent, &crate::mux::capture(pane)).ok_or("The agent is no longer asking")?;
-    // nothing here says which question was seen
-    if crate::sub::leave(&a) { return Err("Nothing was sent: this may be an approval, and this command can't tell which one you read. Open the worktree's conversation in mallee and answer it there.".into()); }
-    pick(pane, agent, &a, n)
-}
-
+/// One click toggles a checkbox rather than submitting the whole checklist.
 pub(crate) fn pick(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
     if !a.ticked.is_empty() {
         let _input = crate::mux::input(pane)?;

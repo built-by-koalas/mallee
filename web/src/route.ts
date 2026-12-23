@@ -6,7 +6,8 @@ export type Route =
   | { at: "thread"; thread: ThreadId }
   | { at: "changes"; thread: ThreadId }
   | { at: "new"; project?: string }
-  | { at: "inbox" }
+  /** `thread`: the one whose question is open there */
+  | { at: "inbox"; thread?: ThreadId }
   | { at: "usage" }
   | { at: "start" };
 
@@ -21,6 +22,7 @@ export function route(path: string): Route {
     case "new":
       return name === undefined ? { at: "new" } : { at: "new", project: name };
     case "inbox":
+      return name ? { at: "inbox", thread: name } : { at: "inbox" };
     case "usage":
     case "start":
       return { at: kind };
@@ -37,6 +39,8 @@ export function href(to: Route): string {
       return `/t/${encodeURIComponent(to.thread)}/changes`;
     case "list":
       return to.project === undefined ? "/" : `/p/${encodeURIComponent(to.project)}`;
+    case "inbox":
+      return to.thread === undefined ? "/inbox" : `/inbox/${encodeURIComponent(to.thread)}`;
     case "new":
       return to.project === undefined ? "/new" : `/new/${encodeURIComponent(to.project)}`;
     default:
@@ -44,8 +48,8 @@ export function href(to: Route): string {
   }
 }
 
-/** The thread a page is about: it is the open one there. */
-export const threadOf = (to: Route): ThreadId | undefined => (to.at === "thread" || to.at === "changes" ? to.thread : undefined);
+/** The thread a page is about: it is the open one there. In the inbox its question alone is. */
+export const threadOf = (to: Route): ThreadId | undefined => (to.at === "thread" || to.at === "changes" || to.at === "inbox" ? to.thread : undefined);
 
 function decoded(name: string): string | undefined {
   try {

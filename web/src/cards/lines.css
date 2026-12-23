@@ -1,0 +1,36 @@
+/* A plan line by line: /tmp/mac-design/web-full, "day-plan" and "day-plannote". */
+.q-plan { margin-bottom: 12px; padding: 6px 0; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); }
+.pl { padding: 3px 18px 3px 42px; font-size: 15px; line-height: 23px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pl-head { font-weight: 600; }
+.pl-mark { display: inline-block; min-width: 26px; margin-left: -26px; color: var(--t3); font-weight: 400; white-space: pre; }
+.pl-takes { cursor: pointer; }
+.pl-takes:hover { background: var(--hov); }
+.pl-takes:focus-visible { outline-offset: -2px; }
+.pl-on, .pl-on:hover { background: var(--tint-s); box-shadow: inset 2px 0 var(--tint); }
+/* Words were begun on it, and put aside. */
+.pl-half { box-shadow: inset 2px 0 var(--wait); }
+.pl-note { margin: 6px 18px 10px 42px; }
+.pl-made { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg); color: var(--t2); font-size: 13px; line-height: 20px; }
+.pl-made .cut { flex: 1; }
+.pl-write > p { margin: 0 0 6px 2px; color: var(--t3); font-size: 13px; overflow-wrap: anywhere; }
+.pl-write .box { padding: 8px 8px 8px 12px; border-radius: 8px; border-color: var(--tint); }
+.pl-write .box textarea { font-size: 14px; line-height: 21px; }
+.pl-write kbd { margin-left: 8px; font: inherit; opacity: .7; }
+.pl-cancel { display: none; }
+.pl-gone { margin-bottom: 12px; color: var(--t2); font-size: 13px; }
+.pl-gone > p { overflow-wrap: anywhere; }
+.pl-gone .pl-note { margin: 6px 0 0; }
+.q-narrow { display: none; }
+@media (pointer: coarse) { .pl-cancel { display: inline-flex; } .pl-write .hint, .pl-write kbd { display: none; } .pl-write .under { justify-content: flex-end; } }
+@media (max-width: 720px) {
+  .pl { padding-left: 34px; }
+  .pl-mark { min-width: 22px; margin-left: -22px; }
+  .pl-note { margin: 8px 10px 12px; }
+  .pl-made { min-height: 44px; }
+  .pl-made .link { min-height: 44px; }
+  .pl-write .box textarea { font-size: 16px; line-height: 23px; }
+  .pl-cancel { display: inline-flex; }
+  .pl-write kbd { display: none; }
+  .q-wide { display: none; }
+  .q-narrow { display: inline; }
+}

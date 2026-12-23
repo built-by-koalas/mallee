@@ -24,9 +24,11 @@ const SPIN: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 /// The terminal's blue is 2.2 to 1 on black: this one where blue is words or the spinner.
 const BLUE: Color = Color::Rgb(157, 184, 255);
 /// An agent's colour for its name and what stands with it. Blue, magenta and red as terminals have them are
-/// under 4.5 to 1 on a dark ground, so the same hues lighter; the mark keeps the terminal's own (mark_color).
+/// under 4.5 to 1 on a dark ground, and so is a light window's yellow on the picked row: the same hues lighter.
+/// The mark keeps the terminal's own (mark_color).
 pub fn color(agent: &str) -> Color {
     match mallee::icons::of(agent).ansi {
+        3 => Color::Rgb(230, 210, 110),
         4 => BLUE,
         5 => Color::Rgb(240, 160, 240),
         9 => Color::Rgb(255, 156, 156),
@@ -373,7 +375,7 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
 /// Whether something is drawn over the thread (or the Inbox) at this width, all of it or a part: each thing that is, is
 /// named here. What lies under it was not shown. (An overlay takes the question's place, a docked sidebar pushes it aside.)
 pub(super) fn covered(app: &App, width: u16) -> bool {
-    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some() || app.address.is_some()
+    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some() || app.halting.is_some() || app.address.is_some()
         || app.tabs_listed() || crate::right::over(app) || left_over(app, width) || left_open(app, width) && (app.sidebar.menu.is_some() || app.sidebar.pick.is_some())
 }
 
@@ -946,6 +948,111 @@ pub enum Link {
 }
 
 thread_local! { static ACCENT: std::cell::Cell<Color> = const { std::cell::Cell::new(Color::Cyan) }; }
+
+thread_local! { static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+pub fn use_theme(theme: crate::tui::Theme) {
+    LIGHT.set(theme == crate::tui::Theme::Light);
+}
+
+/// A colour as red, green and blue, the terminal's sixteen as xterm has them; None for its own.
+pub(super) fn channels(c: Color) -> Option<[u8; 3]> {
+    const ANSI: [[u8; 3]; 16] = [[0, 0, 0], [205, 0, 0], [0, 205, 0], [205, 205, 0], [0, 0, 238], [205, 0, 205], [0, 205, 205], [229, 229, 229],
+        [127, 127, 127], [255, 0, 0], [0, 255, 0], [255, 255, 0], [92, 92, 255], [255, 0, 255], [0, 255, 255], [255, 255, 255]];
+    use Color::*;
+    let n = match c {
+        Rgb(r, g, b) => return Some([r, g, b]),
+        Reset => return None,
+        Indexed(n) => n,
+        Black => 0, Red => 1, Green => 2, Yellow => 3, Blue => 4, Magenta => 5, Cyan => 6, Gray => 7,
+        DarkGray => 8, LightRed => 9, LightGreen => 10, LightYellow => 11, LightBlue => 12, LightMagenta => 13, LightCyan => 14, White => 15,
+    };
+    Some(match n {
+        0..=15 => ANSI[usize::from(n)],
+        16..=231 => [(n - 16) / 36, (n - 16) / 6 % 6, (n - 16) % 6].map(|v| if v == 0 { 0 } else { 55 + 40 * v }),
+        _ => [8 + (n - 232) * 10; 3],
+    })
+}
+
+pub(super) fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let light = |c: [u8; 3]| {
+        let [r, g, b] = c.map(|v| {
+            let c = f64::from(v) / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// A dark ground as a light one of the same hue.
+fn lit_ground(c: [u8; 3]) -> [u8; 3] {
+    let [lo, hi] = [c.iter().min(), c.iter().max()].map(|v| i32::from(*v.unwrap_or(&0)));
+    let l = (lo + hi) / 2;
+    if l >= 128 { return c; }
+    c.map(|v| (i32::from(v) + 255 - l / 2 - l).clamp(0, 255) as u8)
+}
+
+/// Words on a light ground: light greys turned dark, then anything under 4.5 to 1 darkened, its hue kept.
+fn lit_ink(mut c: [u8; 3], ground: [u8; 3]) -> [u8; 3] {
+    let [lo, hi] = [c.iter().min(), c.iter().max()].map(|v| *v.unwrap_or(&0));
+    if hi - lo <= 24 && lo >= 128 { c = c.map(|v| 255 - v); }
+    let darker = contrast([0; 3], ground) >= contrast([255; 3], ground);
+    while contrast(c, ground) < 4.5 && c != [if darker { 0 } else { 255 }; 3] {
+        c = c.map(|v| if darker { (u16::from(v) * 9 / 10) as u8 } else { v + (255 - v).div_ceil(10) });
+    }
+    c
+}
+
+/// What marks a picture's cells for `lit`: an underline colour (nothing is underlined), taken off again there.
+pub const PICTURE: Color = Color::Rgb(1, 2, 3);
+
+/// `background` behind every cell with no ground of its own. A picture's is made light here under `theme
+/// light`: `lit` leaves its cells alone, and they would stand in a black box.
+pub fn fill_ground(buf: &mut ratatui::buffer::Buffer, bg: Color) {
+    let under = match channels(bg).filter(|_| LIGHT.get()).map(lit_ground) {
+        Some([r, g, b]) => Color::Rgb(r, g, b),
+        None => bg,
+    };
+    for cell in &mut buf.content {
+        if cell.bg == Color::Reset { cell.set_bg(if cell.underline_color == PICTURE { under } else { bg }); }
+    }
+}
+
+/// `theme light`: what was drawn for a dark terminal, made for a light one, once over the finished frame.
+pub fn lit(buf: &mut ratatui::buffer::Buffer) {
+    let light = LIGHT.get();
+    for cell in &mut buf.content {
+        // a picture is left as it is, in both themes without its mark
+        if cell.underline_color == PICTURE { cell.underline_color = Color::Reset; continue; }
+        if !light { continue; }
+        let ground = channels(cell.bg).map(lit_ground);
+        if let Some([r, g, b]) = ground { cell.set_bg(Color::Rgb(r, g, b)); }
+        // (a kitty placeholder's colour is the picture's number)
+        if cell.symbol().starts_with('\u{10EEEE}') { continue; }
+        // the terminal's own words stay on the terminal's own ground
+        let ink = channels(cell.fg).or_else(|| ground.map(|_| [30; 3]));
+        if let Some(ink) = ink {
+            let [r, g, b] = lit_ink(ink, ground.unwrap_or([255; 3]));
+            cell.set_fg(Color::Rgb(r, g, b));
+        }
+    }
+}
+
+/// The same for what tmux draws: the colours mallee gives it, in a style or a whole tab format.
+pub fn lit_tmux(theme: crate::tui::Theme, said: &str) -> String {
+    if theme == crate::tui::Theme::Dark { return said.into(); }
+    if let Some((r, g, b)) = mallee::look::rgb(said) {
+        let [r, g, b] = lit_ink([r, g, b], [255; 3]);
+        return format!("#{r:02x}{g:02x}{b:02x}");
+    }
+    // (in this order: none of them becomes one that is changed after it)
+    [("#000000", "#ffffff"), ("#181E25", "#e5ebf2"), ("#181e25", "#e5ebf2"), ("#2a343f", "#dde3ea"), ("#35414d", "#cfd8e2"),
+        ("colour255", "colour235"), ("colour250", "colour238"), ("colour240", "colour250"), ("colour246", "colour241"),
+        ("colour117", "colour25"), ("colour220", "colour94"), ("colour203", "colour160"), ("colour114", "colour22")]
+        .iter().fold(said.to_owned(), |s, (dark, light)| s.replace(dark, light))
+}
 
 pub fn use_accent(hex: &str) {
     clear_lines();
@@ -2663,6 +2770,8 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
             " What should koala work on?".to_string()
         } else if app.session.home() && !app.session.disconnected() {
             format!("What should {} work on?", app.session.agent)
+        } else if mallee::halt::over(&app.sidebar_root()).is_some() {
+            format!("Write to {}. Only {} goes on.", app.agent_name(), app.agent_name())
         } else if app.session.working() {
             format!("{} · {}", app.keys.hint("enter", "steers"), app.keys.hint("alt-enter", "queues"))
         } else {
@@ -5778,6 +5887,7 @@ pub(super) fn screen(app: &mut App, frame: &mut Frame) {
     }
     screen_of(app, frame);
     if let Some(menu) = &app.stop { crate::stop::draw(app, frame, menu); }
+    if let Some(menu) = &app.halting { crate::stop_all::draw(app, frame, menu); }
     app.tab_list(frame);
     if over || left_open(app, frame.area().width) {
         crate::sidebar::draw(app, frame);
@@ -6156,7 +6266,7 @@ struct LogoCell {
 
 impl LogoCell {
     fn style(self) -> Style {
-        let mut style = Style::new();
+        let mut style = Style::new().underline_color(PICTURE);
         if let Some(fg) = self.fg { style = style.fg(fg); }
         if let Some(bg) = self.bg { style = style.bg(bg); }
         style
@@ -6656,12 +6766,13 @@ pub(crate) mod tests {
             Color::Rgb(r, g, b) => [r, g, b],
             // the terminal's own, as xterm has them
             Color::Indexed(2) => [0, 205, 0],
-            Color::Indexed(3) => [205, 205, 0],
             Color::Indexed(6) => [0, 205, 205],
             Color::Indexed(15) => [255; 3],
             _ => panic!("Use a measurable foreground, got {color:?}"),
         };
         let ratio = |fg: Color, bg: [u8; 3]| (luminance(rgb(fg)) + 0.05) / (luminance(bg) + 0.05);
+        // claude's name is mallee's own yellow (a light window's is 3.1 to 1 on the picked row); its mark is not
+        assert_eq!((super::color("claude"), super::mark_color("claude")), (Color::Rgb(230, 210, 110), Color::Indexed(3)));
         for agent in crate::mux::AGENTS.iter().chain(&["mallee", "someone"]) {
             let fg = super::color(agent);
             for bg in [[0; 3], rgb(super::SOLID_BACKGROUND)] {
@@ -6681,6 +6792,82 @@ pub(crate) mod tests {
                 assert!((luminance(rgb(fg)) + 0.05) / (luminance(rgb(bg)) + 0.05) >= 4.5, "{fg:?} on {bg:?}");
             }
         }
+    }
+
+    #[test]
+    fn theme_light_reads_on_light_grounds_and_leaves_pictures() {
+        use super::{Color, HOME_META, HOME_SELECTED, HOME_TEXT, LINK, Rect, channels, contrast};
+        use ratatui::buffer::Buffer;
+        let mut inks = vec![HOME_TEXT.fg.unwrap(), HOME_META.fg.unwrap(), LINK, super::dim().fg.unwrap(), super::grey().fg.unwrap(),
+            super::BLUE, Color::Yellow, Color::Green, Color::Red, Color::Cyan, Color::White, Color::Reset];
+        inks.extend(crate::mux::AGENTS.iter().chain(&["mallee", "someone"]).map(|a| super::color(a)));
+        let grounds = [Color::Rgb(0, 0, 0), super::SOLID_BACKGROUND, HOME_SELECTED, super::YOURS, super::MENU_BG, super::PANEL, Color::Cyan];
+        let drawn = |fg, bg, symbol: &str| {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+            buf[(0, 0)].set_symbol(symbol).set_fg(fg).set_bg(bg);
+            super::lit(&mut buf);
+            (buf[(0, 0)].fg, buf[(0, 0)].bg)
+        };
+        assert_eq!(drawn(Color::White, Color::Black, "a"), (Color::White, Color::Black), "dark is as it was");
+        super::use_theme(crate::tui::Theme::Light);
+        for &fg in &inks {
+            for &bg in &grounds {
+                let (ink, ground) = drawn(fg, bg, "a");
+                assert!(contrast(channels(ink).unwrap(), channels(ground).unwrap()) >= 4.5, "{fg:?} on {bg:?}: {ink:?} on {ground:?}");
+            }
+        }
+        assert_eq!(drawn(Color::Reset, Color::Rgb(0, 0, 0), "a").1, Color::Rgb(255, 255, 255));
+        assert_eq!(drawn(Color::Reset, Color::Reset, "a"), (Color::Reset, Color::Reset), "the terminal's own stay");
+        // words still stand out over the meta beside them
+        let on_white = |s: super::Style| contrast(channels(drawn(s.fg.unwrap(), Color::Reset, "a").0).unwrap(), [255; 3]);
+        assert!(on_white(HOME_TEXT) > on_white(HOME_META));
+        // a picture with a dark flat part and an edge: no cell changed, in either theme, and the mark taken off
+        let img = image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 5 { [10, 20, 30, 255] } else { [250, 240, 230, 255] }));
+        let lines = crate::review::image_lines(&img, 80);
+        let area = Rect::new(0, 0, 10, lines.len() as u16);
+        for theme in [crate::tui::Theme::Dark, crate::tui::Theme::Light] {
+            super::use_theme(theme);
+            let mut buf = Buffer::empty(area);
+            for (y, line) in lines.iter().enumerate() { buf.set_line(0, y as u16, line, area.width); }
+            let before = buf.clone();
+            super::lit(&mut buf);
+            for y in 0..area.height {
+                // (after the margin of six that image_lines puts before it)
+                for x in 6..10 {
+                    let (a, b) = (&buf[(x, y)], &before[(x, y)]);
+                    assert_eq!((a.symbol(), a.fg, a.bg, a.underline_color), (b.symbol(), b.fg, b.bg, Color::Reset), "{theme:?} {x},{y}");
+                }
+            }
+        }
+        assert_eq!(drawn(Color::Indexed(7), Color::Reset, "\u{10EEEE}").0, Color::Indexed(7));
+        super::use_theme(crate::tui::Theme::Dark);
+    }
+
+    #[test]
+    fn theme_light_puts_no_black_box_round_the_koala() {
+        use super::{Color, LOGO, Rect};
+        use ratatui::buffer::Buffer;
+        let size = LOGO.by_name("middle").unwrap();
+        let black = Color::from_u32(0);
+        for (theme, ground) in [(crate::tui::Theme::Dark, black), (crate::tui::Theme::Light, Color::Rgb(255, 255, 255))] {
+            super::use_theme(theme);
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.width, size.height)).unwrap();
+            term.draw(|f| LOGO.draw_frame(size, f, 0, 0, 0)).unwrap();
+            let drawn: Buffer = term.backend().buffer().clone();
+            let mut after = drawn.clone();
+            super::fill_ground(&mut after, black);
+            super::lit(&mut after);
+            let area = Rect::new(0, 0, size.width, size.height);
+            let mut bare = 0;
+            for (x, y) in (0..area.height).flat_map(|y| (0..area.width).map(move |x| (x, y))) {
+                let (a, b) = (&after[(x, y)], &drawn[(x, y)]);
+                if b.underline_color != super::PICTURE || b.bg != Color::Reset { continue; }
+                bare += 1;
+                assert_eq!((a.bg, a.fg), (ground, b.fg), "{theme:?} {x},{y}");
+            }
+            assert!(bare > 0, "the koala has cells with no ground of their own");
+        }
+        super::use_theme(crate::tui::Theme::Dark);
     }
 
     #[test]

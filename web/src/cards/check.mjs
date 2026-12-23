@@ -27,6 +27,26 @@ async function open(thread, { clock, ...more } = {}, and = "") {
   await page.locator(".q").waitFor();
   return page;
 }
+/** The inbox itself, `at` one of its questions. */
+async function inbox(at = "", more = {}) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
+  page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.goto(`${AT}/inbox${at}?sample=cards`);
+  return page;
+}
+/** A plan that waits, its agent at rest. */
+async function rests(thread, more = {}) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, ...more });
+  page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.goto(`${AT}/t/${thread}?sample=planRests`);
+  await page.locator("[data-line]").first().waitFor();
+  return page;
+}
+const pressed = async (p) => JSON.parse(await p.evaluate(() => JSON.stringify(window.answers ?? [])));
 const send = (p) => p.locator(".q-send button");
 const option = (p, name) => p.locator(".q-option", { hasText: name }).first();
 const picked = (p) => p.locator(".q-option input:checked").count();
@@ -272,14 +292,6 @@ const rules = {
     await p.locator(".side a", { hasText: "Export the orders" }).click();
     await p.locator("h2", { hasText: "Which file" }).waitFor();
     assert.equal(await picked(p), 1);
-  },
-  async "a plan is not approved here, shown or not"() {
-    for (const name of ["A plan to agree to", "A plan that isn’t there"]) {
-      const p = await open(name);
-      assert.equal(await p.locator(".q-option input:enabled").count(), 0);
-      assert.equal(await send(p).count(), 0);
-      assert.match(await p.locator(".q-why").innerText(), /own terminal/);
-    }
   },
 };
 
@@ -544,7 +556,7 @@ Object.assign(rules, {
     await line.waitFor({ state: "detached", timeout: 14_000 });
   },
   async "a plan that comes after its question is shown, and can be answered then"() {
-    const p = await open("A plan that comes late", {}, "&plans");
+    const p = await open("A plan that comes late");
     await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
     assert.equal(await p.locator(".q-option input:enabled, .q-send").count(), 0);
     await p.locator(".q-plan", { hasText: "Add the rows first" }).waitFor();
@@ -573,7 +585,7 @@ Object.assign(rules, {
   },
   async "all of a plan stands in its card, as it was written, and nothing to the side"() {
     for (const width of [1440, 390]) {
-      const p = await open("A plan that hides things", { viewport: { width, height: 844 } }, "&plans");
+      const p = await open("A plan that hides things", { viewport: { width, height: 844 } });
       const plan = p.locator(".q-plan");
       await plan.waitFor();
       const text = await plan.evaluate((e) => e.textContent);
@@ -614,8 +626,8 @@ Object.assign(rules, {
     await p.locator("h2", { hasText: "sent back" }).waitFor();
     assert.notEqual(await p.evaluate(() => document.activeElement?.id), "q-title");
   },
-  async "turned on, a plan is approved only beside its own version"() {
-    let p = await open("A plan to agree to", {}, "&plans");
+  async "a plan is approved only beside its own version, and not where it can't be shown"() {
+    let p = await open("A plan to agree to");
     await p.locator(".q-plan", { hasText: "Round the total" }).waitFor();
     await p.waitForTimeout(STILL);
     await option(p, "Yes, and ask").click();
@@ -623,9 +635,409 @@ Object.assign(rules, {
     await p.locator(".q-sent").waitFor();
     assert.deepEqual(await answers(p), [{ to: "r11", n: [2] }]);
     for (const name of ["A plan of another version", "A plan that isn’t there"]) {
-      p = await open(name, {}, "&plans");
+      p = await open(name);
       await p.locator(".q-why", { hasText: "own terminal" }).waitFor();
       assert.equal(await p.locator(".q-plan, .q-option input:enabled, .q-send").count(), 0);
+    }
+  },
+  async "a line of the plan takes a comment, and comments go instead of an answer, all at once"() {
+    const p = await open("A plan to agree to");
+    await p.waitForTimeout(STILL);
+    const line = (text) => p.locator("[data-line]", { hasText: text });
+    const field = p.getByRole("textbox", { name: "Your comment on this line" });
+    await p.locator("#q-hint", { hasText: "Press a line of the plan to comment on it" }).waitFor();
+    assert.equal(await p.locator("[data-line]", { hasText: "Round once" }).count(), 0, "a heading takes none");
+    await line("Mend the test").click();
+    await field.fill("Say why");
+    await field.press("Escape");
+    assert.equal(await p.locator(".q-option").count(), 3, "put aside, it is no comment yet");
+    assert.match(await p.evaluate(() => document.activeElement.textContent), /Mend the test/, "the keyboard is on its line");
+    await p.keyboard.press("Enter");
+    assert.equal(await field.inputValue(), "Say why");
+    await field.press("Enter");
+    await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
+    assert.equal(await p.locator(".q-option").count(), 0);
+    // by the keyboard alone, two lines up
+    await p.keyboard.press("ArrowUp");
+    await p.keyboard.press("ArrowUp");
+    await p.keyboard.press("c");
+    await p.getByText("On “Add the rows first”").waitFor();
+    await p.keyboard.type("All rows");
+    await p.keyboard.press("Enter");
+    // changed, then taken out, and written again
+    await p.getByRole("button", { name: "Change" }).last().click();
+    await field.fill("Say why it broke");
+    await p.getByRole("button", { name: /^Comment/ }).click();
+    await p.getByRole("button", { name: "Take it out" }).first().click();
+    await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
+    await line("Add the rows first").click();
+    await field.fill("Each row");
+    await field.press("Enter");
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Send 2 comments" }).dblclick();
+    await p.locator(".q-sent", { hasText: "Each row · Say why it broke" }).waitFor();
+    const heard = JSON.parse(await p.evaluate(() => JSON.stringify(window.answers)));
+    assert.equal(heard.length, 1);
+    assert.equal(heard[0].version, "v1");
+    assert.deepEqual(heard[0].comments, [{ n: 1, line: "1. Add the rows first", words: "Each row" }, { n: 3, line: "3. Mend the test in `till.test.ts`", words: "Say why it broke" }]);
+    await p.locator(".q").waitFor({ state: "detached" });
+    assert.equal(await p.locator(".q-over").count(), 0);
+  },
+  async "with its comments taken out a plan is answered again, and not by the same press"() {
+    const p = await open("A plan to agree to");
+    await p.waitForTimeout(STILL);
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await p.keyboard.type("Up");
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Take it out" }).click();
+    await option(p, "Yes, and ask").click();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-sent").waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r11", n: [2] }]);
+  },
+  async "on another plan a comment stays with its line or says that it is gone, and over a reload it is there"() {
+    const p = await open("A plan that was changed");
+    await p.waitForTimeout(STILL);
+    const says = async (line, words) => {
+      await p.locator("[data-line]", { hasText: line }).click();
+      await p.keyboard.type(words);
+      await p.keyboard.press("Enter");
+    };
+    await says("Add the rows", "All of them");
+    await says("Round the total", "Up");
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Send 2 comments" }).click();
+    await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
+    await p.getByText("This line is gone: “1. Add the rows first”").waitFor();
+    await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
+    assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Take it out: Add the rows first" }).click();
+    await p.locator(".pl-gone").waitFor({ state: "detached" });
+    await p.reload();
+    await p.locator(".pl-made", { hasText: "Up" }).waitFor();
+    assert.equal(await p.locator(".pl-made").count(), 1);
+  },
+  async "comments don't go while one is still being written, neither the old words of it nor the others"() {
+    const p = await open("A plan to agree to");
+    await p.waitForTimeout(STILL);
+    const field = p.getByRole("textbox", { name: "Your comment on this line" });
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await field.fill("Up");
+    await field.press("Enter");
+    await p.getByRole("button", { name: "Change: Round the total" }).click();
+    await field.fill("Down");
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Send 1 comment" }).click();
+    await p.locator("#q-hint", { hasText: "Nothing was sent: a comment is still being written." }).waitFor();
+    assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
+    await p.getByRole("button", { name: /^Comment/ }).click();
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Send 1 comment" }).click();
+    await p.locator(".q-sent", { hasText: "Down" }).waitFor();
+  },
+  async "comments nobody knows of are said to be that, and stay"() {
+    const p = await open("A comment nobody knows of");
+    await p.waitForTimeout(STILL);
+    await p.locator("[data-line]").click();
+    await p.keyboard.type("All of them");
+    await p.keyboard.press("Enter");
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Send 1 comment" }).click();
+    await p.locator(".q-noted", { hasText: "Nobody knows whether your answer arrived." }).waitFor();
+    await p.locator(".pl-made", { hasText: "All of them" }).waitFor();
+    await p.waitForTimeout(1500);
+    assert.equal(await p.evaluate(() => window.answers.length), 1, "never sent again by itself");
+  },
+  async "a plan at rest starts by one press, of the version that was shown, and then its box is gone"() {
+    const p = await rests("paths");
+    assert.equal(await p.getByText("It goes into Build then").count(), 0);
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).dblclick();
+    await p.locator("[data-line]").first().waitFor({ state: "detached" });
+    await p.getByText("Done: Start the plan").waitFor();
+    assert.equal(await p.locator("[data-line]").count(), 0);
+    assert.deepEqual((await pressed(p)).map((a) => [a.method, a.version, a.target.conv]), [["plan_start", "v1", "paths"]]);
+  },
+  async "a plan at rest isn't started by a press as it comes, nor by a key that is held"() {
+    const p = await rests("paths");
+    await p.evaluate(() => [...document.querySelectorAll(".q-send button")].at(-1).click());
+    await p.getByText("Nothing was sent: this had just moved or changed.").waitFor();
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).evaluate((b) => {
+      b.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", repeat: true, bubbles: true }));
+      b.click();
+    });
+    await p.waitForTimeout(400);
+    assert.deepEqual(await pressed(p), []);
+  },
+  async "comments on a plan at rest go instead of its start, and the plan is there again after"() {
+    const p = await rests("paths");
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await p.keyboard.type("Up");
+    await p.keyboard.press("Enter");
+    assert.equal(await p.getByRole("button", { name: "Start the plan" }).count(), 0);
+    // the button has just come: a press meant for something else is none
+    await p.evaluate(() => [...document.querySelectorAll(".q-send button")].at(-1).click());
+    await p.getByText("Nothing was sent: this had just moved or changed.").waitFor();
+    assert.deepEqual(await pressed(p), []);
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Send 1 comment" }).click();
+    await p.getByText("Done: On the plan").waitFor();
+    await p.getByRole("button", { name: "Start the plan" }).waitFor();
+    assert.equal(await p.locator(".pl-made").count(), 0);
+    assert.deepEqual((await pressed(p)).map((a) => [a.method, a.comments]), [["plan_comment", [{ n: 2, line: "2. Round the total", words: "Up" }]]]);
+  },
+  async "a plan at rest that changed is shown anew, and one nobody knows of isn't offered again by itself"() {
+    const p = await rests("watering");
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).click();
+    await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
+    await p.locator("[data-line]", { hasText: "Say it in the notes" }).waitFor();
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).click();
+    await p.getByText("Done: Start the plan").waitFor();
+    assert.deepEqual((await pressed(p)).map((a) => a.version), ["v1", "v2"]);
+    const lost = await rests("seeds");
+    await lost.waitForTimeout(STILL);
+    await lost.getByRole("button", { name: "Start the plan" }).click();
+    await lost.getByText("Nobody knows whether that was done.").waitFor();
+    assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
+    // also after a look at another thread, and over a reload
+    await lost.locator(".side a", { hasText: "Rake the paths" }).click();
+    await lost.waitForURL(/\/t\/paths/);
+    await lost.getByRole("button", { name: "Start the plan" }).waitFor();
+    await lost.goBack();
+    await lost.getByText("Nobody knows whether that was done.").waitFor();
+    assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
+    await lost.reload();
+    await lost.getByText("Nobody knows whether that was done.").waitFor();
+    assert.equal(await lost.getByRole("button", { name: "Start the plan" }).count(), 0);
+    const before = (await pressed(lost)).length;
+    await lost.getByRole("button", { name: "Look again" }).focus();
+    await lost.keyboard.press("Enter");
+    // (a second press, meant for the first button, starts nothing)
+    await lost.getByRole("button", { name: "Start the plan" }).evaluate((b) => b.click());
+    assert.equal(await lost.evaluate(() => document.activeElement.id), "plan-rests", "the keyboard is at the plan");
+    await lost.waitForTimeout(400);
+    assert.equal((await pressed(lost)).length, before, "nothing goes by itself");
+  },
+  async "who leaves a plan at rest and comes back isn't offered its start while a press is on its way, and is told of a refusal"() {
+    for (const comesBack of ["before the answer", "after it"]) {
+      const p = await rests("watering");
+      await p.waitForTimeout(STILL);
+      await p.evaluate(() => { window.planTakes = 2500; });
+      await p.getByRole("button", { name: "Start the plan" }).click();
+      await p.locator(".side a", { hasText: "Rake the paths" }).click();
+      await p.waitForURL(/\/t\/paths/);
+      await p.getByRole("button", { name: "Start the plan" }).waitFor();
+      assert.equal(await p.getByText("The plan changed.").count(), 0);
+      if (comesBack === "after it") await p.waitForTimeout(2700);
+      await p.goBack();
+      if (comesBack === "before the answer") {
+        await p.getByRole("button", { name: "Sending…" }).waitFor();
+        assert.equal(await p.getByRole("button", { name: "Start the plan" }).count(), 0);
+      }
+      await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
+      await p.getByRole("button", { name: "Start the plan" }).waitFor();
+      assert.equal((await pressed(p)).length, 1, comesBack);
+    }
+  },
+  async "a long plan at rest starts only once all of it was in view"() {
+    const p = await rests("labels");
+    await p.waitForTimeout(STILL);
+    const start = p.getByRole("button", { name: "Start the plan" });
+    await start.scrollIntoViewIfNeeded();
+    await p.getByText("Read to the end of the plan first, then Start.").waitFor();
+    if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/planrests-long-before.png` });
+    await p.waitForTimeout(STILL);
+    await start.click();
+    if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/planrests-long.png` });
+    await p.getByText("Nothing was sent. Read to the end of the plan first, then Start.").waitFor();
+    assert.deepEqual(await pressed(p), []);
+    await p.locator(".log .scroll, .scroll").last().evaluate(async (box) => {
+      for (let y = box.scrollHeight; y >= 0; y -= 300) { box.scrollTop = y; await new Promise((r) => setTimeout(r, 40)); }
+      box.scrollTop = box.scrollHeight;
+    });
+    await p.waitForTimeout(STILL);
+    await start.click();
+    await p.getByText("Done: Start the plan").waitFor();
+    assert.equal((await pressed(p)).length, 1);
+  },
+  async "writing a comment on a plan at rest doesn't read the plan anew, and who writes a message keeps the keyboard"() {
+    const p = await rests("paths");
+    await p.waitForTimeout(STILL);
+    const reads = await p.evaluate(() => window.planReads);
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await p.keyboard.type("Up, and never down");
+    assert.equal(await p.evaluate(() => window.planReads), reads);
+    await p.keyboard.press("Escape");
+    await p.waitForTimeout(STILL);
+    await p.getByRole("button", { name: "Start the plan" }).click();
+    await p.locator(".box textarea").focus();
+    await p.getByText("Done: Start the plan").waitFor();
+    assert.equal(await p.evaluate(() => document.activeElement.tagName), "TEXTAREA");
+  },
+  async "looks: a plan at rest, light and dark, wide and 390, nothing cut off and buttons a finger can hit"() {
+    for (const thread of ["paths", "window"]) for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
+      const p = await rests(thread, { colorScheme, viewport: { width, height: 844 } });
+      if (thread === "window") await p.getByText("It goes into Build then: makes changes.").waitFor();
+      const off = await p.locator(".q").evaluate((q) => [...q.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return !e.closest(".cut, .icon, .hidden, .logo") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
+      }).map((e) => e.className || e.tagName));
+      assert.deepEqual(off, [], `${thread} ${width} ${colorScheme}`);
+      if (width === 390) for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+      if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/planrests-${thread}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+    }
+  },
+  async "looks: comments on a plan, light and dark, wide and 390, nothing cut off and all of it 44 high there"() {
+    for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
+      const p = await open("A plan to agree to", { colorScheme, viewport: { width, height: 844 } });
+      await p.waitForTimeout(STILL);
+      await p.locator("[data-line]", { hasText: "Mend the test" }).click();
+      await p.keyboard.type("Say it in the search results as well, and in the list of all that is on the shelf by the door");
+      await p.getByRole("button", { name: /^Comment/ }).click();
+      await p.locator("[data-line]", { hasText: "Round the total" }).click();
+      await p.keyboard.type("Count what this cart already holds too.");
+      const off = await p.locator(".q").evaluate((q) => [...q.querySelectorAll("*")].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return !e.closest(".cut, .icon, .hidden, .logo") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
+      }).map((e) => e.className || e.tagName));
+      assert.deepEqual(off, [], `${width} ${colorScheme}`);
+      if (width === 390) {
+        await p.getByRole("button", { name: "Cancel" }).waitFor();
+        for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+      }
+      if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/plannote-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+    }
+  },
+  async "in the inbox a question is answered in its row, then the next one opens, and none of them is opened as a thread"() {
+    const p = await inbox();
+    const opens = [];
+    p.on("console", (m) => m.text().startsWith("open ") && opens.push(JSON.parse(m.text().slice(5))));
+    await p.waitForURL(/\/inbox\/ask-one/);
+    await p.locator(".in-op .q", { hasText: "Which file should the bookkeeper get?" }).waitFor();
+    assert.equal(await p.locator(".q").count(), 1);
+    await p.locator("#q-hint", { hasText: "Pick an answer first. Then the next one opens." }).waitFor();
+    opens.length = 0; // (the first one can come before anybody listens)
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).dblclick();
+    await p.locator(".in-done", { hasText: "You said Both to claude in Export the orders" }).waitFor();
+    await p.waitForURL(/\/inbox\/ask-many/);
+    await p.locator(".in-op .q", { hasText: "Which columns belong in the table?" }).waitFor();
+    assert.equal(await picked(p), 0);
+    assert.deepEqual(await answers(p), [{ to: "r1", n: [3] }]);
+    assert.ok(await p.evaluate(() => document.querySelector(".in-op").contains(document.activeElement)), "the keyboard goes on there");
+    assert.deepEqual(opens, [{ thread: "ask-many", glance: true }]);
+    // Its thread is opened as one, and Back is the inbox
+    await p.waitForTimeout(STILL);
+    await p.locator(".in-op").getByRole("link", { name: "Open the thread" }).click();
+    await p.waitForURL(/\/t\/ask-many/);
+    await p.locator(".log .q").waitFor();
+    assert.deepEqual(opens.at(-1), { thread: "ask-many" });
+    await p.goBack();
+    await p.locator(".in-op", { hasText: "Which columns belong in the table?" }).waitFor();
+    assert.deepEqual(opens.at(-1), { thread: "ask-many", glance: true });
+  },
+  async "after the last answer in the inbox the keyboard is on what was said, and nothing is headed as waiting"() {
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    p.setDefaultTimeout(6000);
+    mine.getStore()?.push(p);
+    await p.goto(`${AT}/inbox?sample=shop`);
+    await option(p, "The round bed").waitFor();
+    await p.waitForTimeout(STILL);
+    await option(p, "The round bed").click();
+    await p.waitForTimeout(STILL);
+    await send(p).focus();
+    await p.keyboard.press("Enter");
+    await p.locator(".in-done", { hasText: "You said The round bed" }).waitFor();
+    assert.ok(await p.evaluate(() => document.activeElement.matches(".in-done")), await p.evaluate(() => document.activeElement.outerHTML.slice(0, 200)));
+    assert.ok((await p.locator("#inbox-waiting").boundingBox()).height <= 1);
+  },
+  async "in the inbox a question of several parts stays until the last one, and another row opens by a press"() {
+    const p = await inbox();
+    await p.locator(".in-op").waitFor();
+    await p.locator("a.in-link", { hasText: "How far back should it go?" }).click();
+    await p.locator(".in-op .q", { hasText: "How far back should it go?" }).waitFor();
+    assert.equal(await p.locator(".in-op").count(), 1);
+    await p.waitForTimeout(STILL);
+    await option(p, "This year").click();
+    await send(p).click();
+    await p.locator(".in-op", { hasText: "Where should the button go?" }).waitFor();
+    assert.equal(await p.locator(".in-done").count(), 0);
+    assert.ok(await p.evaluate(() => !document.activeElement.closest(".hidden")), "the keyboard is where it can be seen");
+    await p.waitForTimeout(STILL);
+    await option(p, "In the menu").click();
+    await send(p).click();
+    await p.locator(".in-done", { hasText: "You said In the menu" }).waitFor();
+  },
+  async "in the inbox a question of one very long line is answered only once all of it was in view"() {
+    const p = await inbox("/ask-line", { viewport: { width: 390, height: 844 } });
+    await p.locator(".in-op .q-option").first().waitFor();
+    const end = () => p.locator(".scroll").last().evaluate((b) => b.scrollTo(0, b.scrollHeight));
+    await end();
+    assert.ok((await p.locator(".in-op").boundingBox()).height > 1200, "taller than the window, wherever it stands");
+    await p.waitForTimeout(STILL);
+    await option(p, "The first half").click();
+    await p.waitForTimeout(STILL);
+    await end();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.waitForTimeout(300);
+    assert.deepEqual(await answers(p), []);
+    await p.locator(".scroll").last().evaluate(async (b) => {
+      for (let y = b.scrollHeight; y >= 0; y -= 300) { b.scrollTop = y; await new Promise((r) => setTimeout(r, 40)); }
+      b.scrollTop = b.scrollHeight;
+    });
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".in-done", { hasText: "You said The first half" }).waitFor();
+    assert.deepEqual(await answers(p), [{ to: "r46", n: [1] }]);
+  },
+  async "in the inbox a refusal keeps its question open, and one that is open elsewhere is taken only by a press"() {
+    const p = await inbox("/ask-refused");
+    await p.locator(".in-op .q").waitFor();
+    await p.waitForTimeout(STILL);
+    await option(p, "Both").click();
+    await send(p).scrollIntoViewIfNeeded();
+    await p.waitForTimeout(STILL);
+    await send(p).click();
+    await p.locator(".q-noted", { hasText: "The question changed or closed. Nothing was sent." }).waitFor();
+    assert.equal(await p.locator(".in-done").count(), 0);
+    assert.match(p.url(), /ask-refused/);
+    const other = await inbox("/ask-taken");
+    await other.getByText("This thread is open in another window").waitFor();
+    assert.equal(await other.locator(".q").count(), 0);
+    await other.getByRole("button", { name: "Use it here" }).click();
+    await other.locator(".in-op .q-option").first().waitFor();
+  },
+  async "looks: the inbox with a question, a plan and an answer, light and dark, wide and 390, nothing cut off"() {
+    for (const width of [1440, 390]) for (const colorScheme of ["light", "dark"]) {
+      const look = async (p, name) => {
+        const off = await p.locator(".in-col").evaluate((all) => [...all.querySelectorAll("*")].filter((e) => {
+          const r = e.getBoundingClientRect();
+          return !e.closest(".icon, .hidden, .logo, .koala, .cut, .in-said") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
+        }).map((e) => e.className || e.tagName));
+        assert.deepEqual(off, [], `${name} ${width} ${colorScheme}`);
+        if (width === 390) for (const b of await p.locator(".in-col :is(a, button):visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+        if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/${name}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
+      };
+      const more = { colorScheme, viewport: { width, height: 844 } };
+      const p = await inbox("", more);
+      await p.locator(".in-op .q-option").first().waitFor();
+      await look(p, "inbox");
+      await p.waitForTimeout(STILL);
+      await option(p, "Both").click();
+      await send(p).click();
+      await p.locator(".in-done").waitFor();
+      await p.locator(".in-op .q-option").first().waitFor();
+      await look(p, "inboxsent");
+      const plan = await inbox("/ask-plan", more);
+      await plan.locator(".in-op [data-line]").first().waitFor();
+      await look(plan, "inboxplan");
     }
   },
   async "on a phone all that can be pressed is 44 high"() {

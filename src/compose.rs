@@ -29,6 +29,12 @@ pub fn title(asked: &str) -> &str {
     asked
 }
 
+/// A path in a message, quoted (as a terminal quotes a file dropped on it) when it has spaces or would open the message,
+/// where an agent would take it for a command.
+pub(crate) fn as_word(path: &str, first: bool) -> String {
+    if first || path.contains(char::is_whitespace) { format!("'{path}'") } else { path.into() }
+}
+
 fn byte(s: &str, chars: usize) -> usize {
     s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
 }
@@ -102,15 +108,13 @@ impl Composer {
         self.images.push(path);
         self.insert(&format!("[Image #{}] ", self.images.len()));
     }
-    /// What is sent: each [Image #n] its image's path, quoted (as a terminal quotes a file dropped on it)
-    /// when it has spaces or would open the message, where an agent would take it for a command.
+    /// What is sent: each [Image #n] its image's path (`as_word`).
     pub fn sent(self) -> String {
         let mut text = self.text;
         for (i, path) in self.images.iter().enumerate() {
             let tag = format!("[Image #{}]", i + 1);
             let first = text.trim_start().starts_with(&tag);
-            let path = if first || path.contains(char::is_whitespace) { format!("'{path}'") } else { path.clone() };
-            text = text.replace(&tag, &path);
+            text = text.replace(&tag, &as_word(path, first));
         }
         text
     }

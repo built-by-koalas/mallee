@@ -4,8 +4,10 @@
 //! told something. `wait` says when its turn has ended, what it asks, and what it said, from its
 //! hooks, its screen and its transcript, as mallee itself reads them.
 
+pub(crate) mod close;
 pub(crate) mod names;
 
+use crate::halt::Who;
 use crate::session::NotSwitched;
 use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
@@ -36,12 +38,17 @@ mallee sub answer <name> --ask <id> <n | words…>
                                           the id comes with the question
 mallee sub reply <name>                    answer a specific question using JSON on stdin
 mallee sub interrupt <name>                stop the current turn and leave the sub running
+mallee sub model <agent:model> <name…> | --all | --from <agent:model>
+                                          switch helpers of that kind to the model in place, each
+                                          keeping its conversation; one at work after its turn
 mallee sub board [add <task…> | give <n> <name> | take [n] | done <n> [result…]]
                                           share tasks with your subs in the sidebar
 mallee sub pass <from> <to> [note…]        hand one sub's last reply to another
 mallee sub read <name>                     what it last said and what it does now
 mallee sub screen <name>                   its own screen as it is now
-mallee sub stop <name>                     end a sub and release the name";
+mallee sub stop <name>                     end a sub and release the name
+mallee sub close <name>                    end a helper at rest and keep it, worktree and all
+mallee sub resume [<name>]                 take a closed one up again; without a name, list them";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let (cmd, rest) = args.split_first().ok_or(HELP)?;
@@ -60,11 +67,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "ask" => {
             let (id, words) = rest.split_first().ok_or(HELP)?;
             let p = sub(id)?;
-            tell(&p, &words.join(" "))?;
-            println!("{} {} was told; mallee sub wait {} for its reply", p.name, p.agent, p.name);
+            let kept = tell_unless_stopped(&p, &words.join(" "))?;
+            println!("{}", kept.unwrap_or_else(|| format!("{} {} was told; mallee sub wait {} for its reply", p.name, p.agent, p.name)));
             Ok(())
         }
         "board" => board(&root, rest),
+        "model" => models(&root, rest),
         "rename" => {
             let [key, name] = rest else { return Err("mallee sub rename <name|id> <new-name>".into()) };
             println!("{}", rename(key, name)?);
@@ -78,10 +86,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let (said, _) = reply(&root, a, &mux::capture(&a.id));
             let note = note.join(" ");
             let lead = if note.is_empty() { "Here is what another agent came to; carry on from it.".to_string() } else { note };
-            tell(b, &format!("{lead}\n\nFrom {} ({}), its task \"{}\":\n{said}", a.name, a.agent, a.task))?;
+            let kept = tell_unless_stopped(b, &format!("{lead}\n\nFrom {} ({}), its task \"{}\":\n{said}", a.name, a.agent, a.task))?;
             mux::tag(&b.id, "from", &id_of(&a.id));
             mux::tag(&b.id, "from_name", &a.name);
-            println!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", b.name, b.agent, a.name, a.agent, b.name);
+            println!("{}", kept.unwrap_or_else(|| format!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", b.name, b.agent, a.name, a.agent, b.name)));
             Ok(())
         }
         "answer" => answer(rest, None),
@@ -165,6 +173,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 println!("{:<16}  {kind:<12}  {:<9}  {task}{under}{at}{folder}", p.name, said_phase(&phase(&p).0));
             }
             Ok(())
+        }
+        "close" => {
+            let p = sub(rest.first().ok_or(HELP)?)?;
+            let root = if mux::panes(&root).iter().any(|q| q.id == p.id) { root } else { folder_of(&p) };
+            println!("{}", close::close(&root, &p)?);
+            Ok(())
+        }
+        "resume" => {
+            let asker = if crate::halt::by_agent() {
+                let own = me();
+                Some(mux::try_all_panes()?.iter().find(|p| p.id == own).map(|p| crate::koala::Target::of(p).conv).unwrap_or_default())
+            } else { None };
+            close::resume(rest.first().map(String::as_str), asker.as_deref()).map(|said| println!("{said}"))
         }
         "stop" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
@@ -420,6 +441,68 @@ fn subs(panes: &[mux::Pane], root: &str, all: bool) -> Vec<mux::Pane> {
     panes.iter().filter(|p| !p.parent.is_empty() && (all || (p.session == space && (me.is_empty() || p.parent == me)))).cloned().collect()
 }
 
+const MODEL_USE: &str = "mallee sub model <agent:model> <name…> | --all | --from <agent:model>";
+
+fn kind_and_model(w: &str) -> Result<(&str, &str), String> {
+    w.split_once(':').filter(|(a, m)| !a.is_empty() && !m.is_empty()).ok_or_else(|| MODEL_USE.into())
+}
+
+/// `mallee sub model`: many helpers put on one model, each by the switch it would get by itself (`switching`). A line each.
+fn models(root: &str, rest: &[String]) -> Result<(), String> {
+    let (to, who) = rest.split_first().ok_or(MODEL_USE)?;
+    let (agent, model) = kind_and_model(to)?;
+    let panes = mux::try_all_panes()?;
+    let me = me();
+    let picked: Vec<Result<mux::Pane, String>> = match who {
+        [all] if all == "--all" => subs(&panes, root, false).into_iter().map(Ok).collect(),
+        [from, of] if from == "--from" => {
+            let (a, m) = kind_and_model(of)?;
+            subs(&panes, root, false).into_iter().filter(|p| p.agent == a && same_model(a, m, &p.model)).map(Ok).collect()
+        }
+        [_, ..] if !who.iter().any(|w| w.starts_with('-')) => {
+            // an agent changes only its own helpers; a person any that is named
+            let lead = panes.iter().any(|q| q.id == me && !q.agent.is_empty());
+            who.iter().map(|name| match names::resolve(&panes, name) {
+                Ok(p) if lead && p.parent != me => Err(format!("{name}: not changed: it isn't a helper of yours")),
+                Ok(p) => Ok(p.clone()),
+                Err(e) => Err(format!("{name}: not changed: {e}")),
+            }).collect()
+        }
+        _ => return Err(MODEL_USE.into()),
+    };
+    if picked.is_empty() { println!("no helper to change here (mallee sub list says which there are)"); }
+    for p in picked {
+        match p {
+            Ok(p) => println!("{}: {}", p.name, switch_model(&p, agent, model)),
+            Err(line) => println!("{line}"),
+        }
+    }
+    Ok(())
+}
+
+/// One helper switched, and what came of it.
+pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> String {
+    use crate::switching::{self, At, Switch};
+    let not = |why: String| format!("not changed: {}", why.strip_prefix("Not switched: ").unwrap_or(&why));
+    if p.agent != agent { return not(format!("it is {}, and this command keeps the kind of agent", p.agent)); }
+    let id = match session_id() { Ok(id) => id, Err(e) => return not(e) };
+    let switch = Switch { id, pid: 0, conv: crate::koala::Target::of(p).conv, model: model.into(), effort: String::new(),
+        was: (p.model.clone(), p.effort.clone()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new() };
+    let job = match switching::choose(&p.id, switch) {
+        Ok(Some(job)) => job,
+        Ok(None) => return "after this turn".into(),
+        Err(why) => return not(why.to_string()),
+    };
+    match job.run_said() {
+        Err(why) => not(why),
+        Ok(Some(_)) => "changed".into(),
+        Ok(None) if matches!(switching::read(&p.id), Ok(Some(s)) if s.at == At::Waits) => "after this turn".into(),
+        // typed, and it asks something that isn't claude's one question: that is the person's
+        Ok(None) if asks::may_ask(agent, &mux::capture(&p.id)) => not("it asks something now; look in its terminal".into()),
+        Ok(None) => "changed".into(),
+    }
+}
+
 /// IDs and names work from any checkout, including koala's own folder.
 fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
@@ -513,11 +596,20 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
             crate::acts::may_ask(p)?;
+            let was = board::read(&f).into_iter().find(|t| t.n == n);
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
             remember_board(&p.id, root);
             drop(claim);
-            assign(p, &t.what)?;
-            let kept = tell_or_hold(p, &format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what))?;
+            let words = format!("Your task, number {n} on the board mallee keeps for us: {}\n\nWhen it is done, run: mallee sub board done {n} \"<what it came to, in one line>\"", t.what);
+            let told = if !crate::halt::by_agent() && crate::halt::of(&p.id).is_some() { tell_unless_stopped } else { tell_or_hold };
+            let kept = assign(p, &t.what).and_then(|()| told(p, &words)).map_err(|e| {
+                if maybe_sent(&e) { return e; }
+                // neither sent nor kept: anybody can have it
+                match names::lock().and_then(|_claim| was.map_or(Ok(()), |was| board::put_back(&f, was, &t))) {
+                    Ok(()) => e,
+                    Err(why) => format!("{e} {why}"),
+                }
+            })?;
             println!("{}", kept.unwrap_or_else(|| format!("{} {} has task {n} and was told; mallee sub wait {}", p.name, p.agent, p.name)));
         }
         "take" => {
@@ -552,6 +644,7 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
         s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
         _ => {
             let input = mux::queued_input(&p.id)?;
+            mux::may_key(&p.id, &p.agent)?;
             // ⌃C on one at rest is on its way to ending it; the others' key also ends a question, or a turn only just begun
             let works = if crate::slash::stop_keys(&p.agent) == ["C-c"] { observe(p).0 == State::Working }
                 else { crate::acts::works(p) || observe(p).0 == State::Waiting || crate::acts::just_sent(&p.id) };
@@ -631,11 +724,24 @@ pub fn may_end(p: &mux::Pane) -> Result<(), String> {
 /// it says so, and nothing is closed.
 // ponytail: up to 3 s on the caller's time, the screen's too, for one that doesn't end at once
 pub fn end_agent(p: &mux::Pane) -> Result<(), String> {
-    if mux::try_tagged(&p.id, "started")? == "1" { mux::close(&p.id); return Ok(()); }
-    if !mux::there(&p.id) { return Ok(()); }
-    if p.alive == Some(false) { mux::left(&p.id); return Ok(()); }
+    if closed(p)? { return Ok(()); }
     // (nothing is typed there while it ends, and then never again: `mux::left`)
     let _input = mux::input(&p.id)?;
+    end_own(p)
+}
+
+/// `end_agent`, for one that holds the lock on what is typed there.
+fn end_held(p: &mux::Pane) -> Result<(), String> { if closed(p)? { Ok(()) } else { end_own(p) } }
+
+/// Ended with its pane, which mallee opened, or gone already; false: it runs in a shell of the person's.
+fn closed(p: &mux::Pane) -> Result<bool, String> {
+    if mux::try_tagged(&p.id, "started")? == "1" { mux::close(&p.id); return Ok(true); }
+    if !mux::there(&p.id) { return Ok(true); }
+    if p.alive == Some(false) { mux::left(&p.id); return Ok(true); }
+    Ok(false)
+}
+
+fn end_own(p: &mux::Pane) -> Result<(), String> {
     let its = its(p)?;
     if !its.is_empty() {
         crate::acts::hold(&p.id);
@@ -652,18 +758,33 @@ pub enum Stopped {
     All,
     /// others are under it now: nothing was ended
     Changed(Vec<mux::Pane>),
+    /// one was asked to end and may run on, and why; those before it have ended
+    Part(String),
 }
+
+/// By its name, else as its agent.
+pub(crate) fn called(p: &mux::Pane) -> &str { if p.name.is_empty() { &p.agent } else { &p.name } }
 
 /// Ends the agent named and the subs under it, the lowest first, where they are still those `known`;
 /// every checkout stays, whatever is in it.
-pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String> {
+pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String> { stop_each(p, known, end_agent) }
+
+/// `stop_agent`, for one that holds the lock on what is typed to each of them.
+pub(crate) fn stop_held(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String> { stop_each(p, known, end_held) }
+
+/// An error: nothing was ended.
+fn stop_each(p: &mux::Pane, known: &[mux::Pane], end: fn(&mux::Pane) -> Result<(), String>) -> Result<Stopped, String> {
     let panes = mux::try_all_panes()?;
     let live = p.current(&panes)?;
     let subs = under(&panes, &live.id);
     if !same_panes(&subs, known) { return Ok(Stopped::Changed(subs.into_iter().cloned().collect())); }
-    may_end(live)?;
-    for s in subs.iter().rev() { end_agent(s).map_err(|e| format!("{}: {e}", if s.name.is_empty() { &s.agent } else { &s.name }))?; }
-    end_agent(live)?;
+    for p in subs.iter().copied().chain([live]) { may_end(p).map_err(|e| if p.id == live.id { e } else { format!("{}: {e}", called(p)) })?; }
+    for s in subs.iter().rev() {
+        mux::person_ends(s);
+        if let Err(e) = end(s) { return Ok(Stopped::Part(format!("{}: {e}", called(s)))); }
+    }
+    mux::person_ends(live);
+    if let Err(e) = end(live) { return Ok(Stopped::Part(e)); }
     Ok(Stopped::All)
 }
 
@@ -673,16 +794,22 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 }
 
 /// Says words to a sub as its next turn, and when.
-pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
+pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> { tell_by(p, words, Who::Itself) }
+
+pub(crate) fn tell_by(p: &mux::Pane, words: &str, who: Who) -> Result<(), String> {
+    let may = |p: &mux::Pane| {
+        if matches!(who, Who::Itself) { crate::halt::may_begin(&p.id)?; }
+        crate::acts::may_ask(p)
+    };
     crate::models::check_slash_model(&p.agent, words)?;
     p.current(&mux::all_panes())?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
-            crate::acts::may_ask(p)?;
-            crate::headless::say(std::path::Path::new(s), words)?;
+            may(p)?;
+            mux::say_stream(p, words, who)?;
         }
-        _ => mux::say_if(&p.id, &p.agent, Some(p), words, crate::acts::may_ask)?,
+        _ => mux::say_if(&p.id, &p.agent, Some(p), words, who, may)?,
     }
     mux::tag(&p.id, "sent", &now().to_string());
     Ok(())
@@ -706,6 +833,7 @@ fn keep(pane: &str, task: &str) -> Result<(), String> {
 pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
     if tag(&p.id, "pending") != task { return Ok(()); }
+    if crate::halt::of(&p.id).is_some() { return Err(format!("{} {} has its task then.", crate::halt::HELD, p.name)); }
     // one still coming up shows no question either: a claude or pi has to show its prompt
     let up = !p.stream.is_empty() || !matches!(p.agent.as_str(), "claude" | "pi") || prompts(&p.agent, &mux::capture(&p.id));
     // when that began: its reply is looked for from there
@@ -719,7 +847,7 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
         let goes = if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) }
             else if tag(&p.id, "typed").is_empty() { tell(p, task) }
             else {
-                mux::send_typed(p, task).and_then(|sent| if sent { mux::tag(&p.id, "sent", &now().to_string()); Ok(()) }
+                mux::send_typed(p, task, Who::Itself).and_then(|sent| if sent { mux::tag(&p.id, "sent", &now().to_string()); Ok(()) }
                     else { Err(format!("Its task was typed, and can't be seen in its box now. It {} there.", crate::remote::machine::MAYBE_SENT)) })
             };
         goes.and_then(|()| left_its_box(p, task))
@@ -757,6 +885,14 @@ fn left_its_box(p: &mux::Pane, words: &str) -> Result<(), String> {
 /// Whether a send that failed may have left words there all the same.
 pub fn maybe_sent(e: &str) -> bool {
     e.contains(crate::remote::machine::MAYBE_SENT)
+}
+
+/// `tell`, and while all agents are stopped what another agent says is kept until that is lifted. A person's own goes.
+pub(crate) fn tell_unless_stopped(p: &mux::Pane, words: &str) -> Result<Option<String>, String> {
+    let Ok(who) = crate::halt::asked(&p.id) else { return tell_or_hold(p, words) };
+    tell_by(p, words, who)?;
+    who.went(&p.id);
+    Ok(None)
 }
 
 /// Told now, or held for when its machine is back. After the task before it, never while that one is being given: that one is
@@ -1140,6 +1276,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let mut out = String::new();
     mux::missing()?;
     let (agent, rest) = rest.split_first().ok_or(HELP)?;
+    // (a factory run starts its own, and waits before its next step itself)
+    let by_agent = crate::halt::by_agent() && mux::factory_run().is_none();
+    if by_agent && crate::halt::over(root).is_some() { return Err(crate::halt::REFUSED.into()); }
+    let who = if by_agent { Who::Itself } else { Who::now() };
     // several agents, one task (claude,codex,agy): each its own sub; agent:model names one's model
     if agent.contains(',') || agent.contains(':') {
         let names: Vec<&str> = agent.split(',').filter(|a| !a.is_empty()).collect();
@@ -1320,7 +1460,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !new && !compare && mode != "plan" && let Some((p, _taken)) = free(root, agent, &model)? {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
-        tell(&p, &task)?;
+        let by = crate::halt::asked(&p.id)?;
+        tell_by(&p, &task, by)?;
+        by.went(&p.id);
         mux::tag(&p.id, "task", &headline(&task));
         let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
@@ -1438,7 +1580,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         crate::trace("sub opening");
         // A sub started from a shell still has a parent marker.
         let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
-        let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)))?;
+        let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), who)?;
         // whoever tells it something meanwhile waits for `ready` below
         if given {
             mux::tag(&pane, "sent", &now().to_string());
@@ -1452,6 +1594,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 return Err(e);
             }
         }
+        // (as of the press: a stop since then holds its task)
+        if let Who::Person(at) = who { crate::halt::let_go(&pane, at); }
         crate::trace("sub opened");
         // its pane is still here, in mallee's session; its folder, and so its conversation, is the worktree's
         // (one on another machine has its hooks and its transcript there: its screen says how it does)
@@ -1712,9 +1856,10 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
     crate::headless::answer(dir, request, a, &words)
 }
 
-fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
+pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
     let (id, words) = rest.split_first().ok_or(HELP)?;
     let p = sub(id)?;
+    crate::halt::asked(&p.id)?;
     let Phase::Asks(a, request) = phase(&p).0 else {
         return Err(format!("{} asks nothing now", p.name));
     };
@@ -1730,8 +1875,58 @@ fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), Str
             asks::Reply::cli(&words.join(" "), &a)?
         }
     };
+    by_command(&p, &a, request.as_deref(), &reply)?;
     println!("{}", answer_to(&p, &a, request.as_deref(), reply)?);
     Ok(())
+}
+
+/// Why this answer isn't a command's to give, for agents run commands: whatever an agent of a factory run asks, and a yes
+/// to a plan. A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
+/// ponytail: it stops mistakes and shortcuts, not an agent that sets out to get around it (docs/commands.md, Factory).
+pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: &asks::Reply) -> Result<(), String> {
+    if of_a_run(p)? { return Err("An agent of a factory run asks this. Only the person can answer it, in mallee: open the Inbox. Nothing was sent.".into()); }
+    if !asks_for_plan(p, a, request) { return Ok(()); }
+    let no = match reply {
+        asks::Reply::Choices(ns) => !ns.is_empty() && ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o) || o.starts_with("Tell Claude what to change"))),
+        // where it takes words of one's own, they are what to change
+        asks::Reply::Words(w) if request.is_some() => !a.options.iter().any(|o| o.eq_ignore_ascii_case(w.trim()) && !says_no(o)),
+        asks::Reply::Words(_) => asks::own_key(a, &p.agent).is_some(),
+        asks::Reply::Note(..) => false,
+    };
+    if no { Ok(()) } else { Err("Only the person can say yes to a plan, in mallee: open the Inbox. A command can send it back. Nothing was sent.".into()) }
+}
+
+/// Whether it works for a factory run, by its mark, the run's own record, or whoever started it: an agent can take a mark
+/// off its pane. One sign is enough.
+fn of_a_run(p: &mux::Pane) -> Result<bool, String> {
+    let panes = mux::all_panes();
+    let mut at = Some(p);
+    for _ in 0..8 {
+        let Some(p) = at else { break };
+        if !p.factory.is_empty() { return Ok(true); }
+        for dir in [&p.worktree, &p.cwd].into_iter().filter(|d| !d.is_empty()) {
+            let named = crate::factory::has_agent(std::path::Path::new(dir), &p.id)
+                .map_err(|e| format!("A factory run here can't be read, so it isn't known whether this agent works for it: {e}. Answer it in mallee. Nothing was sent."))?;
+            if named { return Ok(true); }
+        }
+        at = panes.iter().find(|q| !p.parent.is_empty() && q.id == p.parent);
+    }
+    Ok(false)
+}
+
+/// Whether an agent runs this process, or a factory run: what it sends is a command's, whichever way it takes.
+pub(crate) fn by_an_agent() -> bool {
+    let pane = me();
+    // (in a terminal of tmux's whose list can't be read: an agent, for a person must not be guessed)
+    mux::factory_run().is_some() || !pane.is_empty() && mux::try_all_panes().map_or(true, |all| all.iter().any(|p| p.id == pane && !p.agent.is_empty()))
+}
+
+fn asks_for_plan(p: &mux::Pane, a: &Asks, request: Option<&str>) -> bool {
+    match request {
+        // (one that is no longer asked is refused as it is answered)
+        Some(id) => crate::headless::pending(std::path::Path::new(&p.stream)).is_some_and(|now| now.id == id && now.tool == "ExitPlanMode"),
+        None => crate::plan::wants_yes(&p.agent, a),
+    }
 }
 
 /// Deliver to the sub that asked, including a task it was holding for approval.
@@ -1743,6 +1938,7 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
     p.current(&mux::all_panes())?;
     if let Some(request) = request {
         if p.stream.is_empty() { return Err("The agent changed streams.".into()); }
+        let who = Who::of_command();
         mux::reach(&p.id)?;
         let dir = std::path::PathBuf::from(&p.stream);
         let before = mux::tagged(&p.id, "moved_on");
@@ -1751,6 +1947,7 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
             asks::refused(&p.id, &mine, &before);
             format!("mallee sub answer {}: {e}", p.name)
         })?;
+        who.went(&p.id);
         mux::tag(&p.id, "sent", &now().to_string());
         return Ok(format!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name));
     }
@@ -1835,6 +2032,7 @@ enum Phase {
 }
 
 pub(crate) const LIMIT: &str = "limit reached";
+pub(crate) const AT_LIMIT: &str = "at its limit";
 
 fn said_phase(p: &Phase) -> String {
     match p {
@@ -1857,7 +2055,8 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     let how = if a.ticked.is_empty() { "<number | words of your own>" } else { "<numbers…> (several taken together: each is ticked, then sent)" };
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
-    let who = if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
+    if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
+    let who = if asks_for_plan(p, a, request) { "a plan: only the person can say yes, in mallee's Inbox. You can send it back" } else if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
     let to = asks::shown_id(&p.id, &p.agent, a, request).map_or_else(|| "in its own terminal, for another in the same words can't be told from it".into(),
         |id| format!("mallee sub answer {target} --ask {id} {how}"));
     format!("{}\n{}\nanswer it ({who}): {to}", a.text, opts.join("\n"))
@@ -1945,6 +2144,7 @@ pub(crate) fn background_question(p: &mux::Pane, screen: &str) -> bool {
 }
 
 fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> State {
+    if mallee_threads::usage::menu_stands(&p.agent, screen) { return State::Failed; }
     if d.asks.is_some() || d.sign_in || background_question(p, screen) { return State::Waiting; }
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     let state = match State::hook(hook) {
@@ -2136,7 +2336,8 @@ pub fn observe(p: &mux::Pane) -> (State, Option<Question>) {
 }
 
 fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
-    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return (State::Failed, None); }
+    // (one that the person ended didn't fail: its pane can be there a moment longer)
+    if !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return (if mux::person_ended(p) { State::Idle } else { State::Failed }, None); }
     if !p.stream.is_empty() {
         let q = stream_question(&p.stream);
         return (if q.is_some() { State::Waiting } else { State::hook(&p.state) }, q);
@@ -2156,6 +2357,7 @@ fn inspect(p: &mux::Pane, question: bool) -> (State, Option<Question>) {
 /// Where a sub is now, and its screen: its hooks say first (busy, asks, done), else its screen.
 fn phase(p: &mux::Pane) -> (Phase, String) {
     if !mux::alive(&p.id) {
+        if mux::person_ended(p) { return (Phase::Ended("the person stopped it. Don't start it again unless they ask for it".into()), String::new()); }
         let screen = mux::capture(&p.id);
         return (Phase::Ended(mux::last_said(&p.id)), screen);
     }
@@ -2477,7 +2679,7 @@ pub struct Tab {
 
 impl Tab {
     /// That it ended at its limit, and until when: in words.
-    pub fn limit(&self) -> Option<&str> { (self.state == "ended" && (self.said.starts_with(LIMIT) || self.said == crate::acts::OVER)).then_some(&self.said) }
+    pub fn limit(&self) -> Option<&str> { (self.state == "ended" && (self.said.starts_with(LIMIT) || self.said.starts_with(AT_LIMIT) || self.said == crate::acts::OVER)).then_some(&self.said) }
 }
 
 /// Follows the subs of the agent mallee shows (its pane from `shown()`; the main agent's, while a sub
@@ -2909,6 +3111,41 @@ mod tests {
         pane.alive = Some(false);
         let now = observe(&{ let mut live = pane.clone(); live.alive = Some(true); live }).1.unwrap();
         assert!(still_asks(&pane, &now, vec![]).is_err());
+    }
+
+    #[test]
+    fn a_command_gives_no_yes_to_a_plan_and_answers_no_agent_of_a_run() {
+        use asks::Reply::{Choices, Note, Words};
+        let pane = |agent: &str| mux::Pane { id: "no such pane".into(), agent: agent.into(), ..Default::default() };
+        let ask = |text: &str, options: &[&str], own: &str| Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), own: own.into(), ..Default::default() };
+        let goes = |p: &mux::Pane, a: &Asks, reply: asks::Reply| by_command(p, a, None, &reply).is_ok();
+        let claude = ask("Would you like to proceed?", &["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"], "");
+        assert!([1, 2, 4].iter().all(|&n| !goes(&pane("claude"), &claude, Choices(vec![n]))) && !goes(&pane("claude"), &claude, Note(2, "x".into())));
+        assert!(goes(&pane("claude"), &claude, Choices(vec![3])) && goes(&pane("claude"), &claude, Words("smaller steps".into())));
+        // in options nobody knows: whatever isn't plainly a no is refused
+        let other = ask("Would you like to proceed?", &["Go", "No, keep planning"], "");
+        assert!(!goes(&pane("claude"), &other, Choices(vec![1])) && goes(&pane("claude"), &other, Choices(vec![2])) && !goes(&pane("claude"), &other, Words("go on".into())));
+        let codex = ask("Implement this plan?", &["Yes, implement this plan", "No, stay in Plan mode"], "");
+        assert!(!goes(&pane("codex"), &codex, Choices(vec![1])) && goes(&pane("codex"), &codex, Choices(vec![2])) && !goes(&pane("codex"), &codex, Words("yes".into())));
+        let grok = ask(mallee_driver::asks::GROK_PLAN, &["Approve and build", "Quit the plan"], "s");
+        assert!(!goes(&pane("grok"), &grok, Choices(vec![1])) && goes(&pane("grok"), &grok, Words("why?".into())));
+        // a question about its task is answered as before, but not for an agent of a run
+        let task = ask("Which suite?", &["Unit", "All"], "");
+        assert!(goes(&pane("claude"), &task, Choices(vec![1])));
+        let run = mux::Pane { factory: "0a1b2c3d".into(), ..pane("claude") };
+        assert!(!goes(&run, &task, Choices(vec![1])) && said_asks("tests", &run, &task, None).contains("only the person can"));
+
+        // one driven headless, whose plan is asked for as a tool: its yes is a word too
+        let tmp = tempfile::tempdir().unwrap();
+        let request = |tool: &str| std::fs::write(tmp.path().join("out.jsonl"), serde_json::json!({"type": "control_request", "request_id": "r1", "request":
+            {"subtype": "can_use_tool", "tool_name": tool, "input": {"plan": "Dig"}}}).to_string()).unwrap();
+        let p = mux::Pane { stream: tmp.path().to_string_lossy().into_owned(), ..pane("claude") };
+        let goes = |reply: asks::Reply| by_command(&p, &crate::headless::asks(&crate::headless::pending(tmp.path()).unwrap()), Some("r1"), &reply).is_ok();
+        request("ExitPlanMode");
+        assert!(!goes(Choices(vec![1])) && !goes(Words("Yes".into())) && !goes(Words(" yes ".into())));
+        assert!(goes(Choices(vec![2])) && goes(Words("smaller steps".into())));
+        request("Bash");
+        assert!(goes(Choices(vec![1])), "a lead still answers for its helper's command");
     }
 
     #[test]

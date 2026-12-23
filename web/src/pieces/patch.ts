@@ -11,7 +11,7 @@ function parseUnsigned(text: string): number | undefined {
   return DIGITS.test(text) ? Number(text) : undefined;
 }
 
-function splitLines(text: string): string[] {
+export function splitLines(text: string): string[] {
   if (text === "") return [];
   return text.replace(/\r?\n$/, "").split(/\r?\n/);
 }

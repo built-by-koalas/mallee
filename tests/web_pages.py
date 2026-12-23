@@ -1553,6 +1553,54 @@ def starts_a_thread(browser: Browser, m: Mallee) -> None:
     assert started(m) == before + 1, started(m)
 
 
+def keeps_the_model_it_was_begun_on(browser: Browser, m: Mallee) -> None:
+    """A thread begun in New thread on a chosen model goes on with it after its agent ended. Its transcript is there before
+    its first turn is: what was chosen waits for that."""
+    claude = m.home / "bin/claude"
+    said = claude.read_text()
+    # (as claude's own: a transcript that holds no turn yet, and each reply says its time, its model and what it used)
+    for old, new in (
+        ('tag("session", cid)\n', 'tag("session", cid)\nwith (dir / (cid + ".jsonl")).open("a") as out: print(json.dumps(dict(type="mode", cwd=cwd, sessionId=cid)), file=out)\n'),
+        ('def write(role, content):\n', 'def write(role, content):\n    while (home / "held").exists(): time.sleep(.05)\n'),
+        ('type=role, version="2.1.355",', 'type=role, version="2.1.355", timestamp=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),'),
+        ('message=dict(role=role, model="opus", content=content)',
+         'message=dict(role=role, model="claude-%s-5-6" % (sys.argv[sys.argv.index("--model")+1] if "--model" in sys.argv else "opus"), usage=dict(input_tokens=1, output_tokens=1), content=content)'),
+    ):
+        assert said.count(old) == 1, f"the stand-in writes in another way now: {old}"
+        said = said.replace(old, new)
+    claude.write_text(said)
+    m.agent("Count the pears")
+    sign_in(m)
+    before = started(m)
+
+    def starts() -> list[tuple[str, str, list[str]]]:
+        return [json.loads(line) for line in (m.home / "started").read_text().splitlines()[before:]]
+
+    with window(browser, m, "/new/garden") as w:
+        w.page.get_by_role("combobox", name="Model").select_option(value="sonnet")
+        (m.home / "held").touch()
+        w.page.get_by_role("textbox", name="What should be done").fill("Paint the gate")
+        w.button("Start").click()
+        expect(w.page).to_have_url(re.compile("/t/"))
+        w.until("its agent did not start", lambda: len(starts()) == 1)
+        cid, _, argv = starts()[0]
+        assert argv[argv.index("--model") + 1] == "sonnet", argv
+        pane = "%" + cid.rsplit("-", 1)[1]
+        w.until("what was chosen is not noted", lambda: tag(m, pane, "begun_on"))
+        w.wait(5)   # (the list is read every 2 s: with no turn yet, the note stays)
+        assert tag(m, pane, "begun_on"), "the note went before the conversation had a turn"
+        (m.home / "held").unlink()
+        expect(w.conversation).to_contain_text("Reply to Paint the gate")
+        w.until("what was chosen never went to the conversation", lambda: not tag(m, pane, "begun_on"))
+        phone_home.mux(m.home, "kill-pane", "-t", pane)
+        w.wait(5)
+        w.say("And the plums")
+        expect(w.conversation).to_contain_text("Reply to And the plums")
+    assert len(starts()) == 2, starts()
+    again, _, argv = starts()[1]
+    assert again == cid and "--model" in argv and argv[argv.index("--model") + 1] == "sonnet", starts()
+
+
 def a_label_makes_no_new_question(browser: Browser, m: Mallee) -> None:
     """mallee learns which conversation an agent has while its question stands here: what was picked stays picked. One that
     is new, in the very same words, takes the pick away and says so."""
@@ -1841,7 +1889,7 @@ CUTS = tuple(cuts(act) for act in ("send", "send as it is named", "send when don
 REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission,
         a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, says_only_no_to_what_is_cut,
         ends_a_word_without_sending, composes_words, stops_by_its_button_alone, stops_once, waits_its_turn, waits_after_a_failed_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
-        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, a_label_makes_no_new_question, begins_with_no_project, begins_with_no_agent, one_agent_is_not_signed_in, inbox_shows_what_waits, inbox_has_what_the_terminal_left_unread, inbox_has_what_was_done_meanwhile, inbox_has_what_was_done_beside_a_terminal,
+        named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, keeps_the_model_it_was_begun_on, a_label_makes_no_new_question, begins_with_no_project, begins_with_no_agent, one_agent_is_not_signed_in, inbox_shows_what_waits, inbox_has_what_the_terminal_left_unread, inbox_has_what_was_done_meanwhile, inbox_has_what_was_done_beside_a_terminal,
         inbox_leaves_out_a_helper_that_is_done, welcome_where_it_is_not_known, says_that_it_is_gone, keeps_it_when_another_mallee_answers, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)
 
 if __name__ == "__main__":

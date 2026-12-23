@@ -523,10 +523,6 @@ impl Mux {
         }
     }
 
-    pub fn has_window(self, session: &str, window: &str) -> bool {
-        self.windows(session).is_ok_and(|ws| ws.iter().any(|w| w == window))
-    }
-
     /// The window's own id (tmux's @12, Herdr's tab), kept wherever it stands; None when there is none.
     pub fn window_id(self, session: &str, window: &str) -> Option<String> {
         match self {
@@ -658,11 +654,6 @@ impl Mux {
         }
     }
 
-    /// The session's windows told apart, `app` naming the app a pane runs (see `session::windows_with`).
-    pub fn windows_of(self, session: &str, app: impl Fn(&str, &str) -> Option<(String, bool)>) -> Result<Vec<session::Window>, String> {
-        Ok(session::windows_with(&self.session_panes(session)?, app))
-    }
-
     /// What a pane shows, `back` lines above it too; with tmux's colour escapes when `escapes`
     /// (Herdr gives text only).
     pub fn capture_back(self, pane: &str, escapes: bool, back: u32) -> Result<String, String> {
@@ -695,26 +686,6 @@ impl Mux {
             Mux::Rex => rex::paste(pane, text),
             Mux::Ghostty => ghostty::paste(pane, text),
             Mux::Hc => Err(self.cannot("paste without Enter")),
-        }
-    }
-
-    /// Types text into a pane of the session, Enter after when `enter`; a pane no longer the
-    /// session's is refused (its id may have gone to something else).
-    pub fn answer(self, session: &str, pane: &str, text: &str, enter: bool) -> Result<(), String> {
-        match self {
-            Mux::Tmux => tmux::answer(session, pane, text, enter),
-            Mux::Hc => Herdr::here().answer(session, pane, text, enter),
-            Mux::Kitty | Mux::Ghostty | Mux::Rex => Err(self.cannot("answer")),
-        }
-    }
-
-    /// mallee's look on the session and its windows, `right` its status line's right (see
-    /// `tmux::quiet_status`); Herdr's app draws its own.
-    pub fn style(self, session: &str, right: &str) -> Result<(), String> {
-        match self {
-            Mux::Tmux => tmux::style(session, right),
-            Mux::Hc => Ok(()),
-            Mux::Kitty | Mux::Ghostty | Mux::Rex => Err(self.cannot("style")),
         }
     }
 
