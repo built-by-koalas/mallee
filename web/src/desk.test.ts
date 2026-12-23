@@ -2172,3 +2172,19 @@ test("taken back while it is still on its way into the queue: said at once, and 
   const box = desk.box("a");
   assert.deepEqual([box.text, box.queue, box.takes, box.told], ["Later", [], [], undefined]);
 });
+
+test("taken back while it is on its way into the queue, which is refused: it is in the box once, with nothing read or said of it", async (t) => {
+  const { desk, mallee, pass } = await setup(t);
+  await desk.load("a");
+  const there = later();
+  mallee.told["queue"] = there.answer;
+  desk.type("a", "Later");
+  void desk.wait(open({ target, busy: true }));
+  await pass(20);
+  void desk.takeBack("a", desk.box("a").queue[0]?.id ?? "");
+  const reads = mallee.of("kept").length;
+  there.give({ error: "The disk is full.", code: "unsaved" });
+  await pass(100);
+  const box = desk.box("a");
+  assert.deepEqual([box.text, box.queue, box.takes, box.told, mallee.of("kept").length], ["Later", [], [], undefined, reads]);
+});
