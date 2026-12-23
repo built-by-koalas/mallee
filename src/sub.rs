@@ -1509,7 +1509,7 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
             return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
-        give_held(p, &pending)?;
+        give_held(p, &pending).map_err(|e| after_answer(asks::taken(&p.id), ANSWER_WENT, "Its task was not sent yet.", e))?;
         return Ok(format!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name));
     }
     // (whether it has its task is as unsure as before)
@@ -1521,6 +1521,18 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
 }
 
 pub const CHANGED: &str = "The question changed or closed. Nothing was sent.";
+
+/// Said only where the answer was seen taken (`asks::taken`).
+pub const ANSWER_WENT: &str = "Your answer went.";
+
+/// Why what was to follow an answer didn't go. "Nothing was sent" would be read as being of the answer: it says what was
+/// `left` instead, and that the answer `went` where it was seen `taken`. What may be there all the same isn't called unsent.
+pub(crate) fn after_answer(taken: bool, went: &str, left: &str, e: String) -> String {
+    const NOTHING: &str = "Nothing was sent.";
+    if maybe_sent(&e) { return e; }
+    if !taken { return e.replace(NOTHING, left); }
+    if e.contains(NOTHING) { format!("{went} {left} {}", e.replace(&format!(" {NOTHING}"), "")) } else { format!("{went} {e}") }
+}
 
 /// What `p` asks now, when it is still the question that was shown, with the ticks shown on it; else
 /// why not. A question that changed or closed since it was read is never answered.
@@ -2273,6 +2285,17 @@ pub fn reported(pane: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_left_behind_by_its_answer_says_that_the_answer_went() {
+        let says = |taken, e: &str| after_answer(taken, ANSWER_WENT, "Its task was not sent yet.", e.into());
+        let up = "claude isn't at its prompt yet. Nothing was sent. docs is given it once it can be.";
+        assert_eq!(says(true, up), "Your answer went. Its task was not sent yet. claude isn't at its prompt yet. docs is given it once it can be.");
+        assert_eq!(says(false, up), "claude isn't at its prompt yet. Its task was not sent yet. docs is given it once it can be.", "nobody saw it taken");
+        assert_eq!(says(true, "Its task stands in its box, not sent yet."), "Your answer went. Its task stands in its box, not sent yet.");
+        let maybe = format!("docs doesn't show that it took its task. It {} there.", crate::remote::machine::MAYBE_SENT);
+        assert_eq!(says(true, &maybe), maybe);
+    }
 
     #[test]
     fn a_passive_status_rejects_stale_hooks_and_observes_background_questions() {

@@ -2755,8 +2755,8 @@ impl App {
                     }
                     self.session.note = match result {
                         Ok(s) => s.trim().into(),
-                        // (that one is sure)
-                        Err(e) if e == sub::CHANGED => e,
+                        // (these are sure)
+                        Err(e) if e == sub::CHANGED || e.starts_with(sub::ANSWER_WENT) => e,
                         Err(e) => format!("Answer unconfirmed · {e}"),
                     };
                     if self.dash { self.refresh_inbox(); }

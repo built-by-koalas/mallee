@@ -432,8 +432,9 @@ pub fn deliver(pane: &mux::Pane, plan: &Plan, reply: &Reply, say: impl FnOnce(&s
             Through::Away(r) => {
                 asks::reply(id, agent, &a, &r)?;
                 std::thread::sleep(Duration::from_millis(400));
-                unasked(pane, agent)?;
-                say(&words)
+                let no_went = |e| no_went(asks::taken(id), e);
+                unasked(pane, agent).map_err(no_went)?;
+                say(&words).map_err(no_went)
             }
         };
     }
@@ -443,6 +444,9 @@ pub fn deliver(pane: &mux::Pane, plan: &Plan, reply: &Reply, say: impl FnOnce(&s
     if agent == "opencode" && *reply == Reply::Start { build(pane)?; }
     say(&words)
 }
+
+/// Why a comment didn't follow the no that put the approval away.
+fn no_went(taken: bool, e: String) -> String { crate::sub::after_answer(taken, "The no went.", "Your comment was not sent.", e) }
 
 /// The agent's screen, or Err while it asks something: keys and Enter would answer that.
 fn unasked(pane: &mux::Pane, agent: &str) -> Result<String, String> {

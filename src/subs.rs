@@ -836,6 +836,10 @@ mod tests {
             assert_eq!(app.session.note, sub::CHANGED);
             let seen = rows(&mut app);
             assert!(seen.contains(CHANGED), "{seen}");
+            // it went, and its task didn't yet: no doubt about the answer, and no "Nothing was sent"
+            let left = format!("{} Its task was not sent yet.", sub::ANSWER_WENT);
+            crate::plan_comments::hear(&mut app, &tx, mallee::session::Msg::InboxAnswered("%docs".into(), Err(left)));
+            assert_eq!(app.session.note, "Your answer went. Its task was not sent yet.");
         });
     }
 

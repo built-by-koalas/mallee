@@ -374,6 +374,10 @@ pub(crate) fn leaves(pane: &str, agent: &str, a: &Asks) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the last answer from here was seen taken: `look_gone` or a later reader took its mark off. Keys that went are no
+/// proof, and a terminal that doesn't answer isn't either.
+pub(crate) fn taken(pane: &str) -> bool { crate::mux::try_tagged(pane, "tried").is_ok_and(|t| t.is_empty()) }
+
 /// Whoever answered a question looks whether it is gone: there may be no other reader. (An agy's next call tells it.) Without
 /// the pane's lock: the next question can stand there already, and is answered meanwhile.
 fn look_gone(pane: &str, agent: &str, was: &str) {
@@ -942,6 +946,7 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     let said = |a: &Asks, from: &str| assert_eq!(answered_from(&crate::mux::tagged(&agent.pane, "moved_on")), Some(json!({"request": a.prompt, "where": from})));
     said(&first, "elsewhere");
     assert!(held(&agent.pane, agent.agent, &first), "told before anyone presses");
+    assert!(!taken(&agent.pane), "its key went, and it lies unread");
     // a no would be its next question's as well, and so would an answer under another name while the first lies unread
     assert_eq!(agent.answer(&first, 2), late);
     agent.hook("two");
@@ -969,7 +974,7 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     assert!(!held(&agent.pane, agent.agent, &agent.asks()));
     agent.put("then", "gone");
     let _ = agent.answer(&agent.asks(), 1);
-    assert_eq!(crate::mux::tagged(&agent.pane, "tried"), "");
+    assert!(taken(&agent.pane));
     agent.typed("11");
     agent.put("mode", "asked");
     agent.hook("three");

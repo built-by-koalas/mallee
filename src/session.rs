@@ -1369,6 +1369,10 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
 /// opencode before its models are there.
 pub(crate) fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
 
+/// Whether an answer that failed so is sure not to have gone: `sub::CHANGED` is said only before any key, also where the
+/// mark for it is there already (`typed`).
+fn unanswered(e: &str, typed: bool) -> bool { e == sub::CHANGED || !typed && e.starts_with("The question") }
+
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
 /// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is
 /// sent to it then opens its list of providers, and stays unsent.
@@ -2130,10 +2134,15 @@ impl Session {
         // every key of an answer comes after its mark, but for the Escape of a no, and that is the last thing that can find
         // another question. Where another was quicker the mark is not this one's
         let typed = mine().is_some_and(|m| was.as_ref() != Some(&m));
-        if !typed && said.as_ref().is_err_and(|e| e.starts_with("The question")) { return Ok(false); }
-        said?;
+        let left = match said {
+            Err(e) if unanswered(&e, typed) => return Ok(false),
+            // it went: what is still to come is no doubt about it
+            Err(e) if e.starts_with(sub::ANSWER_WENT) => e,
+            said => { said?; String::new() }
+        };
         self.answered = Some((types::Asks { prompt: Some(request.to_owned()), ..a.clone() }, named, Instant::now()));
         self.record_send("", choice, true);
+        self.note = left;
         Ok(true)
     }
 
@@ -2402,6 +2411,8 @@ impl Session {
                     // What was sent is in the transcript once a new turn of
                     // yours is: the agent may have dropped a character of it.
                     if turn.kind == "asked" && turn.n > last {
+                        // the task that was still to come is there
+                        if self.note.starts_with(sub::ANSWER_WENT) { self.note.clear(); }
                         // seen before the screen said it was stopped
                         if self.stopping.is_some() && self.steered && self.pending.is_some() { self.goes_on(); }
                         self.pending = None;
@@ -4262,6 +4273,29 @@ mod tests {
         // an answer has no turn of its own: any reply ends it
         s.record_send("1", Some(1), false);
         assert!(!works(&mut s, vec![turn(11, "said", "Done.")]));
+    }
+
+    #[test]
+    fn an_answer_is_called_unsent_only_where_no_key_went() {
+        let after_a_key = "The question or agent changed. Check Terminal before answering.";
+        assert!(unanswered(sub::CHANGED, false) && unanswered(sub::CHANGED, true), "said before any key");
+        assert!(unanswered(after_a_key, false) && !unanswered(after_a_key, true));
+        assert!(!unanswered(sub::ANSWER_WENT, true) && !unanswered(asks::ANSWERED, false));
+    }
+
+    #[test]
+    fn that_a_task_is_still_to_come_is_said_until_it_is_there() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        let turn = |n, kind: &str| Msg::Turns(0, vec![Turn { n, kind: kind.into(), text: "Count the till".into(), ..Default::default() }]);
+        s.note = format!("{} Its task was not sent yet.", sub::ANSWER_WENT);
+        s.take(turn(1, "said"));
+        assert!(!s.note.is_empty(), "not its task");
+        s.take(turn(2, "asked"));
+        assert_eq!(s.note, "");
+        s.note = "Interrupted".into();
+        s.take(turn(3, "asked"));
+        assert_eq!(s.note, "Interrupted", "another's words stay");
     }
 
     #[test]
