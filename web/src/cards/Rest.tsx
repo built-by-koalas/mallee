@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { lettersOn } from "../letters.ts";
 import type { Link } from "../link.ts";
 import type { OpenState, Target, ThreadId } from "../wire.ts";
-import { answered, begun, comments, doubt, flies as goesNow, going, hears, keep, linesOf, looked, MOST, named, onto, pressed, takesUp, went, type Comments } from "./comments.ts";
+import { answered, begun, comments, doubt, flies as goesNow, going, hears, keep, linesOf, looked, MOST, named, onto, pressed, refusal, takesUp, went, type Comments } from "./comments.ts";
 import { Exact } from "./Exact.tsx";
 import { Lines } from "./Lines.tsx";
 import { waits, type Given } from "./plan.ts";
@@ -59,6 +59,11 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
     looks.current = false;
     if (document.activeElement === document.body) (heading.current ?? document.querySelector<HTMLElement>(".main h1"))?.focus({ preventScroll: true });
   });
+  // Also of a press that was made before the person looked at another thread.
+  useEffect(() => {
+    const why = plan && refusal(thread);
+    if (why !== undefined) setNote(why);
+  });
   if (!plan || !on) return null;
 
   const { version } = plan;
@@ -78,13 +83,12 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
     const key = crypto.randomUUID();
     pressed(thread, { version, says: UNSURE, key });
     const told = says ? await ask("plan_comment", { thread, target, version, comments: goes }, key) : await ask("plan_start", { thread, target, version }, key);
-    const maybe = "error" in told && told.code === "maybe";
-    if (!("error" in told)) setGone(version);
-    answered(key, maybe ? { says: `${UNSURE} ${told.error}` } : { went: !("error" in told) });
     if ("error" in told) {
-      if (!maybe) setNote(told.error);
+      answered(key, told.code === "maybe" ? { says: `${UNSURE} ${told.error}` } : { no: told.error });
       return again();
     }
+    setGone(version);
+    answered(key, { went: true });
     const now = comments(named(thread));
     if (says && now) keep(named(thread), went(now, goes));
     // The button goes, and the keyboard with it, where it is still there. Who writes somewhere else by now keeps it.

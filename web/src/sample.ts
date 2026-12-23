@@ -794,7 +794,7 @@ class Host {
     }
     const came: unknown[] = Reflect.get(globalThis, "answers") ?? [];
     Reflect.set(globalThis, "answers", [...came, { method, ...(params as object) }]);
-    await new Promise((done) => setTimeout(done, 300));
+    await new Promise((done) => setTimeout(done, Number(Reflect.get(globalThis, "planTakes")) || 300));
     if (thread === "watering" && !this.replanned) return (this.replanned = true), { error: "The plan changed. Look at it again first. Nothing was sent.", code: "changed" };
     if (thread === "seeds") return { error: "The connection was lost on the way.", code: "maybe" };
     if (method === "plan_start") this.begun.add(thread);

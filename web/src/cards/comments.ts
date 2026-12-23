@@ -159,6 +159,7 @@ function put(thread: ThreadId, its?: Doubt): void {
 /** It is pressed, and goes. */
 export function pressed(thread: ThreadId, its: Doubt & { key: string }): void {
   flying.add(its.key);
+  refusals.delete(thread);
   put(thread, its);
 }
 /** The person looked again: at `its`, and at no press made since, nor at one that is still on its way. */
@@ -166,12 +167,20 @@ export function looked(thread: ThreadId, its: Doubt): void {
   const now = doubts.get(thread);
   if (now && now.version === its.version && now.key === its.key && !flies(now)) put(thread);
 }
-/** What became of a press, under the name its thread has now: `says` where nobody knows, `went` where it did. */
-export function answered(key: string, of: { says: string } | { went: boolean }): void {
+/** Why a press was refused, until a box of its thread has said it: the person can have left the one it was made in. */
+const refusals = new Map<ThreadId, string>();
+export function refusal(thread: ThreadId): string | undefined {
+  const why = refusals.get(thread);
+  refusals.delete(thread);
+  return why;
+}
+/** What became of a press, under the name its thread has now: `says` where nobody knows, `went` where it did, `no` where it was refused. */
+export function answered(key: string, of: { says: string } | { went: true } | { no: string }): void {
   flying.delete(key);
   const [thread, its] = [...doubts].find(([, d]) => d.key === key) ?? [];
   if (thread === undefined || !its) return;
-  if ("went" in of && of.went) taken.set(thread, { version: its.version, until: Date.now() + TAKES });
+  if ("no" in of) refusals.set(thread, of.no);
+  if ("went" in of) taken.set(thread, { version: its.version, until: Date.now() + TAKES });
   put(thread, "says" in of ? { ...its, says: of.says } : undefined);
 }
 /** Its agent takes it up: so long the same plan isn't offered again, also to who comes back before that is seen. */
@@ -191,8 +200,17 @@ export function renamed(was: ThreadId, thread: ThreadId): void {
     put(was);
     put(thread, its);
   }
+  // (this comes at every drawing: what is taken along goes from the old name, or it would come over a newer one)
   const up = taken.get(was);
-  if (up && was !== thread) taken.set(thread, up);
+  if (up && was !== thread) {
+    taken.delete(was);
+    taken.set(thread, up);
+  }
+  const why = refusals.get(was);
+  if (why !== undefined && was !== thread) {
+    refusals.delete(was);
+    refusals.set(thread, why);
+  }
   const old = all.get(was);
   if (!old || was === thread) return;
   all.delete(was);
