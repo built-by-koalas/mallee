@@ -3145,7 +3145,7 @@ while True:
     if asks:
         with open("lines", "ab") as f: f.write(b"key " + got + b"\n")
         asks, got = False, b""
-    if works and got == b"\x1b":
+    if works and got == b"\x03":
         works, got = False, b""
         with open("lines", "ab") as f: f.write(b"esc\n")
     box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
