@@ -804,6 +804,11 @@ impl Home {
         Ok(())
     }
 
+    /// Why a plan's reply didn't arrive: for a page, `failed` where it is the no that comes before any key.
+    fn unpressed(&self, agent: &str, e: String) -> Refusal {
+        if self.web && e == crate::plan::unseen(agent) { Refusal::NotSwitched("failed", e) } else { undelivered(e) }
+    }
+
     /// Start, or a comment on a line, for the version of the plan the phone was shown and no other.
     fn reply_plan(&mut self, s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         use crate::plan::Reply;
@@ -812,7 +817,7 @@ impl Home {
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
         let mut reply = if method == "plan-start" {
             // (before any key)
-            s.may_approve(false).map_err(|e| match undelivered(e) { Refusal::Message(why) if self.web => Refusal::NotSwitched("failed", why), e => e })?;
+            s.may_approve(false).map_err(|e| self.unpressed(&s.agent, e))?;
             Reply::Start
         }
             else if p["comments"].is_null() { comments(&json!([{"line": p["line"], "words": p["text"]}]), &text)? }
@@ -823,7 +828,7 @@ impl Home {
             if !plan.current() { return Err(Refusal::PlanChanged); }
             self.resume(s, plan.words(&reply), Some((plan, reply)), None)?;
         } else {
-            s.phone_reply_plan(&plan, &reply).map_err(undelivered)?;
+            s.phone_reply_plan(&plan, &reply).map_err(|e| self.unpressed(&plan.agent, e))?;
         }
         Ok(json!(true))
     }
@@ -1928,6 +1933,12 @@ mod tests {
         let code = |e: &str| surely(undelivered(e.into())).reply(json!(1))["code"].clone();
         for e in ["The no went. Your comment was not sent. Answer the pending question first.", crate::remote::machine::MAYBE_SENT, "tmux: no server"] { assert_eq!(code(e), "maybe", "{e}"); }
         assert_eq!([code("Answer the pending question first. Nothing was sent."), code(crate::plan::CHANGED)], ["failed", "changed"]);
+        // the no at claude's box comes before any key: that sentence, and none that only has it in it
+        let mut home = Home::new("/project".into());
+        let no = crate::plan::unseen("claude");
+        let told = |home: &Home, e: &str| surely(home.unpressed("claude", e.into())).reply(json!(1))["code"].clone();
+        home.web = true;
+        assert_eq!([told(&home, &no), told(&home, &format!("The no went. {no}"))], ["failed", "maybe"]);
     }
 
     #[test]
