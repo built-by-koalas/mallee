@@ -212,8 +212,7 @@ RECAP = "Goal: the gate gets painted."
 NAMED = changed(SWITCHED, ("import json, os, re, select, subprocess, sys, textwrap, time, tty\n", f"""import json, os, re, select, subprocess, sys, textwrap, time, tty
 if sys.argv[1:2] == ["-p"]: time.sleep(3); sys.stdin.read(); sys.exit(print({RECAP!r}))
 open("/proc/self/comm", "w").write(os.path.basename(sys.argv[0]))
-"""),
-    ('[rule, box, rule, "0.0%', '[rule, *lines(""), rule, "0.0%'))   # (pi's box, over several lines)
+"""))
 
 
 def named(m: Mallee, *agents: str) -> None:

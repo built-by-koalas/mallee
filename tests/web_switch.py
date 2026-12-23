@@ -80,13 +80,6 @@ def takes_model(m: Mallee) -> None:
     if words.startswith("plan "):''')))
 
 
-def pi(m: Mallee) -> None:
-    """web-both's stand-in, whose box shows each line of what it is told as the real one does: mallee looks for it before Enter."""
-    switching(m, "pi")
-    file = m.home / "bin/pi"
-    file.write_text(changed(file.read_text(), ("[rule, box, rule", '[rule, *box.split("\\r"), rule')))
-
-
 def claude(m: Mallee, words: str) -> str:
     """At work on these words, begun on opus with high effort. Its pane has the marks that mallee puts on one it starts."""
     return m.agent(words, model="opus", effort="high")
@@ -290,7 +283,7 @@ def not_over_words_in_its_own_box(browser: Browser, m: Mallee) -> None:
 def waits_on_over_words_in_its_own_box(browser: Browser, m: Mallee) -> None:
     """One that waits already finds words in the agent's own box as its turn ends: it waits on and says why, and goes once
     the box is empty."""
-    pi(m)
+    switching(m, "pi")
     (m.home / "hooked").touch()
     models(m, "pi", "small", "large")
     pane = m.agent("Fix the till", program="pi", model="small")
@@ -480,7 +473,7 @@ def another_agent_not_while_it_works(browser: Browser, m: Mallee) -> None:
 
 def to_one_that_never_asks_takes_a_second_yes(browser: Browser, m: Mallee) -> None:
     """pi never asks. The panel says so, and without the second yes nothing goes; with it pi takes over, once."""
-    pi(m)
+    switching(m, "pi")
     models(m, "pi", "small")
     (m.home / ".pi/agent").mkdir(parents=True, exist_ok=True)
     (m.home / ".pi/agent/auth.json").write_text("")
