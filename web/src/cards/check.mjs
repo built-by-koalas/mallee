@@ -237,14 +237,26 @@ const rules = {
 Object.assign(rules, {
   async "a permission that claude draws again, for a moment without its command, keeps its choice and is no new question"() {
     const p = await open("A permission drawn again");
+    // Each frame, all read at once: the moment without its command ends by itself.
+    await p.evaluate(() => {
+      window.frames = [];
+      const look = () => {
+        const count = (what) => document.querySelectorAll(what).length;
+        const command = document.querySelector(".q-command")?.textContent.includes("make water") ?? false;
+        window.frames.push({ command, card: count(".q"), send: count(".q-send"), open: count(".q-option input:enabled"), noted: count(".q-noted"), no: document.querySelectorAll(".q-option input")[2]?.checked, answers: (window.answers ?? []).length });
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
     await p.waitForTimeout(STILL);
     await option(p, "No").click();
-    await p.locator(".q-why", { hasText: "can’t be answered here yet" }).waitFor();
-    assert.equal(await p.locator(".q-option input").nth(2).isChecked(), true);
-    assert.equal(await p.locator(".q-noted, .q-send").count(), 0);
-    assert.deepEqual(await answers(p), []);
-    await send(p).waitFor();
-    assert.equal(await p.locator(".q-noted").count(), 0);
+    // (gone, and there again)
+    await p.waitForFunction(() => { const gone = window.frames.findIndex((f) => !f.command); return gone >= 0 && window.frames.slice(gone).some((f) => f.command && f.send === 1); });
+    const seen = await p.evaluate(() => window.frames);
+    const bare = seen.filter((f) => !f.command);
+    assert.ok(bare.length > 0, "the moment without its command was seen");
+    assert.deepEqual(bare.filter((f) => f.card !== 1 || f.send !== 0 || f.open !== 0 || !f.no), [], `of ${bare.length} frames without its command`);
+    assert.deepEqual(seen.filter((f) => f.noted > 0 || f.answers > 0), []);
     assert.equal(await p.evaluate(() => document.activeElement?.matches(".q-option input:checked")), true, "the keyboard is where it was");
   },
 });
