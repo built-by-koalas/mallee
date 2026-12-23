@@ -1462,7 +1462,28 @@ mod tests {
                 draw(&working("WORDS"), "❯ WORDS");
                 sent.join().unwrap()
             });
+            let began = tagged(&there.id, "acted");
+            // again at its limit, and a turn begins in its own window while the next words are typed: no Enter into that
+            let file = crate::readers::homes("claude").remove(0).1.join("projects/-shop/gate.jsonl");
+            let refused = std::fs::read_to_string(&file).unwrap();
+            untag(&there.id, "acted");
+            tag(&there.id, "state", "busy");
+            draw(&working(""), "Coalescing");
+            let before = typed("gate").len();
+            let into = std::thread::scope(|s| {
+                let sent = s.spawn(|| sends(false));
+                for _ in 0..500 {
+                    if typed("gate").len() > before { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let asks = serde_json::json!({"timestamp": crate::types::rfc3339(crate::session::now()), "type": "user", "message": {"role": "user", "content": "Go on"}});
+                std::fs::write(&file, format!("{refused}{asks}\n")).unwrap();
+                draw(&working("WORDS"), "❯ WORDS");
+                sent.join().unwrap()
+            });
             let _ = tmux::run(&["kill-server"]);
+            assert!(began.ends_with(" began"), "{began}");
+            assert!(into.is_err(), "{into:?}");
             assert!(dead, "the stand-in's screen says that it works");
             assert!(draft.is_err() && question.is_err() && waits.is_err(), "{draft:?} {question:?} {waits:?}");
             assert_eq!(nothing, "");

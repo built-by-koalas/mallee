@@ -2099,6 +2099,8 @@ impl Session {
                 "claude" => claude_interrupted(screen),
                 _ => false,
             };
+            // (asked again at each look: a turn begun in its own window meanwhile is in its file)
+            let limited = limited && crate::acts::last_refused(&listed);
             let refused = hook == "asks" && stopped_short(&self.agent, screen) && asks::permission(&target.pane) == permission;
             (hook != "asks" || refused) && (steer || limited || hook != "busy" || interrupted)
                 // the call it stopped at still stands above, as if it did that

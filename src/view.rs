@@ -5247,7 +5247,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
                     q
                 }
                 "done" => vec![Line::styled(cut(&format!("done · {}", t.said.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()), inner), Style::new().fg(Color::Green))],
-                "ended" => vec![Line::styled(cut(t.limit().unwrap_or("ended"), inner), Style::new().fg(Color::Red))],
+                "ended" => vec![Line::styled(cut(t.limit().unwrap_or("ended"), inner), if t.limit() == Some(mallee::acts::OVER) { grey() } else { Style::new().fg(Color::Red) })],
                 _ => vec![Line::styled("at rest", dim())],
             };
             for child in &t.children {

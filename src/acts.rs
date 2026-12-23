@@ -151,11 +151,16 @@ fn refused_at(pane: &str, agent: &str, conversation: &str) -> Option<i64> {
     sent.is_none_or(|sent| at >= sent).then_some(at)
 }
 
+/// Whether the last thing in its own file is that it was refused at its limit, whatever was sent since.
+pub(crate) fn last_refused(p: &mux::Pane) -> bool {
+    // (another machine's files aren't here)
+    p.machine.is_empty() && usage::turn_refused(&p.agent, p.conversation()).is_some()
+}
+
 /// For what an agent sends to another (`mallee sub ask`): not to one at its limit, for as long as that is the last thing in its
 /// own file, whatever was sent since. A person's own words go to it all the same: they may have bought more.
 pub(crate) fn may_ask(p: &mux::Pane) -> Result<(), String> {
-    // (another machine's files aren't here)
-    if !p.machine.is_empty() || usage::turn_refused(&p.agent, p.conversation()).is_none() { return Ok(()); }
+    if !last_refused(p) { return Ok(()); }
     match usage::refused(&p.agent, p.conversation(), 5) {
         Some(usage::Refused::Over) => Ok(()),
         r => Err(format!("{}'s {}. Nothing was sent.", p.actor(), said(r.as_ref()))),
@@ -237,7 +242,10 @@ pub(crate) fn draws_work(p: &mux::Pane) -> bool {
 /// Words in the agent's box can be a message that was sent this moment, not drawn away yet.
 pub(crate) fn just_sent(pane: &str) -> bool { last(pane).is_some_and(|m| m.act != Act::Stopped && m.within(FRESH, now())) }
 
-pub(crate) fn said_to(p: &mux::Pane) -> Act { if works(p) { Act::Steered } else { Act::Began } }
+/// (refused at its limit it begins one, whatever its screen still draws)
+pub(crate) fn said_to(p: &mux::Pane) -> Act {
+    if refused_at(&p.id, &p.agent, p.conversation()).is_none() && works(p) { Act::Steered } else { Act::Began }
+}
 
 fn rests(p: &mux::Pane, own: bool) -> Result<(), String> {
     if sub::state(p) == sub::State::Waiting || works(p) { return Err(BUSY.into()); }
