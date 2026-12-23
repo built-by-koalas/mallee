@@ -977,6 +977,10 @@ def plan_part(home, repo, phone):
     mux(home, "kill-pane", "-t", pane)
     phone.state(lambda r: r.get("thread") == thread and r["target"] is None)
     phone.home(lambda h: not next(t for t in h["threads"] if t["thread"] == thread)["live"])
+    # changed since it was seen: not started, at rest either
+    seen = here()["version"]
+    file.write_text(now["markdown"] + "\n## 4. Look again\n")
+    assert phone.ask("plan-start", thread=thread, version=seen)["code"] == "changed"
     assert phone.ask("plan-start", thread=thread, version=here()["version"]).get("result") is True, phone.events[-1]
     said = lambda: kept.with_suffix(".input").read_text().splitlines()
     wait_for(lambda: "Start the plan" in said(), "Start did not arrive")
@@ -988,6 +992,22 @@ def plan_part(home, repo, phone):
     # at claude's own approval Start is the option that lets no edit through by itself, pressed once
     pane, thread, kept = planner("plan with its box")
     phone.state(lambda r: r.get("thread") == thread and r.get("asks"))
+    # its file written to since claude asked: seen, and no yes from here
+    file = home / ".claude/plans" / (kept.name + ".md")
+    asked = file.read_text()
+    file.write_text(asked + "\n## 3. Close it\n")
+    no = phone.ask("plan-start", thread=thread, version=here()["version"])
+    assert "another version" in no.get("error", ""), no
+    # a link in its place is no plan file: what is shown are the words claude asks about
+    aside = file.with_suffix(".aside")
+    file.rename(aside)
+    file.symlink_to(aside)
+    assert here()["markdown"].strip() == asked.strip(), here()
+    file.unlink()
+    aside.unlink()
+    file.write_text(asked)
+    time.sleep(.5)
+    assert not kept.with_suffix(".keys").exists() or kept.with_suffix(".keys").read_bytes() == b"", "nothing was pressed"
     version = here()["version"]
     assert phone.ask("plan-start", thread=thread, version=version).get("result") is True, phone.events[-1]
     assert "error" in phone.ask("plan-start", thread=thread, version=version)

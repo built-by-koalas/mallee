@@ -23,6 +23,8 @@ pub struct Plan {
     /// a file's: when it changed (ns); a turn's: which
     pub version: u64,
     pub started: bool,
+    /// the words claude's open call asks a yes for, beside the file they were in
+    pub asked: Option<String>,
     /// the conversation's transcript, read again before a reply is sent
     pub log: PathBuf,
 }
@@ -46,15 +48,31 @@ impl Plan {
 
     /// Its markdown now.
     pub fn text(&self) -> String {
+        self.read().unwrap_or_else(|| format!("{} is gone", self.file()))
+    }
+
+    fn read(&self) -> Option<String> {
         let text = match &self.from {
-            From::Turn(text) => return text.clone(),
-            From::File(f) => read(f).unwrap_or_else(|| format!("{} is gone", f.display())),
+            From::Turn(text) => return Some(text.clone()),
+            From::File(f) => read(f)?,
         };
         // the fields grok keeps over its plan are not the plan
-        match text.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n")) {
+        Some(match text.strip_prefix("---\n").and_then(|t| t.split_once("\n---\n")) {
             Some((_, body)) if self.agent == "grok" => body.trim_start().to_string(),
             _ => text,
-        }
+        })
+    }
+
+    /// Whether a Start approves what the person was `shown`, and nothing else: the file could be read, says the same still, and is
+    /// what claude asks about. A comment needs none of it.
+    pub fn may_start(&self, shown: &str) -> Result<(), String> {
+        let unseen = || format!("This plan can't be approved from here: {} may be asking about another version. Answer it in the terminal.", self.agent);
+        let now = self.read().ok_or_else(unseen)?;
+        if now != shown { return Err(CHANGED.into()); }
+        // (line by line: line breaks of another kind, or spaces before them, are no other plan)
+        let same = |a: &str| a.trim().lines().map(str::trim_end).eq(now.trim().lines().map(str::trim_end));
+        if self.asked.as_ref().is_some_and(|a| !same(a)) { return Err(unseen()); }
+        Ok(())
     }
 
     /// `reply` about it as words, for an agent not at its own approval.
@@ -206,13 +224,14 @@ where
     let dirs = std::cell::OnceCell::new();
     let own = |f: &str| owned(f, dirs.get_or_init(|| folders(agent, transcript)));
     let asked_in = asked_dir(agent);
-    let (n, from) = turns.clone().rev().find_map(|t| {
+    let (n, from, asked) = turns.clone().rev().find_map(|t| {
         let given = t.plan.as_deref();
         let file = named(agent, t)
             .or_else(|| (given.is_some() || writes(t) && Path::new(&t.file).starts_with(&asked_in)).then_some(t.file.as_str()))
             .filter(|f| !f.is_empty());
         let from = file.and_then(&own).map(From::File).or_else(|| given.map(|p| From::Turn(p.to_string())))?;
-        Some((t.n, from))
+        let open = t.name == "ExitPlanMode" && matches!(t.status.as_str(), "" | "running") && matches!(from, From::File(_));
+        Some((t.n, from, given.filter(|_| open).map(String::from)))
     })?;
     // an edit of the same file since: a later change of it than the turn that gave it
     let file = match &from { From::File(f) => f.to_str(), From::Turn(_) => None };
@@ -224,7 +243,7 @@ where
             || t.n > last && t.kind == "asked" && approved(agent, &t.text)
                 && (file.is_none() || said_after(agent, &t.at, version))
     });
-    Some(Plan { agent: agent.into(), from, version, started, log: transcript.into() })
+    Some(Plan { agent: agent.into(), from, version, started, asked, log: transcript.into() })
 }
 
 /// The plan waiting for the person: none once it is started.

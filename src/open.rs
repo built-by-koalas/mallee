@@ -189,14 +189,14 @@ pub(crate) fn held(dir: &Path, conversation: &str) -> Result<std::fs::File, Stri
 
 /// The version of the plan its agent's own approval is about. None: not known, or not in the transcript yet.
 fn plan_asked(s: &Session) -> Option<String> {
-    let (plan, _, version) = s.phone_plan()?;
+    let (plan, text, version) = s.phone_plan()?;
     // claude's call for the approval is open as long as it asks: one that has ended was of the plan before
     let since = s.live.values().rev().find(|t| t.kind == "asked").map(|t| t.n);
     // the others can ask before their plan is in the transcript: one from before the person's last words is not it
     let log = s.conv.as_ref().map_or(Path::new(""), |c| c.file.as_path());
     crate::plan::find(&s.agent, log, s.live.values().map(Box::as_ref).filter(|t| since.is_none_or(|n| t.n > n)))?;
     let ended = s.agent == "claude" && s.live.values().rev().find(|t| t.name == "ExitPlanMode").is_some_and(|t| !t.status.is_empty());
-    (!plan.started && !ended).then_some(version)
+    (!plan.started && !ended && plan.may_start(&text).is_ok()).then_some(version)
 }
 
 /// Whether the transcript says that what is asked approves no plan, however its box words it: no plan was given for approval
@@ -699,7 +699,8 @@ impl Home {
         let (plan, text, version) = s.phone_plan().ok_or(Refusal::PlanChanged)?;
         if p["version"].as_str() != Some(&version) { return Err(Refusal::PlanChanged); }
         if plan.started { return Err("This plan is started already. Nothing was sent.".into()); }
-        let reply = if method == "plan-start" { Reply::Start } else {
+        let refused = |e: String| if e == CHANGED { Refusal::PlanChanged } else { e.into() };
+        let reply = if method == "plan-start" { plan.may_start(&text).map_err(refused)?; Reply::Start } else {
             let line = p["line"].as_str().filter(|l| !l.trim().is_empty() && text.lines().any(|t| t == *l)).ok_or("Choose a line of the plan.")?;
             Reply::Comment { line: quote_line(line), words: crate::start::words(p)? }
         };
@@ -707,7 +708,7 @@ impl Home {
             if !plan.current() { return Err(Refusal::PlanChanged); }
             self.resume(s, plan.words(&reply), Some((plan, reply)), None)?;
         } else {
-            s.phone_reply_plan(&plan, &reply).map_err(|e| if e == CHANGED { Refusal::PlanChanged } else { e.into() })?;
+            s.phone_reply_plan(&plan, &reply).map_err(refused)?;
         }
         Ok(json!(true))
     }
