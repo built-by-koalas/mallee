@@ -550,7 +550,7 @@ impl Home {
     }
 
     /// The mode the browser chose for the open thread's agent. Done beside, and answered then: it can take seconds.
-    fn change_mode(&self, s: &Session, p: &Value, id: &Value) -> Result<(), Refusal> {
+    fn change_mode(&mut self, s: &Session, p: &Value, id: &Value) -> Result<(), Refusal> {
         let to = self.may_mode(s, p)?;
         let (target, from, tx, id) = (s.target(), p["from"].as_str().unwrap_or("").to_owned(), s.tx.clone(), id.clone());
         self.phone.work.go(move || {
