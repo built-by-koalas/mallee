@@ -203,13 +203,14 @@ const WORKSPACE: Defaults = &[
     ("agent-commands", "Agent commands", &[Char('/')]),
     ("turn-stats", "Turn stats", &[Char('y')]),
     ("usage", "Usage", &[Char('%')]),
+    ("stop-all", "Stop all agents", &[Char('!')]),
     ("commands", "Commands", &[Char(':')]),
     ("layout", SETTINGS, &[Char(',')]),
     ("shortcuts", "Keyboard shortcuts", &[Char('?')]),
 ];
 
 /// Actions that came after files that may already bind their keys: each yields.
-const LATER: &[&str] = &["right-sidebar", "popups", "mode", "inbox", "agents", "shell", "agent-commands", "turn-stats", "usage", "commands", "browser"];
+const LATER: &[&str] = &["right-sidebar", "popups", "mode", "inbox", "agents", "shell", "agent-commands", "turn-stats", "usage", "commands", "browser", "stop-all"];
 
 const SIDEBAR: Defaults = &[
     ("up", "Move up", &[Up, Char('k')]),

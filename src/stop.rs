@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Act { Turn, Agent, Thread }
+pub enum Act { Turn, Agent, Thread, All }
 
 /// Whom it stops is settled as it opens: another thread coming forward changes nothing in it.
 pub(super) struct Menu {
@@ -46,6 +46,7 @@ impl Menu {
             (Act::Agent, 1) => format!("Stop {} and its sub", self.name),
             (Act::Agent, n) => format!("Stop {} and its {n} subs", self.name),
             (Act::Thread, _) => format!("End the thread: it goes to the archive{}", stays(self.waiting)),
+            (Act::All, _) => "All agents…".into(),
         }
     }
 
@@ -83,6 +84,7 @@ impl App {
         if self.session.working() { acts.insert(0, Act::Turn); }
         // a sub's thread is its parent's to come back to, koala's own is mallee's: stopped, not ended
         if self.is_koala() || !pane.parent.is_empty() { acts.pop(); }
+        acts.push(Act::All);
         let subs = sub::under(&panes, &pane.id).into_iter().cloned().collect();
         self.stop = Some(Menu { name: self.agent_name().to_owned(), subs, changed: false, refused: None, waiting: self.session.queue.len(), pane, acts, pick: 0 });
     }
@@ -97,6 +99,10 @@ impl App {
     }
 
     pub(super) fn stop_act(&mut self, act: Act) {
+        if act == Act::All {
+            self.stop = None;
+            return self.open_halt();
+        }
         let Some(mut menu) = self.stop.take() else { return };
         self.session.dirty = true;
         match self.stopped(act, &menu) {
@@ -198,7 +204,7 @@ pub(super) fn draw(app: &App, frame: &mut Frame, menu: &Menu) {
     }
     for (i, act) in menu.acts.iter().enumerate() {
         let on = i == menu.pick;
-        let key = match act { Act::Turn => app.keys.shown("esc"), Act::Agent => app.keys.shown("ctrl-x"), Act::Thread => String::new() };
+        let key = match act { Act::Turn => app.keys.shown("esc"), Act::Agent => app.keys.shown("ctrl-x"), Act::Thread | Act::All => String::new() };
         let label = format!("{} {}", if on { "❯" } else { " " }, menu.label(*act));
         let pad = (w as usize).saturating_sub(Span::raw(&label).width() + Span::raw(&key).width());
         let line = Line::from(vec![Span::styled(label, if on { Style::new().bold() } else { Style::new() }), Span::raw(" ".repeat(pad)), Span::styled(key, if on { Style::new().fg(view::accent()) } else { view::grey() })]);

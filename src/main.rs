@@ -28,6 +28,7 @@ mod review;
 mod right;
 mod sidebar;
 mod stop;
+mod stop_all;
 mod subs;
 mod tabs;
 mod terminals;
@@ -134,6 +135,9 @@ pub enum Hit {
     /// the stop menu, and what is chosen in it
     Stop,
     StopAct(stop::Act),
+    HaltAct(stop_all::Act),
+    /// the line at the sidebar's foot
+    HaltOpen,
     Latest,
     Question(usize),
     /// a place on the page shown, by its own number
@@ -267,6 +271,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Right sidebar · Files, Changes, Review, Notes", "ctrl-z i"),
     ("Agents, board, memory", "ctrl-s"),
     ("Stop the turn, the agent or the thread", "ctrl-x"),
+    ("Stop all agents", "ctrl-z !"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
     (SPLIT_TERMINAL, ""),
@@ -957,6 +962,7 @@ struct App {
     /// the recap opened under the title line
     pub recap_open: bool,
     stop: Option<stop::Menu>,
+    halting: Option<stop_all::Menu>,
     /// the composer's first row and the one after its last, as drawn: the stop menu keeps off them
     composer_at: std::cell::Cell<(u16, u16)>,
     help: Option<Help>,
@@ -1288,6 +1294,7 @@ impl App {
             sub_answer: Default::default(),
             card_rows: Default::default(),
             stop: None,
+            halting: None,
             composer_at: Default::default(),
             sub_changed: Default::default(),
             sub_card: None,
@@ -2821,7 +2828,7 @@ impl App {
     /// Whether something else than the thread has the keys.
     fn behind(&self) -> bool {
         self.dash || self.left_at.is_some() || self.page.is_some() || self.overlay != Overlay::None
-            || self.stop.is_some() || self.jobs.is_some() || self.tabs_listed()
+            || self.stop.is_some() || self.halting.is_some() || self.jobs.is_some() || self.tabs_listed()
     }
 
     /// Its thread is in front again: a key for what was there till now is no answer to what it asks.
@@ -5376,6 +5383,7 @@ impl App {
             '/' => self.native_menu("/".into()),
             'y' => self.tool(Hit::TurnStats),
             '%' => { self.open_page(&pages::Kind::Usage); }
+            '!' => self.open_halt(),
             ':' => self.open_palette(),
             's' => self.open_stack(),
             'v' => self.tool(Hit::Control('r')),
@@ -6439,6 +6447,7 @@ impl App {
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
                 "Stop the turn, the agent or the thread" => self.open_stop(),
+                "Stop all agents" => self.open_halt(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
                 SPLIT_TERMINAL => self.tool(Hit::Terminal),
@@ -6828,6 +6837,7 @@ impl App {
         match action {
             Hit::Leader('i') => self.click_right(),
             Hit::Leader(c) => self.leader_key(c),
+            Hit::HaltOpen => self.open_halt(),
             Hit::Control(c) => {
                 self.left_at = None;
                 self.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
@@ -6993,6 +7003,15 @@ impl App {
             }
             return;
         }
+        if self.halting.is_some() {
+            if let MouseEventKind::Down(button) = m.kind {
+                match hit {
+                    Some(Hit::HaltAct(act)) if button == MouseButton::Left => self.halt_act(act),
+                    _ => self.halting = None,
+                }
+            }
+            return;
+        }
         if self.stop.is_some() {
             if let MouseEventKind::Down(button) = m.kind {
                 match hit {
@@ -7087,7 +7106,7 @@ impl App {
         }
         // a click that is not one of these is the thread's (the head stays drawn over a page): the page goes first
         let beside = match hit {
-            None | Some(Hit::Page(_) | Hit::Left(_) | Hit::SideMenu(..) | Hit::SideAll(_) | Hit::SideKey(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::ShowKeys | Hit::Leader(_)) => true,
+            None | Some(Hit::Page(_) | Hit::Left(_) | Hit::SideMenu(..) | Hit::SideAll(_) | Hit::SideKey(_) | Hit::ToggleLeft | Hit::Palette | Hit::Popups | Hit::ShowKeys | Hit::Leader(_) | Hit::HaltOpen) => true,
             Some(Hit::Choice(_) | Hit::Timeline(_) | Hit::Archive | Hit::Back | Hit::Search | Hit::Draft(..) | Hit::Document(_) | Hit::CloseDocument(_)) => self.overlay != Overlay::None,
             _ => false,
         };
@@ -7427,6 +7446,7 @@ impl App {
             return;
         }
         if self.tabs_listed() { return self.tab_list_key(key); }
+        if self.halting.is_some() { return self.halt_key(key); }
         if self.stop.is_some() { return self.stop_key(key); }
         if std::mem::take(&mut self.prefix) {
             if !self.keys.starts_panes(key) {

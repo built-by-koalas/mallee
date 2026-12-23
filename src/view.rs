@@ -375,7 +375,7 @@ fn selected_count(q: &crate::Question, a: &crate::types::Asks, own: Option<Strin
 /// Whether something is drawn over the thread (or the Inbox) at this width, all of it or a part: each thing that is, is
 /// named here. What lies under it was not shown. (An overlay takes the question's place, a docked sidebar pushes it aside.)
 pub(super) fn covered(app: &App, width: u16) -> bool {
-    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some() || app.address.is_some()
+    app.prefix || app.leader || app.jobs.is_some() || app.help.is_some() || app.layout_edit.is_some() || app.stop.is_some() || app.halting.is_some() || app.address.is_some()
         || app.tabs_listed() || crate::right::over(app) || left_over(app, width) || left_open(app, width) && (app.sidebar.menu.is_some() || app.sidebar.pick.is_some())
 }
 
@@ -2665,6 +2665,8 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
             " What should koala work on?".to_string()
         } else if app.session.home() && !app.session.disconnected() {
             format!("What should {} work on?", app.session.agent)
+        } else if mallee::halt::over(&app.sidebar_root()).is_some() {
+            format!("Write to {}. Only {} goes on.", app.agent_name(), app.agent_name())
         } else if app.session.working() {
             format!("{} · {}", app.keys.hint("enter", "steers"), app.keys.hint("alt-enter", "queues"))
         } else {
@@ -5780,6 +5782,7 @@ pub(super) fn screen(app: &mut App, frame: &mut Frame) {
     }
     screen_of(app, frame);
     if let Some(menu) = &app.stop { crate::stop::draw(app, frame, menu); }
+    if let Some(menu) = &app.halting { crate::stop_all::draw(app, frame, menu); }
     app.tab_list(frame);
     if over || left_open(app, frame.area().width) {
         crate::sidebar::draw(app, frame);
