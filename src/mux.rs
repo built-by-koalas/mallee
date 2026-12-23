@@ -2844,8 +2844,8 @@ while True:
             (kept_by.model, kept_by.effort) = ("two".into(), "high".into());
             kept_by.queue.push("later".to_string().into());
             kept_by.watch(false);
-            // (mallee wrote on it which conversation it has when it was opened or first seen)
-            tag(&left, "conv", "ses_1");
+            // (it says its conversation itself; no window ever wrote that on it)
+            tag(&left, "session", "ses_1");
             keep(&left, "c1", [&left, &half]).unwrap();
             let mut ended = false;
             for _ in 0..100 {
@@ -2879,7 +2879,10 @@ while True:
             tag(&half, "state", "busy");
             let looked = keep(&left, "c5", [&left, &half]).is_err() && alive(&half);
             tag(&half, "state", "done");
+            // (a /new in its own window meanwhile: it isn't followed as the one with the switch's conversation)
+            tag(&left, "session", "ses_2");
             keep(&left, "c5", [&left, &half]).unwrap();
+            let another = tagged(&left, "conv");
             let back = (looked, alive(&left), alive(&half), tagged(&left, "parent") == lead, tagged(&own, "parent") == left, tagged(&own, "from") == format!("s{left_id}"), crate::board::read(&board)[0].by == format!("s{left_id}"));
             // one that never came up can't be the one kept, and has no words to lose; a page of its own can stand over some
             let blank = |n: u32| { let (left, half) = cut(n); tmux::run(&["respawn-pane", "-k", "-t", &half, "printf page; exec sleep 60"]).unwrap(); std::thread::sleep(std::time::Duration::from_millis(300)); (left, half) };
@@ -2929,6 +2932,7 @@ while True:
             same!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
             same!((listed, up), (2, Ok(())));
             same!(back, (true, true, false, true, true, true, true));
+            same!(another, "");
             same!(blank, (true, true, true, false));
             same!(kept_new, (false, true, Some(At::Done), [true; 3], true));
             same!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
@@ -2964,6 +2968,31 @@ while True:
             let state = crate::serve::state(&tab);
             let _ = tmux::run(&["kill-server"]);
             assert_eq!((&state["model"], &state["effort"]), (&serde_json::json!("two"), &serde_json::json!("high")));
+        });
+    }
+
+    /// A helper started again on its conversation doesn't report once more what the one before it had reported.
+    #[test]
+    fn a_helper_started_again_reports_nothing_twice() {
+        apart("a_helper_started_again_reports_nothing_twice", || {
+            let here = std::env::var("HOME").unwrap();
+            let screen = "Done.\n  ┃\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀";
+            let [lead, old, new] = ["lead", "old", "new"].map(|n| shown(n, "opencode", screen));
+            for (k, v) in [("parent", lead.as_str()), ("name", "tests"), ("session", "x1"), ("sent", "100"), ("reported", "100:replied:t7")] { tag(&old, k, v); }
+            for (k, v) in [("parent", SWITCHING), ("name", "tests")] { tag(&new, k, v); }
+            // while a switch that was cut off stands, the new one's last words are the old one's; the label alone says nothing
+            use crate::switching::{self, At, Switch};
+            tag(&new, switching::MADE_FOR, "s1");
+            let label = switching::made_for(&new).unwrap().is_none();
+            switching::write(&old, Some(&Switch { id: "s1".into(), pid: pid(&old).unwrap(), conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: At::Going, why: None, put_away: false, browser: false, agent: String::new() })).unwrap();
+            let stands = switching::made_for(&new).unwrap().is_some();
+            switching::write(&old, None).unwrap();
+            untag(&new, switching::MADE_FOR);
+            let done = crate::sub::replace(&here, &old, &new, "two", Some("x1"), 0);
+            let has = ["parent", "sent", "reported"].map(|k| tagged(&new, k));
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((label, stands), (true, true));
+            assert_eq!((done, has), (Ok(()), [lead, "100".into(), "100:replied:t7".into()]));
         });
     }
 

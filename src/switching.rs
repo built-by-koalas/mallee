@@ -269,7 +269,7 @@ fn started_for(id: &str) -> Result<Option<String>, String> {
 }
 
 /// The living agent that this one was started to replace, with its switch.
-fn made_for(pane: &str) -> Result<Option<(String, Switch)>, String> {
+pub(crate) fn made_for(pane: &str) -> Result<Option<(String, Switch)>, String> {
     let id = mux::try_tagged(pane, MADE_FOR)?;
     if id.is_empty() { return Ok(None); }
     for (old, _) in mux::by_label(LABEL)? {
@@ -358,6 +358,9 @@ pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> 
         // (whoever has the other one in hand goes along to this one, as after any switch: `follows`)
         // (on the same conversation, also where this one once had another's handed to it)
         mux::untag(&old, "handed");
+        // (one that only pages had open may have no label of it, and nobody would follow. Only where it says so itself now: a /new
+        // in its own window meanwhile makes it another)
+        if mux::pid(&old).is_some_and(|pid| !s.conv.is_empty() && crate::koala::identity(&old, &mux::tagged(&old, "agent"), pid) == s.conv) { mux::tag(&old, "conv", &s.conv); }
         if let Some(pid) = mux::pid(&new) { mux::tag(&old, "replaced", &format!("{new} {pid} {}", s.conv)); }
         mux::close(&new);
     }
