@@ -3019,6 +3019,8 @@ impl Session {
     /// Busy by its pane, refused at its limit by its file: said on the pane, as claude's hook does, for codex's says nothing
     /// and its screen can be in other words. Only where it is read so twice and nothing was sent since: a turn just begun is
     /// busy a moment before its file has it.
+    // ponytail: a refusal within the second it was sent in counts; one quicker than mallee's mark after its Enter, over the turn
+    // of a second, doesn't, and is left to the screen
     fn refused_yet(&mut self) {
         let Some((at, twice)) = self.refused else { return };
         if self.hook == "busy" && twice && (self.home() || crate::acts::last_at(&self.pane()).is_none_or(|sent| at >= sent)) {

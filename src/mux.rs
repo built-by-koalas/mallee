@@ -1304,7 +1304,27 @@ mod tests {
             let p = lead("own");
             let report = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_report);
             let (own, waits) = (typed("own"), crate::acts::why_held(&p.id));
+            // words with no more than a weekday: its file says that it is over
+            let (_, home) = crate::readers::homes("claude").remove(0);
+            assert!(home.starts_with(std::env::var("MALLEE_NO").unwrap()), "not a person's own: {}", home.display());
+            std::fs::create_dir_all(home.join("projects/-shop")).unwrap();
+            std::fs::write(home.join("projects/-shop/late.jsonl"), format!("{}\n", serde_json::json!({"timestamp": crate::types::rfc3339(now - 200), "type": "assistant",
+                "isApiErrorMessage": true, "apiError": "usage_limit_reached", "message": {"model": "<synthetic>", "content": []},
+                "apiErrorParams": {"rate_limit_info": {"rateLimitType": "seven_day", "resetsAt": now - 90}}}))).unwrap();
+            let p = resting("late", "");
+            let (rule, tty) = ("─".repeat(40), tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap());
+            std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H⏺ You've hit your limit · resets Mon 3pm\r\n{rule}\r\n❯ \r\n{rule}\r\n  ⏸ manual mode on\r\n")).unwrap();
+            for _ in 0..100 {
+                if capture(&p.id).contains("resets Mon") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            for (k, v) in [("state", "failed"), ("conv", "late")] { tag(&p.id, k, v); }
+            let held = crate::acts::why_held(&p.id);
+            draws_words(&p, "late", 3);
+            let late = say_if(&p.id, "claude", None, "WORDS", crate::acts::may_report);
             let _ = tmux::run(&["kill-server"]);
+            assert!(held.is_some_and(|w| w.contains("resets Mon 3pm")));
+            assert!(late.is_ok(), "{late:?}");
             assert!(report.as_ref().is_err_and(|e| e.contains("At its limit. It goes on ")), "{report:?}");
             assert_eq!(own, "");
             assert!(waits.is_some_and(|w| w.contains("At its limit: ")));

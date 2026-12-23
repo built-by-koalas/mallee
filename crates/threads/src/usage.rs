@@ -19,6 +19,9 @@ const SAME: i64 = 60;
 /// Counts of threads side by side come in out of order (98, 99, 98): the highest of this long before the newest.
 const SIDE_BY_SIDE: i64 = 600;
 
+/// A window told below this much, in percent, is not the one a refusal just after ran into.
+const NEARLY: f64 = 80.0;
+
 /// One window of an agent's plan.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Limit {
@@ -264,11 +267,12 @@ fn codex_entry(e: &Value, at: i64, seen: &mut Seen) {
     }
 }
 
-/// The window that was reached by a refusal at `at`: the fullest of those told last before it.
+/// The window that was reached by a refusal at `at`: the fullest of those told last before it. One far from full wasn't:
+/// then it isn't known which.
 fn fullest(windows: &[(i64, Window)], at: i64) -> Window {
     let before = || windows.iter().filter(|(told, w)| *told <= at && w.resets_at.is_none_or(|end| end > at));
     let last = before().map(|w| w.0).max().unwrap_or(0);
-    before().filter(|w| w.0 >= last - SIDE_BY_SIDE).max_by(|a, b| a.1.used.unwrap_or(0.0).total_cmp(&b.1.used.unwrap_or(0.0)))
+    before().filter(|w| w.0 >= last - SIDE_BY_SIDE && w.1.used.is_some_and(|used| used >= NEARLY)).max_by(|a, b| a.1.used.unwrap_or(0.0).total_cmp(&b.1.used.unwrap_or(0.0)))
         .map_or(Window { minutes: 0, used: None, resets_at: None }, |w| w.1.clone())
 }
 
@@ -285,8 +289,9 @@ fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
     }
     let replied = all.replied.iter().map(|r| r.1).max().unwrap_or(0);
     let refused = all.refused.into_iter().max_by_key(|r| r.at).map(|mut r| {
-        // a thread that is new at the limit is refused before it is told of any window: others were
-        if r.window.minutes == 0 { r.window = fullest(&all.windows, r.at); }
+        // by what every thread was told: a new one is refused before it is told of any window, one left alone for a day
+        // knows only what was so then
+        r.window = fullest(&all.windows, r.at);
         r
     }).filter(|r| !r.over(now) && replied <= r.at);
     let mut minutes: Vec<i64> = all.windows.iter().map(|w| w.1.minutes).collect();
@@ -449,6 +454,15 @@ mod tests {
         assert_eq!(reached(&[&file, &new], NOW), Some(RESET));
         assert_eq!(said("codex", &[&file, &new], RESET), vec![], "and at that time it is over");
         assert_eq!(reached(&[&file, &new, &answer(NOW - 50, NOW - 40)], NOW), None);
+        // left alone since its 5 hours were 30 % full, refused when others had used them up: not its week's 40 %
+        let both = |at: i64, short: f64, ends: i64| json!({"timestamp": t(at), "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": "codex",
+            "primary": {"used_percent": short, "window_minutes": 300, "resets_at": ends}, "secondary": {"used_percent": 40.0, "window_minutes": 10080, "resets_at": RESET}}}});
+        let alone = [both(NOW - 86_000, 30.0, NOW - 70_000), refused(NOW - 100)[1].clone()];
+        let l = pick(said("codex", &[&alone, &[both(NOW - 200, 100.0, NOW + 7000)]], NOW), "", "").unwrap();
+        assert_eq!((l.name.as_str(), l.resets_at), ("5 hours", Some(NOW + 7000)));
+        let l = said("codex", &[&alone], NOW);
+        assert!(l.iter().any(|l| l.reached), "it is said");
+        assert_eq!(pick(l, "", ""), None);
         // no window told anywhere: it is said, refuses nothing, and is not for good
         let [_, no] = refused(NOW - 500);
         let l = said("codex", &[std::slice::from_ref(&no)], NOW);
