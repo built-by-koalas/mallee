@@ -4,7 +4,7 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::readers::{clock, offset, usage};
-use usage::{Agent, Answer, By, Cost, Limit, NotCounted, Used};
+use usage::{Agent, Answer, By, Cost, Limit, NotCounted, PlanTimes, Used};
 
 /// The order agents appear in the limits list, matching the approved design.
 pub(crate) const LIMIT_ORDER: &[&str] = &["claude", "codex", "agy", "grok", "opencode", "pi"];
@@ -70,7 +70,7 @@ pub fn run(raw: &[String]) -> Result<(), String> {
     if args.ask {
         usage::ask_all();
     }
-    let ans = usage::answer(args.days, &args.by).map_err(|e| format!("mallee usage: {e}"))?;
+    let ans = usage::answer(args.days, &args.by, &mallee::models::own_prices()).map_err(|e| format!("mallee usage: {e}"))?;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     if args.json {
         let written = serde_json::to_writer_pretty(&mut out, &ans).map_err(|e| format!("mallee usage: {e}"))
@@ -206,6 +206,12 @@ pub(crate) fn own_cost_line(costs: &[Cost]) -> Option<String> {
     Some(format!("Cost the agents give themselves: {}", parts.join(", ")))
 }
 
+/// "claude about 1.5x its plan, codex about 2.6x"
+pub(crate) fn plan_line(times: &[PlanTimes]) -> Option<String> {
+    let all: Vec<String> = times.iter().enumerate().map(|(i, p)| format!("{} {}x{}", p.agent, p.times, if i == 0 { " its plan" } else { "" })).collect();
+    (!all.is_empty()).then(|| all.join(", "))
+}
+
 pub(crate) fn not_counted_lines(items: &[NotCounted]) -> Vec<String> {
     items.iter().map(|n| format!("Not counted: {}, {}.", n.machine, n.why)).collect()
 }
@@ -325,6 +331,15 @@ fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl 
         out.push_str(&format!("{}\n", paint(&plain(without), "33", color)));
     }
     out.push_str(&format!("{}\n", rates_note(ans.prices_of.as_deref(), true)));
+    if let Some(plans) = plan_line(&ans.plan_times) {
+        out.push_str(&format!("{plans}.\n"));
+    }
+    if let Some(own) = &ans.own_prices {
+        out.push_str(&format!("{}\n", plain(own)));
+    }
+    if let Some(wrong) = &ans.own_wrong {
+        out.push_str(&format!("{}\n", paint(&plain(wrong), "33", color)));
+    }
     if let Some(own) = own_cost_line(&ans.own_cost) {
         out.push_str(&format!("{own}\n"));
     }
@@ -404,6 +419,9 @@ mod tests {
             no_model: 2,
             without: Some("Without glm-6, requests that name no model: no price known.".into()),
             prices_of: Some("2026-12-23".into()),
+            own_prices: Some("With your own price for glm-6.".into()),
+            own_wrong: None,
+            plan_times: vec![PlanTimes { agent: "claude".into(), times: "about 1.5".into() }, PlanTimes { agent: "codex".into(), times: "about 2.6".into() }],
             own_cost: vec![Cost { usd: 6.62, from: "opencode".into(), replies: 4 }],
             used: vec![
                 Used { model: Some("claude-opus-5-6".into()), input: 5_900_000, cache_read: 68_000_000, output: 1_400_000, at_api_rates: Some(150.48), ..Default::default() },
@@ -423,6 +441,7 @@ mod tests {
         assert!(table.contains("no price known"));
         assert!(table.contains("Without glm-6, requests that name no model: no price known."));
         assert!(table.contains("At API rates: the makers' public prices of 23 Dec, not a bill."));
+        assert!(table.contains("\nclaude about 1.5x its plan, codex about 2.6x.\nWith your own price for glm-6.\n"));
         assert!(table.contains("Cost the agents give themselves: opencode $6.62"));
         assert!(table.contains("Not counted: box, its mallee is older."));
         assert!(!table.contains("0%"));

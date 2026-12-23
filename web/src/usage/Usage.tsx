@@ -23,6 +23,7 @@ import {
   nextCounted30,
   ownCostText,
   pickReadyDays,
+  planText,
   rowDetail,
   rowLabel,
   sortAgents,
@@ -316,6 +317,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const totals = totalTokens(rows);
   const pricesDate = fmtPricesDate(data?.prices_of);
   const without = data?.without;
+  const plans = planText(data?.plan_times);
   const own = ownCostText(data?.own_cost);
   const byTitle = BY_OPTIONS.find((o) => o.value === by)?.label ?? "Agent";
   const status = data ? usageStatusText(counted30, data.as_of, now) : "";
@@ -371,7 +373,10 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                       <p>
                         What the same tokens would cost at the makers’ public API prices{pricesDate ? ` of ${pricesDate}` : ""}. Not a bill.
                       </p>
+                      {plans && <p>{plans}</p>}
+                      {data.own_prices && <p>{data.own_prices}</p>}
                       {without && <p class="us-wo">{without}</p>}
+                      {data.own_wrong && <p class="us-wo">{data.own_wrong}</p>}
                     </div>}
                     <div class="us-seg" role="group" aria-label="Group by">
                       {BY_OPTIONS.map((opt) => (

@@ -1,5 +1,5 @@
 // Pure formatting and ordering helpers for the /usage page.
-import type { UsageAgent, UsageAnswer, UsageBy, UsageCost, UsageLimit, UsageUsed } from "../wire.ts";
+import type { UsageAgent, UsageAnswer, UsageBy, UsageCost, UsageLimit, UsagePlanTimes, UsageUsed } from "../wire.ts";
 
 export const DAY_OPTIONS = [1, 7, 30] as const;
 export type UsageDays = (typeof DAY_OPTIONS)[number];
@@ -171,6 +171,11 @@ export function rowDetail(row: UsageUsed): string {
 export function ownCostText(costs: readonly UsageCost[] | undefined): string | undefined {
   if (!costs || costs.length === 0) return undefined;
   return costs.map((c) => `${c.from} ${fmtUsd(c.usd)}`).join(", ");
+}
+
+export function planText(times: readonly UsagePlanTimes[] | undefined): string | undefined {
+  if (!times || times.length === 0) return undefined;
+  return `${times.map((p, i) => `${p.agent} ${p.times}×${i === 0 ? " its plan" : ""}`).join(", ")}.`;
 }
 
 export const USAGE_FULL_DAYS: UsageDays = 30;

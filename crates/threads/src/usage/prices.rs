@@ -2,6 +2,7 @@
 
 use super::count::Reply;
 use crate::rfc3339;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// A model's price from one day to another, in dollars for a million tokens; None: its maker gives none.
@@ -49,6 +50,31 @@ impl Prices {
         }
         if r.fast { usd *= p.fast_times?; }
         Some(usd)
+    }
+}
+
+/// What the person gives as prices of their own, and what they pay for a plan: nothing here is mallee's guess.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Own {
+    pub prices: Vec<OwnPrice>,
+    /// dollars a month, by agent
+    pub plans: BTreeMap<String, f64>,
+    /// what of it can't be read, ready to show
+    pub wrong: Option<String>,
+}
+
+/// In dollars for a million tokens, for requests of every length and speed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnPrice { pub model: String, pub input: f64, pub cached: f64, pub cache_write: f64, pub output: f64 }
+
+impl Own {
+    /// What this reply would have cost by a price of theirs, and the name they gave it. One with its maker ("maker/model") holds for that maker's only.
+    pub(super) fn usd(&self, r: &Reply) -> Option<(f64, &str)> {
+        let whole = r.model.split('[').next()?.to_lowercase();
+        let last = whole.rsplit('/').next()?;
+        let p = self.prices.iter().filter(|p| { let own = p.model.to_lowercase(); same(&own, if own.contains('/') { whole.as_str() } else { last }) }).max_by_key(|p| p.model.len())?;
+        let usd = [(r.input, p.input), (r.cache_read, p.cached), (r.write_short + r.write_long, p.cache_write), (r.output, p.output)].into_iter().map(|(tokens, rate)| tokens as f64 * rate / 1e6).sum();
+        Some((usd, p.model.as_str()))
     }
 }
 
@@ -122,6 +148,18 @@ mod tests {
         assert_eq!(p.usd(&Reply { cache_read: 0, write_short: 0, write_long: 0, ..reply("luna-mini", DAY, 1) }), Some((1.0 + 20.0 * 5.0) / 1e6));
         // no price for its higher speed
         assert_eq!(p.usd(&Reply { fast: true, ..reply("luna", DAY, 1) }), None);
+    }
+
+    #[test]
+    fn a_price_of_their_own_holds_for_that_model_and_that_maker() {
+        let price = |model: &str, input| OwnPrice { model: model.into(), input, cached: 1.0, cache_write: 2.0, output: 10.0 };
+        let own = Own { prices: vec![price("Luna", 3.0), price("bakery/luna", 5.0)], ..Default::default() };
+        let usd = |model: &str| own.usd(&Reply { fast: true, ..reply(model, DAY, 1000) }).map(|(usd, name)| ((usd * 1e6).round(), name.to_string()));
+        // 1000*3 + 100*1 + 15*2 + 20*10
+        assert_eq!(usd("luna-high"), Some((3330.0, "Luna".into())));
+        assert_eq!(usd("other/luna"), Some((3330.0, "Luna".into())));
+        assert_eq!(usd("bakery/luna"), Some((5330.0, "bakery/luna".into())));
+        assert_eq!((usd("luna-mini"), usd("")), (None, None));
     }
 
     #[test]

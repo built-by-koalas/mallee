@@ -13,6 +13,7 @@
 //! `"fable"` because it does not name a family; use `"claude:fable"` or `"claude:claude-fable*"`.
 //! Any other rule text is shown alongside the model, not enforced.
 
+use mallee_threads::usage::{Own, OwnPrice};
 use serde::Serialize;
 use std::path::Path;
 
@@ -308,6 +309,15 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
     let doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| format!("models.toml: {e}"))?;
     let mut rules = Vec::new();
     for (key, item) in doc.iter() {
+        // the person's prices and plans, for the usage page (`own_prices`). In TOML a rule written under them would be one of theirs,
+        // and hold no more without a word
+        if let (PRICES | PLANS, Some(table)) = (key, item.as_table_like()) {
+            let inner = table.iter().filter_map(|(_, i)| i.as_table_like()).flat_map(|t| t.iter());
+            if let Some((rule, _)) = table.iter().chain(inner).find(|(k, i)| k.contains(':') && i.is_str()) {
+                return Err(format!("models.toml: \"{rule}\" must stand above [{key}]"));
+            }
+            continue;
+        }
         let Some((agent, model)) = key.split_once(':') else {
             return Err(format!("models.toml: \"{key}\" must be \"agent:model\""));
         };
@@ -323,6 +333,44 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
         }
     }
     Ok(rules)
+}
+
+const PRICES: &str = "prices";
+const PLANS: &str = "plans";
+
+/// The person's own prices and what their plans cost them, from `models.toml`. What can't be read is said and left out: it stops no agent.
+pub fn own_prices() -> Own {
+    match std::fs::read_to_string(crate::config_file("models.toml")) {
+        Ok(text) => parse_own(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Own::default(),
+        Err(_) => Own { wrong: Some(UNREAD.into()), ..Default::default() },
+    }
+}
+
+const UNREAD: &str = "models.toml can't be read: your own prices and plans are left out.";
+
+fn parse_own(text: &str) -> Own {
+    let mut own = Own::default();
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else { return Own { wrong: Some(UNREAD.into()), ..own } };
+    let usd = |i: &toml_edit::Item| i.as_float().or(i.as_integer().map(|n| n as f64)).filter(|n| n.is_finite() && *n >= 0.0);
+    let mut wrong = Vec::new();
+    for (model, item) in doc.get(PRICES).and_then(|t| t.as_table_like()).into_iter().flat_map(|t| t.iter()) {
+        let price = item.as_table_like().and_then(|t| {
+            if t.iter().any(|(k, v)| !["input", "cached", "cache_write", "output"].contains(&k) || usd(v).is_none()) { return None; }
+            let (input, output) = (usd(t.get("input")?)?, usd(t.get("output")?)?);
+            // (one that names no price for the cache has none that is lower)
+            let or_input = |k: &str| t.get(k).and_then(usd).unwrap_or(input);
+            Some(OwnPrice { model: model.into(), input, cached: or_input("cached"), cache_write: or_input("cache_write"), output })
+        });
+        match price { Some(p) => own.prices.push(p), None => wrong.push(model.to_string()) }
+    }
+    for (agent, item) in doc.get(PLANS).and_then(|t| t.as_table_like()).into_iter().flat_map(|t| t.iter()) {
+        // (left empty: no price given)
+        if item.as_str().is_some_and(|s| s.trim().is_empty()) { continue; }
+        match usd(item).filter(|n| *n > 0.0 && crate::readers::AGENTS.contains(&agent)) { Some(n) => { own.plans.insert(agent.into(), n); } None => wrong.push(agent.to_string()) }
+    }
+    if !wrong.is_empty() { own.wrong = Some(format!("models.toml: the price of {} can't be read and is left out.", wrong.join(", "))); }
+    own
 }
 
 /// Reads rules from a specific file path. A missing file means no rules; an unreadable or invalid
@@ -1249,6 +1297,35 @@ mod tests {
         assert!(parse_rules(r#""claude:" = "never""#).is_err());
         assert!(parse_rules(r#""claude:fable" = true"#).is_err());
         assert!(parse_rules("not toml = [").is_err());
+    }
+
+    #[test]
+    fn own_prices_and_plans_stand_under_the_rules_and_swallow_none() {
+        let text = r#"
+            "claude:*fable*" = "never"
+            [prices."glm-6"]
+            input = 1
+            cached = 0.25
+            output = 4.5
+            [prices]
+            "local/fast" = { input = 0, output = 0 }
+            dear = { input = 1, output = "much" }
+            typo = { input = 1, outputs = 1 }
+            [plans]
+            claude = 100
+            codex = ""
+            bakery = 5
+        "#;
+        assert!(parse_rules(text).unwrap().iter().all(|r| r.is_never()) && parse_rules(text).unwrap().len() == 1);
+        let own = parse_own(text);
+        let price = |model: &str, input, cached, output| OwnPrice { model: model.into(), input, cached, cache_write: input, output };
+        assert_eq!(own.prices, [price("glm-6", 1.0, 0.25, 4.5), price("local/fast", 0.0, 0.0, 0.0)]);
+        assert_eq!(own.plans.into_iter().collect::<Vec<_>>(), [("claude".to_string(), 100.0)]);
+        assert_eq!(own.wrong.as_deref(), Some("models.toml: the price of dear, typo, bakery can't be read and is left out."));
+        for under in ["[plans]\nclaude = 100\n\"claude:opus\" = \"never\"", "[prices.glm-6]\ninput = 1\noutput = 2\n\"claude:opus\" = \"never\""] {
+            assert!(parse_rules(under).is_err_and(|e| e.contains("\"claude:opus\" must stand above [p")), "{under}");
+        }
+        assert_eq!((parse_own(""), parse_own("[plans").wrong.as_deref()), (Own::default(), Some(UNREAD)));
     }
 
     #[test]

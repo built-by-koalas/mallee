@@ -15,7 +15,7 @@ use super::{Did, Page};
 use crate::readers::{clock, offset, usage};
 use crate::usage_cmd::{
     NO_PRICE, by_account, days_label, fmt_tokens, fmt_usd, limit_is_amber, limit_time, limit_value,
-    not_counted_lines, ordered_agents, own_cost_line, plan_of, rates_note, totals, used_label,
+    not_counted_lines, ordered_agents, own_cost_line, plan_line, plan_of, rates_note, totals, used_label,
     window_label,
 };
 use crate::view::{HOME_META, HOME_SELECTED, HOME_TEXT, color, cut, dim, hit, home_key, put};
@@ -143,11 +143,11 @@ impl UsagePage {
         let (seq, days, by, tx) = (self.seq, self.days, self.by, self.tx.clone());
         let needs_count = check_start_count && !self.count_running && usage::counting().is_none();
         thread::spawn(move || {
-            let res = usage::so_far(days, &[by]).map_err(|e| e.to_string());
+            let res = usage::so_far(days, &[by], &mallee::models::own_prices()).map_err(|e| e.to_string());
             let start = needs_count && res.as_ref().is_ok_and(|a| a.counted.is_some());
             let _ = tx.send(Msg::Loaded { seq, days, by, checked_count: needs_count, started_count: start, answer: res });
             if start {
-                let done = usage::answer(30, &[By::Agent]).map(|_| ()).map_err(|e| e.to_string());
+                let done = usage::answer(30, &[By::Agent], &usage::Own::default()).map(|_| ()).map_err(|e| e.to_string());
                 let _ = tx.send(Msg::Counted(done));
             }
         });
@@ -163,7 +163,7 @@ impl UsagePage {
         self.child_seq += 1;
         let (seq, days, by, tx) = (self.child_seq, self.days, self.by, self.tx.clone());
         thread::spawn(move || {
-            let res = usage::so_far(days, &[by, By::Project, By::Thread]).map_err(|e| e.to_string());
+            let res = usage::so_far(days, &[by, By::Project, By::Thread], &mallee::models::own_prices()).map_err(|e| e.to_string());
             let _ = tx.send(Msg::Children { seq, days, by, answer: res });
         });
     }
@@ -185,7 +185,7 @@ impl UsagePage {
         self.count_running = true;
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let done = usage::answer(30, &[By::Agent]).map(|_| ()).map_err(|e| e.to_string());
+            let done = usage::answer(30, &[By::Agent], &usage::Own::default()).map(|_| ()).map_err(|e| e.to_string());
             let _ = tx.send(Msg::Counted(done));
         });
     }
@@ -588,9 +588,13 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         put(frame, x, y, w, Line::styled(cut(err, w as usize), AMBER));
         y += 1;
     }
-    if sum_fits && let Some(without) = &ans.without && y < bottom {
-        put(frame, x, y, w, Line::styled(cut(without, w as usize), AMBER));
-        y += 1;
+    if sum_fits {
+        let under = [(plan_line(&ans.plan_times), HOME_META), (ans.own_prices.clone(), HOME_META), (ans.without.clone(), AMBER), (ans.own_wrong.clone(), AMBER)];
+        for (says, style) in under {
+            let Some(says) = says.filter(|_| y < bottom) else { continue };
+            put(frame, x, y, w, Line::styled(cut(&says, w as usize), style));
+            y += 1;
+        }
     }
     if y < bottom { y += 1; }
 
@@ -1036,6 +1040,9 @@ mod tests {
             no_model: 0,
             without: Some("Without glm-6: no price known.".into()),
             prices_of: Some("2026-12-23".into()),
+            own_prices: None,
+            own_wrong: None,
+            plan_times: vec![],
             own_cost: vec![Cost { usd: 6.62, from: "opencode".into(), replies: 3 }, Cost { usd: 2.10, from: "pi".into(), replies: 2 }],
             used: vec![
                 Used { agent: Some("claude".into()), input: 5_900_000, cache_read: 68_000_000, output: 1_400_000, at_api_rates: Some(150.48), ..Default::default() },
@@ -1154,6 +1161,12 @@ mod tests {
             let claude_work = lines.iter().position(|l| l.contains("claude work")).unwrap();
             assert!(lines[claude_work + 1].contains(hint));
             assert!(!draw_text(&mut blank_page(sample_answer(30, None, false, false, false)), 120, 30).contains(hint));
+
+            let times = |agent: &str, times: &str| usage::PlanTimes { agent: agent.into(), times: times.into() };
+            let mut plans = blank_page(Answer { plan_times: vec![times("claude", "about 1.5"), times("codex", "about 2.6")], ..sample_answer(30, None, false, false, false) });
+            assert!(draw_text(&mut plans, 120, 30).contains("claude about 1.5x its plan, codex about 2.6x"));
+            plans.days = 7;
+            assert!(!draw_text(&mut plans, 120, 30).contains("its plan"), "a plan's price is a month's");
 
             let mut no_model = blank_page(Answer {
                 by: vec![By::Model],

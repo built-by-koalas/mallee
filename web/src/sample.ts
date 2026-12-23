@@ -5,7 +5,7 @@ import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Tu
 import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usagePlan"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -842,6 +842,7 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAns
     no_price_for: ["GLM 6"],
     without: "Without GLM 6: no price known.",
     prices_of: "2026-12-23",
+    ...(kind === "usagePlan" && days === 30 && { plan_times: [{ agent: "claude", times: "about 1.5" }, { agent: "codex", times: "about 2.6" }] }),
     own_cost: [
       { from: "opencode", usd: usd(6.62), replies: s(20) },
       { from: "pi", usd: usd(2.1), replies: s(18) },

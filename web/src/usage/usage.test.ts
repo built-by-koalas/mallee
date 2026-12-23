@@ -16,6 +16,7 @@ import {
   nextCounted30,
   ownCostText,
   pickReadyDays,
+  planText,
   rowDetail,
   rowLabel,
   sortAgents,
@@ -77,6 +78,12 @@ test("an answer stands only under the days and the grouping it is of", () => {
   assert.deepEqual(fitsChoice(answer, 30, "project"), { sum: true, rows: false });
   assert.deepEqual(fitsChoice(answer, 1, "agent"), { sum: false, rows: false });
   assert.deepEqual(fitsChoice(undefined, 30, "agent"), { sum: false, rows: false });
+});
+
+test("a plan is compared in the approved words, and only where a price was given", () => {
+  assert.equal(planText([{ agent: "claude", times: "about 1.5" }, { agent: "codex", times: "about 2.6" }]), "claude about 1.5× its plan, codex about 2.6×.");
+  assert.equal(planText([]), undefined);
+  assert.equal(planText(undefined), undefined);
 });
 
 test("agentSubtitle formats account and plan name cleanly", () => {

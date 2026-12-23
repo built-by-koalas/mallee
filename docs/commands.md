@@ -21,6 +21,22 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee usage [--days <n>] [--by agent,project,model,day,thread] [--ask] [--json]` | Your plans' limits, and the tokens your agents used here in the last 30 days, or in `--days` (1 to 31), with what they would cost at the makers' public API prices. That is no bill. `--ask` first asks agy, grok and opencode for their limits, which uses your sign-in there |
 | `mallee status-line [on \| off]` | Whether mallee reads claude's limits from its status line, before one is reached. Before you say, only where you have a status line of your own, which shows as it did. A line you change while claude runs shows after its next start |
 
+### Your own prices, and what your plans cost
+
+`mallee usage` and the usage page work with the makers' public API prices. For a model that has none, or another price for you, write yours into `~/.config/mallee/models.toml`, in dollars for a million tokens. Without `cached` and `cache_write` those tokens count as `input`. Write what you pay for a plan in a month under `[plans]`, for all your accounts with that agent together, and 30 days are compared with it: "claude about 1.5x its plan". Mallee guesses no plan's price.
+
+```toml
+[prices."glm-6"]
+input = 1
+cached = 0.25
+output = 4
+
+[plans]
+claude = 100
+```
+
+Rules for models, such as `"claude:opus" = "never"`, stand above these.
+
 ## Worktrees and stacks
 
 | Command | Does |

@@ -1,7 +1,7 @@
 //! What was used: every reply once, from what each agent writes itself. Kept beside the threads, a month of it, so that only
 //! what is new is read: of a reply its number, time, thread, model and tokens, and no word of what was said.
 
-use super::prices::prices;
+use super::prices::{Own, prices};
 use super::{Limit, limits, time};
 use crate::{Value, clock_day, mtime_ms, offset, rfc3339, seconds};
 use memchr::{memchr, memmem, memrchr};
@@ -56,6 +56,15 @@ pub struct Answer {
     /// the day those prices were read
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prices_of: Option<String>,
+    /// that a price of the person's own is in the sum, and for which models, ready to show
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_prices: Option<String>,
+    /// what of their own prices and plans can't be read, ready to show
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_wrong: Option<String>,
+    /// the sum of 30 whole days beside what the person says a month of the agent's plan costs them
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plan_times: Vec<PlanTimes>,
     /// what agents say it cost themselves, one for each that does
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub own_cost: Vec<Cost>,
@@ -120,6 +129,19 @@ pub struct Used {
 }
 
 fn is_zero(n: &u64) -> bool { *n == 0 }
+
+/// `times`: "about 1.5", before an "x".
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PlanTimes { pub agent: String, pub times: String }
+
+/// None of an agent whose plan has no price from the person, or that has no sum.
+fn plan_times(own: &Own, rates: &BTreeMap<String, f64>) -> Vec<PlanTimes> {
+    crate::AGENTS.iter().filter_map(|a| {
+        let times = rates.get(*a)? / own.plans.get(*a).filter(|usd| **usd > 0.0)?;
+        let times = if times < 0.1 { "less than 0.1".into() } else if times >= 9.95 { format!("about {times:.0}") } else { format!("about {}", format!("{times:.1}").trim_end_matches(".0")) };
+        Some(PlanTimes { agent: a.to_string(), times })
+    }).collect()
+}
 
 /// `replies`: how many of the row's said what they cost.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -251,25 +273,25 @@ static PROGRESS: AtomicU64 = AtomicU64::new(0);
 /// What was used in the last `days` days, today among them, a row for each of `by`; what is new is read first, the newest
 /// days before the others, one file at a time. The first time takes a while: `counting` says how far it is, and `so_far` gives
 /// what there is of it.
-pub fn answer(days: u32, by: &[By]) -> std::io::Result<Answer> {
+pub fn answer(days: u32, by: &[By], own: &Own) -> std::io::Result<Answer> {
     let now = super::now();
     let days = days.clamp(1, DAYS);
     let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
     // (asked before it gives way: opencode is started for its list, and a window that wants that too waits for it)
     let sources = sources(now);
     aside(|| count(&kept(), sources, days, now, &offset))?;
-    told(days, by, now, now, &offset, None)
+    told(days, by, own, now, now, &offset, None)
 }
 
 /// What is kept already, without counting: today and the last days are whole long before 30 are. `counted` says how many are, by
 /// the last count that ended and the one that runs in this process; 0: none. `as_of` is when they were counted.
-pub fn so_far(days: u32, by: &[By]) -> std::io::Result<Answer> {
+pub fn so_far(days: u32, by: &[By], own: &Own) -> std::io::Result<Answer> {
     let now = super::now();
     let days = days.clamp(1, DAYS);
     let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
     // (asked before what is kept is read: more may be in by then, never less)
     let (counted, as_of) = whole(ended(&kept()).as_ref(), counting().map_or(0, |c| c.0), days, now, &offset);
-    told(days, by, now, as_of, &offset, counted)
+    told(days, by, own, now, as_of, &offset, counted)
 }
 
 /// From when on everything is kept, and as of when: what the last count that ended left. And how many files of each agent it
@@ -298,8 +320,8 @@ fn gives_way() {
     }
 }
 
-fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64, counted: Option<u32>) -> std::io::Result<Answer> {
-    let (files, used, own_cost) = sum(&kept(), days, by, now, offset)?;
+fn told(days: u32, by: &[By], own: &Own, now: i64, as_of: i64, offset: &impl Fn(i64) -> i64, counted: Option<u32>) -> std::io::Result<Answer> {
+    let Sum { files, used, own_cost, rates, own_priced } = sum(&kept(), days, by, own, now, offset)?;
     let there: HashSet<&str> = files.values().map(|f| f.agent.as_str()).collect();
     let agents = crate::AGENTS.iter().filter_map(|a| {
         let mut limits = limits(a);
@@ -321,7 +343,10 @@ fn told(days: u32, by: &[By], now: i64, as_of: i64, offset: &impl Fn(i64) -> i64
     let at_api_rates = used.iter().filter_map(|u| u.at_api_rates).reduce(|a, b| a + b);
     let no_model = used.iter().map(|u| u.no_model).sum();
     let without = without(&no_price_for, no_model);
-    Ok(Answer { as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, no_model, without, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted })
+    let own_prices = (!own_priced.is_empty()).then(|| format!("With your own price for {}.", own_priced.into_iter().collect::<Vec<_>>().join(", ")));
+    // (a plan's price is a month's)
+    let plan_times = if days == 30 && counted.is_none() { plan_times(own, &rates) } else { vec![] };
+    Ok(Answer { own_prices, own_wrong: own.wrong.clone(), plan_times, as_of, days, by: by.to_vec(), counted, agents, at_api_rates, no_price_for, no_model, without, prices_of: prices().read_on().map(Into::into), own_cost, used, not_counted })
 }
 
 /// The offset of each time from `from` to `to`, asked for as few times as can be: clocks change once in a month at most.
@@ -490,8 +515,12 @@ fn each(dir: &Path, files: &Files, start: i64, mut give: impl FnMut(&str, Reply)
     Ok(())
 }
 
+/// `rates`: what each agent's would cost by the prices known. `own_priced`: the person's own names of the models they gave a price for.
+#[derive(Default)]
+struct Sum { files: Files, used: Vec<Used>, own_cost: Vec<Cost>, rates: BTreeMap<String, f64>, own_priced: BTreeSet<String> }
+
 /// The files, and what was used, by what is kept. Nothing kept yet: none.
-fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64) -> std::io::Result<(Files, Vec<Used>, Vec<Cost>)> {
+fn sum(dir: &Path, days: u32, by: &[By], prices_own: &Own, now: i64, offset: &impl Fn(i64) -> i64) -> std::io::Result<Sum> {
     if !dir.exists() { return Ok(Default::default()); }
     let files = files_kept(dir);
     let threads: HashMap<u64, (&String, &File)> = files.iter().map(|(path, f)| (hash(&f.thread), (path, f))).collect();
@@ -509,6 +538,8 @@ fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64)
     type Rows = HashMap<Vec<Option<String>>, (Used, HashSet<u64>, BTreeSet<String>)>;
     let mut rows: Rows = HashMap::new();
     let mut own: BTreeMap<String, Cost> = BTreeMap::new();
+    let mut rates: BTreeMap<String, f64> = BTreeMap::new();
+    let mut own_priced: BTreeSet<String> = BTreeSet::new();
     let first = clock_day(now, offset) - i64::from(days) + 1;
     each(dir, &files, starts(days, now, offset), |agent, r| {
         let day = clock_day(r.at, offset);
@@ -526,8 +557,13 @@ fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64)
             (Used { agent: k[0].clone(), project: k[1].clone(), model: k[2].clone(), day: k[3].clone(), thread: k[4].clone(), title, ..Default::default() }, HashSet::new(), BTreeSet::new())
         });
         (row.input, row.cache_read, row.cache_write, row.output, row.replies) = (row.input + r.input, row.cache_read + r.cache_read, row.cache_write + r.write_short + r.write_long, row.output + r.output, row.replies + 1);
-        match prices().usd(&r) {
-            Some(usd) => *row.at_api_rates.get_or_insert_default() += usd,
+        let theirs = prices_own.usd(&r);
+        if let Some((_, model)) = theirs && !own_priced.contains(model) { own_priced.insert(model.to_string()); }
+        match theirs.map(|t| t.0).or_else(|| prices().usd(&r)) {
+            Some(usd) => {
+                *row.at_api_rates.get_or_insert_default() += usd;
+                *rates.entry(agent.to_string()).or_default() += usd;
+            }
             None if r.model.is_empty() => row.no_model += r.calls.max(1),
             None => if !row.no_price_for.contains(&r.model) { row.no_price_for.push(r.model.clone()) },
         }
@@ -551,7 +587,7 @@ fn sum(dir: &Path, days: u32, by: &[By], now: i64, offset: &impl Fn(i64) -> i64)
     let most = |u: &Used| u.input + u.cache_read + u.cache_write + u.output;
     out.sort_by(|a, b| b.day.cmp(&a.day).then(most(b).cmp(&most(a))).then_with(|| (&a.agent, &a.project, &a.model, &a.thread).cmp(&(&b.agent, &b.project, &b.model, &b.thread))));
     drop(threads);
-    Ok((files, out, own.into_values().collect()))
+    Ok(Sum { files, used: out, own_cost: own.into_values().collect(), rates, own_priced })
 }
 
 /// A folder's project: its repository, for a worktree the one it is of; without one the folder itself.
@@ -815,7 +851,7 @@ mod tests {
             let sources = files.iter().enumerate().map(|(i, (agent, f))| Source { agent, path: self.0.join(f), written: NOW - i as i64 }).collect();
             let dir = self.0.join("kept");
             count(&dir, sources, days, NOW, &|_| at).unwrap();
-            sum(&dir, days, by, NOW, &|_| at).unwrap().1
+            sum(&dir, days, by, &Own::default(), NOW, &|_| at).unwrap().used
         }
     }
     impl Drop for Home { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
@@ -1054,5 +1090,17 @@ mod tests {
         std::fs::create_dir_all(h.0.join("shop.till/src")).unwrap();
         std::fs::write(h.0.join("shop.till/.git"), format!("gitdir: {}/shop/.git/worktrees/till\n", h.0.display())).unwrap();
         for (dir, name) in [("shop.till/src", "shop"), ("shop", "shop"), ("gone/bakery", "bakery")] { assert_eq!(project(&h.0.join(dir).to_string_lossy()).as_deref(), Some(name)); }
+    }
+
+    #[test]
+    fn a_plan_is_compared_only_by_the_price_the_person_gave() {
+        let rates = BTreeMap::from([("claude", 150.48), ("codex", 51.12), ("agy", 6.84), ("pi", 0.2), ("grok", 900.0)].map(|(a, n)| (a.to_string(), n)));
+        let plans = BTreeMap::from([("claude", 100.0), ("codex", 20.0), ("pi", 20.0), ("grok", 30.0), ("opencode", 10.0)].map(|(a, n)| (a.to_string(), n)));
+        let mut said: Vec<_> = plan_times(&Own { plans, ..Default::default() }, &rates).into_iter().map(|p| format!("{} {}", p.agent, p.times)).collect();
+        said.sort();
+        assert_eq!(said, ["claude about 1.5", "codex about 2.6", "grok about 30", "pi less than 0.1"]);
+        assert!(plan_times(&Own::default(), &rates).is_empty());
+        let three = Own { plans: BTreeMap::from([("claude".to_string(), 50.16)]), ..Default::default() };
+        assert_eq!(plan_times(&three, &rates)[0].times, "about 3");
     }
 }

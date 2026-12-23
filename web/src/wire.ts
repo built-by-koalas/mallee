@@ -547,6 +547,8 @@ export interface UsageAgent {
   ask_failed?: string;
 }
 export interface UsageCost { usd: number; from: string; replies: number }
+/** `times`: "about 1.5", before a "×" */
+export interface UsagePlanTimes { agent: AgentName; times: string }
 export interface UsageUsed {
   agent?: AgentName;
   project?: string;
@@ -589,6 +591,12 @@ export interface UsageAnswer {
   /** Ready-made line under the API-rates sum; missing when there is nothing to leave out. */
   without?: string;
   prices_of?: string;
+  /** Ready-made: that a price of the person's own is in the sum, and for which models */
+  own_prices?: string;
+  /** Ready-made: what of their own prices and plans can't be read */
+  own_wrong?: string;
+  /** 30 whole days beside what the person says a month of the plan costs them; missing where they gave no price */
+  plan_times?: UsagePlanTimes[];
   own_cost?: UsageCost[];
   used: UsageUsed[];
   not_counted?: UsageNotCounted[];
