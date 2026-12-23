@@ -537,7 +537,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: readers::Conversation, text
     s.says_first();
     let unsaid = crate::delivery::finish(&mut s).err().map(|why| { let sure = why.contains(crate::acts::STOPPED_FIRST); (words, why, sure) });
     let thread = mux::all_panes().into_iter().find(|p| p.id == new)
-        .map_or_else(|| format!("pane:{}:{new}", mux::pid(&new).unwrap_or_default()), |p| if p.conversation().is_empty() { crate::home::unnamed(&p) } else { format!("{}:{}", p.agent, p.conversation()) });
+        .map_or_else(|| format!("pane:{}:{new}", mux::pid(&new).unwrap_or_default()), |p| crate::home::named(&p));
     mux::release(&new);
     Ok(HandedOver { thread, unsaid })
 }

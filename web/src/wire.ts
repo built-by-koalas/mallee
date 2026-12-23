@@ -419,6 +419,11 @@ export interface Calls {
    *  `model` there says that it is done. What runs already puts one that waits away. `ends_programs`: the page has said that the
    *  programs it left running will end; there are some and it is missing: `changed` */
   switch: { params: { thread: ThreadId; target: Target; from: Choice; to: Choice; ends_programs?: true }; result: { at: "now" | "waits"; id: string } };
+  /** A helper of the thread's agent that goes on with the thread in the same folder, with these words; the thread stays as it is.
+   *  Only at rest (`busy`, `asks`). `from` as the state says it, else `changed`; no `to`: the same. Answered once it runs, up to
+   *  two minutes, with the `thread` to open. The words stay in the box until then: refused, nothing was started and nobody has
+   *  them. `maybe`: look in the list first. `never_asks`: the person said yes to an agent that never asks */
+  fork: { params: { thread: ThreadId; target: Target; text: string; from: Choice; to?: Choice; never_asks?: true }; result: { thread: ThreadId } };
   /** Puts a waiting switch away, or the word of one that failed: `id` as in the state's `switch`. `changed`: another took its
    *  place, or it was done already. `busy`: it is being done */
   take_back: { params: { thread: ThreadId; target: Target; id: string }; result: true };
@@ -454,7 +459,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  switch, take_back and keep. */
+ *  switch, fork, take_back and keep. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

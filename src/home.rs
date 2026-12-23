@@ -463,6 +463,9 @@ pub(crate) fn checkout_name(root: &str, path: &str) -> String {
 /// A thread's id until its agent has named the conversation.
 pub fn unnamed(p: &mux::Pane) -> String { format!("pane:{}:{}", p.pid, p.id) }
 
+/// The id of the thread in this pane, as soon as it has one, else its pane's.
+pub(crate) fn named(p: &mux::Pane) -> String { if p.conversation().is_empty() { unnamed(p) } else { format!("{}:{}", p.agent, p.conversation()) } }
+
 fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current: Option<&str>, now: i64, seen: &mut Seen,
     closer: impl Fn(&mux::Pane, sub::State) -> (String, Option<String>)) -> Vec<Thread> {
     let by_id: HashMap<_, _> = sources.panes.iter().map(|p| (p.id.as_str(), p)).collect();

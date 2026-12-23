@@ -421,6 +421,8 @@ impl Home {
             "interrupt" if self.web && self.other_of_two(s, p).is_some() => return self.of_a_switch(s, method, p, id).err().map(Err),
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
             "switch" => self.may_switch(s, p),
+            // (from anywhere else it is the session's own, as `hand` is)
+            "fork" if self.web => self.may_fork(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
@@ -470,19 +472,62 @@ impl Home {
         Ok(())
     }
 
-    /// Whether the open thread's agent may go on with another model, as the browser asks: by what its window was shown, and by
-    /// the list as it is here. What is to be done is told to `mallee web`, which does it itself: a window can close.
-    fn may_switch(&self, s: &Session, p: &Value) -> Result<Value, Refusal> {
+    /// The open thread's agent, where the browser asks for something of it and names it as its window was shown it. Not a helper:
+    /// that one is its lead's.
+    fn as_shown(&self, s: &Session, p: &Value, elsewhere: &str, helper: &str) -> Result<koala::Target, Refusal> {
         let no = |why: &str| Err(Refusal::Unsupported(why.into()));
-        let changed = |why: &str| Err(Refusal::NotSwitched("changed", why.into()));
-        if !self.web { return no("Switch its model in the terminal."); }
+        if !self.web { return no(elsewhere); }
         if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it."); }
         let o = s.opened.as_ref().filter(|o| o.is(p["thread"].as_str().unwrap_or(""))).ok_or(Refusal::Gone)?;
         let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
         if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
         if o.starting.is_some() { return Err(Refusal::Busy("Its agent is starting.".into())); }
-        if o.t.row.parent.is_some() { return no("A helper's model is its lead's choice. Switch it in the terminal."); }
-        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return changed("It runs on something else by now. Look again, then switch."); }
+        if o.t.row.parent.is_some() { return no(helper); }
+        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return Err(Refusal::NotSwitched("changed", "It runs on something else by now. Look again.".into())); }
+        Ok(target)
+    }
+
+    /// Whether the open thread may be forked to a helper of its agent, as the browser asks; at rest only. What is to be started
+    /// is told to `mallee web`, which does it.
+    fn may_fork(&self, s: &Session, p: &Value) -> Result<Value, Refusal> {
+        let no = |why: &str| Err(Refusal::Unsupported(why.into()));
+        let target = self.as_shown(s, p, "Fork it in the terminal.", "A helper can't be forked from here.")?;
+        let (o, there) = (s.opened.as_ref().ok_or(Refusal::Gone)?, s.target());
+        if there.terminal.is_some() || o.elsewhere().is_some() || there.opened.as_ref().is_some_and(|p| !p.stream.is_empty()) {
+            return no("Its agent has no place for helpers here. Nothing was started.");
+        }
+        if target.conv.is_empty() { return no("Nothing was said there yet. Nothing was started."); }
+        if s.cut.is_some() { return Err(Refusal::NotSwitched("cut", crate::switching::CUT.into())); }
+        if s.switch.as_ref().is_some_and(|w| w.at == crate::switching::At::Going) { return Err(Refusal::Busy(crate::switching::GOING.into())); }
+        if s.state.asks.is_some() { return Err(Refusal::NotSwitched("asks", "Answer its question first. Nothing was started.".into())); }
+        if s.working() || crate::acts::just_sent(&target.pane) { return Err(Refusal::Busy(format!("Stop {} first, or wait until it is done. Nothing was started.", s.agent))); }
+        let to = Some(&p["to"]).filter(|to| !to.is_null()).unwrap_or(&p["from"]);
+        let agent = to["agent"].as_str().unwrap_or("");
+        let (model, effort) = wanted(s, to)?;
+        if !crate::switching::plain(&model) || !crate::switching::plain(&effort) { return no("That is no model's name. Nothing was started."); }
+        // one of its own that no list has: `mallee thread fork` takes that by itself, and by its name it wouldn't
+        // (a list that isn't read yet says nothing: just after a switch the conversation can still name the model before)
+        let unlisted = s.agents.iter().any(|a| a.name == agent && !a.models.is_empty() && a.models.iter().all(|m| m.id != model));
+        let model = if agent == s.agent && model == s.model && unlisted { String::new() } else { model };
+        // never more allowed than the thread it comes from
+        let may = s.may(&s.agent);
+        if agent == "pi" && !may.is_empty() && p["never_asks"] != true {
+            return Err(Refusal::NotSwitched("never_asks", "pi never asks before it does something. Nothing was started.".into()));
+        }
+        let mode = if agent == "pi" { "" } else { crate::agents::helper_mode(agent, may) };
+        crate::start::words(p).map_err(|e| Refusal::NotSwitched("failed", e.said()))?;
+        crate::models::check_slash_model(agent, p["text"].as_str().unwrap_or("")).map_err(|e| Refusal::NotSwitched("rule", e))?;
+        let head = head(&o.t);
+        let folder = if head.conv.cwd.is_empty() { head.cwd } else { head.conv.cwd };
+        Ok(json!(crate::threads::Fork { lead: target.pane, conv: target.conv, folder, agent: agent.into(), model, effort, mode: mode.into() }))
+    }
+
+    /// Whether the open thread's agent may go on with another model, as the browser asks: by what its window was shown, and by
+    /// the list as it is here. What is to be done is told to `mallee web`, which does it itself: a window can close.
+    fn may_switch(&self, s: &Session, p: &Value) -> Result<Value, Refusal> {
+        let no = |why: &str| Err(Refusal::Unsupported(why.into()));
+        let changed = |why: &str| Err(Refusal::NotSwitched("changed", why.into()));
+        let target = self.as_shown(s, p, "Switch its model in the terminal.", "A helper's model is its lead's choice. Switch it in the terminal.")?;
         let to = &p["to"];
         if to["agent"] != p["from"]["agent"] { return no("Another agent takes over with a message."); }
         let (model, effort) = wanted(s, to)?;
@@ -1254,6 +1299,38 @@ mod tests {
             (but("to", choice("codex", "two", "high")), "unsupported"), (but("to", choice("opencode", "--auto", "")), "not_offered"), (but("to", choice("opencode", "", "")), "not_offered"),
             (but("to", choice("opencode", "two", "most")), "not_offered"),
         ] { assert_eq!(code(&home, &s, &p), why, "{p}"); }
+        // a fork: the agent stays as it is, and the new one is told what this process found
+        let fork = |home: &Home, s: &Session, p: &Value| home.may_fork(s, p).map_or_else(|e| e.reply(json!(1))["code"].clone(), |v| v);
+        let mut forks = good.clone();
+        forks["text"] = json!("Try the other way");
+        // (its mode is read off its screen: one that no tmux has)
+        s.target.lock().unwrap().pane = "no such pane".into();
+        forks["target"]["pane"] = json!("no such pane");
+        let started = fork(&home, &s, &forks);
+        assert_eq!([&started["lead"], &started["conv"], &started["agent"], &started["model"], &started["mode"]], ["no such pane", "a", "opencode", "two", "ask"], "it asks, for nothing says that the old one doesn't");
+        let forks_but = |key: &str, v: Value| { let mut p = forks.clone(); p[key] = v; p };
+        assert_eq!(fork(&home, &s, &forks_but("to", Value::Null))["model"], "one", "none named: what the thread runs on");
+        for (p, why) in [(forks_but("from", choice("opencode", "two", "high")), "changed"), (forks_but("to", choice("opencode", "--auto", "")), "not_offered"),
+            (forks_but("thread", json!("claude:b")), "gone"), (forks_but("text", json!(" ")), "failed")] { assert_eq!(fork(&home, &s, &p), why, "{p}"); }
+        s.model = "of old".into();
+        let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of old", "high")); p["to"] = Value::Null; p });
+        assert_eq!([&own["agent"], &own["model"]], ["opencode", ""], "its own, that is listed no more");
+        let listed = std::mem::take(&mut s.agents[0].models);
+        let own = fork(&home, &s, &{ let mut p = forks_but("from", choice("opencode", "of old", "high")); p["to"] = Value::Null; p });
+        assert_eq!(own["model"], "of old", "no list yet: it goes by its name");
+        (s.model, s.agents[0].models) = ("one".into(), listed);
+        s.agents.push(crate::agents::AgentInfo { name: "pi".into(), ..s.agents[0].clone() });
+        let mut pi = forks_but("to", choice("pi", "two", "high"));
+        assert_eq!(fork(&home, &s, &pi), "never_asks");
+        pi["never_asks"] = json!(true);
+        assert_eq!(fork(&home, &s, &pi)["mode"], "", "pi has no mode that asks");
+        s.busy = true;
+        assert_eq!(fork(&home, &s, &forks), "busy");
+        s.busy = false;
+        home.web = false;
+        assert_eq!(fork(&home, &s, &forks), "unsupported", "a phone");
+        home.web = true;
+        s.target.lock().unwrap().pane = "%1".into();
         s.state.background = 1;
         assert_eq!(code(&home, &s, &good), "changed", "programs would end, and the page didn't say so");
         assert_eq!(code(&home, &s, &but("ends_programs", json!(true)))["model"], "two");
