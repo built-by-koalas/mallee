@@ -1,0 +1,97 @@
+# Mallee in the browser
+
+Read your threads, write to your agents and answer their questions in a browser on this computer. It's the same work as in the terminal: the same projects, the same threads, the same agents. You can have a thread open in both at once.
+
+## Open it
+
+In a terminal:
+
+```sh
+mallee web
+```
+
+Or from mallee, with a thread in front of you: **Ctrl+Z** then **K**, `/web`, or **Open in the browser** in the command list (**Ctrl+K**). The browser opens on that thread.
+
+You can close the terminal. Mallee stays open in the browser until you stop it.
+
+**If the browser shows nothing or an error**, open the address yourself. `mallee web` prints it after 20 seconds if the browser hasn't come. In mallee, type `/web address`; **C** copies it. An address works once, for 5 minutes. For a new one, run `mallee web` again.
+
+`mallee web --no-open` only prints the address.
+
+## Stop it
+
+```sh
+mallee web stop
+```
+
+Or type `/web stop` in mallee. This closes it in every browser window. Your agents go on.
+
+## What you can do
+
+- **Follow your threads.** The list has your projects, with their threads and helpers. Open a thread to see what its agent says, does and changes, as it happens. Longer steps are folded; press one to open it.
+- **Start a thread.** Press **New thread** under a project, say what you want, and choose the agent and its model. **In its own copy** leaves your files as they are. **In the folder itself** changes them right away.
+- **Add a project.** Press **Add a folder…** and choose its folder.
+- **Write to an agent.** Enter sends, **Shift+Enter** starts a new line. While the agent works, **Send now** reaches it at once and **Send when done** waits for it.
+- **Stop an agent** with the square button beside the message box. What it changed so far is kept.
+- **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
+- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. The browser tab's title shows a ◆ when someone waits.
+- **Switch between light and dark** at the foot of the list.
+
+If you have no agent or no project yet, the page leads you through it.
+
+## Messages that wait
+
+A message sent with **Send when done** goes out when the agent is done, but only while a browser window has that thread open. Take it back with the **×** beside it.
+
+After a Stop it waits for you: press **Send now** beside it. It also waits for you if mallee in the browser was stopped and opened again in between.
+
+What you write and don't send is kept, also when you close the window.
+
+## What you answer in the terminal
+
+Some questions can't be answered in the browser. The card says so, and nothing is sent.
+
+- **Plans.** You can read a plan in its thread, but you approve it in the terminal.
+- **A very long edit.** If it doesn't fit in the agent's own window, you can only say no in the browser. A Yes goes only in the agent's own terminal.
+- **A command mallee can't show whole.** Here too you can only say no.
+- **A question mallee can't tell from another one.** That can happen when two helpers ask at the same time. After 5 seconds the card says "Answer this one in claude's own terminal. It can't be answered here."
+
+To get there, open a terminal and run `mallee`. Choose the thread in the list, then **Answer in Terminal**.
+
+## Not in the browser
+
+These are in the terminal app:
+
+- Reviewing all of a thread's changes together, and taking them over from its own copy. Each edit does show in the thread.
+- Pictures and attachments
+- Shells, jobs and dev servers
+- Notes, designs and factory runs
+- Layout, keys and other settings
+- Writing to agents on [other machines](remote.md)
+
+## Good to know
+
+- **Only this computer can open it.** Other computers in your network can't. If you work on this computer over SSH, `/web address` shows the address and the `ssh` command to run first on the computer in front of you.
+- **Three windows at most.** Open one more, and one you aren't looking at can be let go. It then says "This window rests." Press **Use this window** to go on there.
+- **A thread is open in one browser window at a time.** The other one says so and offers **Use it here**.
+- **Agents keep their own permissions.** What an agent may do without asking is the same as in the terminal. Its mode stands under the message box.
+
+## Problems
+
+**Firefox on Ubuntu shows an error first**
+: Ubuntu's own Firefox is a snap, and it can't read the file mallee opens it with. Open the address that `mallee web` prints in the terminal.
+
+**"Go on in the new page"**
+: Mallee was started again, or the address was used already. Run `mallee web`; your browser opens a new page, and you can close the old one. If you had written something, the old page shows it with **Copy the words**.
+
+**"Connection lost"**
+: The page tries again by itself. If it stays so, run `mallee web`. Your agents go on.
+
+**"This may or may not have arrived"**
+: The connection broke while your message was on its way. Look at the conversation first, then press **Send it again** or **Put it back in the box**.
+
+**"The agent's own screen is open in the terminal. Close it there first."**
+: You or someone else has the agent's own terminal open, and the browser doesn't type into that. Go back to the thread there, then send again.
+
+**"Another message has just gone there. Send it again in a moment."**
+: Someone wrote to the same agent from another mallee less than 3 seconds ago, for example you in the terminal. Yours wasn't sent. Try again.

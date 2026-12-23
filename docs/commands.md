@@ -12,6 +12,8 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee <agent> --new` | A fresh conversation with it |
 | `mallee --model <m> --effort <e> --say "<task>"` | Start with a model, effort and first message |
 | `mallee dash` | Every agent in every worktree on every machine |
+| `mallee web [<thread>] [--no-open]` | Open mallee [in the browser](browser.md) on this computer; `--no-open` only prints the address |
+| `mallee web stop` | Close it there; agents go on |
 | `mallee stop` | End every agent mallee runs here |
 | `mallee version` | Which mallee is running, and any others on your PATH |
 | `mallee update [--check]` | Look for, or install, a new release |
