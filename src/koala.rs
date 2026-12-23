@@ -17,6 +17,27 @@ pub(crate) fn identity(pane: &str, agent: &str, pid: u32) -> String {
     said(pane, agent, pid).unwrap_or_else(|| mux::last_conv(pane, agent))
 }
 
+/// Whether the agent pinned there is at work, where nothing but its screen says whose conversation it has (pi, codex and
+/// opencode without mallee's hooks): until its reply stands there `matches` can't tell, and the agent isn't gone for that.
+pub(crate) fn works_unsaid(t: &session::Target) -> bool {
+    let Some((pid, _)) = &t.observing else { return false };
+    if t.terminal.is_some() || t.address().is_empty() || mux::last_conv(&t.pane, &t.agent) != t.address() || said(&t.pane, &t.agent, *pid).is_some() { return false; }
+    let parent = t.opened.as_ref().map_or("", |p| p.parent.as_str());
+    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == t.pane && p.pid == *pid && p.agent == t.agent) else { return false };
+    p.managed && p.parent == parent && p.stream.is_empty()
+        && (crate::sub::state(&p) == crate::sub::State::Working || t.agent == "pi" && pi_works(&crate::tmux::screen(&t.pane, "pi")))
+}
+
+/// pi's spinner over its box: "⠹ Working ~s".
+// ponytail: read for that sentence alone. In `live::working` it would tell the list and the Inbox too that a pi without hooks
+// works and is done: more than a sentence, and the notes say that they don't
+fn pi_works(screen: &str) -> bool {
+    let lines: Vec<_> = screen.lines().collect();
+    let over = crate::tmux::editor("pi", &lines).map_or(0, |r| r.start.saturating_sub(1));
+    lines[..over].iter().rev().map(|l| l.trim()).find(|l| !l.is_empty())
+        .is_some_and(|l| l.starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c)) && l.contains("Working"))
+}
+
 fn other_owns(panes: &[mux::Pane], t: &session::Target, id: &str) -> bool {
     panes.iter().any(|p| p.id != t.pane && p.agent == t.agent && (p.conv == id || p.agent_session == id))
 }
@@ -192,6 +213,14 @@ fn shown(agent: &str, screen: &str, turns: &[readers::Turn]) -> Option<Shown> {
     if matched { return Some(Shown::Exchange); }
     let last = turns.last().filter(|t| !ever && t.kind == "said")?;
     end_of(agent, &lines, &last.text).map(Shown::End)
+}
+
+#[test]
+fn pi_works_while_its_spinner_stands_over_its_box() {
+    let screen = |over: &str| format!("> Fix it\n\n{over}\n────────\n \n────────\n0.0%/1.0M (auto)   gemini-4-neon • xhigh");
+    for works in ["⠹ Working ~s", "⣻ Working...\n"] { assert!(pi_works(&screen(works)), "{works}"); }
+    for rests in ["Done.", "Working on it, I wrote.", "⠹ Working ~s\n\nDone."] { assert!(!pi_works(&screen(rests)), "{rests}"); }
+    assert!(!pi_works("⠹ Working ~s"), "no box of its own there");
 }
 
 #[test]
