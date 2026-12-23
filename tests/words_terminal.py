@@ -718,6 +718,12 @@ def number(root: Path):
     g.t.expect("2 beds")
     g.t.keys(*["BSpace"] * 6, "Escape")
     g.t.expect("Type something", absent="2 beds")
+    # Pasted is not typed on, digits or not: the number before it only chose.
+    g.t.keys("3")
+    g.t.paste("2026-12-22")
+    g.t.expect("› 2026-12-22")
+    g.t.keys(*["BSpace"] * 10, "Escape")
+    g.t.expect("Type something", absent="2026-12-22")
     # The same from the Inbox; a click is the choice.
     for typed in (True, False):
         g.t.keys("C-l")

@@ -8752,6 +8752,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                     } else if text.is_empty() || dropped_image(&text).is_some() {
                         app.question.error = Some("Attach images in the next message".into());
                     } else if app.session.own_key().is_some() {
+                        // (pasted is never typed on: a number before it only chose)
+                        app.question.digits.clear();
                         app.question.type_words(&text);
                     } else {
                         app.words_beside(&text);
