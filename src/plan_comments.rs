@@ -1803,7 +1803,13 @@ fn words_for_another_agent_go_past_the_menu_at_a_limit() {
         let other = screen(&mut app);
         app.submit();
         let held = (app.input.text.clone(), app.session.starting.is_none(), app.question.error.take().is_some());
+        // picked in a list, with nothing in the box: the card would have the keys, and a 2 would be its second choice
+        let words = std::mem::take(&mut app.input);
+        app.question.typing = false;
+        let card = app.box_has_keys();
         app.session.state.asks = asks(["Stop and wait for limit to reset", "Upgrade your plan"]);
+        let boxed = app.box_has_keys();
+        app.input = words;
         app.submit();
         let words = app.session.starting.as_ref().map(|s| (s.agent.clone(), s.words.clone(), s.replaces.clone().map(|r| r.0)));
         let note = app.session.note.clone();
@@ -1815,6 +1821,7 @@ fn words_for_another_agent_go_past_the_menu_at_a_limit() {
         let refused = screen(&mut app);
         tmux(&["kill-server"]);
         assert_eq!(held, ("go on".into(), true, true));
+        assert_eq!((card, boxed), (false, true));
         assert_eq!(words, Some(("codex".into(), Some("go on".into()), Some(pane))), "{note}");
         assert_eq!(typed, "");
         for rows in [&other, &starts] {
@@ -1838,7 +1845,9 @@ fn a_refusal_and_whose_turn_it_is_are_seen_while_the_agent_works() {
         app.session.busy = true;
         assert_eq!(app.session.runs(), "codex");
         // a model named now is the one claude starts on, also while codex works: codex isn't told it
-        app.session.switch_model("sonnet", Some("high"));
+        for effort in ["low", "high"] {
+            assert_eq!(app.session.try_switch("sonnet", Some(effort)), Ok(mallee::session::Switch::Next), "something was typed or started");
+        }
         assert_eq!((app.session.model.as_str(), app.session.effort.as_str(), app.session.model_to_be()), ("sonnet", "high", "sonnet"));
         hear(&mut app, &tx, Msg::SendFailed(0, "Not switched: The agent is at work.".into()));
         let rows = screen(&mut app);
@@ -1846,6 +1855,30 @@ fn a_refusal_and_whose_turn_it_is_are_seen_while_the_agent_works() {
         let said = rows.iter().position(|r| r.contains("Counting them")).unwrap();
         let head = rows[..said].iter().rev().find(|r| r.contains("codex") || r.contains("claude")).unwrap();
         assert!(head.contains("codex") && !head.contains("claude"), "{rows:#?}");
+    });
+}
+
+/// claude is picked with sonnet while /model luna is on its way to codex: what codex says of itself is codex's, and there
+/// again on the way back. claude starts on the one picked.
+#[test]
+fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
+    alone("news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked", || {
+        let (mut app, tx) = app();
+        app.session.clear_turns();
+        app.session.hand("claude", Some("sonnet"), Some("high"));
+        assert!(app.session.hand_next.is_some(), "{}", app.session.note);
+        let now = |app: &App| (app.session.model.clone(), app.session.effort.clone(), app.session.model_to_be().to_string());
+        let picked = ("sonnet".to_string(), "high".to_string(), "sonnet".to_string());
+        hear(&mut app, &tx, Msg::Switched(0, "luna".into(), Some("low".into())));
+        assert_eq!(now(&app), picked);
+        let mut reply = Turn { n: 9, kind: "said".into(), text: "Done.".into(), ..Default::default() };
+        reply.usage = Some(Box::new(crate::types::Usage { model: "terra".into(), ..Default::default() }));
+        hear(&mut app, &tx, Msg::Turns(0, vec![reply]));
+        assert_eq!(now(&app), picked);
+        hear(&mut app, &tx, Msg::Model(0, "luna".into()));
+        assert_eq!(now(&app), picked);
+        app.session.hand("codex", None, None);
+        assert_eq!((app.session.agent.as_str(), now(&app)), ("codex", ("luna".into(), "low".into(), "luna".into())));
     });
 }
 
