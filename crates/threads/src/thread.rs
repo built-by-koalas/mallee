@@ -286,7 +286,8 @@ fn said(c: &Conversation, words: &[String]) -> Vec<Spoken> {
     index.words
 }
 
-fn contains(text: &str, words: &[String]) -> bool {
+/// Whether it says every word, each given in lower case, at a word's start.
+pub fn contains(text: &str, words: &[String]) -> bool {
     let text = text.to_lowercase();
     words.iter().all(|w| word_at(&text, w, 0).is_some())
 }

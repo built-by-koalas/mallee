@@ -1,0 +1,141 @@
+"""What the page asks to find a thread and to set one apart, asked of a real mallee web without a page: older ones, words that were said, a
+name, marks; and that the terminal's own files have it. Scripted agents: python3 tests/web_find.py <mallee> --browser=chromium [scene ...]"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from typing import Any
+
+from playwright.sync_api import Browser
+
+from switch_ends import Tab, tab
+from switch_terminal import panes
+from tui_terminal import ends_cleanly
+from web_harness import Mallee, main, until
+from web_pages import with_mallee
+
+Json = dict[str, Any]
+
+
+def saved(m: Mallee, n: int, said: str = "") -> str:
+    """A conversation at rest, a minute older than the one before. Its thread."""
+    cid, at = f"00000000-0000-4000-8000-{n:012}", time.time() - 3600 - 60 * n
+    folder = m.home / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(m.repo))
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+    rows = [{"type": "user", "message": {"role": "user", "content": f"Bed number {n}"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": said or "Dug."}]}}]
+    file = folder / f"{cid}.jsonl"
+    file.write_text("".join(json.dumps({**row, "sessionId": cid, "cwd": str(m.repo), "uuid": f"{n}-{i}", "timestamp": stamp}) + "\n" for i, row in enumerate(rows)))
+    os.utime(file, (at, at))
+    return f"claude:{cid}"
+
+
+def asked(w: Tab, method: str, **params: Any) -> Any:
+    said = w.ask(method, params)
+    assert "result" in said, f"{method} {params}: {said}"
+    return said["result"]
+
+
+def refused(w: Tab, method: str, code: str, **params: Any) -> None:
+    said = w.ask(method, params)
+    assert said.get("code") == code, f"{method} {params}: {said}"
+
+
+def pages(w: Tab, method: str, **params: Any) -> list[Json]:
+    found = [asked(w, method, **params)]
+    while "next" in found[-1]:
+        assert len(found) < 200, "it never ends"
+        found.append(asked(w, method, **params, next=found[-1]["next"]))
+    return found
+
+
+def total(w: Tab, of: str) -> int: return int(asked(w, "older", of=of)["total"])
+
+
+def kept(m: Mallee, name: str) -> str:
+    file = m.home / "config/mallee" / name
+    return file.read_text() if file.exists() else ""
+
+
+def older(browser: Browser, m: Mallee) -> None:
+    """Each thread is in the list or among the older ones, once; put away it is in neither, and comes back."""
+    all = {saved(m, n) for n in range(130)}
+    with tab(m) as w:
+        listed = {row["thread"] for row in w.told("home", lambda e: any(row["thread"] in all for row in e["threads"]))["threads"]}
+        until("not all were read", lambda: total(w, "older") + len(listed & all) == len(all), 20)
+        found = [row["thread"] for page in pages(w, "older", of="older") for row in page["threads"]]
+        assert len(found) == len(set(found)) and set(found) | listed >= all and not set(found) & listed, f"{len(found)} older, {len(listed)} listed"
+        old = found[-1]
+        for mark, of in (("archived", "archived"), ("hidden", "hidden")):
+            for _ in range(2): asked(w, "mark", thread=old, **{mark: True})
+            until(f"it isn't {of}", lambda: total(w, of) == 1, 8)
+            row = asked(w, "older", of=of)["threads"][0]
+            assert (row["thread"], row["away"]) == (old, of), row
+            assert kept(m, mark).count(old.split(":")[1]) == 1, kept(m, mark)
+            asked(w, "mark", thread=old, **{mark: False})
+            until("it never came back", lambda: total(w, of) == 0, 8)
+            assert old.split(":")[1] not in kept(m, mark), kept(m, mark)
+        asked(w, "mark", thread=old, pinned=True)
+        w.until(lambda e: e.get("event") == "home" and any(row["thread"] == old and row.get("pinned") for row in e["threads"]), 8)
+        asked(w, "rename", thread=old, name="  The \u202eshop's\n till ")
+        w.until(lambda e: e.get("event") == "home" and any(row["thread"] == old and row["title"] == "The shop's till" for row in e["threads"]), 8)
+        asked(w, "rename", thread=old, name="")
+        w.until(lambda e: e.get("event") == "home" and any(row["thread"] == old and row["title"].startswith("Bed number") for row in e["threads"]), 8)
+        refused(w, "rename", "failed", thread=old, name="a" * 121)
+        refused(w, "mark", "gone", thread="claude:nobody", pinned=True)
+        refused(w, "mark", "unsupported", thread=old, pinned=True, muted=True)
+
+
+def found(browser: Browser, m: Mallee) -> None:
+    """Every thread is looked through once, those put away too, and the latest place of each is told as a line."""
+    for n in range(130): saved(m, n, "Watered the kettles, all of them." if n % 13 == 0 else "")
+    with tab(m) as w:
+        until("not all were read", lambda: asked(w, "search", words="kettle")["of"] >= 130, 20)
+        away = f"claude:00000000-0000-4000-8000-{117:012}"
+        asked(w, "mark", thread=away, archived=True)
+        until("it isn't archived", lambda: total(w, "archived") == 1, 8)
+        for words in ("kettle", "KETTLES watered"):
+            began = time.monotonic()
+            answers = pages(w, "search", words=words)
+            said = [row for page in answers for row in page["said"]]
+            print(f"      {words!r}: {len(answers)} answers, {time.monotonic() - began:.2f} s, looked {[page['looked'] for page in answers]}", flush=True)
+            assert len(said) == len({row["thread"] for row in said}) == 10, [row["thread"] for row in said]
+            assert all(row["text"] == "Watered the kettles, all of them." and row["who"] == "agent" for row in said), said[0]
+            assert next(row for row in said if row["thread"] == away)["away"] == "archived"
+            assert answers[-1]["looked"] == answers[-1]["of"]
+        named = asked(w, "search", words="bed 77")
+        assert [row["title"] for row in named["threads"]] == ["Bed number 77"], named["threads"]
+        nobody = pages(w, "search", words="kettledrum")
+        assert not any(page["said"] or page["threads"] for page in nobody) and nobody[-1]["looked"] == nobody[-1]["of"]
+        assert asked(w, "search", words="k")["said"] == []
+
+
+def goes_on(browser: Browser, m: Mallee) -> None:
+    """Archived while it works: its agent works on. While it asks it can't be hidden, and archived it stays in the list."""
+    pane = m.agent("count slowly")
+    asks = m.agent("ask once")
+    with tab(m) as w:
+        def row(state: str) -> Json:
+            has = lambda e: e.get("event") == "home" and any(r["state"] == state for r in e["threads"])
+            home = next((e for e in reversed(w.events) if has(e)), None) or w.until(has)
+            return next(r for r in home["threads"] if r["state"] == state)
+        waits, works = row("asks")["thread"], row("working")["thread"]
+        if works.startswith("pane:"): refused(w, "mark", "unsupported", thread=works, archived=True)
+        else:
+            asked(w, "mark", thread=works, archived=True)
+            until("it isn't archived", lambda: total(w, "archived") == 1, 8)
+        if not waits.startswith("pane:"):
+            refused(w, "mark", "failed", thread=waits, hidden=True)
+            asked(w, "mark", thread=waits, archived=True)
+            time.sleep(5)
+            assert waits not in [r["thread"] for r in asked(w, "older", of="archived")["threads"]], "nobody sees that it asks"
+        print("      works:", works, " asks:", waits, flush=True)
+        assert {pane, asks} <= set(panes(m)), f"archiving ended one: {panes(m)}"
+
+
+if __name__ == "__main__":
+    ends_cleanly()
+    main({play.__name__: with_mallee(play) for play in (older, found, goes_on)})

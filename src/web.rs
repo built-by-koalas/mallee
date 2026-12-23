@@ -78,6 +78,7 @@ struct Server {
     /// held by each request that can do something, and by each window's stream until its child has ended
     acts: RwLock<()>,
     windows: RwLock<()>,
+    searches: Mutex<()>,
 }
 
 struct Code { code: String, until: Instant, thread: Option<String> }
@@ -336,6 +337,14 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
     Some(match method {
         "open" | "read" | "review" | "plan" => json!({"thread": p["thread"]}),
         "home" | "places" => json!({}),
+        "older" => json!({"of": p["of"], "next": p["next"]}),
+        "search" => json!({"words": p["words"], "next": p["next"]}),
+        "rename" => json!({"thread": p["thread"], "name": p["name"]}),
+        "mark" => {
+            let mut mark = json!({"thread": p["thread"]});
+            for k in crate::find::MARKS { if let Some(on) = p.get(k) { mark[k] = on.clone(); } }
+            mark
+        }
         "say" => {
             let mut say = json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true});
             // (for a thread at rest: the model its agent is started with, and what the window showed as it was chosen)
@@ -455,7 +464,7 @@ impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let folders = Folders { home: home.canonicalize().unwrap_or(home), projects: crate::config_file("projects"), known: Mutex::default() };
-        Self { key, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default() }
+        Self { key, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default() }
     }
 
     /// What a mallee of this person's asks, over the socket only they can reach.
@@ -580,7 +589,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep" | "rename" | "mark") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -651,6 +660,11 @@ impl Server {
                 stream.ask(method, params, Some(json!({"event": "opened", "thread": thread})), false)
             }
             "home" => stream.ask(method, params, Some(json!({"event": "opened"})), false),
+            // one piece at a time, of all windows: each reads on several threads
+            "search" => {
+                let _turn = self.searches.lock().unwrap_or_else(|e| e.into_inner());
+                stream.ask(method, params, None, false)
+            }
             "start" => {
                 // out of the box before it begins, and the new thread's before this is answered (`hear`)
                 let text = p["text"].as_str().unwrap_or("");
@@ -729,7 +743,7 @@ impl Server {
                 if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
                 stream.ask(method, params, None, true)
             }
-            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep")),
+            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "rename" | "mark")),
         }
     }
 
@@ -1577,6 +1591,10 @@ mod tests {
         let sides = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
         assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
             json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
+        assert_eq!(passed("mark", &json!({"thread": "claude:c1", "pinned": true, "sections": "x", "id": "c2"})).unwrap(), json!({"thread": "claude:c1", "pinned": true}));
+        assert_eq!(passed("rename", &json!({"thread": "claude:c1", "name": "Till", "pane": "%1"})).unwrap(), json!({"thread": "claude:c1", "name": "Till"}));
+        assert_eq!(passed("search", &json!({"words": "kettle", "folders": ["/x"]})).unwrap(), json!({"words": "kettle", "next": null}));
+        assert_eq!(passed("older", &json!({"of": "hidden", "next": "5 claude:c1"})).unwrap(), json!({"of": "hidden", "next": "5 claude:c1"}));
         for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
     }
 }

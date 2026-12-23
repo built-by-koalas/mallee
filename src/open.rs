@@ -261,6 +261,8 @@ pub(crate) struct Phone {
     /// `places` not answered yet, each until when it waits
     pub places: Vec<(Value, Instant)>,
     pub work: crate::start::Work,
+    /// held by a search that is on its way
+    pub searching: std::sync::Arc<()>,
     /// the threads begun from here: in the list soon, if they aren't yet
     begun: Vec<String>,
     /// it was told that a switch left the open thread two agents
@@ -411,6 +413,7 @@ impl Home {
                 return None; // `tick` answers, before anything of the thread
             }
             "places" => return self.ask_places(id).err().map(Err),
+            "older" | "search" | "rename" | "mark" => return self.finds(s, method, p, id),
             "start" => return self.start(s, p, id).err().map(Err),
             "home" | "select" | "new" => {
                 self.drop_opens();

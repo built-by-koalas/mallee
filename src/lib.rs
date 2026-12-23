@@ -36,6 +36,7 @@ pub mod impact;
 pub mod job;
 pub mod jobs;
 mod koala;
+mod find;
 mod home;
 pub use home::unnamed as pane_thread;
 mod open;
