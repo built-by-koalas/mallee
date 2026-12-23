@@ -1,9 +1,8 @@
-import { Fragment } from "preact";
+import { Fragment, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { holds, list, nameOf, olderOn, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { Dots, FindRow, KeysButton, Named, TellButton } from "./find/Day.tsx";
 import { StopRow } from "./stop/Stop.tsx";
-import { Glance } from "./inbox/Glance.tsx";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
@@ -15,7 +14,7 @@ import type { World } from "./world.ts";
 /** So many of the earlier threads are drawn at first, and with each press more. */
 const SOME = 50;
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
+export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void; /** the start page of a narrow window, which has no room beside the list */ over?: ComponentChildren }) {
   const { threads, open, host, now, route } = props;
   const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
   const some = threads !== undefined && threads.length > 0;
@@ -44,8 +43,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             </Go>
             {some && <FindRow />}
             {some && <StopRow />}
-            {/* (a narrow window has no room beside the list: it stands over it) */}
-            {some && route.at === "list" && <div class="gl-narrow"><Glance threads={threads} nowMs={now.getTime()} host={host} /></div>}
+            {props.over}
             {first && koalas(first.koalas)}
           </div>
         )}

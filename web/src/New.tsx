@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Field } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
@@ -13,7 +14,8 @@ const IDEAS = ["Explain to me what is in this folder", "Find something that does
 
 const whereOf = (s: Start): Where => ({ project: s.project ?? "", agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
-export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void }) {
+export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren }) {
+  const home = props.under !== undefined;
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
   // From another thread: where that one works, and with its agent and model.
@@ -64,14 +66,14 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
 
   return (
     <>
-      <Top title="New thread" who={name} back={{ at: "list", ...(name !== undefined && { project: name }) }} />
-      <div class="scroll">
-        <div class="column first">
-          <Koala thinks={starting} />
+      {!home && <Top title="New thread" who={name} back={{ at: "list", ...(name !== undefined && { project: name }) }} />}
+      <div class={home ? undefined : "scroll"}>
+        <div class={home ? "column first at-home" : "column first"}>
+          {!home && <Koala thinks={starting} />}
           <h2>{name ? `What should we do in ${name}?` : "What should we do?"}</h2>
-          <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>
+          {!home && <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>}
           <div class="box">
-            <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus onType={(text) => desk.type(NEW, text)} onEnter={start} />
+            <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home || matchMedia("(pointer: fine)").matches} onType={(text) => desk.type(NEW, text)} onEnter={start} />
             <div class="under">
               <span class="hint">{!up ? "Not connected. Your words are kept." : box.text.trim() !== "" && !starting && "Enter starts, Shift+Enter makes a new line"}</span>
               <button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button>
@@ -102,12 +104,13 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
           {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
           {at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
-          {box.text === "" && !starting && (
+          {!home && box.text === "" && !starting && (
             <div class="ideas">
               <p>Not sure how to begin?</p>
               {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea, false)}>{idea}</button>)}
             </div>
           )}
+          {props.under}
         </div>
       </div>
     </>

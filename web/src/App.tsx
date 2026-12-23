@@ -55,6 +55,7 @@ export interface Does {
 
 export function App({ world, status, route, projects, listed, came, now, does }: Shown & { does: Does }) {
   const [adds, setAdds] = useState(false);
+  const narrow = useNarrow();
   if (status.at === "key") {
     const terminal = terminalSteps(resolveOs(world.os));
     return (
@@ -77,13 +78,22 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   const here = route.at === "inbox" ? undefined : open;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
+  const home = route.at === "list" && world.threads !== undefined && world.threads.length > 0 && (
+    <>
+      {!narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>}
+      <div class="gl-scroll">
+        <New key={`home ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start}
+          under={<Glance threads={world.threads} nowMs={now} host={world.host} />} />
+      </div>
+    </>
+  );
   return (
     <Going.Provider value={does.go}>
       <Live.Provider value={up}>
       <Day ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Sidebar threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
+        <Sidebar over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
           {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
@@ -91,7 +101,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
-            : <Choose world={world} now={now} />}
+            : route.at === "list" ? !narrow && home : null}
         </main>
         <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
         <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />
@@ -116,13 +126,16 @@ function hears(open: Open, row: Row | undefined): string {
   return early ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
 }
 
-function Choose({ world, now }: { world: World; now: number }) {
-  return (
-    <>
-      <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>
-      {world.threads && world.threads.length > 0 && <div class="scroll"><div class="in-col"><Glance threads={world.threads} nowMs={now} host={world.host} /></div></div>}
-    </>
-  );
+/** Whether there is room for one column alone. */
+function useNarrow(): boolean {
+  const [narrow, set] = useState(() => matchMedia("(max-width: 720px)").matches);
+  useEffect(() => {
+    const at = matchMedia("(max-width: 720px)");
+    const to = (): void => set(at.matches);
+    at.addEventListener("change", to);
+    return () => at.removeEventListener("change", to);
+  }, []);
+  return narrow;
 }
 
 function Page({ world, now, does, thread, up }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean }) {

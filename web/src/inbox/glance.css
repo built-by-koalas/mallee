@@ -1,9 +1,15 @@
 /* The start page. Its rows are the Inbox's. */
 .gl-more { display: inline-block; padding: 8px 0; }
 .gl-calm { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 16vh; color: var(--t2); text-align: center; }
-.gl-narrow { display: none; }
+.gl-scroll { flex: 1; min-height: 0; overflow: hidden auto; }
+.at-home { padding-top: 14vh; }
+.at-home .in-section { margin: 26px 0 0; }
+.at-home .in-section ~ .in-section { margin-top: 18px; }
+.at-home .in-link { min-height: 44px; padding: 6px 4px 6px 0; }
+.at-home .in-headline { font-size: 14px; line-height: 19px; }
+.at-home .gl-calm { padding-top: 26px; }
 @media (max-width: 720px) {
-  .gl-narrow { display: block; padding: 8px 12px 0; }
-  .gl-narrow .gl-calm { padding: 8px 0; }
-  .gl-more { min-height: 44px; line-height: 28px; }
+  .gl-scroll { flex: none; overflow: visible; }
+  .at-home { padding-top: 6px; }
+  .at-home h2 { font-size: 17px; }
 }

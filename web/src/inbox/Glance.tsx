@@ -25,7 +25,7 @@ export function Glance({ threads, nowMs, host }: { threads: readonly Row[]; nowM
     </section>
   );
   if (waiting.length + working.length + unread.length === 0) {
-    return <div class="gl-calm"><p>Nothing waits for you, and nobody is working.</p><Go class="b" to={{ at: "new" }}>New thread</Go></div>;
+    return <div class="gl-calm"><p>Nothing waits for you, and nobody is working.</p></div>;
   }
   return (
     <>
