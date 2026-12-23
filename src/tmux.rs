@@ -60,6 +60,8 @@ pub fn terminal(pane: &str) -> Option<crate::terminal_link::Shell> {
     crate::terminal_link::Shell::parse(row).filter(|sh| sh.pane == pane && sh.group != 0)
 }
 
+pub(crate) const OWN_SCREEN: &str = "The agent's own screen is open in the terminal. Close it there first.";
+
 /// Direct terminal input bypasses Mallee's lock. Include linked native views.
 pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
     let rows = run(&["list-panes", "-a", "-F", "#{pane_id} #{window_active} #{session_attached}"])?;
@@ -69,7 +71,7 @@ pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
         if fields.next() != Some(pane) { continue; }
         found = true;
         if fields.next() == Some("1") && fields.next() != Some("0") {
-            return Err("The agent's own screen is open in the terminal. Close it there first.".into());
+            return Err(OWN_SCREEN.into());
         }
     }
     if found { Ok(()) } else { Err("The koala is no longer running.".into()) }
@@ -168,10 +170,16 @@ fn holds(agent: &str, prompt: &str, words: &str) -> bool {
 
 /// after_paste for words sent from here (the desktop, the terminal, `mallee sub ask`): the editor has them and nothing
 /// else. None where no editor can be read, as in a menu a word opens: those went before it was looked for, and still do.
-pub(crate) fn pasted(agent: &str, after: &str, words: &str) -> Option<bool> {
-    let letters = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+pub(crate) fn pasted(agent: &str, after: &str, words: &str) -> Option<bool> { pasted_as(agent, after, words, char::is_alphanumeric) }
+
+/// `pasted`, a "?" or "!!" that someone typed after them seen as well. Only signs every keyboard has: a screen gives those
+/// back as they were typed, others (a joined emoji, a space of another kind) not always.
+pub(crate) fn pasted_alone(agent: &str, after: &str, words: &str) -> Option<bool> { pasted_as(agent, after, words, |c| c.is_alphanumeric() || c.is_ascii_punctuation()) }
+
+fn pasted_as(agent: &str, after: &str, words: &str, counts: fn(char) -> bool) -> Option<bool> {
+    let letters = |t: &str| t.chars().filter(|c| counts(*c)).collect::<String>();
     // a command draws its own hint beside itself
-    if words.trim_start().starts_with(['/', '!']) || letters(words).is_empty() { return None; }
+    if words.trim_start().starts_with(['/', '!']) || !words.contains(char::is_alphanumeric) { return None; }
     let (prompt, _) = boxed(agent, after)?;
     let prompt = past_images(&prompt);
     // one whose folding rule is not known here (grok's program says "Pasted: 15 lines", not when) is not held up by it
@@ -480,6 +488,12 @@ mod tests {
         for typed in [words, "Look at https://exam\n  ple.com/a/b", "[Image #1] Look at https://example.com/a/b", "[Pasted text #1 +4 lines]"] { assert_eq!(seen(typed, words), Some(true), "{typed}"); }
         assert_eq!(seen(&long[4..], long), Some(true), "its top is scrolled away");
         for typed in ["", "draft Look at https://example.com/a/b", "b", "something else"] { assert_eq!(seen(typed, words), Some(false), "{typed}"); }
+        // typed on with signs alone: after a wait that counts too, and what the screen changes of the words does not
+        for on in ["?", " !!", " ..."] {
+            let more = format!("Did it, or not? Say so — it's \"done\"{on}");
+            assert_eq!((seen(&more, "Did it, or not? Say so — it's \"done\""), pasted_alone("claude", &screen(&more), "Did it, or not? Say so — it's \"done\"")), (Some(true), Some(false)), "{on}");
+        }
+        assert_eq!(pasted_alone("claude", &screen("Did it, or not? Say so it's \"done\""), "Did it, or not?\nSay so — it's \"done\" ✅"), Some(true));
         // no editor to read, a command, no words
         assert_eq!((pasted("claude", "? for shortcuts\n❯ ", words), seen("/compact  [instructions]", "/compact"), seen("?", "?")), (None, None, None));
     }

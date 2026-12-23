@@ -3,6 +3,7 @@ from functools import partial
 from pathlib import Path
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -401,6 +402,76 @@ def queued(root: Path):
     print("PASS  queued messages wait again after quitting and after a kill, and each goes once")
 
 
+# tmux that has no word on the agent from one look after a paste to another (`blind`), its list by turns failing and coming
+# empty; at the first of them `play` happens. (Without a control client each look is a tmux of its own.)
+BLIND = r"""#!/bin/sh
+case " $* " in
+  *" -C "*) exit 1;;
+  *" paste-buffer "*) "$REAL" "$@"; r=$?; touch "$HOME/pasted"; exit $r;;
+  *" list-panes "*) if [ -e "$HOME/pasted" ]; then
+      echo x >> "$HOME/looks"; n=$(($(wc -l < "$HOME/looks"))); read from to < "$HOME/blind"
+      if [ $n -ge $from ] && [ $n -le $to ]; then
+        if [ $n = $from ]; then . "$HOME/play"; fi
+        exit $((n % 2))
+      fi
+    fi;;
+esac
+exec "$REAL" "$@"
+"""
+
+
+def asked(root: Path):
+    """`mallee sub ask` while tmux has no word on the agent, between the paste and the Enter."""
+    home, repo, _, agent = prepare(root)
+    agent.write_text(CLAUDE)
+    agent.chmod(0o700)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    real, env = shutil.which("tmux"), environment(home)
+    def mux(*args): return subprocess.run([real, "-S", str(home / "private.sock"), *args], text=True, capture_output=True, check=True, timeout=10).stdout.strip()
+    pane = mux("new-session", "-dPF", "#{pane_id}", "-s", "mallee-plot", "-x", "112", "-y", "32", "-c", str(repo), "env", *(f"{k}={v}" for k, v in env.items()), str(agent))
+    for key, value in dict(agent="claude", parent="%99", name="plot", started="1", session="c-plot").items(): mux("set", "-pt", pane, "@mallee_" + key, value)
+    until(lambda: "auto mode" in mux("capture-pane", "-pt", pane), "the agent's prompt")
+    (home / "bin/tmux").write_text(BLIND)
+    (home / "bin/tmux").chmod(0o700)
+    def ask(words, blind, play=""):
+        for name in ("pasted", "looks"): (home / name).unlink(missing_ok=True)
+        (home / "blind").write_text(blind + "\n")
+        (home / "play").write_text(play)
+        return subprocess.run([Path(sys.argv[1]).resolve(), "sub", "ask", "plot", words], cwd=repo, env=dict(env, REAL=real), text=True, capture_output=True, timeout=60)
+    def told(): return [json.loads(line)[1] for line in (home / "told").read_text().splitlines()] if (home / "told").exists() else []
+    def screen(): return mux("capture-pane", "-pt", pane)
+    went = []
+    # At the first look, and at the last one before the Enter.
+    for words, blind in (("water the beans\nand then the peas", "1 5"), ("mulch the beds", "2 6")):
+        out = ask(words, blind)
+        went.append(words)
+        assert out.returncode == 0 and "was told" in out.stdout, out
+        until(lambda: told() == went, lambda: f"the words; told {told()}")
+        assert len((home / "looks").read_text().splitlines()) > int(blind[-1]), "it was never blind"
+        until(lambda: "Done: " + words.splitlines()[0] in screen(), "the turn's end")
+        time.sleep(1.5)
+    # Nothing goes, and the sender hears that: it asks meanwhile, or stays unseen; someone types on after the words, or
+    # sends them and begins their own.
+    def do(what, more): return f'"$REAL" -S "$MALLEE_MUX_TMUX_SOCKET" {what} -t {pane} {more}\n'
+    for words, blind, play, left in (
+        ("prune the plums", "1 5", do("set -p", "@mallee_state asks"), "prune the plums"),
+        ("rake the path", "1 9999", "", "rake the path"),
+        ("sweep the shed", "2 12", do("send-keys", "-l ' and mine'"), "sweep the shed and mine"),
+        ("sharpen the spade", "2 12", do("send-keys", "-l '?'"), "sharpen the spade?"),
+        ("oil the gate", "2 12", do("send-keys", "Enter") + "sleep .3\n" + do("send-keys", "-l 'half a'"), "❯ half a"),
+    ):
+        out = ask(words, blind, play)
+        if "Enter" in play: went.append(words)
+        assert out.returncode and "didn't press Enter" in out.stderr and "Nothing was sent" not in out.stderr, (words, out)
+        time.sleep(.6)
+        assert left in screen() and told() == went, (words, told(), screen())
+        mux("set", "-pt", pane, "@mallee_state", "done")
+        mux("send-keys", "-t", pane, "C-u")
+        until(lambda: left not in screen(), "an empty box")
+        time.sleep(1.5)
+    print("PASS  words asked of a sub go once though tmux misses it for a moment; where it asks, stays unseen or someone typed there, no Enter, and the sender is told")
+
+
 def ends(root: Path):
     g = Garden(root)
     g.works("work on the pond")
@@ -685,7 +756,7 @@ def answers(g):
     return [t for t in texts if t.startswith("Chosen")]
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued, ends, killed, ended, comment, search, panel, new_file, number]
+CHECKS = [steered, esc, shell, inbox, unsent, queued, asked, ends, killed, ended, comment, search, panel, new_file, number]
 
 if __name__ == "__main__":
     ends_cleanly()

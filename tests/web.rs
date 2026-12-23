@@ -430,6 +430,66 @@ fn a_running_agent_is_one_windows_at_a_time_and_nothing_is_typed_to_it() {
     assert_eq!(std::fs::read_to_string(web.dir.join("typed")).unwrap(), "", "looking types nothing");
 }
 
+/// tmux that answers nothing about the agent for `$HOME/blind` seconds after a paste; at the first look in that time,
+/// or else right before the Enter, `$HOME/play` happens. (Without a control client each look is a tmux of its own.)
+const BLIND: &str = r#"#!/bin/sh
+case " $* " in
+  *" -C "*) exit 1;;
+  *" paste-buffer "*) REAL "$@"; r=$?; echo $(($(date +%s) + $(cat "$HOME/blind"))) > "$HOME/until"; exit $r;;
+  *" if-shell "*Enter*) if mv "$HOME/play" "$HOME/played" 2>/dev/null; then . "$HOME/played"; fi;;
+  *" list-panes "*|*" show-options "*|*" display "*|*" display-message "*|*" capture-pane "*)
+    if [ -e "$HOME/until" ] && [ $(date +%s) -lt $(cat "$HOME/until") ]; then
+      if mv "$HOME/play" "$HOME/played" 2>/dev/null; then . "$HOME/played"; fi
+      exit 1
+    fi;;
+esac
+exec REAL "$@"
+"#;
+
+#[test]
+fn words_pasted_while_tmux_does_not_answer_go_once_or_are_said_to_stand_there() {
+    let real = Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap();
+    let real = String::from_utf8(real.stdout).unwrap();
+    // unseen for a moment; for longer than is waited; and in that moment: it asks, someone types on after the words, or
+    // sends them and begins their own. Seen all the while: it asks between the last look and the Enter, or that step fails.
+    // What the agent was sent then, and what stands in its box.
+    for (blind, play, went, left) in [
+        ("3", "", 1, "❯"), ("60", "", 0, "❯ Fix the cart"), ("3", "TMUX set -p -t PANE @mallee_state asks", 0, "❯ Fix the cart"),
+        ("3", "TMUX send-keys -t PANE -l ' and mine'", 0, "❯ Fix the cart and mine"),
+        ("3", "TMUX send-keys -t PANE -l '?'", 0, "❯ Fix the cart?"),
+        ("3", "TMUX send-keys -t PANE Enter; sleep .5; TMUX send-keys -t PANE -l 'half a'", 1, "❯ half a"),
+        ("0", "TMUX set -p -t PANE @mallee_state asks", 0, "❯ Fix the cart"), ("0", "TMUX set -p -t PANE @mallee_permission another", 0, "❯ Fix the cart"),
+        ("0", "exit 1", 0, "❯ Fix the cart"),
+    ] {
+        let web = Web::new();
+        web.agent();
+        let pane = web.tmux(&["list-panes", "-a", "-F", "#{pane_id}"]);
+        std::fs::write(web.dir.join("blind"), blind).unwrap();
+        let tmux = format!("{} -S '{}'", real.trim(), web.dir.join("mux").display());
+        std::fs::write(web.dir.join("play"), play.replace("TMUX", &tmux).replace("PANE", &pane)).unwrap();
+        std::fs::write(web.dir.join("bin/tmux"), BLIND.replace("REAL", real.trim())).unwrap();
+        std::fs::set_permissions(web.dir.join("bin/tmux"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut window = web.window();
+        let stream = window.next()["stream"].clone();
+        window.until(|v| v["event"] == "home" && v["threads"].as_array().is_some_and(|t| t.iter().any(|t| t["thread"] == "claude:c1" && t["live"] == true)));
+        assert_eq!(web.call(&stream, "open", json!({"thread": "claude:c1"})), json!({"result": true}));
+        let target = window.until(|v| v["event"] == "state" && v["target"].is_object())["target"].clone();
+        let told = web.press(&stream, "say", json!({"thread": "claude:c1", "text": "Fix the cart", "target": target}), Some("say-blind"));
+        assert!(web.dir.join("until").exists(), "it was never blind: {told}");
+        let sent = || std::fs::read_to_string(web.dir.join("sent")).unwrap_or_default();
+        if play.is_empty() && blind == "3" {
+            assert!(told["result"].is_object(), "{told}");
+            soon("it did not arrive", || sent() == "Fix the cart\n");
+        } else {
+            assert!(told["code"].is_null() && told["error"].as_str().is_some_and(|e| e.contains("may already be in Terminal") && e.contains("didn't press Enter") == (play != "exit 1") && !e.contains("Nothing was sent")), "{told}");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(sent(), "Fix the cart\n".repeat(went), "{blind} {play}");
+        let screen = web.tmux(&["capture-pane", "-p", "-t", &pane]);
+        assert!(screen.lines().any(|l| l.trim_end() == left), "{blind} {play}: {screen}");
+    }
+}
+
 #[test]
 fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     let web = Web::new();
