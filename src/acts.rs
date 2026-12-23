@@ -29,7 +29,7 @@ pub(crate) enum Act { Began, Steered, Stopped }
 #[derive(Clone, Debug, PartialEq)]
 struct Mark { at: u128, by: u32, act: Act }
 
-fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
+pub(crate) fn now() -> u128 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
 
 impl Mark {
     fn read(said: &str) -> Option<Self> {
@@ -55,15 +55,26 @@ fn last(pane: &str) -> Option<Mark> { Mark::read(&mux::tagged(pane, "acted")) }
 pub fn hold(pane: &str) {
     // (tmux takes no name for the pane it is asked from)
     if pane.is_empty() { return; }
-    let next = if let Some(pid) = mux::pid(pane) {
+    if let Some(pid) = mux::pid(pane) {
+        // (a label of its own: a mallee from before it compares all of "held". First, or the mark would have the time of an older one)
+        mux::tag(pane, "held_at", &now().to_string());
         mux::tag(pane, "held", &pid.to_string());
-        mux::tagged(pane, "replaced_by")
-    } else {
+    }
+    let mut next = mux::tagged(pane, "replaced_by");
+    // (closed by now, it says nothing more)
+    if next.is_empty() && mux::pid(pane).is_none() {
         let new = |p: &mux::Pane| mux::tagged(&p.id, "replaced").split(' ').next() == Some(pane);
-        mux::all_panes().into_iter().find(new).map_or(String::new(), |p| p.id)
-    };
+        next = mux::all_panes().into_iter().find(new).map_or(String::new(), |p| p.id);
+    }
     if next != pane { hold(&next); }
 }
+
+/// Stopped by a person at this time or later (`now`), and sent nothing since. A mark without a time is an older one.
+pub(crate) fn stopped_since(pane: &str, since: u128) -> bool {
+    stopped(pane) && mux::tagged(pane, "held_at").parse().unwrap_or(0) >= since
+}
+
+pub(crate) const STOPPED_FIRST: &str = "Stopped before your message went. Nothing was sent.";
 
 /// Whether a person stopped the agent that is there now, and sent it nothing since.
 fn stopped(pane: &str) -> bool {
@@ -71,8 +82,8 @@ fn stopped(pane: &str) -> bool {
     !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
 }
 
-/// The agent started again in place of a stopped one is as stopped: what waits still waits for a person.
-pub(crate) fn carry_hold(old: &str, new: &str) { if stopped(old) { hold(new); } }
+/// The agent in place of one stopped `since` then is as stopped: what waits still waits for a person.
+pub(crate) fn carry_hold(old: &str, new: &str, since: u128) { if stopped_since(old, since) { hold(new); } }
 
 /// Why nothing goes by itself to an agent.
 enum Hold { Stopped, Limit(String), Failed, Switch(switching::Switch) }

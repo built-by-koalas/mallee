@@ -766,7 +766,7 @@ pub fn say(pane: &str, agent: &str, text: &str) -> Result<(), String> {
 
 /// As `say_to` (`say` where there is no owner), if it `may` still go once the lock is had: another mallee can have typed
 /// meanwhile, and the agent be at work on that.
-pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, may: fn(&Pane) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, may: impl Fn(&Pane) -> Result<(), String>) -> Result<(), String> {
     let _input = input_lock(pane, agent)?;
     let panes = all_panes();
     let p = match owner {
@@ -1902,6 +1902,50 @@ esac
             for (line, model) in lines.iter().zip(["one", "two"]) {
                 assert!(line.contains(model) && line.contains(r#""resource":"shell:*""#) && !line.contains("--auto"), "{line}");
             }
+        });
+    }
+
+    /// A hand-over goes on with a person's message. A Stop pressed since they sent it holds that too, from wherever it came.
+    #[test]
+    fn a_stop_during_a_hand_over_holds_its_message() {
+        use crate::session::{Msg, Session, Starting, Target};
+        apart("a_stop_during_a_hand_over_holds_its_message", || {
+            let here = std::env::var("HOME").unwrap();
+            let told = format!("What came before.{}", crate::handoff::SAID);
+            let hand_over = |name: &str, stop: &str| {
+                let (old, new) = (shown(&format!("{name}-old"), "agy", AGY), resting(name, "").id);
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = Target { pane: old.clone(), agent: "agy".into(), ..Default::default() };
+                let mut s = Session::new(here.clone().into(), "claude".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+                if stop == "before" { crate::acts::hold(&old); }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                s.hand_began = Some(crate::acts::now());
+                s.handed = format!("{told}WORDS");
+                s.starting = Some(Starting { agent: "claude".into(), model: String::new(), effort: String::new(), words: Some(s.handed.clone()), replaces: Some((old.clone(), String::new())), conv: None });
+                if stop == "during" { crate::acts::hold(&old); }
+                s.started(Ok(new.clone()));
+                let replaced = (alive(&old), s.pane() == new);
+                if stop == "after" { crate::acts::hold(&old); }
+                s.see(Default::default());
+                if stop == "before" {
+                    for _ in 0..100 {
+                        if typed(name).contains("WORDS") { break; }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    return (replaced, typed(name).contains("WORDS"), false, String::new());
+                }
+                let msg = s.rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+                let back = matches!(&msg, Msg::SendFailed(_, why) if why == crate::acts::STOPPED_FIRST);
+                s.take(msg);
+                let held = crate::acts::held(&new) && back && s.first.is_none();
+                // sent again by the person, it goes, with what came before
+                s.say("AGAIN");
+                (replaced, typed(name).contains("WORDS"), held, s.first.clone().unwrap_or_default())
+            };
+            let came = [("a", "before"), ("b", "during"), ("c", "after")].map(|(name, stop)| hand_over(name, stop));
+            let _ = tmux::run(&["kill-server"]);
+            let kept = ((false, true), false, true, format!("{told}AGAIN"));
+            assert_eq!(came, [((false, true), true, false, String::new()), kept.clone(), kept]);
         });
     }
 

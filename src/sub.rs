@@ -291,8 +291,9 @@ pub(crate) fn closable_now(pane: &str, conv: Option<&str>) -> Result<(), String>
 
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
 /// `conv`: what `new` was started again on. The old one is looked at once more, for it was there to be spoken to while the
-/// new one came up.
-pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>) -> Result<(), String> {
+/// new one came up. A Stop pressed there from `since` on holds for the new one: handed over, that goes on with a person's
+/// message, which an older Stop doesn't hold.
+pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>, since: u128) -> Result<(), String> {
     // (nothing is typed there from here on)
     let _input = mux::input(old)?;
     let assigned = tag(old, "boards");
@@ -331,8 +332,7 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
     // Before the look at the Stop mark: one pressed after that look finds the new one by these (`acts::hold`)
     mux::tag(new, "replaced", &format!("{old} {} {}", p.pid, crate::koala::Target::of(p).conv));
     mux::tag(old, "replaced_by", new);
-    // (handed over, it goes on with a person's message)
-    if conv.is_some() { crate::acts::carry_hold(old, new); }
+    crate::acts::carry_hold(old, new, since);
     mux::close(old);
     Ok(())
 }

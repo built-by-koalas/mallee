@@ -1551,6 +1551,8 @@ pub struct Session {
     model_next: Option<(u64, String)>,
     /// the agent, model and effort before the hand-over that is being started, shown again if it fails
     hand_was: Option<(String, String, String)>,
+    /// when the person sent the message a hand-over goes with (`acts::now`), till it is there
+    pub(crate) hand_began: Option<u128>,
     /// an agent is being started (or reads what it was handed) since then: the baton runs
     pub hand_started: Option<Instant>,
     pub agent: String,
@@ -1815,6 +1817,8 @@ impl Session {
         }
         if let Some(prefix) = self.withheld_context.take() {
             self.handed = format!("{prefix}{}{text}", handoff::SAID);
+            // (sent by a person after that Stop)
+            self.hand_began = None;
             self.pending = Some(text.to_string());
             if let Some(st) = self.starting.as_mut() {
                 st.words = Some(self.handed.clone());
@@ -1943,6 +1947,8 @@ impl Session {
     /// Says `text` to the agent: a number while it asks answers that (never with leave: `ON_CARD`), words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
+        // (sent after any Stop there was)
+        self.hand_began = None;
         self.send_held(text, None);
     }
 
@@ -1999,12 +2005,17 @@ impl Session {
         // sent by itself, not by you as you say it
         let by_itself = matches!(held, Some(Held::Queued(..) | Held::News(_)));
         let may = if matches!(held, Some(Held::News(_))) { crate::acts::may_report } else { crate::acts::may_go };
+        // the message of a hand-over, held by a Stop pressed since it was sent
+        let since = self.hand_began.filter(|_| !by_itself);
+        let unstopped = move |p: &str| if since.is_some_and(|at| crate::acts::stopped_since(p, at)) { Err(crate::acts::STOPPED_FIRST.to_string()) } else { Ok(()) };
         let send = move || match (answer, question) {
+            _ if unstopped(&pane).is_err() => Err(crate::acts::STOPPED_FIRST.into()),
             // Codex can draw its lock screen after the first prompt has settled.
             _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
             (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
             (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
             _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, may),
+            _ if since.is_some() => mux::say_if(&pane, &agent, owner.as_deref(), &line, |p| unstopped(&p.id)),
             _ => match owner {
                 Some(p) => mux::say_to(&p, &line),
                 None => mux::say(&pane, &agent, &line),
@@ -2020,7 +2031,8 @@ impl Session {
             if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| target.check_input()).and_then(|_| send()) {
                 let _ = tx.send(match held {
                     // (some of it typed: it is on its screen, not to be typed again)
-                    Some(held) if !sub::maybe_sent(&e) => Msg::Unsent(target.epoch, nth, held, e),
+                    // (stopped, it isn't tried again by itself)
+                    Some(held) if !sub::maybe_sent(&e) && e != crate::acts::STOPPED_FIRST => Msg::Unsent(target.epoch, nth, held, e),
                     _ => Msg::SendFailed(target.epoch, e),
                 });
             } else {
@@ -2393,6 +2405,7 @@ impl Session {
             pi_said: false,
             mode_next: String::new(),
             hand_was: None,
+            hand_began: None,
             model_next: None,
             hand_started: None,
             agents: Vec::new(),
@@ -2608,6 +2621,8 @@ impl Session {
                 self.sent = None;
                 self.awaiting = false;
                 self.hand_started = None;
+                // (what came before goes with the message once it is sent again)
+                if e == crate::acts::STOPPED_FIRST { self.withhold_context(); }
                 self.note = e;
             }
             // (its pane may have ended or been opened again meanwhile: still this thread's, for none is left with
@@ -3016,14 +3031,16 @@ impl Session {
         self.state.asks.is_none() && !self.state.sign_in && (self.first.is_some() || self.starting.as_ref().is_some_and(|st| st.words.is_some()))
     }
 
+    fn withhold_context(&mut self) {
+        self.withheld_context = self.handed.split_once(handoff::SAID).map(|(context, _)| context.to_string());
+        self.handed.clear();
+    }
+
     /// During startup no terminal key can retract the words held for first delivery.
     pub fn withdraw_prompt(&mut self) -> bool {
         let Some(words) = self.starting.as_mut().and_then(|st| st.words.take()).or_else(|| self.first.take()) else { return false; };
         self.plan_not_sent();
-        if !self.handed.is_empty() && words.starts_with(&self.handed) {
-            self.withheld_context = self.handed.split_once(handoff::SAID).map(|(context, _)| context.to_string());
-            self.handed.clear();
-        }
+        if !self.handed.is_empty() && words.starts_with(&self.handed) { self.withhold_context(); }
         self.first_after = None;
         self.pending = None;
         self.hand_started = None;
@@ -3751,13 +3768,16 @@ impl Session {
         if let Some(Warm::Ready(.., pane)) = self.warm.take() {
             mux::close(&pane);
         }
+        // (started again on its conversation there is no such message, and any Stop holds)
+        self.hand_began.take_if(|_| s.conv.is_some() || s.replaces.is_none());
+        let since = self.hand_began.unwrap_or(0);
         let result = result.and_then(|pane| {
             if let Some((old, _)) = &s.replaces {
                 let replace = || {
                     // till the new one says the conversation in the old one's place, nobody else starts an agent on it.
                     // (not without that: the old one stays, and what was said meanwhile is back in the box)
                     let _turn = s.conv.is_some().then(mux::start_turn).transpose().map_err(|e| format!("Not switched: {e}"))?;
-                    sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model, s.conv.as_ref().map(|c| c.id.as_str()))?;
+                    sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model, s.conv.as_ref().map(|c| c.id.as_str()), since)?;
                     if let Some(c) = &s.conv { mux::tag(&pane, "conv", &c.id); }
                     Ok::<_, String>(())
                 };
@@ -3872,6 +3892,7 @@ impl Session {
     /// What was said after a switch: the conversation written out, the agent
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
+        self.hand_began = Some(crate::acts::now());
         if !h.fork && !self.home() && let Err(e) = sub::closable_now(&self.pane(), None) {
             // still to be handed over, as below
             self.hand_next = Some(h);
