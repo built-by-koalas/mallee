@@ -363,6 +363,41 @@ fn a_message_whose_turn_is_not_known_keeps_no_other_mallee_waiting() {
     });
 }
 
+/// A stop in the agent's own terminal drops what waited there: no turn of it ever comes.
+#[test]
+fn a_message_that_never_arrives_keeps_no_other_waiting() {
+    alone("killed::a_message_that_never_arrives_keeps_no_other_waiting", || {
+        let mut app = open("c1", PANE);
+        app.put_words_back();
+        app.input.set("one");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let sent = |app: &App| app.outgoing.as_ref().map(|(_, input)| input.text.clone());
+        app.input.set("two");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((sent(&app).as_deref(), app.input.text.as_str(), app.session.sends), (Some("one"), "two", 1), "just sent");
+        (app.session.sent, app.session.busy) = (None, false);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((sent(&app).as_deref(), app.input.text.as_str(), app.session.sends), (Some("one"), "two", 1), "still being typed: refused, it would hand back the wrong words");
+        takes(&mut app, Msg::PlanReplied);
+        (app.session.sent, app.session.busy) = (None, false);
+        assert_eq!(app.session.sends, 1, "nothing goes by itself");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((sent(&app).as_deref(), app.input.text.as_str(), app.session.sends), (Some("two"), "", 2));
+        assert_eq!(app.session.pending.as_deref(), Some("two"));
+        // the first is kept, to choose, and said so; the second's turn doesn't take it away
+        assert!(app.session.note.starts_with("Delivery unconfirmed"), "{}", app.session.note);
+        assert_eq!(places(&app, "one"), (0, 1));
+        hears(&mut app, "two");
+        app.put_words_back();
+        assert!(app.outgoing.is_none());
+        assert_eq!((places(&app, "one"), places(&app, "two"), app.session.sends), ((0, 1), (0, 0), 2));
+        // it came after all
+        hears(&mut app, "one");
+        app.put_words_back();
+        assert_eq!((app.session.note.as_str(), places(&app, "one")), ("", (0, 0)));
+    });
+}
+
 #[test]
 fn a_turn_that_comes_late_confirms_its_message() {
     alone("killed::a_turn_that_comes_late_confirms_its_message", || {

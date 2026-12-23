@@ -2951,7 +2951,9 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(app.session.note.clone(), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.unconfirmed() && app.session.failed.is_none() && !app.session.note.starts_with("Draft ") {
         let mut label = "Delivery unconfirmed · check Terminal".to_string();
-        if app.outgoing.is_some() { label += &format!(" · {}", app.keys.hint("ctrl-z d", "recover")); }
+        if !app.input.text.trim().is_empty() {
+            if app.session.waits_in_vain() { label += &format!(" · {}", app.keys.hint("enter", "sends what you typed")); }
+        } else if app.outgoing.is_some() { label += &format!(" · {}", app.keys.hint("ctrl-z d", "recover")); }
         (vec![Span::styled(label, Style::new().fg(Color::Yellow))], vec![])
     } else if loading(app) && !app.session.note.starts_with("Draft ") {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)

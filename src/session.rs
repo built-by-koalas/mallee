@@ -3641,6 +3641,10 @@ impl Session {
             && !self.state.working && self.sent.is_none_or(|t| t.elapsed() >= STALLED)
             && (!self.busy || self.screen_moved.max(self.changed).elapsed() >= STALLED)
     }
+    /// Whether another message may go though that one was never seen to arrive: it is typed, not on its way, and may never
+    /// have a turn (a stop in the agent's own terminal drops what waited there).
+    pub fn waits_in_vain(&self) -> bool { self.unconfirmed() && self.plan_replies == 0 }
+
     /// The key that opens the field for an answer of your own, where what it asks offers one:
     /// its key where it draws one (grok's z), else the number of claude's "Type something.",
     /// opencode's "Type your own answer", agy's "Write-in...", codex's "Other".
