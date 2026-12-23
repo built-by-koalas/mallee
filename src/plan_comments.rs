@@ -1818,3 +1818,37 @@ fn backspace_deletes_in_a_question_answer_beside_a_review() {
         assert_eq!(field(&app), Some("a"));
     });
 }
+
+#[test]
+fn a_sidebar_key_for_a_gone_row_never_acts_on_the_open_thread() {
+    alone("a_sidebar_key_for_a_gone_row_never_acts_on_the_open_thread", || {
+        let (mut app, _tx) = app();
+        let root = app.session.root.to_string_lossy().into_owned();
+        app.session.target.lock().unwrap().conversation = "open".into();
+        let mk = |id: &str| mallee::types::ConversationHead {
+            id: id.into(), agent: "codex".into(), cwd: root.clone(), asked: id.into(),
+            active: "2099-01-01T00:00:00Z".into(), ..Default::default()
+        };
+        app.session.heads = vec![mk("open"), mk("gone")];
+        app.left = true;
+        let open = crate::sidebar::Item::Thread { id: "open".into(), path: root.clone() };
+        let gone = crate::sidebar::Item::Thread { id: "gone".into(), path: root.clone() };
+        app.left_at = Some(gone.clone());
+        app.session.heads.retain(|h| h.id != "gone");
+
+        app.left_key(KeyCode::Char('a').into());
+        assert!(!app.archived.contains("open"));
+        assert_eq!(app.left_at.as_ref(), Some(&open));
+
+        // `.` on a vanished row only puts the cursor back, without opening the open thread's menu
+        app.left_at = Some(gone.clone());
+        app.left_key(KeyCode::Char('.').into());
+        assert!(app.sidebar.menu.is_none());
+        assert_eq!(app.left_at.as_ref(), Some(&open));
+
+        // movement keys still move on from the open thread
+        app.left_at = Some(gone);
+        app.left_key(KeyCode::Down.into());
+        assert_ne!(app.left_at.as_ref(), Some(&open));
+    });
+}
