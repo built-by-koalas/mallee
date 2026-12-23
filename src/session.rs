@@ -5612,6 +5612,94 @@ mod tests {
         assert!(takes_words("opencode", "┃ Build · gpt-5"));
         assert!(!takes_words("opencode", "┃ Build · No provider selected Connect a provider"));
     }
+
+    #[test]
+    fn launch_next_does_not_recheck_model() {
+        if std::env::var_os("MALLEE_LAUNCH_NEXT_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::launch_next_does_not_recheck_model", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_LAUNCH_NEXT_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("PATH", "")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, std::sync::mpsc::channel().1);
+        s.agents = vec![agents::AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            models: vec![agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() }],
+            ..Default::default()
+        }];
+        s.launch_next(
+            Starting { agent: "agy".into(), model: "hidden-shop-model".into(), effort: "high".into(), words: None, replaces: None, conv: None },
+            vec!["agy".into()],
+            None,
+        );
+        assert!(s.starting.is_some() && !s.note.contains("has no model"), "{}", s.note);
+    }
+
+    #[test]
+    fn found_and_fork_use_agy_model_ending_instead_of_old_effort() {
+        if std::env::var_os("MALLEE_AGY_EFFORT_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::found_and_fork_use_agy_model_ending_instead_of_old_effort", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_AGY_EFFORT_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("PATH", "")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let agy_info = vec![agents::AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            efforts: vec!["low".into(), "high".into()],
+            models: vec![
+                agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
+                agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        }];
+        // Case 2: found sets effort from the agy model's ending.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, std::sync::mpsc::channel().1);
+        s.agents = agy_info.clone();
+        s.effort = "low".into();
+        s.found(ConversationHead { id: "shop-agy".into(), agent: "agy".into(), model: "gemini-4-carbon-high".into(), ..Default::default() });
+        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-high", "high"));
+        // Case 3: fork with a model named and no effort does not carry the old effort.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, std::sync::mpsc::channel().1);
+        s.agents = agy_info;
+        s.model = "gemini-4-carbon-high".into();
+        s.effort = "high".into();
+        s.fork(Some("agy"), Some("gemini-4-carbon-low"), None, None);
+        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-low", "low"), "{}", s.note);
+    }
 }
 
 /// After something is sent, how long the conversation is still once a reply
@@ -5843,93 +5931,5 @@ impl Session {
         let (agent, model) = (s.agent.clone(), s.model.clone());
         s.used(&agent, &model);
         Ok(s)
-    }
-
-    #[test]
-    fn launch_next_does_not_recheck_model() {
-        if std::env::var_os("MALLEE_LAUNCH_NEXT_TEST").is_none() {
-            let home = tempfile::tempdir().unwrap();
-            let cfg = home.path().join("mallee");
-            std::fs::create_dir_all(&cfg).unwrap();
-            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "session::tests::launch_next_does_not_recheck_model", "--nocapture"])
-                .current_dir(home.path())
-                .env("MALLEE_LAUNCH_NEXT_TEST", "1")
-                .env("HOME", home.path())
-                .env("XDG_CONFIG_HOME", home.path())
-                .env("PATH", "")
-                .env_remove("TMUX")
-                .env_remove("TMUX_PANE")
-                .env_remove("MALLEE_MUX_TMUX_SOCKET")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            return;
-        }
-        let (tx, _rx) = mpsc::channel();
-        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
-        s.agents = vec![agents::AgentInfo {
-            name: "agy".into(),
-            installed: true,
-            models: vec![agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() }],
-            ..Default::default()
-        }];
-        s.launch_next(
-            Starting { agent: "agy".into(), model: "hidden-shop-model".into(), effort: "high".into(), words: None, replaces: None, conv: None },
-            vec!["agy".into()],
-            None,
-        );
-        assert!(s.starting.is_some() && !s.note.contains("has no model"), "{}", s.note);
-    }
-
-    #[test]
-    fn found_and_fork_use_agy_model_ending_instead_of_old_effort() {
-        if std::env::var_os("MALLEE_AGY_EFFORT_TEST").is_none() {
-            let home = tempfile::tempdir().unwrap();
-            let cfg = home.path().join("mallee");
-            std::fs::create_dir_all(&cfg).unwrap();
-            std::fs::write(cfg.join("models.toml"), "").unwrap();
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "session::tests::found_and_fork_use_agy_model_ending_instead_of_old_effort", "--nocapture"])
-                .current_dir(home.path())
-                .env("MALLEE_AGY_EFFORT_TEST", "1")
-                .env("HOME", home.path())
-                .env("XDG_CONFIG_HOME", home.path())
-                .env("XDG_CACHE_HOME", home.path().join("cache"))
-                .env("PATH", "")
-                .env_remove("TMUX")
-                .env_remove("TMUX_PANE")
-                .env_remove("MALLEE_MUX_TMUX_SOCKET")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            return;
-        }
-        let agy_info = vec![agents::AgentInfo {
-            name: "agy".into(),
-            installed: true,
-            efforts: vec!["low".into(), "high".into()],
-            models: vec![
-                agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
-                agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
-            ],
-            ..Default::default()
-        }];
-        // Case 2: found sets effort from the agy model's ending.
-        let (tx, _rx) = mpsc::channel();
-        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
-        s.agents = agy_info.clone();
-        s.effort = "low".into();
-        s.found(ConversationHead { id: "shop-agy".into(), agent: "agy".into(), model: "gemini-4-carbon-high".into(), ..Default::default() });
-        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-high", "high"));
-        // Case 3: fork with a model named and no effort does not carry the old effort.
-        let (tx, _rx) = mpsc::channel();
-        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, mpsc::channel().1);
-        s.agents = agy_info;
-        s.model = "gemini-4-carbon-high".into();
-        s.effort = "high".into();
-        s.fork(Some("agy"), Some("gemini-4-carbon-low"), None, None);
-        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-low", "low"), "{}", s.note);
     }
 }

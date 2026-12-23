@@ -449,10 +449,10 @@ pub fn may_start_effort_in(
     let req_model = agy_with_effort(agent, model, effort);
     let (mut resolved, mut label, checked) =
         crate::agents::resolve_in_list_with_label(agent, &req_model, list).map_err(No::NotOffered)?;
-    let (base, _) = crate::agents::split_model_suffix(agent, &resolved);
+    let base = crate::agents::split_model_suffix(agent, &resolved).0.to_string();
     allow_model_with_no(rules, agent, &resolved, &label)?;
     if base != resolved {
-        allow_model_with_no(rules, agent, base, &label)?;
+        allow_model_with_no(rules, agent, &base, &label)?;
     }
     // Point B / Must 6: if the list isn't available, refuse unresolvable names when a "never"
     // rule specifically targets this agent, or for `pi` when a name has no "/" and any "never"
@@ -497,7 +497,7 @@ pub fn may_start_effort_in(
         }
     }
     let rule = rule_for_model(rules, agent, &resolved, &label)
-        .or_else(|| if base != resolved { rule_for_model(rules, agent, base, &label) } else { None })
+        .or_else(|| if base != resolved { rule_for_model(rules, agent, &base, &label) } else { None })
         .filter(|r| !r.is_never())
         .map(|r| r.text.clone());
     Ok(Started { model: resolved, rule, checked })
