@@ -103,6 +103,8 @@ pub enum Msg {
     Identified(u64, String),
     /// the agent under this epoch was told to go on with this model, and this effort if one was named
     Switched(u64, String, Option<String>),
+    /// it was to be told this model, and wasn't, or perhaps
+    NotSwitched(u64, String, NotSwitched),
     /// the conversation followed is on another model now (grok switched to one in its usage)
     Model(u64, String),
     /// every agent mallee knows, with its models and efforts
@@ -1499,6 +1501,53 @@ pub enum Warm {
     Ready(String, String, String, String),
 }
 
+/// A switch of the model that was begun. How it ends comes as news: `Msg::Switched` or `Msg::NotSwitched` for a typed one,
+/// `Msg::Started` for an agent that starts again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Switch { Typing, Starting }
+
+/// Why a model wasn't switched, said to a person. Nothing was done, but for `Maybe`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotSwitched {
+    /// it works, starts, or a message is on its way: passes by itself
+    Busy(String),
+    /// it asks something, a person answers that first
+    Asks(String),
+    /// words stand in its own box, or that can't be read
+    Draft(String),
+    /// its own screen is open
+    OwnScreen(String),
+    /// never for this agent, as it was started
+    Unsupported(String),
+    /// no agent runs there, or it is in another conversation by now
+    Gone(String),
+    /// typed, and nobody knows whether it arrived
+    Maybe(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for NotSwitched {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (Self::Busy(e) | Self::Asks(e) | Self::Draft(e) | Self::OwnScreen(e) | Self::Unsupported(e) | Self::Gone(e) | Self::Maybe(e) | Self::Failed(e)) = self;
+        f.write_str(e)
+    }
+}
+
+/// The switch typed into an agent that takes it so, looked at under its input lock right before. For a thread of its own.
+pub(crate) fn type_switch(t: &Target, model: &str, effort: &str) -> Result<(), NotSwitched> {
+    let lines = agents::typed_switch(&t.agent, model, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
+    mux::wait_started(&t.pane, || false).map_err(NotSwitched::Busy)?;
+    // (an effort named right after a model waits for that one)
+    let _input = mux::queued_input(&t.pane).map_err(NotSwitched::Failed)?;
+    sub::takes_switch(&t.pane, Some(&t.conversation))?;
+    for (n, line) in lines.iter().enumerate() {
+        t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, line))
+            // (the model may be there, and the effort not)
+            .map_err(|e| if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) })?;
+    }
+    Ok(())
+}
+
 /// An agent being started, and what to do once it is ready.
 pub struct Starting {
     pub agent: String,
@@ -2590,10 +2639,11 @@ impl Session {
             }
             Msg::Agents(agents) => self.agents = agents,
             Msg::Suggested(from, facts) => self.suggested = Some((from, Some(facts))),
-            Msg::Failed(e) => {
-                self.model_next = None;
-                self.note = e;
+            Msg::NotSwitched(e, model, why) if e == epoch => {
+                self.model_next.take_if(|(_, next)| *next == model);
+                self.note = why.to_string();
             }
+            Msg::Failed(e) => self.note = e,
             Msg::InterruptFailed(at, sent, why) => {
                 if at == epoch && self.stopping == Some(sent) {
                     self.stopping = None;
@@ -2681,7 +2731,7 @@ impl Session {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
             }
-            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::Ended(..) => {}
+            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::NotSwitched(..) | Msg::Ended(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
             Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
@@ -3356,52 +3406,56 @@ impl Session {
         });
     }
 
+    /// `try_switch`, a refusal said in the note.
+    pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
+        if let Err(why) = self.try_switch(model, effort) { self.note = why.to_string(); }
+    }
+
     /// Switches the agent in hand to another model: typed into it where it
     /// takes that, else it is started again on its conversation with it.
-    pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
-        let switching = format!("Switching {} to {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
-        match agents::typed_switch(&self.agent, model, effort.unwrap_or("")) {
-            Some(lines) => {
-                let (t, tx) = (self.target(), self.tx.clone());
-                let (model, effort) = (model.to_string(), effort.map(String::from));
-                self.model_next = Some((t.epoch, model.clone()));
-                self.model_chosen = now();
-                later(&self.tx, move || {
-                    mux::wait_started(&t.pane, || false)?;
-                    let _input = mux::input(&t.pane)?;
-                    lines.iter().try_for_each(|l| t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, l)))?;
-                    let _ = tx.send(Msg::Switched(t.epoch, model, effort));
-                    Ok(())
+    /// Only at rest, for every agent. The name shown stays the one it runs on until it goes on with the other.
+    pub fn try_switch(&mut self, model: &str, effort: Option<&str>) -> Result<Switch, NotSwitched> {
+        use NotSwitched::*;
+        let typed = agents::typed_switch(&self.agent, model, effort.unwrap_or("")).is_some();
+        // (a turn, or one that waits for an answer, would be lost with an agent that is closed; one that is typed into takes
+        // it in the middle of its turn, or not, each in its own way)
+        if self.working() { return Err(Busy(format!("{} is at work: esc stops it, then switch its model", self.agent))); }
+        if self.state.asks.is_some() { return Err(Asks("Answer the question first, then switch the model".into())); }
+        // (what is on its way would go to the one that is closed, and a second start would lose the first)
+        if self.sending() { return Err(Busy(format!("{} is about to get your message or to start: switch its model after that", self.agent))); }
+        let switch = if typed {
+            if self.home() { return Err(Gone(format!("{} isn't running: say something first, then switch its model", self.agent))); }
+            let (t, tx) = (self.target(), self.tx.clone());
+            let (model, effort) = (model.to_string(), effort.map(String::from));
+            self.model_next = Some((t.epoch, model.clone()));
+            self.model_chosen = now();
+            thread::spawn(move || {
+                let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or("")) {
+                    Ok(()) => Msg::Switched(t.epoch, model, effort),
+                    Err(why) => Msg::NotSwitched(t.epoch, model, why),
                 });
+            });
+            Switch::Typing
+        } else {
+            // (closed, its pane would take the person's shell with it)
+            if self.target().terminal.is_some() { return Err(Unsupported(format!("{} was started in your own terminal: switch its model there", self.agent))); }
+            if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
+                return Err(Unsupported("A remote agent cannot restart locally to switch models".into()));
             }
-            None => {
-                // (its own one is closed below, and a turn, or one that waits for an answer, would be lost with it)
-                if self.working() { return self.note = format!("{} is at work: esc stops it, then switch its model", self.agent); }
-                if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
-                // (what is on its way would go to the one that is closed, and a second start would lose the first)
-                if self.sending() { return self.note = format!("{} is about to get your message or to start: switch its model after that", self.agent); }
-                // (closed, its pane would take the person's shell with it)
-                if self.target().terminal.is_some() { return self.note = format!("{} was started in your own terminal: switch its model there", self.agent); }
-                if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
-                    return self.note = "A remote agent cannot restart locally to switch models".into();
-                }
-                let effort_now = effort.map_or(self.effort.clone(), String::from);
-                let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
-                // (its own one is closed for the new one)
-                let own = self.pane();
-                if !self.home() && let Err(e) = sub::closable_now(&own, Some(&conv.id)) { return self.note = e; }
-                let turn = match mux::resuming(&conv, |p| p.id == own || self.is_warm(p)) {
-                    Ok(turn) => turn,
-                    Err(e) => return self.note = e,
-                };
-                let (shown, started) = self.mode_of(&self.agent);
-                let argv = agents::in_shown_mode(&self.agent, &shown, &started, model, agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv)));
-                self.mode_next = started;
-                self.again(argv, model, &effort_now, conv, turn);
-            }
-        }
-        // the name shown stays the one it runs on until it goes on with the other
-        self.note = switching;
+            let effort_now = effort.map_or(self.effort.clone(), String::from);
+            let conv = self.conv.clone().ok_or_else(|| Gone(format!("say something first: {} takes a model as it starts", self.agent)))?;
+            // (its own one is closed for the new one)
+            let own = self.pane();
+            if !self.home() { sub::closable_now(&own, Some(&conv.id))?; }
+            let turn = mux::resuming(&conv, |p| p.id == own || self.is_warm(p)).map_err(Failed)?;
+            let (shown, started) = self.mode_of(&self.agent);
+            let argv = agents::in_shown_mode(&self.agent, &shown, &started, model, agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv)));
+            self.mode_next = started;
+            self.again(argv, model, &effort_now, conv, turn);
+            Switch::Starting
+        };
+        self.note = format!("Switching {} to {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
+        Ok(switch)
     }
 
     /// The model to go on from: the one on its way to the agent, else the one it is on.
@@ -3874,7 +3928,7 @@ impl Session {
         if !h.fork && !self.home() && let Err(e) = sub::closable_now(&self.pane(), None) {
             // still to be handed over, as below
             self.hand_next = Some(h);
-            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e.to_string()));
             return;
         }
         let root = self.root.to_string_lossy().to_string();
@@ -4484,6 +4538,7 @@ mod tests {
         // (with a conversation to take up again, else it is refused for want of one)
         s.conv = Some(Conversation { agent: "agy", id: "c1".into(), cwd: "/x".into(), ..Default::default() });
         s.busy = true;
+        assert!(matches!(s.try_switch("two", None), Err(NotSwitched::Busy(_))));
         s.switch_model("two", None);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: esc stops it, then switch its model", "one", true));
         s.note.clear();
@@ -4509,6 +4564,9 @@ mod tests {
         s.model = "sonnet".into();
         s.switch_model("opus", None);
         assert_eq!((s.model.as_str(), s.model_to_be()), ("sonnet", "opus"));
+        // something else failed meanwhile: that one is on its way still
+        s.take(Msg::Failed("The browser did not open".into()));
+        assert_eq!(s.model_to_be(), "opus");
         // it did not go: the one it is on
         let came = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
         s.take(came);
@@ -4544,8 +4602,8 @@ mod tests {
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), ("Switching claude to opus · high", "sonnet", "low"));
         // it could not be typed: the old name stays, the reason stands there
         let came = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
-        let Msg::Failed(why) = &came else { panic!("not told that it failed") };
-        let why = why.clone();
+        let Msg::NotSwitched(_, _, why) = &came else { panic!("not told that it failed") };
+        let why = why.to_string();
         s.take(came);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), (why.as_str(), "sonnet", "low"));
         // told to another thread's agent: not this one's
