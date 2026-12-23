@@ -52,7 +52,11 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
                   </p>
                 )}
                 {away > 0 && (
-                  <p class="side-note">{`${away} put away in the terminal.`}</p>
+                  <p class="side-note">
+                    {away === 1
+                      ? "1 thread is put away in the terminal."
+                      : `${away} threads are put away in the terminal.`}
+                  </p>
                 )}
               </div>
             )}
@@ -126,6 +130,7 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
             {row.thread === open && !koala && row.parent === undefined && row.project !== "" && <small title={row.worktree || undefined}>{placeOf(row)}</small>}
           </span>
           {host !== undefined && row.machine !== host && <span class="count">{row.machine}</span>}
+          {row.pinned && <span class="count" title="Pinned in the terminal">pinned</span>}
           {row.muted && <span class="count" title="Muted in the terminal">muted</span>}
           {koala && glyph}
         </Go>

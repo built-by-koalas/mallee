@@ -160,20 +160,21 @@ const rules = {
     await p.getByRole("heading", { name: "Dress the window" }).waitFor();
     await p.getByRole("textbox", { name: "Message to opencode" }).waitFor();
     assert.equal(await p.getByText(/removed or moved/).count(), 0);
-    await p.getByText("4 put away in the terminal.").waitFor();
+    await p.getByText("4 threads are put away in the terminal.").waitFor();
     await p.close();
     const gone = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     await gone.goto(`${AT}/t/nope?sample=gone`);
     await gone.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
-    assert.equal(await gone.getByText(/removed or moved/).count(), 0);
+    await gone.getByText("Its conversation can’t be found on this computer any more.").waitFor();
     await gone.close();
   },
   async "sidebar shows older and put-away counts, pinned threads first, and muted threads only call for a question"() {
     const p = await open("/t/till?sample=parity");
     await p.getByText("71 older threads aren’t shown here. Find them in the terminal with Ctrl+K.").waitFor();
-    await p.getByText("3 put away in the terminal.").waitFor();
+    await p.getByText("3 threads are put away in the terminal.").waitFor();
     const shopLinks = await p.locator("section[aria-label='shop'] a.thread").evaluateAll((all) => all.map((e) => e.getAttribute("href")));
     assert.equal(shopLinks[0], "/t/shed", "pinned old thread stands first in shop");
+    assert.match(await p.locator("a.thread[href='/t/shed']").innerText(), /pinned/);
     const watering = p.locator("a.thread[href='/t/watering']");
     assert.ok(!(await watering.evaluate((e) => e.classList.contains("unread"))), "muted thread is never unread");
     assert.match(await watering.innerText(), /muted/);
