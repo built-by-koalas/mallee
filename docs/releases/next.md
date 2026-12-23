@@ -54,7 +54,7 @@ Run `mallee web`, or press **Ctrl+Z** then **K** in a thread. `mallee web stop` 
 
 - **We recommend Chrome.** In Safari a new mallee tab may stay empty. Load it again.
 - **Firefox on Ubuntu shows an error first.** Ubuntu's own Firefox is a snap and can't read the file mallee opens it with. Open the address that `mallee web` prints in the terminal after 20 seconds.
-- **For agy, grok and opencode 2, "done" is read from their screen**, as for any agent without mallee's hooks. If you stop one, it can show as done too. It can also show as done once just after it starts.
+- **For agy, grok and opencode 2, "done" is read from their screen**, and for claude and codex too if mallee's hooks don't run there. If you stop such an agent, it can show as done too. It can also show as done once just after it starts. pi shows it only with mallee's hooks.
 - **A very short turn may not show as done.** This can happen if it took less than about 2 seconds. Rarely, a message that waits behind such a turn needs **Send now**.
 - **"(not signed in)" can be wrong** for a claude that gets its key another way. You can choose it all the same.
 - **Two helpers asking at the same time:** the browser may not be able to tell their questions apart. The card then says "Answer this one in claude's own terminal. It can't be answered here."
