@@ -78,6 +78,15 @@ impl Request {
         self.query.split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| unescape(v))).unwrap_or_default()
     }
 
+    /// Its body written there as it comes, in this time. Fails where it is cut off.
+    pub fn body_into(&mut self, to: &mut impl Write, time: Duration) -> std::io::Result<()> {
+        let rest = self.rest.get_mut();
+        rest.set_limit(self.len as u64);
+        rest.get_mut().end = Instant::now() + time;
+        // (some of it can have come with the head: no more than its length is waited for)
+        if std::io::copy(&mut (&mut self.rest).take(self.len as u64), to)? == self.len as u64 { Ok(()) } else { Err(std::io::ErrorKind::UnexpectedEof.into()) }
+    }
+
     /// Its body, `len` long, which its caller has looked at.
     pub fn body(&mut self) -> std::io::Result<Vec<u8>> {
         let rest = self.rest.get_mut();
@@ -201,7 +210,7 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn unescape(v: &str) -> String {
+pub(crate) fn unescape(v: &str) -> String {
     let b = v.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

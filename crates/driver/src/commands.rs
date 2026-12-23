@@ -93,6 +93,22 @@ fn places(agent: &str, root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     }
 }
 
+/// Of a folder, and of a file: a project brings both, and can have a link in it that leads to a pipe or to one without end.
+const ENTRIES: usize = 2000;
+const START: u64 = 64 << 10;
+
+/// The start of an ordinary file, wherever a link leads to it.
+fn start_of(file: &Path) -> Option<String> {
+    use std::io::Read;
+    // (before too: to open a pipe waits for whoever writes into it)
+    if !fs::metadata(file).ok()?.is_file() { return None; }
+    let file = fs::File::open(file).ok()?;
+    if !file.metadata().ok()?.is_file() { return None; }
+    let mut start = Vec::new();
+    file.take(START).read_to_end(&mut start).ok()?;
+    Some(String::from_utf8_lossy(&start).into_owned())
+}
+
 /// The skills and commands an agent has here, by name, each once (this computer's files, also
 /// when programs run on another machine).
 pub fn skills(agent: &str, root: &Path) -> Vec<Skill> {
@@ -100,12 +116,12 @@ pub fn skills(agent: &str, root: &Path) -> Vec<Skill> {
     let mut out: Vec<Skill> = Vec::new();
     let mut add = |name: String, file: PathBuf| {
         if !name.starts_with('.') && !out.iter().any(|s| s.name == name) {
-            let about = fs::read_to_string(&file).map(|t| description(&t)).unwrap_or_default();
+            let about = start_of(&file).map(|t| description(&t)).unwrap_or_default();
             out.push(Skill { name, about });
         }
     };
     for dir in skill_dirs {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten().take(ENTRIES) {
             let file = entry.path().join("SKILL.md");
             if file.is_file() {
                 add(entry.file_name().to_string_lossy().into_owned(), file);
@@ -113,7 +129,7 @@ pub fn skills(agent: &str, root: &Path) -> Vec<Skill> {
         }
     }
     for dir in command_dirs {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten().take(ENTRIES) {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "md") {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();

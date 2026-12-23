@@ -36,7 +36,7 @@ mod update;
 mod view;
 
 use next::{Queued, Telling};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -645,37 +645,6 @@ fn fuzzy(query: &str, text: &str) -> Option<usize> {
         }
     }
     best.map(|span| 1000 + span)
-}
-
-/// The files under a folder that is not in git, for @: hidden entries and
-/// common generated trees left out, breadth-first so the cap keeps shallow files.
-// ponytail: stops at 20000 files, so mallee opened in ~ does not walk the whole disk
-fn files_under(root: &Path) -> Vec<String> {
-    let (mut found, mut dirs) = (Vec::new(), VecDeque::from([root.to_path_buf()]));
-    while let Some(dir) = dirs.pop_front() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with('.') {
-                continue;
-            }
-            let path = e.path();
-            match e.file_type() {
-                Ok(t) if t.is_dir() => {
-                    if !matches!(name.as_ref(), "node_modules" | "target" | "__pycache__") {
-                        dirs.push_back(path);
-                    }
-                }
-                Ok(t) if t.is_file() => found.extend(path.strip_prefix(root).ok().map(|p| p.to_string_lossy().into_owned())),
-                _ => {}
-            }
-            if found.len() >= 20000 {
-                return found;
-            }
-        }
-    }
-    found
 }
 
 fn checkout_pane(panes: &str, dir: &str, follower: Option<&str>) -> Option<String> {
@@ -8889,7 +8858,7 @@ const REFRESH: (Duration, Duration) = (Duration::from_secs(3), Duration::from_se
 
 fn list_files(files: Arc<Mutex<Vec<String>>>, root: PathBuf) {
     thread::spawn(move || {
-        let listed = alone::checkout_files(&root).unwrap_or_else(|_| files_under(&root));
+        let listed = alone::checkout_files(&root).unwrap_or_else(|_| alone::files_under(&root));
         *files.lock().unwrap() = listed;
     });
 }
@@ -9738,7 +9707,7 @@ mod tests {
         std::fs::write(dir.join("node_modules/pkg/index.js"), "").unwrap();
         std::fs::write(dir.join("target/debug/bin"), "").unwrap();
         std::fs::write(dir.join("c.md"), "").unwrap();
-        let mut f = super::files_under(&dir);
+        let mut f = super::alone::files_under(&dir);
         f.sort();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(f, ["c.md", "src/a.rs"]);
