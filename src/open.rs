@@ -390,7 +390,7 @@ impl Home {
         if let Some(far) = &self.phone.far {
             if far.thread != thread && far.asked != thread { return Some(Err(Refusal::Gone)); }
             let machine = far.machine.clone();
-            if !far.ready { return Some(Err(format!("{machine} is not connected. Nothing was sent.").into())); }
+            if !far.ready { return Some(Err(Refusal::Busy(format!("{machine} is not connected. Nothing was sent.")))); }
             return self.pass(&machine, method, p.clone(), id).err().map(Err);
         }
         let Some(o) = s.opened.as_ref().filter(|o| o.is(thread)) else { return Some(Err(Refusal::Gone)) };
@@ -435,7 +435,11 @@ impl Home {
         }
         if p["target"].is_null() {
             if method != "say" || !s.home() { return Some(Err(Refusal::Gone)); }
-            return Some(crate::start::words(p).and_then(|words| self.resume(s, words, None)));
+            // whatever refuses here comes before its agent starts: nothing was typed, and the code says so
+            return Some(crate::start::words(p).and_then(|words| self.resume(s, words, None)).map_err(|e| match e {
+                Refusal::Message(why) => Refusal::Busy(why),
+                e => e,
+            }));
         }
         if p["target"].get("machine").is_some_and(|m| *m != json!(o.t.row.machine)) { return Some(Err(Refusal::Gone)); }
         Some(session_request(s, method, p))
@@ -917,6 +921,12 @@ mod tests {
         assert!(second[0]["error"].as_str().unwrap().contains("starting") && home.phone.resuming.is_empty());
         assert_eq!((crate::serve::state(&s)["starting"].as_bool(), crate::serve::state(&s)["pending"].as_str()), (Some(true), Some("first")));
         s.opened.as_mut().unwrap().starting = None;
+        // refused before its agent starts: why, with a code, for nothing was typed
+        let file = std::mem::take(&mut s.opened.as_mut().unwrap().t.head.conv.file);
+        for (text, why) in [("And the plums", "There is no conversation to resume."), ("\u{1b}[A", "Remove control characters from the message.")] {
+            assert_eq!(ask(&mut home, &mut s, 4, "say", json!({"thread": "claude:a", "text": text}))[0], json!({"id": 4, "code": "busy", "error": why}));
+        }
+        s.opened.as_mut().unwrap().t.head.conv.file = file;
         // one that is not there: gone once the list was read again, and the one open stays
         assert_eq!(ask(&mut home, &mut s, 5, "open", json!({"thread": "claude:nobody"})), Vec::<Value>::new());
         home.reads += 2;
