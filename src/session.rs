@@ -658,12 +658,15 @@ pub(crate) fn stopped_short(agent: &str, screen: &str) -> bool {
 
 /// Says on its pane, as a hook would, that an agent stopped short rests: whoever looks later, when its words have left the
 /// screen, would else find it at work for ever, and nothing would go to it. Looked at twice, the hook's word last: a turn that
-/// began meanwhile, or a request, isn't drawn yet. `stood`: its words may be of a stop before a message that has only just gone.
+/// began meanwhile, or a request, isn't drawn yet. `stood`: the look before had its words too, so they may be of a stop before
+/// a message that has only just gone. One that goes between the two looks is told by its mark.
 pub(crate) fn rests_stopped(pane: &str, agent: &str, seen: &str, stood: bool) {
     let busy = || mux::tagged(pane, "state") == "busy";
+    let acted = || mux::tagged(pane, "acted");
+    let was = acted();
     if !stopped_short(agent, seen) || !busy() || (stood && crate::acts::just_sent(pane)) { return; }
     thread::sleep(Duration::from_millis(500));
-    if stopped_short(agent, &mux::capture(pane)) && busy() { mux::tag(pane, "state", "done"); }
+    if stopped_short(agent, &mux::capture(pane)) && busy() && acted() == was { mux::tag(pane, "state", "done"); }
 }
 
 /// What an agent says last, above its prompt, where that is that its limit is reached: its own words, with the time it goes

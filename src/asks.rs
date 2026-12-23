@@ -1017,6 +1017,12 @@ fn an_agent_stopped_in_its_own_screen_is_said_to_rest(dir: &std::path::Path) {
     // a message has just gone, and the words may be of the stop before it; not where the screen was without them since
     crate::acts::mark(&agent.pane, crate::acts::Act::Began);
     assert_eq!((after("busy", true), after("busy", false)), ("busy".into(), "done".into()));
+    // one that goes between the two looks, not drawn yet by the second
+    let between = std::thread::scope(|t| {
+        t.spawn(|| { std::thread::sleep(Duration::from_millis(250)); crate::acts::mark(&agent.pane, crate::acts::Act::Began); });
+        after("busy", false)
+    });
+    assert_eq!(between, "busy");
     // at work again by the second look
     agent.put("mode", "works");
     assert_eq!(after("busy", false), "busy");
