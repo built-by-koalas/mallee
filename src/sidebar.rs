@@ -163,7 +163,7 @@ impl Thread {
             row.label.clone_from(&pane.name);
         }
         row.agent = Some(pane.agent.clone());
-        row.glyph = sub::State::word(&pane.state).or(row.glyph).or(Some(sub::State::Done));
+        row.glyph = sub::State::word(&pane.state).or(row.glyph).or(Some(sub::State::Idle)); // nothing asked of it yet: no ✓
         thread.running = true;
         thread.pane.clone_from(&pane.id);
         thread
@@ -1003,7 +1003,7 @@ impl App {
         let session = &self.session;
         row.selected = true;
         row.unread = false;
-        row.glyph = Some(self.thread_state().unwrap_or(sub::State::Done));
+        row.glyph = Some(self.thread_state().unwrap_or(sub::State::Idle));
         if pane.is_none_or(|p| p.parent.is_empty()) && let Some(title) = view::conversation_title(self) {
             row.label = title;
         }
@@ -1436,6 +1436,15 @@ impl App {
         }
     }
 
+    /// The pane, in the tmux session mallee is in, of another mallee that has this agent.
+    fn tab_with(agent: &str) -> Option<String> {
+        std::env::var_os("TMUX")?;
+        let pid = mux::tagged(agent, "follower");
+        if pid.is_empty() || pid == std::process::id().to_string() { return None; }
+        let out = Command::new("tmux").args(["list-panes", "-s", "-F", "#{pane_pid} #{pane_id}"]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.split_once(' ').filter(|(p, _)| *p == pid).map(|(_, id)| id.into()))
+    }
+
     fn left_do(&mut self, row: Row) {
         let focused = self.left_at.take().is_some();
         if let Item::Thread { id, .. } = &row.item { self.sidebar.returned.remove(id); }
@@ -1475,6 +1484,8 @@ impl App {
             }
             Item::Agent(pane) => {
                 if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i); }
+                // another tab has it, with what is typed there
+                else if let Some(tab) = Self::tab_with(&pane) { self.host(&["select-window", "-t", &tab, ";", "select-pane", "-t", &tab], &[]); }
                 else { self.screen_of(&pane); }
             }
             Item::Run(id) => if !self.open_page(&Kind::Run(id)) { self.session.note = "That run can't be shown".into(); },
@@ -1926,6 +1937,31 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_000_000;
+
+    #[test]
+    fn the_row_of_a_new_thread_in_another_tab_goes_to_that_tab() {
+        crate::plan_comments::alone("the_row_of_a_new_thread_in_another_tab_goes_to_that_tab", || {
+            let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+            let here = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "tabs", "sleep 60"]);
+            let other = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id} #{pane_pid}", "-t", "tabs:", "sleep 60"]);
+            let (tab, pid) = other.split_once(' ').unwrap();
+            let agent = tmux(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "agents", "sleep 60"]);
+            tmux(&["set-option", "-p", "-t", &agent, "@mallee_follower", pid]);
+            // mallee is in the first tab (this process is the test's own, with no other thread at work yet)
+            unsafe {
+                std::env::set_var("TMUX", tmux(&["display-message", "-p", "-t", &here, "#{socket_path},#{pid},0"]));
+                std::env::set_var("TMUX_PANE", &here);
+            }
+            let row = |id: &str| Thread::live(&mux::Pane { id: id.into(), agent: "claude".into(), ..Default::default() }, None).row;
+            assert_eq!(row(&agent).glyph, Some(sub::State::Idle), "nothing was asked yet");
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.left_do(row(&agent));
+            let shown = tmux(&["display-message", "-p", "-t", "tabs:", "#{pane_id}"]);
+            let bare = app.foreground.is_some();
+            tmux(&["kill-server"]);
+            assert_eq!((shown.as_str(), bare), (tab, false), "{}", app.session.note);
+        });
+    }
 
     fn root(name: &str, path: &str, age: i64) -> Thread {
         let item = Item::Thread { id: name.into(), path: path.into() };
