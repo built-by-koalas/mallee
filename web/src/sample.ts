@@ -4,7 +4,7 @@ import { CARDS, said } from "./cards/made-up.ts";
 import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "changesMany", "changesFindings", "off", "key", "taken", "gone", "quiet", "cards"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -200,6 +200,34 @@ function growing(more: boolean): Changes {
   });
   const stops = [...(more ? [file("basket.ts", 40), file("crate.ts", 24)] : []), file("shelf.ts", more ? 50 : 30), ...till.stops.filter((s) => !more || s.title !== "receipt.png"), file("window.ts", 60)];
   return { ...till, files: more ? 6 : 5, stops };
+}
+
+function withFindings(thread: string | undefined): Changes {
+  const f = (id: string, state: "open" | "addressed" | "resolved", text: string) => ({
+    id, by: "codex", agent: "codex" as const, severity: "Major", line: 12, fixable: state === "open", text, state,
+  });
+  if (thread === "shed") {
+    return {
+      added: 0, removed: 0, files: 0, cut: false,
+      stops: [{ title: "The whole change", why: "", file: "", added: 0, removed: 0, cut: false, rows: [], findings: [f("f1", "open", "Check the receipt total.")] }],
+    };
+  }
+  const base = reviewOf(thread);
+  if (thread === "till") {
+    return {
+      ...base,
+      stops: base.stops.map((s, i) =>
+        i === 0 ? { ...s, findings: [f("f1", "open", "Note the rounding rule."), f("f2", "resolved", "Old note.")] }
+        : i === 1 ? { ...s, findings: [f("f3", "open", "Round once at the end."), f("f4", "addressed", "Guard empty list.")] }
+        : i === 3 ? { ...s, findings: [f("f5", "open", "Add a zero-item test.")] }
+        : s,
+      ),
+    };
+  }
+  return {
+    ...base,
+    stops: base.stops.map((s, i) => (i === 0 ? { ...s, findings: [f("f6", "addressed", "Fixed."), f("f7", "resolved", "Done.")] } : s)),
+  };
 }
 
 /** More files than are drawn at once. */
@@ -494,6 +522,7 @@ class Host {
       if (fails && this.reviews % 2 === 1) return { error: "Git didn’t answer." };
       if (this.kind === "changesBack" && this.more) return { result: { files: 0, added: 0, removed: 0, cut: false, stops: [] } } as Told<M>;
       if ((fails || many || this.kind === "changes" || this.kind === "changesBack") && !this.more) this.after(4000, () => ((this.more = true), this.state()));
+      if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
     await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));

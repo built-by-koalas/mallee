@@ -12,7 +12,9 @@ import {
   diffRowSign,
   fileEntries,
   fileList,
+  findingsNote,
   inPlace,
+  openFindings,
   scrollDelta,
   showNote,
   toldOf,
@@ -271,10 +273,14 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     );
   }
 
+  const note = findingsNote(openFindings(changes));
+  const findingsLine = note !== "" ? <p class="ch-findings">{note}</p> : undefined;
+
   if (entries.length === 0 && changes.files === 0) {
     return (
       <>
         {head}
+        {findingsLine}
         <Empty title="No changes to show">
           <p>Nothing to show: no changes that aren’t committed.</p>
           <p class="ch-empty-act">
@@ -292,6 +298,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
   return (
     <>
       {head}
+      {findingsLine}
       <div class="ch-split" ref={splitRef}>
         <nav class="ch-files" aria-label="Changed files">
           <p class="ch-files-head">

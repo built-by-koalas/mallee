@@ -55,6 +55,17 @@
   color: var(--t2);
 }
 
+.ch-findings {
+  flex: none;
+  margin: 0;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--pop);
+  color: var(--t2);
+  font-size: 13px;
+  line-height: 19px;
+}
+
 .ch-band {
   padding: 8px 16px;
   border-top: 1px solid var(--line2);

@@ -122,6 +122,17 @@ const rules = {
       await p.close();
     }
   },
+  async "changes tell how many open findings wait in the terminal’s Review, including on the whole change alone"() {
+    const p = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    await p.goto(`${AT}/t/till/changes?sample=changesFindings`);
+    await p.locator(".ch-findings", { hasText: "3 findings, in the terminal’s Review" }).waitFor();
+    await p.goto(`${AT}/t/shed/changes?sample=changesFindings`);
+    await p.locator(".ch-findings", { hasText: "1 finding, in the terminal’s Review" }).waitFor();
+    await p.goto(`${AT}/t/window/changes?sample=changesFindings`);
+    await p.locator(".ch-card").first().waitFor();
+    assert.equal(await p.locator(".ch-findings").count(), 0);
+    await p.close();
+  },
   async "with every file put back the head says so, over the rows that stay"() {
     const p = await browser.newPage({ viewport: { width: 1200, height: 700 } });
     await p.goto(`${AT}/t/till/changes?sample=changesBack`);
