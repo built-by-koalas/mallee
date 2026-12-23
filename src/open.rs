@@ -538,8 +538,9 @@ impl Home {
     fn may_mode(&self, s: &Session, p: &Value) -> Result<String, Refusal> {
         self.shown_here(s, p, "Change its mode in the terminal.", "A helper's mode is its lead's choice. Change it in the terminal.")?;
         let modes = s.opened.as_ref().map_or(&[][..], |o| o.modes(s));
-        let known = |mode: &Value| modes.iter().find(|(m, _)| *mode == **m).map(|(m, _)| (*m).to_owned());
-        let (Some(_), Some(to)) = (known(&p["from"]), known(&p["to"])) else { return Err(Refusal::Unsupported("Change its mode in its own terminal.".into())) };
+        // (from any it says it is in, also one that can't be chosen here: held to its screen right before the key)
+        let to = modes.iter().find(|(m, _)| p["to"] == **m).map(|(m, _)| (*m).to_owned());
+        let (true, Some(to)) = (p["from"].as_str().is_some_and(|from| !from.is_empty()), to) else { return Err(Refusal::Unsupported("Change its mode in its own terminal.".into())) };
         if crate::live::free(&to) && p["never_asks"] != true { return Err(Refusal::NotSwitched("never_asks", format!("In {to} {} doesn't ask before all it does.", s.agent))); }
         Ok(to)
     }
