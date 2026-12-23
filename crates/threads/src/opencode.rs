@@ -66,6 +66,9 @@ pub(crate) fn counted() -> Vec<Counted> {
     sessions().into_iter().filter(Session::at_rest).map(|s| Counted { active: s.active(), created: s.times[0] / 1000, id: s.id, cwd: s.cwd, parent: s.parent }).collect()
 }
 
+/// What was said in one, for the count. None: opencode didn't give it.
+pub(crate) fn given(id: &str) -> Option<Vec<Turn>> { export(&sessions().into_iter().find(|s| s.id == id)?) }
+
 /// The folder opencode keeps its data in.
 fn data() -> PathBuf {
     std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".local").join("share")).join("opencode")
