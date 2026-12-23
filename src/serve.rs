@@ -70,7 +70,7 @@ pub(crate) enum Refusal {
 }
 
 /// A switch that was refused, as every other call says it.
-fn not_switched(why: crate::session::NotSwitched) -> Refusal {
+pub(crate) fn not_switched(why: crate::session::NotSwitched) -> Refusal {
     use crate::session::NotSwitched::*;
     let said = why.to_string();
     match why {
@@ -78,6 +78,7 @@ fn not_switched(why: crate::session::NotSwitched) -> Refusal {
         Asks(_) => Refusal::NotSwitched("asks", said),
         Draft(_) => Refusal::Draft(said),
         OwnScreen(_) => Refusal::OwnScreen(said),
+        Unsupported(_) if said == crate::switching::CUT => Refusal::NotSwitched("cut", said),
         Unsupported(_) => Refusal::Unsupported(said),
         Maybe(_) => Refusal::Maybe(said),
         Gone(_) => Refusal::NotSwitched("gone", said),

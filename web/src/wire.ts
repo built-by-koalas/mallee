@@ -345,6 +345,8 @@ export interface Sent {
   age?: number;
   /** a "Go on", with the `goes_on` it was sent with: nobody wrote these words. Missing too on one that mallee kept before it noted this */
   from?: string;
+  /** the model they were to wake their agent on: to be sent with them again */
+  with?: Choice;
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
@@ -371,9 +373,11 @@ export interface Calls {
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
    *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
    *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
-   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived */
+   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived
+   *  `with`: without `target` alone: the same agent is started on this model for these words, and `from` is what the state said
+   *  as it was chosen. Is that another by now, or runs its agent by now: `gone`, and nothing was sent */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
@@ -402,6 +406,11 @@ export interface Calls {
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
+  /** The same agent goes on with another model or effort, all three as in the list; `from` as the state says them, else
+   *  `changed`. `now`: it is being done, `waits`: once its turn ends. How it goes on is in the state's `switch`, by `id`, and only
+   *  `model` there says that it is done. What runs already puts one that waits away. `ends_programs`: the page has said that the
+   *  programs it left running will end; there are some and it is missing: `changed` */
+  switch: { params: { thread: ThreadId; target: Target; from: Choice; to: Choice; ends_programs?: true }; result: { at: "now" | "waits"; id: string } };
   /** Puts a waiting switch away, or the word of one that failed: `id` as in the state's `switch`. `changed`: another took its
    *  place, or it was done already. `busy`: it is being done */
   take_back: { params: { thread: ThreadId; target: Target; id: string }; result: true };
@@ -437,7 +446,7 @@ export type Method = keyof Calls;
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
  *  other params is refused. Needed for say, queue, interrupt, start, answer,
- *  take_back and keep. */
+ *  switch, take_back and keep. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =

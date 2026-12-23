@@ -1984,7 +1984,7 @@ esac
             let pane = there.id.as_str();
             let now = pid(pane).unwrap();
             let put = |at, pid, why| {
-                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false };
+                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false, both: false };
                 switching::write(pane, Some(&s)).unwrap();
                 (switching::read(pane) == Ok(Some(s))).to_string()
             };
@@ -2009,7 +2009,7 @@ esac
             // at its limit as well: a report would be lost there
             let limited = shown("limited", "claude", &format!("⏺ You've hit your limit · resets 4:59pm\n\n{0}\n❯ \n{0}\n  ? for shortcuts", "─".repeat(40)));
             tag(&limited, "state", "failed");
-            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false };
+            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false, both: false };
             switching::write(&limited, Some(&s)).unwrap();
             let report = crate::acts::why_no_report(&limited).unwrap_or_default();
             // chosen for the agent that ran there before
@@ -2067,7 +2067,7 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let chosen = |id: String, model: &str, effort: &str, was: (&str, &str)| Switch {
-                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false,
+                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, both: false,
             };
             let mut refused = 0;
             for n in 0..5 {
@@ -2083,6 +2083,8 @@ while True:
             let last = switching::read(&pane).unwrap().map(|s| (s.id, s.at));
             // the effort alone; a switch at work waits, one from before it is given up for it; and one with words in the box isn't begun
             switching::choose(&pane, chosen("e".into(), "opus", "low", ("opus", "high"))).unwrap().unwrap().run();
+            // from the browser both are typed, though it thinks that this one runs already
+            switching::choose(&pane, Switch { both: true, ..chosen("b".into(), "opus", "low", ("opus", "low")) }).unwrap().unwrap().run();
             tag(&pane, "state", "busy");
             let waits = ["w1", "w2"].map(|id| switching::choose(&pane, chosen(id.into(), "haiku", "", ("opus", "low"))).unwrap().is_none());
             let other = switching::take_back(&pane, "w1").is_err();
@@ -2108,6 +2110,7 @@ while True:
             let _ = tmux::run(&["kill-server"]);
             let mut said: Vec<String> = (0..5).flat_map(|n| [format!("/model model{n}"), format!("words{n}")]).collect();
             said.push("/effort low".into());
+            said.extend(["/model opus".into(), "/effort low".into()]);
             assert_eq!(lines.lines().collect::<Vec<_>>(), said);
             assert_eq!((refused, last), (5, Some(("s4".into(), At::Done))));
             assert_eq!((waits, other, back), ([true; 2], true, true));
@@ -2127,11 +2130,11 @@ while True:
             std::fs::create_dir_all(&bin).unwrap();
             let program = bin.join("opencode");
             let screen = "Done.\n  ┃\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀";
-            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"x$MALLEE_KOALA_PROJECT\" >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
+            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"$*\" >> '{here}/argv'\necho \"x$MALLEE_KOALA_PROJECT\" >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "opencode", id: id.into(), cwd: folder.into(), ..Default::default() });
             let put = |pane: &str, id: &str, at| switching::write(pane, Some(&Switch {
-                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false,
+                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false, both: false,
             })).unwrap();
             let is = |pane: &str| switching::read(pane).unwrap().map(|s| (s.at, s.why));
             let shows = |pane: &str| {
@@ -2180,6 +2183,12 @@ while True:
             // claude is picked there to take over, and nothing is said yet
             window.hand("claude", Some("sonnet"), None);
             window.watch(false);
+            // and a window of the browser has it open
+            let mut tab = shows(&old);
+            tab.sessions = true;
+            let conv = Conversation { agent: "opencode", id: "ses_1".into(), cwd: here.clone(), file: std::path::Path::new(&here).join("ses_1"), ..Default::default() };
+            crate::open::sample_in(&mut tab, all_panes().into_iter().find(|p| p.id == old).unwrap(), crate::session::head(conv, &[]));
+            tab.watch(false);
             // stopped, and two mallees see in the same moment that it rests
             crate::acts::hold(&old);
             std::thread::scope(|s| for _ in 0..2 { s.spawn(|| switching::carry_with(&old, find).unwrap()); });
@@ -2198,18 +2207,44 @@ while True:
             }
             let names = [window.target().agent, window.agent.clone(), window.model.clone(), window.hand_next.as_ref().map(|h| h.was.1.clone()).unwrap_or_default()];
             let window = (window.pane() == new[0], ended, window.queue.len());
+            let mut lost = false;
+            for _ in 0..100 {
+                if tab.pane() == new[0] { break; }
+                if let Ok(msg) = tab.rx.recv_timeout(std::time::Duration::from_millis(200)) { lost |= matches!(msg, crate::session::Msg::Ended(..)); tab.take(msg); }
+                lost |= crate::serve::state(&tab)["target"].is_null();
+            }
+            let new_one = (new[0].clone(), pid(&new[0]).unwrap());
+            let state = crate::serve::state(&tab);
+            let tab = (lost, state["target"]["pane"].clone(), state["target"]["pid"].clone(), state["model"].clone());
             // another mallee keeps it in hand: heard as an end is, so that words on their way are settled, and said as it is
             tag(&new[0], "follower", &std::os::unix::process::parent_id().to_string());
             let mut late = shows(&old);
             // (also after a Stop at rest, when an end says nothing)
             late.stopped = Some(std::time::Instant::now());
+            late.switch = switching::read(&new[0]).unwrap().map(|s| Switch { at: At::Going, ..s });
+            assert!(late.switch.is_some());
             late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
             late.goes_on_in(new[0].clone());
             let told = late.rx.try_recv().unwrap();
             let by_channel = matches!(told, crate::session::Msg::Ended(..));
             late.take(told);
-            let late = (by_channel, late.pane(), late.note.clone());
+            let late = (by_channel, late.switch.is_none(), late.pane(), late.note.clone());
             tag(&new[0], "follower", &std::process::id().to_string());
+            // a thread at rest is woken on the model chosen with the words, but an agent that runs isn't told them for that
+            let chosen = |id: &str| {
+                let mut s = shows("");
+                let conv = Conversation { agent: "opencode", id: id.into(), cwd: here.clone(), file: std::path::Path::new(&here).join(id), ..Default::default() };
+                s.wakes_on = Some(("three".into(), String::new()));
+                s.take_up(crate::session::head(conv, &[]), false);
+                s
+            };
+            let runs_there = { let s = chosen("ses_1"); (s.starting.is_none(), s.note) };
+            let (had, there) = (starts(), all_panes().into_iter().map(|p| p.id).collect::<Vec<_>>());
+            let woken = chosen("ses_9");
+            let _ = woken.rx.recv_timeout(std::time::Duration::from_secs(10));
+            for _ in 0..250 { if starts() > had { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
+            for p in all_panes().iter().filter(|p| !there.contains(&p.id)) { close(&p.id); }
+            let woken = (woken.note.clone(), std::fs::read_to_string(std::path::Path::new(&here).join("argv")).unwrap().lines().last().is_some_and(|l| l.contains("three") && l.contains("ses_9")));
             // whoever carried it out ended in the middle: both live, and nothing is closed however often it is looked at
             let cut = |n: u32| {
                 let (left, half) = (shown(&format!("left{n}"), "opencode", screen), shown(&format!("half{n}"), "opencode", screen));
@@ -2330,15 +2365,18 @@ while True:
             assert_eq!(third, (Err(switching::CUT.into()), (true, true, true), true));
             assert_eq!(window, (true, false, 1));
             assert_eq!(queued, [true, true, false, false, false]);
+            assert_eq!(tab, (false, serde_json::json!(new_one.0), serde_json::json!(new_one.1), serde_json::json!("two")));
+            assert_eq!(runs_there, (true, "Its agent runs by now. Look at its model, then send this again.".to_string()));
+            assert_eq!(woken, ("taking it up with opencode…".to_string(), true));
             assert_eq!(names, ["opencode", "claude", "sonnet", "two"]);
-            assert_eq!(late, (true, String::new(), "It goes on in another window of mallee.".to_string()));
+            assert_eq!(late, (true, true, String::new(), "It goes on in another window of mallee.".to_string()));
             assert_eq!(kept_old, (true, false, Some((At::Failed, Some(Why::NotStarted))), true, String::new()));
             assert_eq!((listed, up), (2, Ok(())));
             assert_eq!(back, (true, true, false, true, true, true, true));
             assert_eq!(blank, (true, true, true, false));
             assert_eq!(kept_new, (false, true, Some(At::Done), [true; 3], true));
             assert_eq!(alone, ((Some((At::Failed, Some(Why::NotStarted))), true), String::new()));
-            assert_eq!(ends, 1, "nothing was started for any of it");
+            assert_eq!(ends, 2, "the thread that was woken, and nothing for any of the rest");
             assert_eq!(free, 50);
             assert_eq!(goes_back, (true, false, String::new(), 1));
             assert!(matches!(far, Some(crate::session::NotSwitched::Unsupported(_))), "{far:?}");
@@ -2461,6 +2499,55 @@ while True:
             let _ = tmux::run(&["kill-server"]);
             let kept = ((false, true), false, true, format!("{told}AGAIN"));
             assert_eq!(came, [((false, true), true, false, String::new()), kept.clone(), kept]);
+        });
+    }
+
+    /// The browser hands a thread over that a terminal has in hand: that one goes along, and never wakes the old agent beside it.
+    #[test]
+    fn a_terminal_goes_along_with_a_hand_over_made_elsewhere() {
+        use crate::session::{Msg, Session, Target};
+        apart("a_terminal_goes_along_with_a_hand_over_made_elsewhere", || {
+            let here = std::env::var("HOME").unwrap();
+            let (old, new) = (shown("old", "agy", AGY), resting("new", "").id);
+            tag(&old, "conv", "x1");
+            let conv = || Conversation { agent: "agy", id: "x1".into(), cwd: here.clone(), ..Default::default() };
+            let shows = || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let target = Target { pane: old.clone(), agent: "agy".into(), conversation: "x1".into(), ..Default::default() };
+                let mut s = Session::new(here.clone().into(), "agy".into(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
+                s.conv = Some(conv());
+                s.live.insert(1, Box::new(crate::types::Turn { n: 1, kind: "asked".into(), text: "Fix the cart".into(), ..Default::default() }));
+                s
+            };
+            let (mut window, mut late) = (shows(), shows());
+            window.queue.push("later".to_string().into());
+            window.hand("codex", None, None);
+            window.watch(false);
+            let before = crate::switching::follows(&old, "x1");
+            crate::sub::replace(&here, &old, &new, "", None, 0).unwrap();
+            let after = [crate::switching::follows(&old, "x1"), crate::switching::follows(&old, "x2")];
+            let mut ended = false;
+            for _ in 0..100 {
+                if window.pane() == new { break; }
+                if let Ok(msg) = window.rx.recv_timeout(std::time::Duration::from_millis(200)) { ended |= matches!(msg, Msg::Ended(..)); window.take(msg); }
+            }
+            let goes = (window.pane() == new, ended, window.agent.clone(), window.target().agent, window.hand_next.is_none(), window.queue.len());
+            let shown: Vec<_> = window.before.iter().map(|t| (t.kind.clone(), t.from.clone(), t.to.clone())).collect();
+            // another one has it in hand: said as it is, and the next message starts nobody
+            tag(&new, "follower", &std::os::unix::process::parent_id().to_string());
+            late.replaced = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(10));
+            late.goes_on_in(new.clone());
+            let told = late.rx.try_recv().unwrap();
+            late.take(told);
+            late.say("And the search");
+            let refused = matches!(late.rx.try_recv(), Ok(Msg::SendFailed(_, why)) if why.contains("Nothing was sent"));
+            let late = (refused, late.home(), late.starting.is_none());
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((before, after), (None, [Some(new), None]));
+            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1));
+            let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
+            assert_eq!(shown, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
+            assert_eq!(late, (true, true, true));
         });
     }
 

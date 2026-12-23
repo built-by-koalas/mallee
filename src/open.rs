@@ -26,6 +26,8 @@ pub(crate) struct Opened {
     jobs: Option<Vec<Job>>,
     /// what was said to it at rest, while its agent starts
     starting: Option<String>,
+    /// the model and effort it is started with, where they were chosen with those words
+    chosen: Option<(String, String)>,
     /// whether a review is kept of its checkout, and when that was looked for
     review: std::cell::Cell<Option<(Instant, bool)>>,
 }
@@ -258,7 +260,12 @@ pub(crate) struct Phone {
     pub work: crate::start::Work,
     /// the threads begun from here: in the list soon, if they aren't yet
     begun: Vec<String>,
+    /// it was told that two agents have the open thread's conversation
+    two: bool,
 }
+
+/// To whoever has no such choice: a phone, and the browser for a thread on another machine.
+const CHOOSE_THERE: &str = "Two agents have this conversation. Choose in the terminal which one stays.";
 
 impl Phone {
     pub fn asks(&self, id: &str) -> bool { self.asked.iter().any(|a| a.id == json!(id)) }
@@ -339,6 +346,26 @@ fn attach(s: &mut Session, lease: std::fs::File, p: mux::Pane, t: &Thread) {
     if known { s.found(head(t)); }
 }
 
+/// The open thread's agent was started again in this pane, on the same conversation: the thread is open there now, with the
+/// new target in the same line as the new model. False: somebody has it this moment.
+pub(crate) fn goes_along(s: &mut Session, new: &str) -> bool {
+    let Some(t) = s.opened.as_ref().map(|o| o.t.clone()) else { return false };
+    let Some(p) = mux::all_panes().into_iter().find(|p| p.id == new && p.agent == s.agent && p.alive != Some(false)) else { return false };
+    let Ok(lease) = lease(&p) else { return false };
+    if let Some(o) = &mut s.opened { o.t.pane = Some(p.clone()); }
+    attach(s, lease, p, &t);
+    true
+}
+
+/// A thread open in a session whose agent runs in this pane.
+#[cfg(test)]
+pub(crate) fn sample_in(s: &mut Session, p: mux::Pane, head: types::ConversationHead) {
+    let row = Row { thread: format!("{}:{}", head.agent, head.id), live: true, ..Default::default() };
+    let t = Thread { row, head, pane: Some(p.clone()), ..Default::default() };
+    s.opened = Some(Box::new(Opened { asked: t.row.thread.clone(), helpers: vec![], jobs: None, t: t.clone(), starting: None, chosen: None, review: Default::default() }));
+    attach(s, lease(&p).unwrap(), p, &t);
+}
+
 fn head(t: &Thread) -> types::ConversationHead {
     types::ConversationHead { id: t.head.conv.id.clone(), ..t.head.clone() }
 }
@@ -379,6 +406,7 @@ impl Home {
                 return self.pass(&machine, method, json!({}), id).err().map(Err);
             }
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
+            "switch" => self.may_switch(s, p),
             "take_back" | "keep" => return self.of_a_switch(s, method, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
@@ -417,8 +445,58 @@ impl Home {
         Ok(())
     }
 
+    /// Whether the open thread's agent may go on with another model, as the browser asks: by what its window was shown, and by
+    /// the list as it is here. What is to be done is told to `mallee web`, which does it itself: a window can close.
+    fn may_switch(&self, s: &Session, p: &Value) -> Result<Value, Refusal> {
+        let no = |why: &str| Err(Refusal::Unsupported(why.into()));
+        let changed = |why: &str| Err(Refusal::NotSwitched("changed", why.into()));
+        if !self.web { return no("Switch its model in the terminal."); }
+        if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it."); }
+        let o = s.opened.as_ref().filter(|o| o.is(p["thread"].as_str().unwrap_or(""))).ok_or(Refusal::Gone)?;
+        let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
+        if s.phone_lease.is_none() || koala::Target::selected(s).as_ref() != Some(&target) { return Err(Refusal::Gone); }
+        if o.starting.is_some() { return Err(Refusal::Busy("Its agent is starting.".into())); }
+        if o.t.row.parent.is_some() { return no("A helper's model is its lead's choice. Switch it in the terminal."); }
+        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) { return changed("It runs on something else by now. Look again, then switch."); }
+        let to = &p["to"];
+        if to["agent"] != p["from"]["agent"] { return no("Another agent takes over with a message."); }
+        let (_, model, effort) = crate::serve::choice(&s.agents, to).map_err(|e| match e { Refusal::Message(why) => Refusal::NotSwitched("not_offered", why), e => e })?;
+        if model.is_empty() { return Err(Refusal::NotSwitched("not_offered", "Choose a model.".into())); }
+        if s.state.background > 0 && p["ends_programs"] != true && crate::agents::typed_switch(&s.agent, &model, &effort).is_none() {
+            return changed("Programs it left running would end with it. Look again, then switch.");
+        }
+        Ok(json!({"pane": target.pane, "pid": target.pid, "conv": target.conv, "model": model, "effort": effort, "was": [s.model, s.effort],
+            "waits": s.switch.as_ref().filter(|w| w.at == crate::switching::At::Waits).map(|w| &w.id)}))
+    }
+
+    /// Model and effort that go with a message, for a thread whose agent doesn't run. Held to what the window was shown and to
+    /// the list, as a switch is. Whoever can't have that is refused: without it the words would go to a model nobody chose.
+    fn chosen(&self, s: &Session, p: &Value) -> Result<Option<(String, String)>, Refusal> {
+        let no = |why: &str| Err(Refusal::Unsupported(why.into()));
+        if p["with"].is_null() { return Ok(None); }
+        if !self.web { return no("Its model can't be chosen from here. Nothing was sent."); }
+        if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it. Nothing was sent."); }
+        s.opened.as_ref().filter(|o| o.is(p["thread"].as_str().unwrap_or(""))).ok_or(Refusal::Gone)?;
+        // (it runs by now, or did as this was chosen: that one is switched, not started)
+        if !s.home() || !p["target"].is_null() { return Err(Refusal::Gone); }
+        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) {
+            // (not `changed`: to a page that means that mallee never had these words)
+            return Err(Refusal::NotSwitched("gone", "This thread shows another model by now. Look again, then send this. Nothing was sent.".into()));
+        }
+        if p["with"]["agent"] != p["from"]["agent"] { return no("Another agent can't take over from the browser yet. Nothing was sent."); }
+        let (_, model, effort) = crate::serve::choice(&s.agents, &p["with"]).map_err(|e| match e { Refusal::Message(why) => Refusal::NotSwitched("not_offered", why), e => e })?;
+        if model.is_empty() { return Err(Refusal::NotSwitched("not_offered", "Choose a model.".into())); }
+        if !crate::switching::plain(&model) || !crate::switching::plain(&effort) { return no("That is no model's name. Nothing was sent."); }
+        Ok(Some((model, effort)))
+    }
+
     /// Something for the open thread: for no other one, wherever it is.
     fn to_open(&mut self, s: &mut Session, method: &str, p: &Value, id: &Value) -> Option<Result<Value, Refusal>> {
+        // before it goes to another machine: an older mallee there would say the words to a model nobody chose
+        let chosen = match self.chosen(s, p) {
+            Ok(chosen) => chosen,
+            Err(no) => return Some(Err(no)),
+        };
         let thread = p["thread"].as_str().unwrap_or("");
         if let Some(far) = &self.phone.far {
             if far.thread != thread && far.asked != thread { return Some(Err(Refusal::Gone)); }
@@ -460,16 +538,18 @@ impl Home {
         if method == "fix" {
             let through = s.live.keys().next_back().copied().unwrap_or(0);
             return Some(crate::phone_review::fix(o.folder(), p).and_then(|words| {
-                if s.home() { return self.resume(s, words, None); }
+                if s.home() { return self.resume(s, words, None, None); }
                 s.target().check_phone()?;
                 s.phone_prompt(&words, p["steer"] == true, false)?;
                 Ok(json!({"through": through}))
             }));
         }
+        // its target is the old agent's until the new one is there: neither of them gets it
+        if method == "say" && s.cut.is_none() && s.switch.as_ref().is_some_and(|w| w.at == crate::switching::At::Going) { return Some(Err(Refusal::Busy(crate::switching::GOING.into()))); }
         if p["target"].is_null() {
             if method != "say" || !s.home() { return Some(Err(Refusal::Gone)); }
             // whatever refuses here comes before its agent starts: nothing was typed, and the code says so
-            return Some(crate::start::words(p).and_then(|words| self.resume(s, words, None)).map_err(|e| match e {
+            return Some(crate::start::words(p).and_then(|words| self.resume(s, words, None, chosen)).map_err(|e| match e {
                 Refusal::Message(why) => Refusal::Busy(why),
                 e => e,
             }));
@@ -478,7 +558,7 @@ impl Home {
         Some(session_request(s, method, p).map_err(|e| match e {
             // the browser shows the two beside it; a phone has no such choice yet, and knows `busy`
             Refusal::Busy(why) if why == crate::switching::CUT => if self.web { Refusal::NotSwitched("cut", why) }
-                else { Refusal::Busy("Two agents have this conversation. Choose in the terminal which one stays.".into()) },
+                else { Refusal::Busy(CHOOSE_THERE.into()) },
             e => e,
         }))
     }
@@ -495,7 +575,7 @@ impl Home {
         };
         if s.home() {
             if !plan.current() { return Err(Refusal::PlanChanged); }
-            self.resume(s, plan.words(&reply), Some((plan, reply)))?;
+            self.resume(s, plan.words(&reply), Some((plan, reply)), None)?;
         } else {
             s.phone_reply_plan(&plan, &reply).map_err(|e| if e == CHANGED { Refusal::PlanChanged } else { e.into() })?;
         }
@@ -503,7 +583,7 @@ impl Home {
     }
 
     /// Says something to a thread at rest: its agent is started on that conversation, off this thread.
-    fn resume(&mut self, s: &mut Session, words: String, plan: Option<(crate::plan::Plan, crate::plan::Reply)>) -> Result<Value, Refusal> {
+    fn resume(&mut self, s: &mut Session, words: String, plan: Option<(crate::plan::Plan, crate::plan::Reply)>, chosen: Option<(String, String)>) -> Result<Value, Refusal> {
         let Some(o) = &mut s.opened else { return Err(Refusal::Gone) };
         let head = head(&o.t);
         if head.id.is_empty() || head.conv.file.as_os_str().is_empty() { return Err("There is no conversation to resume.".into()); }
@@ -526,6 +606,7 @@ impl Home {
         if !Path::new(&head.cwd).is_dir() { return Err("Its folder is gone, so it can't be resumed.".into()); }
         let key = o.t.row.thread.clone();
         o.starting = Some(words.clone());
+        o.chosen.clone_from(&chosen);
         self.phone.resuming.insert(key.clone(), words.clone());
         s.dirty = true;
         let (tx, project) = (s.tx.clone(), s.koala_project.clone());
@@ -534,6 +615,7 @@ impl Home {
             let _ = crate::hooks::ensure();
             let mut session = delivery::session(&head, None);
             session.koala_project = project;
+            session.wakes_on = chosen;
             let mut pane = None;
             let typed = std::cell::Cell::new(false);
             let result = delivery::resume(&mut session, &head, &mut pane, |s, p| {
@@ -571,7 +653,7 @@ impl Home {
             }
         }
         s.opened = Some(Box::new(Opened { asked: asked.into(), t: t.clone(), helpers: self.helpers(&t.row.thread), jobs: self.jobs_of(t),
-            starting: self.phone.resuming.get(&t.row.thread).cloned(), review: Default::default() }));
+            starting: self.phone.resuming.get(&t.row.thread).cloned(), chosen: None, review: Default::default() }));
         s.dirty = true;
         Ok(())
     }
@@ -580,7 +662,7 @@ impl Home {
     #[cfg(test)]
     pub(crate) fn sample_open(&self, s: &mut Session) {
         let t = self.threads[0].clone();
-        s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), jobs: None, t, starting: None, review: Default::default() }));
+        s.opened = Some(Box::new(Opened { asked: "pane:7:%2".into(), helpers: self.helpers(&t.row.thread), jobs: None, t, starting: None, chosen: None, review: Default::default() }));
     }
 
     /// A codex helper's approval, of a command longer than a screen.
@@ -658,9 +740,14 @@ impl Home {
                 }
                 if let Some(o) = s.opened.as_mut().filter(|o| o.is(key)) {
                     o.starting = None;
+                    let chosen = o.chosen.take();
                     s.dirty = true;
                     let t = o.t.clone();
-                    if s.home() && let Some(p) = pane.as_ref().filter(|p| p.conversation() == t.head.conv.id) && let Ok(lease) = lease(p) { attach(s, lease, (**p).clone(), &t); }
+                    if s.home() && let Some(p) = pane.as_ref().filter(|p| p.conversation() == t.head.conv.id) && let Ok(lease) = lease(p) {
+                        attach(s, lease, (**p).clone(), &t);
+                        // (the list still says the one from before)
+                        if let Some((model, effort)) = chosen.filter(|(model, _)| !model.is_empty()) { s.is_on(model, Some(effort).filter(|e| !e.is_empty())); }
+                    }
                 }
                 return;
             }
@@ -711,6 +798,10 @@ impl Home {
                 Some(Ok(false)) => {} // passed on: that machine's answer is its
                 Some(Err(why)) => self.phone.out.push(why.reply(w.id)),
             }
+        }
+        // said as they are seen, not only once a message is refused. (The apps that are out show a note over the thread)
+        if std::mem::replace(&mut self.phone.two, s.cut.is_some()) != s.cut.is_some() && s.cut.is_some() && !self.web {
+            self.phone.out.push(json!({"event": "note", "text": CHOOSE_THERE}));
         }
         let now = Instant::now();
         while let Some(i) = self.phone.asked.iter().position(|a| a.open.as_ref().is_some_and(|(_, until)| *until <= now)) {
@@ -1037,6 +1128,8 @@ mod tests {
         ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
         let side = |pane: &str, pid| crate::switching::Side { pane: pane.into(), pid, agent: "claude".into(), model: "opus".into(), effort: String::new(), works: false, acted: None };
         s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
+        let notes = |home: &mut Home, s: &mut Session| home.tick(s).0.iter().filter(|l| l["event"] == "note").count();
+        assert_eq!((notes(&mut home, &mut s), notes(&mut home, &mut s)), (1, 0), "a phone hears where to choose, once");
         let two = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
         let keep = |id: &str, pane: &str, sides: &Value| json!({"thread": "claude:a", "id": id, "pane": pane, "sides": sides});
         let back = json!({"thread": "claude:a", "id": "s1", "target": {"pane": "%1", "pid": 7, "agent": "claude", "conv": "a"}});
@@ -1048,6 +1141,78 @@ mod tests {
         assert_eq!(code(&mut home, "keep", &json!({"thread": "claude:b", "id": "s1", "pane": "%1", "sides": two})), "gone");
         // (it has no agent in hand)
         assert_eq!(code(&mut home, "take_back", &back), "gone");
+        // its agent ended in the middle of a switch: what is said next wakes it, and isn't refused as to one being switched
+        // (there is nothing to wake here, which is said instead)
+        s.cut = None;
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "opus".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Going, why: None, put_away: false, both: false });
+        s.opened.as_mut().unwrap().t.head.conv.file = Default::default();
+        let says = json!({"thread": "claude:a", "text": "Go on"});
+        let error = |home: &mut Home, s: &mut Session| ask(home, s, 3, "say", says.clone())[0]["error"].clone();
+        assert_eq!(error(&mut home, &mut s), crate::switching::GOING);
+        let epoch = s.target().epoch;
+        s.take(Msg::Ended(epoch, String::new()));
+        assert_eq!(error(&mut home, &mut s), "There is no conversation to resume.");
+    }
+
+    /// Only what stands in the list, for the agent and the model the window was shown. (No name goes from here to a command line)
+    #[test]
+    fn the_browser_switches_only_what_it_was_shown_to_what_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read, home.reads) = (true, true, 1);
+        home.threads = vec![at_rest("a", dir.path())];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        s.agents = vec![crate::agents::AgentInfo { name: "opencode".into(), installed: true, efforts: vec!["high".into()],
+            models: ["one", "two"].map(|id| crate::agents::Model { id: id.into(), ..Default::default() }).into(), ..Default::default() }];
+        (s.agent, s.model, s.effort) = ("opencode".into(), "one".into(), "high".into());
+        *s.target.lock().unwrap() = crate::session::Target { pane: "%1".into(), agent: "opencode".into(), conversation: "a".into(), observing: Some((7, "a".into())), ..Default::default() };
+        s.phone_lease = Some(std::fs::File::create(dir.path().join("lease")).unwrap());
+        let choice = |agent: &str, model: &str, effort: &str| json!({"agent": agent, "model": model, "effort": effort});
+        let good = json!({"thread": "claude:a", "target": {"pane": "%1", "pid": 7, "agent": "opencode", "conv": "a"}, "from": choice("opencode", "one", "high"), "to": choice("opencode", "two", "high")});
+        let but = |key: &str, v: Value| { let mut p = good.clone(); p[key] = v; p };
+        let code = |home: &Home, s: &Session, p: &Value| home.may_switch(s, p).map_or_else(|e| e.reply(json!(1))["code"].clone(), |v| v);
+        assert_eq!(code(&home, &s, &good), "unsupported", "a phone");
+        home.web = true;
+        assert_eq!(code(&home, &s, &good), json!({"pane": "%1", "pid": 7, "conv": "a", "model": "two", "effort": "high", "was": ["one", "high"], "waits": null}));
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Waits, why: None, put_away: false, both: true });
+        assert_eq!(code(&home, &s, &but("to", choice("opencode", "one", "high")))["waits"], "s1", "back to what runs: the one it was shown is put away");
+        s.switch = None;
+        for (p, why) in [
+            (but("thread", json!("claude:b")), "gone"), (but("target", Value::Null), "gone"), (but("target", json!({"pane": "%1", "pid": 8, "agent": "opencode", "conv": "a"})), "gone"),
+            (but("from", choice("opencode", "two", "high")), "changed"), (but("from", choice("opencode", "one", "")), "changed"), (but("from", Value::Null), "changed"),
+            (but("to", choice("codex", "two", "high")), "unsupported"), (but("to", choice("opencode", "--auto", "")), "not_offered"), (but("to", choice("opencode", "", "")), "not_offered"),
+            (but("to", choice("opencode", "two", "most")), "not_offered"),
+        ] { assert_eq!(code(&home, &s, &p), why, "{p}"); }
+        s.state.background = 1;
+        assert_eq!(code(&home, &s, &good), "changed", "programs would end, and the page didn't say so");
+        assert_eq!(code(&home, &s, &but("ends_programs", json!(true)))["model"], "two");
+        s.opened.as_mut().unwrap().t.row.parent = Some("claude:lead".into());
+        assert_eq!(code(&home, &s, &but("ends_programs", json!(true))), "unsupported", "a helper");
+    }
+
+    /// A thread at rest, and the model it is to go on with: it goes with the words, or they don't go.
+    #[test]
+    fn words_for_a_chosen_model_never_wake_an_agent_on_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read, home.reads) = (true, true, 1);
+        home.threads = vec![at_rest("a", dir.path())];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+        s.agents = vec![crate::agents::AgentInfo { name: "claude".into(), installed: true, efforts: vec!["high".into()],
+            models: ["one", "two", "--auto"].map(|id| crate::agents::Model { id: id.into(), ..Default::default() }).into(), ..Default::default() }];
+        (s.model, s.effort) = ("one".into(), String::new());
+        let choice = |agent: &str, model: &str| json!({"agent": agent, "model": model, "effort": ""});
+        let good = json!({"thread": "claude:a", "text": "Go on", "from": choice("claude", "one"), "with": choice("claude", "two")});
+        let but = |key: &str, v: Value| { let mut p = good.clone(); p[key] = v; p };
+        assert_eq!(ask(&mut home, &mut s, 2, "say", good.clone())[0]["code"], "unsupported", "a phone's is refused, not said without it");
+        home.web = true;
+        for (p, why) in [(but("with", choice("claude", "three")), "not_offered"), (but("with", choice("claude", "")), "not_offered"), (but("with", choice("claude", "--auto")), "unsupported"), (but("with", choice("codex", "two")), "unsupported"), (but("from", choice("claude", "two")), "gone"),
+            (but("from", Value::Null), "gone"), (but("thread", json!("claude:b")), "gone"), (but("target", json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "a"})), "gone")] {
+            assert_eq!(ask(&mut home, &mut s, 3, "say", p.clone())[0]["code"], why, "{p}");
+        }
+        assert_eq!(home.chosen(&s, &good), Ok(Some(("two".into(), String::new()))));
+        assert_eq!(home.chosen(&s, &json!({"thread": "claude:a", "text": "Go on"})), Ok(None));
+        assert!(home.phone.resuming.is_empty(), "none was started");
     }
 
     #[test]
@@ -1222,7 +1387,7 @@ mod tests {
             (s.agent, s.state.asks) = (agent.into(), Some(a.clone()));
             let mut asks = asks::describe(a, agent);
             let before = asks.clone();
-            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &dir), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert!(asks::unchanged(&asks, &before) && asks::unchanged(&before, &asks), "echoed with or without it");
             asks.get("plan").cloned()
         };
@@ -1305,7 +1470,7 @@ mod tests {
         s.agent = "claude".into();
         let options = ["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"].map(String::from).to_vec();
         s.state.asks = Some(types::Asks { text: "Would you like to proceed?".into(), options, numbered: true, ..Default::default() });
-        let o = Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() };
+        let o = Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() };
         let told = |s: &Session| { let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude"); o.tell_leave(s, &mut asks, "/srv/shop"); asks };
         let give = |s: &mut Session, n: u64, text: &str, status: &str| {
             s.live.insert(n, Box::new(types::Turn { n, kind: "tool".into(), name: "ExitPlanMode".into(), plan: Some(text.into()), status: status.into(), ..Default::default() }));
@@ -1363,7 +1528,7 @@ mod tests {
     fn a_question_that_is_gone_says_where_it_was_answered() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session();
-        s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, review: Default::default() }));
+        s.opened = Some(Box::new(Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }));
         let asked = types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
         let told = |s: &Session| crate::serve::state(s)["answered"].clone();
         s.state.moved_on = format!("{} terminal one", asks::mark(&asked));
@@ -1415,7 +1580,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.jsonl");
         std::fs::write(&file, "{\"cwd\":\"/srv/shop\"}\n{\"cwd\":\"/srv/shop/packages/api\"}\n{\"type\":\"summary\"}\n").unwrap();
-        let mut o = Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, review: Default::default() };
+        let mut o = Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() };
         (o.t.head.cwd, o.t.head.conv.cwd, o.t.head.conv.agent, o.t.head.conv.file) = ("/srv/shop".into(), "/srv/shop".into(), "claude", file);
         assert_eq!(o.works_in(), "/srv/shop/packages/api");
         // of another agent, the folder it began in, not its checkout
@@ -1432,7 +1597,7 @@ mod tests {
         s.state.asks = Some(types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], prompt: Some("r1".into()), numbered: true, ..Default::default() });
         let told = |s: &Session| {
             let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude");
-            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
             asks
         };
         let lost = told(&s);
@@ -1455,7 +1620,7 @@ mod tests {
         for a in boxes {
             let mut asks = asks::describe(&a, "claude");
             s.state.asks = Some(a);
-            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
         }
     }
@@ -1470,7 +1635,7 @@ mod tests {
             let mut asks = asks::describe(&a, "claude");
             asks["request"] = json!("one");
             s.state.asks = Some(a);
-            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks["whole"].as_bool(), asks["deny"].as_u64()), (Some("permission"), Some(whole), Some(2)), "{asks}");
         }
     }
