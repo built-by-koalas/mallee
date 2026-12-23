@@ -87,9 +87,18 @@ pub(crate) fn line_input(pane: &str) -> Result<bool, String> {
     let flags = tcgetattr(fd).map_err(|e| e.to_string())?.local_modes;
     if !flags.contains(LocalModes::ICANON) { return Ok(false); }
     if column != "0" || !flags.contains(LocalModes::ECHO) {
-        return Err("Finish or clear the answer in Terminal.".into());
+        return Err(HALF_LINE.into());
     }
     Ok(true)
+}
+
+/// Said by `line_input` of a terminal that does take whole lines, where something stands on that line or isn't echoed.
+pub(crate) const HALF_LINE: &str = "Finish or clear the answer in Terminal.";
+
+/// Whether the cursor stands behind a prompt's sign and nothing else is on that row: a line nobody has begun.
+pub(crate) fn bare_prompt(pane: &str) -> bool {
+    let row = run(&["display", "-p", "-t", pane, "#{cursor_y}"]).ok().and_then(|y| y.trim().parse::<usize>().ok());
+    row.zip(run(&["capture-pane", "-p", "-t", pane]).ok()).is_some_and(|(y, screen)| matches!(screen.lines().nth(y).map(str::trim), Some("❯" | "›" | ">")))
 }
 
 /// How much was typed into a pane that its program hasn't read yet. None where that can't be seen from here.
@@ -113,15 +122,16 @@ pub(crate) fn check_phone_input(pane: &str, agent: &str, screen: &str) -> Result
 }
 
 fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
-    if empty_box(agent, screen) == Some(true) { Ok(()) } else { Err("Finish or clear the draft in Terminal before sending.".into()) }
+    if empty_box(agent, screen, true) == Some(true) { Ok(()) } else { Err("Finish or clear the draft in Terminal before sending.".into()) }
 }
 
 /// Whether nothing stands in the agent's message box. None where that box can't be read for sure: that is never "empty".
-fn empty_box(agent: &str, screen: &str) -> Option<bool> {
+/// `menus`: nor where a row under it begins as a menu's choice does.
+fn empty_box(agent: &str, screen: &str, menus: bool) -> Option<bool> {
     let lines: Vec<_> = screen.lines().collect();
     // codex fills its box with a colour, and draws no edges, where it knows the terminal's own: then its dim hint says it
     if agent == "codex" && lines.iter().rev().find(|l| plain_start(l).starts_with('›')).is_some_and(|l| codex_hint(l)) { return Some(true); }
-    let region = editor(agent, &lines).filter(|r| !r.is_empty() && (r.start > 0 || agent == "opencode") && !selector(&lines[r.end..]))?;
+    let region = editor(agent, &lines).filter(|r| !r.is_empty() && (r.start > 0 || agent == "opencode") && !(menus && selector(&lines[r.end..])))?;
     match agent {
         "claude" | "codex" => occupied(&lines[region]).map(|draft| !draft),
         // (opencode's hint, before a conversation has begun)
@@ -149,7 +159,8 @@ pub(crate) fn box_screen(pane: &str, agent: &str) -> Result<String, String> {
 pub(crate) fn check_box(agent: &str, screen: &str, coloured: bool) -> Result<(), String> {
     if !crate::mux::AGENTS.contains(&agent) { return Ok(()); }
     let hints = matches!(agent, "claude" | "codex");
-    match empty_box(agent, screen) {
+    // (the person's own status line under claude's box can begin with such a sign; a question there was looked for before)
+    match empty_box(agent, screen, agent != "claude") {
         Some(true) => Ok(()),
         // (without its colours claude's hint has only its words)
         Some(false) if agent == "claude" && !coloured && boxed(agent, screen).is_some_and(|(typed, _)| typed.starts_with("Try \"")) => Ok(()),
@@ -392,8 +403,10 @@ pub(crate) fn editor(agent: &str, lines: &[&str]) -> Option<std::ops::Range<usiz
         let bar = |l: &str| l.trim_start().strip_prefix('┃').map(str::to_owned);
         let named = lines.iter().rposition(|l| l.trim_start().starts_with("╹▀▀")).and_then(|foot| (foot.saturating_sub(3).max(1)..foot).rev().find(|&i|
             bar(lines[i]).is_some_and(|l| l.contains(" · ")) && bar(lines[i - 1]).is_some_and(|l| l.chars().take(8).all(char::is_whitespace))));
+        // (over a foot, a draft's last row "Build the gate" is no mode's)
+        let foot = lines.iter().any(|l| l.trim_start().starts_with("╹▀▀"));
         let end = named.or_else(|| lines.iter().rposition(|l| l.trim_start().strip_prefix('┃').is_some_and(|mode|
-            matches!(mode.split_whitespace().next(), Some("Build" | "Plan")))))?;
+            matches!(mode.split_whitespace().next(), Some("Build" | "Plan")) && (!foot || mode.contains('·') || matches!(mode.trim(), "Build" | "Plan")))))?;
         let start = lines[..end].iter().rposition(|l| !l.trim_start().starts_with('┃')).map_or(0, |n| n + 1);
         return Some(start..end);
     }
@@ -665,6 +678,10 @@ mod tests {
             ("opencode", open("And the f", "Shopkeeper")), ("opencode", open("And the f", "Build")), ("opencode", open("Build it · now", "Shopkeeper")),
         ];
         for (agent, screen) in &draft { assert!(check_box(agent, screen, true).is_err(), "{agent}:\n{screen}"); }
+        // a status line of the person's own is no menu
+        assert_eq!(check_box("claude", &format!("{wide}\n❯ \n{wide}\n  ❯ garden main"), true), Ok(()));
+        // an opencode whose mode can't be told
+        assert!(check_box("opencode", "  ┃\n  ┃  And the f\n  ┃  Build the gate\n  ┃\n  ┃  Shopkeeper\n  ╹▀▀▀▀▀▀▀▀", true).is_err());
         // a terminal that gives no colours
         for (typed, may) in [("", true), ("Try \"fix it\"", true), ("And the f", false)] {
             assert_eq!(check_box("claude", &format!("{wide}\n❯ {typed}\n{wide}\n  ? for shortcuts"), false).is_ok(), may, "{typed}");

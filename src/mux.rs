@@ -909,9 +909,11 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     };
     let waited = || again.get().is_some_and(|left| left < AGAIN);
     if asked.1 { ready()?; std::thread::sleep(undrawn(&asked.0)); }
-    // a terminal that takes whole lines echoes them, and has no editor to look in
-    let lines = !matches!(tmux::line_input(pane), Ok(false));
-    // after that wait: a person can have begun to type there meanwhile. Looked at for half a second: an agent draws in pieces
+    crate::sub::at_prompt(owner)?;
+    let act = crate::acts::said_to(owner.current(&all_panes())?);
+    // a terminal that takes whole lines echoes them, and has no editor to look in. (one that couldn't be looked at is none)
+    let lines = tmux::line_input(pane).or_else(|why| if why == tmux::HALF_LINE && tmux::bare_prompt(pane) { Ok(true) } else { Err(why) })?;
+    // the last thing before the paste, and after that wait: a person can have begun to type there meanwhile. Looked at for half a second: an agent draws in pieces
     let mut looks = 0;
     while let Err(e) = if lines { tmux::check_draft(pane, agent) } else { tmux::box_screen(pane, agent).and_then(|screen| tmux::check_box(agent, &screen, true)) } {
         if !crate::acts::just_sent(pane) {
@@ -920,8 +922,6 @@ fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    crate::sub::at_prompt(owner)?;
-    let act = crate::acts::said_to(owner.current(&all_panes())?);
     crate::acts::mark(pane, act);
     let said = mallee_mux::tmux::say_checked(pane, agent, text, &not_asked_since(&asked), |typed| {
         // Someone can type there while it is waited for: the box is read after the last wait, and where it can't be read
@@ -1239,6 +1239,29 @@ mod tests {
             }
             let _ = tmux::run(&["kill-server"]);
             for (name, went, may, told) in said { assert_eq!(went, may, "{name}: {told:?}"); }
+        });
+    }
+
+    /// A program that takes whole lines: words go behind its bare prompt, and never behind a line somebody has begun.
+    #[test]
+    fn nothing_is_typed_behind_a_half_written_line() {
+        apart("nothing_is_typed_behind_a_half_written_line", || {
+            let dir = std::env::var("MALLEE_NO").unwrap();
+            let said = ["", "And the f"].map(|half| {
+                let name = if half.is_empty() { "bare" } else { "half" };
+                let run = format!("cd '{dir}'; printf 'Welcome\\n❯ '; exec cat >typed-{name}");
+                let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", name, &run]).unwrap().trim().to_string();
+                for (k, v) in [("agent", "pi"), ("state", "done"), ("started", "1")] { tag(&pane, k, v); }
+                let shows = |what: &str| (0..100).any(|_| capture(&pane).contains(what) || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
+                assert!(shows("❯"));
+                if !half.is_empty() { tmux::run(&["send-keys", "-l", "-t", &pane, half]).unwrap(); assert!(shows(half)); }
+                let owner = all_panes().into_iter().find(|p| p.id == pane).unwrap();
+                let told = say_to(&owner, "WORDS");
+                (told, shows("WORDS"))
+            });
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(said[0], (Ok(()), true));
+            assert!(said[1].0.is_err() && !said[1].1, "{said:?}");
         });
     }
 
