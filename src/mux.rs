@@ -2943,6 +2943,30 @@ while True:
         });
     }
 
+    /// Opened after a switch that started the agent again, a thread shows the model that runs, not the one of its last reply.
+    #[test]
+    fn a_thread_opened_after_a_switch_shows_the_new_model() {
+        use crate::switching::{self, At, Switch};
+        apart("a_thread_opened_after_a_switch_shows_the_new_model", || {
+            let [old, new] = ["old", "new"].map(|name| shown(name, "opencode", "Done."));
+            switching::write(&old, Some(&Switch {
+                id: "s1".into(), pid: pid(&old).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: "high".into(), was: ("one".into(), "low".into()),
+                at: At::Going, why: None, put_away: false, browser: true, agent: String::new(),
+            })).unwrap();
+            tag(&new, switching::MADE_FOR, "s1");
+            tag(&new, "session", "ses_1");
+            switching::passes_on(&old, &new).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut tab = crate::session::Session::new(std::env::var("HOME").unwrap().into(), "opencode".into(), Default::default(), tx, rx);
+            tab.sessions = true;
+            let conv = Conversation { agent: "opencode", id: "ses_1".into(), file: "ses_1".into(), model: "one".into(), model_at: 5, ..Default::default() };
+            crate::open::sample_in(&mut tab, all_panes().into_iter().find(|p| p.id == new).unwrap(), crate::session::head(conv, &[]));
+            let state = crate::serve::state(&tab);
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!((&state["model"], &state["effort"]), (&serde_json::json!("two"), &serde_json::json!("high")));
+        });
+    }
+
     /// Nothing is marked from a screen that can't be read.
     #[test]
     fn an_unread_screen_marks_no_model() {
