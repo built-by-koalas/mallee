@@ -22,6 +22,9 @@ def keep(kind, content):
         f.write(json.dumps({"type": kind, "uuid": str(uuid.uuid4()), "sessionId": ident, "cwd": cwd, "timestamp": at, "message": {"role": kind, "content": content}}) + "\n")
 def state(value):
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_state", value], check=True)
+def box(words=""):
+    rule = "─" * 40
+    os.write(1, f"\033[2J\033[H? for shortcuts\n{rule}\n❯ {words}\n{rule}".replace("\n", "\r\n").encode())
 def play(task):
     state("busy")
     step = re.search(r"You do one step, (\w+)", task).group(1).lower()
@@ -38,7 +41,7 @@ def play(task):
         os.write(1, "\033[2J\033[HRun rm?\r\n❯ 1. Yes\r\n  2. No\r\nEnter to select · ↑/↓ to navigate · Esc to cancel".encode())
         pressed = os.read(0, 1)
         with open(os.path.join(home, "permission"), "wb") as f: f.write(pressed)
-        os.write(1, b"\033[2J\033[H")
+        box()
         state("busy")
     env = dict(os.environ, SLUG=(re.search(r"-t ([^\s`]+)", task) or [None, ""])[1],
                EVIDENCE=(re.search(r"Put evidence you make in (\S+)\.\n", task) or [None, ""])[1])
@@ -47,18 +50,21 @@ def play(task):
     keep("assistant", [{"type": "text", "text": "Looking around first."}])
     keep("assistant", [{"type": "text", "text": done.stdout or done.stderr}])
     state("idle")
-    print("\n? for shortcuts\n❯ ", end="", flush=True)
 tty.setraw(0, termios.TCSANOW)
-os.write(1, b"\033[?2004h? for shortcuts\r\n")
+os.write(1, b"\033[?2004h")
+box()
 held = b""
 while True:
     got = os.read(0, 65536)
     if not got: break
     held += got
     if held == b"\x1b": held = b""
+    box(re.sub(rb"\x1b\[20[01]~", b"", held).decode(errors="ignore").rstrip("\r").replace("\r", "\n"))
     if held.endswith(b"\r") and (b"\x1b[200~" not in held or b"\x1b[201~" in held):
         text = re.sub(rb"\x1b\[20[01]~", b"", held).decode().replace("\r", "\n").strip()
         held = b""
+        # (gone from its box as it takes them)
+        box()
         if text: play(text)
 "#;
 
