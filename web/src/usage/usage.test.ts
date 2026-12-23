@@ -2,18 +2,24 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { UsageLimit } from "../wire.ts";
 import {
+  asOfText,
   fmtDayLabel,
   fmtPricesDate,
   fmtTokens,
   hasMultipleAccounts,
+  isCounting,
+  isDayDisabled,
   isLimitHot,
   limitPercent,
   limitTimeText,
+  nextCounted30,
   ownCostText,
+  pickReadyDays,
   rowDetail,
   rowLabel,
   sortAgents,
   totalTokens,
+  usageStatusText,
   withoutText,
 } from "./usage.ts";
 
@@ -83,4 +89,39 @@ test("totals, labels, prices date and footers match approved strings", () => {
   assert.equal(rowLabel({ project: "", input: 0, output: 0, replies: 0 }, "project", now), "Other folders");
   assert.equal(rowLabel({ model: "", input: 0, output: 0, replies: 0 }, "model", now), "unnamed replies");
   assert.equal(rowDetail({ project: "shop", subs: 3, input: 0, output: 0, replies: 0 }), "shop · with 3 helpers");
+});
+
+test("counted=0 and partial counts stay counting across smaller windows", () => {
+  const now = new Date(2026, 11, 23, 12, 0);
+  const asOf = new Date(2026, 11, 23, 11, 42).toISOString();
+
+  // Nothing ever counted yet: Some(0) is counting, not falsy, and disables all windows.
+  assert.equal(isCounting(0), true);
+  assert.equal(isCounting(12), true);
+  assert.equal(isCounting(30), false);
+  assert.equal(isCounting(undefined), false);
+  assert.equal(pickReadyDays(0), undefined);
+  assert.equal(pickReadyDays(3), 1);
+  assert.equal(pickReadyDays(12), 7);
+  assert.equal(isDayDisabled(1, 0), true);
+  assert.equal(isDayDisabled(7, 0), true);
+  assert.equal(isDayDisabled(30, 0), true);
+  assert.equal(isDayDisabled(1, 3), false);
+  assert.equal(isDayDisabled(7, 3), true);
+  assert.equal(isDayDisabled(7, 12), false);
+  assert.equal(isDayDisabled(30, 12), true);
+  assert.equal(isDayDisabled(30, undefined), false);
+
+  // Switching from 30 days (counted=12) to 7 days (counted=undefined) preserves counted30=12.
+  assert.equal(nextCounted30(undefined, 30, 0), 0);
+  assert.equal(nextCounted30(undefined, 30, 12), 12);
+  assert.equal(nextCounted30(12, 7, undefined), 12);
+  assert.equal(nextCounted30(0, 7, 0), 0);
+  assert.equal(nextCounted30(12, 30, 15), 15);
+  assert.equal(nextCounted30(15, 30, undefined), undefined);
+
+  assert.equal(usageStatusText(0, asOf, now), "Counting, 0 of 30 days");
+  assert.equal(usageStatusText(12, asOf, now), "Counting, 12 of 30 days");
+  assert.equal(usageStatusText(undefined, asOf, now), "Counted at 11:42");
+  assert.equal(asOfText(asOf, now), "Counted at 11:42");
 });

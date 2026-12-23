@@ -761,11 +761,12 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAns
   } else if (by[0] === "thread") {
     used = claudeThreads;
   }
+  const counted = counting ? 12 : undefined;
   return {
     as_of: asOf,
     days,
     by: [...by],
-    ...(counting ? { counted: 12 } : {}),
+    ...(counted !== undefined && counted < days ? { counted } : {}),
     agents,
     at_api_rates: usd(217.44),
     no_price_for: ["GLM 6"],

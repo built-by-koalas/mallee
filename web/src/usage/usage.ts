@@ -153,7 +153,39 @@ export function ownCostText(costs: readonly UsageCost[] | undefined): string | u
   return costs.map((c) => `${c.from} ${fmtUsd(c.usd)}`).join(", ");
 }
 
+export const USAGE_FULL_DAYS: UsageDays = 30;
+
 export function asOfText(iso: string, now: Date): string {
   const t = fmtClock(iso, now);
   return t ? `Counted at ${t}` : "";
+}
+
+/** True when fewer than 30 days are whole (including 0 when nothing was ever counted). */
+export const isCounting = (counted: number | undefined): counted is number =>
+  counted !== undefined && counted < USAGE_FULL_DAYS;
+
+/** Largest preset window that is already whole, or `undefined` when even Today isn't whole yet. */
+export function pickReadyDays(counted: number): UsageDays | undefined {
+  if (counted >= 7) return 7;
+  if (counted >= 1) return 1;
+  return undefined;
+}
+
+/** True when a day button covers more days than have been counted so far. */
+export const isDayDisabled = (opt: UsageDays, counted30: number | undefined): boolean =>
+  isCounting(counted30) && opt > counted30;
+
+/** Track whole days out of 30 across queries for smaller windows. */
+export function nextCounted30(
+  prev: number | undefined,
+  days: number,
+  counted: number | undefined,
+): number | undefined {
+  if (days >= USAGE_FULL_DAYS) return isCounting(counted) ? counted : undefined;
+  if (isCounting(counted)) return counted;
+  return prev;
+}
+
+export function usageStatusText(counted30: number | undefined, asOf: string, now: Date): string {
+  return isCounting(counted30) ? `Counting, ${counted30} of ${USAGE_FULL_DAYS} days` : asOfText(asOf, now);
 }
