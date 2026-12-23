@@ -104,6 +104,24 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
   }, [can]);
+  // Esc twice within a second stops, as in the terminal's claude: the same as the Stop button, and only while it can be
+  // pressed. An Esc that closed something isn't one of the two, nor one from the list or a dialog.
+  const stops = up && works && !state?.stopping && !box.stops && !!state?.target;
+  const escaped = useRef(-Infinity);
+  useEffect(() => {
+    if (!stops) return;
+    escaped.current = -Infinity;
+    const key = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape" || e.repeat || e.isComposing) return;
+      const here = e.target === document.body || (e.target instanceof Element && e.target.closest(".dock, .log") !== null);
+      const now = performance.now();
+      const twice = here && !e.defaultPrevented && !document.querySelector("dialog[open]") && now - escaped.current < 1000;
+      escaped.current = !here || e.defaultPrevented ? -Infinity : twice ? -Infinity : now;
+      if (twice) void desk.stop(open);
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [stops, thread]);
   // Another agent took these words, and goes on in a thread of its own. (Not for who comes back here later.)
   const moved = useRef(box.moved);
   useEffect(() => {

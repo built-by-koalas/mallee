@@ -903,6 +903,18 @@ const rules = {
     await p.locator(".top .who [title=Branch]", { hasText: "till" }).waitFor();
     await p.close();
   },
+  async "Esc twice within a second stops the agent, and once or slowly does not"() {
+    const p = await open("/t/till?sample=shop");
+    await stop(p).waitFor();
+    await box(p).press("Escape");
+    await p.waitForTimeout(1200);
+    await box(p).press("Escape");
+    await p.waitForTimeout(400);
+    assert.equal(await stop(p).count(), 1);
+    await box(p).press("Escape");
+    await stop(p).waitFor({ state: "detached" });
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");
