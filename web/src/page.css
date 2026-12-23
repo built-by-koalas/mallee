@@ -259,7 +259,8 @@ th { font-weight: 600; }
   .steps > button, .more, .link, .mc-toggle:not(.mc-cmd-toggle) { position: relative; }
   .steps > button::after, .more::after, .link::after, .mc-toggle::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; translate: 0 -50%; }
   .b.sq, .tic { width: 44px; }
-  .picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* (out by what a select keeps inside: its words and arrow end where the text around does) */
+  .picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 -4px 0 -10px; }
   .picks select { width: 100%; height: 44px; }
   .picks > :last-child:nth-child(odd) { grid-column: 1 / -1; }
   .under .hint { display: none; }
