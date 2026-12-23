@@ -1640,6 +1640,36 @@ impl App {
         found_models(&self.input.text, &agents, &self.session.recent)
     }
 
+    /// The agent and model in hand by name.
+    fn ribbon_picked(&self) -> Option<(String, String)> {
+        if !self.input.text.is_empty() {
+            let (ai, model) = self.ribbon_found().get(self.ribbon.1).cloned()?;
+            return Some((self.ribbon_agents().get(ai)?.clone(), model));
+        }
+        let agent = self.ribbon_agents().get(self.ribbon.0)?.clone();
+        let model = self.session.models_of(&agent).get(self.ribbon.1)?.clone();
+        Some((agent, model))
+    }
+
+    /// The same in hand in a new list. Gone from it, what runs now is, and Enter changes nothing. What was drawn before
+    /// takes no click any more.
+    fn ribbon_again(&mut self, picked: Option<(String, String)>) {
+        self.hits.borrow_mut().clear();
+        let agents = self.ribbon_agents();
+        let place = picked.and_then(|(agent, model)| {
+            let ai = agents.iter().position(|a| *a == agent)?;
+            if !self.input.text.is_empty() { return self.ribbon_found().iter().position(|(a, m)| *a == ai && *m == model).map(|k| (self.ribbon.0, k)); }
+            self.session.models_of(&agent).iter().position(|m| *m == model).map(|k| (ai, k))
+        });
+        match place {
+            Some(place) => self.ribbon = place,
+            None => {
+                self.input.clear();
+                self.ribbon_agent(agents.iter().position(|a| *a == self.session.agent).unwrap_or(0));
+            }
+        }
+    }
+
     /// The picker on an agent and one of its models, the search let go of.
     fn ribbon_to(&mut self, agent: &str, model: &str) {
         self.input.clear();
@@ -2709,7 +2739,10 @@ impl App {
             let refused = if let Msg::Unsent(_, _, mallee::session::Held::Queued(q, ..), _) = &msg { Some(q.clone()) } else { None };
             // (refused after its question had gone: there is nothing left to finish)
             let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
+            // (the list of agents comes anew while the panel is open: its choice is kept by name, not by its place)
+            let picked = (self.overlay == Overlay::Ribbon && matches!(msg, Msg::Agents(_))).then(|| self.ribbon_picked());
             let msg = self.session.take(msg);
+            if let Some(picked) = picked { self.ribbon_again(picked); }
             if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
@@ -6347,7 +6380,8 @@ impl App {
                 }
             }
             (Overlay::Ribbon, KeyCode::Up | KeyCode::Down) => self.ribbon_step(key.code == KeyCode::Down),
-            (Overlay::Ribbon, KeyCode::Enter) if self.input.text.is_empty() && let Row::Does(what) = self.ribbon_row => {
+            (Overlay::Ribbon, KeyCode::Enter) if self.input.text.is_empty() && matches!(self.ribbon_row, Row::Does(_)) => {
+                let Row::Does(what) = self.ribbon_row else { return };
                 match self.ribbon_does().into_iter().find(|(name, ..)| *name == what) {
                     Some((_, _, None)) => {
                         self.close_filter();
@@ -9331,7 +9365,7 @@ mod tests {
     fn an_effort_is_picked_beside_the_model() {
         crate::plan_comments::alone("tests::an_effort_is_picked_beside_the_model", || {
             use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-            let (mut app, _tx) = crate::plan_comments::app();
+            let (mut app, tx) = crate::plan_comments::app();
             let agent = |name: &str, models: &[&str], efforts: &[&str]| mallee::agents::AgentInfo {
                 name: name.into(), installed: true, model: String::new(), efforts: efforts.iter().map(|e| e.to_string()).collect(),
                 models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string() }).collect(),
@@ -9347,6 +9381,16 @@ mod tests {
             app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
             app.key(KeyCode::Right.into());
             assert_eq!(app.switch_line(), Some(Ok("codex goes on with luna from your next message.".into())));
+            // the list comes anew with others before them: the same one is in hand, and one that is gone is not replaced
+            let was = app.session.agents.clone();
+            let mut now = vec![agent("claude", &["opus"], &[]), agent("codex", &["astra", "sol", "luna"], &["low", "high"])];
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(now.clone()));
+            assert_eq!((app.ribbon, app.switch_line()), ((1, 3), Some(Ok("codex goes on with luna from your next message.".into()))));
+            now[1].models.pop();
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(now));
+            assert_eq!((app.ribbon, app.switch_line()), ((1, 2), None));
+            crate::plan_comments::hear(&mut app, &tx, mallee::Msg::Agents(was));
+            assert_eq!(app.ribbon, (0, 1));
             // agy: the effort chooses the name, and a model without one has no such row
             for key in [KeyCode::Up, KeyCode::Right, KeyCode::Down, KeyCode::Right] { app.key(key.into()); }
             assert_eq!((app.ribbon, app.ribbon_efforts().len()), ((1, 1), 2));
