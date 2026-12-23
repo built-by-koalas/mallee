@@ -109,7 +109,7 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
   const { row, subs } = node;
   const name = koala ? "koala" : nameOf(row);
   const shown: RowState = row.muted && row.state === "unread" ? "idle" : row.state;
-  const glyph = <Glyph state={folded ? wants(node) : shown} />;
+  const glyph = <Glyph state={folded ? wants(node) : shown} held={row.held} />;
   return (
     <>
       <div class="line" style={{ paddingLeft: `${depth * 16}px` }}>
