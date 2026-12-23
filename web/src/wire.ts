@@ -154,6 +154,20 @@ export interface Question {
 
 export interface ChangedFile { path: string; added?: number; removed?: number }
 
+/** An agent with a model of its list and one of its efforts, "" for none named */
+export interface Choice { agent: AgentName; model: string; effort: string }
+
+/** One of two agents on the same conversation. `model` and `effort` are "" where they aren't known */
+export interface Side extends Choice {
+  pane: string;
+  pid: number;
+  works: boolean;
+  /** a hand-over to it was cut off: it has been told nothing of the conversation yet */
+  untold?: true;
+  /** last active, milliseconds since 1970. Missing: not known */
+  acted?: number;
+}
+
 /** The open thread, besides its turns. Whole each time. */
 export interface OpenState {
   event: "state";
@@ -190,6 +204,12 @@ export interface OpenState {
    *  `elsewhere` through mallee but not there (a phone, a command, this page or another). Missing where nobody knows: on the
    *  agent's own screen, taken back, or its agent ended. It can be of a question long gone: go by `request` */
   answered?: { request: string; where: "terminal" | "elsewhere" };
+  /** a switch to another model that isn't done yet, by whichever window or terminal it was chosen. While it is there no waiting
+   *  message goes by itself; `failed` stays until it is put away. Never beside `cut` */
+  switch?: { id: string; to: Choice; at: "waits" | "going" | "failed"; error?: string };
+  /** a switch was cut off in the middle, and two agents have this conversation: the one that was there, then the one that was
+   *  to take over. Neither gets a word until a person chose which one stays */
+  cut?: { id: string; sides: [Side, Side] };
   /** missing at rest: a message then starts its agent again on this conversation */
   target?: Target;
   helpers?: Row[];
@@ -329,6 +349,8 @@ export interface Sent {
   age?: number;
   /** a "Go on", with the `goes_on` it was sent with: nobody wrote these words. Missing too on one that mallee kept before it noted this */
   from?: string;
+  /** the model they were to wake their agent on: to be sent with them again */
+  with?: Choice;
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
@@ -355,10 +377,16 @@ export interface Calls {
    *  `goes_on`: "Go on" to what stopped, with `at` of the last turn that was asked, as it came (none there: not to be offered).
    *  One goes from each, whichever window says it, and none once something newer was said: else `went_on`.
    *  `again`: the same words surely didn't go before, and first left the box so long ago (ms; no time, for two clocks differ).
-   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived */
+   *  Did the terminal send them since, they are answered as sent, and not typed a second time. Never with words that may have arrived;
+   *  but the page's own repeat of a `say`, under its key, has it too: the key alone says whether that one arrived
+   *  `with`: without `target` alone: the same agent is started on this model for these words, and `from` is what the state said
+   *  as it was chosen. Is that another by now, or runs its agent by now: `gone`, and nothing was sent.
+   *  Another agent in `with`, with `target` or at rest: that one takes over with these words. Answered once they are typed, up to
+   *  two minutes, with the new `thread` to open; it shows the words as not sent if they weren't. Refused, the old agent is there
+   *  as before. `never_asks`: the person said yes to an agent that never asks. `ends_programs`: they were told that some end */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
-    result: { through: number };
+    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    result: { through: number; thread?: ThreadId };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
    *  is answered. `mine`: keys of say, queue or start (with "new") from a window that is gone and never heard an answer.
@@ -384,8 +412,24 @@ export interface Calls {
   queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; over?: string[]; n?: number }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
-  /** 3. */
+  /** 3. With `cut` in the state also the other one of the two, by its pane, pid and agent */
   interrupt: { params: { thread: ThreadId; target: Target }; result: true | { withdrawn: true } };
+  /** The same agent goes on with another model or effort, all three as in the list; `from` as the state says them, else
+   *  `changed`. `now`: it is being done, `waits`: once its turn ends. How it goes on is in the state's `switch`, by `id`, and only
+   *  `model` there says that it is done. What runs already puts one that waits away. `ends_programs`: the page has said that the
+   *  programs it left running will end; there are some and it is missing: `changed` */
+  switch: { params: { thread: ThreadId; target: Target; from: Choice; to: Choice; ends_programs?: true }; result: { at: "now" | "waits"; id: string } };
+  /** A helper of the thread's agent that goes on with the thread in the same folder, with these words; the thread stays as it is.
+   *  Only at rest (`busy`, `asks`). `from` as the state says it, else `changed`; no `to`: the same. Answered once it runs, up to
+   *  two minutes, with the `thread` to open. The words stay in the box until then: refused, nothing was started and nobody has
+   *  them. `maybe`: look in the list first. `never_asks`: the person said yes to an agent that never asks */
+  fork: { params: { thread: ThreadId; target: Target; text: string; from: Choice; to?: Choice; never_asks?: true }; result: { thread: ThreadId } };
+  /** Puts a waiting switch away, or the word of one that failed: `id` as in the state's `switch`. `changed`: another took its
+   *  place, or it was done already. `busy`: it is being done */
+  take_back: { params: { thread: ThreadId; target: Target; id: string }; result: true };
+  /** After a switch that was cut off: `pane` is the one that STAYS, the other is closed. `id` and `sides` as in the state's
+   *  `cut`, in its order; others by now: `changed`. `failed`: `error` says why, and nothing was closed. Sends nothing */
+  keep: { params: { thread: ThreadId; id: string; pane: string; sides: [Pick<Side, "pane" | "pid">, Pick<Side, "pane" | "pid">] }; result: true };
   /** 3. Its words leave the draft of "new", if they are all of it, and are in `sent` of "new" before it begins; in `sent` of the
    *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
    *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
@@ -407,6 +451,12 @@ export interface Calls {
   plan: { params: { thread: ThreadId }; result: { version: string; agent: AgentName; started: boolean; title: string; markdown: string; steps: { n: number; line: string; text: string }[] } };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
+  /** Read-only token and limit summary. Starts background counting once if none runs. */
+  usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
+  /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
+   *  the button, never as the page opens or on a timer. Answered at once: `usage` says `asking` until they have told, half a
+   *  minute at most */
+  usage_ask: { params: Record<string, never>; result: true };
   /** 4. The question as it came, every field: one left out is a difference, and nothing is sent. Choices from 1 (several only where `multi`), or words of one's own where `custom` */
   answer: { params: { thread: ThreadId; target: Target; question: Question } & ({ n: number[] } | { text: string; ticked?: boolean[] }); result: true };
 }
@@ -414,7 +464,8 @@ export type Method = keyof Calls;
 
 /** `key`: 8 to 64 letters, digits or "-", new for each press, and the same only when the page asks again because the
  *  connection was lost. The server does it once and gives the same answer again, until `mallee web` ends; the same key with
- *  other params is refused. Needed for say, queue, interrupt, start and answer. */
+ *  other params is refused. Needed for say, queue, interrupt, start, answer,
+ *  switch, fork, take_back and keep. */
 export interface Ask<M extends Method> { stream: string; method: M; params: Calls[M]["params"]; key?: string }
 
 export type Code =
@@ -428,6 +479,20 @@ export type Code =
   | "busy"
   /** its own screen is open in the terminal, and has to be closed there first. Nothing was sent. A waiting message is held */
   | "own_screen"
+  /** a question is open: to be answered first. Nothing was sent */
+  | "asks"
+  /** a switch: surely not done, and `error` says why */
+  | "failed"
+  /** two agents have this conversation: a person chooses first which one stays (`cut` in the state). Nothing was sent */
+  | "cut"
+  /** the person's own rules don't allow this model */
+  | "rule"
+  /** its agent is at a limit */
+  | "limit"
+  /** no such model, or none it can go on with */
+  | "not_offered"
+  /** this agent never asks before it does something: that needs a yes of its own */
+  | "never_asks"
   /** words stand in the agent's own box in the terminal: to be sent or cleared there first. Nothing was sent. A waiting
    *  message is held */
   | "draft"
@@ -456,6 +521,76 @@ export type Code =
   /** mallee was started again, or this window never had its key: the address it printed has to be opened */
   | "key";
 export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code };
+
+export type UsageBy = "agent" | "project" | "model" | "day" | "thread";
+export interface UsageLimit {
+  name: string;
+  used_percent?: number;
+  /** RFC 3339 UTC; missing when not known */
+  resets_at?: string;
+  reached: boolean;
+  models?: string[];
+  account?: string;
+  from: string;
+  as_of: string;
+}
+export interface UsagePlan { account?: string; name: string }
+export interface UsageAgent {
+  name: AgentName;
+  plans?: UsagePlan[];
+  limits: UsageLimit[];
+  /** Ready to show when no limits are listed (e.g. `"not asked yet"`). */
+  limits_why?: string;
+  /** Ready to show when the last asking failed (e.g. `"asked 12:10: didn't answer"`). */
+  ask_failed?: string;
+}
+export interface UsageCost { usd: number; from: string; replies: number }
+export interface UsageUsed {
+  agent?: AgentName;
+  project?: string;
+  model?: string;
+  day?: string;
+  thread?: string;
+  title?: string;
+  subs?: number;
+  input: number;
+  cache_read?: number;
+  cache_write?: number;
+  output: number;
+  replies: number;
+  at_api_rates?: number;
+  no_price_for?: string[];
+  /** Requests without a model name (left out of `at_api_rates`). */
+  no_model?: number;
+  cost?: UsageCost;
+  from?: string;
+}
+export interface UsageNotCounted {
+  /** Another computer, or an agent whose files here couldn't be read. */
+  machine: string;
+  why: string;
+}
+export interface UsageAnswer {
+  as_of: string;
+  days: number;
+  by: UsageBy[];
+  counted?: number;
+  agents: UsageAgent[];
+  /** "Ask all" is on its way: ask `usage` again until it is false */
+  asking?: boolean;
+  /** Said under claude's limits, as it is: how to have them before they are reached */
+  claude_hint?: string;
+  at_api_rates?: number;
+  no_price_for?: string[];
+  /** Requests without a model name (left out of `at_api_rates`). */
+  no_model?: number;
+  /** Ready-made line under the API-rates sum; missing when there is nothing to leave out. */
+  without?: string;
+  prices_of?: string;
+  own_cost?: UsageCost[];
+  used: UsageUsed[];
+  not_counted?: UsageNotCounted[];
+}
 
 /** The one place JSON comes in: the server's null is a missing field here. */
 export function read<T>(json: string): T {

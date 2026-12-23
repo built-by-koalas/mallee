@@ -7,6 +7,7 @@ export type Route =
   | { at: "changes"; thread: ThreadId }
   | { at: "new"; project?: string }
   | { at: "inbox" }
+  | { at: "usage" }
   | { at: "start" };
 
 export function route(path: string): Route {
@@ -20,6 +21,7 @@ export function route(path: string): Route {
     case "new":
       return name === undefined ? { at: "new" } : { at: "new", project: name };
     case "inbox":
+    case "usage":
     case "start":
       return { at: kind };
     default:

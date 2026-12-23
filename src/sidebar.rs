@@ -152,7 +152,8 @@ impl Thread {
     /// A live sub can have a transcript of its own. It still belongs under its parent.
     pub fn live(pane: &mux::Pane, history: Option<Self>) -> Self {
         let mut thread = history.unwrap_or_else(|| {
-            let title = if pane.task.is_empty() { &pane.agent } else { &pane.task };
+            let short = pane.left_over_row();
+            let title = if let Some(short) = &short { short } else if pane.task.is_empty() { &pane.agent } else { &pane.task };
             let mut t = Self::new(Row::new(Item::Agent(pane.id.clone()), title));
             t.active = pane.since.map(|at| at as i64);
             t
@@ -739,6 +740,11 @@ fn thread_in<'a>(p: &'a mux::Pane, target: &'a mallee::session::Target) -> &'a s
     else if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }
 }
 
+/// Left over by a switch that was cut off, with the other agent still on the same thread: the thread's row is that one's.
+fn beside_its_twin(p: &mux::Pane, panes: &[mux::Pane], target: &mallee::session::Target) -> bool {
+    p.left_over() && panes.iter().any(|o| o.id != p.id && !o.left_over() && o.alive != Some(false) && o.agent == p.agent && thread_in(o, target) == thread_in(p, target))
+}
+
 /// Panes that get no row of their own, and the pane whose row has what they started: one whose agent ended and
 /// whose conversation another has now (tmux keeps the ended), and those of archived threads, with no other.
 fn rowless<'a>(panes: &'a [mux::Pane], archived: &[String], target: &'a mallee::session::Target) -> HashMap<&'a str, Option<&'a str>> {
@@ -1095,7 +1101,7 @@ impl App {
         if target.pane.is_empty() && state.panes.iter().any(|p| p.id == front.pane && p.terminal.is_some()) { front.pane.clear(); }
         for p in state.panes.iter().filter(|p| !rowless.contains_key(p.id.as_str())) {
             let current = p.id == front.pane;
-            let history = heads.remove(&(p.agent.as_str(), thread_in(p, &front)));
+            let history = if beside_its_twin(p, &state.panes, &front) { None } else { heads.remove(&(p.agent.as_str(), thread_in(p, &front))) };
             let source = history.map(|(i, h)| (i, h.cwd.as_str())).or_else(|| spaces.get(&p.session).copied());
             let mut t = Thread::live(p, history.map(|(_, h)| Thread::history(h, self.pinned.contains(&h.id))));
             let path = if !p.worktree.is_empty() { &p.worktree } else { source.map_or(&*here, |(_, path)| path) };
@@ -2309,6 +2315,18 @@ mod tests {
         assert_eq!(&labels(&tree)[5..15], ["Waiting","relay","relay-tests","Busy","relay","relay-tests",
             "Selected","relay","relay-tests","Run"]);
         assert!(tree[13].selected);
+    }
+
+    /// A switch of a helper was cut off: both agents are on one thread, and its row stays the helper's.
+    #[test]
+    fn a_left_over_agent_never_has_the_row_of_the_other_one() {
+        let on = |id: &str, parent: &str, task: &str| mux::Pane { id: id.into(), agent: "claude".into(), agent_session: "c1".into(), parent: parent.into(), task: task.into(), ..Default::default() };
+        let (helper, left) = (on("%2", "%1", "Write the tests"), on("%3", "", "claude, from a switch that was cut off"));
+        let (both, target) = ([left.clone(), helper.clone()], mallee::session::Target::default());
+        assert_eq!([&left, &helper].map(|p| beside_its_twin(p, &both, &target)), [true, false]);
+        // alone with it, it is the thread's agent
+        assert!(!beside_its_twin(&left, std::slice::from_ref(&left), &target));
+        assert!(!beside_its_twin(&left, &[left.clone(), mux::Pane { alive: Some(false), ..helper }], &target));
     }
 
     #[test]

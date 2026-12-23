@@ -14,11 +14,13 @@ pub struct Draft {
 pub struct Queued {
     pub id: String,
     pub words: String,
+    /// the agent a command was written for: it never goes to another by itself. "" for a message, which any can have
+    pub to: String,
 }
 
 impl From<String> for Queued {
     fn from(words: String) -> Self {
-        Self { id: new_id().expect("random numbers"), words }
+        Self { id: new_id().expect("random numbers"), words, to: String::new() }
     }
 }
 
@@ -26,10 +28,11 @@ fn new_id() -> io::Result<String> {
     getrandom::u64().map(|id| format!("{id:016x}")).map_err(|e| io::Error::other(e.to_string()))
 }
 
-/// A queue as its file holds it: a line for each file its messages were taken from, then their ids, and their words.
+/// A queue as its file holds it: a line for each file its messages were taken from, then their ids
+/// (with ":" and the agent, for a command), and their words.
 pub fn queue_file(took: &[String], queue: &[Queued]) -> Composer {
     let mut kept = Composer { images: queue.iter().map(|q| q.words.clone()).collect(), ..Default::default() };
-    let ids: Vec<&str> = queue.iter().map(|q| q.id.as_str()).collect();
+    let ids: Vec<String> = queue.iter().map(|q| if q.to.is_empty() { q.id.clone() } else { format!("{}:{}", q.id, q.to) }).collect();
     kept.set(took.iter().map(|name| format!("{name}\n")).collect::<String>() + "=" + &ids.join(" "));
     kept
 }
@@ -40,7 +43,10 @@ pub fn queued(kept: Composer) -> (Vec<String>, Vec<Queued>) {
     let mut ids = ids.iter().flat_map(|l| l[1..].split(' ')).filter(|id| !id.is_empty());
     // one written before they had ids is given one
     let queue = kept.images.into_iter().map(|words| match ids.next() {
-        Some(id) => Queued { id: id.into(), words },
+        Some(id) => {
+            let (id, to) = id.split_once(':').unwrap_or((id, ""));
+            Queued { id: id.into(), words, to: to.into() }
+        }
         None => words.into(),
     }).collect();
     (took.into_iter().map(String::from).collect(), queue)
@@ -568,7 +574,8 @@ mod tests {
 
     #[test]
     fn a_queue_file_gives_its_messages_back_by_their_ids() {
-        let queue: Vec<Queued> = ["go on", "go on", "= two\nlines"].map(|w| w.to_string().into()).into();
+        let mut queue: Vec<Queued> = ["go on", "go on", "= two\nlines", "/clear"].map(|w| w.to_string().into()).into();
+        queue[3].to = "claude".into();
         assert_ne!(queue[0].id, queue[1].id);
         for took in [vec![], vec!["0123456789abcdef".to_string(), "b".into()]] {
             assert_eq!(queued(queue_file(&took, &queue)), (took, queue.clone()));

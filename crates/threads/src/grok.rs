@@ -303,7 +303,7 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
         for d in std::fs::read_dir(transcripts(cwd)).into_iter().flatten().flatten() {
             let id = d.file_name().to_string_lossy().into_owned();
             let file = d.path().join(format!("{id}.jsonl"));
-            let Some((asked, said, turns, _)) = super::file_head(&file, host_line) else { continue };
+            let Some((asked, said, turns, ..)) = super::file_head(&file, host_line) else { continue };
             let meta = metadata(&id).unwrap_or_default();
             let asked = super::named(meta["title"].as_str().unwrap_or_default(), asked);
             let mut model = std::fs::read_to_string(host_session(&id).join("grok-session-model")).unwrap_or_default().trim().to_string();
@@ -418,7 +418,7 @@ mod tests {
         };
         let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
         std::fs::write(&file, lines.join("\n") + "\n").unwrap();
-        assert_eq!(super::super::file_head(&file, host_line).unwrap(), ("run date".into(), "written".into(), 1, String::new()));
+        assert_eq!(super::super::file_head(&file, host_line).unwrap(), ("run date".into(), "written".into(), 1, String::new(), 0));
         assert_eq!(read(3), [s("asked", "run date", ""), s("said", "I'll run it.", ""), s("tool", "Ran date > when.txt", "ok"), s("said", "written", "")]);
         // the call last, nothing after it yet: it still runs
         assert_eq!(read(2).last().unwrap(), &s("tool", "Ran date > when.txt", ""));

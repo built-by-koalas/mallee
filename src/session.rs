@@ -72,6 +72,9 @@ pub const CALLED_OFF: &str = "Cancelled before sending.";
 const AGAIN: Duration = Duration::from_secs(30);
 const SOON: Duration = Duration::from_secs(3);
 
+/// Its agent was started again by another mallee, which has it in hand.
+const ELSEWHERE: &str = "It goes on in another window of mallee.";
+
 pub enum Msg {
     /// One line for serve, or EOF when its caller closes stdin.
     Request(Option<String>),
@@ -106,8 +109,18 @@ pub enum Msg {
     Identified(u64, String),
     /// the agent under this epoch was told to go on with this model, and this effort if one was named
     Switched(u64, String, Option<String>),
+    /// the same, by a record on its pane: that says who chose it
+    SwitchedBy(u64, crate::switching::Switch),
+    /// this agent was to be told this model, and wasn't, or perhaps
+    NotSwitched(u64, String, String, NotSwitched),
+    /// the agent under this epoch gave its place to the one in this pane, which goes on with the conversation
+    Replaced(u64, String),
+    /// what came of a switch or a hand-over begun here (`switching`): the new agent's pane, and all it was told. None: it waits
+    HandedOn(u64, Result<Option<(String, String)>, String>),
+    /// how the switch of the agent under this epoch stands now, and the two to choose from where it was cut off
+    Switch(u64, Option<crate::switching::Switch>, Option<(String, [crate::switching::Side; 2])>),
     /// the conversation followed is on another model now (grok switched to one in its usage)
-    Model(u64, String),
+    Model(u64, String, i64),
     /// every agent mallee knows, with its models and efforts
     Agents(Vec<AgentInfo>),
     /// the repository's conversations, the last written to first
@@ -115,6 +128,8 @@ pub enum Msg {
     LiveJobs(Vec<crate::job::Job>),
     /// what was typed on the timeline, and the turns of each conversation (by id) that say it
     Said(String, HashMap<String, Vec<Turn>>),
+    /// the models that are at their limit, by agent and id ("" the agent as a whole), each with the words for it and its end
+    AtLimit(HashMap<(String, String), (String, i64)>),
     /// what was typed in ⌃K, and the threads of every repository here that say it: (what to show, its folder, its id)
     Everywhere(String, Vec<(String, String, String)>),
     /// the notes written by others since you last read them: what is shown, its file
@@ -377,9 +392,11 @@ impl Target {
     /// As `check_input`, for one who follows it beside a terminal: a refusal says that nothing was typed, and why.
     pub(crate) fn check_phone(&self) -> Result<(), crate::serve::Refusal> {
         self.check_unattached()?;
-        self.check_input().map_err(|_| if crate::koala::works_unsaid(self) {
-            crate::serve::Refusal::Busy(format!("{} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or from the terminal.", self.agent))
-        } else { crate::serve::Refusal::Gone })
+        self.check_input().map_err(|_| match crate::koala::there_unsaid(self) {
+            Some(true) => crate::serve::Refusal::Busy(format!("{0} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or in {0}'s own terminal.", self.agent)),
+            Some(false) => crate::serve::Refusal::Unsupported(format!("{0} is there, but Mallee can't tell whether it still shows this conversation. Nothing was sent. Send it in {0}'s own terminal.", self.agent)),
+            None => crate::serve::Refusal::Gone,
+        })
     }
 
     pub(crate) fn check_unattached(&self) -> Result<(), crate::serve::Refusal> {
@@ -625,7 +642,8 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
     let notice = |said: &str| ["Interrupted.", "Interrupted. Send a follow-up to continue."].contains(&said);
     let (mut prompt, mut under) = (false, String::new());
     for (whole, line) in screen.lines().rev().map(|l| (l, l.trim())).filter(|(_, l)| !l.is_empty()).take(14) {
-        if line.starts_with('›') {
+        // (its box's sign at effort "ultra", which is never a choice's)
+        if line.starts_with('›') || whole.starts_with('»') {
             if prompt || (choice(line) && mallee_driver::asks::beside_box("codex", screen).is_some()) { break; }
             prompt = true;
         } else if line.starts_with("■ Conversation interrupted") && prompt {
@@ -795,7 +813,9 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen), moved_on: moved_on.clone() };
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+            // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
+            draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
@@ -1012,7 +1032,9 @@ fn watch_with<S>(mut sources: impl FnMut() -> (Vec<String>, S), mut publish: imp
 }
 
 fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>, timeline: bool) {
-    let mut model = String::new();
+    let mut model = Default::default();
+    use crate::switching::At;
+    let mut switch: Option<(u64, Option<crate::switching::Switch>, Option<(String, [crate::switching::Side; 2])>)> = None;
     // A slow history provider must not hold up exit detection or following a new conversation.
     let history = timeline.then(|| {
         let (root, tx) = (root.clone(), tx.clone());
@@ -1020,6 +1042,13 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
     });
     for tick in 0u64.. {
         let t = target.lock().unwrap().clone();
+        // (one opened on a phone or in the browser goes along too, but not to another conversation; a koala selected there by its
+        // pane doesn't)
+        let over = |last| match crate::switching::follows(&t.pane, t.address())
+            .filter(|new| t.observing.is_none() || t.opened.is_some() && !crate::switching::handed(new, t.address())) {
+            Some(new) => Msg::Replaced(t.epoch, new),
+            None => Msg::Ended(t.epoch, last),
+        };
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
         } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
@@ -1027,12 +1056,26 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
             && (mux::pid(&t.pane).map_or(!mux::there(&t.pane), |now| now != *pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
             // (its label goes along, or the one it left would still be joined there)
             if mux::pid(&t.pane) == Some(*pid) { label_watched(&t.pane, &t.agent, *pid); }
-            let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
+            let _ = tx.send(over("The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
             let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string();
-            let _ = tx.send(Msg::Ended(t.epoch, last));
+            let _ = tx.send(over(last));
         } else if !t.pane.is_empty() {
+            // (tmux not answering is no news)
+            if let Ok(now) = crate::switching::read(&t.pane) {
+                // (on the new one stands no switch, only which one it was started for)
+                let half = now.as_ref().map_or_else(|| !mux::tagged(&t.pane, crate::switching::MADE_FOR).is_empty(), |s| s.at == At::Going);
+                let cut = if half { crate::switching::choice(&t.pane).unwrap_or_default() } else { None };
+                // typed there by another mallee: the name that is shown is its model's from here on
+                let done = now.as_ref().filter(|s| s.at == At::Done && switch.as_ref().is_some_and(|(e, was, _)| *e == t.epoch && was.as_ref().is_none_or(|w| (&w.id, w.at) != (&s.id, At::Done))));
+                if let Some(s) = done { let _ = tx.send(Msg::SwitchedBy(t.epoch, s.clone())); }
+                let now = (t.epoch, now, cut);
+                if switch.as_ref() != Some(&now) {
+                    let _ = tx.send(Msg::Switch(now.0, now.1.clone(), now.2.clone()));
+                    switch = Some(now);
+                }
+            }
             // what the agent's own pane says: its hooks' state and its title; what its screen asks
             if let Some((state, title)) = mux::state_and_title(&t.pane) {
                 let _ = tx.send(Msg::Pane(t.epoch, state, title));
@@ -1077,7 +1120,7 @@ fn label_watched(pane: &str, agent: &str, pid: u32) {
 }
 
 /// The conversation of `t`'s pane looked for: one found told, or its model when that changed.
-pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
+pub(crate) fn look(t: &Target, root: &str, model: &mut (String, i64), tx: &Sender<Msg>) {
     trace("find");
     let found = find(t, root);
     if found.is_none() && let Some((pid, _)) = &t.observing && t.address().is_empty() {
@@ -1097,12 +1140,13 @@ pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>)
                 let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));
                 return;
             }
-            *model = c.model.clone();
+            *model = (c.model.clone(), c.model_at);
             let _ = tx.send(Msg::Found(t.epoch, head(c, &[])));
         }
-        Some(c) if !c.model.is_empty() && c.model != *model => {
-            *model = c.model.clone();
-            let _ = tx.send(Msg::Model(t.epoch, c.model));
+        // (a later reply on the same one too: the one before can have been older than a switch that then didn't hold)
+        Some(c) if !c.model.is_empty() && (&c.model, c.model_at) != (&model.0, model.1) => {
+            *model = (c.model.clone(), c.model_at);
+            let _ = tx.send(Msg::Model(t.epoch, c.model, c.model_at));
         }
         _ => {}
     }
@@ -1364,21 +1408,24 @@ pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
 }
 
 pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg) {
-    launch_pane(root, agent, argv, tx, done, false, None, false);
+    launch_pane(root, agent, argv, tx, done, None, None, false, String::new());
 }
 
 /// `ahead`: of any message, so it is nobody's but this mallee's till one takes it in hand.
 /// `resumes`: the turn to take a conversation up, and its id, "" where the pane it is taken from still says it.
-fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool, resumes: Option<(std::fs::File, String)>, ahead: bool) {
+/// `replaces`: the agent that is closed for it once it is up, and whether that is a helper.
+fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replaces: Option<(String, bool)>, resumes: Option<(std::fs::File, String)>, ahead: bool, made_for: String) {
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
             let _ = tx.send(done(Err(format!("{agent} is not installed here"))));
             return;
         }
-        let sub = replacing_sub.then_some((mux::SWITCHING, ""));
+        let sub = replaces.as_ref().filter(|(_, helper)| *helper).map(|_| (mux::SWITCHING, ""));
         let (turn, conv) = match resumes { Some((turn, conv)) => (Ok(Some(turn)), conv), None => (mux::starts(&agent), String::new()) };
         let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub)?, turn))).and_then(|(pane, turn)| {
+            // (first of all: whoever finds its switch left in the middle knows it by this)
+            if !made_for.is_empty() { mux::tag(&pane, crate::switching::MADE_FOR, &made_for); }
             // before anyone can find it by its conversation: what they say waits for `ready`
             mux::starts_up(&pane);
             if ahead { mux::tag(&pane, "ahead", "1"); }
@@ -1390,11 +1437,16 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
-            let up = ready(&pane, &agent);
+            let up = comes_up(&pane, &agent, replaces.is_some(), UP_WITHIN).map_err(|e| match &replaces {
+                Some((old, _)) if e == NOT_UP && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
+                Some((old, _)) if e == NOT_UP => format!("{agent} didn't come up. {old} stays."),
+                _ => e,
+            });
             mux::untag(&pane, "starting");
             if let Err(e) = up {
                 mux::release(&pane);
-                if agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
+                // (one that was to take another's place was told nothing, and nobody would find it)
+                if replaces.is_some() || agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
                 return Err(e);
             }
             Ok(pane)
@@ -1424,7 +1476,7 @@ pub(crate) fn codex_locked(screen: &str) -> bool {
 pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
     if mux::alive(pane) { return Ok(()); }
     let said = mux::capture(pane);
-    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("it gave no reason");
     mux::close(pane);
     Err(format!("{agent} ended as it started: {last}"))
 }
@@ -1433,20 +1485,36 @@ pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
 /// claude's shortcuts hint, what it asks first, a sign-in) and holding still for two looks 100 ms apart;
 /// an agent that shows none of those, its screen still for 900 ms (and 1.5 s gone), at most 30 s. An
 /// agent that ended as it started is closed, and why said.
-pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
+pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, false, UP_WITHIN) }
+
+const UP_WITHIN: Duration = Duration::from_secs(30);
+const NOT_UP: &str = "It didn't come up.";
+
+/// `ready`. `replaces`: another agent is closed for it, so time alone never says that it is up: its box has to be there, or
+/// what it asks first. Slow, or never standing still, it is up by that all the same.
+// ponytail: one that needs longer than that for its box is given up and closed, told nothing: the old one stays, to be tried again
+pub(crate) fn comes_up(pane: &str, agent: &str, replaces: bool, within: Duration) -> Result<(), String> {
     let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
-    while began.elapsed() < Duration::from_secs(30) {
+    let there = || !replaces || box_there(agent, &tmux::screen(pane, agent));
+    while began.elapsed() < within {
         thread::sleep(Duration::from_millis(100));
         check_started(pane, agent)?;
         let screen = mux::capture(pane);
         if agent == "codex" && codex_locked(&screen) { return Err(CODEX_LOCKED.into()); }
         same = if screen == seen && !screen.trim().is_empty() { same + 1 } else { 0 };
         seen = screen;
-        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) {
-            break;
+        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) && there() {
+            return Ok(());
         }
     }
-    Ok(())
+    if there() { Ok(()) } else { Err(NOT_UP.into()) }
+}
+
+/// Whether the box an agent is written to in is on its screen, or what it asks before that. For one whose mode isn't known too.
+fn box_there(agent: &str, screen: &str) -> bool {
+    let lines: Vec<_> = screen.lines().collect();
+    let starts = |mark: char| lines.iter().any(|l| l.trim_start().starts_with(mark));
+    !no_models(agent, screen) && (takes_words(agent, screen) || tmux::editor(agent, &lines).is_some_and(|r| r.start > 0) || agent == "codex" && starts('›') || agent == "opencode" && starts('┃'))
 }
 
 /// opencode before its models are there.
@@ -1529,6 +1597,105 @@ pub enum Warm {
     Ready(String, String, String, String),
 }
 
+const OTHER_WINDOW: &str = "in another window of mallee";
+
+/// A switch of the model that was begun. How it ends comes as news: `Msg::Switched` or `Msg::NotSwitched` for a typed one,
+/// `Msg::Started` for an agent that starts again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Switch {
+    Typing,
+    Starting,
+    /// no news comes: another agent takes over with the next message, and starts on it
+    Next,
+}
+
+/// Why a model wasn't switched, said to a person. Nothing was done, but for `Maybe`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotSwitched {
+    /// it works, starts, or a message is on its way: passes by itself
+    Busy(String),
+    /// it asks something, a person answers that first
+    Asks(String),
+    /// words stand in its own box, or that can't be read
+    Draft(String),
+    /// its own screen is open
+    OwnScreen(String),
+    /// never for this agent, as it was started
+    Unsupported(String),
+    /// no agent runs there, or it is in another conversation by now
+    Gone(String),
+    /// typed, and nobody knows whether it arrived
+    Maybe(String),
+    /// by the agent's list or the person's rules
+    NotOffered(crate::models::No),
+    Failed(String),
+}
+
+impl std::fmt::Display for NotSwitched {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let said: &str = match self {
+            Self::Busy(e) | Self::Asks(e) | Self::Draft(e) | Self::OwnScreen(e) | Self::Unsupported(e) | Self::Gone(e) | Self::Maybe(e) | Self::Failed(e) => e,
+            Self::NotOffered(no) => no.message(),
+        };
+        f.write_str(said)
+    }
+}
+
+/// Typed and taken, with no question about it on a screen that can be read: the pane says from now what its agent runs on.
+/// Whoever opens the thread next goes by that, and what a helper is started again on, till a later reply names another.
+// ponytail: refused without a question, or asked about later than this look, the mark is wrong until that reply
+pub(crate) fn mark_switched(t: &Target, model: &str, effort: &str) {
+    let screen = mux::capture(&t.pane);
+    if !screen.trim().is_empty() && !asks::may_ask(&t.agent, &screen) { crate::switching::names(&t.pane, model, effort, None); }
+}
+
+/// The switch typed into an agent that takes it so, looked at under its input lock right before. For a thread of its own.
+pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, same_model: bool, by: Option<&crate::switching::Held>) -> Result<(), NotSwitched> {
+    let mut lines = agents::typed_switch(&t.agent, model, effort).ok_or_else(|| NotSwitched::Unsupported(format!("Not switched: {} takes a model only as it starts.", t.agent)))?;
+    // (the effort alone)
+    if same_model && lines.len() > 1 { lines.remove(0); }
+    mux::wait_started(&t.pane, || false).map_err(NotSwitched::Busy)?;
+    // (an effort named right after a model waits for that one)
+    let _input = mux::queued_input(&t.pane).map_err(NotSwitched::Failed)?;
+    sub::takes_switch(&t.pane, Some(&t.conversation))?;
+    for (n, line) in lines.iter().enumerate() {
+        t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, line, by))
+            // (the model may be there, and the effort not)
+            .map_err(|e| {
+                // (the model went, and its effort didn't)
+                if n > 0 { mark_switched(t, model, ""); }
+                if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) }
+            })?;
+    }
+    thread::sleep(Duration::from_millis(300));
+    mark_switched(t, model, effort);
+    Ok(())
+}
+
+/// Shift+tab until the agent says that it is in `to`, once round at most: gives what it said last, and whether a key went.
+/// `press` gives None where no key may go.
+fn steps_mode(to: &str, was: Option<String>, most: usize, mut press: impl FnMut() -> Option<Option<String>>) -> (Option<String>, bool) {
+    let (mut now, mut pressed) = (was.clone(), false);
+    for _ in 0..=most {
+        if now.as_deref() == Some(to) { break; }
+        let Some(says) = press() else { break };
+        (now, pressed) = (says, true);
+        // once round without it: left in the mode it was in
+        if now == was { break; }
+    }
+    (now, pressed)
+}
+
+/// One shift+tab, for `steps_mode`.
+fn press_mode(t: &Target) -> Option<Option<String>> {
+    t.check_input().ok()?;
+    match mux::next_mode(&t.pane, &t.agent) {
+        Err(e) if e == mux::NO_MODE => None,
+        // (a key that failed may have gone)
+        said => Some(said.unwrap_or(None)),
+    }
+}
+
 /// An agent being started, and what to do once it is ready.
 pub struct Starting {
     pub agent: String,
@@ -1581,6 +1748,25 @@ pub struct Session {
     model_next: Option<(u64, String)>,
     /// the agent, model and effort before the hand-over that is being started, shown again if it fails
     hand_was: Option<(String, String, String)>,
+    /// when the person sent the message a hand-over goes with (`acts::now`), till it is there
+    pub(crate) hand_began: Option<u128>,
+    /// the waiting switch this session was made to carry out, "" for every other one (`switching::Job`)
+    pub(crate) made_for: String,
+    /// a conversation goes over to another agent with a message, on a thread of its own: only that one knows whether the words went
+    pub(crate) passing: bool,
+    /// model and effort for the agent of the conversation taken up next, and for no agent that runs already
+    pub(crate) wakes_on: Option<(String, String)>,
+    /// the switch that waits, goes on or failed there, by whichever mallee it was chosen
+    pub switch: Option<crate::switching::Switch>,
+    /// the id of the last one chosen here to wait, or perhaps here: it stood there at the first look, as after mallee was
+    /// closed and opened again
+    switch_chosen: String,
+    /// the thread (its epoch) that was looked at for one
+    switch_looked: Option<u64>,
+    /// after a switch that was cut off: its id and the two agents, for a person to choose (`switching::keep`)
+    pub cut: Option<(String, [crate::switching::Side; 2])>,
+    /// another agent has the place of this thread's since then, and isn't free to be followed yet
+    pub(crate) replaced: Option<Instant>,
     /// the last refusal, and when
     refused: Option<(String, Instant)>,
     /// an agent is being started (or reads what it was handed) since then: the baton runs
@@ -1705,7 +1891,7 @@ pub struct Session {
     /// the main agent and its subs, as tabs over the card (none while it has no subs)
     pub tabs: Vec<sub::Tab>,
     pub board: Vec<crate::board::Task>,
-    /// the models used with each agent, in the order first used, for F2
+    /// the models used with each agent, in the order first used, for the panel
     pub recent: Vec<(String, String)>,
     /// the turns of each conversation that say what is typed on the timeline, by id
     pub said_in: HashMap<String, Vec<Turn>>,
@@ -1801,9 +1987,13 @@ impl Session {
             p.id != h.pane || (selected.is_empty() && !resume_recipient(p, &h.conv, false))
                 || (!selected.is_empty() && p.id != selected)
         }) {
-            return self.note = "The active agent is ambiguous or changed. Select the live thread again.".into();
+            let two = panes.iter().filter(|p| matches_conversation(p, &h.conv)).count() > 1;
+            return self.note = if two { "This thread is open in two places · close one of them first" }
+                else { "The active agent is ambiguous or changed. Select the live thread again." }.into();
         }
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
+        // (started from elsewhere since: what was said is for the chosen model, not for whatever that one is on)
+        if self.wakes_on.is_some() && runs { return self.note = "Its agent runs by now. Look at its model, then send this again.".into(); }
         // said before the thread on screen is cleared for it
         if !runs && let Err(e) = mux::folder(&h.cwd) { return self.note = e; }
         if runs && (selected.is_empty() || self.phone_lease.is_none()) {
@@ -1826,20 +2016,35 @@ impl Session {
         if runs {
             self.agent = h.agent.clone();
             self.model = h.model.clone();
+            self.model_chosen = 0;
+            if let Some(p) = mux::all_panes().into_iter().find(|p| p.id == h.pane) {
+                if p.marks_after(h.conv.model_at) { self.model.clone_from(&p.model); }
+                self.marked(&p);
+            }
             self.skills = slash::skills(&self.agent, &self.root);
             self.retarget(h.pane.clone());
             return self.found(h);
         }
         self.note = format!("taking it up with {}…", h.agent);
-        let argv = agents::argv(&h.agent, "", "", &readers::resume(&h.conv));
+        let (model, effort) = self.wakes_on.take().unwrap_or_default();
+        let argv = agents::argv(&h.agent, &model, &effort, &readers::resume(&h.conv));
+        let model = if model.is_empty() { h.model.clone() } else { model };
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
-        self.starting = Some(Starting { agent: h.agent.clone(), model: h.model.clone(), effort: String::new(), words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, false, Some((turn, h.conv.id)), false);
+        self.starting = Some(Starting { agent: h.agent.clone(), model, effort, words: None, replaces: None, conv: Some(h.conv.clone()) });
+        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, None, Some((turn, h.conv.id)), false, String::new());
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
         // (another agent picked since it ended: these words are for that one, below)
         if self.disconnected() && self.starting.is_none() && self.hand_next.is_none() {
+            // (handed over: this one isn't woken beside the other by a message meant for that. One started again is on this same
+            // conversation, and is found and joined below)
+            if let (Some(old), Some(c)) = (&self.ended, &self.conv)
+                && let Some(new) = crate::switching::follows(old, &c.id).filter(|new| crate::switching::handed(new, &c.id)) {
+                let why = format!("{} took this over, in another window of mallee. Open its thread to go on. Nothing was sent.", mux::tagged(&new, "agent"));
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, why));
+                return;
+            }
             // its conversation taken up again, these words said to it once it runs
             if let Some(c) = self.conv.clone() { self.take_up(head(c, &[]), false); }
             if self.home() && self.starting.is_none() {
@@ -1851,8 +2056,15 @@ impl Session {
         if let Some(h) = self.hand_next.take() {
             return self.hand_now(h, text);
         }
+        if self.passing {
+            let why = format!("{} is taking over with your last message. Send this once it has. Nothing was sent.", self.agent);
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, why));
+            return;
+        }
         if let Some(prefix) = self.withheld_context.take() {
             self.handed = format!("{prefix}{}{text}", handoff::SAID);
+            // (sent by a person after that Stop)
+            self.hand_began = None;
             self.pending = Some(text.to_string());
             if let Some(st) = self.starting.as_mut() {
                 st.words = Some(self.handed.clone());
@@ -1982,7 +2194,15 @@ impl Session {
     /// Says `text` to the agent: a number while it asks answers that (never with leave: `ON_CARD`), words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
+        // (sent after any Stop there was)
+        self.hand_began = None;
         self.send_held(text, None);
+    }
+
+    /// The first words of a hand-over typed now, for one who waits for that. A Stop pressed since they were sent holds them.
+    pub(crate) fn says_first(&mut self) {
+        self.first_after = None;
+        if let Some(text) = self.first.take() { self.send_held(&text, None); }
     }
 
     /// The next message, as one that can still be called off.
@@ -2038,12 +2258,17 @@ impl Session {
         // sent by itself, not by you as you say it
         let by_itself = matches!(held, Some(Held::Queued(..) | Held::News(_)));
         let may = if matches!(held, Some(Held::News(_))) { crate::acts::may_report } else { crate::acts::may_go };
+        // the message of a hand-over, held by a Stop pressed since it was sent
+        let since = self.hand_began.filter(|_| !by_itself);
+        let unstopped = move |p: &str| if since.is_some_and(|at| crate::acts::stopped_since(p, at)) { Err(crate::acts::STOPPED_FIRST.to_string()) } else { Ok(()) };
         let send = move || match (answer, question) {
+            _ if unstopped(&pane).is_err() => Err(crate::acts::STOPPED_FIRST.into()),
             // Codex can draw its lock screen after the first prompt has settled.
             _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
             (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
             (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
             _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, may),
+            _ if since.is_some() => mux::say_if(&pane, &agent, owner.as_deref(), &line, |p| unstopped(&p.id)),
             _ => match owner {
                 Some(p) => mux::say_to(&p, &line),
                 None => mux::say(&pane, &agent, &line),
@@ -2059,7 +2284,8 @@ impl Session {
             if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| target.check_input()).and_then(|_| send()) {
                 let _ = tx.send(match held {
                     // (some of it typed: it is on its screen, not to be typed again)
-                    Some(held) if !sub::maybe_sent(&e) => Msg::Unsent(target.epoch, nth, held, e),
+                    // (stopped, it isn't tried again by itself)
+                    Some(held) if !sub::maybe_sent(&e) && e != crate::acts::STOPPED_FIRST => Msg::Unsent(target.epoch, nth, held, e),
                     _ => Msg::SendFailed(target.epoch, e),
                 });
             } else {
@@ -2082,6 +2308,8 @@ impl Session {
         if mux::starting(&target.pane) { return Err(Busy(mux::STILL_STARTING.into())); }
         let helper = target.opened.as_ref().is_some_and(|p| !p.parent.is_empty());
         if words.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { return Err(Unsupported("These words hold signs that can't be typed.".into())); }
+        // (typed here and not by `say`, which asks the same)
+        crate::models::check_slash_model(&target.agent, words).map_err(Unsupported)?;
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
             target.check_phone()?;
@@ -2096,6 +2324,7 @@ impl Session {
             return Ok(());
         }
         let _input = mux::input(&target.pane).map_err(Busy)?;
+        crate::switching::may_type(&target.pane, None).map_err(Busy)?;
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
         let mut limited = false;
@@ -2436,6 +2665,15 @@ impl Session {
             pi_said: false,
             mode_next: String::new(),
             hand_was: None,
+            hand_began: None,
+            made_for: String::new(),
+            passing: false,
+            wakes_on: None,
+            switch: None,
+            switch_chosen: String::new(),
+            switch_looked: None,
+            cut: None,
+            replaced: None,
             refused_limit: None,
             limit: None,
             model_next: None,
@@ -2497,6 +2735,7 @@ impl Session {
     // The JSON stream needs the turns changed in a batch, including edits to older tool calls.
     pub(crate) fn take_with_changes(&mut self, msg: Msg, mut changed: impl FnMut(u64, Option<Turn>)) -> Option<Msg> {
         if matches!(msg, Msg::PlanReplied) { self.plan_replies -= 1; return None; }
+        let msg = match msg { Msg::Tabs(tabs, board) if tabs.is_empty() => Msg::Tabs(self.way_back(), board), msg => msg };
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
@@ -2627,21 +2866,41 @@ impl Session {
                 *self.edit_before() = before;
                 self.dirty = true;
             }
-            Msg::Model(e, model) if e == epoch && model != *self.runs_on().0 => {
+            Msg::Model(e, model, at) if e == epoch && self.replied_since(at) && model != *self.runs_on().0 => {
                 self.runs_on().0.clone_from(&model);
                 let agent = self.runs().to_string();
                 self.used(&agent, &model);
             }
+            Msg::Switch(e, switch, cut) if e == epoch => {
+                if self.switch_looked.replace(e) != Some(e) && let Some(s) = switch.as_ref().filter(|s| !s.browser) { self.switch_chosen.clone_from(&s.id); }
+                if let Some(s) = switch.as_ref().filter(|s| s.agent.is_empty() && s.at == crate::switching::At::Waits && s.why.is_none() && self.switch.as_ref().is_none_or(|was| was.id != s.id)) {
+                    self.note = format!("{} switches to {} when it is done", self.runs(), model_name(&s.model));
+                }
+                (self.switch, self.cut) = (switch, cut);
+                self.dirty = true;
+            }
+            // (words on their way to the one before come back first: told again in a second)
+            // (the old one goes as its place is taken, and its end is no news: `HandedOn` tells what came of it)
+            Msg::Replaced(e, _) | Msg::Ended(e, _) if e == epoch && self.starting.as_ref().is_some_and(|s| s.replaces.is_some()) => {}
+            Msg::Replaced(e, new) if e == epoch && self.plan_replies == 0 => self.goes_on_in(new),
             Msg::Switched(e, model, effort) if e == epoch => {
                 self.model_next.take_if(|(_, next)| *next == model);
                 self.is_on(model, effort);
             }
+            Msg::SwitchedBy(e, s) if e == epoch => {
+                self.model_next.take_if(|(_, next)| *next == s.model);
+                self.is_on(s.model.clone(), Some(s.effort.clone()).filter(|e| !e.is_empty()));
+                self.switched_elsewhere(&s);
+            }
             Msg::Agents(agents) => self.agents = agents,
             Msg::Suggested(from, facts) => self.suggested = Some((from, Some(facts))),
-            Msg::Failed(e) => {
-                self.model_next = None;
-                self.refuse(e);
+            Msg::NotSwitched(e, _, model, why) if e == epoch => {
+                self.model_next.take_if(|(_, next)| *next == model);
+                self.refuse(why.to_string());
             }
+            // (another thread was opened meanwhile: said here, or nobody hears it)
+            Msg::NotSwitched(_, agent, model, why) => self.refuse(format!("{agent} to {model}, in another thread: {why}")),
+            Msg::Failed(e) => self.refuse(e),
             Msg::InterruptFailed(at, sent, why) => {
                 if at == epoch && self.stopping == Some(sent) {
                     self.stopping = None;
@@ -2655,6 +2914,8 @@ impl Session {
                 self.sent = None;
                 self.awaiting = false;
                 self.hand_started = None;
+                // (what came before goes with the message once it is sent again)
+                if e == crate::acts::STOPPED_FIRST { self.withhold_context(); }
                 self.refuse(e);
             }
             // (its pane may have ended or been opened again meanwhile: still this thread's, for none is left with
@@ -2696,6 +2957,8 @@ impl Session {
                 self.dirty = true;
             }
             Msg::Ended(e, last) if e == epoch => {
+                // (whatever is said below: one that stood at `Going` would refuse every message here from now on)
+                let switch = self.switch.take();
                 self.plan_not_sent();
                 if self.sessions { self.phone_lease = None; }
                 {
@@ -2705,11 +2968,15 @@ impl Session {
                     self.ended = Some(std::mem::take(&mut t.pane)).filter(|p| !p.is_empty());
                     self.state = WindowState::default();
                 }
+                // (one of two that has ended leaves nothing to choose)
+                self.cut = None;
                 // it is not at work: it is gone; what it last said is why
-                if self.stopped.is_none() || self.busy {
-                    self.note = format!("{} ended · your next message goes on", self.agent);
+                if last == ELSEWHERE { self.note = last; } else if self.stopped.is_none() || self.busy {
+                    let not = if switch.is_some_and(|s| s.at == crate::switching::At::Waits) { "Not switched: " } else { "" };
+                    self.note = format!("{not}{} ended · your next message goes on", self.agent);
                     if !last.is_empty() { self.note += &format!(" · {last}"); }
                 }
+                self.replaced = None;
                 // A prompt waiting for trust or sign-in belonged only to the old pane.
                 self.first = None;
                 self.first_after = None;
@@ -2729,7 +2996,7 @@ impl Session {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
             }
-            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::Ended(..) => {}
+            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::SwitchedBy(..) | Msg::Switch(..) | Msg::Replaced(..) | Msg::Ended(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
             Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
@@ -2747,6 +3014,7 @@ impl Session {
                 if std::mem::take(&mut self.rest_unread) && !self.busy { self.rested = true; }
             }
             Msg::Started(result) => self.started(result),
+            Msg::HandedOn(e, result) => self.handed_on(e == epoch, result),
             Msg::Warmed(result) => self.warmed(result),
             Msg::Full(e, full) if e == epoch => self.full = full,
             Msg::State(..) | Msg::Pane(..) | Msg::Full(..) => {}
@@ -2772,7 +3040,7 @@ impl Session {
     pub fn see(&mut self, mut state: WindowState) {
         // (one look that couldn't tell its conversation doesn't make it anybody's)
         if let (Some(was), Some(now)) = (&self.state.asks, &mut state.asks) && now.conv.is_empty() && asks::same(was, now) { now.conv = was.conv.clone(); }
-        self.resting_since = if state.working { None } else { self.resting_since.or(Some(Instant::now())) };
+        self.resting_since = if state.working || state.draws_work { None } else { self.resting_since.or(Some(Instant::now())) };
         if state.live != self.state.live {
             self.screen_moved = Instant::now();
         }
@@ -2828,16 +3096,30 @@ impl Session {
     pub fn target(&self) -> Target {
         self.target.lock().unwrap().clone()
     }
+    /// What the agent is started on where no model is named: "" leaves it to the agent. Refused: a "never" could be meant.
+    pub fn unnamed(&self, agent: &str) -> Result<String, String> {
+        let last = self.last_model_for(agent);
+        crate::models::may_start_session(&self.agents, agent, "", "", None, last.as_deref()).map(|s| s.model).map_err(|e| e.to_string())
+    }
+    fn last_model_for(&self, agent: &str) -> Option<String> {
+        self.recent
+            .iter()
+            .rev()
+            .find(|(a, m)| a == agent && !m.is_empty())
+            .map(|(_, m)| m.clone())
+            .or_else(|| last_chosen().filter(|(a, m)| a == agent && !m.is_empty()).map(|(_, m)| m))
+    }
+
     /// A replacement helper starts in the old helper's checkout, even from koala's tab.
     fn launch_next(&mut self, start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
         let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
         let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
-        let replacing_sub = sub.is_some();
+        let replaces = start.replaces.as_ref().map(|_| (self.target().agent, sub.is_some()));
         // (two panes that say one conversation are nobody's to open: the one it replaces says it till it is closed)
         let conv = start.conv.as_ref().filter(|_| start.replaces.is_none()).map_or(String::new(), |c| c.id.clone());
         self.starting = Some(start);
         self.hand_started = Some(Instant::now());
-        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub, turn.map(|turn| (turn, conv)), false);
+        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replaces, turn.map(|turn| (turn, conv)), false, self.made_for.clone());
     }
 
     /// The agent started again on its conversation with argv, in place of its pane.
@@ -2903,7 +3185,7 @@ impl Session {
     /// Another agent takes over with the next message, and the one that runs only asks what to do about its limit: that
     /// question doesn't stand in the way of the message, for nothing is typed there.
     pub fn leaves_limit(&self) -> bool {
-        self.hand_next.is_some() && self.state.asks.as_ref().is_some_and(|a| sub::asks_of_limit(self.runs(), a))
+        self.hand_next.is_some() && self.asks_of_limit()
     }
 
     /// Why something you wanted isn't done, said also over what the agent does or asks (`refusal`).
@@ -2911,6 +3193,12 @@ impl Session {
         self.refused = Some((why.clone(), Instant::now()));
         self.note = why;
     }
+
+    /// Whether pi can be picked now without being told first that it never asks (`pi_first_said`).
+    pub fn pi_was_said(&self) -> bool { self.pi_said }
+
+    /// claude asks what to do about its limit, no other question.
+    pub fn asks_of_limit(&self) -> bool { self.state.asks.as_ref().is_some_and(|a| sub::asks_of_limit(self.runs(), a)) }
 
     /// A refusal said a moment ago, while it is still the note: for what else stands in the note's place.
     pub fn refusal(&self) -> Option<&str> {
@@ -2939,8 +3227,20 @@ impl Session {
         if self.pi_first_said(&from, &to) { return; }
         // the same agent keeps its model and effort unless others are named
         let same = to == was_agent;
+        let model_named = model.is_some();
         let model = model.map(String::from).unwrap_or_else(|| if same { was_model.clone() } else { String::new() });
-        let effort = effort.map(String::from).unwrap_or_else(|| if same { was_effort.clone() } else { String::new() });
+        let effort = match effort {
+            Some(e) => e.to_string(),
+            None if to == "agy" && model_named => agents::split_agy_effort(&model).map(|(_, e)| e.to_string()).unwrap_or_default(),
+            None if same => was_effort.clone(),
+            None => String::new(),
+        };
+        let last = self.last_model_for(&to);
+        let current = same.then_some(was_model.as_str());
+        let model = match crate::models::may_start_session(&self.agents, &to, &model, &effort, current, last.as_deref()) {
+            Ok(started) => started.model,
+            Err(e) => return self.note = e.to_string(),
+        };
         let h = match self.hand_next.take() {
             Some(mut h) => {
                 if self.before.last().is_some_and(|t| t.kind == "switch") {
@@ -3001,8 +3301,12 @@ impl Session {
         }
         let had = !self.target().conversation.is_empty() && self.cleared_from.is_none();
         self.cleared_from = None;
-        if !head.model.is_empty() {
-            self.runs_on().0.clone_from(&head.model);
+        if !head.model.is_empty() && (self.replied_since(head.conv.model_at) || self.runs_on().0.is_empty()) {
+            // (agy's name says its effort as well)
+            let runs = self.runs().to_string();
+            let (model, effort) = self.runs_on();
+            model.clone_from(&head.model);
+            *effort = switch_effort_now(&runs, model, None, effort);
         }
         let (agent, model) = (self.runs().to_string(), self.runs_on().0.clone());
         self.used(&agent, &model);
@@ -3047,11 +3351,16 @@ impl Session {
             return self.refuse("Use mallee sub pass to hand work from a remote agent to another sub".into());
         }
         // (as in `switch_model`; a fork leaves it as it is)
-        if self.target().terminal.is_some() && !self.home() { return self.refuse(format!("{} was started in your own terminal, which would close with it: /fork leaves it open", self.agent)); }
+        if self.own_shell() && !self.home() { return self.refuse(format!("{} was started in your own terminal, which would close with it: /fork leaves it open", self.agent)); }
         if self.working() {
             return self.refuse(format!("{} is at work: esc stops it, then switch", self.agent));
         }
         if let Some(s) = &self.starting { return self.refuse(format!("{} is starting: switch once it runs", s.agent)); }
+        let last = self.last_model_for(agent);
+        let model = match crate::models::may_start_session(&self.agents, agent, model.unwrap_or(""), effort.unwrap_or(""), None, last.as_deref()) {
+            Ok(started) => (!started.model.is_empty()).then_some(started.model),
+            Err(e) => return self.refuse(e.to_string()),
+        };
         let from = self.hand_next.as_ref().map_or(self.agent.clone(), |h| h.from.clone());
         // (on the home with nothing said, it takes nobody's place)
         if !(self.home() && self.before.is_empty() && self.live.is_empty()) && self.pi_first_said(&from, agent) { return; }
@@ -3072,7 +3381,7 @@ impl Session {
                 fork: false,
             },
         };
-        self.pass_to(h, agent, model.unwrap_or(""), effort.unwrap_or(""));
+        self.pass_to(h, agent, model.as_deref().unwrap_or(""), effort.unwrap_or(""));
     }
 
     /// No agent is started yet: mallee is on its home.
@@ -3098,17 +3407,20 @@ impl Session {
     /// Words wait for an agent that isn't up yet, and nothing of them was typed: Esc takes them back (`withdraw_prompt`),
     /// for there is no turn to stop. Not while it asks something: Esc is that question's then.
     pub fn holds_words(&self) -> bool {
-        self.state.asks.is_none() && !self.state.sign_in && (self.first.is_some() || self.starting.as_ref().is_some_and(|st| st.words.is_some()))
+        !self.passing && self.state.asks.is_none() && !self.state.sign_in && (self.first.is_some() || self.starting.as_ref().is_some_and(|st| st.words.is_some()))
+    }
+
+    fn withhold_context(&mut self) {
+        self.withheld_context = self.handed.split_once(handoff::SAID).map(|(context, _)| context.to_string());
+        self.handed.clear();
     }
 
     /// During startup no terminal key can retract the words held for first delivery.
     pub fn withdraw_prompt(&mut self) -> bool {
+        if self.passing { return false; }
         let Some(words) = self.starting.as_mut().and_then(|st| st.words.take()).or_else(|| self.first.take()) else { return false; };
         self.plan_not_sent();
-        if !self.handed.is_empty() && words.starts_with(&self.handed) {
-            self.withheld_context = self.handed.split_once(handoff::SAID).map(|(context, _)| context.to_string());
-            self.handed.clear();
-        }
+        if !self.handed.is_empty() && words.starts_with(&self.handed) { self.withhold_context(); }
         self.first_after = None;
         self.pending = None;
         self.hand_started = None;
@@ -3160,6 +3472,8 @@ impl Session {
             return;
         }
         if !self.home() { crate::acts::hold(&self.pane()); }
+        // (the mark holds the new one too. Nothing here knows yet whether the words went)
+        if self.passing { return self.note = "Stop asked. Your message comes back if it hasn't gone.".into(); }
         // an agent that starts has no turn of yours yet, and a key could stop its start
         let busy = self.busy;
         if self.call_off() {
@@ -3268,17 +3582,6 @@ impl Session {
         std::iter::once(String::new()).chain(listed).collect()
     }
 
-    /// F2: the next of the models used with this agent, switched in place.
-    pub fn next_model(&mut self) {
-        let used: Vec<String> = self.recent.iter().filter(|(a, _)| *a == self.agent).map(|(_, m)| m.clone()).collect();
-        if used.len() < 2 {
-            return self.note = format!("F2 steps through the models you have used with {}: /model picks another", self.agent);
-        }
-        let at = used.iter().position(|m| m == self.model_to_be()).map_or(0, |i| (i + 1) % used.len());
-        let next = used[at].clone();
-        self.switch_model(&next, None);
-    }
-
     pub fn pane(&self) -> String {
         self.target().pane
     }
@@ -3293,7 +3596,7 @@ impl Session {
     }
 
     /// What the agent a conversation comes from may do, for the one that goes on with it.
-    fn may(&self, from: &str) -> &'static str {
+    pub(crate) fn may(&self, from: &str) -> &'static str {
         let (shown, started) = self.mode_of(from);
         agents::may(from, &shown, &started)
     }
@@ -3326,9 +3629,13 @@ impl Session {
         self.dirty = true;
     }
 
-    /// The models used here, the last first, for the picker's recent row.
-    pub fn recent_models(&self) -> Vec<(String, String)> {
-        self.recent.iter().rev().take(4).cloned().collect()
+    /// The tabs where the watcher tells of none: with a sub in front that ended it has no agent to follow, and the main agent's
+    /// stays, to go back to, with that sub's own.
+    fn way_back(&self) -> Vec<sub::Tab> {
+        let front = self.ended.clone().unwrap_or_else(|| self.pane());
+        let Some(ended) = self.tabs.iter().skip(1).find(|t| t.pane == front) else { return Vec::new() };
+        let state = if self.ended.is_some() { "ended" } else { ended.state };
+        vec![self.tabs[0].clone(), sub::Tab { state, ..ended.clone() }]
     }
 
     /// The pane of the thread in hand, though its agent ended there; "" where there is none.
@@ -3341,6 +3648,67 @@ impl Session {
         let left = self.left.remove(pane) || self.ended.take_if(|p| *p == pane).is_some();
         if left { mux::release(pane); }
         left
+    }
+
+    /// Started again by another mallee, or a waiting switch: the same conversation in another pane. What waits here goes on
+    /// waiting, for that one.
+    pub(crate) fn goes_on_in(&mut self, new: String) {
+        let watches = self.opened.is_some();
+        // (the old one, where a person kept that, is on what it was on)
+        let switch = crate::switching::read(&new).ok().flatten();
+        let done = switch.clone().filter(|s| s.at == crate::switching::At::Done);
+        let on = switch.map(|s| if s.at == crate::switching::At::Done { (s.model, s.effort) } else { s.was })
+            // (a terminal started it again by itself: no record, but maybe a name)
+            .or_else(|| Some((mux::tagged(&new, "model"), mux::tagged(&new, "effort"))).filter(|(model, _)| !model.is_empty()));
+        if !(if watches { crate::open::goes_along(self, &new) } else { mux::claim(&new, None).unwrap_or(false) }) {
+            // (whoever started it lets go of it in a moment)
+            if self.replaced.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(10) { return self.note = format!("Switching {}", self.runs()); }
+            // (by the channel: who has words on their way there settles them as it hears this)
+            let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into()));
+            return;
+        }
+        if let Some(old) = self.conv.as_ref().filter(|c| crate::switching::handed(&new, &c.id)) {
+            log(format!("handed over: {} -> {new}", old.id));
+            return self.goes_over_to(new);
+        }
+        if !watches {
+            let conv = self.conv.clone();
+            // another agent may be picked to take over: the one followed there is still the one that runs
+            let runs = self.runs().to_string();
+            let picked = std::mem::replace(&mut self.agent, runs);
+            self.retarget(new);
+            self.agent = picked;
+            if let Some(c) = conv { self.found(head(c, &[])); }
+        }
+        self.note.clear();
+        match on {
+            Some((model, _)) if model.is_empty() => {
+                let on = self.runs_on();
+                on.0.clear();
+                on.1.clear();
+            }
+            Some((model, effort)) => self.is_on(model, Some(effort).filter(|e| !e.is_empty())),
+            None => {}
+        }
+        if let Some(s) = done { self.switched_elsewhere(&s); }
+    }
+
+    /// Another mallee handed the conversation in hand to this agent: what is on screen stays above, and its own comes below.
+    fn goes_over_to(&mut self, new: String) {
+        let from = self.runs().to_string();
+        // (one picked here to take over had this conversation from the agent that is gone)
+        let picked = self.hand_next.take().map(|_| self.agent.clone());
+        if picked.is_some() && self.before.last().is_some_and(|t| t.kind == "switch") { self.edit_before().pop(); }
+        self.agent = mux::tagged(&new, "agent");
+        (self.model, self.effort) = (mux::tagged(&new, "model"), mux::tagged(&new, "effort"));
+        self.band(from.clone(), "context handed over");
+        // (all of its conversation is new, and began before this was heard)
+        self.live_from = None;
+        self.skills = slash::skills(&self.agent, &self.root);
+        self.retarget(new);
+        let place = if mux::tagged(&self.pane(), "handed") == "browser" { "in the browser" } else { OTHER_WINDOW };
+        self.note = format!("{} took over from {from}, {place}", self.agent);
+        if let Some(picked) = picked.filter(|p| *p != self.agent) { self.note += &format!(" · {picked} is no longer picked"); }
     }
 
     /// Follows this pane's agent, claimed before (`mux::claim`: of two terminals one has it), or on a phone beside who has it.
@@ -3362,6 +3730,7 @@ impl Session {
         // no one follows an agent that ended once its thread is not in hand, or has another
         if let Some(ended) = self.ended.take().filter(|p| *p != pane) { mux::release(&ended); }
         self.dirty = true;
+        (self.switch, self.cut, self.replaced) = (None, None, None);
         self.unfollow();
         self.conv = None;
         self.named.clear();
@@ -3392,6 +3761,21 @@ impl Session {
     /// The first thing said on the home starts the agent, told it once it
     /// is ready; what you said is on screen at once.
     pub fn start(&mut self, text: Option<&str>) {
+        let last = self.last_model_for(&self.agent);
+        let current = last.as_deref().filter(|m| !self.model.is_empty() && *m == self.model);
+        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) {
+            Ok(started) => {
+                if !started.model.is_empty() {
+                    self.model = started.model;
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.note = msg.clone();
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, msg));
+                return;
+            }
+        }
         self.hand_started = text.map(|_| Instant::now());
         self.starting = Some(Starting { agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(), words: text.map(str::to_owned), replaces: None, conv: None });
         let now = (self.agent.clone(), self.model.clone(), self.effort.clone());
@@ -3412,6 +3796,12 @@ impl Session {
             argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", project.display())]);
         }
         argv
+    }
+
+    /// How many tokens the agent can hold, as it says itself with this reply or, claude, to its status line.
+    pub fn holds(&self, reply: &types::Usage) -> Option<u64> {
+        if reply.window > 0 { return Some(reply.window); }
+        self.conv.as_ref().filter(|c| c.agent == "claude").and_then(|c| readers::usage::holds(&c.id))
     }
 
     pub fn start_argv(&self) -> Vec<String> {
@@ -3460,59 +3850,104 @@ impl Session {
         });
     }
 
+    /// `try_switch`, a refusal said in the note.
+    pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
+        if (self.working() || self.told()) && !self.home() && self.hand_next.is_none() { return self.switch_waits(model, effort); }
+        if let Err(why) = self.try_switch(model, effort) { self.refuse(why.to_string()); }
+    }
+
+    /// A message is on its way to the agent that is there: a turn as well, before it is seen at work.
+    pub fn told(&self) -> bool {
+        self.pending.is_some() && self.starting.is_none() && self.first.is_none() && self.state.asks.is_none() && !self.home() && self.hand_next.is_none()
+    }
+
+    /// The model by its whole name and the effort it goes on with, where the list and the person's rules allow them.
+    fn allowed(&self, model: &str, effort: Option<&str>) -> Result<(String, String), NotSwitched> {
+        // (agy's own is in the model's name)
+        let asked = effort.unwrap_or(if self.agent == "agy" { "" } else { &self.effort });
+        let started = crate::models::may_start_session(&self.agents, &self.agent, model, asked, Some(&self.model), None).map_err(NotSwitched::NotOffered)?;
+        let model = if started.model.is_empty() { model.to_string() } else { started.model };
+        let effort = switch_effort_now(&self.agent, &model, effort, &self.effort);
+        Ok((model, effort))
+    }
+
+    /// Chosen while the agent is at work: it waits on its pane, and is carried out as it rests by whoever sees that first.
+    fn switch_waits(&mut self, model: &str, effort: Option<&str>) {
+        let (t, tx) = (self.target(), self.tx.clone());
+        // (the effort it has goes along: an agent that is started again would lose it)
+        let (model, effort) = match self.allowed(model, effort) { Ok(to) => to, Err(why) => return self.refuse(why.to_string()) };
+        let switch = crate::switching::Switch {
+            id: match sub::session_id() { Ok(id) => id, Err(e) => return self.refuse(e) },
+            pid: 0, conv: t.conversation.clone(), model, effort,
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+        };
+        self.switch_chosen = switch.id.clone();
+        thread::spawn(move || match crate::switching::choose(&t.pane, switch) {
+            Ok(None) => {}
+            // (it came to rest meanwhile)
+            Ok(Some(job)) => job.run(),
+            Err(why) => { let _ = tx.send(Msg::NotSwitched(t.epoch, t.agent, String::new(), why)); }
+        });
+    }
+
     /// Switches the agent in hand to another model: typed into it where it
     /// takes that, else it is started again on its conversation with it.
-    pub fn switch_model(&mut self, model: &str, effort: Option<&str>) {
+    /// Only at rest, for every agent. The name shown stays the one it runs on until it goes on with the other.
+    pub fn try_switch(&mut self, model: &str, effort: Option<&str>) -> Result<Switch, NotSwitched> {
+        use NotSwitched::*;
         // (one that takes over with the next message isn't there yet: nothing is typed into the one that is)
         if self.hand_next.is_some() {
-            self.model = model.into();
-            if let Some(effort) = effort { self.effort = effort.into(); }
+            (self.model, self.effort) = self.allowed(model, effort)?;
             self.dirty = true;
-            return self.note = format!("{} starts on {model} with what you say next", self.agent);
+            self.note = format!("{} starts on {} with what you say next", self.agent, self.model);
+            return Ok(Switch::Next);
         }
-        let switching = format!("Switching {} to {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
-        match agents::typed_switch(&self.agent, model, effort.unwrap_or("")) {
-            Some(lines) => {
-                let (t, tx) = (self.target(), self.tx.clone());
-                let (model, effort) = (model.to_string(), effort.map(String::from));
-                self.model_next = Some((t.epoch, model.clone()));
-                self.model_chosen = now();
-                later(&self.tx, move || {
-                    mux::wait_started(&t.pane, || false)?;
-                    let _input = mux::input(&t.pane)?;
-                    lines.iter().try_for_each(|l| t.check_input().and_then(|_| mux::say_locked(&t.pane, &t.agent, l)))?;
-                    let _ = tx.send(Msg::Switched(t.epoch, model, effort));
-                    Ok(())
+        let typed = agents::typed_switch(&self.agent, model, effort.unwrap_or("")).is_some();
+        // (a turn, or one that waits for an answer, would be lost with an agent that is closed; one that is typed into takes
+        // it in the middle of its turn, or not, each in its own way)
+        if self.working() { return Err(Busy(format!("{} is at work: esc stops it, then switch its model", self.agent))); }
+        if self.state.asks.is_some() { return Err(Asks("Answer the question first, then switch the model".into())); }
+        // (what is on its way would go to the one that is closed, and a second start would lose the first)
+        if self.sending() { return Err(Busy(format!("{} is about to get your message or to start: switch its model after that", self.agent))); }
+        let (model, effort_now) = self.allowed(model, effort)?;
+        let model = model.as_str();
+        let switch = if typed {
+            if self.home() { return Err(Gone(format!("{} isn't running: say something first, then switch its model", self.agent))); }
+            let (t, tx) = (self.target(), self.tx.clone());
+            let (model, effort) = (model.to_string(), effort.map(String::from));
+            self.model_next = Some((t.epoch, model.clone()));
+            self.model_chosen = now();
+            thread::spawn(move || {
+                let _ = tx.send(match type_switch(&t, &model, effort.as_deref().unwrap_or(""), false, None) {
+                    Ok(()) => Msg::Switched(t.epoch, model, effort),
+                    Err(why) => Msg::NotSwitched(t.epoch, t.agent.clone(), model, why),
                 });
+            });
+            Switch::Typing
+        } else {
+            // (closed, its pane would take the person's shell with it)
+            if self.own_shell() { return Err(Unsupported(format!("{} was started in your own terminal: switch its model there", self.agent))); }
+            if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
+                return Err(Unsupported("A remote agent cannot restart locally to switch models".into()));
             }
-            None => {
-                // (its own one is closed below, and a turn, or one that waits for an answer, would be lost with it)
-                if self.working() { return self.refuse(format!("{} is at work: esc stops it, then switch its model", self.agent)); }
-                if self.state.asks.is_some() { return self.refuse("Answer the question first, then switch the model".into()); }
-                // (what is on its way would go to the one that is closed, and a second start would lose the first)
-                if self.sending() { return self.refuse(format!("{} is about to get your message or to start: switch its model after that", self.agent)); }
-                // (closed, its pane would take the person's shell with it)
-                if self.target().terminal.is_some() { return self.refuse(format!("{} was started in your own terminal: switch its model there", self.agent)); }
-                if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
-                    return self.refuse("A remote agent cannot restart locally to switch models".into());
-                }
-                let effort_now = effort.map_or(self.effort.clone(), String::from);
-                let Some(conv) = self.conv.clone() else { return self.refuse(format!("say something first: {} takes a model as it starts", self.agent)) };
-                // (its own one is closed for the new one)
-                let own = self.pane();
-                if !self.home() && let Err(e) = sub::closable_now(&own, Some(&conv.id)) { return self.refuse(e); }
-                let turn = match mux::resuming(&conv, |p| p.id == own || self.is_warm(p)) {
-                    Ok(turn) => turn,
-                    Err(e) => return self.refuse(e),
-                };
-                let (shown, started) = self.mode_of(&self.agent);
-                let argv = agents::in_shown_mode(&self.agent, &shown, &started, model, agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv)));
-                self.mode_next = started;
-                self.again(argv, model, &effort_now, conv, turn);
+            let conv = self.conv.clone().ok_or_else(|| Gone(format!("say something first: {} takes a model as it starts", self.agent)))?;
+            // (its own one is closed for the new one)
+            let own = self.pane();
+            if !self.home() { sub::closable_now(&own, Some(&conv.id))?; }
+            if self.made_for.is_empty() && !self.home() && mux::alive(&own) {
+                self.starts_again(conv, model, &effort_now)?;
+                self.note = format!("Switching {} to {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
+                return Ok(Switch::Starting);
             }
-        }
-        // the name shown stays the one it runs on until it goes on with the other
-        self.note = switching;
+            let turn = mux::resuming(&conv, |p| p.id == own || self.is_warm(p)).map_err(Failed)?;
+            let (shown, started) = self.mode_of(&self.agent);
+            let argv = agents::in_shown_mode(&self.agent, &shown, &started, model, agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv)));
+            self.mode_next = started;
+            self.again(argv, model, &effort_now, conv, turn);
+            Switch::Starting
+        };
+        self.note = format!("Switching {} to {model}{}", self.agent, effort.map(|e| format!(" · {e}")).unwrap_or_default());
+        Ok(switch)
     }
 
     /// The model to go on from: the one on its way to the agent, else the one it is on.
@@ -3522,8 +3957,24 @@ impl Session {
         self.model_next.as_ref().filter(|(e, _)| *e == epoch && self.runs() == self.agent).map_or(&self.model, |(_, model)| model)
     }
 
+    /// Said of a switch that wasn't chosen in this terminal. (a page says it in its own words)
+    fn switched_elsewhere(&mut self, s: &crate::switching::Switch) {
+        if self.opened.is_some() || s.id == self.switch_chosen { return; }
+        let effort = if s.effort.is_empty() { String::new() } else { format!(" · {}", s.effort) };
+        self.note = format!("{} was switched to {}{effort} {}", self.runs(), model_name(&s.model), if s.browser { "in the browser" } else { OTHER_WINDOW });
+    }
+
+    /// What was seen last is true: from here on only a reply made after this pane's mark names another model.
+    pub(crate) fn marked(&mut self, p: &mux::Pane) {
+        // (a reply of the mark's own second was made before it: a switch is typed only at rest)
+        self.model_chosen = if p.model.is_empty() { 0 } else { p.marked_at() + 1 };
+    }
+
+    /// Whether a reply of this time says what the agent runs on now. (0: its time isn't known, and it is believed)
+    fn replied_since(&self, at: i64) -> bool { at == 0 || at >= self.model_chosen }
+
     /// The agent goes on with this model now, and this effort if one was named.
-    fn is_on(&mut self, model: String, effort: Option<String>) {
+    pub(crate) fn is_on(&mut self, model: String, effort: Option<String>) {
         self.note = format!("{} is on {model}{}", self.runs(), effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
         self.model_chosen = now();
         if let Some(effort) = effort { *self.runs_on().1 = effort; }
@@ -3540,11 +3991,9 @@ impl Session {
             self.note = if self.plan_next { "pi has no plan mode: your next message asks it for a plan to approve".into() } else { "your next message goes as it is".into() };
             return;
         }
+        if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
         // codex's own command: its modes are not read off its screen
-        if self.agent == "codex" && mode == "plan" {
-            if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
-            return self.send("/plan");
-        }
+        if self.agent == "codex" && mode == "plan" { return self.send("/plan"); }
         let target = self.target();
         let (pane, agent, mode) = (self.pane(), self.agent.clone(), mode.to_string());
         self.note = format!("{agent} goes into {mode}…");
@@ -3555,19 +4004,16 @@ impl Session {
                 Err(e) => return drop(tx.send(Msg::Failed(e))),
             };
             let was = live::mode(&agent, &mux::capture(&pane));
-            let mut now = was.clone();
-            for _ in 0..=live::modes(&agent).len() {
-                if now.as_deref() == Some(mode.as_str()) {
-                    let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
-                    let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
-                    return;
-                }
-                if target.check_input().is_err() { return; }
-                now = mux::next_mode(&pane, &agent).unwrap_or(None);
-                // once round without it: left in the mode it was in
-                if now == was { break; }
+            let (now, _) = steps_mode(&mode, was, live::modes(&agent).len(), || press_mode(&target));
+            if now.as_deref() == Some(mode.as_str()) {
+                let does = live::modes(&agent).iter().find(|(m, _)| *m == mode).map_or("", |(_, d)| d);
+                let _ = tx.send(Msg::Failed(format!("{agent} in {mode}: {does}")));
+                return;
             }
-            let _ = tx.send(Msg::Failed(if agent == "claude" && mode == "plan" {
+            if target.check_input().is_err() { return; }
+            let _ = tx.send(Msg::Failed(if asks::may_ask(&agent, &mux::capture(&pane)) {
+                "Answer the question first".into()
+            } else if agent == "claude" && mode == "plan" {
                 "claude's plan mode cannot be set from here: ask it for a plan in words".into()
             } else {
                 format!("{agent} would not go into {mode}: ⌃\\ shows its own screen")
@@ -3594,7 +4040,7 @@ impl Session {
         }
     }
 
-    /// Keeps a model as used with the agent it is of, for F2.
+    /// Keeps a model as used with the agent it is of, for the panel.
     pub fn used(&mut self, agent: &str, model: &str) {
         if !model.is_empty() && !self.recent.iter().any(|(a, m)| a == agent && m == model) {
             self.recent.push((agent.to_string(), model.to_string()));
@@ -3606,8 +4052,16 @@ impl Session {
         if !self.home() || self.agent.is_empty() || self.starting.is_some() {
             return;
         }
+        let last = self.last_model_for(&self.agent);
+        let current = last.as_deref().filter(|m| !self.model.is_empty() && *m == self.model);
+        let Ok(started) = crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) else {
+            return;
+        };
+        if !started.model.is_empty() {
+            self.model = started.model;
+        }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
-        launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, false, None, true);
+        launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, None, None, true, String::new());
     }
 
     /// Reads the agent's own screen for why its turn ended with no reply,
@@ -3655,6 +4109,9 @@ impl Session {
             || self.tabs.iter().skip(1).any(|t| t.state == "working")
     }
 
+    /// Another agent takes over with a message of yours, and a Stop can still hold that.
+    pub fn passing(&self) -> bool { self.passing }
+
     pub fn working(&self) -> bool {
         self.busy && self.stopped.is_none() && self.state.asks.is_none() && !self.state.sign_in
     }
@@ -3666,6 +4123,10 @@ impl Session {
             && !self.state.working && self.sent.is_none_or(|t| t.elapsed() >= STALLED)
             && (!self.busy || self.screen_moved.max(self.changed).elapsed() >= STALLED)
     }
+    /// Whether another message may go though that one was never seen to arrive: it is typed, not on its way, and may never
+    /// have a turn (a stop in the agent's own terminal drops what waited there).
+    pub fn waits_in_vain(&self) -> bool { self.unconfirmed() && self.plan_replies == 0 }
+
     /// The key that opens the field for an answer of your own, where what it asks offers one:
     /// its key where it draws one (grok's z), else the number of claude's "Type something.",
     /// opencode's "Type your own answer", agy's "Write-in...", codex's "Other".
@@ -3764,11 +4225,13 @@ impl Session {
                 }
                 on
             }
-            (None, None) => self.state.working,
+            (None, None) => self.state.working || self.state.draws_work,
             (Some(_), None) if self.state.working => {
                 self.worked = true;
                 true
             }
+            // (a long command, with no news of it)
+            (Some(_), None) if self.state.draws_work => true,
             (Some(at), None) => {
                 let replied = self.last_said > self.sent_after && self.changed.elapsed() >= STILL;
                 // never seen at work, its screen resting since: it refused before it began (opencode's model not found)
@@ -3858,21 +4321,52 @@ impl Session {
     }
 
     /// An agent mallee started is ready (or not): it is the one in hand now.
-    pub fn started(&mut self, result: Result<String, String>) {
+    pub fn started(&mut self, result: Result<String, String>) { self.started_as(result, false); }
+
+    /// The end of what `hand_on` or `starts_again` began. `here`: in the thread that is still in hand.
+    fn handed_on(&mut self, here: bool, result: Result<Option<(String, String)>, String>) {
+        self.passing = false;
+        // (a Stop pressed meanwhile was for that message, not for what is said next)
+        self.hand_began = None;
+        if !here { self.starting.take_if(|s| s.replaces.is_some()); return; }
+        match result {
+            Err(why) => self.started(Err(why)),
+            // (it went to work meanwhile, and switches when that is done)
+            Ok(None) => (self.starting, self.hand_started) = (None, None),
+            Ok(Some((new, words))) => {
+                let told = self.starting.as_ref().is_some_and(|s| s.conv.is_none());
+                if !mux::claim(&new, None).unwrap_or(false) {
+                    (self.starting, self.hand_started) = (None, None);
+                    if told { let _ = self.tx.send(Msg::Delivered(self.target().epoch)); }
+                    let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into()));
+                    return;
+                }
+                if words.contains(handoff::SAID) { self.handed = words; }
+                self.started_as(Ok(new), true);
+                if told { let _ = self.tx.send(Msg::Delivered(self.target().epoch)); }
+            }
+        }
+    }
+
+    /// `placed`: it has the old one's place already, and its message.
+    fn started_as(&mut self, result: Result<String, String>, placed: bool) {
         let Some(s) = self.starting.take() else { return };
         let (mode, was) = (std::mem::take(&mut self.mode_next), self.hand_was.take());
         log(format!("started {} -> {result:?}", s.agent));
         if let Some(Warm::Ready(.., pane)) = self.warm.take() {
             mux::close(&pane);
         }
+        // (started again on its conversation there is no such message, and any Stop holds)
+        self.hand_began.take_if(|_| s.conv.is_some() || s.replaces.is_none());
+        let since = self.hand_began.unwrap_or(0);
         let result = result.and_then(|pane| {
-            if let Some((old, _)) = &s.replaces {
+            // (handed over, a living one is closed only once the new one has the message: `switching::hands`)
+            if let Some((old, _)) = s.replaces.as_ref().filter(|(old, _)| !placed && (s.conv.is_some() || self.made_for.is_empty() && !mux::alive(old))) {
                 let replace = || {
                     // till the new one says the conversation in the old one's place, nobody else starts an agent on it.
-                    // (without it where another keeps it for long: failed now, the switch would lose what was said meanwhile)
-                    let _turn = s.conv.is_some().then(mux::start_turn).and_then(Result::ok);
-                    sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model, s.conv.as_ref().map(|c| c.id.as_str()))?;
-                    if let Some(c) = &s.conv { mux::tag(&pane, "conv", &c.id); }
+                    // (not without that: the old one stays, and what was said meanwhile is back in the box)
+                    let _turn = s.conv.is_some().then(mux::start_turn).transpose().map_err(|e| format!("Not switched: {e}"))?;
+                    sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model, s.conv.as_ref().map(|c| c.id.as_str()), since)?;
                     Ok::<_, String>(())
                 };
                 replace().inspect_err(|_| mux::close(&pane))?;
@@ -3896,8 +4390,7 @@ impl Session {
         if !mode.is_empty() { mux::tag(&pane, "mode", &mode); }
         if let Some(project) = &self.koala_project {
             mux::tag(&pane, "koala_project", &project.to_string_lossy());
-            mux::tag(&pane, "model", &s.model);
-            mux::tag(&pane, "effort", &s.effort);
+            crate::switching::names(&pane, &s.model, &s.effort, None);
         }
         if self.sessions {
             let claim = mux::pane_lock(&pane, "phone");
@@ -3915,10 +4408,12 @@ impl Session {
             self.band(from, note);
         }
         if s.conv.is_none() && (s.replaces.is_some() || !self.before.is_empty()) {
-            self.live_from = Some(now() - 2);
+            // (told before this was heard: all of its conversation is new)
+            self.live_from = (!placed).then(|| now() - 2);
         }
         self.agent = s.agent;
         // started again on its conversation for another model
+        let switched_on = s.conv.is_some();
         let switched = (s.conv.is_some() && s.replaces.is_some()).then(|| (s.model.clone(), s.effort.clone()));
         self.model = s.model;
         if !self.phone() { remember(&self.agent, &self.model); }
@@ -3935,7 +4430,8 @@ impl Session {
         }
         // said once it shows no question (claude asks to trust a new folder first, codex to update itself):
         // its screen read now, not the last pane's state, so a question already there holds the words
-        if let Some(words) = s.words {
+        let told = placed && !switched_on;
+        if let Some(words) = s.words.filter(|_| !told) {
             if words != self.handed {
                 self.pending = Some(words.clone());
             }
@@ -3958,6 +4454,12 @@ impl Session {
                 && p.conversation().is_empty() && p.id != self.pane() && !self.left.contains(&p.id),
             None => false,
         }
+    }
+
+    /// Its agent was started by hand in a shell of the person's, whatever that session is called: never closed for another.
+    fn own_shell(&self) -> bool {
+        let t = self.target();
+        t.terminal.is_some() || !t.pane.is_empty() && mux::alive(&t.pane) && mux::try_tagged(&t.pane, "started").is_ok_and(|mark| mark != "1")
     }
 
     /// Whether the first message waits for the agent started as mallee opened.
@@ -3983,14 +4485,96 @@ impl Session {
             Err(e) => log(format!("warm start failed: {e}")),
         }
     }
+    /// The living agent started again on its conversation, by the record every mallee reads: ended in the middle, the two are still
+    /// tied to each other, and a person chooses.
+    fn starts_again(&mut self, conv: Conversation, model: &str, effort: &str) -> Result<(), NotSwitched> {
+        let (t, tx) = (self.target(), self.tx.clone());
+        let switch = crate::switching::Switch {
+            id: sub::session_id().map_err(NotSwitched::Failed)?, pid: 0, conv: conv.id.clone(), model: model.into(), effort: effort.into(),
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+        };
+        self.switch_chosen = switch.id.clone();
+        self.starting = Some(Starting { agent: self.agent.clone(), model: model.into(), effort: effort.into(), words: None, replaces: Some((t.pane.clone(), String::new())), conv: Some(conv.clone()) });
+        self.hand_started = Some(Instant::now());
+        thread::spawn(move || {
+            let ended = crate::switching::choose(&t.pane, switch).map_err(|e| e.to_string()).and_then(|job| job.map_or(Ok(None), |job| job.run_on(conv)));
+            let _ = tx.send(Msg::HandedOn(t.epoch, ended.map(|new| new.map(|new| (new, String::new())))));
+        });
+        Ok(())
+    }
+
+    /// The conversation goes over to the agent in hand with these words, by the way the browser takes: the old one lives till the
+    /// new one has them.
+    fn hand_on(&mut self, h: Hand, text: &str, pid: u32) {
+        let t = self.target();
+        let id = match sub::session_id() {
+            Ok(id) => id,
+            Err(e) => {
+                self.hand_next = Some(h);
+                let _ = self.tx.send(Msg::SendFailed(t.epoch, e));
+                return;
+            }
+        };
+        let over = crate::switching::Over {
+            pane: t.pane.clone(), pid, conv: t.conversation.clone(), folder: self.root.to_string_lossy().into_owned(),
+            project: self.koala_project.as_ref().map_or(String::new(), |p| p.to_string_lossy().into_owned()),
+            from: t.agent.clone(), was: (h.was.1.clone(), h.was.2.clone()),
+            agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(),
+        };
+        let said = h.turns.iter().any(|t| t.kind == "asked" || t.kind == "said");
+        if let Some(band) = self.edit_before().iter_mut().rev().find(|t| t.kind == "switch") {
+            band.note = if said { "context handed over".into() } else { String::new() };
+        }
+        self.switch_chosen = id.clone();
+        self.pending = Some(text.to_string());
+        self.note = format!("starting {}…", self.agent);
+        self.hand_was = Some(h.was.clone());
+        self.starting = Some(Starting {
+            agent: self.agent.clone(), model: self.model.clone(), effort: self.effort.clone(), words: Some(text.to_string()),
+            replaces: Some((t.pane.clone(), String::new())), conv: None,
+        });
+        (self.passing, self.hand_started) = (true, Some(Instant::now()));
+        let (tx, text) = (self.tx.clone(), text.to_string());
+        thread::spawn(move || {
+            let ended = crate::switching::hand_on(&id, &over, &text, h).map_err(|e| e.to_string()).and_then(|new| match new.unsaid {
+                None => Ok(Some((new.pane, new.words))),
+                Some((_, why, _)) => Err(why),
+            });
+            let _ = tx.send(Msg::HandedOn(t.epoch, ended));
+        });
+    }
+
     /// What was said after a switch: the conversation written out, the agent
     /// started, and the two said to it as one message.
     pub fn hand_now(&mut self, h: Hand, text: &str) {
-        if !h.fork && !self.home() && let Err(e) = sub::closable_now(&self.pane(), None) {
+        let last = self.last_model_for(&self.agent);
+        let current = (self.agent == h.was.0).then_some(h.was.1.as_str());
+        match crate::models::may_start_session(&self.agents, &self.agent, &self.model, &self.effort, current, last.as_deref()) {
+            Ok(started) => {
+                if !started.model.is_empty() {
+                    self.model = started.model;
+                }
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.hand_next = Some(h);
+                self.note = msg.clone();
+                let _ = self.tx.send(Msg::SendFailed(self.target().epoch, msg));
+                return;
+            }
+        }
+        self.hand_began = Some(crate::acts::now());
+        // (one the browser hands over: its own switch stands there, and it was looked at under that)
+        // (gone with its tmux, no switch stands on it. Its program ended, one can: the new agent may be hidden)
+        let goes = || if !self.made_for.is_empty() { Ok(()) } else { (if mux::there(&self.pane()) { crate::switching::may_type(&self.pane(), None) } else { Ok(()) }).and_then(|()| sub::closable_now(&self.pane(), None).map_err(|e| e.to_string())) };
+        if !h.fork && !self.home() && let Err(e) = goes() {
             // still to be handed over, as below
             self.hand_next = Some(h);
             let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
             return;
+        }
+        if !h.fork && !self.home() && self.made_for.is_empty() && mux::alive(&self.pane()) && let Some(pid) = mux::pid(&self.pane()) {
+            return self.hand_on(h, text, pid);
         }
         let root = self.root.to_string_lossy().to_string();
         let said = h.turns.iter().any(|t| t.kind == "asked" || t.kind == "said");
@@ -4043,6 +4627,19 @@ impl Session {
             replaces: (!h.fork && !self.home()).then(|| (self.pane(), String::new())),
             conv: None,
         }, argv, None);
+    }
+}
+
+/// Effective effort after picking or switching a model: for `agy`, when no effort was named,
+/// keep the id's own ending rather than carrying an older effort beside it.
+pub fn switch_effort_now(agent: &str, model: &str, effort: Option<&str>, current_effort: &str) -> String {
+    if agent == "agy" {
+        effort
+            .map(String::from)
+            .or_else(|| agents::split_agy_effort(model).map(|(_, e)| e.to_string()))
+            .unwrap_or_else(|| current_effort.to_string())
+    } else {
+        effort.map_or_else(|| current_effort.to_string(), String::from)
     }
 }
 
@@ -4483,6 +5080,10 @@ mod tests {
         assert_eq!(codex_status(&format!("{banner}• New reply\n›")), (false, false));
         assert_eq!(codex_status(&format!("{banner}• Working (7m 11s • esc to interrupt)\n───\n›")), (true, false));
         assert_eq!(codex_status("› ■ Conversation interrupted\n›"), (false, false));
+        // at effort "ultra": stopped just now, and an older stop above the last message
+        let ultra = "» Ask Codex to do anything\n\n  GPT-6.3-Astra ultra · ~/shop\n";
+        assert_eq!(codex_status(&format!("› 1. Water\n  2. Weed\n\n■ Conversation interrupted\n\n{ultra}")), (false, true));
+        assert_eq!(codex_status(&format!("■ Conversation interrupted\n\n› Go on\n\n{ultra}")), (false, false));
         // stopped while words steered into the turn waited for it; the second is wrapped
         for line in ["• Interrupted.", "• Interrupted. Send a follow-up to\n  continue.", "• Interrupted. Send a follow-up to continue."] {
             let stopped = format!("› run\n• Ran 4 commands\n{line}\n\n› next prompt\n");
@@ -4614,19 +5215,29 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_up_by_its_box_where_another_is_closed_for_it() {
+        let rule = "─".repeat(40);
+        for (agent, box_) in [("claude", format!("{rule}\n❯ \n{rule}")), ("codex", "› Ask for anything\n\n  gpt-6 · ~/shop".into()), ("agy", format!("{rule}\n>\n{rule}")),
+            ("pi", format!("{rule}\n \n{rule}\n0.0%/1.0M (auto)   gemini-4-neon")), ("grok", "  ╭────╮\n  │ ❯  │\n  ╰────╯".into()), ("opencode", "  ┃\n  ┃  Shopkeeper · Kimi\n  ╹▀▀▀▀".into())] {
+            assert!(box_there(agent, &box_), "{agent}");
+            // (nothing, a word that stands for good, a line across)
+            for not in ["", "Loading…", format!("Welcome\n{rule}").as_str()] { assert!(!box_there(agent, not), "{agent}: {not}"); }
+        }
+        assert!(!box_there("opencode", "  ┃\n  ┃  Build · No provider selected"));
+        assert!(box_there("codex", "› 1. Update now\n  2. Skip"), "it asks first");
+    }
+
+    #[test]
     fn an_agent_that_starts_again_for_a_model_is_not_cut_off_at_work() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "agy".into(), Arc::default(), tx, rx);
         s.model = "one".into();
-        s.recent = vec![("agy".into(), "one".into()), ("agy".into(), "two".into())];
         // (with a conversation to take up again, else it is refused for want of one)
         s.conv = Some(Conversation { agent: "agy", id: "c1".into(), cwd: "/x".into(), ..Default::default() });
         s.busy = true;
+        assert!(matches!(s.try_switch("two", None), Err(NotSwitched::Busy(_))));
         s.switch_model("two", None);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: esc stops it, then switch its model", "one", true));
-        s.note.clear();
-        s.next_model();
-        assert_eq!((s.note.as_str(), s.model.as_str()), ("agy is at work: esc stops it, then switch its model", "one"));
         s.busy = false;
         s.state.asks = Some(types::Asks::default());
         s.switch_model("two", None);
@@ -4647,6 +5258,9 @@ mod tests {
         s.model = "sonnet".into();
         s.switch_model("opus", None);
         assert_eq!((s.model.as_str(), s.model_to_be()), ("sonnet", "opus"));
+        // something else failed meanwhile: that one is on its way still
+        s.take(Msg::Failed("The browser did not open".into()));
+        assert_eq!(s.model_to_be(), "opus");
         // it did not go: the one it is on
         let came = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
         s.take(came);
@@ -4654,6 +5268,36 @@ mod tests {
         s.switch_model("haiku", None);
         s.take(Msg::Switched(0, "haiku".into(), None));
         assert_eq!((s.model.as_str(), s.model_to_be()), ("haiku", "haiku"));
+    }
+
+    /// A thread opened anew names what was seen last: the pane's mark, or the model of a reply made after it.
+    #[test]
+    fn a_thread_opened_anew_names_the_model_seen_last() {
+        let opened = |replied: &str, at: i64| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+            let p = mux::Pane { model: "haiku".into(), since: Some(10), model_at: 100, ..Default::default() };
+            s.model.clone_from(&p.model);
+            s.marked(&p);
+            let c = Conversation { agent: "claude", id: "c1".into(), model: replied.into(), model_at: at, ..Default::default() };
+            s.found(head(c, &[]));
+            s
+        };
+        // replied before the switch, and in its very second: the mark stands, also as that reply is read once more
+        for at in [90, 100] {
+            let mut s = opened("claude-opus-5-6", at);
+            assert_eq!(s.model, "haiku");
+            s.take(Msg::Model(s.target().epoch, "claude-opus-5-6".into(), at));
+            assert_eq!(s.model, "haiku");
+            // the switch hadn't held, and the next reply is the old one's again
+            let mut same = opened("claude-opus-5-6", at);
+            same.take(Msg::Model(same.target().epoch, "claude-opus-5-6".into(), 200));
+            assert_eq!(same.model, "claude-opus-5-6");
+            // the person typed /model there, or the switch had been refused and nothing was asked: the next reply says so
+            s.take(Msg::Model(s.target().epoch, "claude-sonnet-5-6".into(), 200));
+            assert_eq!(s.model, "claude-sonnet-5-6");
+        }
+        assert_eq!(opened("claude-opus-5-6", 200).model, "claude-opus-5-6");
     }
 
     #[test]
@@ -4673,6 +5317,26 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_is_stepped_to_and_no_key_goes_into_a_question() {
+        let modes = ["manual", "accept edits", "plan", "auto"];
+        // (its screen after each key, and how many keys may go before it asks something)
+        let steps = |to: &str, asks_after: usize| {
+            let keys = std::cell::Cell::new(0);
+            let (now, pressed) = steps_mode(to, Some("manual".into()), modes.len(), || {
+                if keys.get() == asks_after { return None; }
+                keys.set(keys.get() + 1);
+                Some(Some(modes[keys.get() % modes.len()].into()))
+            });
+            (now.unwrap(), pressed, keys.get())
+        };
+        assert_eq!(steps("plan", 9), ("plan".into(), true, 2));
+        assert_eq!(steps("manual", 9), ("manual".into(), false, 0), "it is there");
+        assert_eq!(steps("plan", 0), ("manual".into(), false, 0), "it asks: no key");
+        assert_eq!(steps("plan", 1), ("accept edits".into(), true, 1), "it asks on the way: it stays where it is, and that is said");
+        assert_eq!(steps("no such mode", 9), ("manual".into(), true, 4), "once round, and no further");
+    }
+
+    #[test]
     fn a_model_is_named_only_once_the_agent_was_told_it() {
         let (tx, rx) = std::sync::mpsc::channel();
         let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: "claude".into(), ..Default::default() }));
@@ -4682,15 +5346,43 @@ mod tests {
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), ("Switching claude to opus · high", "sonnet", "low"));
         // it could not be typed: the old name stays, the reason stands there
         let came = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
-        let Msg::Failed(why) = &came else { panic!("not told that it failed") };
-        let why = why.clone();
+        let Msg::NotSwitched(_, _, _, why) = &came else { panic!("not told that it failed") };
+        let why = why.to_string();
         s.take(came);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), (why.as_str(), "sonnet", "low"));
+        // refused in another thread: said, with whose it was, and nothing changes here
+        s.take(Msg::NotSwitched(7, "pi".into(), "opus".into(), NotSwitched::Busy("Not switched: it works.".into())));
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("pi to opus, in another thread: Not switched: it works.", "sonnet"));
         // told to another thread's agent: not this one's
         s.take(Msg::Switched(1, "opus".into(), None));
         assert_eq!(s.model, "sonnet");
         s.take(Msg::Switched(0, "opus".into(), Some("high".into())));
         assert_eq!((s.note.as_str(), s.model.as_str(), s.effort.as_str()), ("claude is on opus · high", "opus", "high"));
+    }
+
+    #[test]
+    fn a_switch_chosen_elsewhere_says_where() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::new(Mutex::new(Target::default())), tx, rx);
+        s.switch_chosen = "mine".into();
+        let done = |id: &str, browser| crate::switching::Switch { id: id.into(), pid: 7, conv: "c1".into(), model: "opus".into(), effort: "high".into(), was: Default::default(),
+            at: crate::switching::At::Done, why: None, put_away: false, browser, agent: String::new() };
+        for (id, browser, says) in [("s1", true, "claude was switched to opus · high in the browser"), ("s2", false, "claude was switched to opus · high in another window of mallee"),
+            ("mine", false, "claude is on opus · high")] {
+            s.model.clear();
+            s.take(Msg::SwitchedBy(0, done(id, browser)));
+            assert_eq!((s.note.as_str(), s.model.as_str()), (says, "opus"));
+        }
+        // one that waited there as the thread was opened can have been chosen here before; one that came later wasn't
+        for (id, says) in [("s3", "claude is on opus · high"), ("s4", "claude was switched to opus · high in another window of mallee")] {
+            s.take(Msg::Switch(0, Some(crate::switching::Switch { at: crate::switching::At::Waits, ..done(id, false) }), None));
+            s.take(Msg::SwitchedBy(0, done(id, false)));
+            assert_eq!(s.note, says);
+        }
+        s.note = "claude is on opus · high".into();
+        // another thread's agent
+        s.take(Msg::SwitchedBy(1, done("s1", true)));
+        assert_eq!(s.note, "claude is on opus · high");
     }
 
     #[test]
@@ -4903,6 +5595,29 @@ mod tests {
         let lines = ["Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 80982. To", "increase, visit https://example.invalid/billing.", "", "> "];
         assert_eq!(unwrapped(&lines), "Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 80982. To increase, visit https://example.invalid/billing.");
         assert_eq!(sentences("One. Two three four.", 10), "One.");
+    }
+
+    /// One long command: the thread and the screen's words stand still. Ended without its hook (codex refusing its model), it is over
+    /// all the same, once the agent has drawn no work for a while.
+    #[test]
+    fn a_quiet_turn_is_over_only_when_the_agent_draws_no_work() {
+        for (agent, hook) in [("pi", "busy"), ("pi", ""), ("codex", "busy")] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: agent.into(), ..Default::default() }));
+            let mut s = Session::new("/x".into(), agent.into(), target, tx, rx);
+            let long_ago = Instant::now() - STALLED - Duration::from_secs(1);
+            (s.hook, s.sent, s.changed, s.screen_moved, s.resting_since) = (hook.into(), Some(long_ago), long_ago, long_ago, Some(long_ago));
+            s.see(WindowState { working: agent == "codex", draws_work: agent == "pi", ..Default::default() });
+            assert!(s.busy && s.hook == hook, "{agent} {hook:?}: at work");
+            s.see(WindowState::default());
+            assert!(s.busy && s.hook == hook, "{agent} {hook:?}: only just not drawn");
+            s.resting_since = Some(long_ago);
+            s.settle();
+            assert!(!s.busy && s.hook == if hook.is_empty() { "" } else { "done" }, "{agent} {hook:?}: over");
+            // the next one begun in its own terminal
+            s.see(WindowState { draws_work: true, ..Default::default() });
+            assert_eq!(s.busy, hook.is_empty(), "{agent} {hook:?}: its hooks say it, where it has any");
+        }
     }
 
     #[test]
@@ -5211,6 +5926,96 @@ mod tests {
         assert!(takes_words("claude", "❯ \n  ⏵⏵ auto mode on (shift+tab to cycle)"));
         assert!(takes_words("opencode", "┃ Build · gpt-5"));
         assert!(!takes_words("opencode", "┃ Build · No provider selected Connect a provider"));
+    }
+
+    #[test]
+    fn launch_next_does_not_recheck_model() {
+        if std::env::var_os("MALLEE_LAUNCH_NEXT_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "\"*:*fable*\" = \"never\"\n").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::launch_next_does_not_recheck_model", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_LAUNCH_NEXT_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("PATH", "")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, std::sync::mpsc::channel().1);
+        s.agents = vec![agents::AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            models: vec![agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() }],
+            ..Default::default()
+        }];
+        s.launch_next(
+            Starting { agent: "agy".into(), model: "hidden-shop-model".into(), effort: "high".into(), words: None, replaces: None, conv: None },
+            vec!["agy".into()],
+            None,
+        );
+        assert!(s.starting.is_some() && !s.note.contains("has no model"), "{}", s.note);
+    }
+
+    #[test]
+    fn found_and_fork_use_agy_model_ending_instead_of_old_effort() {
+        if std::env::var_os("MALLEE_AGY_EFFORT_TEST").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let cfg = home.path().join("mallee");
+            std::fs::create_dir_all(&cfg).unwrap();
+            std::fs::write(cfg.join("models.toml"), "").unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "session::tests::found_and_fork_use_agy_model_ending_instead_of_old_effort", "--nocapture"])
+                .current_dir(home.path())
+                .env("MALLEE_AGY_EFFORT_TEST", "1")
+                .env("HOME", home.path())
+                .env("XDG_CONFIG_HOME", home.path())
+                .env("XDG_CACHE_HOME", home.path().join("cache"))
+                .env("PATH", "")
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .env_remove("MALLEE_MUX_TMUX_SOCKET")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let agy_info = vec![agents::AgentInfo {
+            name: "agy".into(),
+            installed: true,
+            efforts: vec!["low".into(), "high".into()],
+            models: vec![
+                agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
+                agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        }];
+        // Case 2: found sets effort from the agy model's ending.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, std::sync::mpsc::channel().1);
+        s.agents = agy_info.clone();
+        s.effort = "low".into();
+        s.found(ConversationHead { id: "shop-agy".into(), agent: "agy".into(), model: "gemini-4-carbon-high".into(), ..Default::default() });
+        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-high", "high"));
+        // Case 3: fork with a model named and no effort does not carry the old effort.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(std::env::current_dir().unwrap(), "agy".into(), Arc::new(Mutex::new(Default::default())), tx, std::sync::mpsc::channel().1);
+        s.agents = agy_info;
+        s.model = "gemini-4-carbon-high".into();
+        s.effort = "high".into();
+        s.fork(Some("agy"), Some("gemini-4-carbon-low"), None, None);
+        assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-low", "low"), "{}", s.note);
     }
 }
 

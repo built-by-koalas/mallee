@@ -56,7 +56,7 @@ fn offered(app: &App) -> Option<String> {
 /// The first of the queue was sent, and its machine is offline.
 fn refused(app: &mut App, words: &str) {
     let id = app.outgoing.as_ref().map(|(draft, _)| draft.id()).or(offered(app)).unwrap();
-    let q = drafts::Queued { id, words: words.into() };
+    let q = drafts::Queued { id, words: words.into(), to: String::new() };
     takes(app, Msg::Unsent(0, app.session.sends, mallee::session::Held::Queued(q, words.into(), false), "mini is offline.".into()));
 }
 
@@ -360,6 +360,41 @@ fn a_message_whose_turn_is_not_known_keeps_no_other_mallee_waiting() {
         assert!(app.lets_go().is_none(), "it is still typed");
         takes(&mut app, Msg::PlanReplied);
         assert_eq!(app.lets_go(), Some(Ok(())));
+    });
+}
+
+/// A stop in the agent's own terminal drops what waited there: no turn of it ever comes.
+#[test]
+fn a_message_that_never_arrives_keeps_no_other_waiting() {
+    alone("killed::a_message_that_never_arrives_keeps_no_other_waiting", || {
+        let mut app = open("c1", PANE);
+        app.put_words_back();
+        app.input.set("one");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let sent = |app: &App| app.outgoing.as_ref().map(|(_, input)| input.text.clone());
+        app.input.set("two");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((sent(&app).as_deref(), app.input.text.as_str(), app.session.sends), (Some("one"), "two", 1), "just sent");
+        (app.session.sent, app.session.busy) = (None, false);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((sent(&app).as_deref(), app.input.text.as_str(), app.session.sends), (Some("one"), "two", 1), "still being typed: refused, it would hand back the wrong words");
+        takes(&mut app, Msg::PlanReplied);
+        (app.session.sent, app.session.busy) = (None, false);
+        assert_eq!(app.session.sends, 1, "nothing goes by itself");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((sent(&app).as_deref(), app.input.text.as_str(), app.session.sends), (Some("two"), "", 2));
+        assert_eq!(app.session.pending.as_deref(), Some("two"));
+        // the first is kept, to choose, and said so; the second's turn doesn't take it away
+        assert!(app.session.note.starts_with("Delivery unconfirmed"), "{}", app.session.note);
+        assert_eq!(places(&app, "one"), (0, 1));
+        hears(&mut app, "two");
+        app.put_words_back();
+        assert!(app.outgoing.is_none());
+        assert_eq!((places(&app, "one"), places(&app, "two"), app.session.sends), ((0, 1), (0, 0), 2));
+        // it came after all
+        hears(&mut app, "one");
+        app.put_words_back();
+        assert_eq!((app.session.note.as_str(), places(&app, "one")), ("", (0, 0)));
     });
 }
 
@@ -813,7 +848,7 @@ fn a_thread_that_is_refused_leaves_what_was_written_in_the_field() {
         app.take_up("c9", false);
         app.put_words_back();
         for name in ["a", "b"] { tmux(&["kill-session", "-t", name]); }
-        assert!(app.session.note.contains("ambiguous"), "{}", app.session.note);
+        assert!(app.session.note.contains("open in two places"), "{}", app.session.note);
         assert_eq!((app.input.text.as_str(), app.session.target().conversation.as_str()), ("one", "c1"));
         // one draft still, the field's
         assert!(app.draft.is_some() && drafts::available(&app.draft_path()).unwrap().is_empty());

@@ -317,6 +317,7 @@ fn serve() -> Result<(), String> {
         Ok(ready) => { println!("{READY}"); ready }
         Err(e) => { println!("{e}"); return Err(e); }
     };
+    crate::switching::watch();
     let asked = server.clone();
     std::thread::spawn(move || for s in own.incoming().flatten() {
         let server = asked.clone();
@@ -324,6 +325,81 @@ fn serve() -> Result<(), String> {
     });
     http::answer(&listener, move |stream| server.handle(stream));
     Ok(())
+}
+
+static USAGE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn parse_usage_by(value: Option<&Value>) -> Result<Vec<mallee_threads::usage::By>, String> {
+    use mallee_threads::usage::By;
+    let Some(raw) = value else { return Ok(vec![By::Agent]); };
+    let arr = raw.as_array().ok_or("by must be a list of groupings.")?;
+    if arr.is_empty() { return Ok(vec![By::Agent]); }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let by = match item.as_str() {
+            Some("agent") => By::Agent,
+            Some("project") => By::Project,
+            Some("model") => By::Model,
+            Some("day") => By::Day,
+            Some("thread") => By::Thread,
+            _ => return Err("Unknown grouping for usage.".into()),
+        };
+        if !out.contains(&by) { out.push(by); }
+    }
+    Ok(out)
+}
+
+/// Read-only usage call: starts `usage::answer` once on a background thread if none runs, and
+/// returns `usage::so_far(days, by)` as JSON immediately.
+fn ask_usage(p: &Value) -> Result<Value, String> {
+    use mallee_threads::usage;
+    let days = match p.get("days") {
+        Some(v) => v.as_u64().ok_or("days must be a number.")?.clamp(1, u64::from(usage::DAYS)) as u32,
+        None => 30,
+    };
+    let by = parse_usage_by(p.get("by"))?;
+    if usage::counting().is_none() && USAGE_RUNNING.compare_exchange(false, true, SeqCst, SeqCst).is_ok() {
+        std::thread::spawn(move || {
+            struct Done;
+            impl Drop for Done { fn drop(&mut self) { USAGE_RUNNING.store(false, SeqCst); } }
+            let _done = Done;
+            let _ = usage::answer(30, &[]);
+        });
+    }
+    let ans = usage::so_far(days, &by).map_err(|e| format!("Couldn't read usage: {e}"))?;
+    let mut told = serde_json::to_value(ans).map_err(|e| e.to_string())?;
+    told["asking"] = usage::asking().into();
+    if let Some(hint) = crate::status_line::hint() { told["claude_hint"] = hint.into(); }
+    Ok(told)
+}
+
+/// Every call the page can make, by its name in `wire.ts`. One that isn't here is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, Fork, TakeBack, Keep }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Does {
+    /// looks only
+    Reads,
+    /// changes what mallee keeps or shows, and done twice it comes to the same
+    Keeps,
+    /// reaches an agent or starts a program: refused without a key of its own for the press, and done once for each
+    Acts,
+}
+
+impl Call {
+    fn of(name: &str) -> Option<Call> { serde_json::from_value(name.into()).ok() }
+
+    /// (no `_` here: a new call must say it. In doubt it acts)
+    fn does(self) -> Does {
+        match self {
+            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Usage => Does::Reads,
+            Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop => Does::Keeps,
+            Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::Answer
+            | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep => Does::Acts,
+        }
+    }
 }
 
 /// What is passed on of a request, with only the fields it has. None: not a method of the page's.
@@ -337,10 +413,25 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         "home" | "places" => json!({}),
         "say" => {
             let mut say = json!({"thread": p["thread"], "target": target(), "text": p["text"], "steer": p["steer"] == true});
+            // (for a thread at rest: the model its agent is started with, and what the window showed as it was chosen)
+            for k in ["from", "with"] { if let Some(c) = p.get(k).filter(|c| !c.is_null()) { say[k] = json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]}); } }
+            for k in ["never_asks", "ends_programs"] { if p[k] == true { say[k] = json!(true); } }
             for k in ["goes_on", "again"] { if let Some(v) = p.get(k) { say[k] = v.clone(); } }
             say
         }
         "interrupt" => json!({"thread": p["thread"], "target": target()}),
+        "switch" => {
+            let choice = |c: &Value| json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]});
+            json!({"thread": p["thread"], "target": target(), "from": choice(&p["from"]), "to": choice(&p["to"]), "ends_programs": p["ends_programs"] == true})
+        }
+        "fork" => {
+            let choice = |c: &Value| json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]});
+            json!({"thread": p["thread"], "target": target(), "text": p["text"], "from": choice(&p["from"]),
+                "to": p.get("to").filter(|to| !to.is_null()).map(choice), "never_asks": p["never_asks"] == true})
+        }
+        "take_back" => json!({"thread": p["thread"], "target": target(), "id": p["id"]}),
+        "keep" => json!({"thread": p["thread"], "id": p["id"], "pane": p["pane"],
+            "sides": p["sides"].as_array().into_iter().flatten().take(3).map(|s| json!({"pane": s["pane"], "pid": s["pid"]})).collect::<Vec<_>>()}),
         "start" => json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
             "agent": p["agent"], "model": p["model"], "effort": p["effort"], "text": p["text"]}),
         // each field of the question, missing ones too: one the child would pass over because it isn't there is a difference
@@ -352,6 +443,44 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         }
         _ => return None,
     })
+}
+
+/// What a window's child found may be done about its agent's model.
+#[derive(Deserialize)]
+struct Switches { pane: String, pid: u32, conv: String, model: String, effort: String, was: (String, String),
+    /// the one that waits, as the window was shown it
+    waits: Option<String> }
+
+impl Switches {
+    /// Carried out here, whatever becomes of the window. `id` is the key of the press.
+    fn goes(self, id: &str) -> Value {
+        use crate::switching::{self, At, Switch};
+        if crate::mux::pid(&self.pane) != Some(self.pid) { return refused("The agent is gone. Nothing was switched.", "gone"); }
+        // what runs already: one that waits is put away by that
+        if (&self.model, &self.effort) == (&self.was.0, &self.was.1) {
+            return match (switching::read(&self.pane), self.waits) {
+                (Err(e), _) => refused(&e, "failed"),
+                (Ok(_), Some(id)) => switching::take_back(&self.pane, &id).map_or_else(|e| refused(&e, switching::code(&e)), |()| json!({"result": {"at": "now", "id": id}})),
+                (Ok(Some(s)), None) if matches!(s.at, At::Waits | At::Going) => refused("Another switch was chosen since. Look again.", "changed"),
+                (Ok(_), None) => json!({"result": {"at": "now", "id": id}}),
+            };
+        }
+        let switch = Switch { id: id.into(), pid: self.pid, conv: self.conv, model: self.model, effort: self.effort, was: self.was, at: At::Waits, why: None, put_away: false, browser: true, agent: String::new() };
+        match switching::choose(&self.pane, switch) {
+            Ok(None) => json!({"result": {"at": "waits", "id": id}}),
+            Ok(Some(job)) => {
+                std::thread::spawn(move || job.run());
+                json!({"result": {"at": "now", "id": id}})
+            }
+            Err(why) => not_switched(why),
+        }
+    }
+}
+
+fn not_switched(why: crate::session::NotSwitched) -> Value {
+    let mut told = crate::serve::not_switched(why).reply(Value::Null);
+    if let Some(t) = told.as_object_mut() { t.remove("id"); }
+    told
 }
 
 /// All of a question but the agent's own cursor and ticks, which move while it is the same.
@@ -392,7 +521,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "asks" | "failed" | "cut" | "rule" | "limit" | "not_offered" | "never_asks" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
 }
 
 fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
@@ -465,6 +594,7 @@ impl Server {
         // what began before that has this; what comes after sees that it is too late
         let late = Instant::now() + acts;
         while matches!(self.acts.try_write(), Err(TryLockError::WouldBlock)) && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
+        crate::switching::finish(late);
         for stream in self.streams.lock().unwrap().values() { stream.close(); }
         let late = Instant::now() + Duration::from_secs(35);
         while self.windows.try_write().is_err() && Instant::now() < late { std::thread::sleep(Duration::from_millis(50)); }
@@ -525,13 +655,14 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer") { return self.act(ask, ""); }
+        let Some(call) = Call::of(&ask.method) else { return refused("Mallee in the browser can't do that yet.", "unsupported") };
+        if call.does() != Does::Acts { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
         // (what is kept with it is no part of what is done)
         let mut what = ask.params.clone();
-        if let Some(what) = what.as_object_mut() { for k in ["draft", "over", "seen", "done", "n"] { what.remove(k); } }
+        if let Some(what) = what.as_object_mut() { for k in ["draft", "over", "seen", "done", "n", "again"] { what.remove(k); } }
         self.once(key, format!("{} {what}", ask.method), || self.act(ask, key))
     }
 
@@ -547,8 +678,8 @@ impl Server {
         let Ok(mut answer) = answer.lock() else { return maybe() };
         if let Some(told) = &*answer { return told.clone(); }
         let told = act();
-        // a start is known by its key on disk too: asked again it goes on where it failed, and gives a thread that began
-        if told.get("result").is_some() || !(what.starts_with("start ") || nothing_was_sent(&told)) { *answer = Some(told.clone()); }
+        // a start and a fork are known by their key on disk too: asked again it goes on where it failed, and gives a thread that began
+        if told.get("result").is_some() || !(what.starts_with("start ") || what.starts_with("fork ") || nothing_was_sent(&told)) { *answer = Some(told.clone()); }
         told
     }
 
@@ -556,7 +687,7 @@ impl Server {
         let (method, p) = (ask.method.as_str(), &ask.params);
         let thread = p["thread"].as_str().unwrap_or("");
         // before it is kept anywhere: it stays the page's draft. (One that waits came through here as it was queued)
-        if matches!(method, "say" | "queue" | "start") && crate::slash::of_mallee(p["text"].as_str().unwrap_or("")) {
+        if matches!(method, "say" | "queue" | "start" | "fork") && crate::slash::of_mallee(p["text"].as_str().unwrap_or("")) {
             return refused("That is a command of the terminal app.", "command");
         }
         // an old tab's must not come over what the one that has the thread has written since
@@ -566,6 +697,18 @@ impl Server {
         }
         if let Some(told) = self.folders.asked(method, p) {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
+        }
+        if method == "usage" {
+            return match ask_usage(p) {
+                Ok(told) => json!({"result": told}),
+                Err(e) => json!({"error": e}),
+            };
+        }
+        if method == "usage_ask" {
+            // (it starts programs with the person's own sign-in: only for their press, in a window that is open here)
+            if !self.streams.lock().unwrap().contains_key(&ask.stream) { return lost(); }
+            mallee_threads::usage::ask_all_aside();
+            return json!({"result": true});
         }
         if method == "visible" {
             let stream = self.streams.lock().unwrap().get(&ask.stream).cloned();
@@ -638,17 +781,65 @@ impl Server {
                     Ok(Some(known)) => return known,
                     Ok(None) => {}
                 }
+                if !p["with"].is_null() && p["with"]["agent"] != p["from"]["agent"] {
+                    let told = self.hands_over(thread, p, key, text, &ask.stream, || stream.ask(method, params, None, false));
+                    let _ = self.words.heard(thread, key, &told, false);
+                    return told;
+                }
                 let rests = params["target"].is_null();
                 let told = stream.ask_for(method, params, None, true, rests.then(|| rest(Some(thread))).flatten());
                 // (not written down, nobody knows: never the other way round)
                 let _ = self.words.heard(thread, key, &told, rests);
                 told
             }
+            "switch" => {
+                let told = stream.ask(method, params, None, false);
+                let Ok(to) = serde_json::from_value::<Switches>(told["result"].clone()) else { return told };
+                to.goes(key)
+            }
+            "fork" => {
+                let began = match crate::threads::forked(&crate::threads::web_forks(), key) {
+                    Some(began) => began,
+                    None => {
+                        let told = stream.ask(method, params, None, false);
+                        let Ok(fork) = serde_json::from_value::<crate::threads::Fork>(told["result"].clone()) else { return told };
+                        // done here whatever becomes of the window, and answered once the new one has the words or keeps them for it
+                        crate::threads::fork_for(key, &fork, p["text"].as_str().unwrap_or(""))
+                    }
+                };
+                match began {
+                    Ok(thread) => json!({"result": {"thread": thread}}),
+                    Err(crate::serve::Refusal::Message(why)) => refused(&why, "failed"),
+                    Err(why) => json!({"error": why.reply(Value::Null)["error"], "code": "maybe"}),
+                }
+            }
             "answer" => {
                 if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
                 stream.ask(method, params, None, true)
             }
-            _ => stream.ask(method, params, None, method == "interrupt"),
+            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep")),
+        }
+    }
+
+    /// A message that another agent is to go on with. Done here whatever becomes of the window, and answered once it is typed.
+    fn hands_over(&self, thread: &str, p: &Value, key: &str, text: &str, stream: &str, look: impl FnOnce() -> Value) -> Value {
+        // ponytail: they were written for the old one, and would stay behind unseen. They could go along
+        if self.words.waits(&self.words.now(thread)) { return refused("Messages wait here. Send them or take them back first. Nothing was sent.", "busy"); }
+        let found = look();
+        let Ok(over) = serde_json::from_value::<crate::switching::Over>(found["result"]["over"].clone()) else {
+            return if found.get("error").is_some() { found } else { refused("Mallee did not answer. Nothing was sent.", "failed") };
+        };
+        match crate::switching::hand_over(key, &over, text) {
+            Err(why) => not_switched(why),
+            Ok(new) => {
+                // the new agent has the place, and wasn't told: all it was to be told stands in its thread, to be sent again
+                if let Some((words, why, sure)) = &new.unsaid {
+                    // (not written there, nobody may say that they went: they stand as unsure where they were sent from)
+                    if self.words.leaves(&new.thread, &json!({}), key, words, stream, &|_| Ok(())).is_err() { return maybe(); }
+                    if *sure { let _ = self.words.failed(&new.thread, key, why); }
+                }
+                json!({"result": {"through": p["seen"].as_u64().unwrap_or(0), "thread": new.thread}})
+            }
         }
     }
 
@@ -777,7 +968,9 @@ fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
     // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
     // on their way are said. In the terminal's group they could stay half typed
-    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions"]).process_group(0)
+    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions", "--web"]).process_group(0)
+        // (`mallee web` can be started over ssh itself: its child is this computer's browser's all the same)
+        .env_remove("SSH_CONNECTION").env_remove("SSH_ORIGINAL_COMMAND")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
     Ok((child, Arc::new(stream)))
@@ -1309,6 +1502,15 @@ mod tests {
     }
 
     #[test]
+    fn a_message_the_page_repeats_is_the_same_one_whatever_its_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let say = |text: &str, again: Value| server.ask(&Ask { stream: "gone".into(), method: "say".into(), params: json!({"thread": "claude:c1", "text": text, "again": again}), key: Some("press-one".into()) })["code"].clone();
+        // (no such stream: each comes to nothing, but only another message is refused for its key)
+        assert_eq!([say("Fix the cart", Value::Null), say("Fix the cart", json!(500)), say("Then the search", json!(500))], ["stream", "stream", "changed"]);
+    }
+
+    #[test]
     fn the_server_looks_at_the_tmux_it_was_opened_from() {
         let at = |named: Option<&str>, tmux: Option<&str>| this_tmux(named.map(Into::into), tmux.map(Into::into));
         assert_eq!(at(None, Some("/tmp/tmux-501/shop,7,0")).as_deref(), Some("/tmp/tmux-501/shop"));
@@ -1447,9 +1649,75 @@ mod tests {
         let target = json!({"pane": "%1", "pid": 7, "agent": "claude", "conv": "c1", "machine": "box"});
         assert_eq!(passed("say", &all).unwrap(), json!({"thread": "claude:c1", "target": target, "text": "Hello", "steer": false}));
         assert_eq!(passed("say", &json!({"goes_on": "t3"})).unwrap()["goes_on"], "t3");
+        let with = json!({"agent": "claude", "model": "opus", "effort": ""});
+        let yes = passed("say", &json!({"never_asks": true, "ends_programs": 1})).unwrap();
+        assert_eq!((&yes["never_asks"], yes.get("ends_programs")), (&json!(true), None));
+        assert_eq!(passed("say", &json!({"with": {"agent": "claude", "model": "opus", "effort": "", "argv": 1}})).unwrap()["with"], with);
         assert_eq!(passed("say", &json!({"again": 5})).unwrap()["again"], 5);
         assert_eq!(passed("interrupt", &all).unwrap(), json!({"thread": "claude:c1", "target": target}));
         assert_eq!(passed("open", &all).unwrap(), json!({"thread": "claude:c1"}));
+        let to = json!({"agent": "claude", "model": "opus", "effort": "high"});
+        assert_eq!(passed("switch", &json!({"to": {"agent": "claude", "model": "opus", "effort": "high", "argv": ["-x"]}, "mode": "auto"})).unwrap(),
+            json!({"thread": null, "target": null, "from": {"agent": null, "model": null, "effort": null}, "to": to, "ends_programs": false}));
+        assert_eq!(passed("take_back", &json!({"id": "s1", "at": 1})).unwrap(), json!({"thread": null, "target": null, "id": "s1"}));
+        assert_eq!(passed("fork", &json!({"text": "Go", "from": to, "mode": "auto", "folder": "/x", "never_asks": 1})).unwrap(),
+            json!({"thread": null, "target": null, "text": "Go", "from": to, "to": null, "never_asks": false}));
+        let sides = json!([{"pane": "%1", "pid": 7}, {"pane": "%2", "pid": 8}]);
+        assert_eq!(passed("keep", &json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": [{"pane": "%1", "pid": 7, "model": "opus"}, {"pane": "%2", "pid": 8}]})).unwrap(),
+            json!({"thread": "claude:c1", "id": "s1", "pane": "%1", "sides": sides}));
         for method in ["fix", "plan-start", "select", "new", "quit", "watch", "inbox-answer", "mode", ""] { assert!(passed(method, &all).is_none(), "{method}"); }
+    }
+
+    #[test]
+    fn every_call_that_acts_wants_a_key_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let ask = |name: &str| server.ask(&Ask { stream: "closed".into(), key: None, method: name.into(), params: json!({}) });
+        let calls = include_str!("../web/src/wire.ts").split_once("export interface Calls {").unwrap().1.split_once("\n}").unwrap().0;
+        let names = calls.lines().filter_map(|l| l.strip_prefix("  ")?.split_once(':')).map(|l| l.0.trim_matches('"')).filter(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b"_-".contains(&b)));
+        let acts: Vec<&str> = names.filter(|n| Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does() == Does::Acts).collect();
+        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "start", "usage_ask", "answer"]);
+        for name in acts { assert_eq!(ask(name)["error"], "Send a key of its own with each thing done.", "{name}"); }
+        assert_eq!(ask("nobody_thought_of_it")["code"], "unsupported");
+    }
+
+    #[test]
+    fn agents_are_asked_for_their_limits_only_by_a_press_in_an_open_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let ask = |key: Option<&str>| server.ask(&Ask { stream: "closed".into(), key: key.map(Into::into), method: "usage_ask".into(), params: json!({}) });
+        assert_eq!(ask(None)["error"], "Send a key of its own with each thing done.");
+        assert_eq!(ask(Some("one-press")), lost());
+        assert!(!mallee_threads::usage::asking(), "nobody was asked");
+    }
+
+    #[test]
+    fn usage_call_requires_key_and_returns_so_far_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = Arc::new(Server::new(
+            "secret-usage-key".into(),
+            format!("127.0.0.1:{}", addr.port()),
+            Words::new(dir.path().join("words"), "today".into()),
+        ));
+        let handle = server.clone();
+        let t = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() { let _ = handle.handle(stream); }
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        let body = r#"{"stream":"","method":"usage","params":{"days":7,"by":["agent"]}}"#;
+        let req = format!(
+            "POST /api/do HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            addr.port(), addr.port(), body.len()
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        t.join().unwrap();
+        assert!(reply.starts_with("HTTP/1.1 401 "), "{reply}");
+        assert!(parse_usage_by(Some(&json!(["agent", "thread"]))).is_ok());
+        assert!(parse_usage_by(Some(&json!(["bad"]))).is_err());
+        assert!(parse_usage_by(None).unwrap() == vec![mallee_threads::usage::By::Agent]);
     }
 }

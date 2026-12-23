@@ -1,10 +1,11 @@
 // A made-up mallee, for `npm run dev`, pictures and tests of the page: `?sample=<kind>`. It is in no built page.
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
-import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn } from "./wire.ts";
+import type { Calls, Changes, Method, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
+import { AGENTS } from "./switch/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -86,7 +87,7 @@ const agent = (name: string, installed: boolean, models: string[], efforts: stri
 const PLACES: Places = {
   machines: [{
     name: "macbook", state: "ok",
-    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
+    projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
     agents: [agent("claude", true, ["opus", "sonnet"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
@@ -265,6 +266,16 @@ class Host {
   private takes = 0;
   /** The line is lost, for what waits. */
   private cut = false;
+  /** `switching`: one waits (till; watering, for more than its turn), and one failed (paths). `cutOff`: two agents have a thread (paths), or one of them was told nothing yet (watering) */
+  private switches = new Map<string, NonNullable<OpenState["switch"]>>([
+    ["till", { id: "s1", to: { agent: "claude", model: "sonnet", effort: "high" }, at: "waits" }],
+    ["paths", { id: "s2", to: { agent: "claude", model: "haiku", effort: "high" }, at: "failed", error: "that model can't be used now" }],
+    ["watering", { id: "s5", to: { agent: "agy", model: "helium", effort: "high" }, at: "waits", error: "words stand in its own box" }],
+  ]);
+  private two: OpenState["cut"] = { id: "s3", sides: [
+    { pane: "%1", pid: 7, agent: "agy", model: "carbon", effort: "high", works: false, acted: Date.now() - 300_000 },
+    { pane: "%2", pid: 9, agent: "agy", model: "", effort: "", works: true },
+  ] };
   private writing = "";
   private planned = false;
   /** `changes`: its agent changed two more files */
@@ -279,6 +290,7 @@ class Host {
     this.kind = kind;
     this.hears = hears;
     this.rows = kind === "empty" ? [] : shop();
+    if (kind === "listed") this.rows.push(row("hinges", "Oil the hinges", { machine: "fedora", active: now() - 30 * min, live: true }));
     if (kind === "cards") {
       this.rows = CARDS.map((c, i) => row(c.thread, c.title, { state: "asks", asks: c.asks.text, live: true, active: now() - i * min }));
       this.asked = new Map(CARDS.map((c) => [c.thread, c.asks]));
@@ -349,6 +361,8 @@ class Host {
     this.up = true;
     this.hears.line({ event: "hello", stream: "s", host: "macbook", version: "0", os: "mac" });
     this.hears.status({ at: "up" });
+    // `listed`: the agents as models-list tells them, so the panel is there, over what this mallee does
+    if (this.kind === "listed") this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [] })) });
     this.home();
     if (this.kind !== "quiet" && this.rows.length > 0) this.tick(1);
   }
@@ -394,6 +408,12 @@ class Host {
       ...((r.thread === "till" || r.thread === "window") && { review: true }),
       ...(r.thread === "till" && { files: [{ path: "src/till.ts", added: 38, removed: 9 }, { path: "src/till.test.ts", added: 58, removed: 3 }, ...(this.more ? [{ path: "src/basket.ts", added: 40, removed: 0 }, { path: "src/crate.ts", added: 24, removed: 0 }] : [])] }),
       ...(this.kind === "cards" && { target: { pane: "%1", pid: 7, agent: "claude", conv: r.thread, machine: "macbook" } }),
+      ...((this.kind === "switching" || this.kind === "listed") && { target: { pane: "%1", pid: 1, agent: r.agent, conv: r.thread }, ...(this.kind !== "listed" && this.switches.has(r.thread) && { switch: this.switches.get(r.thread)! }) }),
+      ...(this.kind === "cutOff" && r.thread === "paths" && { target: { pane: "%1", pid: 7, agent: "agy", conv: r.thread }, ...(this.two && { cut: this.two }) }),
+      ...(this.kind === "cutOff" && r.thread === "watering" && { target: { pane: "%3", pid: 11, agent: "agy", conv: r.thread }, cut: { id: "s4", sides: [
+        { pane: "%3", pid: 11, agent: "agy", model: "carbon", effort: "high", works: false },
+        { pane: "%4", pid: 12, agent: "grok", model: "grok-4.7", effort: "high", works: false, untold: true as const },
+      ] } }),
       ...(asked && { asks: asked }),
       ...(card?.where !== undefined && card.asks.request !== undefined && { answered: { request: card.asks.request, where: card.where } }),
       ...(this.kind !== "cards" && r.state === "asks" && {
@@ -527,12 +547,49 @@ class Host {
       case "say": {
         if ("text" in ask.params) kept.say(ask.params, key);
         if (this.kind === "unsure") return undefined;
+        if ("text" in ask.params && ask.params.with) {
+          console.log("with", JSON.stringify([ask.params.with, ask.params.never_asks]));
+          const thread = `new${this.rows.length}`;
+          this.rows = [row(thread, "Taken over", { agent: ask.params.with.agent, model: ask.params.with.model, effort: ask.params.with.effort, active: now(), live: true }), ...this.rows];
+          this.home();
+          this.take(thread, ask.params.text);
+          return { through: 0, thread };
+        }
         if ("text" in ask.params) return this.take(id, ask.params.text);
         const [first, ...queue] = kept.queue;
         kept.queue = queue;
         return this.take(id, first?.text ?? "");
       }
+      case "switch": {
+        const { to } = ask.params;
+        // (a rule written since the list came)
+        if (to.model === "haiku") return { error: "Your rule for claude:haiku says: never.", code: "rule" };
+        this.rows = this.rows.map((r) => (r.thread === id ? { ...r, model: to.model, effort: to.effort } : r));
+        this.after(100, () => this.state());
+        return { at: "now", id: key };
+      }
+      case "fork": {
+        const thread = `new${this.rows.length}`;
+        this.rows = [row(thread, "A helper", { parent: id, agent: ask.params.from.agent, active: now(), live: true }), ...this.rows];
+        this.home();
+        this.take(thread, ask.params.text);
+        return { thread };
+      }
+      case "take_back":
+        this.switches.delete(id);
+        this.state();
+        return true;
+      case "keep":
+        this.two = undefined;
+        this.state();
+        return true;
       case "interrupt":
+        if (this.kind === "cutOff" && this.two) {
+          const rests = <S extends { pane: string; works: boolean }>(s: S): S => (s.pane === ask.params.target.pane ? { ...s, works: false } : s);
+          this.two = { ...this.two, sides: [rests(this.two.sides[0]), rests(this.two.sides[1])] };
+          this.state();
+          return true;
+        }
         this.stopped = true;
         this.rows = this.rows.map((r) => (r.thread === id ? { ...r, state: "idle", doing: "" } : r));
         this.after(500, () => {
@@ -568,6 +625,11 @@ class Host {
       return { result: { version: card.version, agent: "claude", started: false, title: "", markdown: card.plan, steps: [] } } as Told<M>;
     }
     if (method === "answer" && this.kind === "cards" && thread !== undefined) return (await this.answered(thread, params)) as Told<M>;
+    if (this.kind === "cutOff" && method === "keep") {
+      console.log("keep", JSON.stringify(params));
+      // (the first press finds words in the other one's box)
+      if (!this.planned) return (this.planned = true), { error: "Words stand in the other agent’s own box. It stays open: send or clear them there first.", code: "draft" };
+    }
     if (method === "home") this.open = undefined;
     if (method === "open" && thread !== undefined) {
       if (this.kind === "gone" || !this.rows.some((r) => r.thread === thread)) return { error: "The saved agent is no longer available in that pane.", code: "gone" };
@@ -604,6 +666,10 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "usage") {
+      const p = params as Calls["usage"]["params"];
+      return { result: sampleUsage(this.kind, p.days, p.by) } as Told<M>;
+    }
     if (this.cut && method === "kept") return { error: "Not connected. Nothing was sent.", code: "stream" };
     const back = this.kind === "takesBack" && method === "draft" && "unqueue" in params ? params.unqueue?.[0] : undefined;
     const kept = back === undefined || thread === undefined ? undefined : this.kept.get(thread);
@@ -618,6 +684,7 @@ class Host {
     }
     await new Promise((done) => setTimeout(done, method === "start" ? 1200 : method === "places" && this.kind === "folders" ? 1200 : 40));
     const result = this.does({ method, params } as Parameters<Host["does"]>[0], key);
+    if (method === "switch" && typeof result === "object" && result !== null && "error" in result) return result as Told<M>;
     return (result === undefined ? { error: "The connection was lost on the way.", code: "maybe" } : { result }) as Told<M>;
   }
 
@@ -673,4 +740,113 @@ class Host {
     for (const t of turns) this.hears.line({ event: "turn", turn: t });
     this.state();
   }
+}
+
+/** Made-up usage numbers matching usage2_web.py / usage-words2.md (project "shop" only). */
+function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[]): UsageAnswer {
+  const counting = kind === "usageCounting";
+  const near = kind === "usageNear";
+  const reached = kind === "usageReached";
+  const asked = kind === "usageAsked";
+  const asOf = new Date(Date.now() - 60_000).toISOString();
+  const later = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString();
+  const agents: UsageAgent[] = [
+    {
+      name: "claude",
+      limits: [
+        { name: "5 hours", used_percent: 34, resets_at: later(2), reached: false, from: "claude", as_of: asOf },
+        { name: "week", used_percent: 58, resets_at: later(48), reached: false, from: "claude", as_of: asOf },
+        { name: "week", used_percent: 12, resets_at: later(120), reached: false, account: "work", from: "claude", as_of: asOf },
+      ],
+    },
+    {
+      name: "codex",
+      plans: [{ name: "plus" }],
+      limits: [
+        {
+          name: "week",
+          used_percent: near ? 92 : reached ? 100 : 41,
+          resets_at: later(18),
+          reached,
+          from: "codex",
+          as_of: asOf,
+        },
+      ],
+    },
+    asked
+      ? { name: "agy", limits: [{ name: "week", used_percent: 23, resets_at: later(72), reached: false, from: "agy's own answer", as_of: asOf }] }
+      : { name: "agy", limits: [], limits_why: "not asked yet" },
+    { name: "grok", limits: [], limits_why: "not asked yet" },
+    asked
+      ? {
+          name: "opencode",
+          limits: [
+            { name: "5 hours", used_percent: 42, resets_at: later(2), reached: false, models: ["opencode-go/"], from: "opencode's own answer", as_of: asOf },
+            { name: "week", used_percent: 18, resets_at: later(96), reached: false, models: ["opencode-go/"], from: "opencode's own answer", as_of: asOf },
+          ],
+        }
+      : { name: "opencode", limits: [], limits_why: "not asked yet" },
+    { name: "pi", limits: [], limits_why: "doesn't say" },
+  ];
+  const scale = days === 1 ? 1 / 30 : days === 7 ? 1 / 3.6 : 1;
+  const s = (n: number) => Math.round(n * scale);
+  const usd = (n: number) => Math.round(n * scale * 100) / 100;
+  const byAgent: UsageUsed[] = [
+    { agent: "claude", input: s(5_900_000), cache_read: s(68_000_000), output: s(1_400_000), replies: s(180), at_api_rates: usd(150.48) },
+    { agent: "codex", input: s(3_300_000), cache_read: s(26_300_000), output: s(760_000), replies: s(95), at_api_rates: usd(51.12) },
+    { agent: "agy", input: s(864_000), cache_read: s(6_800_000), output: s(209_000), replies: s(40), at_api_rates: usd(6.84) },
+    { agent: "pi", input: s(324_000), cache_read: s(2_200_000), output: s(72_000), replies: s(18), at_api_rates: usd(5.4) },
+    { agent: "grok", input: s(216_000), cache_read: s(1_400_000), output: s(54_000), replies: s(12), at_api_rates: usd(3.6) },
+    { agent: "opencode", input: s(346_000), cache_read: s(1_800_000), output: s(112_000), replies: s(20) },
+  ];
+  const claudeThreads: UsageUsed[] = [
+    { agent: "claude", thread: "t1", title: "Checkout in one step", project: "shop", subs: 3, input: s(4_000_000), cache_read: s(44_600_000), output: s(868_000), replies: s(110), at_api_rates: usd(100.2) },
+    { agent: "claude", thread: "t2", title: "Empty search returns nothing", project: "shop", input: s(1_400_000), cache_read: s(16_600_000), output: s(353_000), replies: s(50), at_api_rates: usd(35.28) },
+    { agent: "claude", thread: "t3", title: "Print receipt labels", project: "shop", input: s(540_000), cache_read: s(6_800_000), output: s(169_000), replies: s(20), at_api_rates: usd(15.0) },
+  ];
+  let used: UsageUsed[] = byAgent;
+  if (by.includes("agent") && by.includes("thread")) {
+    used = claudeThreads;
+  } else if (by[0] === "project") {
+    used = [{ project: "shop", input: s(10_950_000), cache_read: s(106_500_000), output: s(2_607_000), replies: s(365), at_api_rates: usd(217.44) }];
+  } else if (by[0] === "model") {
+    used = [
+      { model: "Opus 5.6", input: s(5_900_000), cache_read: s(68_000_000), output: s(1_400_000), replies: s(180), at_api_rates: usd(150.48) },
+      { model: "GPT-6.2-Sol", input: s(3_300_000), cache_read: s(26_300_000), output: s(760_000), replies: s(95), at_api_rates: usd(51.12) },
+      { model: "Gemini 4 Neon", input: s(864_000), cache_read: s(6_800_000), output: s(209_000), replies: s(40), at_api_rates: usd(6.84) },
+      { model: "pi-default", input: s(324_000), cache_read: s(2_200_000), output: s(72_000), replies: s(18), at_api_rates: usd(5.4) },
+      { model: "grok-4.7", input: s(216_000), cache_read: s(1_400_000), output: s(54_000), replies: s(12), at_api_rates: usd(3.6) },
+      { model: "GLM 6", input: s(346_000), cache_read: s(1_800_000), output: s(112_000), replies: s(20) },
+    ];
+  } else if (by[0] === "day") {
+    const today = new Date();
+    const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const d1 = new Date(today.getTime() - 86_400_000);
+    const d2 = new Date(today.getTime() - 2 * 86_400_000);
+    used = [
+      { day: fmt(today), input: 390_000, cache_read: 3_800_000, output: 94_000, replies: 16, at_api_rates: 7.6 },
+      { day: fmt(d1), input: 620_000, cache_read: 6_000_000, output: 148_000, replies: 24, at_api_rates: 12.1 },
+      { day: fmt(d2), input: 540_000, cache_read: 5_200_000, output: 130_000, replies: 20, at_api_rates: 10.7 },
+    ];
+  } else if (by[0] === "thread") {
+    used = claudeThreads;
+  }
+  const counted = counting ? 12 : undefined;
+  return {
+    as_of: asOf,
+    days,
+    by: [...by],
+    ...(counted !== undefined && counted < days ? { counted } : {}),
+    agents,
+    at_api_rates: usd(217.44),
+    no_price_for: ["GLM 6"],
+    without: "Without GLM 6: no price known.",
+    prices_of: "2026-12-23",
+    own_cost: [
+      { from: "opencode", usd: usd(6.62), replies: s(20) },
+      { from: "pi", usd: usd(2.1), replies: s(18) },
+    ],
+    used,
+    not_counted: [{ machine: "box", why: "its mallee is older" }],
+  };
 }

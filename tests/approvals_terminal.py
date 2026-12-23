@@ -59,6 +59,44 @@ while True:
 '''
 
 
+# claude with its modes: Shift+Tab goes to the next one, and on its question about an edit says yes to all edits. It asks once "now"
+# is there, or in place of the next mode after the Shift+Tab that finds "between" there. No hook says so: its screen alone does.
+MODES = r'''#!/usr/bin/env python3
+import os, select, tty
+from pathlib import Path
+box = Path.home() / "asks/thread"
+print("? for shortcuts\n❯ ", flush=True)
+input()
+tty.setraw(0)
+modes = ["⏸ manual mode on", "⏵⏵ accept edits on", "⏸ plan mode on", "⏵⏵ auto mode on"]
+at, asks, rule = 0, False, "─" * 80
+def draw():
+    text = (f"{rule}\n Edit file\n\n   till.ts\n\n Do you want to make this edit to till.ts?\n ❯ 1. Yes\n"
+            "   2. Yes, allow all edits during this session (shift+tab)\n   3. No\n\n Esc to cancel" if asks
+            else f"⏺ Done.\n{rule}\n❯ \n{rule}\n  {modes[at]} (shift+tab to cycle)")
+    os.write(1, ("\033[2J\033[H" + text.replace("\n", "\r\n")).encode())
+draw()
+while True:
+    if (box / "now").exists():
+        asks = True
+        draw()
+        (box / "now").rename(box / "drawn")
+    if not select.select([0], [], [], .02)[0]: continue
+    key = os.read(0, 64)
+    if not key: break
+    with (box / "keys").open("ab") as f: f.write(key)
+    if asks:
+        if b"\033[Z" in key or key == b"2": (box / "allowed").touch()
+        asks = False
+    elif key == b"\033[Z":
+        at = (at + 1) % len(modes)
+        if (box / "between").exists():
+            (box / "between").unlink()
+            asks = True
+    draw()
+'''
+
+
 def approval(command: str, esc: str = "cancel") -> str:
     lines = "\n   ".join(command.splitlines())
     return (f"{'─' * 80}\n Bash command\n\n   {lines}\n\n"
@@ -305,6 +343,59 @@ def codex_refused(root: Path) -> None:
     print("PASS  a codex approval sends nothing on a digit, and Escape alone for its no; a plain question takes 2")
 
 
+def modes(when: str, root: Path) -> None:
+    """The mode is changed as claude asks about an edit, `when` says at what moment: no Shift+Tab goes into its question, which would allow all edits."""
+    home, repo, _, program = prepare(root, "claude")
+    program.write_text(MODES)
+    program.chmod(0o700)
+    agent, tab = Agent(home, "thread"), b"\033[Z"
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("/agent claude", "Enter", "ask me", "Enter")
+    t.expect("manual")
+
+    def menu(mode: str) -> None:
+        t.keys("BTab")
+        t.expect("reads and plans, changes nothing")
+        t.keys(*["Up"] * 4, *["Down"] * ["auto", "manual", "accept edits", "plan"].index(mode))
+        time.sleep(.5)
+
+    def nothing_allowed(sent: bytes) -> None:
+        time.sleep(5)  # longer than mallee waits for a mode to change
+        assert agent.got() == sent and not (agent.box / "allowed").exists(), f"{when}: {agent.got()!r}, not {sent!r}\n{t.tmux('capture-pane', '-pt', t.target)}"
+
+    def asks_now() -> None:
+        (agent.box / "drawn").unlink(missing_ok=True)
+        (agent.box / "now").touch()
+        until("claude never asked", (agent.box / "drawn").exists)
+
+    menu("plan")
+    t.keys("Enter")
+    sent = tab * 2
+    agent.gets(sent)
+    t.expect("claude in plan")
+    print("PASS  the mode is changed while claude asks nothing")
+    if when == "just before the first key":
+        menu("manual")
+        asks_now()
+        t.keys("Enter")
+    elif when == "between two keys":
+        (agent.box / "between").touch()
+        menu("manual")
+        t.keys("Enter")
+        sent += tab
+        until("the first Shift+Tab never came", lambda: agent.got().startswith(sent))
+    else:
+        # with words in the message box it keeps the keys, and Shift+Tab opens the modes
+        t.keys("-l", "And the fence")
+        asks_now()
+        t.expect("make this edit to till.ts")
+        menu("manual")
+        t.keys("Enter")
+    nothing_allowed(sent)
+    print(f"PASS  no Shift+Tab goes into a question that came {when}")
+
+
 def open_inbox(root: Path, settings: str = "") -> tuple[Terminal, Agent, Agent]:
     """Two agents that ask, the Inbox open: the one whose question is drawn, and the other."""
     home, repo, config, _ = prepare(root, "claude")
@@ -480,5 +571,5 @@ def confirm(root: Path) -> None:
 if __name__ == "__main__":
     # stopped from outside, it still ends its servers
     for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
-    if not run_all(partial(isolated, scene) for scene in (card, codex_refused, inbox, confirm)):
+    if not run_all(partial(isolated, scene) for scene in (card, codex_refused, *(partial(modes, when) for when in ("just before the first key", "between two keys", "before the modes were opened")), inbox, confirm)):
         sys.exit(1)

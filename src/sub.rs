@@ -6,6 +6,7 @@
 
 pub(crate) mod names;
 
+use crate::session::NotSwitched;
 use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -18,6 +19,7 @@ const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--mod
     Specify models as claude:opus,codex:gpt-6-luna.
     --worktree creates a separate branch and checkout. --on runs it on a
     machine Mallee reaches, reusing and keeping a checkout already there.
+    Which model: mallee agents.
 
 Names are exact across folders on this server. Use 1–16 lowercase letters,
 digits and single internal hyphens, starting with a letter. IDs and koala
@@ -168,7 +170,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let p = sub(rest.first().ok_or(HELP)?)?;
             // its worktree put away from its own repository, wherever it was started
             let root = if mux::panes(&root).iter().any(|q| q.id == p.id) { root } else { folder_of(&p) };
-            println!("{}", end(&root, &p));
+            println!("{}", end(&root, &p)?);
             Ok(())
         }
         _ => Err(HELP.into()),
@@ -177,17 +179,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// `mallee stop`: every agent mallee runs in this worktree ended, subs first (their worktrees as
 /// mallee sub stop leaves them), then the agents they were started by. mallee's own session is
-/// left: only its agents' panes close, not the windows of yours beside them.
+/// left: only its agents' panes close, not the windows of yours beside them. One in a shell of yours ends alone.
 pub fn stop_all() -> Result<(), String> {
     let root = root()?;
     let (subs, mains): (Vec<_>, Vec<_>) = mux::panes(&root).into_iter().partition(|p| !p.parent.is_empty());
+    let mut stay = vec![];
     for p in &subs {
-        println!("{}", end(&root, p));
+        match end(&root, p) { Ok(said) => println!("{said}"), Err(e) => stay.push((p.parent.as_str(), e)) }
     }
     for p in &mains {
-        mux::close(&p.id);
-        println!("{} stopped", p.agent);
+        // (its helper runs on, and would have nobody)
+        if stay.iter().any(|(lead, _)| *lead == p.id) { stay.push(("", format!("{} not stopped: a helper of its still runs", p.agent))); continue; }
+        match end_agent(p) { Ok(()) => println!("{} stopped", p.agent), Err(e) => stay.push(("", format!("{} not stopped: {e}", p.agent))) }
     }
+    if !stay.is_empty() { return Err(stay.into_iter().map(|(_, e)| e).collect::<Vec<_>>().join("\n")); }
     if subs.is_empty() && mains.is_empty() {
         println!("no agent of mallee's runs here");
     }
@@ -258,19 +263,42 @@ fn remember_board(pane: &str, root: &str) {
 /// Whether an agent may be closed for another in its place: nothing said to it or written there is lost with it. Not at
 /// work, asking, in another conversation than `conv`, with its own screen open, or with words in its own box, also where
 /// that can't be read.
-pub(crate) fn closable(p: &mux::Pane, conv: Option<&str>) -> Result<(), String> {
+pub(crate) fn closable(p: &mux::Pane, conv: Option<&str>) -> Result<(), NotSwitched> {
     if p.alive == Some(false) { return Ok(()); }
-    if p.terminal.is_some() { return Err(format!("Not switched: {} was started in your own terminal, which would close with it.", p.agent)); }
+    if p.own_shell() { return Err(NotSwitched::Unsupported(format!("Not switched: {} was started in your own terminal, which would close with it. End it there, or start a new thread.", p.agent))); }
     let screen = mux::capture(&p.id);
     // (at its limit it asks what to do about that: no turn is lost, and that is when it is left for another)
     let limit = limit_menu(p, &screen);
-    if limit { crate::acts::no_news(p, false) } else { crate::acts::at_rest(p) }.map_err(|e| format!("Not switched: {e}"))?;
+    still(p, conv, &screen, limit)
+}
+
+/// Whether a command that switches its model may be typed into it now: as `closable`, but it stays, in a person's own
+/// terminal too, and no menu may be up.
+pub(crate) fn takes_switch(pane: &str, conv: Option<&str>) -> Result<(), NotSwitched> {
+    let panes = mux::try_all_panes().map_err(NotSwitched::Failed)?;
+    let p = panes.iter().find(|p| p.id == pane && p.alive != Some(false)).ok_or_else(|| NotSwitched::Gone("Not switched: the agent is gone.".into()))?;
+    if !p.stream.is_empty() { return Err(NotSwitched::Unsupported(format!("Not switched: this {} has no screen to type into.", p.agent))); }
+    match still(p, conv, &mux::capture(pane), false) {
+        // (what was sent this moment may stand in its box still, as an effort's model does: no longer than that counts)
+        Err(NotSwitched::Draft(_)) if crate::acts::just_sent(pane) => {
+            std::thread::sleep(Duration::from_millis(50));
+            takes_switch(pane, conv)
+        }
+        said => said,
+    }
+}
+
+/// Nothing goes on there, and nothing is written in its box.
+fn still(p: &mux::Pane, conv: Option<&str>, screen: &str, limit: bool) -> Result<(), NotSwitched> {
+    if !limit && state(p) == State::Waiting { return Err(NotSwitched::Asks(format!("Not switched: {} asks something. Answer that first.", p.agent))); }
+    if limit { crate::acts::no_news(p, false) } else { crate::acts::at_rest(p) }.map_err(|e| NotSwitched::Busy(format!("Not switched: {e}")))?;
     let has = crate::koala::Target::of(p).conv;
-    if conv.is_some_and(|c| !has.is_empty() && has != c) { return Err("Not switched: the agent is in another conversation now.".into()); }
-    let in_tmux = mux::under() == mallee_mux::Mux::Tmux;
-    if in_tmux { tmux::check_unattached(&p.id).map_err(|e| format!("Not switched: {e}"))?; }
+    if conv.is_some_and(|c| !c.is_empty() && !has.is_empty() && has != c) { return Err(NotSwitched::Gone("Not switched: the agent is in another conversation now.".into())); }
+    if mux::under() == mallee_mux::Mux::Tmux { tmux::check_unattached(&p.id).map_err(|e| NotSwitched::OwnScreen(format!("Not switched: {e}")))?; }
     if !p.stream.is_empty() || limit { return Ok(()); }
-    tmux::check_phone_input(&p.id, &p.agent, &screen).map_err(|_| format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent))
+    // (surely empty, as before anything is typed there; and where a hint has no colour it can be a draft, which would be lost)
+    let look = if mux::under() == mallee_mux::Mux::Tmux { tmux::box_screen(&p.id, &p.agent) } else { Ok(screen.to_string()) };
+    look.and_then(|s| tmux::check_box(&p.agent, &s, true)).map_err(|_| NotSwitched::Draft(format!("Not switched: words may stand in {}'s own box. Finish or clear them there first.", p.agent)))
 }
 
 /// claude at its limit asks what to do: its own menu as the question on its screen, right under the words of the limit.
@@ -290,23 +318,53 @@ pub(crate) fn asks_of_limit(agent: &str, a: &crate::types::Asks) -> bool {
 }
 
 /// `closable` before anything is started, by the panes as they are now. One that is gone has nothing to lose.
-pub(crate) fn closable_now(pane: &str, conv: Option<&str>) -> Result<(), String> {
-    mux::try_all_panes()?.iter().find(|p| p.id == pane).map_or(Ok(()), |p| closable(p, conv))
+pub(crate) fn closable_now(pane: &str, conv: Option<&str>) -> Result<(), NotSwitched> {
+    mux::try_all_panes().map_err(NotSwitched::Failed)?.iter().find(|p| p.id == pane).map_or(Ok(()), |p| closable(p, conv))
+}
+
+/// The old one goes on after all: it has its lead, those it started, and the tasks that went to the new one.
+pub(crate) fn not_replaced(old: &str, new: &str) -> Result<(), String> {
+    both_listed(old, new);
+    let _claim = names::lock()?;
+    let panes = mux::listed(None, Some(new))?;
+    let one = |pane: &str| panes.iter().find(|p| p.id == pane);
+    if let (Some(from), Some(to)) = (one(new), one(old)) {
+        let files: Vec<_> = serde_json::from_str::<Vec<String>>(&tag(old, "boards")).unwrap_or_else(|_| vec![mux::cwd(old)]).iter().map(|r| crate::board::file(r)).collect();
+        // (under the old one's own name)
+        crate::board::handoff(&files, &mux::Pane { name: to.name.clone(), ..from.clone() }, to)?;
+    } else if mux::alive(new) {
+        return Err("The two agents can't be looked at now. Nothing was closed.".into());
+    }
+    for pane in &panes {
+        if !new.is_empty() && pane.parent == new { mux::tag(&pane.id, "parent", old); }
+        if !new.is_empty() && pane.from == id_of(new) { mux::tag(&pane.id, "from", &id_of(old)); }
+    }
+    mux::untag(old, "replaced_by");
+    Ok(())
+}
+
+/// Neither of the two is hidden as one that is about to go, or to come.
+pub(crate) fn both_listed(old: &str, new: &str) {
+    if tag(old, "parent") == mux::SWITCHING { mux::tag(old, "parent", &tag(old, "parent_was")); }
+    if !new.is_empty() && tag(new, "parent") == mux::SWITCHING { mux::tag(new, "parent", &tag(old, "parent")); }
 }
 
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
 /// `conv`: what `new` was started again on. The old one is looked at once more, for it was there to be spoken to while the
-/// new one came up.
-pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>) -> Result<(), String> {
+/// new one came up. A Stop pressed there from `since` on holds for the new one: handed over, that goes on with a person's
+/// message, which an older Stop doesn't hold.
+pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Option<&str>, since: u128) -> Result<(), String> {
     // (nothing is typed there from here on)
     let _input = mux::input(old)?;
+    crate::switching::not_cut(old)?;
     let assigned = tag(old, "boards");
     let roots: Vec<String> = serde_json::from_str(&assigned).unwrap_or_else(|_| vec![root.into()]);
     let boards: Vec<_> = roots.iter().map(|r| crate::board::file(r)).collect();
     let _claim = names::lock()?;
     let panes = mux::listed(None, Some(new))?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
-    closable(p, conv)?;
+    closable(p, conv).map_err(|e| e.to_string())?;
+    crate::switching::passes_on(old, new)?;
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
         for key in ["from", "from_name", "forked", "base", "boards"] {
@@ -319,6 +377,8 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
         }
         mux::tag(new, "since", &now().to_string());
         mux::tag(new, "sent", &now().to_string());
+        // (for `both_listed`)
+        mux::tag(old, "parent_was", &p.parent);
         // Only one pane should answer to the name, even while the two overlap.
         mux::tag(old, "parent", mux::SWITCHING);
         if tag(old, "parent") != mux::SWITCHING { return Err(format!("could not detach {}", p.name)); }
@@ -333,9 +393,16 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
         if pane.parent == old { mux::tag(&pane.id, "parent", new); }
         if pane.from == from { mux::tag(&pane.id, "from", &id_of(new)); }
     }
-    // (handed over, it goes on with a person's message)
-    if conv.is_some() { crate::acts::carry_hold(old, new); }
-    mux::close(old);
+    // (handed over: it has a conversation of its own, and whoever has the old one in hand goes along by this)
+    if conv.is_none() && tag(new, "handed").is_empty() { mux::tag(new, "handed", "1"); }
+    // Before the look at the Stop mark: one pressed after that look finds the new one by these (`acts::hold`)
+    mux::tag(new, "replaced", &format!("{old} {} {}", p.pid, crate::koala::Target::of(p).conv));
+    mux::tag(old, "replaced_by", new);
+    crate::acts::carry_hold(old, new, since);
+    // (before the old one goes, or for a moment nobody has the conversation, and another agent could be started on it)
+    if let Some(conv) = conv { mux::tag(new, "conv", conv); }
+    // (its place is taken by now: not closed after all, it is no reason to close the new one)
+    if let Err(e) = end_agent(p) { crate::session::log(format!("replaced, and still there: {e}")); }
     Ok(())
 }
 
@@ -486,7 +553,7 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
             let since = std::time::Instant::now();
             loop {
                 std::thread::sleep(Duration::from_millis(300));
-                if !crate::detail_of(&p.agent, &mux::capture(&p.id)).working { return Ok(()); }
+                if !crate::acts::draws_work(p) { return Ok(()); }
                 if since.elapsed() >= crate::session::STOP_TIMEOUT { return Err(format!("{} was told to stop and works on: check its screen or try again", p.name)); }
             }
         }
@@ -590,6 +657,43 @@ pub fn under<'a>(panes: &'a [mux::Pane], agent: &str) -> Vec<&'a mux::Pane> {
     found
 }
 
+const OWN_SHELL: &str = "It runs in your own shell. End it there.";
+
+/// What ends with an agent in a shell of the person's; none, it has ended by itself. Refused where that isn't sure.
+fn its(p: &mux::Pane) -> Result<Vec<crate::terminal_link::Process>, String> {
+    // (processes are looked at on this computer: the same number is something else here)
+    if mux::under() != mallee_mux::Mux::Tmux || !mallee_mux::at::At::now().is_here() || !p.machine.is_empty() { return Err(OWN_SHELL.into()); }
+    if p.pid == 0 || mux::pid(&p.id) != Some(p.pid) { return Err(OWN_SHELL.into()); }
+    let adopted = mux::try_tagged(&p.id, "adopted")?;
+    let taken = p.terminal.as_ref().map(|sh| sh.group).filter(|g| *g != 0).or_else(|| adopted.strip_prefix("group:")?.parse().ok());
+    crate::terminal_link::its_now(p.pid, &p.agent, taken).ok_or_else(|| OWN_SHELL.into())
+}
+
+/// Whether `end_agent` would know what to end. Nothing is touched.
+pub fn may_end(p: &mux::Pane) -> Result<(), String> {
+    if !p.own_shell() || !mux::there(&p.id) { Ok(()) } else { its(p).map(|_| ()) }
+}
+
+/// The one way an agent ends, whoever asks. A pane that mallee opened is closed, by the mark it got then. Any other is the
+/// person's: the agent ends alone, with what it started, and the shell stays, no thread's any more. Where that can't be done
+/// it says so, and nothing is closed.
+// ponytail: up to 3 s on the caller's time, the screen's too, for one that doesn't end at once
+pub fn end_agent(p: &mux::Pane) -> Result<(), String> {
+    if mux::try_tagged(&p.id, "started")? == "1" { mux::close(&p.id); return Ok(()); }
+    if !mux::there(&p.id) { return Ok(()); }
+    if p.alive == Some(false) { mux::left(&p.id); return Ok(()); }
+    // (nothing is typed there while it ends, and then never again: `mux::left`)
+    let _input = mux::input(&p.id)?;
+    let its = its(p)?;
+    if !its.is_empty() {
+        crate::acts::hold(&p.id);
+        if !crate::terminal_link::end(&its) { return Err(format!("{} still runs: it didn't end when asked to. End it in your own shell. What waits for it stays held until you write to it.", p.agent)); }
+        crate::terminal_link::leaves_screen(&p.id);
+    }
+    mux::left(&p.id);
+    Ok(())
+}
+
 /// What came of asking to stop an agent with the subs the person was shown.
 pub enum Stopped {
     /// it ended, and those subs with it
@@ -605,8 +709,9 @@ pub fn stop_agent(p: &mux::Pane, known: &[mux::Pane]) -> Result<Stopped, String>
     let live = p.current(&panes)?;
     let subs = under(&panes, &live.id);
     if !same_panes(&subs, known) { return Ok(Stopped::Changed(subs.into_iter().cloned().collect())); }
-    for s in subs.iter().rev() { mux::close(&s.id); }
-    mux::close(&live.id);
+    may_end(live)?;
+    for s in subs.iter().rev() { end_agent(s).map_err(|e| format!("{}: {e}", if s.name.is_empty() { &s.agent } else { &s.name }))?; }
+    end_agent(live)?;
     // each asks its machine, which can take seconds: not on the caller's time
     let ended: Vec<_> = subs.iter().copied().chain([live]).cloned().collect();
     std::thread::spawn(move || ended.iter().for_each(forget));
@@ -620,6 +725,7 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 
 /// Says words to a sub as its next turn, and when.
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> {
+    crate::models::check_slash_model(&p.agent, words)?;
     p.current(&mux::all_panes())?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
@@ -684,7 +790,6 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
 }
 
 /// Enter can leave words in the box they were typed in: after a \ it is a line break, after an @name it picks a file.
-// ponytail: codex's box is seen only where it draws rules around it; where it doesn't, Enter counts as taken
 fn left_its_box(p: &mux::Pane, words: &str) -> Result<(), String> {
     let stands = || match p.agent.as_str() {
         "claude" | "codex" => tmux::check_draft(&p.id, &p.agent).is_err(),
@@ -771,7 +876,7 @@ export default (pi) => {{ for (const event of ["session_start", "session_switch"
 }
 
 /// An id for a session of claude's, and what another agent's is noted by: a random uuid.
-fn session_id() -> Result<String, String> {
+pub(crate) fn session_id() -> Result<String, String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|e| e.to_string())?;
     (b[6], b[8]) = (b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80);
@@ -842,6 +947,48 @@ if [ "$(born "$p")" = "$at" ]; then kill "$p"; n=0; while runs && [ $n -lt 50 ];
 if runs; then echo "mallee-own running"; else look; echo "mallee-own ${{s:-none}}"; fi"#, process(p))
 }
 
+/// Says that machine's time and the last line of this session that names a model: a reply's, or codex's word of its next
+/// turn. A helper of the agent's own (in the same file, or in one of its own) and what claude writes itself are none.
+fn model_line(p: &mux::Pane, session: &str) -> String {
+    let (dir, name, says) = match p.agent.as_str() {
+        "codex" => ("${CODEX_HOME:-$HOME/.codex}/sessions/", format!("rollout-*-{session}.jsonl"), r#"grep '"type":"turn_context"'"#),
+        "pi" => ("${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/sessions/", format!("*{session}.jsonl"), r#"grep '"role":"assistant"'"#),
+        _ => ("${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/", format!("{session}.jsonl"), r#"grep '"type":"assistant"' | grep -v -e '"isSidechain":true' -e '"model":"<'"#),
+    };
+    format!(r#"c=$(find "{dir}" -type f -name '{name}' 2>/dev/null | head -n 1); [ -f "$c" ] && l=$(cat "$c" | {says} | tail -n 1) && printf 'mallee-own %s %s\n' "$(date +%s)" "$l""#)
+}
+
+/// The model of a reply made after the mark, where that is another one.
+fn later_model(p: &mux::Pane, ask: impl FnOnce() -> Option<String>) -> Option<String> {
+    // (before it is asked: a slow answer makes a reply older than it is, never newer, and the person's own choice stands)
+    let now = crate::session::now();
+    replied_on(&p.agent, &ask()?, now).filter(|(model, at)| *at > p.marked_at() && !same_model(&p.agent, &p.model, model)).map(|(model, _)| model)
+}
+
+/// The model that line names, and when, by this computer's clock. (`now`; the other's can be off)
+fn replied_on(agent: &str, said: &str, now: i64) -> Option<(String, i64)> {
+    let (there, line) = said.split_once(' ')?;
+    let e: serde_json::Value = serde_json::from_str(line).ok()?;
+    let at = crate::types::seconds(e["timestamp"].as_str()?)? + now - there.parse::<i64>().ok()?;
+    let model = match agent {
+        "codex" => e["payload"]["model"].as_str()?.to_string(),
+        // (as the reader has it: provider/model)
+        "pi" => match (e["message"]["provider"].as_str().unwrap_or(""), e["message"]["model"].as_str()?) {
+            (by, model) if !by.is_empty() && !model.contains('/') => format!("{by}/{model}"),
+            (_, model) => model.to_string(),
+        },
+        _ => e["message"]["model"].as_str()?.to_string(),
+    };
+    (!model.is_empty()).then_some((model, at))
+}
+
+/// Whether a reply on `said` is one of the model marked: claude's short names stand for a family, with its window ("opus[1m]").
+fn same_model(agent: &str, marked: &str, said: &str) -> bool {
+    let bare = |m: &str| m.split('[').next().unwrap_or(m).rsplit('/').next().unwrap_or(m).to_string();
+    let (marked, said) = (bare(marked), bare(said));
+    marked == said || agent == "claude" && crate::models::claude_families(&marked).iter().any(|family| said.contains(family))
+}
+
 /// The session a sub's agent was in last on its machine, its process there ended if it runs on without its
 /// connection: two would write to one session. One that ended and is not yet collected (Z) is still listed, by name.
 fn last_session(p: &mux::Pane) -> Result<String, String> {
@@ -897,14 +1044,22 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let p = &now_there(false)?.filter(can_go_on).ok_or("The agent changed. Nothing was sent.")?;
     mux::reach(&p.id)?;
     let resume = match p.agent.as_str() { "codex" => "resume", "pi" => "--session", _ => "--resume" };
-    let then = [p.agent.clone(), resume.into(), last_session(p)?];
+    let session = last_session(p)?;
+    // (what was seen last is true: a reply made there after the mark. Its effort was the other model's)
+    let other = later_model(p, || said_there(p, &model_line(p, &session)));
+    let (model, effort) = other.as_deref().map_or((p.model.as_str(), p.effort.as_str()), |model| (model, ""));
+    let then = [p.agent.clone(), resume.into(), session];
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
-    let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, &p.model, &p.effort, &then))?;
+    let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, model, effort, &then))?;
     let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let dir = mux::cwd(&p.id);
     mux::under().restart_pane(&p.session, &p.id, &dir, None, &argv)?;
     up(p)?;
+    if let Some(model) = &other {
+        crate::switching::names(&p.id, model, "", None);
+        mux::untag(&p.id, "effort");
+    }
     let p = &now_there(true)?.ok_or("The agent changed. Nothing was sent.")?;
     let shown = |screen: &str| shows(screen, words);
     // (its title can be the lost one's still, a spinner in it)
@@ -998,6 +1153,31 @@ fn shows(screen: &str, words: &str) -> usize {
     if begins.chars().count() < 8 { 0 } else { bare(screen).matches(&begins).count() }
 }
 
+/// Shared model/rule check for both single `sub start` and comparisons.
+fn check_sub_model(
+    rules: &[crate::models::Rule],
+    agent: &str,
+    model: &str,
+    effort: &str,
+    from_thread: Option<&crate::readers::Conversation>,
+) -> Result<(String, Option<crate::models::Started>), String> {
+    if model.is_empty()
+        && let Some(c) = from_thread.filter(|c| c.agent == agent && !c.model.is_empty())
+    {
+        let effective = crate::models::agy_with_effort(agent, &c.model, effort);
+        crate::models::allow_own_model(rules, agent, &effective).map_err(|e| format!("mallee sub start: {e}"))?;
+        return Ok((effective, None));
+    }
+    let list = if crate::models::needs_model_list(rules, agent, model) {
+        crate::agents::models_for(agent)
+    } else {
+        Vec::new()
+    };
+    let started = crate::models::may_start_agent_in(rules, agent, model, effort, &list)
+        .map_err(|e| format!("mallee sub start: {e}"))?;
+    Ok((started.model.clone(), Some(started)))
+}
+
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
 pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
@@ -1009,6 +1189,49 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let names: Vec<&str> = agent.split(',').filter(|a| !a.is_empty()).collect();
         if names.len() > 1 && rest.iter().any(|a| ["--model", "-m", "--worktree", "-w"].contains(&a.as_str())) {
             return Err("mallee sub start: with several agents, name each one's model as agent:model; --worktree takes one (one branch each would be several worktrees: start them one by one)".into());
+        }
+        // Check every member's model and rule side by side before starting any pane in a comparison.
+        if names.len() > 1 {
+            let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
+            for n in &names {
+                let (a, _) = n.split_once(':').unwrap_or((n, ""));
+                if !mux::AGENTS.contains(&a) { return Err(format!("mallee sub: no agent {a}")); }
+            }
+            let cmp_effort = rest
+                .iter()
+                .position(|a| a == "--effort" || a == "-e")
+                .and_then(|i| rest.get(i + 1))
+                .map(String::as_str)
+                .unwrap_or("");
+            let cmp_from = rest
+                .iter()
+                .position(|a| a == "--from")
+                .and_then(|i| rest.get(i + 1))
+                .map(String::as_str)
+                .unwrap_or("");
+            let cmp_thread = (!cmp_from.is_empty() && names.iter().any(|n| !n.contains(':')))
+                .then(|| -> Result<crate::readers::Conversation, String> {
+                    let threads = crate::threads::all();
+                    Ok(crate::threads::find(&threads, cmp_from)?.clone())
+                })
+                .transpose()?;
+            let checks: Vec<Result<(), String>> = std::thread::scope(|sc| {
+                let handles: Vec<_> = names
+                    .iter()
+                    .map(|n| {
+                        let rules = &rules;
+                        let cmp_thread = cmp_thread.as_ref();
+                        sc.spawn(move || {
+                            let (a, m) = n.split_once(':').unwrap_or((n, ""));
+                            check_sub_model(rules, a, m, cmp_effort, cmp_thread).map(|_| ())
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("mallee sub start: model check panicked".into()))).collect()
+            });
+            for res in checks {
+                res?;
+            }
         }
         // Refuse a conflicting set before starting any member. Hold the claim until
         // every pane has its name, not while waiting for agents to answer.
@@ -1063,7 +1286,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (mut model, mut effort, mut words, mut new, mut branch, mut machine, mut from) = (String::new(), String::new(), Vec::new(), false, String::new(), String::new(), String::new());
     let mut mode = String::new();
     let mut headless = false;
-    let mut explicit = None;
+    let (mut explicit, mut press) = (None, String::new());
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -1084,6 +1307,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 new = true;
             }
             "--on" => machine = it.next().cloned().unwrap_or_default(),
+            // the press in the browser that this one is for: by it that one finds it again
+            "--for-press" => press = it.next().cloned().unwrap_or_default(),
             // carries on a thread (mallee thread fork)
             "--from" => {
                 from = it.next().cloned().unwrap_or_default();
@@ -1114,10 +1339,25 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     crate::trace("sub args");
+    let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
     let named = model.clone();
-    model = crate::agents::resolve_model(agent, &model).map_err(|e| format!("mallee sub start: {e}"))?;
-    if model != named {
-        let _ = writeln!(out, "{agent}: {named} is {model}");
+    let from_thread = (!from.is_empty() && model.is_empty())
+        .then(|| -> Result<crate::readers::Conversation, String> {
+            let threads = crate::threads::all();
+            Ok(crate::threads::find(&threads, &from)?.clone())
+        })
+        .transpose()?;
+    let (resolved, started) = check_sub_model(&rules, agent, &model, &effort, from_thread.as_ref())?;
+    model = resolved;
+    if let Some(started) = started && !model.is_empty() {
+        if !started.checked {
+            let _ = writeln!(out, "{agent}: {model} (not checked)");
+        } else if model != named {
+            let _ = writeln!(out, "{agent}: {named} is {model}");
+        }
+        if let Some(rule) = started.rule {
+            let _ = writeln!(out, "{agent} {model}: {rule}");
+        }
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
@@ -1165,8 +1405,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (mut then, mut forked) = (Vec::new(), String::new());
     let mut shown = headline(&task);
     if !from.is_empty() {
-        let threads = crate::threads::all();
-        let c = crate::threads::find(&threads, &from)?;
+        let fetched;
+        let c = match from_thread.as_ref() {
+            Some(c) => c,
+            None => {
+                fetched = crate::threads::all();
+                crate::threads::find(&fetched, &from)?
+            }
+        };
         if resume && !c.asked.is_empty() { shown = headline(&c.asked); }
         forked = c.id.clone();
         match crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
@@ -1258,7 +1504,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 mux::tag(&pane, k, v);
             }
         }
-        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked)] {
+        for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked), ("press", press)] {
             mux::tag(&pane, k, &v);
         }
         if let Some(dir) = &stream {
@@ -1364,14 +1610,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
 }
 
 /// Ends a sub: its pane closed, and its worktree, where it has one, taken away when it left nothing
-/// there (else kept, and said how to take its work). What became of it, said.
-pub fn end(root: &str, p: &mux::Pane) -> String {
+/// there (else kept, and said how to take its work). What became of it, said; or that it runs on, and why.
+pub fn end(root: &str, p: &mux::Pane) -> Result<String, String> {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
-    mux::close(&p.id);
+    end_agent(p).map_err(|e| format!("Not stopped: {} {e}", if p.name.is_empty() { &p.agent } else { &p.name }))?;
     let stopped = format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine));
     forget(p);
-    stopped
+    Ok(stopped)
 }
 
 /// What git says in a folder, trimmed; "" when it fails.
@@ -2290,12 +2536,18 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
     loop {
         let cur = shown();
         let main = match tag(&cur, "parent") {
-            p if p.is_empty() => cur,
+            // (a sub that ended took its label along: it is no main agent of its own subs for that)
+            p if p.is_empty() => if !cur.is_empty() && mux::alive(&cur) { cur.clone() } else { String::new() },
             p => p,
         };
         // every session's: a sub started in another repository (the koala agent's are) is this one's too
         let mut tasks = crate::board::read(&board);
         let panes = if main.is_empty() && tasks.is_empty() { vec![] } else { mux::all_panes() };
+        // the sub in front ended since it was asked whose it is: the others alone would be told, and no way back from it
+        if !main.is_empty() && main != cur && !panes.iter().any(|p| p.id == cur) {
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
         let here = crate::tmux::session(&root);
         let subs: Vec<&mux::Pane> = panes.iter().filter(|p| !main.is_empty() && p.parent == main).collect();
         watches.retain(|id, _| subs.iter().any(|p| p.id == *id));
@@ -2470,6 +2722,7 @@ mod tests {
         assert!(!prompts_there("pi", "0.0%/128k   no-model\n"));
         let opencode = |model: &str| format!("  ┃\n  ┃\n  ┃  Build · {model}\n  ╹▀▀▀▀▀▀▀▀\n  ~/shop:main\n");
         assert!(prompts_there("opencode", &opencode("Kimi")) && !prompts_there("opencode", &opencode("No provider selected")), "its models are not there yet");
+        assert!(!prompts_there("codex", "Be kind to this machine\n\n» "), "a shell's own sign, as codex's is at effort \"ultra\"");
         assert!(prompts_there("codex", &pi("› Ask Codex to do anything", "gpt-6 · ~/shop")) && !prompts_there("codex", &pi("Be kind to this machine", "$ ")));
     }
 
@@ -2541,6 +2794,55 @@ mod tests {
         assert_eq!(last(), format!("mallee-own {id}"));
         rollout(&format!("{}0000000", &id[..29]), "");
         assert_eq!(last(), "mallee-own none");
+    }
+
+    /// A helper is started again on what was seen last: on its mark, till a later main reply names another model.
+    #[test]
+    fn a_helper_is_started_again_on_the_model_seen_last() {
+        let id = "01a291a1-72c3-77f2-afca-e0f880ee42d8";
+        let tmp = tempfile::tempdir().unwrap();
+        let on = |agent: &str, folder: &str, name: &str, lines: &[&str]| {
+            let dir = tmp.path().join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
+            let p = mux::Pane { agent: agent.into(), ..Default::default() };
+            let out = std::process::Command::new("sh").args(["-c", &model_line(&p, id)]).env("HOME", tmp.path())
+                .env_remove("CODEX_HOME").env_remove("CLAUDE_CONFIG_DIR").env_remove("PI_CODING_AGENT_DIR").output().unwrap();
+            let said = String::from_utf8(out.stdout).unwrap();
+            let now = said.trim().strip_prefix("mallee-own ").unwrap().split(' ').next().unwrap().parse().unwrap();
+            replied_on(agent, said.trim().strip_prefix("mallee-own ").unwrap(), now)
+        };
+        // typed by the person, or refused with no question: its reply says it. A side task's line after that doesn't count,
+        // nor what claude writes itself
+        let claude = on("claude", ".claude/projects/-shop", &format!("{id}.jsonl"), &[
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:01:00.000Z","message":{"model":"claude-opus-5-6"}}"#,
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:02:00.000Z","message":{"model":"claude-sonnet-5-6"}}"#,
+            r#"{"type":"assistant","isSidechain":true,"timestamp":"1970-01-01T00:03:00.000Z","message":{"model":"claude-haiku-5-5"}}"#,
+            r#"{"type":"assistant","timestamp":"1970-01-01T00:04:00.000Z","message":{"model":"<synthetic>"}}"#,
+        ]);
+        assert_eq!(claude, Some(("claude-sonnet-5-6".into(), 120)));
+        let codex = on("codex", ".codex/sessions/2026/12/19", &format!("rollout-2026-12-19T23-06-46-{id}.jsonl"), &[
+            r#"{"timestamp":"1970-01-01T00:01:00.000Z","type":"turn_context","payload":{"model":"gpt-6-luna"}}"#,
+        ]);
+        assert_eq!(codex, Some(("gpt-6-luna".into(), 60)));
+        let pi = on("pi", ".pi/agent/sessions/--shop--", &format!("2026-12-19_{id}.jsonl"), &[
+            r#"{"type":"message","timestamp":"1970-01-01T00:01:00.000Z","message":{"role":"assistant","provider":"local","model":"fast"}}"#,
+        ]);
+        assert_eq!(pi, Some(("local/fast".into(), 60)));
+        // the other computer's clock is an hour fast
+        assert_eq!(replied_on("codex", r#"3660 {"timestamp":"1970-01-01T01:00:50.000Z","payload":{"model":"x"}}"#, 60), Some(("x".into(), 50)));
+        // an answer that takes long makes no reply newer than the mark
+        let now = crate::session::now();
+        let p = mux::Pane { agent: "codex".into(), model: "gpt-6-luna".into(), model_at: now - 10, ..Default::default() };
+        let asked = |ago: i64| later_model(&p, || {
+            let there = crate::session::now();
+            std::thread::sleep(Duration::from_secs(3));
+            Some(format!(r#"{there} {{"timestamp":"{}","payload":{{"model":"gpt-6-astra"}}}}"#, crate::readers::rfc3339(now - ago)))
+        });
+        assert_eq!((asked(11), asked(1)), (None, Some("gpt-6-astra".into())));
+        // the family that was chosen, with its window, stays as it was chosen
+        assert!(same_model("claude", "opus[1m]", "claude-opus-5-6") && same_model("claude", "opusplan", "claude-sonnet-5-6") && same_model("pi", "fast", "local/fast"));
+        assert!(!same_model("claude", "opus", "claude-sonnet-5-6") && !same_model("codex", "gpt-6", "gpt-6-luna"));
     }
 
     #[test]

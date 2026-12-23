@@ -230,8 +230,8 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
             }
         }
         for file in files {
-            let Some(((asked, said, turns, model), active)) = head(&file) else { continue };
-            out.push(Conversation { agent: "pi", id: id_of(&file), active, file, cwd: cwd.clone(), asked, said, turns, model, ..Default::default() });
+            let Some(((asked, said, turns, model, model_at), active)) = head(&file) else { continue };
+            out.push(Conversation { agent: "pi", id: id_of(&file), active, file, cwd: cwd.clone(), asked, said, turns, model, model_at, ..Default::default() });
         }
     }
     super::save_kept();

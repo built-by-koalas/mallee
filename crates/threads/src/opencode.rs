@@ -409,7 +409,7 @@ fn summary(turns: &[Turn]) -> Option<super::Head> {
     }
     let (asked, said, n) = head_of(turns);
     let model = turns.iter().rev().find_map(|t| t.usage.as_ref()).map(|u| u.model.clone()).unwrap_or_default();
-    Some((asked, said, n, model))
+    Some((asked, said, n, model, 0))
 }
 
 /// When a session was begun, as last listed: it has no file of its own to tell.
@@ -449,7 +449,7 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
     super::save_kept();
     heads
         .into_iter()
-        .filter_map(|(s, h)| h.map(|(asked, said, turns, model)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked: super::named(&s.title, asked), said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
+        .filter_map(|(s, h)| h.map(|(asked, said, turns, model, _)| Conversation { agent: "opencode", file: PathBuf::from(&s.id), active: s.active(), id: s.id, cwd: s.cwd, asked: super::named(&s.title, asked), said, turns, model: if s.model.is_empty() { model } else { s.model }, ..Default::default() }))
         .collect()
 }
 
@@ -485,7 +485,8 @@ pub fn sub_turns(id: &str) -> Vec<Turn> {
 /// what can't be read is left out. Null for an answer that didn't come: None, as for one that isn't of this shape.
 // ponytail: a workspace's monthly budgets in dollars are passed over; they hold for some models or people only
 pub fn told(limits: &Value, models: &Value, now: i64) -> (Option<Vec<Limit>>, Option<Vec<(String, u64)>>) {
-    let limits = limits.get("data").map(|data| [("rolling", "5 hours"), ("weekly", "week"), ("monthly", "month")].into_iter().filter_map(|(key, name)| {
+    let has_go = limits["data"]["go"].is_object();
+    let limits: Option<Vec<Limit>> = limits.get("data").map(|data| [("rolling", "5 hours"), ("weekly", "week"), ("monthly", "month")].into_iter().filter_map(|(key, name)| {
         let of = &data["go"][key];
         let reached = of["limited"].as_bool()?;
         let used_percent = of["percent"].as_f64().filter(|p| (0.0..=100.0).contains(p));
@@ -495,7 +496,7 @@ pub fn told(limits: &Value, models: &Value, now: i64) -> (Option<Vec<Limit>>, Op
             name: name.into(),
             used_percent,
             // (to the whole second after it: before, it isn't over)
-            resets_at: Some(of["resetsAt"].as_f64().filter(|at| *at > 0.0).map(|at| (at / 1000.0).ceil() as i64)?),
+            resets_at: of["resetsAt"].as_f64().filter(|at| *at > 0.0).map(|at| (at / 1000.0).ceil() as i64),
             reached,
             // opencode goes on with every other maker's models
             models: vec!["opencode-go/".into()],
@@ -504,6 +505,8 @@ pub fn told(limits: &Value, models: &Value, now: i64) -> (Option<Vec<Limit>>, Op
             as_of: now,
         })
     }).collect());
+    // a Go plan with no window that can be read isn't one without limits
+    let limits = limits.filter(|all| !all.is_empty() || !has_go);
     let sizes = models["data"].as_array().map(|all| all.iter().filter_map(|m| {
         let size = m["limit"]["context"].as_u64().filter(|n| *n > 0)?;
         Some((format!("{}/{}", m["providerID"].as_str()?, m["id"].as_str()?), size))
@@ -653,7 +656,7 @@ mod tests {
         }
         // no answer, or one of another shape, is not "no limits"; each by itself
         assert_eq!(told(&go(of(42.0, false, 60)), &Value::Null, NOW), (Some(limits), None));
-        for not in [Value::Null, json!({"error": "shop"})] { assert_eq!(told(&not, &models, NOW), (None, Some(sizes.clone())), "{not}"); }
+        for not in [Value::Null, json!({"error": "shop"}), answer(json!({"go": {"rolling": {"percent": "42"}}}))] { assert_eq!(told(&not, &models, NOW), (None, Some(sizes.clone())), "{not}"); }
     }
 
     #[test]

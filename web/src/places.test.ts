@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Link } from "./link.ts";
-import { places, repeats, withAdded } from "./places.ts";
+import { bothIn, inProject, places, repeats, withAdded } from "./places.ts";
 import type { Method, Places, Row, Told } from "./wire.ts";
 
 const agent = (name: string, installed = true) => ({ name, installed, model: "", models: [{ id: "big", label: "Big" }], efforts: ["low"] });
@@ -17,6 +17,17 @@ test("a project asked for that isn't there is none, never another one", () => {
   assert.equal(places(told(["shop"]), "macbook", "garden", [], { project: "id-shop" }).project?.id, "id-shop", "picked by hand");
 });
 
+test("two agents in the same files are said while the thread before works or asks there, and nowhere else", () => {
+  const beside = { thread: "a", project: "shop", worktree: "", agent: "claude", model: "opus", effort: "high" };
+  const [shop, garden] = told(["shop", "garden"]).machines[0]!.projects;
+  const rows = (state: Row["state"]) => [row("claude", 1, { thread: "a", state })];
+  const says = (where: string | undefined, its = beside, project = shop!, state: Row["state"] = "working") => bothIn(its, { project, ...(where !== undefined && { where }) }, rows(state));
+  assert.equal(says(""), "claude isn’t done in shop yet. Both would change the same files.");
+  assert.equal(says("", beside, shop!, "asks"), says(""), "it goes on in the same files after the answer");
+  assert.equal(says("till", { ...beside, worktree: "till" }), "claude isn’t done in till yet. Both would change the same files.");
+  assert.deepEqual([says(undefined), says("till"), says("", beside, garden!), says("", beside, shop!, "idle"), says("", beside, shop!, "unread"), says("", beside, shop!, "failed"), bothIn(undefined, { project: shop!, where: "" }, rows("working"))], Array(7).fill(undefined));
+});
+
 test("the agent is the picked one, else the person's last one there, else one that is installed", () => {
   const rows = [row("claude", 1), row("codex", 2), row("claude", 3, { parent: "x" })];
   assert.equal(places(told(["shop"]), "macbook", "shop", rows, {}).agent?.name, "codex");
@@ -28,6 +39,13 @@ test("a model the agent hasn't is its own, and the work is in a copy unless pick
   const at = places(told(["shop"]), "macbook", "shop", [], { model: "other", effort: "low" });
   assert.deepEqual([at.model, at.effort, at.where], ["", "low", undefined]);
   assert.equal(places(told(["shop"]), "macbook", "shop", [], { own: false }).where, "");
+  const copies = told(["shop", "garden"]);
+  copies.machines[0]!.projects[0]!.worktrees = [{ name: "", branch: "main" }, { name: "till", branch: "till" }];
+  const where = (project: string, more: object) => places(copies, "macbook", project, [], more).where;
+  copies.machines[0]!.projects[1]!.worktrees = [{ name: "till", branch: "till" }];
+  assert.equal(where("garden", inProject({ own: true, worktree: "till" }, "id-garden")), undefined, "a copy of the same name there is another one");
+  copies.machines[0]!.projects[1]!.worktrees = [];
+  assert.deepEqual([where("shop", { own: true, worktree: "till" }), where("garden", { own: true, worktree: "till" }), where("shop", { own: true, worktree: "gone" }), where("shop", { own: false, worktree: "" })], ["till", undefined, undefined, ""], "a copy that is there, and never another project's");
 });
 
 test("one that is signed in comes before one that isn't, and those that aren't there are named", () => {

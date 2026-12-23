@@ -1,11 +1,17 @@
 //! The limits of the agents' plans, from what the agents themselves write on this computer: never a sign-in file, never a
 //! provider. What isn't known is left out, not 0.
 
+mod ask;
 mod asked;
 mod count;
+mod line;
 mod prices;
+mod printed;
+pub use ask::{ASKED, ask_all, ask_all_aside, asking};
 pub use asked::{Failed, keep_asked, size_asked};
 pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, Used, answer, counting, so_far};
+pub use printed::printed;
+pub use line::{holds, keep_line};
 
 use crate::{Value, homes, rfc3339, seconds};
 use serde::{Deserialize, Serialize, Serializer};
@@ -62,14 +68,21 @@ pub fn at_limit(agent: &str, account: &str, model: &str) -> Option<Limit> {
     pick(limits(agent), account, model)
 }
 
+impl Limit {
+    /// Whether it holds for this model of its agent, by any name it is asked for. "": for all of the agent's.
+    pub fn holds_for(&self, model: &str) -> bool {
+        // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
+        let model = model.split('[').next().unwrap_or("");
+        // (one that ends with "/" is a maker's: all its models. pi's have their maker before them: gpt-5.4 is not gpt-5.4-mini, nor the same one of another maker, on another bill)
+        let holds = |m: &String| match m.rsplit_once('/') { Some((_, "")) => model.starts_with(m.as_str()), Some((_, name)) => m == model || name == model, None => m.contains(model) };
+        self.models.is_empty() || (!model.is_empty() && self.models.iter().any(holds))
+    }
+}
+
 fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
-    // ("opus" is claude's own short name for claude-opus-5-6, "[1m]" its longer window)
-    let model = model.split('[').next().unwrap_or("");
-    // (one that ends with "/" is a maker's: all its models. pi's have their maker before them: gpt-5.4 is not gpt-5.4-mini, nor the same one of another maker, on another bill)
-    let holds = |m: &String| match m.rsplit_once('/') { Some((_, "")) => model.starts_with(m.as_str()), Some((_, name)) => m == model || name == model, None => m.contains(model) };
     limits.into_iter()
         .filter(|l| l.reached && l.resets_at.is_some() && l.account == account)
-        .filter(|l| l.models.is_empty() || (!model.is_empty() && l.models.iter().any(holds)))
+        .filter(|l| l.holds_for(model))
         .max_by_key(|l| l.resets_at)
 }
 
@@ -132,7 +145,9 @@ fn kept_limits(file: &Path, agent: &str, homes: &[(String, PathBuf)]) -> Option<
     if whose != of(homes) { return None; }
     let limits = kept.into_iter().filter_map(|(account, name, used_percent, resets_at, reached, models, as_of)| {
         let account = homes.iter().find(|h| count::hash(&h.0) == account)?.0.clone();
-        Some(Limit { name, used_percent, resets_at, reached, models, account, from: from(agent), as_of })
+        // (a refusal tells claude's files no percent)
+        let from = if agent == "claude" && !reached { LINE } else { from(agent) };
+        Some(Limit { name, used_percent, resets_at, reached, models, account, from, as_of })
     }).collect();
     Some((at, limits))
 }
@@ -156,6 +171,8 @@ fn plans(agent: &str) -> Vec<Plan> {
 // ponytail: the twenty newest are looked into, for an older one may name a plan that is no more
 fn plan_in(files: &[(PathBuf, i64)]) -> Option<String> { files.iter().take(20).find_map(|f| read("codex", &f.0).plan.clone()) }
 
+const LINE: &str = "claude's status line";
+
 fn from(agent: &str) -> &'static str { match agent { "codex" => "codex's session files", "pi" => "pi's session files", _ => "claude's session files" } }
 
 fn folder(agent: &str) -> Option<&'static str> {
@@ -168,6 +185,7 @@ fn limits_in(agent: &str, homes: &[(String, PathBuf)], now: i64) -> Vec<Limit> {
         let files = files(&home.join(folder), now);
         let mut all = if agent == "codex" { codex(&files, now) } else { refusals(agent, &files, now) };
         all.retain(|l| l.resets_at.is_none_or(|at| now < at + SAME));
+        if agent == "claude" { line::beside(&mut all, account, now); }
         for l in &mut all { l.account.clone_from(account); }
         all
     }).collect()
@@ -179,6 +197,9 @@ pub fn turn_refused(agent: &str, conversation: &str) -> Option<i64> {
     // (an agent at work writes all the time: its entries are looked into only where one can say it)
     if says_limit(&path) { read(agent, &path).ended } else { None }
 }
+
+/// The account whose files have this conversation; "" the usual one, also where it isn't found.
+pub fn account_of(agent: &str, conversation: &str) -> String { file_of(agent, conversation).map_or(String::new(), |(account, _)| account) }
 
 /// What became of a turn that was refused at a limit.
 #[derive(Clone, Debug, PartialEq)]
