@@ -485,9 +485,6 @@ pub struct DashRow {
 /// How long after a question answered elsewhere (in the browser, on a phone) is gone a key or a click can still be meant for it.
 const CLOSED: Duration = Duration::from_millis(700);
 
-/// What `place_command` does.
-const PLACE_COMMANDS: [&str; 7] = ["places", "go", "dash", "remove", "all", "next", "auto"];
-
 fn inbox_key(machine: &str, path: &str, pane: &str) -> String {
     format!("{machine}:{path}#{pane}")
 }
@@ -2100,7 +2097,7 @@ impl App {
     fn own_command(&self) -> bool {
         let Some(typed) = self.input.text.trim_start().strip_prefix('/') else { return false };
         let words: Vec<&str> = typed.split_whitespace().collect();
-        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| PLACE_COMMANDS.contains(cmd) || matches!(*cmd, "open" | "memory"))
+        self.next_taken.is_some() || words == ["subs"] || words.first().is_some_and(|cmd| slash::PLACE_COMMANDS.contains(cmd) || matches!(*cmd, "open" | "memory"))
     }
 
     /// The worktree commands: /places, /go, /dash, /remove, /all, /next, /auto. None when the words are not one of them.
@@ -2114,7 +2111,7 @@ impl App {
             self.open_subs();
             return Some(());
         }
-        if !PLACE_COMMANDS.contains(&cmd) {
+        if !slash::PLACE_COMMANDS.contains(&cmd) {
             return None;
         }
         let says = matches!(cmd, "all" | "next");

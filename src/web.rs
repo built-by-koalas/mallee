@@ -392,13 +392,7 @@ fn maybe() -> Value { refused("The connection was lost on the way. Look whether 
 
 /// Whether it is known that nothing was done: then the same can be tried again.
 fn nothing_was_sent(told: &Value) -> bool {
-    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "stream"))
-}
-
-/// Whether the first word is one of mallee's own commands. The terminal does them itself, also where an agent has one of
-/// that name: as a message the agent would get words that were never meant for it.
-fn own_command(text: &str) -> bool {
-    text.split_whitespace().next().and_then(|word| word.strip_prefix('/')).is_some_and(|name| crate::slash::OWN.iter().any(|own| own.0 == name))
+    matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
 }
 
 fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
@@ -562,8 +556,8 @@ impl Server {
         let (method, p) = (ask.method.as_str(), &ask.params);
         let thread = p["thread"].as_str().unwrap_or("");
         // before it is kept anywhere: it stays the page's draft. (One that waits came through here as it was queued)
-        if matches!(method, "say" | "queue" | "start") && own_command(p["text"].as_str().unwrap_or("")) {
-            return refused("That is a command of the terminal app.", if method == "start" { "not_started" } else { "changed" });
+        if matches!(method, "say" | "queue" | "start") && crate::slash::of_mallee(p["text"].as_str().unwrap_or("")) {
+            return refused("That is a command of the terminal app.", "command");
         }
         // an old tab's must not come over what the one that has the thread has written since
         let may = |now: &str| if self.elsewhere(thread, now, &ask.stream) { Err(refused("Another window has this thread now. Nothing was kept or sent.", "changed")) } else { Ok(()) };
@@ -1307,11 +1301,11 @@ mod tests {
         server.words.asked("draft", &json!({"thread": "claude:c1", "text": "/inbox now"}), "", "", &|_| Ok(())).unwrap().unwrap();
         let before = kept();
         assert_eq!(before["draft"], "/inbox now");
-        // (claude has a /clear, a /model and a /review of its own)
-        for text in ["/inbox", "/inbox now", " \n/inbox\nnow", "/clear", "/model opus", "/review 123"] {
-            for (method, code) in [("say", "changed"), ("queue", "changed"), ("start", "not_started")] {
+        // (claude has a /clear, a /model and an /exit of its own)
+        for text in ["/inbox", "/inbox now", " \n/inbox\nnow", "/clear", "/model opus", "/review 123", "/exit", "/new", "/all Stop now"] {
+            for method in ["say", "queue", "start"] {
                 let told = act(method, text, "press-one");
-                assert_eq!(told, refused("That is a command of the terminal app.", code), "{method} {text:?}");
+                assert_eq!(told, refused("That is a command of the terminal app.", "command"), "{method} {text:?}");
                 assert!(nothing_was_sent(&told));
             }
         }

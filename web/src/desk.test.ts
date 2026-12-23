@@ -732,6 +732,43 @@ test("a reload that finds what was typed over a draft keeps the newer one: a par
   assert.equal((await anew()).box("a").text, "One");
 });
 
+const OWN = { error: "That is a command of the terminal app.", code: "command" };
+
+for (const typed of ["", "Typed on"]) test(`one of mallee's own commands is back in the box, and says why${typed && ", before what was typed meanwhile"}: also after a reload, once`, async (t) => {
+  const { mallee, pass, window, anew } = await windows(t);
+  const say = later();
+  mallee.told["say"] = say.answer;
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "/inbox now");
+  await pass(1000);
+  desk.send(open({ target }));
+  await pass(1000);
+  if (typed) desk.type("a", typed);
+  say.give(OWN);
+  await pass(1000);
+  const all = ["/inbox now", typed].filter(Boolean).join("\n\n");
+  const is = (d: Desk): unknown[] => [d.box("a").text, d.box("a").sent, d.box("a").queue, mallee.draft];
+  assert.deepEqual([...is(desk), desk.box("a").error], [all, [], [], all, OWN.error]);
+  assert.deepEqual(is(await anew()), [all, [], [], all]);
+  assert.equal(mallee.of("say").length, 1);
+});
+
+for (const how of ["no answer yet", "its answer lost", "refused, not saved yet"] as const) test(`one of mallee's own commands, and the window loaded again (${how}): it is in the box once`, async (t) => {
+  const { mallee, pass, line, window, anew } = await windows(t);
+  mallee.told["say"] = OWN;
+  const desk = window();
+  await desk.load("a");
+  desk.type("a", "/clear");
+  if (how === "no answer yet") line["say"] = "hangs";
+  if (how === "its answer lost") line["say"] = "lost";
+  if (how === "refused, not saved yet") line["draft"] = "hangs";
+  desk.send(open({ target }));
+  await pass(how === "refused, not saved yet" ? 0 : 1000);
+  const after = await anew();
+  assert.deepEqual([after.box("a").text, after.box("a").sent, mallee.draft], ["/clear", [], "/clear"]);
+});
+
 for (const how of ["lost", "never", "stream"] as const) test(`taken back while the line breaks (${how}): the words are in one place, and what is typed on is kept`, async (t) => {
   const { mallee, pass, line, window, anew } = await windows(t);
   mallee.draft = "Own words";
