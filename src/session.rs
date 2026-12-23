@@ -3840,7 +3840,6 @@ impl Session {
                     // (not without that: the old one stays, and what was said meanwhile is back in the box)
                     let _turn = s.conv.is_some().then(mux::start_turn).transpose().map_err(|e| format!("Not switched: {e}"))?;
                     sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model, s.conv.as_ref().map(|c| c.id.as_str()), since)?;
-                    if let Some(c) = &s.conv { mux::tag(&pane, "conv", &c.id); }
                     Ok::<_, String>(())
                 };
                 replace().inspect_err(|_| mux::close(&pane))?;

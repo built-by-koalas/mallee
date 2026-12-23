@@ -637,6 +637,8 @@ pub(crate) fn says_itself(agent: &str) -> bool { agent == "opencode" }
 /// The turn to start an agent, until dropped: held till its pane is there and says its conversation, whoever asks next
 /// sees it.
 /// Not waited for long: threads are opened on the screen's thread.
+pub(crate) const ANOTHER_STARTS: &str = "Another Mallee is starting an agent";
+
 pub(crate) fn start_turn() -> Result<std::fs::File, String> {
     // (the lock files::turn takes for that folder, as a mallee before this does)
     let lock = crate::config_file("locks").join(".mallee.lock");
@@ -648,7 +650,7 @@ pub(crate) fn start_turn() -> Result<std::fs::File, String> {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
-            Err(std::fs::TryLockError::WouldBlock) if began.elapsed().as_secs() >= 3 => return Err("Another Mallee is starting an agent · try again".into()),
+            Err(std::fs::TryLockError::WouldBlock) if began.elapsed().as_secs() >= 3 => return Err(format!("{ANOTHER_STARTS} · try again")),
             Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(50)),
         }
     }
@@ -2059,7 +2061,7 @@ while True:
             std::fs::create_dir_all(&bin).unwrap();
             let program = bin.join("opencode");
             let screen = "Done.\n  ┃\n  ┃\n  ┃  Build · model\n  ╹▀▀▀▀";
-            std::fs::write(&program, format!("#!/bin/sh\necho x >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
+            std::fs::write(&program, format!("#!/bin/sh\ncase \"$1\" in session|api) exit 1;; esac\necho \"x$MALLEE_KOALA_PROJECT\" >> '{here}/started'\nprintf '{}'\nexec sleep 60\n", screen.replace('\n', "\\n"))).unwrap();
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "opencode", id: id.into(), cwd: folder.into(), ..Default::default() });
             let put = |pane: &str, id: &str, at| switching::write(pane, Some(&Switch {
@@ -2069,11 +2071,27 @@ while True:
             let made = |id: &str| by_label(switching::MADE_FOR).unwrap().into_iter().filter(|(_, of)| of == id).map(|(p, _)| p).collect::<Vec<_>>();
             let starts = || std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap_or_default().lines().count();
             let old = shown("old", "opencode", screen);
+            tag(&old, "koala_project", "/shop");
+            // one whose thread is streamed has no screen, and isn't switched
+            tag(&old, "stream", "/tmp/none");
+            let streamed = switching::choose(&old, switching::read(&{ put(&old, "s0", At::Waits); old.clone() }).unwrap().unwrap()).err();
+            untag(&old, "stream");
             put(&old, "s1", At::Waits);
             // in the middle of its turn, then with a question: it waits on, and says for what
             tag(&old, "state", "busy");
             switching::carry_with(&old, find).unwrap();
             let busy = is(&old);
+            // looked at again and again, it never has the lock a Stop needs, nor that of the switch itself
+            let free = std::thread::scope(|s| {
+                let looks = s.spawn(|| for _ in 0..10 { switching::carry_with(&old, find).unwrap(); });
+                let mut free = 0;
+                for _ in 0..50 {
+                    free += u32::from(input(&old).is_ok() && pane_lock(&old, "switch").unwrap().is_some());
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                looks.join().unwrap();
+                free
+            });
             tag(&old, "state", "asks");
             switching::carry_with(&old, find).unwrap();
             let asks = (is(&old), starts());
@@ -2091,13 +2109,21 @@ while True:
             tag(&other, switching::MADE_FOR, "s9");
             switching::carry_with(&left, find).unwrap();
             let middle = (is(&left), alive(&left), alive(&half), alive(&other));
-            // and right before it closed the old one: the rest is done
+            // and right before it closed the old one: a person can have gone on there, so that one stays all the same
             let last = shown("last", "opencode", screen);
             put(&left, "s3", At::Going);
             tag(&last, switching::MADE_FOR, "s3");
             tag(&left, "replaced_by", &last);
             switching::carry_with(&left, find).unwrap();
-            let end = (alive(&left), is(&last), tagged(&last, "conv"), starts());
+            let end = (alive(&left), alive(&last), is(&left), tagged(&left, "replaced_by"), starts());
+            // the new one is at work: neither is closed
+            let worked = shown("worked", "opencode", screen);
+            put(&left, "s5", At::Going);
+            tag(&worked, switching::MADE_FOR, "s5");
+            tag(&worked, "state", "busy");
+            switching::carry_with(&left, find).unwrap();
+            let both = (alive(&left), alive(&worked), is(&left));
+            let project = (tagged(&new[0], "koala_project"), std::fs::read_to_string(std::path::Path::new(&here).join("started")).unwrap());
             // typed, nobody knows whether it arrived
             let typed = resting("typed", "").id;
             put(&typed, "s4", At::Going);
@@ -2109,7 +2135,11 @@ while True:
             assert_eq!(after, (false, 1, vec![Some((At::Done, None))]));
             assert_eq!(goes, ("ses_1".into(), true, String::new()));
             assert_eq!(middle, (Some((At::Failed, Some(Why::NotStarted))), true, false, true));
-            assert_eq!(end, (false, Some((At::Done, None)), "ses_1".into(), 1));
+            assert_eq!(end, (true, false, Some((At::Failed, Some(Why::NotStarted))), String::new(), 1));
+            assert_eq!(both, (true, true, Some((At::Failed, Some(Why::Maybe)))));
+            assert_eq!(project, ("/shop".into(), "x/shop\n".into()));
+            assert_eq!(free, 50);
+            assert!(matches!(streamed, Some(crate::session::NotSwitched::Unsupported(_))), "{streamed:?}");
             assert_eq!(typed, Some((At::Failed, Some(Why::Maybe))));
         });
     }

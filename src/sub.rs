@@ -318,6 +318,7 @@ pub(crate) fn not_replaced(old: &str, new: &str) {
     for (pane, parent) in mux::by_label("parent").unwrap_or_default() {
         if parent == new { mux::tag(&pane, "parent", old); }
     }
+    mux::untag(old, "replaced_by");
 }
 
 /// A TUI handoff changes the agent and its pane, but keeps its place in the tree.
@@ -334,6 +335,7 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
     let panes = mux::listed(None, Some(new))?;
     let p = panes.iter().find(|p| p.id == old).ok_or("the original agent stopped during the switch")?;
     closable(p, conv).map_err(|e| e.to_string())?;
+    crate::switching::passes_on(old, new)?;
     if !p.parent.is_empty() {
         let next = panes.iter().find(|p| p.id == new).ok_or("the new agent stopped during the switch")?;
         for key in ["from", "from_name", "forked", "base", "boards"] {
@@ -366,6 +368,8 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
     mux::tag(new, "replaced", &format!("{old} {} {}", p.pid, crate::koala::Target::of(p).conv));
     mux::tag(old, "replaced_by", new);
     crate::acts::carry_hold(old, new, since);
+    // (before the old one goes, or for a moment nobody has the conversation, and another agent could be started on it)
+    if let Some(conv) = conv { mux::tag(new, "conv", conv); }
     mux::close(old);
     Ok(())
 }

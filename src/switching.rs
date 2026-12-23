@@ -109,8 +109,7 @@ impl Held {
         let typed = agents::typed_switch(&agent, &s.model, &s.effort).is_some();
         if !typed && s.conv.is_empty() { return Err(NotSwitched::Unsupported(format!("Say something first: {agent} takes a model as it starts."))); }
         let _input = mux::queued_input(&self.pane).map_err(NotSwitched::Failed)?;
-        let looked = if typed { sub::takes_switch(&self.pane, Some(&s.conv)) } else { sub::closable_now(&self.pane, Some(&s.conv)) };
-        let next = match looked {
+        let next = match look(&self.pane, &agent, &s) {
             Ok(()) => Switch { at: At::Going, why: None, ..s },
             Err(no) => match passes(&no).filter(|why| !pressed || why.is_none()) { Some(why) => Switch { at: At::Waits, why, ..s }, None => return Err(no) },
         };
@@ -120,26 +119,32 @@ impl Held {
     }
 
     /// Nobody carries it out any more. It is never done a second time: what is there says how far it came.
+    /// Started again, the old agent stays if it is there still, for a person can have gone on in its own terminal since, and
+    /// the new one doesn't know that turn.
     fn settle(&self, s: Switch) -> Result<(), String> {
         let failed = |why| self.put(Some(&Switch { at: At::Failed, why: Some(why), ..s.clone() }));
         let old = &self.pane;
         if agents::typed_switch(&mux::tagged(old, "agent"), &s.model, &s.effort).is_some() { return failed(Why::Maybe); }
         // (by its own id alone: any other agent here is somebody's)
         let Some(new) = mux::by_label(MADE_FOR)?.into_iter().find(|(_, id)| *id == s.id).map(|(pane, _)| pane) else { return failed(Why::NotStarted) };
-        if mux::tagged(old, "replaced_by") == new {
-            mux::tag(&new, "conv", &s.conv);
-            crate::acts::carry_hold(old, &new, 0);
-            done(&new, s)?;
-            mux::close(old);
-            return Ok(());
-        }
+        let _input = mux::queued_input(&new)?;
+        // (somebody is at that one: both stay, for a person to see)
+        if sub::closable_now(&new, None).is_err() { return failed(Why::Maybe); }
+        // ponytail: a helper's tasks on the board stay with the new one, and may need giving again
         sub::not_replaced(old, &new);
         mux::close(&new);
         failed(Why::NotStarted)
     }
 }
 
+/// Whether the agent can be switched now. No lock is needed to ask.
+fn look(pane: &str, agent: &str, s: &Switch) -> Result<(), NotSwitched> {
+    if !mux::tagged(pane, "stream").is_empty() { return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} takes its model only as it starts."))); }
+    if agents::typed_switch(agent, &s.model, &s.effort).is_some() { sub::takes_switch(pane, Some(&s.conv)) } else { sub::closable_now(pane, Some(&s.conv)) }
+}
+
 /// On the pane of an agent started for a switch, that one's id.
+// ponytail: written right after the pane is opened. Ended in those milliseconds, mallee leaves an agent nobody ties to the switch
 pub(crate) const MADE_FOR: &str = "made_for";
 
 /// Whether that is over by itself some time, and what to say of it meanwhile; else it isn't switched at all.
@@ -153,11 +158,12 @@ fn passes(no: &NotSwitched) -> Option<Option<Why>> {
     }
 }
 
-/// The agent goes on with it: written where that one is now.
-fn done(pane: &str, s: Switch) -> Result<(), String> {
-    let pid = mux::pid(pane).ok_or("The agent ended.")?;
-    let held = Held::take(pane)?.ok_or(GOING)?;
-    held.put(Some(&Switch { pid, at: At::Done, why: None, ..s }))
+/// The new agent is about to have the old one's place: that it goes on with the switch stands on it before the old one is
+/// closed, and the record there with it. (without its locks: nobody has heard of that pane yet)
+pub(crate) fn passes_on(old: &str, new: &str) -> Result<(), String> {
+    let Some(s) = read(old)?.filter(|s| s.at == At::Going && s.id == mux::tagged(new, MADE_FOR)) else { return Ok(()) };
+    let pid = mux::pid(new).ok_or("The new agent ended.")?;
+    write(new, Some(&Switch { pid, at: At::Done, why: None, ..s }))
 }
 
 /// A switch that is `Going` already, for a thread of its own: up to half a minute. Dropped instead, the next look settles it.
@@ -179,10 +185,13 @@ impl Job {
             let effort = if *effort == was.1 { "" } else { effort };
             crate::session::type_switch(&t, model, effort, *model == was.0, Some(&self.held)).map(|()| None)
         } else { self.start(find).map(Some) };
+        // (another agent is being started at this moment)
+        let ended = ended.map_err(|no| match no { NotSwitched::Failed(e) if e.contains(mux::ANOTHER_STARTS) => NotSwitched::Busy(e), no => no });
         let s = self.switch;
         let written = match ended {
             Ok(None) => self.held.put(Some(&Switch { at: At::Done, ..s })),
-            Ok(Some(new)) => done(&new, s),
+            // (`passes_on`)
+            Ok(Some(_)) => Ok(()),
             Err(no) => self.held.put(Some(&match (passes(&no), &no) {
                 (Some(why), _) => Switch { at: At::Waits, why, ..s },
                 (None, NotSwitched::Maybe(_)) => Switch { at: At::Failed, why: Some(Why::Maybe), ..s },
@@ -204,6 +213,7 @@ impl Job {
         let target = Target { pane: old.clone(), agent: self.agent.clone(), conversation: s.conv.clone(), ..Default::default() };
         let mut session = Session::new(root.into(), self.agent.clone(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
         (session.conv, session.made_for) = (Some(conv), s.id.clone());
+        session.koala_project = Some(mux::tagged(old, "koala_project")).filter(|p| !p.is_empty()).map(Into::into);
         session.try_switch(&s.model, Some(s.effort.as_str()).filter(|e| !e.is_empty()))?;
         loop {
             // (an agent has half a minute to come up)
@@ -250,6 +260,9 @@ pub fn take_back(pane: &str, id: &str) -> Result<(), String> {
 
 /// Carries out what waits there, if that can be now and nobody else is at it.
 fn carry(pane: &str, find: Find) -> Result<(), String> {
+    // looked at before any lock is taken: a Stop, and × on the switch, only try theirs and would be refused
+    let Some(s) = read(pane)? else { return Ok(()) };
+    if s.at == At::Waits && let Err(no) = look(pane, &mux::tagged(pane, "agent"), &s) && passes(&no) == Some(s.why) { return Ok(()); }
     let Some(held) = Held::take(pane)? else { return Ok(()) };
     let Some(s) = read(pane)? else { return Ok(()) };
     match s.at {
