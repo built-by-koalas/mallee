@@ -1261,10 +1261,10 @@ const rules = {
   },
   async "of two agents the one that was told nothing yet is named as that, and nothing says that both have the conversation"() {
     const p = await open("/t/watering?sample=cutOff");
-    const card = p.getByRole("region", { name: "Two agents are here, and one doesn’t know the conversation yet" });
-    await card.getByRole("listitem", { name: "grok" }).getByText("It was told nothing of this conversation yet.").waitFor();
-    assert.equal(await card.getByRole("listitem", { name: "agy" }).getByText("It was told nothing").count(), 0);
-    await card.getByText("Keep the new one, and the one that knows the conversation is closed.").waitFor();
+    const card = p.getByRole("region", { name: "The hand-over was cut off. Which agent stays?" });
+    await card.getByRole("listitem", { name: "grok" }).getByText("It doesn’t know this conversation yet.").waitFor();
+    assert.equal(await card.getByRole("listitem", { name: "agy" }).getByText("doesn’t know this conversation").count(), 0);
+    await card.getByText("Keeping the new one closes the other, which knows the conversation.").waitFor();
     assert.equal(await p.getByText("Two agents have this conversation").count(), 0);
   },
   async "a switch that waits or failed, chosen in any window, stands over the message box and can be put away"() {

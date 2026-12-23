@@ -211,9 +211,9 @@ export function Chosen({ to, at, from, works, error, models, onBack }: { /** the
   const name = nameOf(to, models);
   const [says, why] =
     at === "message" ? to.agent === from ? [`${from} goes on with ${name} from this message`, ""] : [`${to.agent} takes over with this message`, [name, to.agent === "pi" && "never asks", works && `once ${from} is done`].filter(Boolean).join(" · ")]
-    : at === "going" ? [`Switching to ${name}`, ""]
+    : at === "going" ? [to.agent === from ? `Switching to ${name}` : `Handing over to ${to.agent}${name && ` · ${name}`}`, ""]
     : at === "waits" ? [`Switch to ${name}`, error ?? `when ${from} is done, or stopped`]
-    : [`Not switched to ${name}`, error ?? ""];
+    : [to.agent === from ? `Not switched to ${name}` : `Not handed over to ${to.agent}${name && ` · ${name}`}`, error ?? ""];
   return (
     <div class="sw-chosen" role={at === "failed" ? "alert" : "status"}>
       <Logo agent={to.agent} />
