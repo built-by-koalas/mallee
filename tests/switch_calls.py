@@ -496,7 +496,9 @@ def one_went(starts: list[str], chose: dict[str, str], answers: dict[str, Json],
     assert winner, f"what was started nobody chose: {starts}, {chose}"
     for who in chose:
         if who == "terminal":
-            assert terminals_own(chose[who], feet), f"{winner} won, and the terminal said nothing of its own switch, so its Enter may be lost: {feet}"
+            # (the one that won says it once it is done: before that "waking agy" can stand over its "Switching")
+            done = who == winner and any(f"agy is on {chose[who]}" in one for one in feet)
+            assert done or terminals_own(chose[who], feet), f"{winner} won, and the terminal said nothing of its own switch, so its Enter may be lost: {feet}"
         elif who == winner: assert "result" in answers[who], f"{who}'s went through, and it was told {answers[who]}"
         else: refused_now(answers[who])
     return winner
