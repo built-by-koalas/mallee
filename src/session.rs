@@ -4200,6 +4200,8 @@ mod tests {
         let mut s = Session::new("/x".into(), "agy".into(), Arc::default(), tx, rx);
         s.model = "one".into();
         s.recent = vec![("agy".into(), "one".into()), ("agy".into(), "two".into())];
+        // (with a conversation to take up again, else it is refused for want of one)
+        s.conv = Some(Conversation { agent: "agy", id: "c1".into(), cwd: "/x".into(), ..Default::default() });
         s.busy = true;
         s.switch_model("two", None);
         assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: esc stops it, then switch its model", "one", true));
