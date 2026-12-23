@@ -36,8 +36,11 @@ with tempfile.TemporaryDirectory() as temp:
     source.write_text('print("hello!")\nprint("bye")\n')
 
     assert "1 files" in review("open")
+    written = lambda: json.loads(next((repo / ".git/mallee-review/reviews").glob("*.json")).read_text()).get("agent_at")
+    assert written() is None, "only an agent's own writing says so"
     assert "M hello.py" in review("files"), review("files")
     filed = review("add", "-f", source.name, "-l", "1", "--type", "issue", "Keep", "original", "greeting", agent=True)
+    assert written(), "a mallee beside it is told an agent wrote"
     tid = filed.split()[0]
     assert tid == "t1", filed
     assert "Keep original greeting" in review("brief")

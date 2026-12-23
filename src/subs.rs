@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn the_next_question_does_not_say_that_nothing_went_while_an_answer_is_on_its_way() {
         crate::plan_comments::alone("subs::tests::the_next_question_does_not_say_that_nothing_went_while_an_answer_is_on_its_way", || {
-            let (mut app, _tx) = crate::plan_comments::app();
+            let (mut app, tx) = crate::plan_comments::app();
             let question = |id: &str| sub::Question { asks: crate::types::Asks { prompt: Some(id.into()), ..crate::plan_comments::runs("npm test") }, request: None, custom: false };
             let (mut pane, tab) = running("docs", "asks", "");
             pane.parent = app.session.pane();
@@ -832,9 +832,14 @@ mod tests {
             let seen = rows(&mut app);
             assert!(seen.contains("Sending…") && !seen.contains(CHANGED), "{seen}");
             // refused: then it is true
-            app.sending_choice.clear();
+            crate::plan_comments::hear(&mut app, &tx, mallee::session::Msg::InboxAnswered("%docs".into(), Err(sub::CHANGED.into())));
+            assert_eq!(app.session.note, sub::CHANGED);
             let seen = rows(&mut app);
             assert!(seen.contains(CHANGED), "{seen}");
+            // it went, and its task didn't yet: no doubt about the answer, and no "Nothing was sent"
+            let left = format!("{} Its task was not sent yet.", sub::ANSWER_WENT);
+            crate::plan_comments::hear(&mut app, &tx, mallee::session::Msg::InboxAnswered("%docs".into(), Err(left)));
+            assert_eq!(app.session.note, "Your answer went. Its task was not sent yet.");
         });
     }
 

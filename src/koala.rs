@@ -10,8 +10,11 @@ fn reported(agent: &str, pid: u32, hook: String) -> Option<String> {
     if matches!(agent, "claude" | "grok" | "agy") { session::said_session(pid, agent) } else { None }
 }
 
+/// What an agent's hook or its process says it has open, whatever a mallee saw there before.
+pub(crate) fn said(pane: &str, agent: &str, pid: u32) -> Option<String> { reported(agent, pid, mux::tagged(pane, "session")) }
+
 pub(crate) fn identity(pane: &str, agent: &str, pid: u32) -> String {
-    reported(agent, pid, mux::tagged(pane, "session")).unwrap_or_else(|| mux::last_conv(pane, agent))
+    said(pane, agent, pid).unwrap_or_else(|| mux::last_conv(pane, agent))
 }
 
 fn other_owns(panes: &[mux::Pane], t: &session::Target, id: &str) -> bool {

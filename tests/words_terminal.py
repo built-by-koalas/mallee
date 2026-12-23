@@ -62,7 +62,9 @@ while True:
             write("assistant", [dict(type="tool_use", id="t1", name="AskUserQuestion", input=dict(questions=[dict(question="Which suite should I run?", header="Suite", multiSelect=False, options=[dict(label=o, description="") for o in ("Unit", "Integration")])]))], model="claude-opus-5-6", stop_reason="tool_use")
             hook("PermissionRequest", tool_name="AskUserQuestion")
         else:
-            reply("Done: " + words.splitlines()[0])
+            if (home / "limit").exists():
+                write("assistant", [dict(type="text", text="You've hit your limit · resets 4:59pm")], model="<synthetic>", stop_reason="stop_sequence", isApiErrorMessage=True); said.append("⏺ You've hit your limit · resets 4:59pm"); hook("StopFailure")
+            else: reply("Done: " + words.splitlines()[0])
             if steered: begin(steered.pop(0))
         draw()
     if not select.select([0], [], [], .1)[0]:
@@ -212,7 +214,9 @@ def steered(root: Path):
         assert "Interrupted" not in screen.splitlines()[-1], screen
         time.sleep(.1)
     assert "Esc stop" in screen, screen
-    # That one stopped as well: nothing is left to go on with.
+    # That one stopped as well: nothing is left to go on with. A Stop within 3 s of the one before is refused (FRESH in
+    # src/acts.rs); the looks above took 2 s of them.
+    time.sleep(1.5)
     g.t.keys("Escape")
     g.t.expect("Interrupted")
     g.say("paint it green")
@@ -400,6 +404,27 @@ def queued(root: Path):
     assert "waits" not in g.t.expect("Done: then the gate")
     g.tells("Plant the peas", "work on bed 0", "then the corn 0", "work on bed 1", "then the corn 1", "work on the fence", "then the gate")
     print("PASS  queued messages wait again after quitting and after a kill, and each goes once")
+
+
+def refused(root: Path):
+    g = Garden(root)
+    g.works("work on the beds")
+    for words in ("then the fence", "then the gate"):
+        g.say(words, key="M-Enter")
+        g.t.expect("waits")
+        time.sleep(.5)
+    (g.home / "limit").touch()
+    (g.home / "finish").touch()
+    g.t.expect("You've hit your limit")
+    time.sleep(5)
+    assert g.told()[-1] == "work on the beds", g.told()
+    assert "then the fence" in g.t.expect("waits")
+    # The person looked, and sends the first: the next goes by itself again.
+    (g.home / "limit").unlink()
+    g.t.keys("Enter")
+    g.t.expect("Done: then the gate", absent="waits")
+    g.tells("Plant the peas", "work on the beds", "then the fence", "then the gate")
+    print("PASS  queued messages are not spent on an agent whose turn failed")
 
 
 # tmux that has no word on the agent from one look after a paste to another (`blind`), its list by turns failing and coming
@@ -701,26 +726,29 @@ def number(root: Path):
     g.t.expect("ask again")
     g.t.keys("Enter")
     g.t.expect("Type something")
-    g.t.keys("-l", "10 minutes")
-    g.t.expect("10 minutes")
+    # The number of words of your own is none of them.
+    g.t.keys("-l", "3ten minutes")
+    g.t.expect("› ten minutes")
     assert "Chosen 1" not in g.t.expect("")
     g.t.keys("Escape")
     g.t.expect("Resume typed answer")
-    # The first number shows the words it goes behind; emptied, a number is a choice again.
-    g.t.keys("1")
-    g.t.expect("10 minutes1")
-    g.t.keys("C-u", "Escape")
-    g.t.expect("Type something", absent="10 minutes")
+    # With words begun a number is a choice as ever, and they don't go with it.
     g.t.keys("1", "Enter")
     g.t.expect("Chosen 1", absent="Type something")
     g.t.expect("Message claude")
     g.say("ask a third time")
     g.t.expect("Type something")
-    # A space is a character too.
+    # A number typed on at once begins your words; a space is a character too.
     g.t.keys("-l", "2 beds")
     g.t.expect("2 beds")
     g.t.keys(*["BSpace"] * 6, "Escape")
     g.t.expect("Type something", absent="2 beds")
+    # Pasted is not typed on, digits or not: the number before it only chose.
+    g.t.keys("3")
+    g.t.paste("2026-12-22")
+    g.t.expect("› 2026-12-22")
+    g.t.keys(*["BSpace"] * 10, "Escape")
+    g.t.expect("Type something", absent="2026-12-22")
     # The same from the Inbox; a click is the choice.
     for typed in (True, False):
         g.t.keys("C-l")
@@ -756,7 +784,7 @@ def answers(g):
     return [t for t in texts if t.startswith("Chosen")]
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued, asked, ends, killed, ended, comment, search, panel, new_file, number]
+CHECKS = [steered, esc, shell, inbox, unsent, queued, refused, asked, ends, killed, ended, comment, search, panel, new_file, number]
 
 if __name__ == "__main__":
     ends_cleanly()

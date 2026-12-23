@@ -6,7 +6,32 @@
 
 use crate::files;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+type Stamp = Option<(SystemTime, u64, u64)>;
+
+const REPO_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Cache {
+    repo_files: HashMap<PathBuf, (Instant, Option<PathBuf>)>,
+    facts: HashMap<PathBuf, (Stamp, Vec<Fact>)>,
+}
+
+fn cache() -> &'static Mutex<Cache> {
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+thread_local! {
+    static GIT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static READ_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub const HELP: &str = "\
 mallee memory [list] [--json]                 what every agent here starts with: this repository's, then yours
@@ -30,11 +55,25 @@ pub fn repo_file() -> Option<PathBuf> {
     repo_file_in(Path::new("."))
 }
 
-/// The file of the repository `dir` is in.
+/// The file of the repository `dir` is in. Asked of git once per directory per `REPO_TTL`.
 pub fn repo_file_in(dir: &Path) -> Option<PathBuf> {
+    let key = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir().map(|c| c.join(dir)).unwrap_or_else(|_| dir.to_path_buf())
+    };
+    if let Some((at, found)) = cache().lock().unwrap_or_else(|e| e.into_inner()).repo_files.get(&key)
+        && at.elapsed() < REPO_TTL
+    {
+        return found.clone();
+    }
+    #[cfg(test)]
+    GIT_CALLS.with(|c| c.set(c.get() + 1));
     let out = std::process::Command::new("git").current_dir(dir).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]).output().ok()?;
-    let dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !dir.is_empty()).then(|| Path::new(&dir).join("mallee-memory.json"))
+    let git_dir = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let found = (out.status.success() && !git_dir.is_empty()).then(|| Path::new(&git_dir).join("mallee-memory.json"));
+    cache().lock().unwrap_or_else(|e| e.into_inner()).repo_files.insert(key, (Instant::now(), found.clone()));
+    found
 }
 
 pub fn global_file() -> PathBuf {
@@ -54,9 +93,30 @@ fn kept(file: &Path) -> Result<Vec<Fact>, String> {
     serde_json::from_str(&text).map_err(|e| format!("mallee memory: {} is not as mallee writes it, and was left alone: {e}", file.display()))
 }
 
+fn stamp(file: &Path) -> Stamp {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.modified().ok()?, m.len(), m.ino()))
+}
+
+fn read_cached(file: &Path) -> Vec<Fact> {
+    let now = stamp(file);
+    if let Some((was, facts)) = cache().lock().unwrap_or_else(|e| e.into_inner()).facts.get(file)
+        && *was == now
+    {
+        return facts.clone();
+    }
+    #[cfg(test)]
+    READ_CALLS.with(|c| c.set(c.get() + 1));
+    let facts = if now.is_some() { read(file) } else { Vec::new() };
+    cache().lock().unwrap_or_else(|e| e.into_inner()).facts.insert(file.to_path_buf(), (now, facts.clone()));
+    facts
+}
+
 fn write(file: &Path, facts: &[Fact]) -> Result<(), String> {
     let text = serde_json::to_string_pretty(facts).map_err(|e| e.to_string())?;
-    files::write(file, &text).map_err(|e| format!("mallee memory: {e}"))
+    files::write(file, &text).map_err(|e| format!("mallee memory: {e}"))?;
+    cache().lock().unwrap_or_else(|e| e.into_inner()).facts.remove(file);
+    Ok(())
 }
 
 pub fn add(file: &Path, fact: &str, from: &str) -> Result<u32, String> {
@@ -97,13 +157,35 @@ pub fn context(repo: &[Fact], global: &[Fact]) -> String {
 
 /// The facts here as /memory lists them, yours then this repository's: (global, fact).
 pub fn listed() -> Vec<(bool, Fact)> {
-    let global = read(&global_file()).into_iter().map(|f| (true, f));
-    global.chain(repo_file().map(|f| read(&f)).unwrap_or_default().into_iter().map(|f| (false, f))).collect()
+    listed_in(Path::new("."))
 }
 
-/// Takes out a fact as /memory lists it.
-pub fn rm_listed(global: bool, n: u32) -> Result<Fact, String> {
-    rm(&if global { global_file() } else { repo_file().ok_or("not in a git repository")? }, n)
+/// The facts of the project `dir` is in, yours then the repository's: (global, fact).
+pub fn listed_in(dir: &Path) -> Vec<(bool, Fact)> {
+    let global = read_cached(&global_file()).into_iter().map(|f| (true, f));
+    let repo = repo_file_in(dir).map(|f| read_cached(&f)).unwrap_or_default().into_iter().map(|f| (false, f));
+    global.chain(repo).collect()
+}
+
+/// Said of a fact that isn't the one shown any more: nothing was taken out.
+pub const CHANGED: &str = "The list has changed";
+
+/// Takes out the exact fact shown on screen, refusing if the file no longer matches.
+pub fn rm_fact(file: &Path, expected: &Fact) -> Result<Fact, String> {
+    let _turn = files::turn(file)?;
+    let mut facts = kept(file)?;
+    let i = facts.iter().position(|f| f.n == expected.n).ok_or(CHANGED)?;
+    if facts[i].fact != expected.fact || facts[i].from != expected.from {
+        return Err(CHANGED.into());
+    }
+    let gone = facts.remove(i);
+    write(file, &facts)?;
+    Ok(gone)
+}
+
+/// Takes out the exact fact from yours or from the repository `dir` is in.
+pub fn rm_fact_in(dir: &Path, global: bool, expected: &Fact) -> Result<Fact, String> {
+    rm_fact(&if global { global_file() } else { repo_file_in(dir).ok_or("not in a git repository")? }, expected)
 }
 
 /// Facts a thread came to, as claude (haiku) proposes them; none is kept. Takes some seconds.
@@ -244,5 +326,79 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         std::thread::scope(|s| (0..8).for_each(|_| drop(s.spawn(|| (0..5).for_each(|_| { add(&f, "a fact", "").unwrap(); })))));
         assert_eq!(read(&f).iter().map(|x| x.n).collect::<Vec<_>>(), (1..=40).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn listed_in_reads_open_project_and_caches_git_and_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("git").arg("init").arg("-q").current_dir(dir.path()).status().unwrap();
+        assert!(status.success());
+
+        GIT_CALLS.with(|c| c.set(0));
+        READ_CALLS.with(|c| c.set(0));
+
+        let file = repo_file_in(dir.path()).unwrap();
+        add(&file, "Tea is priced per pot", "").unwrap();
+        assert_eq!(GIT_CALLS.with(|c| c.get()), 1);
+
+        let first = listed_in(dir.path());
+        assert!(first.iter().any(|(global, f)| !global && f.fact == "Tea is priced per pot"));
+        assert_eq!(GIT_CALLS.with(|c| c.get()), 1, "git asked once per project");
+        let reads_after_first = READ_CALLS.with(|c| c.get());
+
+        let second = listed_in(dir.path());
+        assert_eq!(second, first);
+        assert_eq!(GIT_CALLS.with(|c| c.get()), 1, "git stays cached");
+        assert_eq!(READ_CALLS.with(|c| c.get()), reads_after_first, "unchanged file is not re-read");
+
+        add(&file, "Coffee is priced per cup", "").unwrap();
+        let third = listed_in(dir.path());
+        assert!(third.iter().any(|(global, f)| !global && f.fact == "Coffee is priced per cup"));
+        assert_eq!(GIT_CALLS.with(|c| c.get()), 1, "git still cached after write");
+        assert!(READ_CALLS.with(|c| c.get()) > reads_after_first, "changed file is re-read");
+
+        let f1 = third.iter().find(|(global, f)| !global && f.fact == "Tea is priced per pot").unwrap().1.clone();
+        rm_fact_in(dir.path(), false, &f1).unwrap();
+        let fourth = listed_in(dir.path());
+        assert!(!fourth.iter().any(|(global, f)| !global && f.fact == "Tea is priced per pot"));
+        assert!(fourth.iter().any(|(global, f)| !global && f.fact == "Coffee is priced per cup"));
+    }
+
+    #[test]
+    fn repo_file_cache_refreshes_after_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(listed_in(dir.path()).iter().all(|(global, _)| *global));
+        let status = std::process::Command::new("git").arg("init").arg("-q").current_dir(dir.path()).status().unwrap();
+        assert!(status.success());
+        assert!(repo_file_in(dir.path()).is_none(), "cached None holds until ttl expires");
+
+        if let Some((at, _)) = cache().lock().unwrap_or_else(|e| e.into_inner()).repo_files.get_mut(dir.path()) {
+            *at = Instant::now() - REPO_TTL;
+        }
+        let file = repo_file_in(dir.path()).expect("refreshed answer finds git repo");
+        add(&file, "Found after init", "").unwrap();
+        assert!(listed_in(dir.path()).iter().any(|(global, f)| !global && f.fact == "Found after init"));
+    }
+
+    #[test]
+    fn rm_fact_refuses_when_the_list_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("memory.json");
+        let n1 = add(&file, "first fact", "").unwrap();
+        let n2 = add(&file, "last fact", "").unwrap();
+        let shown1 = Fact { n: n1, fact: "first fact".into(), from: String::new() };
+        let shown2 = Fact { n: n2, fact: "last fact".into(), from: String::new() };
+
+        // the last fact removed and a new one added reusing the same number
+        rm(&file, n2).unwrap();
+        let n_reused = add(&file, "replacement fact", "").unwrap();
+        assert_eq!(n_reused, n2);
+        assert_eq!(rm_fact(&file, &shown2).unwrap_err(), "The list has changed");
+        assert_eq!(read(&file).iter().map(|f| f.fact.as_str()).collect::<Vec<_>>(), vec!["first fact", "replacement fact"]);
+
+        // a fact removed by another between drawing and Delete
+        rm(&file, n1).unwrap();
+        assert_eq!(rm_fact(&file, &shown1).unwrap_err(), "The list has changed");
+        assert_eq!(read(&file).iter().map(|f| f.fact.as_str()).collect::<Vec<_>>(), vec!["replacement fact"]);
     }
 }

@@ -5,7 +5,7 @@
 use crate::readers::{self, Conversation};
 use crate::types::Turn;
 use mallee_threads::thread::search_limited;
-pub use mallee_threads::thread::{all, find, id_of, of, read_ahead, search, session, word_at};
+pub use mallee_threads::thread::{all, find, id_of, may_have, of, read_ahead, search, session, word_at};
 
 pub const HELP: &str = "\
 mallee thread list [--agent a] [--json]        this repository's threads, every agent's, newest first
@@ -43,9 +43,12 @@ pub fn run(rest: &[String]) -> Result<(), String> {
         "why" => return why(args),
         // a conversation from another machine (its transcript on stdin), placed here for <to> (mallee to mallee)
         "place" => {
+            // (--check: only whether it may be, <to> "" while its folder isn't made)
+            let (args, check) = args.split_last().filter(|(last, _)| *last == "--check").map_or((args, false), |(_, args)| (args, true));
             let [agent, file, from, to] = args else { return Err("mallee thread place <agent> <file> <from-folder> <to-folder> < transcript".into()) };
             let mut text = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| e.to_string())?;
+            if check { return mallee_threads::placeable(agent, file, from, Some(to.as_str()).filter(|to| !to.is_empty()), &text); }
             let path = mallee_threads::placed(agent, file, from, to, &text)?;
             println!("{}", path.display());
             return Ok(());
@@ -108,7 +111,7 @@ fn resume(args: &[String]) -> Result<(), String> {
     };
     let c = readers::copied(c, &to)?;
     let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
-    let turn = crate::mux::resuming(c.agent, &c.id, &to, |_| false)?;
+    let turn = crate::mux::resuming(&c, |_| false)?;
     let pane = crate::mux::open(&to, &to, c.agent, &argv)?;
     crate::mux::starts_up(&pane);
     crate::mux::tag(&pane, "conv", &c.id);

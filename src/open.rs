@@ -390,7 +390,7 @@ impl Home {
         if let Some(far) = &self.phone.far {
             if far.thread != thread && far.asked != thread { return Some(Err(Refusal::Gone)); }
             let machine = far.machine.clone();
-            if !far.ready { return Some(Err(format!("{machine} is not connected. Nothing was sent.").into())); }
+            if !far.ready { return Some(Err(Refusal::Busy(format!("{machine} is not connected. Nothing was sent.")))); }
             return self.pass(&machine, method, p.clone(), id).err().map(Err);
         }
         let Some(o) = s.opened.as_ref().filter(|o| o.is(thread)) else { return Some(Err(Refusal::Gone)) };
@@ -435,7 +435,11 @@ impl Home {
         }
         if p["target"].is_null() {
             if method != "say" || !s.home() { return Some(Err(Refusal::Gone)); }
-            return Some(crate::start::words(p).and_then(|words| self.resume(s, words, None)));
+            // whatever refuses here comes before its agent starts: nothing was typed, and the code says so
+            return Some(crate::start::words(p).and_then(|words| self.resume(s, words, None)).map_err(|e| match e {
+                Refusal::Message(why) => Refusal::Busy(why),
+                e => e,
+            }));
         }
         if p["target"].get("machine").is_some_and(|m| *m != json!(o.t.row.machine)) { return Some(Err(Refusal::Gone)); }
         Some(session_request(s, method, p))
@@ -468,8 +472,10 @@ impl Home {
         // held until its agent says it has the conversation: a phone that lost this connection asks on another
         let held = held(&crate::config_file("phone-resumes"), &format!("{}:{}", head.agent, head.id)).map_err(Refusal::Busy)?;
         // taken up since, on the desktop or by an earlier say: shown as it is now, and nothing sent
-        if let Some(pane) = mux::all_panes().into_iter().find(|p| p.agent == head.agent && p.conversation() == head.id && p.alive != Some(false)) {
+        if let Some(pane) = mux::all_panes().into_iter().find(|p| p.agent == head.agent && p.alive != Some(false) && koala::Target::of(p).conv == head.id) {
             let t = o.t.clone();
+            // (only its process said so: labelled, the next reading lists it there)
+            if pane.conversation() != head.id && pane.terminal.is_none() { mux::tag(&pane.id, "conv", &head.id); }
             if let Ok(lease) = lease(&pane) { attach(s, lease, pane, &t); }
             return Err(Refusal::Gone);
         }
@@ -478,7 +484,7 @@ impl Home {
             && mux::all_panes().iter().any(|p| p.id == old.id && p.pid == old.pid && p.alive != Some(false) && p.conversation().is_empty()) {
             return Err("Its agent may still have this conversation open. Nothing was sent. Say it on its machine.".into());
         }
-        mux::can_resume(&head.agent, &head.conv.id, &head.conv.cwd, &mux::try_all_panes()?)?;
+        mux::can_resume(&head.conv, &mux::try_all_panes()?)?;
         if !Path::new(&head.cwd).is_dir() { return Err("Its folder is gone, so it can't be resumed.".into()); }
         let key = o.t.row.thread.clone();
         o.starting = Some(words.clone());
@@ -658,6 +664,7 @@ impl Home {
 
     /// Answers an `open` that can be by now. What it gives goes to the phone before anything of its session.
     pub(crate) fn tick(&mut self, s: &mut Session) -> (Vec<Value>, bool) {
+        *self.front.lock().unwrap() = self.in_sight(s.pane(), crate::attention::on());
         if let Some(w) = self.phone.waiting.take() {
             match self.try_open(s, &w) {
                 None => self.phone.waiting = Some(w),
@@ -914,6 +921,12 @@ mod tests {
         assert!(second[0]["error"].as_str().unwrap().contains("starting") && home.phone.resuming.is_empty());
         assert_eq!((crate::serve::state(&s)["starting"].as_bool(), crate::serve::state(&s)["pending"].as_str()), (Some(true), Some("first")));
         s.opened.as_mut().unwrap().starting = None;
+        // refused before its agent starts: why, with a code, for nothing was typed
+        let file = std::mem::take(&mut s.opened.as_mut().unwrap().t.head.conv.file);
+        for (text, why) in [("And the plums", "There is no conversation to resume."), ("\u{1b}[A", "Remove control characters from the message.")] {
+            assert_eq!(ask(&mut home, &mut s, 4, "say", json!({"thread": "claude:a", "text": text}))[0], json!({"id": 4, "code": "busy", "error": why}));
+        }
+        s.opened.as_mut().unwrap().t.head.conv.file = file;
         // one that is not there: gone once the list was read again, and the one open stays
         assert_eq!(ask(&mut home, &mut s, 5, "open", json!({"thread": "claude:nobody"})), Vec::<Value>::new());
         home.reads += 2;

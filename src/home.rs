@@ -204,6 +204,10 @@ pub struct Home {
     pub(crate) read: bool,
     pub(crate) reads: u64,
     pub(crate) links: Vec<Link>,
+    /// the pane in sight here, "" for none: a turn that ends there is read
+    pub(crate) front: Arc<Mutex<String>>,
+    /// it shows this machine's marks, and says whether it is seen: `mallee web`
+    marks: bool,
     last: Value,
     /// told only what changed since the last list
     changes: bool,
@@ -213,15 +217,15 @@ pub struct Home {
 impl Home {
     pub fn new(project: PathBuf) -> Self {
         Self { host: places::host_name().unwrap_or_else(|| "computer".into()), project, watched: false, only_here: false,
-            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], last: Value::Null, changes: false, phone: Default::default() }
+            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, last: Value::Null, changes: false, phone: Default::default() }
     }
 
     /// `marks`: for `mallee web` alone, on this machine: names, pins and what is put away stay on it.
     pub fn watch(&mut self, only_here: bool, changes: bool, marks: bool, tx: &Sender<Msg>) {
-        (self.last, self.changes) = (Value::Null, changes);
+        (self.last, self.changes, self.marks) = (Value::Null, changes, marks);
         if std::mem::replace(&mut self.watched, true) { return; }
         self.only_here = only_here;
-        read(self.project.clone(), self.host.clone(), marks, tx.clone());
+        read(self.project.clone(), self.host.clone(), marks, self.front.clone(), tx.clone());
         if only_here { return; }
         // ponytail: the machines as they are now; one added later shows when the phone connects again
         for m in mallee_machines::Store::mallee().all().unwrap_or_default() {
@@ -231,6 +235,10 @@ impl Home {
             thread::spawn(move || follow(&m.name, &tx));
         }
     }
+
+    /// The pane in front here, where it is known to be seen: a phone put away, or another machine's window, keeps its thread open
+    /// and says nothing. They read for themselves what they show.
+    pub(crate) fn in_sight(&self, pane: String, seen: bool) -> String { if self.marks && seen { pane } else { String::new() } }
 
     /// Takes the news in. What another machine said besides its list is given back, with its name.
     pub fn hear(&mut self, news: News) -> Option<(String, Value)> {
@@ -369,7 +377,7 @@ fn latest(threads: &[&Thread]) -> (Vec<Row>, u64) {
 }
 
 /// Reads this machine's threads until nobody listens: their transcripts as they change, their panes every 2 s.
-fn read(project: PathBuf, host: String, marks: bool, tx: Sender<Msg>) {
+fn read(project: PathBuf, host: String, marks: bool, front: Arc<Mutex<String>>, tx: Sender<Msg>) {
     let latest: Arc<Mutex<Option<(Sources, Vec<Conversation>)>>> = Arc::default();
     let listening = Arc::new(());
     let (tell, told) = std::sync::mpsc::channel();
@@ -389,6 +397,10 @@ fn read(project: PathBuf, host: String, marks: bool, tx: Sender<Msg>) {
                 continue;
             };
             sources.look();
+            sources.name_begun(&conversations);
+            let front = front.lock().unwrap().clone();
+            let Sources { panes, states, .. } = &mut sources;
+            crate::acts::turns(panes, &front, |p| states.get(&p.id).copied());
             // a pane with no transcript yet has no time of its own: 0, and the time it was first seen below
             let heads = sources.every_head(conversations, 0);
             let home = crate::tmux::session(&sources.home);
@@ -465,13 +477,15 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
         let was = pane.and_then(|p| Some((p, *sources.states.get(&p.id)?)));
         let unread = match was {
             Some((p, sub::State::Done)) => sources.unread_of(machine, &h.cwd, &p.id),
+            // (no hooks of its say that it is done: at rest is it)
+            Some((p, sub::State::Idle)) if p.state.is_empty() => sources.unread_of(machine, &h.cwd, &p.id),
             _ => vec![],
         };
         let state = match was.map(|w| w.1) {
             Some(sub::State::Waiting) => State::Asks,
             Some(sub::State::Working) => State::Working,
             Some(sub::State::Failed) => State::Failed,
-            Some(sub::State::Done) if !unread.is_empty() => State::Unread,
+            Some(sub::State::Done | sub::State::Idle) if !unread.is_empty() => State::Unread,
             _ => State::Idle,
         };
         let (doing, asks) = was.map(|(p, s)| closer(p, s)).unwrap_or_default();
@@ -727,6 +741,28 @@ mod tests {
         s.states.insert("%2".into(), sub::State::Done);
         let c2 = list(&s, all, 1004, &mut seen).into_iter().find(|r| r.thread == "claude:c2").unwrap();
         assert_eq!((c2.state, c2.since), (State::Idle, Some(1004)));
+        // its pane says that nobody looked at it since, and at work again that is no news any more
+        for (turn, state, says) in [("unread", "done", 1), ("ran", "done", 0), ("unread", "busy", 0)] {
+            (s.panes[1].turn, s.panes[1].state) = (turn.into(), state.into());
+            assert_eq!(s.unread_of("", "/src/shop.cart", "%2"), vec![(String::new(), "%2".to_string()); says], "{turn} {state}");
+        }
+        // one without hooks is done as it rests; one stopped at work rests too, and is not
+        s.panes[1].turn = "unread".into();
+        for (state, does, says) in [("", sub::State::Idle, State::Unread), ("", sub::State::Working, State::Working), ("busy", sub::State::Idle, State::Idle)] {
+            s.panes[1].state = state.into();
+            s.states.insert("%2".into(), does);
+            let rows = list(&s, vec![saved("c2", "/src/shop.cart", 60)], 1006, &mut seen);
+            assert_eq!(rows.iter().find(|r| r.thread == "claude:c2").unwrap().state, says, "{state} {does:?}");
+        }
+    }
+
+    #[test]
+    fn only_who_says_that_it_is_seen_has_a_thread_in_sight() {
+        let mut home = Home::new("/x".into());
+        home.watched = true; // (nothing is read)
+        let tx = channel().0;
+        let mut sight = |marks, seen| { home.watch(false, false, marks, &tx); home.in_sight("%1".into(), seen) };
+        assert_eq!([sight(false, true), sight(true, true), sight(true, false)], ["", "%1", ""]);
     }
 
     #[test]

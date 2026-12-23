@@ -153,6 +153,37 @@ exec sleep 60
     run("context", "refresh", ok=False)
     assert not run("context", "list")
     print("PASS  removal, exact remote open, machine identity guard and disconnect")
+    carried_again(mac, box, git)
+
+
+def carried_again(mac, box, git):
+    """A thread that went on on the other machine since is not carried over what was said there."""
+    repo, remote = mac / "project", box / "project"
+    commit = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm")
+    git("checkout", "-q", "--", "."); git("clean", "-qfd")
+    git("-C", str(remote), "add", "-A"); git("-C", str(remote), *commit, "work there")
+    git("pull", "-q", "--ff-only", str(remote))
+    git(*commit, "work here", "--allow-empty")
+    def turn(n, kind, text, cwd): return json.dumps(dict(type=kind, uuid=f"turn-{n}", sessionId="c1a0de", cwd=str(cwd), timestamp=f"2026-01-02T00:00:0{n}Z", message=dict(role=kind, content=text if kind == "user" else [dict(type="text", text=text)]))) + "\n"
+    def kept(home, cwd): return home / ".claude/projects" / "".join(c if c.isalnum() else "-" for c in str(cwd)) / "c1a0de.jsonl"
+    for home, cwd, own in [(mac, repo, "said here"), (box, remote, "said there")]:
+        file = kept(home, cwd)
+        file.parent.mkdir(parents=True)
+        file.write_text(turn(1, "user", "paint the gate", cwd) + turn(2 if home == mac else 3, "assistant", own, cwd))
+        claude = home / "bin/claude"
+        claude.write_text("#!/bin/sh\nr=────────────────────\nprintf '%s\\n❯ \\n%s\\n  ? for shortcuts\\n' $r $r\nexec sleep 60\n")
+        claude.chmod(0o700)
+    there = lambda: (kept(box, remote).read_text(), subprocess.check_output(["git", "for-each-ref"], cwd=remote, text=True))
+    before = there()
+    t = Terminal(mac, cwd=repo, args=("claude", "--thread", "c1a0de"))
+    t.expect("said here")
+    t.keys("C-k", "continue on lab")
+    t.expect("Continue on lab")
+    t.click("Continue on lab")
+    try: t.expect("went on over there")
+    finally: assert there() == before, there()
+    t.tmux("kill-session", "-t", t.target)
+    print("PASS  a thread with turns of its own over there is refused before anything goes")
 
 
 ends_cleanly()

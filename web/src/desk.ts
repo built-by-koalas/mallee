@@ -83,6 +83,8 @@ interface Kept extends Box {
   asked: readonly Asked[];
   /** Its agent was seen at work since it was opened: only then does what waits go by itself. */
   worked: boolean;
+  /** The turn of what was sent from here last, until it has a reply: a short one can be over before it is seen at work. */
+  began?: number | undefined;
   /** Waiting ones on their way back into the box: mallee moves them, and only then they are there. */
   taking: readonly string[];
   /** Those that weren't taken back and wait on: said as long as it is so. */
@@ -292,7 +294,7 @@ export class Desk {
   }
 
   box(thread: ThreadId): Box {
-    const { taking, done, asked, stale, lost, stays, told, ...box } = this.kept(thread);
+    const { taking, done, asked, stale, lost, stays, told, began, ...box } = this.kept(thread);
     const waits = stays.filter((t) => !t.due && box.queue.some((w) => w.id === t.id && w.held === undefined));
     const says = [told, waits.some((t) => !t.sends) && STAYS, waits.some((t) => t.sends) && WAITS].filter(Boolean).join(" ");
     return { ...box, ...(says !== "" && { told: says }) };
@@ -362,7 +364,7 @@ export class Desk {
   private reads(thread: ThreadId, named = false): Promise<void> {
     if (!named) this.names.delete(thread);
     this.mine.add(thread);
-    this.set(thread, { worked: false, ...(!named && { stale: true }) });
+    this.set(thread, { worked: false, began: undefined, ...(!named && { stale: true }) });
     const loading = this.loads(thread, named).finally(() => this.loading.get(thread) === loading && this.loading.delete(thread));
     this.loading.set(thread, loading);
     return loading;
@@ -1134,7 +1136,7 @@ export class Desk {
     const sent: Sent = { key: crypto.randomUUID(), text: first.text, at: "sending", through: lastOf(open), ...(!pressed && { alone: true as const }) };
     // (said of it that it wasn't taken back and waits: no more so from here on)
     const stayed = box.stays.filter((t) => t.id === first.id);
-    this.set(thread, { worked: false, queue: box.queue.slice(1), stays: box.stays.filter((t) => t.id !== first.id), sent: [...box.sent, sent], ...this.goes(thread, sent.key) });
+    this.set(thread, { worked: false, began: undefined, queue: box.queue.slice(1), stays: box.stays.filter((t) => t.id !== first.id), sent: [...box.sent, sent], ...this.goes(thread, sent.key) });
     this.out.add(sent.key);
     this.went.add(first.id);
     const told = await this.ask("say", { thread: this.at(thread), target, queued: first.id, ...(pressed && { pressed: true as const }) }, sent.key);
@@ -1147,7 +1149,7 @@ export class Desk {
     this.went.delete(first.id);
     // It is still mallee's: held there with its reason, or waiting as before.
     const later = told.code === "busy" ? BUSY : told.code === "unsure" ? UNSURE : undefined;
-    const holds = told.code === "held" ? "Stopped: it waits until you send something" : told.code === "unsure" ? told.error : undefined;
+    const holds = told.code === "held" || told.code === "unsure" ? told.error : undefined;
     // Another window was quicker, or the same call before, whose answer was lost: "Nothing was sent" can be untrue. What is
     // kept says where it is, and that is told only to somebody who pressed. What goes by itself never says that it was refused
     const lost = told.code === "changed" && this.mine.has(this.at(thread));
@@ -1245,8 +1247,12 @@ export class Desk {
     if (open.refused) this.mine.delete(this.at(thread));
     if (open.asked || open.refused) return;
     if (this.kept(thread).sent.length > 0) this.arrived(open);
-    const { worked, queue } = this.kept(thread);
-    if (worked && (failed || state?.interrupted)) this.set(thread, { worked: false });
+    const { began, queue } = this.kept(thread);
+    // (mallee looks at its agent itself before it types one that waits. The Stop before it can still be told, its reply come: that
+    // counts once it is told no more, which takes something sent or its agent at work)
+    if (began !== undefined && !state?.interrupted && open.entries?.some((e) => !e.before && e.turn.n > began && e.turn.kind === "said")) this.set(thread, { worked: true, began: undefined });
+    const { worked } = this.kept(thread);
+    if (failed || state?.interrupted) (worked || (failed && began !== undefined)) && this.set(thread, { worked: false, ...(failed && { began: undefined }) });
     else if (state?.busy && !worked) this.set(thread, { worked: true });
     else if (worked && queue.length > 0 && !this.pausing.has(this.at(thread)) && rests(open)) void this.next(open, false);
   }
@@ -1276,7 +1282,7 @@ export class Desk {
     for (const [i, s] of left.entries()) for (const t of used) if (t.n > s.through && t.text.trim() === s.text.trim()) left[i] = { ...s, through: t.n };
     if (left.length === sent.length && left.every((s, i) => s === sent[i])) return;
     const gone = sent.filter((s) => !left.some((l) => l.key === s.key)).map((s) => s.key);
-    this.set(open.thread, { sent: left, done: [...this.kept(open.thread).done, ...gone] });
+    this.set(open.thread, { sent: left, done: [...this.kept(open.thread).done, ...gone], ...(used.size > 0 && { began: Math.max(...[...used].map((t) => t.n)) }) });
     this.save(open.thread, 0);
   }
 }

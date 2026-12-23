@@ -1163,6 +1163,9 @@ pub struct Review {
     pub writing: Option<String>,
     /// a comment put aside, and the place it was on: `c` on a line goes on with it
     held_comment: String,
+    /// the number whose quick words stand in the comment, till the next key: text makes it the first of yours, any other
+    /// keeps the quick words, to type on behind them
+    quick: Option<char>,
     held_at: String,
     /// replies and judgements put aside, each for its own finding or gate
     aside: Vec<(Mode, String)>,
@@ -1270,7 +1273,7 @@ impl Review {
         let (done_tx, done) = channel();
         let (r, d) = (root.clone(), done_tx.clone());
         std::thread::spawn(move || work(r, rx, d));
-        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_room: std::cell::Cell::new(true), tree_hidden: false, tree_over: false, tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false, named: false, path_by_agent: false, parts_room: std::cell::Cell::new(false), parts_hidden: false }
+        Review { root, slug: slug.into(), label: String::new(), verdict: String::new(), summary: String::new(), gates: vec![], rules: vec![], description: None, extras_of: String::new(), evidence: HashMap::new(), files: vec![], findings: vec![], file: 0, rows: vec![], at: 0, side: Side::Files, writing: None, held_comment: String::new(), quick: None, held_at: String::new(), aside: vec![], said: None, saying: vec![], picking: None, for_agent: false, note: String::new(), pending: None, dir: None, folded: Default::default(), filter: String::new(), filtering: false, page: std::cell::Cell::new(20), hits: Default::default(), x: Default::default(), jobs, done, done_tx, cache: HashMap::new(), fetching: HashSet::new(), busy: 0, land: None, unfolded: HashSet::new(), all_open: false, shown_path: String::new(), anchor: None, mode: Mode::Comment, kind: 0, severity: 0, chips: true, split: false, path: vec![], stop: None, map: None, drafted: String::new(), want: None, checks: vec![], home: false, home_at: 0, opened: None, tree_shown: std::cell::Cell::new(true), tree_room: std::cell::Cell::new(true), tree_hidden: false, tree_over: false, tree_width: None, rule: Default::default(), checkout: PathBuf::new(), head: String::new(), base: String::new(), images: HashMap::new(), browse: false, issues: false, issue_at: 0, agent: String::new(), to: 0, on_forge: false, named: false, path_by_agent: false, parts_room: std::cell::Cell::new(false), parts_hidden: false }
     }
 
     fn ask(&mut self, job: Job) {
@@ -1806,6 +1809,7 @@ impl Review {
     /// Text pasted into the words being written (on one line, as the composer is); false if none are.
     pub fn paste(&mut self, text: &str) -> bool {
         let Some(w) = self.writing.as_mut() else { return false };
+        if let Some(c) = self.quick.take() { *w = c.into(); }
         // as written, lines and all: the composer takes many
         w.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
         true
@@ -2112,6 +2116,7 @@ impl Review {
             self.aside = aside;
             for (_, words) in gone { self.put_aside(Mode::Comment, &words); }
         }
+        self.quick = None;
         self.writing = Some(match &mode {
             Mode::Comment => std::mem::take(&mut self.held_comment),
             _ => self.aside.iter().position(|(m, _)| *m == mode).map_or(String::new(), |i| self.aside.remove(i).1),
@@ -2544,18 +2549,40 @@ impl Review {
             }
             return Out::Stay;
         }
-        // words being written: enter files them, esc lets them go
+        // words being written: arrows pick, enter opens the chosen file, esc lets them go
         if self.filtering {
             match key.code {
                 KeyCode::Esc => {
                     self.filtering = false;
                     self.filter.clear();
                 }
-                KeyCode::Enter => self.filtering = false,
+                KeyCode::Up => {
+                    self.tree_move(-1);
+                    return Out::Stay;
+                }
+                KeyCode::Down => {
+                    self.tree_move(1);
+                    return Out::Stay;
+                }
+                KeyCode::Enter => {
+                    self.filtering = false;
+                    let shown = self.tree().rows;
+                    match self.dir.clone() {
+                        Some(d) => {
+                            if !self.folded.remove(&d) { self.folded.insert(d); }
+                        }
+                        None if !shown.is_empty() => {
+                            self.tree_over = false;
+                            self.side = Side::Diff;
+                        }
+                        None => {}
+                    }
+                    return Out::Stay;
+                }
                 KeyCode::Backspace => {
                     self.filter.pop();
                 }
-                KeyCode::Char(c) => self.filter.push(c),
+                KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => self.filter.push(c),
                 _ => {}
             }
             // the cursor kept on what is still shown: else the first file that is
@@ -2566,14 +2593,17 @@ impl Review {
             };
             if !kept && let Some(i) = shown.iter().find_map(|e| e.file) {
                 self.file = i;
+                self.dir = None;
                 self.at = 0;
                 self.open_file();
             }
             return Out::Stay;
         }
         if let Some(w) = self.writing.as_mut() {
+            let quick = self.quick.take();
             match key.code {
-                KeyCode::Esc => {
+                // ⌃C as Esc: never lost
+                _ if key.code == KeyCode::Esc || ctrl && key.code == KeyCode::Char('c') => {
                     let words = self.writing.take().unwrap_or_default();
                     let mode = std::mem::replace(&mut self.mode, Mode::Comment);
                     self.put_aside(mode, &words);
@@ -2583,12 +2613,17 @@ impl Review {
                 KeyCode::Char('g') if ctrl && self.mode == Mode::Comment => self.severity = (self.severity + 1) % SEVERITIES.len(),
                 // tab: who it is for (the agent, you alone, everyone on GitHub)
                 KeyCode::Tab if self.mode == Mode::Comment => self.to = (self.to + 1) % 3,
-                // 1 to 5 on an empty comment: its quick words
-                KeyCode::Char(c @ '1'..='5') if w.is_empty() && self.mode == Mode::Comment => *w = QUICK[c as usize - '1' as usize].to_string(),
+                // 1 to 5 on an empty comment: its quick words, unless text follows at once: then it was the first of yours
+                KeyCode::Char(c @ '1'..='5') if w.is_empty() && self.mode == Mode::Comment && (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+                    *w = QUICK[c as usize - '1' as usize].to_string();
+                    self.quick = Some(c);
+                }
                 // shift or alt with enter: a new line in the words
                 KeyCode::Enter if key.modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) => w.push('\n'),
                 // ⌃E: a finding becomes a change asked of the agent, and back
-                KeyCode::Char('e') if ctrl => self.mode = if self.mode == Mode::Ask { Mode::Comment } else { Mode::Ask },
+                KeyCode::Char('e') if ctrl && matches!(self.mode, Mode::Comment | Mode::Ask) => {
+                    self.mode = if self.mode == Mode::Ask { Mode::Comment } else { Mode::Ask };
+                }
                 // enter or ⌃S sends
                 KeyCode::Enter | KeyCode::Char('s') if key.code == KeyCode::Enter || ctrl => {
                     let words = self.writing.take().unwrap_or_default();
@@ -2639,7 +2674,13 @@ impl Review {
                 KeyCode::Backspace => {
                     w.pop();
                 }
-                KeyCode::Char(c) => w.push(c),
+                // as in the message box
+                KeyCode::Char('u') if ctrl => w.clear(),
+                KeyCode::Char('w') if ctrl => w.truncate(w.trim_end().char_indices().rfind(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())),
+                KeyCode::Char(c) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => {
+                    if let Some(first) = quick { *w = first.into(); }
+                    w.push(c);
+                }
                 _ => {}
             }
             return Out::Stay;
@@ -2677,9 +2718,13 @@ impl Review {
         let items_n = self.items().len();
         self.note.clear();
         match (self.side, pending, key.code) {
-            (Side::Files, _, KeyCode::Char('/')) => {
+            (_, _, KeyCode::Char('/')) if self.slug != "picture" => {
                 self.filtering = true;
                 self.filter.clear();
+                self.issues = false;
+                self.tree_hidden = false;
+                self.side = Side::Files;
+                self.tree_over = !self.tree_room.get();
             }
             (_, _, KeyCode::Esc) if !self.filter.is_empty() => self.filter.clear(),
             (_, _, KeyCode::Esc) if self.tree_over && self.side == Side::Files => {
@@ -3112,8 +3157,7 @@ fn put(frame: &mut Frame, x: u16, y: u16, w: u16, line: Line) {
 }
 
 fn cut(t: &str, w: usize) -> String {
-    let n = t.chars().count();
-    if n <= w { t.to_string() } else { t.chars().take(w.saturating_sub(1)).chain(std::iter::once('…')).collect() }
+    crate::view::cut(t, w)
 }
 
 const TREE_SELECTED: Color = Color::Rgb(18, 49, 46);
@@ -3801,7 +3845,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     let more = if on.len() > 1 { format!(" +{}", on.len() - 1) } else { String::new() };
                     (format!("◉ {}{}{more}", if f.outdated.is_some() { "outdated · " } else { "" }, cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
                 });
-                let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| b.0.chars().count() + 2));
+                let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| Span::raw(b.0.as_str()).width() + 2));
                 let (mut line, bg) = if r.split { (split_line(&r.rows, *i, &pairs, dw, room, &lang_of(&r.shown_path)), None) } else { code_line(row, room, &lang_of(&r.shown_path), wash) };
                 if let Some((b, c)) = bubble {
                     line.spans.push(Span::raw(" ".repeat(room.saturating_sub(line.width()) + 2)));
@@ -3915,7 +3959,9 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     spans.push(Span::styled(format!(" {} {name} ", sign(name)), if held { Style::new().fg(who_colour(name)).bg(Color::Indexed(238)).bold() } else { dim() }));
                     spans.push(Span::raw(" "));
                 }
-                spans.extend([Span::styled("  ", dim()), Span::styled(kind.to_string(), Style::new().fg(kind_colour(kind))), Span::styled(format!(" · {sev}     tab who for  ⌃T type  ⌃G severity  ↩ file it"), dim())]);
+                spans.extend([Span::styled("  ", dim()), Span::styled(kind.to_string(), Style::new().fg(kind_colour(kind))), Span::styled(format!(" · {sev}"), dim())]);
+                // (in place of the keys, which 80 columns cut)
+                spans.push(Span::styled(if r.quick.is_some() { "  → then type on" } else { "     tab who for  ⌃T type  ⌃G severity  ↩ file it" }, dim()));
                 if wr.is_empty() {
                     spans.push(Span::styled("   1–5 quick words", dim()));
                 }
@@ -4656,6 +4702,63 @@ mod tests {
     }
 
     #[test]
+    fn a_number_begins_a_comment_and_alone_is_its_quick_words() {
+        let mut r = Review::new(PathBuf::new(), "worktree");
+        r.files = vec![File { path: "a.rs".into(), ..Default::default() }];
+        r.rows = vec![Row { new: Some(1), text: "x".into(), kind: "add".into(), ..Default::default() }];
+        r.side = Side::Diff;
+        let types = |r: &mut Review, words: &str| for c in words.chars() { r.key(KeyCode::Char(c).into()); };
+        types(&mut r, "c3 times is wrong here");
+        assert_eq!(r.writing.as_deref(), Some("3 times is wrong here"));
+        r.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        types(&mut r, "2");
+        assert!(r.paste("0 rows"));
+        assert_eq!(r.writing.as_deref(), Some("20 rows"));
+        r.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        // alone: its quick words, also once it is said who it is for, and kept they are words as any
+        types(&mut r, "3");
+        r.key(KeyCode::Tab.into());
+        assert_eq!(r.writing.as_deref(), Some(QUICK[2]));
+        r.key(KeyCode::Esc.into());
+        types(&mut r, "c too");
+        assert_eq!(r.writing, Some(format!("{} too", QUICK[2])));
+        // a key that is no text keeps them, to type on behind; the hint says so, whole at 80 columns
+        for key in [KeyCode::Right, KeyCode::End] {
+            r.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+            types(&mut r, "1");
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+            t.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+            assert!(format!("{}", t.backend()).contains("→ then type on"), "{}", t.backend());
+            r.key(key.into());
+            types(&mut r, "a typo");
+            assert_eq!(r.writing.as_deref(), Some("nit: a typo"));
+        }
+    }
+
+    #[test]
+    fn a_key_with_ctrl_writes_no_letter_in_a_comment() {
+        let mut r = Review::new(PathBuf::new(), "worktree");
+        r.files = vec![File { path: "a.rs".into(), ..Default::default() }];
+        r.rows = vec![Row { new: Some(1), text: "x".into(), kind: "add".into(), ..Default::default() }];
+        r.side = Side::Diff;
+        r.key(KeyCode::Char('c').into());
+        for c in "too much 米 here".chars() { r.key(KeyCode::Char(c).into()); }
+        for c in "ralk".chars() { r.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)); }
+        r.key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        assert_eq!(r.writing.as_deref(), Some("too much 米 here"));
+        let ctrl = |r: &mut Review, c: char| { r.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)); };
+        ctrl(&mut r, 'w');
+        assert_eq!(r.writing.as_deref(), Some("too much 米 "));
+        // a letter typed large is one with Shift
+        r.key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+        ctrl(&mut r, 'c');
+        assert_eq!((r.writing.as_deref(), r.held_comment.as_str()), (None, "too much 米 A"));
+        r.key(KeyCode::Char('c').into());
+        ctrl(&mut r, 'u');
+        assert_eq!(r.writing.as_deref(), Some(""));
+    }
+
+    #[test]
     fn a_comment_put_aside_is_offered_until_it_is_gone_on_with_and_is_never_a_reply() {
         let mut r = Review::new(PathBuf::new(), "worktree");
         r.files = vec![File { path: "a.rs".into(), threads: 1, ..Default::default() }];
@@ -5236,6 +5339,7 @@ mod tests {
         r.tree_room.set(false);
         r.filtering = true;
         assert_eq!(r.key(KeyEvent::from(KeyCode::Char('t'))), Out::Stay);
+        r.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
         assert_eq!(r.filter, "t");
         assert!(!r.tree_over && !r.tree_hidden);
 
@@ -5360,5 +5464,104 @@ mod tests {
         r.key(KeyEvent::from(KeyCode::Char('W')));
         r.key(KeyEvent::from(KeyCode::Char('p')));
         assert_eq!(r.writing.as_deref(), Some("Wp"));
+    }
+
+    #[test]
+    fn wide_letters_keep_the_finding_bubble_in_sight() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.label = "Wide".into();
+        r.side = Side::Diff;
+        r.tree_hidden = true;
+        r.chips = true;
+        r.shown_path = "a.rs".into();
+        r.files = vec![File { path: "a.rs".into(), status: "M".into(), added: 2, ..Default::default() }];
+        r.rows = vec![
+            Row { kind: "add".into(), new: Some(1), text: "漢".repeat(40), threads: vec!["t1".into()], ..Default::default() },
+            Row { kind: "add".into(), new: Some(2), text: "字".repeat(40), threads: vec!["t2".into()], ..Default::default() },
+        ];
+        r.findings = vec![
+            Finding { id: "t1".into(), file: "a.rs".into(), line: 1, state: "open".into(), kind: "bug".into(), first: "check this".into(), ..Default::default() },
+            Finding { id: "t2".into(), file: "a.rs".into(), line: 2, state: "open".into(), kind: "bug".into(), first: "問題あり".into(), ..Default::default() },
+        ];
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw(&r, f, f.area(), true)).unwrap();
+        let row_text = |y: u16| -> String {
+            let mut out = String::new();
+            let mut x = 0u16;
+            while x < 80 {
+                let sym = term.backend().buffer()[(x, y)].symbol();
+                out.push_str(sym);
+                x += Span::raw(sym).width().max(1) as u16;
+            }
+            out
+        };
+        let all: Vec<String> = (0..24).map(row_text).collect();
+        let line1 = all.iter().find(|s| s.contains('漢')).expect("line 1 drawn");
+        assert!(line1.contains('…'), "expected ellipsis on wide line 1: {line1:?}");
+        assert!(line1.contains("◉ check this"), "expected finding bubble on line 1: {line1:?}");
+        let line2 = all.iter().find(|s| s.contains('字')).expect("line 2 drawn");
+        assert!(line2.contains('…'), "expected ellipsis on wide line 2: {line2:?}");
+        assert!(line2.contains("◉ 問題あり"), "expected wide finding bubble on line 2: {line2:?}");
+    }
+
+    #[test]
+    fn ctrl_e_switches_only_a_new_comment_and_leaves_replies_alone() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        r.mode = Mode::Comment;
+        r.writing = Some("change this".into());
+        r.key(ctrl_e);
+        assert_eq!(r.mode, Mode::Ask);
+        r.key(ctrl_e);
+        assert_eq!(r.mode, Mode::Comment);
+
+        for mode in [
+            Mode::Reply("t1".into()),
+            Mode::WontFix("t1".into()),
+            Mode::SendBack("t1".into()),
+            Mode::Gate("tests".into()),
+        ] {
+            r.mode = mode.clone();
+            r.writing = Some("because so".into());
+            r.key(ctrl_e);
+            assert_eq!((&r.mode, r.writing.as_deref()), (&mode, Some("because so")));
+        }
+    }
+
+    #[test]
+    fn filtering_files_moves_with_arrows_opens_with_enter_and_starts_from_diff() {
+        let mut r = Review::new(PathBuf::new(), "w");
+        r.browse = true;
+        r.side = Side::Diff;
+        r.tree_room.set(false);
+        r.files = ["src/alpha.rs", "src/beta.rs", "README.md"]
+            .map(|p| File { path: p.into(), ..Default::default() })
+            .to_vec();
+
+        // `/` from a file opens the filter and shows the file list
+        r.key(KeyEvent::from(KeyCode::Char('/')));
+        assert!(r.filtering && r.side == Side::Files && r.tree_over);
+
+        // Ctrl keys do not type letters into the filter
+        r.key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+        assert!(r.filter.is_empty());
+
+        for c in "rs".chars() {
+            r.key(KeyEvent::from(KeyCode::Char(c)));
+        }
+        assert_eq!(r.files[r.file].path, "src/alpha.rs");
+
+        // Down and Up move among the matching files while filtering
+        r.key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(r.files[r.file].path, "src/beta.rs");
+        r.key(KeyEvent::from(KeyCode::Up));
+        assert_eq!(r.files[r.file].path, "src/alpha.rs");
+        r.key(KeyEvent::from(KeyCode::Down));
+        assert_eq!(r.files[r.file].path, "src/beta.rs");
+
+        // Enter ends the filter, dismisses the narrow overlay, and opens the chosen file
+        r.key(KeyEvent::from(KeyCode::Enter));
+        assert!(!r.filtering && !r.tree_over && r.side == Side::Diff);
+        assert_eq!(r.files[r.file].path, "src/beta.rs");
     }
 }

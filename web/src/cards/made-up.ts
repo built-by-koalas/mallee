@@ -81,6 +81,8 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-plan", title: "A plan to agree to", version: "v1", plan: "## Round once\n\n1. Add the rows first\n2. Round the total\n3. Mend the test in `till.test.ts`", asks: asks("r11", "Would you like to proceed?", ["Yes, and accept edits", "Yes, and ask for each edit", "Tell claude what to change"], { plan: true, plan_version: "v1", custom: false }) },
   { thread: "ask-noplan", title: "A plan that isn’t there", asks: asks("r12", "Would you like to proceed?", ["Yes", "No"], { plan: true, custom: false }) },
   { thread: "ask-answered", title: "It may have its answer", asks: which, told: { error: "It may have your answer already. Look in the thread.", code: "answered" } },
+  { thread: "ask-late-there", title: "Too late after the terminal", asks: which, told: { error: "Finish it in its own terminal if this stays.", code: "answered" }, then: { ms: 6000 }, where: "terminal" },
+  { thread: "ask-late-some", title: "Too late after someone", asks: which, told: { error: "Finish it in its own terminal if this stays.", code: "answered" }, then: { ms: 6000 } },
   { thread: "ask-odd-plan", title: "A plan that hides things", version: "v1", plan: ODD, asks: asks("r21", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }) },
   { thread: "ask-late-plan", title: "A plan that comes late", version: "v1", late: true, plan: "Add the rows first", asks: asks("r22", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v1", custom: false }) },
   { thread: "ask-older", title: "A plan of another version", version: "v1", plan: "## The older one", asks: asks("r13", "Would you like to proceed?", ["Yes", "No"], { plan: true, plan_version: "v2", custom: false }) },

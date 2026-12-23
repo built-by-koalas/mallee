@@ -300,6 +300,13 @@ impl App {
         };
         if self.left_at.is_some() && head.is_some() { self.left_at = head; }
         self.places_read();
+        // among them all a worktree without a thread has no row, nor has a project where nothing is grouped: the next key would only find the cursor a row
+        if focus.is_none() && let Some(Item::Worktree { project, .. } | Item::Project(project)) = &self.left_at {
+            let (project, rows) = (Item::Project(project.clone()), self.left_rows());
+            if !rows.iter().any(|r| Some(&r.item) == self.left_at.as_ref()) {
+                self.left_at = Some(if rows.iter().any(|r| r.item == project) { project } else { Item::Projects });
+            }
+        }
         self.session.dirty = true;
     }
 
@@ -758,6 +765,18 @@ mod tests {
             let labels: Vec<_> = app.left_rows().into_iter().map(|r| r.label).collect();
             assert!(["pear", "New thread in pear", "Open from another worktree"].iter().all(|l| labels.iter().any(|r| r == l)), "{labels:?}");
             assert!(app.foreground.is_none() && app.sidebar.telling.is_none());
+            // left by its key, it has no thread and so no row among them all: the key after that still does what it says
+            for by_project in [true, false] {
+                app.sidebar.marks.options.by_project = by_project;
+                app.left_at = Some(Item::Only(here.clone()));
+                app.left_key(KeyCode::Char('f').into());
+                assert!(app.focus().is_none() && app.left_rows().iter().any(|r| Some(&r.item) == app.left_at.as_ref()), "{by_project} {:?}", app.left_at);
+                app.left_key(KeyCode::Char('w').into());
+                assert_eq!(app.sidebar.pick.take().map(|pick| pick.project), Some(here.clone()), "{by_project}");
+                app.take_focus(Some(written(Some(&pear))));
+            }
+            app.sidebar.marks.options.by_project = true;
+            app.left_at = None;
             app.take_focus(Some("-".into()));
             assert!(app.focus().is_none());
             // one that isn't there any more hides nothing

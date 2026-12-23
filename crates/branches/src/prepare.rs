@@ -32,7 +32,8 @@ fn clone_into(root: &Path, path: &Path, pattern: &str) -> Result<(), String> {
     if p.is_absolute() || p.components().all(|c| c == Component::CurDir) || p.components().next() == Some(Component::ParentDir) {
         return Err(format!("clone {pattern:?}: name a path inside the repository"));
     }
-    let all = glob::glob(&root.join(p).to_string_lossy()).map_err(|e| format!("clone {pattern:?}: {e}"))?;
+    let base = glob::Pattern::escape(&root.to_string_lossy());
+    let all = glob::glob(&Path::new(&base).join(p).to_string_lossy()).map_err(|e| format!("clone {pattern:?}: {e}"))?;
     for from in all.flatten() {
         let Ok(rel) = from.strip_prefix(root) else { continue };
         let to = path.join(rel);
@@ -84,4 +85,26 @@ fn last_commits(dir: &Path) -> Result<HashMap<String, SystemTime>, String> {
         }
     }
     Ok(times)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clone_copies_from_project_paths_with_glob_metacharacters() {
+        let base = std::env::temp_dir().join(format!("mallee-branches-clone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for name in ["shop [v2]", "shop [2"] {
+            let (root, dest) = (base.join(name), base.join(format!("{name}.feat")));
+            std::fs::create_dir_all(root.join("sub")).unwrap();
+            std::fs::create_dir_all(&dest).unwrap();
+            std::fs::write(root.join("extra.txt"), "keep").unwrap();
+            std::fs::write(root.join("sub/a.txt"), "one").unwrap();
+            prepare(&root, &dest, &["extra.txt".into(), "sub/*.txt".into()], false).unwrap();
+            assert_eq!(std::fs::read_to_string(dest.join("extra.txt")).unwrap(), "keep", "{name}");
+            assert_eq!(std::fs::read_to_string(dest.join("sub/a.txt")).unwrap(), "one", "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

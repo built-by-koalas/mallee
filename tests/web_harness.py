@@ -137,10 +137,11 @@ class Between(Server):
         super().__init__(f"127.0.0.1:{self.door.getsockname()[1]}", m.code)
         threading.Thread(target=self.serve, daemon=True).start()
 
-    def ends(self) -> None:
-        """mallee ends without a word, and nobody answers at the page's address. (Its own port can be another scene's mallee's at once.)"""
+    def ends(self, how: Literal["killed", "stopped"] = "killed") -> None:
+        """mallee ends, without a word or by its own `stop`, and nobody answers at the page's address. (Its own port can be another scene's mallee's at once.)"""
         self.door.shutdown(socket.SHUT_RDWR)
-        self.m.kill()
+        if how == "killed": self.m.kill()
+        else: self.m.run("stop")
 
     def hold(self, what: Optional[Literal["answer", "request"]]) -> None:
         """The next take-back. What was held before is let go: a browser has six connections to one address, no more."""
@@ -300,6 +301,13 @@ class Window:
     @property
     def card(self) -> Locator: return self.page.locator("section.q")   # (its name is what is asked)
 
+    def picture(self, name: str) -> None:
+        """Playwright lays a stylesheet of its own over the page for it, which WebKit refuses and tells: not the page's fault."""
+        before = len(self.wrong)
+        self.page.screenshot(path=pictures() / f"{name}-{self.page.context.browser.browser_type.name if self.page.context.browser else ''}.png")
+        self.wait(.3)
+        self.wrong[before:] = [w for w in self.wrong[before:] if "Refused to apply a stylesheet" not in w]
+
     # time.sleep would hold up what the page asks for as well
     def wait(self, seconds: float) -> None: self.page.wait_for_timeout(seconds * 1000)
     def breaks(self, meanwhile: Callable[[], object] = lambda: None) -> None:
@@ -436,6 +444,13 @@ def pictures() -> Path:
 Scene = Callable[[Browser], None]
 
 
+NOTHING = 3   # how a run ends in which no scene was played
+
+
+class NotHere(Exception):
+    """This browser can't be driven to it: the scene is told as not played, neither green nor red."""
+
+
 def main(scenes: dict[str, Scene]) -> None:
     """<mallee | sample> [--browser=chromium,firefox,webkit] [--times=20] [--side=5] [part of a scene's name …]. One line for each, also as JSON."""
     engines: list[str] = ["chromium", "firefox", "webkit"]
@@ -451,7 +466,8 @@ def main(scenes: dict[str, Scene]) -> None:
     assert picked, f"no scene has {wanted} in its name"
     plays = [one for one in picked.items() for _ in range(times)]
     if share == 0 and side > 1:   # so many of this side by side, each with its share of the plays
-        sys.exit(max(p.wait() for p in [subprocess.Popen([sys.executable, *sys.argv, f"--share={i}"]) for i in range(1, min(side, len(plays)) + 1)]))
+        ends = {p.wait() for p in [subprocess.Popen([sys.executable, *sys.argv, f"--share={i}"]) for i in range(1, min(side, len(plays)) + 1)]}
+        sys.exit(1 if ends - {0, NOTHING} else 0 if 0 in ends else NOTHING)
     if share: plays = plays[share - 1::side]
     told: list[dict[str, str]] = []
     with sync_playwright() as p:
@@ -460,11 +476,16 @@ def main(scenes: dict[str, Scene]) -> None:
             for name, scene in plays:
                 began, why = time.monotonic(), ""
                 try: scene(browser)
+                except NotHere as e:
+                    print(f"NOT PLAYED  {engine:<8} {name}: {e}", flush=True)
+                    told.append({"browser": engine, "version": browser.version, "scene": name, "why": "", "not_played": str(e)})
+                    continue
                 except Exception as e: why = f"{type(e).__name__}: {e}"
                 print(f"{'FAIL' if why else 'PASS'}  {engine:<8} {name}  {time.monotonic() - began:.1f} s{chr(10) + why if why else ''}", flush=True)
                 told.append({"browser": engine, "version": browser.version, "scene": name, "why": why})
             browser.close()
     (pictures() / f"told-{time.time_ns()}.json").write_text(json.dumps(told, indent=1))
     failed = sum(1 for t in told if t["why"])
-    print(f"{len(told) - failed} passed, {failed} failed")
-    sys.exit(1 if failed else 0)
+    left = sum(1 for t in told if "not_played" in t)
+    print(f"{len(told) - failed - left} passed, {failed} failed, {left} not played")
+    sys.exit(1 if failed else NOTHING if left == len(told) else 0)

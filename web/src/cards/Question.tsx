@@ -412,7 +412,7 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
   const says =
     note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
     : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the conversation before you answer again.`
-    : note.of === "answered" ? note.error
+    : note.of === "answered" ? (note.before ? "Nobody knows whether your answer to the question before arrived. Look at the conversation before you answer this one." : note.error)
     : note.of === "taken" ? "What can be shown of this change is different now, so your choice was taken back. Read it before you choose again."
     : note.of === "still" ? `Your answer was given to ${agent}, but it still asks this, or asks it again. Read it before you answer again.`
     : note.sure ? `${answer} was not sent. ${note.error}${note.before ? "" : " Read the question as it stands now, then press Send again."}` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;
@@ -465,8 +465,8 @@ function Over({ now: d, at, close }: { now: Draft; at: "terminal" | "elsewhere" 
   }, [stays]);
   if (d.flies) return <p class="q-sent">Sending your answer…</p>;
   const says =
-    d.note?.of === "maybe" ? "The connection was lost on the way. Nobody knows whether your answer arrived, but the question is closed now."
-    : d.note?.of === "answered" ? d.note.error
+    at === "terminal" && d.went === "maybe" && d.note?.of !== "failed" ? "This was answered in the terminal."
+    : d.note?.of === "maybe" ? "The connection was lost on the way. Nobody knows whether your answer arrived, but the question is closed now."
     : d.note?.of === "failed" ? `${d.note.sure ? "Your answer was not sent." : "Your answer may have arrived."} ${d.note.error}`
     : d.went === "maybe" ? "Nobody knows whether your answer arrived, but the question is closed now."
     : d.went === "given" ? "This question has closed."

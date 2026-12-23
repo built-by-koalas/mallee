@@ -28,10 +28,11 @@ impl Author {
             let out = Command::new("git").current_dir(&repo.root).args(["config", "user.name"]).output().ok()?;
             Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|n| !n.is_empty())
         });
-        let agent = std::env::var_os("MALLEE_REVIEW_AGENT").is_some_and(|v| !v.is_empty());
-        Author { name: name.unwrap_or_else(|| "unknown".into()), agent }
+        Author { name: name.unwrap_or_else(|| "unknown".into()), agent: by_agent() }
     }
 }
+
+fn by_agent() -> bool { std::env::var_os("MALLEE_REVIEW_AGENT").is_some_and(|v| !v.is_empty()) }
 
 /// A finding to file: where, what kind, for whom; the words go to `add`.
 #[derive(Debug, Clone, Default)]
@@ -371,11 +372,14 @@ fn unified(path: &str, before: &str, after: &str) -> String {
 // --- the store ---
 
 impl Repo {
-    /// The review written whole: a temp file in the same folder, renamed over it.
+    /// The review written whole: a temp file in the same folder, renamed over it. An agent's says when
+    /// (`agent_at`): a mallee beside it shows what an agent did, not what the person did in another tab.
     pub fn write(&self, slug: &str, r: &Review) -> Result<()> {
+        let mut r = r.clone();
+        if by_agent() { r.extra.insert("agent_at".into(), now().into()); }
         let dir = self.reviews();
         std::fs::create_dir_all(&dir).map_err(|e| refuse(e.to_string(), ""))?;
-        let mut body = serde_json::to_vec_pretty(r).map_err(|e| refuse(e.to_string(), ""))?;
+        let mut body = serde_json::to_vec_pretty(&r).map_err(|e| refuse(e.to_string(), ""))?;
         body.push(b'\n');
         let temp = dir.join(format!(".write-{}", token()));
         let done = std::fs::File::create(&temp).and_then(|mut f| f.write_all(&body)).and_then(|()| std::fs::rename(&temp, self.path(slug)));

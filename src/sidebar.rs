@@ -163,7 +163,7 @@ impl Thread {
             row.label.clone_from(&pane.name);
         }
         row.agent = Some(pane.agent.clone());
-        row.glyph = sub::State::word(&pane.state).or(row.glyph).or(Some(sub::State::Done));
+        row.glyph = sub::State::word(&pane.state).or(row.glyph).or(Some(sub::State::Idle)); // nothing asked of it yet: no ✓
         thread.running = true;
         thread.pane.clone_from(&pane.id);
         thread
@@ -887,6 +887,7 @@ impl App {
         }
         // a new tab has its session's focus from its first picture on
         if self.sidebar.polled.is_none() && self.sidebar.telling.is_none() { self.take_focus(host_focus()); }
+        let front = if mallee::attention::on() && !self.dash && self.page.is_none() { self.session.pane() } else { String::new() };
         let state = &mut self.sidebar;
         if state.reading.is_none() && state.polled.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
             state.polled = Some(Instant::now());
@@ -899,8 +900,23 @@ impl App {
             }
             // (one changed here and not told yet would be read as it was; nobody sees it while no one looks)
             let told = state.telling.is_none() && mallee::attention::on();
-            state.reading = Some(std::thread::spawn(move || (mux::all_panes(), told.then(host_focus).flatten())));
+            let shown = front.clone();
+            state.reading = Some(std::thread::spawn(move || {
+                let mut panes = mux::all_panes();
+                // (the screens of those without hooks are read for the Inbox alone, but for the one in sight)
+                mallee::acts::turns(&mut panes, &shown, |p| (p.id == shown).then(|| sub::state(p)));
+                (panes, told.then(host_focus).flatten())
+            }));
             self.read_wt_folds();
+            // read in the browser since
+            let unread = mallee::alone::unread(&mallee::config_file("unread"), &self.checkout().to_string_lossy());
+            if unread != self.finished { (self.finished, self.session.dirty) = (unread, true); }
+            // the thread in sight, marked by the Inbox here
+            let seen = |k: &String| !front.is_empty() && k.starts_with("local:") && k.rsplit_once('#').is_some_and(|(_, id)| id == front);
+            if self.finished.iter().any(seen) {
+                self.change_unread(|all| all.retain(|k| !seen(k)));
+                self.session.dirty = true;
+            }
             if open { self.take_back_hidden(); }
         }
         // the thread names its machine and its subs from the panes; the rest is the sidebar's alone
@@ -1003,7 +1019,7 @@ impl App {
         let session = &self.session;
         row.selected = true;
         row.unread = false;
-        row.glyph = Some(self.thread_state().unwrap_or(sub::State::Done));
+        row.glyph = Some(self.thread_state().unwrap_or(sub::State::Idle));
         if pane.is_none_or(|p| p.parent.is_empty()) && let Some(title) = view::conversation_title(self) {
             row.label = title;
         }
@@ -1098,7 +1114,7 @@ impl App {
             else if let Some(glyph) = tab.and_then(|tab| sub::State::word(tab.state)) {
                 t.row.glyph = t.row.glyph.max(Some(glyph));
             } else if detail.is_some_and(|d| d.working) { t.row.glyph = Some(sub::State::Working); }
-            t.row.unread = self.finished.contains(&key);
+            t.row.unread = p.unread() || self.finished.contains(&key);
             if current {
                 self.selected_agent(&mut t.row, path, Some(p));
                 selected = true;
@@ -1310,16 +1326,19 @@ impl App {
     pub(super) fn left_key(&mut self, key: KeyEvent) {
         let mut rows = self.left_rows();
         let mut at = rows.iter().position(|r| Some(&r.item) == self.left_at.as_ref());
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let plain = key.modifiers.is_empty();
         if at.is_none() {
-            // The cursor's row went away (archived, say): land on the selected row and still take the key.
+            // The cursor's row went away: land on the selected row, and only move or leave on this key.
             self.focus_left();
+            let moves = (plain && matches!(key.code, KeyCode::Down | KeyCode::Up | KeyCode::Char('g' | 'G' | '[' | ']' | 'q') | KeyCode::Esc))
+                || (ctrl && matches!(key.code, KeyCode::Char('l' | 'h')));
+            if !moves { return; }
             rows = self.left_rows();
             at = rows.iter().position(|r| Some(&r.item) == self.left_at.as_ref());
         }
         let Some(at) = at else { return };
         let row = &rows[at];
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let plain = key.modifiers.is_empty();
         let pickable = |r: &&Row| !matches!(r.item, Item::Projects | Item::Label);
         // Plain keys arrive as their keys.toml action (j as Down); only modified keys arrive as typed.
         match key.code {
@@ -1436,6 +1455,18 @@ impl App {
         }
     }
 
+    /// The pane, in the tmux session mallee is in, of another mallee that has this agent.
+    fn tab_with(agent: &str) -> Option<String> {
+        std::env::var_os("TMUX")?;
+        let pid = mux::tagged(agent, "follower");
+        if pid.is_empty() || pid == std::process::id().to_string() { return None; }
+        // by its terminal: started from a shell, it is not the pane's own process
+        let said = |cmd: &str, args: &[&str]| Some(String::from_utf8_lossy(&Command::new(cmd).args(args).output().ok()?.stdout).trim().to_string());
+        let tty = said("ps", &["-o", "tty=", "-p", &pid]).filter(|t| !t.is_empty())?;
+        said("tmux", &["list-panes", "-s", "-F", "#{pane_tty} #{pane_id}"])?.lines()
+            .find_map(|l| l.strip_prefix("/dev/")?.split_once(' ').filter(|(t, _)| *t == tty).map(|(_, id)| id.into()))
+    }
+
     fn left_do(&mut self, row: Row) {
         let focused = self.left_at.take().is_some();
         if let Item::Thread { id, .. } = &row.item { self.sidebar.returned.remove(id); }
@@ -1475,6 +1506,8 @@ impl App {
             }
             Item::Agent(pane) => {
                 if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i); }
+                // another tab has it, with what is typed there
+                else if let Some(tab) = Self::tab_with(&pane) { self.host(&["select-window", "-t", &tab, ";", "select-pane", "-t", &tab], &[]); }
                 else { self.screen_of(&pane); }
             }
             Item::Run(id) => if !self.open_page(&Kind::Run(id)) { self.session.note = "That run can't be shown".into(); },
@@ -1926,6 +1959,38 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_000_000;
+
+    #[test]
+    fn the_row_of_a_new_thread_in_another_tab_goes_to_that_tab() {
+        crate::plan_comments::alone("the_row_of_a_new_thread_in_another_tab_goes_to_that_tab", || {
+            let tmux = |args: &[&str]| String::from_utf8(Command::new("tmux").args(args).output().unwrap().stdout).unwrap().trim().to_string();
+            let here = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "tabs", "sleep 60"]);
+            let other = tmux(&["new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "tabs:", "sleep 60 & echo $! > pid; wait"]);
+            // its mallee was started from a shell there
+            let at = std::env::current_dir().unwrap().join("pid");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let pid = loop {
+                let pid = std::fs::read_to_string(&at).unwrap_or_default().trim().to_string();
+                if !pid.is_empty() || std::time::Instant::now() > until { break pid; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let agent = tmux(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "agents", "sleep 60"]);
+            tmux(&["set-option", "-p", "-t", &agent, "@mallee_follower", &pid]);
+            // mallee is in the first tab (this process is the test's own, with no other thread at work yet)
+            unsafe {
+                std::env::set_var("TMUX", tmux(&["display-message", "-p", "-t", &here, "#{socket_path},#{pid},0"]));
+                std::env::set_var("TMUX_PANE", &here);
+            }
+            let row = |id: &str| Thread::live(&mux::Pane { id: id.into(), agent: "claude".into(), ..Default::default() }, None).row;
+            assert_eq!(row(&agent).glyph, Some(sub::State::Idle), "nothing was asked yet");
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.left_do(row(&agent));
+            let shown = tmux(&["display-message", "-p", "-t", "tabs:", "#{pane_id}"]);
+            let bare = app.foreground.is_some();
+            tmux(&["kill-server"]);
+            assert_eq!((shown, bare), (other, false), "{}", app.session.note);
+        });
+    }
 
     fn root(name: &str, path: &str, age: i64) -> Thread {
         let item = Item::Thread { id: name.into(), path: path.into() };

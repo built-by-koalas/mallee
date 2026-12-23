@@ -52,10 +52,10 @@ class Mallee {
 }
 
 const target = { pane: "%1", pid: 1, agent: "claude", conv: "c" };
-const open = (state: Partial<OpenState> = {}, asked: [n: number, text: string][] = []): Open => ({
+const open = (state: Partial<OpenState> = {}, asked: [n: number, text: string, kind?: string][] = []): Open => ({
   thread: "a", by: "a", view: 1, asked: false,
   state: { event: "state", thread: "a", agent: "claude", busy: false, stopping: false, interrupted: false, starting: false, sign_in: false, unconfirmed: false, ...state } as OpenState,
-  entries: asked.map(([n, text]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind: "asked", text, at: `t${n}` })) })),
+  entries: asked.map(([n, text, kind = "asked"]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind, text, at: `t${n}` })) })),
 });
 
 const memory = (): Memory => {
@@ -495,7 +495,7 @@ test("what a Stop holds is not tried again by the page, only pressed, or after t
   await pass(20_000);
   desk.look(open({ target }));
   await pass(20_000);
-  assert.deepEqual([mallee.of("say").length, mallee.of("say")[0]?.["pressed"], desk.box("a").holds, desk.box("a").sent.length], [1, undefined, "Stopped: it waits until you send something", 0]);
+  assert.deepEqual([mallee.of("say").length, mallee.of("say")[0]?.["pressed"], desk.box("a").holds, desk.box("a").sent.length], [1, undefined, "A Stop holds it.", 0]);
   assert.deepEqual(desk.box("a").queue.map((w) => [w.id, w.held]), [["q1", undefined]], "still first, and it can be sent");
   mallee.said = { result: { through: 3 } };
   await desk.next(open({ target, interrupted: true }));
@@ -2328,4 +2328,71 @@ test("many that wait go one after another, and a list that comes late doesn't ma
   await pass(100);
   assert.deepEqual(mallee.of("say").map((p) => p["queued"]), ["q0", "q1", "q2", "q3"]);
   assert.deepEqual([desk.box("a").queue, desk.box("a").error, desk.box("a").told], [[], undefined, undefined]);
+});
+
+test("many that wait go one after another also where each turn is so short that nobody sees its agent at work", async (t) => {
+  for (const how of ["replied", "no reply yet", "stopped", "failed", "asks"]) {
+    const { desk, mallee, pass } = await setup(t);
+    const all = ["One", "Two", "Three", "Four"];
+    mallee.queue = all.map((text, i) => ({ id: `q${i}`, text }));
+    await desk.load("a");
+    mallee.said = { result: { through: 1 } };
+    desk.look(open({ target, busy: true }), false);
+    desk.look(open({ target }), false);
+    await pass(50);
+    const turns: [number, string, string?][] = [];
+    for (const [i, text] of all.entries()) {
+      turns.push([2 * i + 2, text]);
+      desk.look(open({ target }, turns), false);
+      await pass(50);
+      assert.equal(mallee.of("say").length, how === "replied" ? i + 1 : 1, "not before its reply");
+      if (how === "no reply yet") break;
+      turns.push([2 * i + 3, `Done: ${text}`, "said"]);
+      const state = how === "stopped" ? { interrupted: true } : how === "asks" ? { asks: read<NonNullable<OpenState["asks"]>>(`{"text":"?"}`) } : {};
+      desk.look(open({ target, ...state }, turns), how === "failed");
+      await pass(50);
+      if (how !== "replied") break;
+    }
+    await pass(1000);
+    assert.deepEqual([how, ...mallee.of("say").map((p) => p["queued"])], [how, ...(how === "replied" ? ["q0", "q1", "q2", "q3"] : ["q0"])]);
+    t.mock.timers.reset();
+  }
+});
+
+test("after a Stop and one sent since, the next goes too, however late mallee takes the Stop back; after another Stop it doesn't", async (t) => {
+  type Line = [Partial<OpenState>, [number, string, string?][]];
+  const stop = { interrupted: true }, busy = { busy: true };
+  const ask: Line[1] = [[4, "One"]], reply: Line[1] = [...ask, [5, "Done", "said"]];
+  const plays: Record<string, [string[], Line[]]> = {
+    "seen at work": [["q0", "q1"], [[busy, []], [busy, ask], [busy, reply], [{}, reply]]],
+    "too fast to be seen": [["q0", "q1"], [[{}, []], [{}, ask], [{}, reply]]],
+    "too fast, its turns told first": [["q0", "q1"], [[stop, ask], [stop, reply], [{}, reply]]],
+    "no work shown, the old Stop told again": [["q0", "q1"], [[busy, []], [busy, ask], [stop, ask], [stop, reply], [{}, reply]]],
+    "stopped again before it replied": [["q0"], [[busy, ask], [{ stopping: true }, ask], [stop, ask]]],
+    "stopped again as it replied": [["q0"], [[busy, ask], [busy, reply], [stop, reply]]],
+    "stopped again, its reply told after": [["q0"], [[busy, ask], [stop, ask], [stop, reply]]],
+    "nothing sent since": [[], [[stop, []], [{}, []]]],
+  };
+  for (const [how, [goes, lines]] of Object.entries(plays)) for (const again of [false, true]) {
+    const { desk, mallee, pass } = await setup(t);
+    mallee.queue = ["One", "Two"].map((text, i) => ({ id: `q${i}`, text }));
+    await desk.load("a");
+    mallee.said = { result: { through: 3 } };
+    desk.look(open({ target, busy: true }), false);
+    desk.look(open({ target, interrupted: true }), false);
+    await pass(100);
+    if (goes.length > 0) await desk.next(open({ target, interrupted: true }));
+    for (const [state, turns] of lines) {
+      desk.look(open({ target, ...state }, turns), false);
+      await pass(50);
+    }
+    // (opened again, its first line can come before its screen was read: no Stop told there)
+    if (again && goes.length < 2) {
+      await desk.load("a");
+      desk.look(open({ target }, lines.at(-1)?.[1]), false);
+    }
+    await pass(8000);
+    assert.deepEqual([how, again, ...mallee.of("say").map((p) => p["queued"])], [how, again, ...goes]);
+    t.mock.timers.reset();
+  }
 });

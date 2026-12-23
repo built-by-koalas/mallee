@@ -429,9 +429,11 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     match p.stream.as_str() {
         s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
         _ => {
-            // ⌃C on one at rest is on its way to ending it
             let input = mux::queued_input(&p.id)?;
-            if crate::slash::stop_keys(&p.agent) == ["C-c"] && observe(p).0 != State::Working { return Err(format!("{} is not working", p.name)); }
+            // ⌃C on one at rest is on its way to ending it; the others' key also ends a question, or a turn only just begun
+            let works = if crate::slash::stop_keys(&p.agent) == ["C-c"] { observe(p).0 == State::Working }
+                else { crate::acts::works(p) || observe(p).0 == State::Waiting || crate::acts::just_sent(&p.id) };
+            if !works { return Err(format!("{} is not working", p.name)); }
             crate::acts::stopping(&p.id, || mux::stop(&p.id, &p.agent))?;
             drop(input);
             let since = std::time::Instant::now();
@@ -596,7 +598,8 @@ fn keep(pane: &str, task: &str) -> Result<(), String> {
 
 /// Gives a sub the task kept for it: at its start, or once its question is answered. Kept until it is told, so a
 /// machine offline or an agent not up yet keeps it; by one mallee at a time, so it is told once. That it is being given
-/// is noted first: a mallee killed at it may have typed it, and then nobody types it again unseen.
+/// is noted first: a mallee killed at it may have typed it, and then nobody types it again unseen. Typed and surely not
+/// sent (`typed`: a question came before the Enter), it is kept too, and only that Enter is given, never the words again.
 fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
     if tag(&p.id, "pending") != task { return Ok(()); }
@@ -610,12 +613,24 @@ fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
         Err(format!("{} isn't at its prompt yet. Nothing was sent.", p.agent))
     } else {
         mux::tag(&p.id, "giving", &began);
-        if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) } else { tell(p, task).and_then(|()| left_its_box(p, task)) }
+        let goes = if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) }
+            else if tag(&p.id, "typed").is_empty() { tell(p, task) }
+            else {
+                mux::send_typed(p, task).and_then(|sent| if sent { mux::tag(&p.id, "sent", &now().to_string()); Ok(()) }
+                    else { Err(format!("Its task was typed, and can't be seen in its box now. It {} there.", crate::remote::machine::MAYBE_SENT)) })
+            };
+        goes.and_then(|()| left_its_box(p, task))
     };
+    if told.as_ref().is_err_and(|e| e.contains(mallee_mux::tmux::NOT_ENTERED)) {
+        mux::tag(&p.id, "typed", "1");
+        // (not written: it stays as after a kill, for untyped it would be typed again)
+        if !tag(&p.id, "typed").is_empty() { mux::untag(&p.id, "giving"); }
+        return Err(format!("Its task stands in its box, not sent yet. {} is given it once it can be.", p.name));
+    }
     let unsure = told.as_ref().is_err_and(|e| maybe_sent(e));
     // followed as one that was told, for it may be at work on it
     if unsure { mux::tag(&p.id, "sent", if left.is_empty() { &began } else { &left }); }
-    if unsure || told.is_ok() { mux::untag(&p.id, "pending"); }
+    if unsure || told.is_ok() { for k in ["pending", "typed"] { mux::untag(&p.id, k); } }
     mux::untag(&p.id, "giving");
     told.map_err(|e| if maybe_sent(&e) { e } else { format!("{e} {} is given it once it can be.", p.name) })
 }
@@ -646,6 +661,8 @@ pub fn maybe_sent(e: &str) -> bool {
 fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<(), String> {
     tell(p, task).map_err(|e| {
         if maybe_sent(&e) { return e; }
+        // its first task stands in its box: joined to that, neither would be known there again
+        if !tag(&p.id, "typed").is_empty() { return e; }
         let held = tag(&p.id, "pending");
         // left by a mallee killed once that task was settled: not of this one
         if held.is_empty() { mux::untag(&p.id, "giving"); }
@@ -1054,7 +1071,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
-    if !new && !compare && mode != "plan" && let Some(p) = subs(&mux::try_all_panes()?, root, false).into_iter().find(|p| p.agent == *agent && idle(p) && (model.is_empty() || tag(&p.id, "model") == model)) {
+    if !new && !compare && mode != "plan" && let Some((p, _taken)) = subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| p.agent == *agent && (model.is_empty() || tag(&p.id, "model") == model))
+        // (by one start at a time, held until it is told: another at once would find it idle too)
+        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p)).map(|lock| (p, lock))) {
         // once told, nothing may fail: tried again, it would be told twice
         pin(&p)?;
         tell(&p, &task)?;
@@ -1407,7 +1426,7 @@ fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 /// still stand in its box.
 fn idle(p: &mux::Pane) -> bool {
     let (sent, reported) = (tag(&p.id, "sent"), tag(&p.id, "reported"));
-    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
+    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting | Phase::Limit(_)) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
 }
 
 /// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
@@ -1490,14 +1509,30 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
             return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
-        give_held(p, &pending)?;
+        give_held(p, &pending).map_err(|e| after_answer(asks::taken(&p.id), ANSWER_WENT, "Its task was not sent yet.", e))?;
         return Ok(format!("{} {} answered, and given its task; mallee sub wait {}", p.name, p.agent, p.name));
     }
-    mux::tag(&p.id, "sent", &now().to_string());
+    // (whether it has its task is as unsure as before)
+    let unsure = tag(&p.id, "reported") == format!("{}:unsure", tag(&p.id, "sent"));
+    let sent = now().to_string();
+    mux::tag(&p.id, "sent", &sent);
+    if unsure { mux::tag(&p.id, "reported", &format!("{sent}:unsure")); }
     Ok(format!("{} {} answered; mallee sub wait {}", p.name, p.agent, p.name))
 }
 
-pub(crate) const CHANGED: &str = "The question changed or closed. Nothing was sent.";
+pub const CHANGED: &str = "The question changed or closed. Nothing was sent.";
+
+/// Said only where the answer was seen taken (`asks::taken`).
+pub const ANSWER_WENT: &str = "Your answer went.";
+
+/// Why what was to follow an answer didn't go. "Nothing was sent" would be read as being of the answer: it says what was
+/// `left` instead, and that the answer `went` where it was seen `taken`. What may be there all the same isn't called unsent.
+pub(crate) fn after_answer(taken: bool, went: &str, left: &str, e: String) -> String {
+    const NOTHING: &str = "Nothing was sent.";
+    if maybe_sent(&e) { return e; }
+    if !taken { return e.replace(NOTHING, left); }
+    if e.contains(NOTHING) { format!("{went} {left} {}", e.replace(&format!(" {NOTHING}"), "")) } else { format!("{went} {e}") }
+}
 
 /// What `p` asks now, when it is still the question that was shown, with the ticks shown on it; else
 /// why not. A question that changed or closed since it was read is never answered.
@@ -1540,6 +1575,8 @@ enum Phase {
     Resting,
     Asks(Asks, Option<String>),
     Ended(String),
+    /// its turn was refused, its limit reached: its own words
+    Limit(String),
 }
 
 fn said_phase(p: &Phase) -> String {
@@ -1549,6 +1586,7 @@ fn said_phase(p: &Phase) -> String {
         Phase::Resting => "at rest".into(),
         Phase::Asks(a, _) => format!("asks: {}", a.text),
         Phase::Ended(why) => format!("ended: {why}"),
+        Phase::Limit(why) => format!("limit reached: {why}"),
     }
 }
 
@@ -1653,6 +1691,7 @@ fn screen_state(p: &mux::Pane, hook: &str, screen: &str, d: &crate::Detail) -> S
     if d.asks.is_some() || d.sign_in || background_question(p, screen) { return State::Waiting; }
     let spinner = p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     match State::hook(hook) {
+        State::Working | State::Idle if p.agent == "codex" && crate::session::at_limit("codex", screen).is_some() => State::Failed,
         State::Idle if d.working || spinner => State::Working,
         State::Waiting | State::Working if crate::session::stopped_short(&p.agent, screen) => State::Idle,
         State::Waiting if crate::session::asks_but_works(&p.agent, screen) => State::Working,
@@ -1885,7 +1924,9 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
         return (Phase::Asks(a, None), screen);
     }
     let d = crate::detail_of(&p.agent, &screen);
-    let working = screen_state(p, &tag(&p.id, "state"), &screen, &d) == State::Working;
+    let state = screen_state(p, &tag(&p.id, "state"), &screen, &d);
+    if state == State::Failed && let Some(why) = crate::session::at_limit(&p.agent, &screen) { return (Phase::Limit(why), screen); }
+    let working = state == State::Working;
     (if working { Phase::Working(d.doing) } else { Phase::Resting }, screen)
 }
 
@@ -2133,6 +2174,14 @@ impl Watch {
                 self.state = "ended";
                 Some(("ended".into(), format!("{name} {agent} ended: {why}")))
             }
+            // (told something this moment, the screen can still show the turn before's)
+            Phase::Limit(_) if self.moved.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) => None,
+            Phase::Limit(why) => {
+                // on its pane, as claude's hook says it: every queue asks there. (without hooks nothing would take it off again)
+                if tag(&p.id, "state") == "busy" { mux::tag(&p.id, "state", "failed"); }
+                (self.state, self.said) = ("ended", why.clone());
+                Some((format!("{sent}:limit"), format!("{name} {agent} ended: limit reached: {why}")))
+            }
         }
     }
 }
@@ -2236,6 +2285,17 @@ pub fn reported(pane: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_left_behind_by_its_answer_says_that_the_answer_went() {
+        let says = |taken, e: &str| after_answer(taken, ANSWER_WENT, "Its task was not sent yet.", e.into());
+        let up = "claude isn't at its prompt yet. Nothing was sent. docs is given it once it can be.";
+        assert_eq!(says(true, up), "Your answer went. Its task was not sent yet. claude isn't at its prompt yet. docs is given it once it can be.");
+        assert_eq!(says(false, up), "claude isn't at its prompt yet. Its task was not sent yet. docs is given it once it can be.", "nobody saw it taken");
+        assert_eq!(says(true, "Its task stands in its box, not sent yet."), "Your answer went. Its task stands in its box, not sent yet.");
+        let maybe = format!("docs doesn't show that it took its task. It {} there.", crate::remote::machine::MAYBE_SENT);
+        assert_eq!(says(true, &maybe), maybe);
+    }
 
     #[test]
     fn a_passive_status_rejects_stale_hooks_and_observes_background_questions() {

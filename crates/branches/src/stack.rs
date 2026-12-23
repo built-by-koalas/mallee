@@ -34,10 +34,31 @@ pub fn parent_of(path: &Path, branch: &str) -> Option<String> {
     read(path).ok()?.parents.remove(branch).filter(|p| !p.is_empty())
 }
 
+fn detach(f: &mut File, branch: &str) -> bool {
+    let under = f.parents.remove(branch);
+    let above: Vec<String> = f.parents.iter().filter(|(_, on)| *on == branch).map(|(b, _)| b.clone()).collect();
+    for b in &above {
+        match &under {
+            Some(u) if u != b => { f.parents.insert(b.clone(), u.clone()); }
+            _ => { f.parents.remove(b); }
+        }
+    }
+    let next = above.first().filter(|_| under.is_some()).cloned();
+    f.names.retain(|_, bottom| bottom != branch || next.is_some());
+    for bottom in f.names.values_mut().filter(|b| *b == branch) {
+        bottom.clone_from(next.as_ref().expect("kept only with a next layer"));
+    }
+    under.is_some()
+}
+
 /// A branch put on a parent: beside the layers already on it (a fork), or, with `insert`, between
 /// the parent and them, which are on the branch after (mallee's Record).
 pub fn record(path: &Path, branch: &str, parent: &str, insert: bool) -> Result<(), String> {
+    if branch == parent {
+        return Err(format!("{branch} cannot be stacked on itself"));
+    }
     let mut f = read(path)?;
+    detach(&mut f, branch);
     for (above, on) in f.parents.iter_mut().filter(|_| insert) {
         if on == parent && above != branch {
             *on = branch.to_string();
@@ -51,15 +72,8 @@ pub fn record(path: &Path, branch: &str, parent: &str, insert: bool) -> Result<(
 /// it goes on what it was on, and a stack named from it is named from the layer that takes its place.
 pub fn forget(path: &Path, branch: &str) -> Result<(), String> {
     let mut f = read(path)?;
-    let Some(under) = f.parents.remove(branch) else { return Err(format!("{branch} is in no stack")) };
-    let above: Vec<String> = f.parents.iter().filter(|(_, on)| *on == branch).map(|(b, _)| b.clone()).collect();
-    for b in &above {
-        f.parents.insert(b.clone(), under.clone());
-    }
-    let next = above.first().cloned();
-    f.names.retain(|_, bottom| bottom != branch || next.is_some());
-    for bottom in f.names.values_mut().filter(|b| *b == branch) {
-        bottom.clone_from(next.as_ref().expect("kept only with a next layer"));
+    if !detach(&mut f, branch) {
+        return Err(format!("{branch} is in no stack"));
     }
     write(path, &f)
 }
@@ -93,7 +107,11 @@ pub struct Layer {
 pub fn layers(path: &Path, dir: &Path, branch: &str, base: &str) -> Result<Vec<Layer>, String> {
     let parents = read(path)?.parents;
     let mut bottom = branch.to_string();
+    let mut walked = BTreeSet::from([bottom.clone()]);
     while let Some(p) = parents.get(&bottom).filter(|p| *p != base && !p.is_empty()) {
+        if !walked.insert(p.clone()) {
+            break;
+        }
         bottom = p.clone();
     }
     // the whole tree on the bottom layer, each layer before those on it (a fork's branches in name
@@ -287,6 +305,46 @@ mod tests {
         assert_eq!(parent_of(&path, "middle"), None);
         assert_eq!(parent_of(&path, "top").as_deref(), Some("bottom"));
         assert!(forget(&path, "middle").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reusing_a_branch_name_never_loops_and_existing_loops_still_show() {
+        let dir = std::env::temp_dir().join(format!("mallee-branches-stack-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.org"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        g(&["init", "-q", "-b", "main"]);
+        g(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        g(&["branch", "a"]);
+        g(&["branch", "b"]);
+
+        let path = dir.join("stack.json");
+        record(&path, "a", "main", false).unwrap();
+        record(&path, "b", "a", false).unwrap();
+        record(&path, "a", "b", false).unwrap();
+        assert_eq!(parent_of(&path, "b").as_deref(), Some("main"));
+        assert_eq!(parent_of(&path, "a").as_deref(), Some("b"));
+        assert!(record(&path, "a", "a", false).is_err());
+
+        // an unrecorded root reused above its child detaches the stale link too
+        std::fs::write(&path, r#"{"parents":{"b":"a"}}"#).unwrap();
+        record(&path, "a", "b", false).unwrap();
+        assert_eq!(parent_of(&path, "b"), None);
+        assert_eq!(parent_of(&path, "a").as_deref(), Some("b"));
+
+        // a loop already on disk still terminates and shows its branches
+        std::fs::write(&path, r#"{"parents":{"a":"b","b":"a"}}"#).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p2, d2) = (path.clone(), dir.clone());
+        std::thread::spawn(move || { let _ = tx.send(layers(&p2, &d2, "a", "main")); });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("layers hung on a loop").unwrap();
+        let names: Vec<&str> = got.iter().map(|l| l.branch.as_str()).collect();
+        assert!(names.contains(&"a") && names.contains(&"b"), "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

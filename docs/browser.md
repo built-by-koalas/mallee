@@ -29,13 +29,13 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 ## What you can do
 
 - **Follow your threads.** The list has your projects, with their threads and helpers. Open a thread to see what its agent says, does and changes, as it happens. Longer steps are folded; press one to open it.
-- **Start a thread.** Press **New thread** under a project, say what you want, and choose the agent and its model. **In its own copy** leaves your files as they are. **In the folder itself** changes them right away.
+- **Start a thread.** Press **New thread** under a project, say what you want, and choose the agent and its model. An agent that nobody has signed in to says so in the list. **In its own copy** leaves your files as they are. **In the folder itself** changes them right away.
 - **Add a project.** Press **Add a folder…** and choose its folder.
 - **Write to an agent.** Enter sends, **Shift+Enter** starts a new line. While the agent works, Enter or **Send now** reaches it at once; **Send when done** (**Alt+Enter**, on a Mac **Option+Enter**) waits for it.
 - **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
-- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. The browser tab's title shows a ◆ when someone waits.
+- **See who waits for you.** The **Inbox** lists agents that ask something, ended early, or are done and not looked at yet. A helper that is done isn't listed. For agy, grok and opencode 2, and for claude and codex without mallee's hooks, mallee reads "done" from the agent's screen: if you stop one, it can show as done too. pi shows it only with mallee's hooks. The browser tab's title shows a ◆ when someone waits.
 - **Switch between light and dark** at the foot of the list.
 
 If you have no agent or no project yet, the page leads you through it.
@@ -47,9 +47,8 @@ A message sent with **Send when done** goes out by itself when the agent is done
 Sometimes it waits for you:
 
 - **The agent finished while no window had the thread open, or it ended early.** Press **Send now** beside the message.
-- **You pressed Stop.** The message waits until you press **Send now** or send something else; then it follows.
-- **You used `/model` in the terminal.** The message may need **Send now** too.
-- **The agent's turn was very short.** The page may not have seen it at work, and the message stays. Press **Send now**.
+- **You pressed Stop.** The message waits until you press **Send now** or send something else; then it follows. If you used `/model` in the terminal after the Stop, it may need **Send now** too.
+- **The agent's turn was very short.** The message normally follows by itself. Rarely it stays, for example when the agent wrote no reply. Then press **Send now**.
 - **Mallee in the browser was stopped and opened again, or the agent was started anew.** The message says so. Take it back with the **×**, look at it, and send it again.
 
 What you write and don't send is kept, also when you close the window.
@@ -61,6 +60,8 @@ Some questions can't be answered in the browser. The card says so, and nothing i
 - **Plans.** You can read a plan in its thread, but you approve it in the terminal.
 - **A very long edit.** If it doesn't fit in the agent's own window, you can only say no in the browser. To allow it, use the agent's own terminal.
 - **A command mallee can't show whole.** Here too you can only say no.
+- **Questions of codex without mallee's hooks, and of opencode 2.** You can read them in the browser, but not answer them. If your tmux is older than 3.8, as on Ubuntu 24.04, the same goes for grok and for claude without mallee's hooks, and for all four on the phone too. `tmux -V` shows your version.
+- **An agy that has used a subagent of its own.** From then on, its questions can't be answered in the browser or on the phone. Answer them in the terminal.
 - **Two questions at once, or the same one again.** Mallee may not know which one your answer would reach. If two helpers ask at the same time, the card can say after 5 seconds: "Answer this one in claude's own terminal. It can't be answered here." If the same question comes again right after your answer, the card opens once the agent has taken that answer.
 
 To get there, open a terminal and run `mallee`. Choose the thread in the list, then **Answer in Terminal**.

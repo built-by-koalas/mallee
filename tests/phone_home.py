@@ -26,7 +26,7 @@ def write(role, content):
     with (dir / (cid + ".jsonl")).open("a") as out:
         print(json.dumps(dict(type=role, version="2.1.355", cwd=cwd, sessionId=cid, message=dict(role=role, model="opus", content=content))), file=out)
 def work():
-    """Works until told to finish or stopped, its screen always moving, with a box of its own that takes a paste."""
+    """Works until told to finish, or to fail, or stopped, its screen always moving, with a box of its own that takes a paste."""
     previous = termios.tcgetattr(0)
     tty.setraw(0)
     os.write(1, b"\033[?2004h")
@@ -58,11 +58,11 @@ def work():
                 if part == b"\r":
                     with (home / (cid + ".input")).open("a") as log: print(words, file=log)
                     write("user", [dict(type="text", text=words)])
-                if words == "finish":
-                    if part == b"\r": write("assistant", [dict(type="text", text="Finished")])
+                if words in ("finish", "fail"):
+                    if part == b"\r": write("assistant", [dict(type="text", text="Finished" if words == "finish" else "API Error: 500")])
                     os.write(1, b"\033[?2004l")
                     termios.tcsetattr(0, termios.TCSANOW, previous)
-                    return tag("state", "done")
+                    return tag("state", "done" if words == "finish" else "failed")
             elif not part.startswith(b"\033[20"): typed += part
 OPTIONS = "\n ❯ 1. Yes\n   2. Yes, and don’t ask again for: echo *\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
 def box(command):
@@ -839,7 +839,9 @@ def hookless_part(home, repo, phone, lead):
     # and nothing said to that thread from the phone starts a second agent on it
     panes = mux(home, "list-panes", "-aF", "#{pane_id}")
     assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
-    assert "doesn't say which conversation it shows" in phone.ask("say", thread=thread, text="And the plums").get("error", ""), phone.events[-1]
+    refused = phone.ask("say", thread=thread, text="And the plums")
+    # (the code says that nothing was typed: without one the browser can't know)
+    assert "doesn't say which conversation it shows" in refused.get("error", "") and refused.get("code") == "busy", refused
     assert mux(home, "list-panes", "-aF", "#{pane_id}") == panes
     (home / "opencode-silent").unlink()
     mux(home, "kill-pane", "-t", unsure)

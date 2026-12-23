@@ -304,6 +304,23 @@ fn a_digit_answers_what_was_last_drawn_in_hand_or_nobody() {
 }
 
 #[test]
+fn a_helper_that_is_done_is_no_news_and_its_lead_is() {
+    alone("a_helper_that_is_done_is_no_news_and_its_lead_is", || {
+        let (mut app, tx) = dashboard();
+        let win = |pane: &str, more: serde_json::Value| { let mut w = json!({"kind": "agent", "name": "claude", "agent": "claude", "pane": pane}); w.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); w };
+        far(&mut app, &tx, json!([win("%3", json!({})), win("%5", json!({"parent": "%3"})), win("%6", json!({"parent": "-"}))]));
+        // (no hooks say what these do: they go by their screens)
+        app.sidebar.panes = [("%1", ""), ("%2", "%1"), ("%4", "-")].map(|(id, parent)| mallee::mux::Pane { id: id.into(), parent: parent.into(), ..Default::default() }).into();
+        for working in [true, false] {
+            let does = |pane: &str| Detail { pane: pane.into(), working, ..Default::default() };
+            app.update_details([(inbox_key("local", "/w/side", "%1"), does("%1")), (inbox_key("local", "/w/near", "%2"), does("%2")), (inbox_key("local", "/w/shop", "%4"), does("%4"))].into(), false);
+            app.update_details(["%3", "%5", "%6"].map(|pane| (inbox_key("mini", "/w/far", pane), does(""))).into(), true);
+        }
+        assert_eq!(app.finished, [("local", "/w/side", "%1"), ("local", "/w/shop", "%4"), ("mini", "/w/far", "%3"), ("mini", "/w/far", "%6")].map(|(m, path, pane)| inbox_key(m, path, pane)).into(), "one started from a shell has no lead");
+    });
+}
+
+#[test]
 fn two_commands_are_two_in_the_inbox_and_its_summary_takes_no_answer() {
     alone("two_commands_are_two_in_the_inbox_and_its_summary_takes_no_answer", || {
         let screen = |app: &mut App, h: u16| {

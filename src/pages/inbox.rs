@@ -217,7 +217,7 @@ fn words_file(p: &Pane, q: &sub::Question) -> Option<PathBuf> {
 }
 
 fn same(a: &sub::Question, b: &sub::Question) -> bool {
-    a.request == b.request && a.asks.prompt == b.asks.prompt && asks::same_content(&a.asks, &b.asks)
+    a.request == b.request && asks::same(&a.asks, &b.asks)
 }
 
 /// The row that takes words of your own, from 0: the agent's own, else one after its choices.
@@ -954,6 +954,11 @@ impl Page for Inbox {
             KeyCode::Char('\\' | '4') if ctrl && self.gone.is_none() => return self.terminal(),
             KeyCode::Char('u') if ctrl && typing && !going => { self.edit(app, Composer::clear); return Did::Kept; }
             KeyCode::Char('w') if ctrl && typing && !going => { self.edit(app, Composer::kill_word); return Did::Kept; }
+            KeyCode::Char('j') if ctrl && typing && !going => { self.edit(app, |w| w.insert("\n")); return Did::Kept; }
+            KeyCode::Enter if key.modifiers == KeyModifiers::SHIFT => {
+                if typing && !going { self.edit(app, |w| w.insert("\n")); }
+                return Did::Kept;
+            }
             KeyCode::Esc => return Did::Passed,
             _ if !(key.modifiers - KeyModifiers::SHIFT).is_empty() => return Did::Passed,
             // meant for the one that went, whatever keys.toml makes of a letter
@@ -1525,6 +1530,27 @@ mod tests {
                     draw(&mut p, &mut app, w, h);
                 }
             }
+        });
+    }
+
+    #[test]
+    fn shift_enter_and_ctrl_j_add_a_new_line_in_inbox_instead_of_sending() {
+        alone("pages::inbox::tests::shift_enter_and_ctrl_j_add_a_new_line_in_inbox_instead_of_sending", || {
+            let (mut app, _tx) = app();
+            let mut p = page(asked("one", "Which suite?", SUITE));
+            draw(&mut p, &mut app, 80, 24);
+            types(&mut p, &mut app, "3first line");
+            p.key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+            assert!(p.sending.is_none());
+            types(&mut p, &mut app, "second");
+            p.key(&mut app, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL));
+            types(&mut p, &mut app, "third");
+            assert!(p.sending.is_none());
+            let file = p.file.as_ref().unwrap();
+            assert_eq!(p.typed.get(file).map(|t| t.words.text.as_str()), Some("first line\nsecond\nthird"));
+            draw(&mut p, &mut app, 80, 24);
+            types(&mut p, &mut app, "\n");
+            assert!(p.sending.is_some());
         });
     }
 }

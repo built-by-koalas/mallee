@@ -608,17 +608,27 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
         let rest = said.trim_start_matches(|c: char| c.is_ascii_digit());
         rest.len() < said.len() && rest.starts_with(['.', ')'])
     };
-    let mut prompt = false;
-    for line in screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(14) {
+    // Stopped while words steered into the turn waited for it, it says so as it says a reply. So only all of it counts, from its
+    // first column to the prompt. Not "Model interrupted to submit steer instructions.": there it goes on by itself.
+    // Only its line about terminals in the background can stand between, right above the prompt.
+    // ponytail: a reply that is one of these and nothing else reads as a stop: what waits stays. Not seen as one: cut off at the
+    // top of a small window, or with a subagent's "! Approval needed in …", a banner or queued messages between
+    let notice = |said: &str| ["Interrupted.", "Interrupted. Send a follow-up to continue."].contains(&said);
+    let (mut prompt, mut under) = (false, String::new());
+    for (whole, line) in screen.lines().rev().map(|l| (l, l.trim())).filter(|(_, l)| !l.is_empty()).take(14) {
         if line.starts_with('›') {
             if prompt || (choice(line) && mallee_driver::asks::beside_box("codex", screen).is_some()) { break; }
             prompt = true;
         } else if line.starts_with("■ Conversation interrupted") && prompt {
             return (false, true);
+        } else if prompt && whole.strip_prefix("• ").is_some_and(|said| notice(format!("{} {under}", said.trim()).trim())) {
+            return (false, true);
         } else if line.starts_with('•') && line.contains("esc to interrupt") {
             return (true, false);
         } else if prompt && line.starts_with(['•', '■']) {
             break;
+        } else if prompt && !line.chars().all(|c| c == '─') && !(under.is_empty() && jobs_told(line).is_some()) {
+            under = format!("{line} {under}");
         }
     }
     (false, false)
@@ -656,6 +666,39 @@ pub(crate) fn stopped_short(agent: &str, screen: &str) -> bool {
         && !asks::may_ask(agent, screen)
 }
 
+/// Says on its pane, as a hook would, that an agent stopped short rests: whoever looks later, when its words have left the
+/// screen, would else find it at work for ever, and nothing would go to it. Looked at twice, the hook's word last: a turn that
+/// began meanwhile, or a request, isn't drawn yet. `stood`: the look before had its words too, so they may be of a stop before
+/// a message that has only just gone. One that goes between the two looks is told by its mark.
+pub(crate) fn rests_stopped(pane: &str, agent: &str, seen: &str, stood: bool) {
+    let busy = || mux::tagged(pane, "state") == "busy";
+    let acted = || mux::tagged(pane, "acted");
+    let was = acted();
+    if !stopped_short(agent, seen) || !busy() || (stood && crate::acts::just_sent(pane)) { return; }
+    thread::sleep(Duration::from_millis(500));
+    if stopped_short(agent, &mux::capture(pane)) && busy() && acted() == was {
+        mux::tag(pane, "state", "done");
+        mux::untag(pane, "turn"); // stopped by a person: nothing to tell them of
+    }
+}
+
+/// What an agent says last, above its prompt, where that is that its limit is reached: its own words, with the time it goes
+/// on where it says one. No hook of codex's says so ("busy" stays); claude's says that the turn failed, not why.
+pub(crate) fn at_limit(agent: &str, screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let (prompt, starts, own): (_, &[char], &[char]) = match agent {
+        "codex" => (lines.iter().rposition(|l| l.starts_with('›'))?, &['■', '•', '›'], &['■']),
+        "claude" => (lines.iter().rposition(|l| l.starts_with('❯'))?, &['⏺', '●', '⎿', '❯'], &['⏺', '●', '⎿']),
+        _ => return None,
+    };
+    let from = lines[..prompt].iter().rposition(|l| l.starts_with(starts)).filter(|&i| lines[i].starts_with(own))?;
+    let words = lines[from..prompt].iter().take_while(|l| !l.is_empty() && !l.starts_with('─')).copied().collect::<Vec<_>>().join(" ");
+    let words = words.trim_start_matches(own).trim();
+    let low = words.to_lowercase();
+    (low.contains("limit") && (low.contains("hit your") || low.contains("limit reached") || low.contains("reached your")) && !asks::may_ask(agent, screen))
+        .then(|| sentences(words, 320))
+}
+
 /// Whether an agent whose hooks said last that it asks works on: no hook says that what it asked was allowed, and the
 /// next word comes when the command ends. Its screen shows it at work, with nothing on it that may be a question.
 /// Not agy: what says it works stands under its questions too.
@@ -665,17 +708,20 @@ pub(crate) fn asks_but_works(agent: &str, screen: &str) -> bool {
 }
 
 fn background_jobs(screen: &str) -> usize {
-    screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(8).find_map(|l| {
-        let (n, rest) = l.split_once(' ')?;
-        (rest.starts_with("background terminal running") || rest.starts_with("background terminals running"))
-            .then(|| n.parse().ok()).flatten()
-    }).unwrap_or(0)
+    screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(8).find_map(jobs_told).unwrap_or(0)
+}
+
+/// How many terminals codex runs in the background, where this line of its own says so.
+fn jobs_told(line: &str) -> Option<usize> {
+    let (n, rest) = line.split_once(' ')?;
+    if !rest.starts_with("background terminal running") && !rest.starts_with("background terminals running") { return None; }
+    n.parse().ok()
 }
 
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
 /// each change (and again each second, for what waits on time), so an answer comes in as it is written.
 fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
-    let (mut epoch, mut stream, mut screen, mut asked, mut moved_on) = (None, None, None, false, String::new());
+    let (mut epoch, mut stream, mut screen, mut stood, mut asked, mut moved_on) = (None, None, None, true, false, String::new());
     loop {
         let t = target.lock().unwrap().clone();
         if epoch != Some(t.epoch) {
@@ -684,7 +730,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
                 let current = target.clone();
                 mux::under().watch_while(&t.pane, Duration::from_millis(120), move || current.lock().unwrap().epoch == t.epoch)
             });
-            screen = None;
+            (screen, stood) = (None, true);
         }
         let Some(rx) = &stream else {
             thread::sleep(Duration::from_millis(200));
@@ -721,6 +767,11 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         // (a question under the banner: it asks, whatever was stopped before)
         let interrupted = interrupted && !asks::may_ask(&t.agent, &seen);
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
+        // refused at its limit: said on its pane, as claude's hook does. Looked at twice, for a message just sent isn't drawn yet
+        if t.agent == "codex" && at_limit("codex", &seen).is_some() && mux::tagged(&t.pane, "state") == "busy" {
+            thread::sleep(Duration::from_millis(500));
+            if at_limit("codex", &mux::capture(&t.pane)).is_some() { mux::tag(&t.pane, "state", "failed"); }
+        }
         // after a screen with no question, or another, and before the look that finds one standing: who answered the one that is
         // gone is told with it, and nobody who answers from here on
         if asked || t.opened.as_ref().is_some_and(|p| !p.stream.is_empty()) || asks::may_ask(&t.agent, &seen) { moved_on = mux::tagged(&t.pane, "moved_on"); }
@@ -734,6 +785,9 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
+        // (once it is told: it looks twice)
+        if interrupted { rests_stopped(&t.pane, &t.agent, &seen, stood); }
+        stood = interrupted;
     }
 }
 
@@ -809,7 +863,11 @@ pub fn project_heads(root: &str) -> Vec<ConversationHead> {
 }
 
 fn watch_heads(root: &str, tx: &Sender<Msg>) {
-    watch_histories(|| project_sources(root), |panes, all| tx.send(Msg::Heads(list_heads(all, panes.clone()))).is_ok());
+    watch_histories(|| project_sources(root), |panes, all| {
+        let mut panes = panes.clone();
+        crate::catalog::name_begun(&mut panes, &all);
+        tx.send(Msg::Heads(list_heads(all, panes))).is_ok()
+    });
 }
 
 /// What was seen of the agents' panes, for a thread begun or ended since the histories were read.
@@ -953,6 +1011,8 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
             // no pid once the program ended (tmux 3.8): its last words are told below
             && (mux::pid(&t.pane).map_or(!mux::there(&t.pane), |now| now != *pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
+            // (its label goes along, or the one it left would still be joined there)
+            if mux::pid(&t.pane) == Some(*pid) { label_watched(&t.pane, &t.agent, *pid); }
             let _ = tx.send(Msg::Ended(t.epoch, "The koala changed".into()));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
             let said = mux::capture(&t.pane);
@@ -984,8 +1044,14 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
     }
 }
 
+/// One who only watches a pane labels it with what its agent says, never with what the label said: another may have written
+/// a newer one meanwhile.
+fn label_watched(pane: &str, agent: &str, pid: u32) {
+    if let Some(id) = crate::koala::said(pane, agent, pid) { mux::tag(pane, "conv", &id); }
+}
+
 /// The conversation of `t`'s pane looked for: one found told, or its model when that changed.
-fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
+pub(crate) fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("find");
     let found = find(t, root);
     if found.is_none() && let Some((pid, _)) = &t.observing && t.address().is_empty() {
@@ -995,15 +1061,17 @@ fn look(t: &Target, root: &str, model: &mut String, tx: &Sender<Msg>) {
     trace("found");
     match found {
         Some(c) if c.id != t.conversation => {
+            match &t.observing {
+                _ if t.terminal.is_some() => {}
+                Some((pid, _)) => label_watched(&t.pane, &t.agent, *pid),
+                None => mux::tag(&t.pane, "conv", &c.id),
+            }
             if ((t.terminal.is_some() || t.observing.is_some()) && !t.conversation.is_empty())
                 || t.observing.as_ref().is_some_and(|(_, id)| !id.is_empty() && *id != c.id) {
                 let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));
                 return;
             }
             *model = c.model.clone();
-            if t.terminal.is_none() && t.observing.is_none() {
-                mux::tag(&t.pane, "conv", &c.id);
-            }
             let _ = tx.send(Msg::Found(t.epoch, head(c, &[])));
         }
         Some(c) if !c.model.is_empty() && c.model != *model => {
@@ -1347,6 +1415,10 @@ pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
 /// opencode before its models are there.
 pub(crate) fn no_models(agent: &str, screen: &str) -> bool { agent == "opencode" && screen.contains("No provider selected") }
 
+/// Whether an answer that failed so is sure not to have gone: `sub::CHANGED` is said only before any key, also where the
+/// mark for it is there already (`typed`).
+fn unanswered(e: &str, typed: bool) -> bool { e == sub::CHANGED || !typed && e.starts_with("The question") }
+
 /// Whether an agent's screen shows it is up: its prompt with the mode under it (claude's shortcuts hint
 /// when it shows no mode), something it asks first, or a sign-in. Not opencode before its models are there: what is
 /// sent to it then opens its list of providers, and stays unsent.
@@ -1508,6 +1580,8 @@ pub struct Session {
     /// what was just sent, shown until the transcript has it
     pub pending: Option<String>,
     pub sent: Option<Instant>,
+    /// the words that went then; empty where it was no message (an answer, a command)
+    sent_words: String,
     /// what waits for the agent's turn to end (alt enter)
     pub queue: Vec<crate::drafts::Queued>,
     /// a turn ended and none has begun since: what waits may go
@@ -1527,6 +1601,9 @@ pub struct Session {
     rest_unread: bool,
     /// a turn from elsewhere is in the transcript, and it was not seen at work: one can be shorter than a look at it
     unseen_turn: bool,
+    /// What a person sent last, typed for sure, went while its agent's screen still said that it was stopped, and no look since
+    /// was without that: the second of that Stop, and whether a reply to it was read.
+    old_banner: Option<(i64, bool)>,
     /// the last message went to claude while it worked
     steered: bool,
     /// the last turn ended (not stopped): when, and how long it took
@@ -1653,6 +1730,14 @@ impl Session {
         // started it, since the last refresh.
         let mut panes = mux::all_panes();
         panes.retain(|p| p.agent == h.agent && p.in_directory(&h.conv.cwd) && p.alive != Some(false));
+        // a label nobody looked after since a /clear there: its agent has another by now, and this one's words are not for it
+        for p in panes.iter_mut().filter(|p| p.terminal.is_none() && p.conversation() == h.conv.id) {
+            let has = crate::koala::Target::of(p).conv;
+            if has != h.conv.id {
+                mux::tag(&p.id, "conv", &has);
+                p.conv = has;
+            }
+        }
         if panes.iter().any(|p| p.terminal.is_some() && p.agent_session.is_empty()) {
             link_terminals(&mut panes, &readers::list(&h.agent, std::slice::from_ref(&h.conv.cwd)));
         }
@@ -1678,7 +1763,7 @@ impl Session {
                 Err(why) => return self.note = why,
             }
         }
-        if !runs && let Err(e) = mux::unopened(&h.agent, &h.conv.id, &h.conv.cwd, |p| self.is_warm(p)) { return self.note = e; }
+        if !runs && let Err(e) = mux::unopened(&h.conv, |p| self.is_warm(p)) { return self.note = e; }
         self.before.clear();
         self.clear_turns();
         self.live_from = None;
@@ -1897,12 +1982,13 @@ impl Session {
         let owner = target.recipient.clone();
         // sent by itself, not by you as you say it
         let by_itself = matches!(held, Some(Held::Queued(..) | Held::News(_)));
+        let may = if matches!(held, Some(Held::News(_))) { crate::acts::may_report } else { crate::acts::may_go };
         let send = move || match (answer, question) {
             // Codex can draw its lock screen after the first prompt has settled.
             _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
             (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
             (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
-            _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, crate::acts::may_go),
+            _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, may),
             _ => match owner {
                 Some(p) => mux::say_to(&p, &line),
                 None => mux::say(&pane, &agent, &line),
@@ -1944,7 +2030,7 @@ impl Session {
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
             target.check_phone()?;
-            if waited && crate::acts::held(&p.id) { return Err(Held(crate::acts::HELD.into())); }
+            if waited && let Some(why) = crate::acts::why_held(&p.id) { return Err(Held(why)); }
             let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
             if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(Busy(CHECK.into())); }
             mux::reach(&p.id).map_err(Busy)?;
@@ -1958,7 +2044,7 @@ impl Session {
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
         if waited {
-            crate::acts::may_go(&listed).map_err(|e| if e == crate::acts::HELD { Held(e) } else { Busy(e) })?;
+            crate::acts::may_go(&listed).map_err(|e| if e.contains(crate::acts::WAITS) { Held(e) } else { Busy(e) })?;
         } else if !steer {
             crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
         }
@@ -2038,9 +2124,22 @@ impl Session {
         crate::acts::mark(&target.pane, act);
         if !waited { crate::acts::goes_on(&target.pane); }
         if helper { mux::tag(&target.pane, "sent", &now().to_string()); }
-        self.record_send(words, None, false);
+        self.typed(words, waited);
         Ok(())
     }
+
+    /// Typed, and Enter pressed. (The agent may still not have taken it: a \ at its end, an open list of files.)
+    // ponytail: the terminal counts what it sends before it is typed, and it can still fail: a Stop taken from the old banner
+    // stands there until the agent is seen at work. Told by Msg::Delivered if that is ever in the way
+    fn typed(&mut self, words: &str, waited: bool) {
+        let before = self.stopped_at();
+        self.record_send(words, None, false);
+        // (a command has no words to know its turn by)
+        self.old_banner = before.filter(|_| !waited && self.state.interrupted && !self.sent_words.is_empty()).map(|at| (at, false));
+    }
+
+    /// The second it was stopped in, or the one after.
+    fn stopped_at(&self) -> Option<i64> { self.stopped.map(|s| now() - s.elapsed().as_secs() as i64) }
 
     /// A client needs delivery errors before it dismisses a question.
     pub fn reply(&mut self, a: &types::Asks, reply: &asks::Reply, request: Option<&str>) -> Result<(), String> {
@@ -2105,10 +2204,15 @@ impl Session {
         // every key of an answer comes after its mark, but for the Escape of a no, and that is the last thing that can find
         // another question. Where another was quicker the mark is not this one's
         let typed = mine().is_some_and(|m| was.as_ref() != Some(&m));
-        if !typed && said.as_ref().is_err_and(|e| e.starts_with("The question")) { return Ok(false); }
-        said?;
+        let left = match said {
+            Err(e) if unanswered(&e, typed) => return Ok(false),
+            // it went: what is still to come is no doubt about it
+            Err(e) if e.starts_with(sub::ANSWER_WENT) => e,
+            said => { said?; String::new() }
+        };
         self.answered = Some((types::Asks { prompt: Some(request.to_owned()), ..a.clone() }, named, Instant::now()));
         self.record_send("", choice, true);
+        self.note = left;
         Ok(true)
     }
 
@@ -2180,6 +2284,7 @@ impl Session {
         self.steered = self.agent == "claude" && self.busy && answer.is_none() && !owned;
         self.stopping = None;
         self.stopped = None;
+        self.old_banner = None;
         self.failed = None;
         self.worked = false;
         self.recap = None;
@@ -2207,6 +2312,7 @@ impl Session {
             self.pending = Some(text.to_string());
         }
         self.sent = Some(Instant::now());
+        self.sent_words = if answer.is_none() && !owned && !text.starts_with('/') { text.to_string() } else { String::new() };
         self.target.lock().unwrap().hurry = Some(Instant::now() + Duration::from_secs(5));
         crate::trace("sent");
         self.note.clear();
@@ -2248,6 +2354,7 @@ impl Session {
             hook_read: false,
             rest_unread: false,
             unseen_turn: false,
+            old_banner: None,
             steered: false,
             done: None,
             model_chosen: 0,
@@ -2286,6 +2393,7 @@ impl Session {
             withheld_context: None,
             pending: None,
             sent: None,
+            sent_words: String::new(),
             queue: Vec::new(),
             rested: false,
             said_at_end: Vec::new(),
@@ -2354,12 +2462,33 @@ impl Session {
                         self.ask_recap(recap::Kind::Back, &turns);
                     }
                 }
-                if !self.state.interrupted && turns.iter().any(|t| t.n > last && t.kind == "asked") && self.stopped.is_some_and(|s| s.elapsed() > Duration::from_secs(2)) {
+                // Gone on from elsewhere since it was stopped: one said before that can be read late, whoever sent it.
+                // (its time is in seconds: one of the Stop's own second is taken for one before)
+                let stopped = self.stopped_at();
+                let elsewhere = turns.iter().any(|t| t.n > last && t.kind == "asked"
+                    && stopped.is_none_or(|stopped| types::seconds(&t.at).is_none_or(|at| at > stopped)));
+                if !self.state.interrupted && elsewhere && self.stopped.is_some_and(|s| s.elapsed() > Duration::from_secs(2)) {
                     self.stopped = None; // it writes again
                     self.note.clear();
                 }
-                self.unseen_turn |= last > 0 && !self.busy && self.pending.is_none() && turns.iter().any(|t| t.n > last && t.kind == "asked")
+                self.unseen_turn |= last > 0 && !self.busy && self.pending.is_none() && elsewhere
                     && self.stopped.is_none_or(|s| s.elapsed() > Duration::from_secs(2));
+                // Just after a send only a reply to it ends it: one of the turn before can come late, and with the
+                // hook's word of a very short turn missed, nobody would hear that it worked. (Its words at the end:
+                // several messages can become one turn.) A wrong guess lasts as long as SENT_GRACE.
+                let just_sent = !self.sent_words.is_empty() && self.sent.is_some_and(|at| at.elapsed() < SENT_GRACE);
+                let (words, after) = (self.sent_words.trim().to_string(), self.sent_after);
+                let to_it = |t: &Turn| t.n > after && t.text.trim().ends_with(&words);
+                if let Some((stop, answered)) = &mut self.old_banner {
+                    // (the same words said before that Stop can be read late, their reply with them)
+                    let its = |t: &Turn| (to_it(t) && types::seconds(&t.at).is_some_and(|at| at > *stop)).then_some(t.n);
+                    let mut asked = self.live.values().rev().find(|t| t.kind == "asked").and_then(|t| its(t));
+                    for t in &turns {
+                        if t.kind == "asked" { asked = its(t); }
+                        *answered |= t.kind == "said" && asked.is_some_and(|n| t.n > n);
+                    }
+                }
+                let mut replies = !just_sent || turns.first().and_then(|f| self.live.range(..f.n).rev().find(|(_, t)| t.kind == "asked")).is_some_and(|(_, t)| to_it(t));
                 // a whole transcript come (to an empty thread, or over its end read first): its map built at once,
                 // its nodes full. Put in one by one they were left half empty (11 MB of a long thread's)
                 let mut whole: Option<(Vec<(u64, Box<Turn>)>, BTreeMap<u64, Box<Turn>>)> = (turns.len() >= 256 && turns.len() > self.live.len())
@@ -2368,11 +2497,15 @@ impl Session {
                     // What was sent is in the transcript once a new turn of
                     // yours is: the agent may have dropped a character of it.
                     if turn.kind == "asked" && turn.n > last {
+                        // the task that was still to come is there
+                        if self.note.starts_with(sub::ANSWER_WENT) { self.note.clear(); }
                         // seen before the screen said it was stopped
                         if self.stopping.is_some() && self.steered && self.pending.is_some() { self.goes_on(); }
                         self.pending = None;
                     }
-                    if turn.kind != "asked" {
+                    if turn.kind == "asked" {
+                        replies = !just_sent || to_it(&turn);
+                    } else if replies {
                         self.sent = None; // it answered: the pane says the rest
                     }
                     // the model it ran on, as its reply says (an agent started on its own default names none);
@@ -2513,6 +2646,7 @@ impl Session {
                 self.title.clear();
                 self.stopping = None;
                 self.stopped = Some(Instant::now());
+                self.old_banner = None;
                 self.dirty = true;
             }
             Msg::Tabs(tabs, board) => (self.tabs, self.board) = (tabs, board),
@@ -2558,7 +2692,9 @@ impl Session {
     }
 
     /// What the agent's screen says now, taken in.
-    pub fn see(&mut self, state: WindowState) {
+    pub fn see(&mut self, mut state: WindowState) {
+        // (one look that couldn't tell its conversation doesn't make it anybody's)
+        if let (Some(was), Some(now)) = (&self.state.asks, &mut state.asks) && now.conv.is_empty() && asks::same(was, now) { now.conv = was.conv.clone(); }
         self.resting_since = if state.working { None } else { self.resting_since.or(Some(Instant::now())) };
         if state.live != self.state.live {
             self.screen_moved = Instant::now();
@@ -2571,14 +2707,24 @@ impl Session {
             self.dirty = true;
         }
         // its screen asks for a sign-in: it is not at work, and only you can do that, on its own screen
+        let sign_in = format!("{} needs you to sign in: ⌃\\ shows its own screen, and ⌃\\ again comes back", self.agent);
         if state.sign_in {
             self.sent = None;
             self.awaiting = false;
             self.hand_started = None;
-            self.note = format!("{} needs you to sign in: ⌃\\ shows its own screen, and ⌃\\ again comes back", self.agent);
+            self.note = sign_in;
+            self.dirty = true;
+        } else if self.note == sign_in {
+            self.note.clear();
             self.dirty = true;
         }
         self.state = state;
+        // Answered before this look, it was taken for stopped again by the banner of the Stop before it: as just sent, so that
+        // it is told at work, however short its turn was. Without a reply that Stop may be a new one, and stays.
+        if !self.state.interrupted && self.old_banner.take().is_some_and(|(_, answered)| answered) && self.stopped.take().is_some() {
+            self.note.clear();
+            self.goes_on();
+        }
         // stopped, and gone on from elsewhere: what waits may go. (At work after all, it is refused as it is to be typed)
         if self.unseen_turn && self.hook_read && !self.state.interrupted && self.state.asks.is_none() {
             self.unseen_turn = false;
@@ -2657,6 +2803,9 @@ impl Session {
         before.extend(live.into_values().map(|b| *b));
         before.push(Turn { kind: "switch".into(), from, to, note: note.into(), ..Default::default() });
     }
+
+    /// The note refuses something only because the agent works: said while it does, and not after.
+    pub fn refused_at_work(&self) -> bool { self.note.contains(" is at work: esc stops it") }
 
     /// A new agent with this conversation, started with what is said next; the one
     /// it comes from is left running in its window. The same agent when none is named.
@@ -2950,8 +3099,9 @@ impl Session {
     }
 
     fn confirm_stop(&mut self) {
-        self.stopping = None;
+        if self.stopping.take().is_some() { self.old_banner = None; } // pressed here: no old one
         self.stopped = Some(Instant::now());
+        self.unseen_turn = false; // read before this Stop: no going on after it
         // why the last message did not go says more
         if self.note.is_empty() || self.note == crate::acts::STILL { self.note = "Interrupted".into(); }
         self.awaiting = false;
@@ -2965,13 +3115,9 @@ impl Session {
         self.dirty = true;
     }
 
-    /// Keeps a fact in this repository's memory, and says so.
-    pub fn keep_fact(&mut self, fact: &str) {
-        self.keep_fact_from(fact, "");
-    }
-
-    pub fn keep_fact_from(&mut self, fact: &str, from: &str) {
-        self.note = match memory::repo_file().ok_or("mallee memory: not in a git repository".to_string()).and_then(|f| memory::add(&f, fact.trim(), from)) {
+    /// Keeps a fact in `dir`'s repository memory, and says so.
+    pub fn keep_fact_in(&mut self, dir: &Path, fact: &str, from: &str) {
+        self.note = match memory::repo_file_in(dir).ok_or("mallee memory: not in a git repository".to_string()).and_then(|f| memory::add(&f, fact.trim(), from)) {
             Ok(n) => format!("fact {n} kept: every agent started here from now has it"),
             Err(e) => e,
         };
@@ -2991,6 +3137,8 @@ impl Session {
         let at = used.iter().position(|m| *m == self.model).map_or(0, |i| (i + 1) % used.len());
         let next = used[at].clone();
         self.switch_model(&next, None);
+        // refused: its note says why
+        if self.model != next { return; }
         let after = &used[(at + 1) % used.len()];
         self.note = format!("F2  {} is on {next}   F2 again: {after}", self.agent);
     }
@@ -3075,7 +3223,7 @@ impl Session {
         self.stopped = None;
         self.hook.clear();
         self.title.clear();
-        (self.hook_read, self.rest_unread, self.unseen_turn) = (false, false, false);
+        (self.hook_read, self.rest_unread, self.unseen_turn, self.old_banner) = (false, false, false, None);
     }
 
 
@@ -3164,13 +3312,16 @@ impl Session {
                 });
             }
             None => {
+                // (its own one is closed below, and a turn, or one that waits for an answer, would be lost with it)
+                if self.working() { return self.note = format!("{} is at work: esc stops it, then switch its model", self.agent); }
+                if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
                 if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
                 let Some(conv) = self.conv.clone() else { return self.note = format!("say something first: {} takes a model as it starts", self.agent) };
                 // (its own one is closed for the new one)
                 let own = self.pane();
-                let turn = match mux::resuming(&self.agent, &conv.id, &conv.cwd, |p| p.id == own || self.is_warm(p)) {
+                let turn = match mux::resuming(&conv, |p| p.id == own || self.is_warm(p)) {
                     Ok(turn) => turn,
                     Err(e) => return self.note = e,
                 };
@@ -3351,7 +3502,10 @@ impl Session {
             // After a no it is only read as rest here: the pane's own mark may be of a request whose box isn't drawn yet)
             if matches!(self.hook.as_str(), "busy" | "asks") {
                 let ours = self.hook == "busy" || self.stopping.is_some();
-                if ours && !self.home() && (!self.phone() || self.stopping.is_some()) { mux::tag(&self.pane(), "state", "done"); }
+                if ours && !self.home() && (!self.phone() || self.stopping.is_some()) {
+                    mux::tag(&self.pane(), "state", "done");
+                    mux::untag(&self.pane(), "turn"); // as in `rests_stopped`
+                }
                 self.hook = "done".into();
             }
             if self.stopped.is_none() { self.confirm_stop(); }
@@ -3488,7 +3642,7 @@ impl Session {
             return;
         }
         let parent = self.pane();
-        if crate::acts::held(&parent) { return self.retry = Some(Instant::now() + SOON); }
+        if crate::acts::why_no_report(&parent).is_some() { return self.retry = Some(Instant::now() + SOON); }
         let mut news: Vec<(String, String, String)> = std::mem::take(&mut self.sub_news).into_iter().filter(|(p, k, _)| sub::reported(p) != *k && mux::tagged(p, "parent") == parent).collect();
         // a question since answered in the sub's own chat (by you): said so, not asked again
         for (p, k, words) in &mut news {
@@ -3517,7 +3671,15 @@ impl Session {
         }
         let result = result.and_then(|pane| {
             if let Some((old, _)) = &s.replaces {
-                sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model).inspect_err(|_| mux::close(&pane))?;
+                let replace = || {
+                    // till the new one says the conversation in the old one's place, nobody else starts an agent on it.
+                    // (without it where another keeps it for long: failed now, the switch would lose what was said meanwhile)
+                    let _turn = s.conv.is_some().then(mux::start_turn).and_then(Result::ok);
+                    sub::replace(&self.root.to_string_lossy(), old, &pane, &s.model)?;
+                    if let Some(c) = &s.conv { mux::tag(&pane, "conv", &c.id); }
+                    Ok::<_, String>(())
+                };
+                replace().inspect_err(|_| mux::close(&pane))?;
             }
             Ok(pane)
         });
@@ -3959,6 +4121,21 @@ mod tests {
     }
 
     #[test]
+    fn that_it_needs_a_sign_in_is_said_only_until_somebody_did() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
+        s.see(WindowState { sign_in: true, ..Default::default() });
+        assert!(s.note.starts_with("claude needs you to sign in"), "{}", s.note);
+        s.see(WindowState::default());
+        assert_eq!(s.note, "");
+        // what was said since stays
+        s.see(WindowState { sign_in: true, ..Default::default() });
+        s.note = "mini is offline.".into();
+        s.see(WindowState::default());
+        assert_eq!(s.note, "mini is offline.");
+    }
+
+    #[test]
     fn a_held_prompt_cannot_follow_a_dead_pane_to_its_replacement() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
@@ -3988,6 +4165,19 @@ mod tests {
         assert!(!claude_interrupted(&asked_again), "an interruption before the last turn: not this one's");
         let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");
         assert!(!claude_interrupted(&working));
+    }
+
+    #[test]
+    fn a_limit_is_told_in_the_agents_own_words() {
+        let rule = "─".repeat(40);
+        let codex = |above: &str| at_limit("codex", &format!("› Trim the API\n\n{above}\n\n{rule}\n› Ask Codex to do anything\n{rule}\n  GPT-6.3-Astra · ~/shop"));
+        let said = "■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at\n  Dec 26th, 2026 4:59 PM.";
+        assert_eq!(codex(said).as_deref(), Some("You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 4:59 PM."));
+        // told more since, at work again, only said by it, or another trouble
+        for other in [&format!("{said}\n\n› Go on"), &format!("{said}\n\n• Working (3s • esc to interrupt)"), "• You've hit your usage limit, it says.", "■ Conversation interrupted"] { assert_eq!(codex(other), None, "{other}"); }
+        let claude = |above: &str| at_limit("claude", &format!("❯ Trim the API\n\n{above}\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on"));
+        for mark in ["⏺ ", "  ⎿  "] { assert_eq!(claude(&format!("{mark}You've hit your limit · resets 4:59pm\n\n✻ Worked for 3s")).as_deref(), Some("You've hit your limit · resets 4:59pm")); }
+        assert_eq!(claude("⏺ Done."), None);
     }
 
     #[test]
@@ -4058,6 +4248,37 @@ mod tests {
         assert_eq!(codex_status(&format!("{banner}• New reply\n›")), (false, false));
         assert_eq!(codex_status(&format!("{banner}• Working (7m 11s • esc to interrupt)\n───\n›")), (true, false));
         assert_eq!(codex_status("› ■ Conversation interrupted\n›"), (false, false));
+        // stopped while words steered into the turn waited for it; the second is wrapped
+        for line in ["• Interrupted.", "• Interrupted. Send a follow-up to\n  continue.", "• Interrupted. Send a follow-up to continue."] {
+            let stopped = format!("› run\n• Ran 4 commands\n{line}\n\n› next prompt\n");
+            assert_eq!(codex_status(&stopped), (false, true), "{line}");
+            assert_eq!(codex_status(&format!("{stopped}• New reply\n›")), (false, false), "{line}");
+            assert_eq!(codex_status(&format!("{stopped}• Working (2s • esc to interrupt)\n›")), (true, false), "{line}");
+            // seen as a stop, however long after the steer: what waits doesn't go, its line gone too
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new("/x".into(), "codex".into(), Arc::default(), tx, rx);
+            s.take(Msg::Pane(0, "busy".into(), String::new()));
+            s.record_send("water them too", None, false);
+            s.sent = Some(Instant::now() - STALLED);
+            s.see(WindowState { interrupted: codex_status(&stopped).1, ..Default::default() });
+            s.see(WindowState::default());
+            assert!(s.stopped.is_some() && !s.busy && !s.rested, "{line}");
+        }
+        assert_eq!(codex_status("› run\n────\n• Interrupted.\n────\n› next prompt\n"), (false, true));
+        // with terminals in the background: their line right above the prompt, cut off in a narrow window
+        for jobs in ["1 background terminal running · /ps to view · /stop to close", "2 background terminals running · /ps to view · /stop to close", "1 background terminal running"] {
+            for line in ["• Interrupted.", "• Interrupted. Send a follow-up to\n  continue."] {
+                assert_eq!(codex_status(&format!("› run\n{line}\n\n  {jobs}\n\n› next prompt\n")), (false, true), "{line} {jobs}");
+            }
+            assert_eq!(codex_status(&format!("› run\n• Interrupted.\n\n  The shop closed.\n\n  {jobs}\n\n› next prompt\n")), (false, false), "{jobs}");
+            assert_eq!(codex_status(&format!("› run\n• Interrupted.\n  {jobs}\n  They water the plants.\n\n› next prompt\n")), (false, false), "{jobs}");
+        }
+        // it goes on by itself; a reply, a file or a command's output that only holds the words
+        for other in ["• Model interrupted to submit steer instructions.", "• Interrupted. Send a mail to the shop?", "• Interrupted.\n\n  The shop closed at noon.",
+            "• Interrupted. Send a follow-up to continue.\n  That is what it says.", "• It said:\n  • Interrupted.", "• Ran cat notes\n  └ • Interrupted.",
+            "• Ran cat notes\n  • Interrupted. Send a follow-up to continue.", "• The turn was Interrupted.", "› Interrupted.\n• Fine."] {
+            assert_eq!(codex_status(&format!("› run\n{other}\n\n› next prompt\n")), (false, false), "{other}");
+        }
         // a question mallee doesn't know, one choice of it left on the screen: nobody's prompt, whatever stands above
         let above = "■ Conversation interrupted - tell the model what to do differently.\n";
         assert_eq!(codex_status(&format!("{above}\n  Something new?\n\n› 1. Go ahead\n")), (false, false));
@@ -4155,6 +4376,83 @@ mod tests {
         let _ = s.reply_plan(crate::plan::Reply::Start);
         s.take(Msg::SendFailed(0, "offline".into()));
         assert!(!s.plan_next, "the Start failed, not that message");
+    }
+
+    #[test]
+    fn an_agent_that_starts_again_for_a_model_is_not_cut_off_at_work() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "agy".into(), Arc::default(), tx, rx);
+        s.model = "one".into();
+        s.recent = vec![("agy".into(), "one".into()), ("agy".into(), "two".into())];
+        // (with a conversation to take up again, else it is refused for want of one)
+        s.conv = Some(Conversation { agent: "agy", id: "c1".into(), cwd: "/x".into(), ..Default::default() });
+        s.busy = true;
+        s.switch_model("two", None);
+        assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: esc stops it, then switch its model", "one", true));
+        s.note.clear();
+        s.next_model();
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("agy is at work: esc stops it, then switch its model", "one"));
+        s.busy = false;
+        s.state.asks = Some(types::Asks::default());
+        s.switch_model("two", None);
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("Answer the question first, then switch the model", "one"));
+    }
+
+    #[test]
+    fn just_after_a_send_only_a_reply_to_it_ends_it() {
+        let new = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx)
+        };
+        let turn = |n, kind: &str, text: &str| Turn { n, kind: kind.into(), text: text.into(), ..Default::default() };
+        // its hook, read once a second, missed the turn: it says done all the time
+        let works = |s: &mut Session, turns: Vec<Turn>| {
+            s.take(Msg::Turns(0, turns));
+            s.take(Msg::Pane(0, "done".into(), String::new()));
+            s.busy
+        };
+        // the turn before was typed in the agent's own terminal, and is read late
+        let mut s = new();
+        s.record_send("Sweep the shop", None, false);
+        assert!(works(&mut s, vec![turn(1, "asked", "Count the till"), turn(2, "said", "Forty.")]), "that was no reply to it");
+        assert!(!works(&mut s, vec![turn(3, "asked", "Sweep the shop"), turn(4, "said", "Swept.")]));
+        // the same words again: the reply to the first is none to the second
+        s.record_send("Sweep the shop", None, false);
+        assert!(works(&mut s, vec![turn(5, "tool", "Looked"), turn(6, "said", "All clean.")]));
+        // its turn first, its reply a moment later
+        assert!(works(&mut s, vec![turn(7, "asked", "Count the till\nSweep the shop")]));
+        assert!(!works(&mut s, vec![turn(8, "said", "Swept again.")]));
+        // the agent dropped a character: for that moment only
+        s.record_send("Lock the door", None, false);
+        assert!(works(&mut s, vec![turn(9, "asked", "Lock the dor"), turn(10, "said", "Locked.")]));
+        s.sent = Some(Instant::now() - SENT_GRACE);
+        assert!(!works(&mut s, vec![]));
+        // an answer has no turn of its own: any reply ends it
+        s.record_send("1", Some(1), false);
+        assert!(!works(&mut s, vec![turn(11, "said", "Done.")]));
+    }
+
+    #[test]
+    fn an_answer_is_called_unsent_only_where_no_key_went() {
+        let after_a_key = "The question or agent changed. Check Terminal before answering.";
+        assert!(unanswered(sub::CHANGED, false) && unanswered(sub::CHANGED, true), "said before any key");
+        assert!(unanswered(after_a_key, false) && !unanswered(after_a_key, true));
+        assert!(!unanswered(sub::ANSWER_WENT, true) && !unanswered(asks::ANSWERED, false));
+    }
+
+    #[test]
+    fn that_a_task_is_still_to_come_is_said_until_it_is_there() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "claude".into(), Arc::default(), tx, rx);
+        let turn = |n, kind: &str| Msg::Turns(0, vec![Turn { n, kind: kind.into(), text: "Count the till".into(), ..Default::default() }]);
+        s.note = format!("{} Its task was not sent yet.", sub::ANSWER_WENT);
+        s.take(turn(1, "said"));
+        assert!(!s.note.is_empty(), "not its task");
+        s.take(turn(2, "asked"));
+        assert_eq!(s.note, "");
+        s.note = "Interrupted".into();
+        s.take(turn(3, "asked"));
+        assert_eq!(s.note, "Interrupted", "another's words stay");
     }
 
     #[test]
@@ -4428,6 +4726,125 @@ mod tests {
         s.see(WindowState { working: true, ..Default::default() });
         s.take(Msg::Pane(0, "busy".into(), String::new()));
         assert!(s.busy && !s.rested);
+    }
+
+    #[test]
+    fn a_message_said_before_a_stop_and_read_late_takes_it_not_away() {
+        let turn = |n, kind: &str, text: &str, ago| Turn { n, kind: kind.into(), text: text.into(), at: types::rfc3339(now() - ago), ..Default::default() };
+        let banner = || WindowState { interrupted: true, ..Default::default() };
+        // sent from here, or by the other side: the terminal's session and the browser's know nothing of each other's.
+        // The banner is still there as the turn is read, or gone already (a menu opened there).
+        for (here, gone) in [(true, false), (true, true), (false, false), (false, true)] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+            s.take(Msg::Pane(0, "done".into(), String::new()));
+            s.take(Msg::Turns(0, vec![turn(1, "asked", "Count the till", 60), turn(2, "said", "Forty.", 50)]));
+            if here {
+                s.record_send("Sweep the shop", None, false);
+                s.sent = Some(Instant::now() - SENT_GRACE);
+            }
+            // Esc in its own terminal, more than 2 s before the message is read
+            s.see(banner());
+            assert!(s.stopped.is_some() && !s.busy);
+            s.stopped = Some(Instant::now() - Duration::from_secs(4));
+            if gone { s.see(WindowState::default()); }
+            s.take(Msg::Turns(0, vec![turn(3, "asked", "Sweep the shop", 6), turn(4, "said", "I begin at the door.", 5)]));
+            s.see(WindowState::default());
+            assert!(s.stopped.is_some() && !s.rested, "here: {here}, gone: {gone}");
+            // gone on since, with the same words even
+            s.take(Msg::Turns(0, vec![turn(5, "asked", "Sweep the shop", 0)]));
+            s.see(WindowState::default());
+            assert!(s.stopped.is_none(), "here: {here}, gone: {gone}");
+        }
+    }
+
+    #[test]
+    fn a_turn_from_elsewhere_read_just_before_a_stop_takes_it_not_away() {
+        let asked = |n| Turn { n, kind: "asked".into(), at: types::rfc3339(now()), ..Default::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+        s.take(Msg::Pane(0, "done".into(), String::new()));
+        s.take(Msg::Turns(0, vec![asked(1)]));
+        // the other side's, read before its agent is seen at work; then Esc in its own terminal
+        s.take(Msg::Turns(0, vec![asked(2)]));
+        assert!(s.unseen_turn && s.stopped.is_none());
+        s.see(WindowState { interrupted: true, ..Default::default() });
+        s.see(WindowState::default());
+        assert!(s.stopped.is_some() && !s.rested);
+    }
+
+    #[test]
+    fn only_a_reply_read_takes_a_stop_by_the_old_banner_away() {
+        let turn = |n, kind: &str, text: &str, ago| Turn { n, kind: kind.into(), text: text.into(), at: types::rfc3339(now() - ago), ..Default::default() };
+        let banner = || WindowState { interrupted: true, ..Default::default() };
+        let without = WindowState::default;
+        let over = || Some(Instant::now() - SENT_GRACE);
+        let stopped = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut s = Session::new(PathBuf::from("/x"), "claude".into(), Arc::default(), tx, rx);
+            s.take(Msg::Pane(0, "done".into(), String::new()));
+            s.take(Msg::Turns(0, vec![turn(1, "asked", "Count the till", 60)]));
+            s.see(banner());
+            assert!(s.stopped.is_some());
+            s.stopped = Some(Instant::now() - Duration::from_secs(9));
+            s
+        };
+        let sent = || {
+            let mut s = stopped();
+            s.typed("Sweep the shop", false);
+            s
+        };
+        let (asked, said) = (|| turn(2, "asked", "Sweep the shop", 0), || turn(3, "said", "Swept.", 0));
+        // answered before the next look at the screen, its reply read with it or after it
+        for apart in [false, true] {
+            let mut s = sent();
+            if apart { s.take(Msg::Turns(0, vec![asked()])); }
+            s.take(Msg::Turns(0, if apart { vec![said()] } else { vec![asked(), said()] }));
+            s.see(banner());
+            assert!(s.stopped.is_some(), "the old one is all that was seen");
+            s.see(without());
+            assert!(s.stopped.is_none() && s.busy && s.note.is_empty(), "apart: {apart}");
+            s.sent = over();
+            s.see(without());
+            assert!(s.stopped.is_none() && !s.busy && s.rested, "apart: {apart}");
+        }
+        // its agent shows nothing for longer than SENT_GRACE, then its work
+        let mut s = sent();
+        s.sent = over();
+        s.see(banner());
+        s.see(WindowState { working: true, ..Default::default() });
+        assert!(s.stopped.is_none() && !s.rested);
+        // No reply to it: the words can stand in its box still, or Esc came before it was drawn. Then a look without the banner,
+        // as of a menu opened there.
+        let earlier = vec![turn(2, "asked", "Sweep the shop", 20), turn(3, "said", "I begin at the door.", 19)];
+        for (why, read) in [("not read", vec![]), ("no reply", vec![asked()]), ("the same words, before the Stop", earlier), ("a reply to another", vec![said()])] {
+            let mut s = sent();
+            if !read.is_empty() { s.take(Msg::Turns(0, read)); }
+            s.sent = over();
+            s.see(banner());
+            s.see(without());
+            s.see(without());
+            assert!(s.stopped.is_some() && !s.rested, "{why}");
+        }
+        // Esc in its own terminal, after a look without the old one; Stop pressed here, while the old one stands
+        for pressed in [false, true] {
+            let mut s = sent();
+            s.take(Msg::Turns(0, vec![asked(), said()]));
+            if pressed { s.stopping = Some(Instant::now()); } else { s.see(without()); }
+            s.sent = over();
+            s.see(banner());
+            s.see(without());
+            assert!(s.stopped.is_some() && !s.rested, "pressed: {pressed}");
+        }
+        // sent from the terminal, where it can still fail; by itself; a command
+        let mut s = stopped();
+        s.record_send("Sweep the shop", None, false);
+        assert!(s.old_banner.is_none());
+        for (words, waited) in [("Sweep the shop", true), ("/model", false)] {
+            let mut s = stopped();
+            s.typed(words, waited);
+            assert!(s.old_banner.is_none(), "{words}");
+        }
     }
 
     #[test]

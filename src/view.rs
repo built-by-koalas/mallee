@@ -2873,7 +2873,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (hints, vec![key("esc"), word(" back")])
     } else if app.overlay == Overlay::Memory {
         let enter = if app.input.text.trim().is_empty() { " its thread   " } else { " keeps what you type   " };
-        (vec![key("enter"), word(enter), key("up down"), word(" pick   "), key("delete"), word(" takes it out   "), key("esc")], vec![])
+        let said = (app.session.note == crate::memory::CHANGED).then(|| Span::styled(format!("{}   ", app.session.note), Style::new().fg(Color::Yellow)));
+        (said.into_iter().chain([key("enter"), word(enter), key("up down"), word(" pick   "), key("delete"), word(" takes it out   "), key("esc")]).collect(), vec![])
     } else if app.overlay == Overlay::Modes {
         let hints = if w < 38 {
             vec![key("shift-tab"), word(" next  "), key("enter"), word(" pick  "), key("esc")]
@@ -2927,7 +2928,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             let mut add = |label: String| {
                 if shown(&help) + shown(&label) + 3 <= w as usize { help.push_str(" · "); help.push_str(&label); }
             };
-            add(app.keys.hint("ctrl-l", "inbox"));
+            add(app.keys.hint(if app.right.is_some() || app.split_review() { "ctrl-z x" } else { "ctrl-l" }, "inbox"));
             if app.session.state.asks.as_ref().is_some_and(|a| app.question.edited_checks(a)) {
                 add(hint(KeyCode::Backspace, "reset"));
             }
@@ -2952,7 +2953,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     } else if loading(app) && !app.session.note.starts_with("Draft ") {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)
         let (_, says, c) = mood(app);
-        let left = vec![Span::styled(format!("{}  {says}", spin()), Style::new().fg(c))];
+        let (says, c) = if app.session.refused_at_work() { (app.session.note.clone(), Color::Yellow) } else { (format!("{}  {says}", spin()), c) };
+        let left = vec![Span::styled(says, Style::new().fg(c))];
         let right = if app.session.working() && !card_has_keys(app) { vec![Span::raw(app.keys.hint("esc", "stop")).bold()] } else { vec![] };
         (left, right)
     } else if app.session.state.background > 0 && matches!(app.session.note.as_str(), "" | "Interrupted") {
@@ -3047,7 +3049,8 @@ fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
         let key = text.strip_suffix(label).unwrap_or_default().to_owned();
         vec![Span::styled(key, home_key()), Span::styled(label.to_owned(), HOME_META)]
     };
-    let mut inbox = key("ctrl-l", "inbox");
+    let aside = app.right.is_some() || app.split_review();
+    let mut inbox = key(if aside { "ctrl-z x" } else { "ctrl-l" }, "inbox");
     if waiting > 0 { inbox.push(Span::styled(format!(" ◆{waiting}"), Style::new().fg(Color::Yellow).bold())); }
     let usage = if app.layout.thread().context_meter && !app.koala_welcome() && let Some((used, of, cost)) = memory(app) { dial(used, of, cost) } else { vec![] };
     let jobs = app.jobs_status();
@@ -3061,7 +3064,7 @@ fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
             left.push((key("ctrl-z r", "reconnect"), Hit::Leader('r')));
         }
         if find { left.push((key(if app.input.text.is_empty() { "ctrl-k" } else { "prefix :" }, "find"), Hit::Palette)); }
-        left.push((inbox.clone(), Hit::Control('l')));
+        left.push((inbox.clone(), if aside { Hit::Leader('x') } else { Hit::Control('l') }));
         if !sidebar && step < 7 { left.push((key("ctrl-z e", "sidebar"), Hit::Leader('e'))); }
         if step < 3 && !focus.is_empty() { left.push((key("ctrl-z f", "show all"), Hit::Leader('f'))); }
         if step < 5 { left.push((key("ctrl-z", "more"), Hit::ShowKeys)); }
@@ -3517,6 +3520,7 @@ fn new_wt_card(app: &App, frame: &mut Frame) {
         else if shell { Line::styled("Run the command in the new checkout", dim()) }
         else { Line::styled("Send the task to the selected agent", dim()) };
     put(frame, x, bottom - 1, w, info);
+    if n.busy && !n.first.text.is_empty() { n.first.draw_field(frame, Rect::new(x, bottom, w, 1)); }
     if !n.busy {
         let create = app.keys.hint("enter", "create");
         let (a, b) = (shown(&create) as u16, shown(&cancel) as u16);
@@ -3787,7 +3791,9 @@ fn stack_page(app: &App, frame: &mut Frame) {
 /// /memory: what every agent here starts with, yours then this repository's, each
 /// fact's thread, and how each agent has it. Drawn up from the bottom, as the timeline is.
 fn memory_card(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
-    let facts = crate::memory::listed();
+    let dir = app.checkout().to_path_buf();
+    let facts = crate::memory::listed_in(&dir);
+    *app.memory_drawn.borrow_mut() = (dir, facts.clone());
     let pick = app.pick.min(facts.len().saturating_sub(1));
     let mut lines: Vec<Line> = vec![Line::from(vec![Span::styled("memory", Style::new().bold()), Span::styled(format!("   what every agent here starts with · {} facts", facts.len()), dim())]), Line::from("")];
     if facts.is_empty() {
@@ -4746,7 +4752,7 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
     }
 }
 
-fn shortcut_rows(keys: &crate::keys::Keys, query: &str, w: u16) -> Vec<Line<'static>> {
+fn shortcut_rows(keys: &crate::keys::Keys, vim_keys: bool, query: &str, w: u16) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
     let mut group = |title: &str, entries: &[(&'static str, &str)], direct: bool| {
         let start = rows.len();
@@ -4775,9 +4781,14 @@ fn shortcut_rows(keys: &crate::keys::Keys, query: &str, w: u16) -> Vec<Line<'sta
         ("Queue message", "alt-enter"), ("Recover queued message", "alt-up"), ("Mention file", "@"),
         ("Stop agent · empty draft", "esc"), ("Clear, stop or quit twice", "ctrl-c"),
     ], true);
-    group("Edit draft", &[("Clear draft", "ctrl-u"), ("Cut to line end", "ctrl-k"), ("Line start / end", "ctrl-a / ctrl-e"),
-        ("Move by word", "alt-left / alt-right"), ("Normal mode", "esc"), ("Insert text", "i / a / o"),
-        ("Visual selection", "v / V"), ("Undo / redo", "u / ctrl-r")], true);
+    let mut edit = vec![
+        ("Clear draft", "ctrl-u"), ("Cut to line end", "ctrl-k"), ("Line start / end", "ctrl-a / ctrl-e"),
+        ("Move by word", "alt-left / alt-right"),
+    ];
+    if vim_keys {
+        edit.extend([("Normal mode", "esc"), ("Insert text", "i / a / o"), ("Visual selection", "v / V"), ("Undo / redo", "u / ctrl-r")]);
+    }
+    group("Edit draft", &edit, true);
     let mut chord_group = |title: &str, chords: &crate::keys::Chords, tabs: bool, local: bool| {
         let entries = chords.help(local.then_some(keys));
         let mut entries: Vec<_> = entries.iter().map(|(a, b)| (*a, b.as_str())).collect();
@@ -4846,7 +4857,7 @@ fn hook_rows(status: &crate::hooks::Status, query: &str, width: usize) -> Vec<Li
     rows
 }
 
-pub(super) fn help(help: &mut crate::Help, keys: &crate::keys::Keys, frame: &mut Frame) {
+pub(super) fn help(help: &mut crate::Help, keys: &crate::keys::Keys, vim_keys: bool, frame: &mut Frame) {
     let area = frame.area();
     help.refresh = None;
     let (w, h) = (area.width.min(64), area.height.min(24));
@@ -4856,7 +4867,7 @@ pub(super) fn help(help: &mut crate::Help, keys: &crate::keys::Keys, frame: &mut
     let query = help.filter.to_lowercase();
     let (label, rows, hint) = match &help.hooks {
         Some(status) => ("Agent hooks", hook_rows(status, &query, w as usize - 4), keys.hint("enter", "refresh")),
-        None => ("Shortcuts", shortcut_rows(keys, &query, w), keys.hint("up / down", "scroll")),
+        None => ("Shortcuts", shortcut_rows(keys, vim_keys, &query, w), keys.hint("up / down", "scroll")),
     };
     help.page = (h - 4) as usize;
     if help.hooks.is_some() {
@@ -5120,7 +5131,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
     let board_rows = if board.is_empty() { 0 } else { 3 + board.len() as u16 + board.iter().filter(|b| b.done && !b.came_to.is_empty()).count() as u16 };
     // memory: its facts, those kept from this conversation's thread shown
     let thread: String = app.session.tabs.first().map(|t| t.thread.trim_start_matches("ses_").chars().take(8).collect()).unwrap_or_default();
-    let facts: Vec<crate::memory::Fact> = crate::memory::listed().into_iter().map(|(_, f)| f).collect();
+    let facts: Vec<crate::memory::Fact> = crate::memory::listed_in(app.checkout()).into_iter().map(|(_, f)| f).collect();
     let here: Vec<&crate::memory::Fact> = facts.iter().filter(|f| !thread.is_empty() && f.from == thread).collect();
     let memory_rows = if facts.is_empty() { 0 } else { 3 + here.len().min(2) as u16 + 1 };
     let last = bottom.saturating_sub(4 + (board_rows + memory_rows).min(bottom / 2));

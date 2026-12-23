@@ -187,6 +187,16 @@ fn a_reply_goes_through_the_agents_own_approval_and_no_other_question() {
 }
 
 #[test]
+fn a_comment_left_behind_by_its_no_says_that_the_no_went() {
+    let asks = "Answer the pending question first. Nothing was sent.";
+    assert_eq!(no_went(true, asks.into()), "The no went. Your comment was not sent. Answer the pending question first.");
+    assert_eq!(no_went(false, asks.into()), "Answer the pending question first. Your comment was not sent.", "it may be the same question still");
+    // one that may be there is not said to be unsent
+    let maybe = format!("The task {} there. It is slow. Nothing was sent.", crate::remote::machine::MAYBE_SENT);
+    assert_eq!(no_went(true, maybe.clone()), maybe);
+}
+
+#[test]
 fn a_plan_replaced_or_started_since_it_was_shown_is_not_replied_to() {
     let (dir, _) = session("replaced");
     let log = dir.0.join("t.jsonl");

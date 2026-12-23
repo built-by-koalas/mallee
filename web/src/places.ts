@@ -69,7 +69,7 @@ export function places(told: Places, host: string | undefined, name: string | un
   const here = hereOf(told, host);
   const projects = here?.projects ?? [];
   const agents = (here?.agents ?? []).filter((a) => a.installed);
-  // (where it isn't known whether somebody is signed in, it can be tried)
+  // (where it isn't known whether somebody is signed in, it can be tried: after one that surely is, before one that surely isn't)
   const usable = agents.filter((a) => a.signed_in !== false);
   const project = projects.find((p) => p.id === picked.project) ?? called(projects, name) ?? (name === undefined ? projects[0] : undefined);
   // (one asked for that isn't there is none: the words must not go to work in another folder)
