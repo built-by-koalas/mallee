@@ -1809,6 +1809,8 @@ pub struct Session {
     /// a part read since from before)
     /// the version of the plan Start was sent for, until it fails
     plan_starting: Option<(u64, String)>,
+    /// that plan, while its Start is held for an agent that comes up: looked at again as the words go
+    start_held: Option<crate::plan::Plan>,
     /// what a phone answered last, whether its agent named it (asks::named), and when: its box can be read once more
     /// as it goes
     pub(crate) answered: Option<(types::Asks, bool, Instant)>,
@@ -2150,6 +2152,8 @@ impl Session {
         let words = plan.words(&reply);
         if reply == crate::plan::Reply::Start { self.plan_starting = Some(plan.key()); }
         if self.pane().is_empty() || self.home() || self.starting.is_some() || self.hand_next.is_some() || self.withheld_context.is_some() {
+            // ponytail: words that go along to another agent aren't held here, and not looked at again
+            if reply == crate::plan::Reply::Start { self.start_held = Some(plan); }
             self.say(&words);
             return Ok(());
         }
@@ -2291,6 +2295,8 @@ impl Session {
             return;
         }
         let line = text.to_string();
+        let start = self.start_held.clone().filter(|p| text.contains(&p.words(&crate::plan::Reply::Start)));
+        let seen = move || if start.is_none_or(|p| p.current()) { Ok(()) } else { Err(crate::plan::CHANGED.to_string()) };
         let (tx, target, sent_at) = (self.tx.clone(), self.target(), crate::acts::now());
         // (first words are for an agent this mallee started itself, up by now)
         let waiting = (answer.is_none() && !owned && !matches!(held, Some(Held::First(_)))).then(|| self.waits_to_go());
@@ -2322,11 +2328,11 @@ impl Session {
         let replying = Replying(tx.clone());
         thread::spawn(move || {
             let _replying = replying;
-            if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| target.check_input()).and_then(|_| send()) {
+            if let Err(e) = waiting.map_or(Ok(()), |w| w.goes(&at)).and_then(|()| seen()).and_then(|()| target.check_input()).and_then(|_| send()) {
                 let _ = tx.send(match held {
                     // (some of it typed: it is on its screen, not to be typed again)
-                    // (stopped, it isn't tried again by itself)
-                    Some(held) if !sub::maybe_sent(&e) && e != crate::acts::STOPPED_FIRST => Msg::Unsent(target.epoch, nth, held, e),
+                    // (stopped, or a Start of a plan that changed since, it isn't tried again by itself)
+                    Some(held) if !sub::maybe_sent(&e) && e != crate::acts::STOPPED_FIRST && e != crate::plan::CHANGED => Msg::Unsent(target.epoch, nth, held, e),
                     _ => Msg::SendFailed(target.epoch, e),
                 });
             } else {
@@ -2726,6 +2732,7 @@ impl Session {
             before_revision: 0,
             live: BTreeMap::new(),
             plan_starting: None,
+            start_held: None,
             answered: None,
             resting: Default::default(),
             plan_replies: 0,
@@ -2782,6 +2789,7 @@ impl Session {
         self.plan_read.take();
         // from the agent as it was before a switch, too: Start can be pressed again
         if matches!(msg, Msg::SendFailed(..) | Msg::Answered(_, _, Err(_))) { self.plan_starting = None; }
+        if matches!(msg, Msg::SendFailed(..) | Msg::Delivered(_)) { self.start_held = None; }
         let epoch = self.target().epoch;
         // a look at the agent's screen, its pane or its tabs that says what is known already lays nothing out
         // again: three times a second they laid a long thread out whole. (settle says when being at work changes.)
@@ -5273,6 +5281,19 @@ mod tests {
             assert_eq!(s.start_plan(&seen), Err(crate::plan::CHANGED.into()));
         }
         assert!(s.plan_starting.is_none() && s.starting.is_none());
+        // held while a claude comes up, it is looked at once more as it goes: changed by then, it isn't sent, nor kept to be tried again
+        target.lock().unwrap().pane = "no such pane".into();
+        let words = seen.0.words(&crate::plan::Reply::Start);
+        for (secs, changed) in [(1_700_000_005, false), (1_700_000_010, true)] {
+            write("# Beds and the table", secs);
+            s.start_held = Some(seen.0.clone());
+            s.send_held(&words, Some(Held::First(words.clone())));
+            let came = loop {
+                let msg = s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                if matches!(msg, Msg::SendFailed(..) | Msg::Unsent(..)) { break msg; }
+            };
+            assert_eq!(matches!(&came, Msg::SendFailed(_, why) if why == crate::plan::CHANGED), changed);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
