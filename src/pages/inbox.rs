@@ -25,8 +25,8 @@ use crate::{App, Hit};
 
 const HERE: &str = "this computer";
 /// The ground of a command and of what sends the answer.
-const CARD: Color = Color::from_u32(0x1c1c1f);
-const AMBER: Style = Style::new().fg(Color::Yellow);
+pub(super) const CARD: Color = Color::from_u32(0x1c1c1f);
+pub(super) const AMBER: Style = Style::new().fg(Color::Yellow);
 /// What another in the list takes: a blank row, a rule and its two rows.
 const ENTRY: u16 = 4;
 /// How long what was answered is not listed again while its old question is still read there.
@@ -189,16 +189,16 @@ type Read = HashMap<String, Seen>;
 
 /// An answer of your own, and what of it is kept in its file.
 #[derive(Default)]
-struct Typed {
-    words: Composer,
-    kept: String,
+pub(super) struct Typed {
+    pub(super) words: Composer,
+    pub(super) kept: String,
     /// another mallee's words came into these, and all of them were not yet on the screen at once
     joined: bool,
 }
 
 impl Typed {
     /// Written down, never over words another mallee kept there since: those come first, then these. Whether there were any.
-    fn keep(&mut self, file: &Path) -> Result<bool, String> {
+    pub(super) fn keep(&mut self, file: &Path) -> Result<bool, String> {
         if self.words.text == self.kept { return Ok(false); }
         let there: String = drafts::kept(file);
         let theirs = !there.is_empty() && there != self.kept && there != self.words.text;
@@ -895,7 +895,7 @@ impl Inbox {
     }
 }
 
-fn button(says: &str) -> Span<'static> { Span::styled(format!(" {says} "), Style::new().fg(Color::Black).bg(accent()).bold()) }
+pub(super) fn button(says: &str) -> Span<'static> { Span::styled(format!(" {says} "), Style::new().fg(Color::Black).bg(accent()).bold()) }
 
 /// Two columns in, on the ground of a command where it is one.
 fn set_in(mut line: Line<'static>, w: u16, command: bool) -> Line<'static> {
