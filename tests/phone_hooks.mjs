@@ -80,7 +80,12 @@ try {
   pi.turn_start({}, { getContextUsage: () => { throw new Error('gone'); } });
   await delay(100);
   assert.equal(display('#{@mallee_context}'), '1200 400000');
-  console.log('PASS pi says how full its context is, and 0 while it does not know');
+  pi.session_shutdown({ reason: 'new' }, {});
+  await delay(100);
+  assert.equal(display('#{@mallee_context}'), '1200 400000');
+  pi.session_shutdown({ reason: 'quit' }, {});
+  await until(() => display('#{@mallee_context}') === '', 'pi left its numbers on the pane it was in');
+  console.log('PASS pi says how full its context is, and 0 while it does not know; and nothing once it is gone');
   for (const id of ['pi-first', 'pi-switched']) {
     pi.session_start({}, { sessionManager: { getSessionId: () => id } });
     await until(() => display('#{@mallee_session}') === id, 'pi did not name the active session');

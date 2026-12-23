@@ -289,16 +289,18 @@ const say = (state: string) => {
 
 export default function (pi: Pi): void {
   let full = "";
-  const fill = (ctx: any) => {
-    let now = "";
-    // (0: pi doesn't know, as after it summed up what was said, until its next reply)
-    try { const u = ctx?.getContextUsage?.(); if (u) now = `${Math.round(u.tokens ?? 0)} ${Math.round(u.contextWindow)}`; } catch {}
-    if (!now || now === full) return;
+  const tell = (now: string) => {
     const [cmd, args] = hc ? ["hc", ["label", hc, "mallee_context=" + now]] : ["tmux", ["set-option", "-p", "-t", pane ?? "", "@mallee_context", now]];
     if (!hc && !pane) return;
     full = now;
     // (one that didn't arrive is said again at the next turn)
     try { execFile(cmd as string, args as string[], { timeout: 3000 }, (e) => { if (e) full = ""; }); } catch {}
+  };
+  const fill = (ctx: any) => {
+    let now = "";
+    // (0: pi doesn't know, as after it summed up what was said, until its next reply)
+    try { const u = ctx?.getContextUsage?.(); if (u) now = `${Math.round(u.tokens ?? 0)} ${Math.round(u.contextWindow)}`; } catch {}
+    if (now && now !== full) tell(now);
   };
   // (not turn_end: a pi with a handler for that one ends its turns another way)
   for (const event of ["session_start", "turn_start", "agent_end", "agent_settled", "session_compact", "session_tree", "model_select"]) pi.on(event, (_, ctx) => fill(ctx));
@@ -324,7 +326,8 @@ export default function (pi: Pi): void {
   pi.on("agent_settled", () => { settles = true; running = false; say("done"); });
   pi.on("ui_prompt_start", () => { if (running) say("asks"); });
   pi.on("ui_prompt_end", () => { if (running) say("busy"); });
-  pi.on("session_shutdown", () => say(""));
+  // (what the next program in this pane would be taken to hold goes with pi, not with a session it leaves for another)
+  pi.on("session_shutdown", (event) => { say(""); if (event?.reason === "quit") tell(""); });
   pi.on("before_agent_start", (event) => {
     const m = remembered();
     if (m) return { systemPrompt: `${event.systemPrompt}\n\n${m}` };
