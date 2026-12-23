@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OpenState, Row, Turn } from "./wire.ts";
 import type { Entry } from "./world.ts";
-import { blocks, plainWords, replies, slashed, stopNote, summary, toldOf, writingOf } from "./words.ts";
+import { atOf, blocks, plainWords, replies, slashed, stopNote, summary, toldOf, writingOf } from "./words.ts";
 
 const turn = (n: number, kind: string, text: string, more: Partial<Turn> = {}): Turn => ({
   n, kind, text, at: "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...more,
@@ -179,4 +179,8 @@ test("a box with only a slash and part of a name finds commands", () => {
   const all = [{ name: "/compact" }, { name: "/review" }, { name: "/pre" }];
   assert.deepEqual(slashed("/re", all).map((c) => c.name), ["/review", "/pre"]);
   assert.deepEqual([slashed("/review now", all), slashed("re", all)], [[], []]);
+});
+
+test("an @ at the end of the box names a file, and an address doesn't", () => {
+  assert.deepEqual([atOf("@"), atOf("see @ti"), atOf("jo@shop.example"), atOf("@till now")], [{ from: 0, typed: "" }, { from: 4, typed: "ti" }, undefined, undefined]);
 });

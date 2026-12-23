@@ -337,7 +337,7 @@ const BlockView = memo(
   function BlockView({ block, folder, live, agent, reply }: BlockProps) {
     const t = block.turns[0];
     if (!t) return null;
-    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} />}<Plan turn={t} agent={agent} /></>;
+    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} />}<Plan turn={t} agent={agent} /></>;
     switch (block.kind) {
       case "person":
         return <Person text={t.text} />;

@@ -939,6 +939,20 @@ const rules = {
     await stop(p).waitFor({ state: "detached" });
     await p.close();
   },
+  async "an @ lists files, and taking one only writes its name into the box"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("read @READ");
+    await p.getByRole("group", { name: "Files to name" }).getByRole("button", { name: "README.md" }).click();
+    await p.waitForFunction(() => document.querySelector("textarea").value === "read @README.md ");
+    await p.close();
+  },
+  async "a new thread can work in a copy that is there already"() {
+    const p = await open("/new?sample=shop");
+    await p.getByLabel("Where it works").selectOption({ label: "In the copy “till”" });
+    assert.equal(await p.getByLabel("Where it works").inputValue(), "copy:till");
+    await p.getByText("Changes show up in till right away.").waitFor();
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");
@@ -948,6 +962,11 @@ const rules = {
     await box(p).fill("/co");
     await p.getByRole("button", { name: /^\/compact/ }).click();
     await p.waitForFunction(() => document.querySelector("textarea").value === "/compact ");
+    await p.close();
+  },
+  async "a reply that ends with a plan can be copied too"() {
+    const p = await open("/t/k2?sample=shop");
+    await p.getByRole("button", { name: "Copy reply" }).waitFor();
     await p.close();
   },
   async "a whole reply is copied with one press"() {
@@ -967,7 +986,7 @@ const rules = {
   async "a block of code is copied whole with one press, and says so"() {
     const p = await open("/t/window?sample=shop");
     await p.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
-    await p.locator(".prose .pre").getByRole("button", { name: "Copy" }).click();
+    await p.locator(".prose .pre").getByRole("button", { name: "Copy code", exact: true }).click();
     await p.locator(".prose .pre").getByRole("button", { name: "Copied" }).waitFor();
     assert.equal(await p.evaluate(() => window.copied), "mkdir beds\nls beds");
     await p.close();

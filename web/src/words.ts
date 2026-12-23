@@ -81,6 +81,12 @@ export function slashed<C extends { name: string }>(box: string, all: readonly C
   return all.filter((c) => at(c) >= 0).sort((a, b) => Math.min(at(a), 1) - Math.min(at(b), 1));
 }
 
+/** An `@` and what follows it, where the box ends with them: after a space or at its start, so an address isn't one. */
+export function atOf(box: string): { from: number; typed: string } | undefined {
+  const found = /(?:^|\s)@(\S*)$/.exec(box);
+  return found ? { from: box.length - (found[1]?.length ?? 0) - 1, typed: found[1] ?? "" } : undefined;
+}
+
 export function blocks(entries: readonly Entry[]): Block[] {
   const all: { id: string; kind: Kind; turns: Turn[] }[] = [];
   for (const { id, turn } of entries) {

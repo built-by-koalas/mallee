@@ -90,7 +90,7 @@ const words = (id: string): Turn[] => [
   turn(1, "asked", `Go on with ${id}.`),
   turn(2, "tool", "Ran ls", { note: "ls -la\nwc -l *", status: "error", output: "ls: beds: no such folder", lines: 1 }),
   ...(id === "k" ? [turn(4, "asked", "[mallee] what your subs came to, while you were at rest:\n\n[s2] price-check claude replied:\nTwo prices were wrong.")] : []),
-  turn(3, "said", `There is no folder of that name here. Nothing was changed.${id === "window" ? "\n\n```sh\nmkdir beds\nls beds\n```" : ""}`),
+  turn(3, "said", `There is no folder of that name here. Nothing was changed.${id === "window" ? "\n\n```sh\nmkdir beds\nls beds\n```" : ""}`, id === "k2" ? { plan: "1. Add the rows first" } : {}),
 ];
 
 const agent = (name: string, installed: boolean, models: string[], efforts: string[]): Places["machines"][number]["agents"][number] => ({
@@ -600,6 +600,8 @@ class Host {
     const kept = this.kept.get(id) ?? new Keeps();
     this.kept.set(id, kept);
     switch (ask.method) {
+      case "names":
+        return { names: ["src/till.ts", "src/till.test.ts", "README.md"].filter((p) => p.includes(ask.params.typed)).map((path) => ({ path, text: `@${path} ` })) };
       case "commands":
         return { agent: "claude", commands: [{ name: "/compact", about: "Make the conversation shorter", kind: "own", text: "/compact " }, { name: "/review", about: "Read the changes", kind: "skill", text: "/review " }, { name: "/config", about: "Settings", kind: "own" }] };
       case "places":
