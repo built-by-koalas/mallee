@@ -495,7 +495,7 @@ test("what a Stop holds is not tried again by the page, only pressed, or after t
   await pass(20_000);
   desk.look(open({ target }));
   await pass(20_000);
-  assert.deepEqual([mallee.of("say").length, mallee.of("say")[0]?.["pressed"], desk.box("a").holds, desk.box("a").sent.length], [1, undefined, "Stopped: it waits until you send something", 0]);
+  assert.deepEqual([mallee.of("say").length, mallee.of("say")[0]?.["pressed"], desk.box("a").holds, desk.box("a").sent.length], [1, undefined, "A Stop holds it.", 0]);
   assert.deepEqual(desk.box("a").queue.map((w) => [w.id, w.held]), [["q1", undefined]], "still first, and it can be sent");
   mallee.said = { result: { through: 3 } };
   await desk.next(open({ target, interrupted: true }));

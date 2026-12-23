@@ -656,6 +656,23 @@ pub(crate) fn stopped_short(agent: &str, screen: &str) -> bool {
         && !asks::may_ask(agent, screen)
 }
 
+/// What an agent says last, above its prompt, where that is that its limit is reached: its own words, with the time it goes
+/// on where it says one. No hook of codex's says so ("busy" stays); claude's says that the turn failed, not why.
+pub(crate) fn at_limit(agent: &str, screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
+    let (prompt, starts, own): (_, &[char], &[char]) = match agent {
+        "codex" => (lines.iter().rposition(|l| l.starts_with('›'))?, &['■', '•', '›'], &['■']),
+        "claude" => (lines.iter().rposition(|l| l.starts_with('❯'))?, &['⏺', '●', '⎿', '❯'], &['⏺', '●', '⎿']),
+        _ => return None,
+    };
+    let from = lines[..prompt].iter().rposition(|l| l.starts_with(starts)).filter(|&i| lines[i].starts_with(own))?;
+    let words = lines[from..prompt].iter().take_while(|l| !l.is_empty() && !l.starts_with('─')).copied().collect::<Vec<_>>().join(" ");
+    let words = words.trim_start_matches(own).trim();
+    let low = words.to_lowercase();
+    (low.contains("limit") && (low.contains("hit your") || low.contains("limit reached") || low.contains("reached your")) && !asks::may_ask(agent, screen))
+        .then(|| sentences(words, 320))
+}
+
 /// Whether an agent whose hooks said last that it asks works on: no hook says that what it asked was allowed, and the
 /// next word comes when the command ends. Its screen shows it at work, with nothing on it that may be a question.
 /// Not agy: what says it works stands under its questions too.
@@ -721,6 +738,11 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         // (a question under the banner: it asks, whatever was stopped before)
         let interrupted = interrupted && !asks::may_ask(&t.agent, &seen);
         let background = if t.agent == "codex" { background_jobs(&seen) } else { 0 };
+        // refused at its limit: said on its pane, as claude's hook does. Looked at twice, for a message just sent isn't drawn yet
+        if t.agent == "codex" && at_limit("codex", &seen).is_some() && mux::tagged(&t.pane, "state") == "busy" {
+            thread::sleep(Duration::from_millis(500));
+            if at_limit("codex", &mux::capture(&t.pane)).is_some() { mux::tag(&t.pane, "state", "failed"); }
+        }
         // after a screen with no question, or another, and before the look that finds one standing: who answered the one that is
         // gone is told with it, and nobody who answers from here on
         if asked || t.opened.as_ref().is_some_and(|p| !p.stream.is_empty()) || asks::may_ask(&t.agent, &seen) { moved_on = mux::tagged(&t.pane, "moved_on"); }
@@ -1897,12 +1919,13 @@ impl Session {
         let owner = target.recipient.clone();
         // sent by itself, not by you as you say it
         let by_itself = matches!(held, Some(Held::Queued(..) | Held::News(_)));
+        let may = if matches!(held, Some(Held::News(_))) { crate::acts::may_report } else { crate::acts::may_go };
         let send = move || match (answer, question) {
             // Codex can draw its lock screen after the first prompt has settled.
             _ if agent == "codex" && codex_locked(&mux::capture(&pane)) => Err(CODEX_LOCKED.into()),
             (Some(n), Some(a)) => asks::pick(&pane, &agent, &a, n),
             (None, Some(a)) if owned => asks::reply(&pane, &agent, &a, &asks::Reply::Words(line)),
-            _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, crate::acts::may_go),
+            _ if by_itself => mux::say_if(&pane, &agent, owner.as_deref(), &line, may),
             _ => match owner {
                 Some(p) => mux::say_to(&p, &line),
                 None => mux::say(&pane, &agent, &line),
@@ -1944,7 +1967,7 @@ impl Session {
         if let Some(p) = target.opened.as_ref().filter(|p| !p.stream.is_empty()) {
             // no screen of its own: its stream takes each message as its next turn
             target.check_phone()?;
-            if waited && crate::acts::held(&p.id) { return Err(Held(crate::acts::HELD.into())); }
+            if waited && let Some(why) = crate::acts::why_held(&p.id) { return Err(Held(why)); }
             let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
             if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(Busy(CHECK.into())); }
             mux::reach(&p.id).map_err(Busy)?;
@@ -1958,7 +1981,7 @@ impl Session {
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
         if waited {
-            crate::acts::may_go(&listed).map_err(|e| if e == crate::acts::HELD { Held(e) } else { Busy(e) })?;
+            crate::acts::may_go(&listed).map_err(|e| if e.contains(crate::acts::WAITS) { Held(e) } else { Busy(e) })?;
         } else if !steer {
             crate::acts::at_rest(&listed).map_err(|e| Busy(if e == crate::acts::JUST { format!("{e} Send it again in a moment.") } else { e }))?;
         }
@@ -2991,6 +3014,8 @@ impl Session {
         let at = used.iter().position(|m| *m == self.model).map_or(0, |i| (i + 1) % used.len());
         let next = used[at].clone();
         self.switch_model(&next, None);
+        // refused: its note says why
+        if self.model != next { return; }
         let after = &used[(at + 1) % used.len()];
         self.note = format!("F2  {} is on {next}   F2 again: {after}", self.agent);
     }
@@ -3164,6 +3189,9 @@ impl Session {
                 });
             }
             None => {
+                // (its own one is closed below, and a turn, or one that waits for an answer, would be lost with it)
+                if self.working() { return self.note = format!("{} is at work: esc stops it, then switch its model", self.agent); }
+                if self.state.asks.is_some() { return self.note = "Answer the question first, then switch the model".into(); }
                 if !self.home() && !mux::tagged(&self.pane(), "machine").is_empty() {
                     return self.note = "A remote agent cannot restart locally to switch models".into();
                 }
@@ -3488,7 +3516,7 @@ impl Session {
             return;
         }
         let parent = self.pane();
-        if crate::acts::held(&parent) { return self.retry = Some(Instant::now() + SOON); }
+        if crate::acts::why_no_report(&parent).is_some() { return self.retry = Some(Instant::now() + SOON); }
         let mut news: Vec<(String, String, String)> = std::mem::take(&mut self.sub_news).into_iter().filter(|(p, k, _)| sub::reported(p) != *k && mux::tagged(p, "parent") == parent).collect();
         // a question since answered in the sub's own chat (by you): said so, not asked again
         for (p, k, words) in &mut news {
@@ -3991,6 +4019,19 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_is_told_in_the_agents_own_words() {
+        let rule = "─".repeat(40);
+        let codex = |above: &str| at_limit("codex", &format!("› Trim the API\n\n{above}\n\n{rule}\n› Ask Codex to do anything\n{rule}\n  GPT-6.3-Astra · ~/shop"));
+        let said = "■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at\n  Dec 26th, 2026 4:59 PM.";
+        assert_eq!(codex(said).as_deref(), Some("You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 26th, 2026 4:59 PM."));
+        // told more since, at work again, only said by it, or another trouble
+        for other in [&format!("{said}\n\n› Go on"), &format!("{said}\n\n• Working (3s • esc to interrupt)"), "• You've hit your usage limit, it says.", "■ Conversation interrupted"] { assert_eq!(codex(other), None, "{other}"); }
+        let claude = |above: &str| at_limit("claude", &format!("❯ Trim the API\n\n{above}\n\n{rule}\n❯ \n{rule}\n  ⏵⏵ auto mode on"));
+        for mark in ["⏺ ", "  ⎿  "] { assert_eq!(claude(&format!("{mark}You've hit your limit · resets 4:59pm\n\n✻ Worked for 3s")).as_deref(), Some("You've hit your limit · resets 4:59pm")); }
+        assert_eq!(claude("⏺ Done."), None);
+    }
+
+    #[test]
     fn interrupted_turn_and_background_jobs_are_independent() {
         let screen = "■ Conversation interrupted\n────────\n› Ask Codex to do anything\n────────\n1 background terminal running · /ps to view · /stop to close";
         assert_eq!(codex_status(screen), (false, true));
@@ -4155,6 +4196,24 @@ mod tests {
         let _ = s.reply_plan(crate::plan::Reply::Start);
         s.take(Msg::SendFailed(0, "offline".into()));
         assert!(!s.plan_next, "the Start failed, not that message");
+    }
+
+    #[test]
+    fn an_agent_that_starts_again_for_a_model_is_not_cut_off_at_work() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "agy".into(), Arc::default(), tx, rx);
+        s.model = "one".into();
+        s.recent = vec![("agy".into(), "one".into()), ("agy".into(), "two".into())];
+        s.busy = true;
+        s.switch_model("two", None);
+        assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: esc stops it, then switch its model", "one", true));
+        s.note.clear();
+        s.next_model();
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("agy is at work: esc stops it, then switch its model", "one"));
+        s.busy = false;
+        s.state.asks = Some(types::Asks::default());
+        s.switch_model("two", None);
+        assert_eq!((s.note.as_str(), s.model.as_str()), ("Answer the question first, then switch the model", "one"));
     }
 
     #[test]

@@ -109,7 +109,7 @@ fn tell(tx: &Sender<Msg>, root: &str, r: &DashRow, pane: String, q: &Queued, wai
 /// A Mallee from before the check takes the conversation for a word too many: it types nothing, and says how it is used.
 pub(super) fn told_there(e: String) -> String {
     if e.contains("mallee worktree <read|") { OLDER.into() }
-    else if e.contains(mallee::acts::HELD) { "Stopped there: open that thread and send something.".into() }
+    else if let Some((why, _)) = e.split_once(mallee::acts::WAITS) { format!("{} there: open that thread and send something.", why.trim_end_matches([':', ' '])) }
     else { e }
 }
 
@@ -237,16 +237,18 @@ impl App {
                 continue;
             }
             // each target's first, which stays here until it is told
-            if self.queued[..i].iter().any(|x| x.target == r.target) || Instant::now() < after || !matches!(r.state, "rest" | "done") { continue; }
+            if self.queued[..i].iter().any(|x| x.target == r.target) || Instant::now() < after || !(matches!(r.state, "rest" | "done") || r.state == "failed" && r.machine == "local") { continue; }
             if now.is_empty() {
                 if r.agent == "opencode" { self.hold_back(i, SILENT); }
                 continue;
             }
             // stopped, here or in the browser: it waits till you go on
-            let held = r.machine == "local" && mallee::acts::held(&pane);
-            if held && !self.queued[i].held { self.session.note = format!("{} · {}", r.target, mallee::acts::HELD); }
-            self.queued[i].held = held;
-            if held { continue; }
+            let why = if r.machine == "local" { mallee::acts::why_held(&pane) } else { None };
+            let new = !std::mem::replace(&mut self.queued[i].held, why.is_some());
+            if let Some(why) = why {
+                if new { self.session.note = format!("{} · {why}", r.target); }
+                continue;
+            }
             // written down as sent before it is: after a kill it is never said again by itself
             if let Err(e) = self.queued[i].mark(drafts::Kept::Sent) {
                 self.session.note = format!("{} not told: {e}", r.target);

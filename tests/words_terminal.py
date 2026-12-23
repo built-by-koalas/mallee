@@ -62,7 +62,9 @@ while True:
             write("assistant", [dict(type="tool_use", id="t1", name="AskUserQuestion", input=dict(questions=[dict(question="Which suite should I run?", header="Suite", multiSelect=False, options=[dict(label=o, description="") for o in ("Unit", "Integration")])]))], model="claude-opus-5-6", stop_reason="tool_use")
             hook("PermissionRequest", tool_name="AskUserQuestion")
         else:
-            reply("Done: " + words.splitlines()[0])
+            if (home / "limit").exists():
+                write("assistant", [dict(type="text", text="You've hit your limit · resets 4:59pm")], model="<synthetic>", stop_reason="stop_sequence", isApiErrorMessage=True); said.append("⏺ You've hit your limit · resets 4:59pm"); hook("StopFailure")
+            else: reply("Done: " + words.splitlines()[0])
             if steered: begin(steered.pop(0))
         draw()
     if not select.select([0], [], [], .1)[0]:
@@ -400,6 +402,27 @@ def queued(root: Path):
     assert "waits" not in g.t.expect("Done: then the gate")
     g.tells("Plant the peas", "work on bed 0", "then the corn 0", "work on bed 1", "then the corn 1", "work on the fence", "then the gate")
     print("PASS  queued messages wait again after quitting and after a kill, and each goes once")
+
+
+def refused(root: Path):
+    g = Garden(root)
+    g.works("work on the beds")
+    for words in ("then the fence", "then the gate"):
+        g.say(words, key="M-Enter")
+        g.t.expect("waits")
+        time.sleep(.5)
+    (g.home / "limit").touch()
+    (g.home / "finish").touch()
+    g.t.expect("You've hit your limit")
+    time.sleep(5)
+    assert g.told()[-1] == "work on the beds", g.told()
+    assert "then the fence" in g.t.expect("waits")
+    # The person looked, and sends the first: the next goes by itself again.
+    (g.home / "limit").unlink()
+    g.t.keys("Enter")
+    g.t.expect("Done: then the gate", absent="waits")
+    g.tells("Plant the peas", "work on the beds", "then the fence", "then the gate")
+    print("PASS  queued messages are not spent on an agent whose turn failed")
 
 
 # tmux that has no word on the agent from one look after a paste to another (`blind`), its list by turns failing and coming
@@ -756,7 +779,7 @@ def answers(g):
     return [t for t in texts if t.startswith("Chosen")]
 
 
-CHECKS = [steered, esc, shell, inbox, unsent, queued, asked, ends, killed, ended, comment, search, panel, new_file, number]
+CHECKS = [steered, esc, shell, inbox, unsent, queued, refused, asked, ends, killed, ended, comment, search, panel, new_file, number]
 
 if __name__ == "__main__":
     ends_cleanly()

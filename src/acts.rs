@@ -9,6 +9,8 @@ pub const BUSY: &str = "The agent is at work.";
 /// Another process typed a moment ago: at work on that, or done with it already.
 pub(crate) const JUST: &str = "Another message has just gone there.";
 pub const HELD: &str = "Stopped: it waits until you send something.";
+/// The end of every reason for which nothing goes by itself (`why_held`).
+pub const WAITS: &str = "it waits until you send something.";
 pub(crate) const ANOTHER_TURN: &str = "Another message has just gone. Press Stop again to stop that.";
 /// Pressed soon after another Stop. (claude, stopped before it answers, counts as at work a moment longer) Said alone, without "Couldn't stop": the
 /// first one may well be stopping it.
@@ -55,11 +57,30 @@ pub fn hold(pane: &str) {
     if let Some(pid) = mux::pid(pane) { mux::tag(pane, "held", &pid.to_string()); }
 }
 
-pub fn held(pane: &str) -> bool {
-    if pane.is_empty() { return false; }
+/// Why nothing goes by itself to an agent.
+enum Hold { Stopped, Limit(String), Failed }
+
+/// A person stopped it, it is at its limit, or its last turn failed otherwise: the next message would fail too and be
+/// spent. The limit by its screen, for a codex whose hooks aren't trusted says it nowhere else.
+fn hold_of(pane: &str) -> Option<Hold> {
+    if pane.is_empty() { return None; }
     let by = mux::tagged(pane, "held");
-    !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by)
+    if !by.is_empty() && mux::pid(pane).is_some_and(|pid| pid.to_string() == by) { return Some(Hold::Stopped); }
+    let (agent, failed) = (mux::tagged(pane, "agent"), mux::tagged(pane, "state") == "failed");
+    if (failed || agent == "codex") && let Some(words) = crate::session::at_limit(&agent, &mux::capture(pane)) { return Some(Hold::Limit(words)); }
+    failed.then_some(Hold::Failed)
 }
+
+/// Why nothing goes by itself to it, said to a person. Every queue asks here, the terminal's and the browser's.
+pub fn why_held(pane: &str) -> Option<String> {
+    Some(match hold_of(pane)? {
+        Hold::Stopped => HELD.into(),
+        Hold::Limit(words) => format!("At its limit: {WAITS} {words}"),
+        Hold::Failed => format!("Its last turn failed: {WAITS}"),
+    })
+}
+
+pub fn held(pane: &str) -> bool { hold_of(pane).is_some() }
 
 /// A person's message was sent, not only tried.
 pub fn goes_on(pane: &str) { if !pane.is_empty() { mux::untag(pane, "held"); } }
@@ -68,7 +89,7 @@ pub fn goes_on(pane: &str) { if !pane.is_empty() { mux::untag(pane, "held"); } }
 pub fn passes(why: &str) -> bool { why.contains(BUSY) || why.contains(JUST) }
 
 /// At work by its hook or by its screen. `p` as it was listed just now.
-fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
+pub(crate) fn works(p: &mux::Pane) -> bool { sub::state(p) == sub::State::Working || draws_work(p) }
 
 fn draws_work(p: &mux::Pane) -> bool {
     let screen = mux::capture(&p.id);
@@ -90,11 +111,80 @@ fn rests(p: &mux::Pane, own: bool) -> Result<(), String> {
 /// For what may only begin a turn. This process's own message is no hindrance: the thread in front saw that turn end.
 pub(crate) fn at_rest(p: &mux::Pane) -> Result<(), String> { rests(p, false) }
 
-/// For what goes by itself in the thread in front: a message that waited, a helper's report.
-pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { if held(&p.id) { Err(HELD.into()) } else { at_rest(p) } }
+/// Why a helper's report doesn't go to its lead now: a person stopped that, or it is at its limit, until the time it said
+/// itself. After another failure it goes: a lead that failed once would else wait for a person all night.
+// ponytail: one that goes into a turn that fails is told all the same; it stands in the lead's thread
+pub(crate) fn why_no_report(pane: &str) -> Option<String> {
+    match hold_of(pane)? {
+        Hold::Stopped => Some(HELD.into()),
+        Hold::Limit(words) if !limit_over(pane, &words) => Some(format!("At its limit. {words}")),
+        _ => None,
+    }
+}
+
+pub(crate) fn may_report(p: &mux::Pane) -> Result<(), String> { why_no_report(&p.id).map_or_else(|| at_rest(p), Err) }
+
+/// Whether the time has come that it named, counted from the turn that was refused: "4:59 PM" said at 2 PM is today's,
+/// whenever that is looked at. One that names no time is over once a person sends something.
+// ponytail: typed straight into its window and refused in the very same words, it counts from the refusal before
+fn limit_over(pane: &str, words: &str) -> bool {
+    let now = crate::session::now();
+    let (turn, kept) = (last(pane).map_or(0, |m| (m.at / 1000) as i64), mux::tagged(pane, "limit_seen"));
+    let from = match kept.splitn(3, ' ').collect::<Vec<_>>()[..] {
+        [from, of, said] if of == turn.to_string() => if said == words { from.parse().unwrap_or(now) } else { now },
+        _ => if turn > 0 { turn } else { now },
+    };
+    let seen = format!("{from} {turn} {words}");
+    if kept != seen { mux::tag(pane, "limit_seen", &seen); }
+    // (how far this machine is from UTC, which std doesn't say)
+    let zone = std::process::Command::new("date").arg("+%z").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    resets(words, &zone, from).is_some_and(|at| now >= at)
+}
+
+/// When a limit is over by its agent's words ("try again at Dec 26th, 2026 4:59 PM", "resets 4:59pm", "resets Dec 26 at
+/// 3am") said at `from`, a minute later to be sure. `zone` as `date` says it: +0100.
+fn resets(words: &str, zone: &str, from: i64) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let low = words.to_lowercase();
+    let said = ["try again at ", "resets "].iter().find_map(|k| low.split_once(k)).map(|(_, said)| said)?;
+    let (mut month, mut day, mut year, mut clock) = (None, None, None, None);
+    let mut words = said.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')')).map(|w| w.trim_end_matches('.')).filter(|w| !w.is_empty()).peekable();
+    while let (Some(w), None) = (words.next(), clock) {
+        let (digits, rest) = w.split_at(w.find(|c: char| !c.is_ascii_digit()).unwrap_or(w.len()));
+        let half = [rest, words.peek().copied().unwrap_or("")].into_iter().find_map(|w| w.strip_suffix("am").map(|_| 0).or(w.strip_suffix("pm").map(|_| 12)));
+        match digits.parse::<i64>() {
+            // ponytail: a weekday is not worked out: held until a person sends something
+            Err(_) if ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].iter().any(|d| w.starts_with(d)) => return None,
+            Err(_) => month = month.or(MONTHS.iter().position(|m| w.starts_with(m)).map(|m| m + 1)),
+            Ok(n) if digits.len() == 4 => year = Some(n),
+            Ok(n) if matches!(rest, "st" | "nd" | "rd" | "th") || rest.is_empty() && month.is_some() && day.is_none() => day = Some(n),
+            Ok(n) => {
+                let minutes = rest.strip_prefix(':').and_then(|r| r.get(..2)).map_or(Some(0), |m| m.parse::<i64>().ok())?;
+                clock = Some((half.map_or(n, |half| n % 12 + half), minutes));
+            }
+        }
+    }
+    let (hour, minutes) = clock?;
+    let (sign, zone) = zone.split_at_checked(1)?;
+    let away = (zone.get(..2)?.parse::<i64>().ok()? * 60 + zone.get(2..4)?.parse::<i64>().ok()?) * if sign == "-" { -60 } else { 60 };
+    let today = crate::types::rfc3339(from + away);
+    let today = today.get(..10)?;
+    let on = |date: &str| crate::types::seconds(&format!("{date}T{hour:02}:{minutes:02}:00Z")).map(|at| at - away + 60);
+    let (Some(month), Some(day)) = (month, day) else { return on(today).map(|at| if at <= from { at + 86400 } else { at }) };
+    let this: i64 = today.get(..4)?.parse().ok()?;
+    let at = |year: i64| on(&format!("{year:04}-{month:02}-{day:02}"));
+    match year {
+        Some(year) => at(year),
+        // said in December of a day in January
+        None => at(this).filter(|at| at + 86400 > from).or_else(|| at(this + 1)),
+    }
+}
+
+/// For what goes by itself in the thread in front: a message that waited.
+pub(crate) fn may_go(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| at_rest(p), Err) }
 
 /// For what goes by itself to any other: nobody here saw a turn end, one's own neither.
-pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { if held(&p.id) { Err(HELD.into()) } else { rests(p, true) } }
+pub(crate) fn may_go_unseen(p: &mux::Pane) -> Result<(), String> { why_held(&p.id).map_or_else(|| rests(p, true), Err) }
 
 #[derive(Debug, PartialEq)]
 enum Stop { Now, Look, Already, Still, Another, Ended }
@@ -180,5 +270,23 @@ mod tests {
         assert_eq!(Mark::read("1000 7 began"), Some(Mark { at: 1000, by: 7, act: Act::Began }));
         for other in ["", "1000 7", "1000 7 slept", "x 7 began", "1000 7 began more"] { assert_eq!(Mark::read(other), None, "{other}"); }
         assert!(!Mark { at: 2000, by: 7, act: Act::Began }.within(FRESH, 1000), "the clock was set back");
+    }
+}
+
+#[cfg(test)]
+mod limit {
+    #[test]
+    fn a_limit_is_over_at_the_time_the_agent_named() {
+        let at = |t: &str| crate::types::seconds(t).unwrap();
+        // said at 21:00 on the 22nd, an hour ahead of UTC
+        let over = |words: &str| super::resets(words, "+0100", at("2026-12-22T20:00:00Z"));
+        for (words, when) in [
+            ("You've hit your usage limit. Visit the page to purchase more credits or try again at Dec 26th, 2026 4:59 PM.", "2026-12-26T15:59:00Z"),
+            ("Try again at 11:05 PM.", "2026-12-22T22:05:00Z"),
+            ("You've hit your limit · resets 4:59pm", "2026-12-23T15:59:00Z"),
+            ("You've hit your limit · resets 12am (Europe/Rome)", "2026-12-22T23:00:00Z"),
+            ("You've hit your limit · resets Jan 3 at 3am", "2027-01-03T02:00:00Z"),
+        ] { assert_eq!(over(words), Some(at(when) + 60), "{words}"); }
+        for none in ["You've hit your usage limit. Upgrade to go on.", "You've hit your limit · resets Mon 3pm"] { assert_eq!(over(none), None, "{none}"); }
     }
 }

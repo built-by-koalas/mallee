@@ -222,6 +222,112 @@ while read line; do echo "$line" >> "$HOME/told"; done
     print("PASS  a task that may have arrived is not given again by itself")
 
 
+# A codex as mallee sees it, its box between two rules. ~/mode: it `asks` after the first paste, is at its `limit`, or is `plain`.
+CODEX = r'''#!/usr/bin/env python3
+import os, subprocess, time, tty
+from pathlib import Path
+mode = (Path.home() / "mode").read_text()
+told, box, asks, asked, sent, buf = Path.home() / "told", "", False, mode != "asks", [], b""
+def hook(word): subprocess.run(["tmux", "set-option", "-p", "-t", os.environ["TMUX_PANE"], "@mallee_state", word])
+def note(what):
+    with told.open("a") as f: f.write(what + "\n")
+def draw():
+    rule = "─" * (os.get_terminal_size().columns - 1)
+    out = [*sent, ""]
+    if asks: out += ["  Hooks need review", "  1 hook is new or changed.", "", "› 1. Review hooks", "  2. Trust all and continue", "  3. Continue without trusting (hooks won't run)", "", "  enter confirm · esc skip"]
+    else: out += [rule, "› " + box, rule, "  GPT-6.3-Astra · ~/shop"]
+    os.write(1, ("\033[2J\033[H" + "\r\n".join(out)).encode())
+tty.setraw(0); os.write(1, b"\033[?2004h"); draw()
+while True:
+    buf += os.read(0, 65536)
+    while buf:
+        if buf.startswith(b"\033[200~"):
+            if b"\033[201~" not in buf: break
+            words, buf = buf[6:].split(b"\033[201~", 1)
+            box += words.decode(); note("pasted")
+            if not asked: asks = asked = True
+        elif asks and buf[:1] in b"3\r": note("answered " + repr(buf[:1])); asks, buf = False, buf[1:]
+        elif buf[:1] == b"\r":
+            if box:
+                note("sent " + box); sent.append("› " + box); box = ""; hook("busy"); draw(); time.sleep(1)
+                if mode == "limit": sent += ["", "■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at", "  Dec 26th, 2026 4:59 PM."]
+                else: sent += ["", "• Done."]; hook("done")
+            buf = buf[1:]
+        else:
+            if buf[:1] == b"\x1b": note("escape")
+            buf = buf[1:]
+    draw()
+'''
+
+
+def codex_there(root, mode):
+    home, repo, _, _ = prepare(root)
+    agent = home / "bin/codex"
+    agent.write_text(CODEX)
+    agent.chmod(0o700)
+    (home / "mode").write_text(mode)
+    env = environment(home)
+    def sub(*args): return subprocess.run([BIN, "sub", *args], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+    return home, sub
+
+
+def asked_before_enter(root):
+    """A codex that asks between a task's paste and its Enter: the task is kept, and sent once, by that Enter alone, after the answer."""
+    home, sub = codex_there(root, "asks")
+    said = sub("start", "codex", "--name", "trim", "Trim the API").stdout
+    assert "asks before it takes the task" in said and "may have its task" not in said, said
+    assert (home / "told").read_text() == "pasted\n"
+    if "--ask " in said:
+        said = sub("answer", "trim", "--ask", said.split("--ask ", 1)[1].split()[0], "3")
+        assert said.returncode == 0 and "given its task" in said.stdout, said
+    else:
+        # (a tmux that doesn't count what it draws: it is answered in its terminal, and who waits gives the Enter)
+        tmux = ["tmux", "-S", environment(home)["MALLEE_MUX_TMUX_SOCKET"]]
+        pane = next(l.split()[0] for l in subprocess.check_output([*tmux, "list-panes", "-a", "-F", "#{pane_id} #{@mallee_name}"], text=True).splitlines() if l.endswith(" trim"))
+        subprocess.run([*tmux, "send-keys", "-l", "-t", pane, "3"], check=True)
+    # nobody who looks at it later gives it again
+    sub("wait", "trim", "--timeout", "8")
+    assert (home / "told").read_text() == "pasted\nanswered b'3'\nsent Trim the API\n", (home / "told").read_text()
+    print("PASS  a task typed as a question came is sent once, after the answer")
+
+
+def at_its_limit(root):
+    """A codex refused at its limit, which no hook says: its turn is over, and who waits hears why and until when."""
+    _, sub = codex_there(root, "limit")
+    said = sub("start", "codex", "--name", "trim", "Trim the API")
+    assert said.returncode == 0, said
+    said = sub("wait", "trim", "--timeout", "12").stdout
+    assert "trim codex ended: limit reached: You've hit your usage limit." in said and "4:59 PM" in said, said
+    assert "limit reached" in sub("list").stdout, sub("list").stdout
+    print("PASS  a codex at its limit is said to be, in its own words")
+
+
+def two_starts(root):
+    """Two tasks given at once, one codex idle: it takes one of them, and the other gets a codex of its own."""
+    home, sub = codex_there(root, "plain")
+    sub("start", "codex", "--name", "first", "Count the shelves")
+    assert "replied" in sub("wait", "first", "--timeout", "20").stdout
+    with ThreadPoolExecutor(2) as both: said = [s.stdout for s in both.map(lambda task: sub("start", "codex", task), ("Paint the sign", "Sweep the floor"))]
+    assert sum("was idle and took the task" in s for s in said) == 1, said
+    # (one still coming up is given its task by who waits for it)
+    sub("wait", "--timeout", "20")
+    told = (home / "told").read_text()
+    assert told.count("sent Paint the sign\n") == told.count("sent Sweep the floor\n") == 1, told
+    print("PASS  two tasks at once don't both go to one idle codex")
+
+
+def interrupted_at_rest(root):
+    """A codex at rest isn't said to have stopped, and no key goes to it."""
+    home, sub = codex_there(root, "plain")
+    sub("start", "codex", "--name", "trim", "Trim the API")
+    assert "replied" in sub("wait", "trim", "--timeout", "20").stdout
+    time.sleep(3)
+    said = sub("interrupt", "trim")
+    assert said.returncode != 0 and "trim is not working" in said.stderr and "stopped" not in said.stdout, said
+    assert "escape" not in (home / "told").read_text(), (home / "told").read_text()
+    print("PASS  an agent at rest isn't said to have stopped")
+
+
 def pictures(root):
     """A task naming pictures that are there is claude's argument, whole; with none there it is typed. Once, either way."""
     home, repo, _, agent = prepare(root)
@@ -707,5 +813,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, pictures, late_prompt, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, asked_before_enter, at_its_limit, two_starts, interrupted_at_rest, pictures, late_prompt, gone_folder)), run_exercise]):
         sys.exit(1)

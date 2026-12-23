@@ -1140,7 +1140,7 @@ export class Desk {
     this.out.delete(sent.key);
     // It is still mallee's: held there with its reason, or waiting as before.
     const later = told.code === "busy" ? BUSY : told.code === "unsure" ? UNSURE : undefined;
-    const holds = told.code === "held" ? "Stopped: it waits until you send something" : told.code === "unsure" ? told.error : undefined;
+    const holds = told.code === "held" || told.code === "unsure" ? told.error : undefined;
     // (another window can have sent it: then "Nothing was sent" would be untrue)
     const elsewhere = stayed.length > 0 && told.code === "changed";
     const now = this.kept(thread);

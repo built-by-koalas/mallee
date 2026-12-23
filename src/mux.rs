@@ -827,6 +827,23 @@ pub(crate) fn say_to(owner: &Pane, text: &str) -> Result<(), String> {
     say_to_locked(owner, text)
 }
 
+/// Sends words that were typed into the agent's box before, by the Enter they still wait for. False, and nothing pressed,
+/// where they don't stand there alone: someone sent or changed them, or the box can't be read.
+pub(crate) fn send_typed(owner: &Pane, words: &str) -> Result<bool, String> {
+    let (pane, agent) = (&owner.id, &owner.agent);
+    let _input = input_lock(pane, agent)?;
+    let asked = try_asked(pane)?;
+    let screen = tmux::screen(pane, agent);
+    if !takes_words(Some(owner.current(&try_all_panes()?)?), agent, &screen) { return Err(format!("{NO_PROMPT} Nothing was sent.")); }
+    if tmux::pasted_alone(agent, &screen, words) != Some(true) { return Ok(false); }
+    crate::acts::mark(pane, crate::acts::Act::Began);
+    match enter_unless_asked(pane, &asked) {
+        Ok(true) => Ok(true),
+        Ok(false) => Err("The agent asks something now. Nothing was sent.".into()),
+        Err(e) => Err(format!("The task {} there. {e}", crate::remote::machine::MAYBE_SENT)),
+    }
+}
+
 fn say_to_locked(owner: &Pane, text: &str) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text); }
@@ -1170,6 +1187,60 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(said, [(true, Err(crate::acts::HELD.to_string())), (true, Err(crate::acts::JUST.to_string()))]);
             assert_eq!(typed, "");
+        });
+    }
+
+    /// A codex refused at its limit, whose hooks aren't trusted: no word of its state on its pane. Its limit is over `at`.
+    fn at_its_limit(name: &str, at: &str) -> Pane {
+        let p = resting(name, "");
+        let rule = "─".repeat(40);
+        let tty = tmux::run(&["display-message", "-p", "-t", &p.id, "#{pane_tty}"]).unwrap();
+        std::fs::write(tty.trim(), format!("\x1b[2J\x1b[H› Trim the API\r\n\r\n■ You've hit your usage limit. {at}\r\n\r\n{rule}\r\n› \r\n{rule}\r\n  GPT-6.3-Astra\r\n")).unwrap();
+        tag(&p.id, "agent", "codex");
+        untag(&p.id, "state");
+        for _ in 0..100 {
+            if capture(&p.id).contains("GPT-6.3") { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        all_panes().into_iter().find(|q| q.id == p.id).unwrap()
+    }
+
+    #[test]
+    fn nothing_that_waits_is_spent_on_a_codex_at_its_limit_without_hooks() {
+        apart("nothing_that_waits_is_spent_on_a_codex_at_its_limit_without_hooks", || {
+            let p = at_its_limit("own", "Try again at 4:59 PM.");
+            let said = say_if(&p.id, "codex", None, "WORDS", crate::acts::may_go);
+            let typed = typed("own");
+            let _ = tmux::run(&["kill-server"]);
+            assert_eq!(typed, "");
+            assert!(said.as_ref().is_err_and(|e| e.contains("limit") && e.contains("waits until you send something") && e.contains("4:59 PM")), "{said:?}");
+        });
+    }
+
+    #[test]
+    fn a_helpers_report_waits_for_a_limit_to_be_over_and_not_for_a_person() {
+        apart("a_helpers_report_waits_for_a_limit_to_be_over_and_not_for_a_person", || {
+            let report = |p: &Pane| say_if(&p.id, "codex", None, "WORDS", crate::acts::may_report);
+            let early = (report(&at_its_limit("own", "Try again at Dec 26th, 2099 4:59 PM.")), typed("own"));
+            // refused two days ago and looked at only now: "4:59 PM" was that day's
+            let p = at_its_limit("past", "Try again at 4:59 PM.");
+            let refused = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 2 * 86_400_000;
+            tag(&p.id, "acted", &format!("{refused} 1 began"));
+            let (late, once) = (report(&p), typed("past"));
+            // refused again in other words with nothing sent from here between: from now on, not from the turn before
+            let p = at_its_limit("again", "Try again at 4:59 PM.");
+            tag(&p.id, "acted", &format!("{refused} 1 began"));
+            tag(&p.id, "limit_seen", &format!("{0} {0} Another limit", refused / 1000));
+            let again = (report(&p).is_err(), typed("again"));
+            // another failure holds what a person wrote, not a report
+            let other = resting("other", "");
+            tag(&other.id, "state", "failed");
+            let said = [crate::acts::may_go, crate::acts::may_report].map(|may| say_if(&other.id, "claude", None, "WORDS", may).is_ok());
+            let _ = tmux::run(&["kill-server"]);
+            assert!(early.0.is_err_and(|e| e.contains("At its limit")) && early.1.is_empty(), "{:?}", early.1);
+            assert!(late.is_ok() && once.contains("WORDS"), "{late:?} {once}");
+            assert_eq!(again, (true, String::new()));
+            assert_eq!(said, [false, true]);
         });
     }
 
