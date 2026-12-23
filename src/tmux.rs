@@ -130,6 +130,8 @@ fn unread_box(agent: &str) -> String { format!("{agent}'s message box can't be r
 fn empty_box(agent: &str, screen: &str, menus: bool) -> Option<bool> {
     let lines: Vec<_> = screen.lines().collect();
     let region = editor(agent, &lines).filter(|r| !r.is_empty() && (r.start > 0 || agent == "opencode") && !(menus && selector(&lines[r.end..])))?;
+    // (codex at effort "ultra": an empty box has its hint, so a sign with nothing behind it can be a long draft's empty row)
+    if agent == "codex" && lines[region.clone()].iter().any(|l| plain(l).trim() == "»") { return None; }
     match agent {
         "claude" | "codex" => occupied(&lines[region]).map(|draft| !draft),
         // (opencode's hint, before a conversation has begun)
