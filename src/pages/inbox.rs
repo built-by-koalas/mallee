@@ -35,7 +35,7 @@ const CHANGED: &str = "The question changed. Nothing was sent.";
 
 pub fn open(app: &mut App) -> Option<Box<dyn Page>> {
     app.refresh_inbox();
-    Some(Box::new(Inbox { items: list(app), came: true, ..Default::default() }))
+    Some(Box::new(Inbox { items: list(app), ..Default::default() }))
 }
 
 /// Where an agent is.
@@ -250,8 +250,6 @@ struct Inbox {
     ticks: Vec<bool>,
     /// the pick or the words are yours, not only what the agent's cursor stood on
     mine: bool,
-    /// you came to it yourself: only then is the agent's own choice taken for a pick
-    came: bool,
     /// the question on the screen went by itself, with what became of what you did in it, and another took its place or
     /// you had begun something: until you turn to the one now in hand yourself (⌃L or a click) no other key is for it.
     /// (Not arrows: they come in runs, and choose.)
@@ -270,6 +268,8 @@ struct Inbox {
     typed: HashMap<PathBuf, Typed>,
     /// the words in the field did not stand on the screen yet as they are: another mallee's came in, or there is no room
     unseen: bool,
+    /// a box was ticked here: the agent's own ticks are no answer of yours
+    ticked: bool,
     /// the choices that stood on the screen as it was drawn last
     seen: Vec<usize>,
     sending: Option<(String, sub::Question, mpsc::Receiver<Result<String, String>>)>,
@@ -385,21 +385,32 @@ impl Inbox {
     /// Whatever comes in hand next is drawn before a key counts for it.
     fn let_go(&mut self) {
         (self.shown, self.pick, self.own, self.file, self.failed) = (None, None, None, None, None);
-        (self.mine, self.came) = (false, false);
+        self.mine = false;
         self.ticks.clear();
     }
 
     /// Goes to one that waits, as the person said.
     fn take_up(&mut self, key: String) {
         self.let_go();
-        (self.open, self.came, self.gone, self.passed) = (Some(key), true, None, false);
+        (self.open, self.gone, self.passed) = (Some(key), None, false);
+    }
+
+    /// Nothing was chosen in it here: Enter alone sends nothing.
+    fn unchosen(&self) -> bool { self.pick.is_none() || !self.ticks.is_empty() && !self.ticked && self.pick != self.own }
+
+    fn too_soon(&mut self, app: &mut App) -> bool {
+        if !self.q.too_soon() { return false; }
+        // (words of your own keep their field)
+        if !self.typing() { self.pick = None; }
+        app.session.note = crate::CHOOSE_ONE.into();
+        true
     }
 
     fn choose(&mut self, app: &mut App, i: usize) {
         if self.way != Way::Here || self.still(app).is_none() { return; }
         // (what a cut or covered list doesn't show can't be picked by its number)
-        if !self.seen.contains(&i) { return; }
-        if self.pick_to(i) && Some(i) != self.own && let Some(on) = self.ticks.get_mut(i) { *on = !*on; }
+        if !self.seen.contains(&i) || self.too_soon(app) { return; }
+        if self.pick_to(i) && Some(i) != self.own && let Some(on) = self.ticks.get_mut(i) { (*on, self.ticked) = (!*on, true); }
     }
 
     /// The pick on a row that is there.
@@ -410,7 +421,7 @@ impl Inbox {
     }
 
     fn step(&mut self, app: &mut App, down: bool) {
-        if self.way != Way::Here || self.still(app).is_none() { return; }
+        if self.way != Way::Here || self.still(app).is_none() || self.too_soon(app) { return; }
         match self.pick {
             Some(i) if down => { self.pick_to(i + 1); }
             Some(i) => { self.pick_to(i.saturating_sub(1)); }
@@ -468,7 +479,8 @@ impl Inbox {
             app.session.note = if held { crate::asks::ANSWERED } else { crate::LOOK_AGAIN }.into();
             return Did::Kept;
         }
-        let Some(pick) = self.pick else {
+        if self.too_soon(app) { return Did::Kept; }
+        let Some(pick) = self.pick.filter(|_| !self.unchosen()) else {
             app.session.note = "Choose an answer first".into();
             return Did::Kept;
         };
@@ -540,6 +552,7 @@ impl Inbox {
                 // (words of your own keep their field, and the letters that follow are theirs)
                 else {
                     self.refused = true;
+                    self.q.up.set(None);
                     if !self.typing() { self.pick = None; }
                 }
             }
@@ -593,23 +606,20 @@ impl Inbox {
             if !same {
                 self.passed |= self.on_its_way();
                 self.q = crate::Question { air: std::cell::Cell::new(self.q.air.get()), ..Default::default() };
-                let came = std::mem::take(&mut self.came);
                 self.own = own_row(&item.agent, q);
                 self.ticks.clone_from(&q.asks.ticked);
-                (self.mine, self.unseen, self.refused) = (false, false, false);
+                (self.mine, self.unseen, self.refused, self.ticked) = (false, false, false, false);
                 self.file = match &item.at { At::Here(p) if self.own.is_some() && self.ticks.is_empty() && way(item, q) == Way::Here => words_file(p, q), _ => None };
-                // nothing is chosen for you where a yes lets it go ahead, nor where you didn't come yourself
-                self.pick = (q.asks.selected as usize).checked_sub(1)
-                    .filter(|&i| came && !approval && way(item, q) == Way::Here && i < q.asks.options.len() && self.ticks.is_empty() && self.own != Some(i));
+                // nothing is chosen for you, whatever its agent has marked and however you came to it
+                self.pick = None;
                 if let (Some(file), At::Here(p)) = (&self.file, &item.at) {
                     let kept = || self.read.get(&p.id).map_or(String::new(), |r| r.words.clone());
-                    let typed = self.typed.entry(file.clone()).or_insert_with(|| {
+                    // (words begun for it stand in their row)
+                    self.typed.entry(file.clone()).or_insert_with(|| {
                         let mut t = Typed { kept: kept(), ..Default::default() };
                         t.words.set(t.kept.clone());
                         t
                     });
-                    // words begun for it are offered again: chosen only where you came to it, else they stand in their row
-                    if came && !typed.words.text.is_empty() { (self.pick, self.mine) = (self.own, true); }
                 }
             } else if self.q.read.get().0 != w || self.shown.as_ref().is_some_and(|(_, was)| was.asks.text != q.asks.text) {
                 // laid out anew: as many rows are not the same rows
@@ -649,11 +659,9 @@ impl Inbox {
             while text.last().is_some_and(|(l, _)| blank(l)) { text.pop(); }
             while text.first().is_some_and(|(l, _)| blank(l)) { text.remove(0); }
         } else {
-            let came = self.came;
             self.passed |= self.on_its_way();
             self.let_go();
-            // (still being read: you came to it all the same)
-            (self.way, self.came, self.q) = (Way::Here, came, Default::default());
+            (self.way, self.q) = (Way::Here, Default::default());
         }
 
         let whose = |mut line: Vec<Span<'static>>| {
@@ -719,7 +727,7 @@ impl Inbox {
         let joined = field.is_some() && self.file.as_ref().and_then(|f| self.typed.get(f)).is_some_and(|t| t.joined);
         let lines = field.as_ref().map_or(0, |(rows, _)| rows.len().clamp(1, if joined { 10 } else { 4 }) as u16);
         let (large, small) = (5 + lines, 2 + lines.min(1));
-        let mut card = if self.way != Way::Here { 2 } else if self.pick.is_some() { large } else { 0 };
+        let mut card = if self.way != Way::Here { 2 } else if !self.unchosen() { large } else { 0 };
         let mut avail = end.saturating_sub(y + foot) as usize;
         let need = |card: u16, text: usize| under.len() + card as usize + text;
         if card == large && need(large, text.len()) > avail { card = small; }
@@ -738,6 +746,7 @@ impl Inbox {
         self.q.overflow.set(max);
         self.q.page.set(win.saturating_sub(1));
         let covered = crate::view::covered(app, frame.area().width);
+        if covered || app.overlay != crate::Overlay::None { self.q.up.set(None); }
         if !covered {
             let read = self.q.read.get().1;
             let read = if skip <= read { read.max(skip + win) } else { read };
@@ -761,7 +770,10 @@ impl Inbox {
                 if !whole && sub::grants(&q.asks, n) { for s in &mut line.spans { s.style = s.style.fg(Color::DarkGray); } }
                 if let Some(mark) = line.spans.first_mut().filter(|s| s.content.starts_with('❯')) { mark.content = mark.content.replacen('❯', "▌", 1).into(); }
                 self.click_at(app, Rect { x, y, width: w, height: 1 }, Click::Choice(n as usize - 1));
-                if !covered { self.seen.push(n as usize - 1); }
+                if !covered {
+                    self.seen.push(n as usize - 1);
+                    if self.q.up.get().is_none() { self.q.up.set(Some(Instant::now())); }
+                }
             }
             put(frame, x, y, w, line);
             y += 1;
@@ -775,7 +787,7 @@ impl Inbox {
             self.button(app, frame, Rect { x: x + 2, y, width: w - 2, height: 1 }, &says, what);
             return y + 1;
         }
-        if self.pick.is_none() { return y; }
+        if self.unchosen() { return y; }
         let big = card == large;
         for row in 0..card - 1 { put(frame, x, y + row, w, filled(Line::default(), w as usize, CARD)); }
         let going = self.sending.as_ref().is_some_and(|(key, ..)| *key == item.key);
@@ -920,8 +932,7 @@ impl Page for Inbox {
         self.more = false;
         if area.width < 20 || area.height == 0 { return; }
         let open = self.in_hand().and_then(|i| self.items.iter().position(|o| o.key == i.key));
-        // it stays in hand when a newer one comes. Another than the one you went to is not one you came to
-        if let Some(i) = open && self.open.as_ref().is_some_and(|was| *was != self.items[i].key) { self.came = false; }
+        // it stays in hand when a newer one comes
         if let Some(i) = open { self.open = Some(self.items[i].key.clone()); }
         let items = std::mem::take(&mut self.items);
         self.paint(app, frame, area, &items, open);
@@ -935,6 +946,13 @@ impl Page for Inbox {
         if item.is_some() && self.way == Way::Terminal { all.push(("ctrl-\\", "Terminal")); }
         if let Some(i) = item.or(self.items.first()).filter(|_| !self.typing()) { all.push(("o", match i.at { At::Run(..) => "open run", At::There { .. } => "open its terminal", At::Here(_) => "open thread" })); }
         let mut left = keys(app, &all);
+        // (nothing is chosen yet: Enter alone sends nothing)
+        if self.way == Way::Here && self.gone.is_none() && self.unchosen() && let Some((_, q)) = &self.shown {
+            let key = |k| app.keys.questions.hint(&app.keys, k, "");
+            let n = match q.asks.options.len().max(self.own.map_or(0, |i| i + 1)).min(9) { 1 => "1".into(), n => format!("1-{n}") };
+            let choose = [Span::styled(format!("{n} or {}{}", key(KeyCode::Up), key(KeyCode::Down)), crate::view::home_key().bold()), Span::styled(if left.spans.is_empty() { " choose" } else { " choose  " }, HOME_META)];
+            left.spans.splice(0..0, choose);
+        }
         let waiting = self.waiting().len();
         if waiting > 1 {
             if !left.spans.is_empty() { left.push_span("  "); }
@@ -1009,6 +1027,7 @@ impl Page for Inbox {
     fn paste(&mut self, app: &mut App, text: &str) {
         if self.gone.is_some() { return; }
         // it goes to the field, and to none that is not on the screen
+        if self.sending.is_none() && self.shown.is_some() && self.way == Way::Here && !self.typing() && self.too_soon(app) { return; }
         if self.sending.is_none() && self.file.is_some() && self.own.is_some_and(|i| self.seen.contains(&i)) && self.still(app).is_some() {
             self.pick = self.own;
             return self.edit(app, |words| words.insert(text));
@@ -1111,14 +1130,18 @@ mod tests {
     fn page(q: sub::Question) -> Inbox {
         let item = Item { key: "%9".into(), title: "Fix the search".into(), agent: "claude".into(), state: State::Waiting, place: "shop".into(), host: HERE.into(),
             since: None, conversation: "c9".into(), folder: String::new(), at: At::Here(Box::new(pane())) };
-        Inbox { items: vec![item], read: seen(q), came: true, ..Default::default() }
+        Inbox { items: vec![item], read: seen(q), ..Default::default() }
     }
 
+    /// Drawn, and it has stood there for a second.
     fn draw(page: &mut Inbox, app: &mut App, w: u16, h: u16) -> String {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| page.draw(app, f, Rect::new(2, 3, w.saturating_sub(4), h.saturating_sub(5)))).unwrap();
+        stood(page, 1000);
         terminal.backend().to_string()
     }
+
+    fn stood(page: &Inbox, ms: u64) { page.q.up.set(page.q.up.get().map(|_| Instant::now() - Duration::from_millis(ms))); }
 
     fn types(page: &mut Inbox, app: &mut App, keys: &str) {
         for c in keys.chars() { page.key(app, if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) }.into()); }
@@ -1133,7 +1156,9 @@ mod tests {
             for text in ["Which suite?", "Which tests?"] {
                 let (mut app, _tx) = app();
                 let mut p = page(asked("one", "Which suite?", SUITE));
-                assert!(draw(&mut p, &mut app, 80, 24).contains("Send “Unit” to claude"), "the agent's own choice, where you came to it");
+                assert!(!draw(&mut p, &mut app, 80, 24).contains("Send “"), "the agent's own choice is not yours, though you came to it");
+                types(&mut p, &mut app, "\n");
+                assert!(p.sending.is_none() && app.session.note.contains("Choose"), "{}", app.session.note);
                 types(&mut p, &mut app, "2");
                 assert!(draw(&mut p, &mut app, 80, 24).contains("Send “All” to claude"));
                 p.read = seen(asked("two", text, SUITE));
@@ -1156,7 +1181,7 @@ mod tests {
         alone("pages::inbox::tests::words_typed_at_a_question_never_answer_it", || {
             let (mut app, _tx) = app();
             let mut p = page(asked("one", "Which suite?", SUITE));
-            assert!(draw(&mut p, &mut app, 80, 24).contains("Send “Unit” to claude"));
+            assert!(!draw(&mut p, &mut app, 80, 24).contains("Send “"));
             for words in ["hello\n", "please add 2 tests\n"] {
                 types(&mut p, &mut app, words);
                 draw(&mut p, &mut app, 80, 24);
@@ -1295,6 +1320,60 @@ mod tests {
     }
 
     #[test]
+    fn a_question_that_has_just_come_takes_no_choice() {
+        alone("pages::inbox::tests::a_question_that_has_just_come_takes_no_choice", || {
+            type Way = fn(&mut Inbox, &mut App);
+            let ways: [(&str, Way); 4] = [("1, enter", |p, a| types(p, a, "1\n")), ("arrow, enter", |p, a| { p.key(a, KeyCode::Up.into()); types(p, a, "\n"); }),
+                ("click, enter", |p, a| {
+                    let row = p.clicks.iter().position(|c| matches!(c, Click::Choice(0))).unwrap();
+                    p.click(a, row as u32);
+                    types(p, a, "\n");
+                }),
+                ("enter", |p, a| types(p, a, "\n"))];
+            for (name, way) in ways {
+                let (mut app, _tx) = app();
+                let q = asked("a", "Which suite?", SUITE);
+                let mut p = two(q.clone(), asked("b", "Delete the old build folder?", &["Delete it", "Keep it"]), "");
+                draw(&mut p, &mut app, 80, 24);
+                types(&mut p, &mut app, "1");
+                let (tx, rx) = mpsc::channel();
+                p.sending = Some(("%9".into(), q, rx));
+                tx.send(Ok("Sent".into())).unwrap();
+                p.follow(&mut app);
+                assert!(draw(&mut p, &mut app, 80, 24).contains("Delete it"));
+                // pressed twice, and held down for two seconds
+                stood(&p, 100);
+                for _ in 0..66 {
+                    way(&mut p, &mut app);
+                    assert!(p.sending.is_none() && p.pick.is_none(), "{name}");
+                    let up = p.q.up.get().unwrap();
+                    p.q.up.set(Some(up - Duration::from_millis(30)));
+                }
+                // seen for a moment, a choice counts, and Enter alone still is none
+                stood(&p, 1000);
+                way(&mut p, &mut app);
+                assert_eq!(p.sending.is_some(), name != "enter", "{name}: {}", app.session.note);
+            }
+            // the agent's own ticks are not yours
+            let (mut app, _tx) = app();
+            let mut q = asked("a", "Which of them?", &["Unit", "All"]);
+            q.asks.ticked = vec![false, true];
+            let mut p = page(q);
+            draw(&mut p, &mut app, 80, 24);
+            stood(&p, 100);
+            p.key(&mut app, KeyCode::Down.into());
+            types(&mut p, &mut app, " \n");
+            assert!(p.sending.is_none() && p.pick.is_none() && p.ticks == [false, true]);
+            stood(&p, 1000);
+            p.key(&mut app, KeyCode::Down.into());
+            types(&mut p, &mut app, "\n");
+            assert!(p.sending.is_none() && app.session.note.contains("Choose"), "{}", app.session.note);
+            types(&mut p, &mut app, " \n");
+            assert!(p.sending.is_some(), "{}", app.session.note);
+        });
+    }
+
+    #[test]
     fn a_line_under_the_palette_was_not_seen() {
         alone("pages::inbox::tests::a_line_under_the_palette_was_not_seen", || {
             let (mut app, _tx) = app();
@@ -1361,8 +1440,7 @@ mod tests {
                 let q = asked("a", "Which suite?", &["Unit", "All", "Type something."]);
                 let mut p = page(q.clone());
                 draw(&mut p, &mut app, 80, 24);
-                p.key(&mut app, KeyCode::Down.into());
-                p.key(&mut app, KeyCode::Down.into());
+                for _ in 0..3 { p.key(&mut app, KeyCode::Down.into()); }
                 draw(&mut p, &mut app, 80, 24);
                 assert!(p.typing(), "{:?} {:?}", p.pick, p.own);
                 types(&mut p, &mut app, "only the beds");
@@ -1403,8 +1481,8 @@ mod tests {
     }
 
     #[test]
-    fn words_begun_are_chosen_only_where_you_came_to_them() {
-        alone("pages::inbox::tests::words_begun_are_chosen_only_where_you_came_to_them", || {
+    fn words_begun_are_sent_only_once_you_chose_them() {
+        alone("pages::inbox::tests::words_begun_are_sent_only_once_you_chose_them", || {
             let (mut app, _tx) = app();
             let mut p = two(asked("a", "Which suite?", SUITE), asked("b", "Which branch?", SUITE), "half of");
             draw(&mut p, &mut app, 80, 24);
@@ -1414,7 +1492,13 @@ mod tests {
             assert!(draw(&mut p, &mut app, 80, 24).contains("half of"));
             types(&mut p, &mut app, "\n");
             assert!(p.pick.is_none() && p.sending.is_none() && app.session.note.contains("Choose"), "{}", app.session.note);
+            // nor where you came to it yourself
             p.take_up("%8".into());
+            let shown = draw(&mut p, &mut app, 80, 24);
+            assert!(shown.contains("half of") && !shown.contains("› half of"), "{shown}");
+            types(&mut p, &mut app, "\n");
+            assert!(p.pick.is_none() && p.sending.is_none());
+            types(&mut p, &mut app, "3");
             assert!(draw(&mut p, &mut app, 80, 24).contains("› half of"));
         });
     }
@@ -1490,6 +1574,8 @@ mod tests {
             let mut other = page(asked("two", "Which suite?", SUITE));
             assert!(!draw(&mut other, &mut app, 80, 24).contains("10 minutes"));
             let mut back = page(asked("one", "Which suite?", SUITE));
+            assert!(draw(&mut back, &mut app, 80, 24).contains("10 minutes"));
+            types(&mut back, &mut app, "3");
             assert!(draw(&mut back, &mut app, 80, 24).contains("› 10 minutes"));
 
             // what another mallee wrote there meanwhile is not written over, nor sent before it was seen

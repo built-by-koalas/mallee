@@ -192,12 +192,13 @@ mod tests {
             let ago = |ms| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
             let goes_on = |app: &mut App, ms| { app.step = (ago(ms), SystemTime::now()); app.goes_on(); };
             for key in [KeyCode::Enter, KeyCode::Char('1')] {
-                let new = || { let (mut app, tx) = app(); drawn(&mut app, runs("npm test")); app.question.met = false; (app, tx) };
-                // slow at every step, as on a computer at work, and longer in all than a standstill: the answer goes
+                let new = || { let (mut app, tx) = app(); drawn(&mut app, runs("npm test")); (app, tx) };
+                // slow at every step, as on a computer at work, and longer in all than a standstill: the answer goes (Enter alone is none)
+                let chosen = key != KeyCode::Enter;
                 let (mut slow, _tx) = new();
                 for _ in 0..4 { goes_on(&mut slow, 500); }
                 slow.key(key.into());
-                assert!(slow.question.sending, "{key:?} {:?}", slow.question.error);
+                assert_eq!(slow.question.sending, chosen, "{key:?} {:?}", slow.question.error);
                 // over a slow line every step takes longer than a second: stopped once, and the next choice goes. Hung, it doesn't
                 for (then, goes) in [(1200, true), (5000, false)] {
                     let (mut line, _tx) = new();
@@ -240,7 +241,7 @@ mod tests {
                         goes_on(&mut app, stood);
                         if came { hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(asks.clone()), ..Default::default() })); }
                         app.key(key.into());
-                        assert_eq!(app.question.sending, goes, "{agent} {came} {stood} {key:?} {:?}", app.question.error);
+                        assert_eq!(app.question.sending, goes && chosen, "{agent} {came} {stood} {key:?} {:?}", app.question.error);
                     }
                 }
             }
@@ -282,10 +283,11 @@ mod tests {
                     hears(&mut app, &tx, Some(&a), "");
                     if gap { hears(&mut app, &tx, None, &by); }
                     hears(&mut app, &tx, Some(&b), &by);
-                    // pressed twice as well
+                    // pressed twice as well. (Enter alone has chosen nothing)
+                    let said = if i == 1 { crate::CHOOSE_ONE } else { crate::CHOOSE_AGAIN };
                     for _ in 0..2 {
                         way(&mut app);
-                        assert!(!app.question.sending && app.question.error.as_deref() == Some(crate::CHOOSE_AGAIN), "{gap} {i} {:?}", app.question.error);
+                        assert!(!app.question.sending && app.question.error.as_deref() == Some(said), "{gap} {i} {:?}", app.question.error);
                     }
                     // later, Enter alone still takes nothing for chosen; a choice goes
                     app.closed = Some(Instant::now() - crate::CLOSED);
