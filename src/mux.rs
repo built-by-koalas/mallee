@@ -3213,7 +3213,7 @@ while True:
             let rest = (read_all("argv").lines().count(), read_all("told").trim_end().ends_with("Go on from rest"));
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(beside, (true, String::new()));
-            assert!(matches!(&rested, Ok(HandedOver { unsaid: None, .. })), "{rested:?}");
+            assert!(matches!(&rested, Ok(HandedOver { unsaid: None, .. })), "why: {:?}\n{rested:?}", rested.as_ref().ok().and_then(|r| r.unsaid.as_ref()).map(|(_, why, sure)| (why, sure)));
             assert_eq!((there, rest), (vec![("sonnet".to_string(), String::new(), String::new())], (1, true)));
             assert_eq!(busy, (true, true));
             assert_eq!(lost, (true, Some((At::Failed, "h2".to_string()))));
@@ -3447,7 +3447,10 @@ while True:
             // pressed as the old one was closed, or right before, after it was looked for: it holds for the new one
             let new = all_panes().into_iter().find(|p| tagged(&p.id, "replaced").starts_with(&format!("{old} "))).unwrap().id;
             let late = [false, true].map(|there| {
-                crate::acts::goes_on(&new, crate::acts::now());
+                let marks = || (tagged(&new, "held"), tagged(&new, "held_at"), pid(&new));
+                let (was, since) = (marks(), crate::acts::now());
+                crate::acts::goes_on(&new, since);
+                eprintln!("late {there}: {was:?}, sent at {since}, then {:?}", marks());
                 let pressed = if there { let pane = pane("late"); tag(&pane, "replaced_by", &new); pane } else { old.clone() };
                 let before = crate::acts::why_held(&new);
                 crate::acts::hold(&pressed);

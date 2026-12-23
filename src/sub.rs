@@ -333,7 +333,8 @@ pub(crate) fn not_replaced(old: &str, new: &str) -> Result<(), String> {
         let files: Vec<_> = serde_json::from_str::<Vec<String>>(&tag(old, "boards")).unwrap_or_else(|_| vec![mux::cwd(old)]).iter().map(|r| crate::board::file(r)).collect();
         // (under the old one's own name)
         crate::board::handoff(&files, &mux::Pane { name: to.name.clone(), ..from.clone() }, to)?;
-    } else if mux::alive(new) {
+    // (where no new one was noted: tmux takes no name for a pane that is there)
+    } else if !new.is_empty() && mux::alive(new) {
         return Err("The two agents can't be looked at now. Nothing was closed.".into());
     }
     for pane in &panes {

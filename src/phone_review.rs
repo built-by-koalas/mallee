@@ -69,8 +69,15 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
         for f in alone::checkout_changes(&tree)?.into_iter().chain(alone::checkout_edits(&root)?) {
             files.insert(f.path.to_string_lossy().into_owned(), (f.added, f.deleted));
         }
+        // a renamed file as the review tells it once it is kept, one gone and one new: by its old name it can be one kept shut
+        let gone = alone::checkout_gone(&tree)?;
+        for path in &gone { files.entry(path.clone()).or_insert((0, 0)); }
         // the main checkout has its uncommitted edits only, also before its first commit
-        let rows = |path: &str| if tree.main { alone::uncommitted_diff(&root, path) } else { alone::checkout_diff(&root, path) };
+        let rows = |path: &str| {
+            let all = if tree.main { alone::uncommitted_diff(&root, path) } else { alone::checkout_diff(&root, path) };
+            // (made in this branch and renamed since: its base has nothing of it)
+            if !tree.main && gone.iter().any(|g| g == path) && !all.as_ref().is_ok_and(|rows| rows.iter().any(|r| r.kind == "del")) { alone::uncommitted_diff(&root, path) } else { all }
+        };
         let mut files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &root, &rows)).collect();
         keep_shut(&mut files, &mut []);
         return Ok(told(&files, &[], &[]));
