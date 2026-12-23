@@ -1237,7 +1237,8 @@ const rules = {
     const heard = [];
     p.on("console", (m) => m.text().startsWith("with") && heard.push(m.text()));
     await p.keyboard.press("Control+p");
-    assert.deepEqual((await panel.locator(".sw-row").allTextContents()).length, 2, "only what this mallee can do");
+    await panel.waitFor();
+    assert.deepEqual((await panel.locator(".sw-row").allTextContents()).map((t) => /^(Stop|Compact|New conversation|Fork to a helper|Review changes)/.exec(t)?.[0]), ["Stop", "Compact", "New conversation", "Fork to a helper", "Review changes"], "only what this mallee can do");
     // Refused by a rule of the person's that the list didn't have yet: said in its words, and closed again.
     await panel.getByRole("radio", { name: "Haiku" }).check();
     await panel.getByRole("button", { name: "Switch" }).click();
