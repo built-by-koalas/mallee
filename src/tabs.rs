@@ -859,7 +859,9 @@ impl App {
 
     pub(super) fn open_choice(&mut self, row: crate::Go, mods: KeyModifiers) {
         // (over a page `go` does so, for what is not beside it)
-        if self.page.is_none() && (self.tabs.strip.active != 0 || self.review.is_some()) { self.select_tab(0); }
+        // (a switch or a row of the panel leaves the review beside the thread)
+        let own = matches!(row, crate::Go::Model(..) | crate::Go::Does(_));
+        if self.page.is_none() && (self.tabs.strip.active != 0 || self.review.is_some() && !own) { self.select_tab(0); }
         if let crate::Go::File(path) = &row && mods == KeyModifiers::ALT {
             self.close_filter();
             self.terminal(Some(&format!("nvim {}", crate::tmux::quote(path))));

@@ -56,7 +56,7 @@ fn offered(app: &App) -> Option<String> {
 /// The first of the queue was sent, and its machine is offline.
 fn refused(app: &mut App, words: &str) {
     let id = app.outgoing.as_ref().map(|(draft, _)| draft.id()).or(offered(app)).unwrap();
-    let q = drafts::Queued { id, words: words.into() };
+    let q = drafts::Queued { id, words: words.into(), to: String::new() };
     takes(app, Msg::Unsent(0, app.session.sends, mallee::session::Held::Queued(q, words.into(), false), "mini is offline.".into()));
 }
 

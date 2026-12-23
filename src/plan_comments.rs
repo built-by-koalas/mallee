@@ -1887,6 +1887,127 @@ fn news_of_the_agent_that_runs_is_not_the_model_of_the_one_picked() {
     });
 }
 
+/// While the card of a question has the keys, ⌃P and ⌃K say why no panel opens, for every agent, till the next key.
+#[test]
+fn the_panel_says_that_the_question_comes_first() {
+    alone("the_panel_says_that_the_question_comes_first", || {
+        for agent in ["claude", "codex", "pi", "opencode", "agy", "grok"] {
+            let (mut app, _tx) = app();
+            app.session.agent = agent.into();
+            drawn(&mut app, approval());
+            for c in ['p', 'k'] {
+                app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+                assert!(app.overlay == crate::Overlay::None);
+                assert!(screen(&mut app).join("\n").contains("Answer the question first"), "{agent} {c}: {:?}", app.question.error);
+                app.key(KeyCode::Down.into());
+                assert!(app.question.error.is_none(), "{agent} {c}");
+            }
+        }
+    });
+}
+
+/// A command that waited for one agent never goes to another by itself, and neither does what was written after it. Enter
+/// only puts it in the box, to be read first.
+#[test]
+fn a_command_that_waits_does_not_go_to_the_agent_that_took_over() {
+    alone("a_command_that_waits_does_not_go_to_the_agent_that_took_over", || {
+        let (mut app, _tx) = app();
+        app.session.agent = "codex".into();
+        app.session.target.lock().unwrap().pane = "no such pane".into();
+        let clear = drafts::Queued { to: "claude".into(), ..drafts::Queued::from("/clear".to_string()) };
+        app.session.queue = vec![clear.clone(), "then go on".to_string().into()];
+        app.session.rested = true;
+        app.send_queued();
+        assert!(app.session.queue.len() == 2 && app.outgoing.is_none() && app.session.pending.is_none());
+        assert!(app.session.note.starts_with("/clear was written for claude and is not sent to codex"), "{}", app.session.note);
+        assert!(screen(&mut app).iter().any(|r| r.contains("waits, written for claude") && r.contains("/clear")));
+        app.submit();
+        assert_eq!((app.input.text.as_str(), app.session.queue.len()), ("/clear", 1));
+        assert!(app.session.pending.is_none() && app.session.note.starts_with("Written for claude"), "{}", app.session.note);
+        // the agent it was written for has it as ever, and a message goes to any
+        assert!(!App::for_another(&clear, "claude") && !App::for_another(&"go on".to_string().into(), "codex"));
+        // the one it was written for is picked, but another still runs: by itself it would go to that
+        app.input.clear();
+        app.session.agent = "claude".into();
+        app.session.hand("codex", None, None);
+        assert_eq!((app.session.runs(), app.session.agent.as_str()), ("claude", "codex"), "{}", app.session.note);
+        app.session.queue = vec![drafts::Queued { to: "codex".into(), ..clear }];
+        app.session.rested = true;
+        app.send_queued();
+        assert!(app.session.queue.len() == 1 && app.outgoing.is_none());
+        assert!(app.session.note.starts_with("/clear was written for codex and is not sent to claude") && app.session.note.ends_with("takes it back"), "{}", app.session.note);
+        // Enter puts it in the box; typed, it would go to the one that still runs, and is refused: nothing is sent or cleared
+        let turns = app.session.before.len();
+        for _ in 0..2 {
+            app.submit();
+            assert_eq!((app.input.text.as_str(), app.session.queue.len(), app.session.before.len()), ("/clear", 0, turns));
+            assert!(app.session.hand_next.is_some() && app.session.cleared_from.is_none() && !app.session.sending());
+            assert_eq!(app.session.note, "codex hasn't started yet: write it a message first, or /harness claude goes back.");
+        }
+    });
+}
+
+/// The panel's Usage row says the fullest limit of the agent that runs, never one of another.
+#[test]
+fn the_usage_row_says_the_fullest_limit_of_the_agent_that_runs() {
+    let limit = |name: &str, used_percent, resets_at, reached| mallee::readers::usage::Limit {
+        name: name.into(), used_percent, resets_at, reached, models: vec![], account: String::new(), from: "", as_of: 0,
+    };
+    let said = |l| crate::limits_said(l, 0, |_| 0);
+    let (hours, week) = (limit("5 hours", Some(12.4), Some(3600), false), limit("week", Some(82.0), Some(7200), false));
+    assert_eq!(said(vec![hours, week.clone()]), ["week 82%, until 02:00", "5 hours 12%, until 01:00"]);
+    // one that holds stands before all, also where it isn't said how full it is; one that says nothing stands last
+    assert_eq!(said(vec![limit("month", None, None, false), week, limit("5 hours", None, Some(3600), true)]), ["5 hours reached, until 01:00", "week 82%, until 02:00", "month"]);
+    alone("the_usage_row_says_the_fullest_limit_of_the_agent_that_runs", || {
+        let (mut app, tx) = app();
+        app.session.target.lock().unwrap().pane = "no such pane".into();
+        let runs = app.session.runs().to_string();
+        for (agent, shown) in [("another", "no limit known"), (runs.as_str(), "week 82%, until 02:00")] {
+            hear(&mut app, &tx, Msg::Limits(agent.into(), vec!["week 82%, until 02:00".into(), "5 hours 12%".into()]));
+            assert_eq!(app.does_right("Usage"), shown);
+        }
+        app.go(crate::Go::Does("Usage"));
+        assert_eq!(app.session.note, format!("{runs}: week 82%, until 02:00 · 5 hours 12%"));
+    });
+}
+
+/// ⌃K opens the panel, and typing there finds models and commands alike. The row in hand is the same one however the list
+/// changes under it; once it is gone Enter does nothing.
+#[test]
+fn typing_in_the_panel_finds_models_and_commands_and_keeps_the_row_in_hand() {
+    alone("typing_in_the_panel_finds_models_and_commands_and_keeps_the_row_in_hand", || {
+        use crate::{Go, Overlay};
+        let (mut app, tx) = app();
+        let codex = |models: &[&str]| Msg::Agents(vec![mallee::agents::AgentInfo {
+            name: "codex".into(), installed: true, model: String::new(), efforts: vec![],
+            models: models.iter().map(|m| mallee::agents::Model { id: m.to_string(), label: m.to_string() }).collect(),
+        }]);
+        let (model, command) = (|m: &str| Some(Go::Model("codex".into(), m.into())), Some(Go::Do("Review changes", "ctrl-r")));
+        hear(&mut app, &tx, codex(&["sol", "review-mini"]));
+        app.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert!(app.overlay == Overlay::Ribbon);
+        for c in "review".chars() { app.key(KeyCode::Char(c).into()); }
+        let rows = screen(&mut app).join("\n");
+        assert!(["Models", "review-mini", "Commands", "Review changes"].iter().all(|s| rows.contains(s)), "{rows}");
+        assert_eq!(app.found_row(), model("review-mini"));
+        app.key(KeyCode::Down.into());
+        assert_eq!(app.found_row(), command);
+        // others are found before it and after it
+        hear(&mut app, &tx, codex(&["review-max", "review-mini"]));
+        hear(&mut app, &tx, Msg::Everywhere("review".into(), vec![("Said in shop".into(), "/shop".into(), "c9".into())]));
+        assert_eq!(app.found_row(), command);
+        for _ in 0..2 { app.key(KeyCode::Up.into()); }
+        assert_eq!(app.found_row(), model("review-max"));
+        screen(&mut app);
+        hear(&mut app, &tx, codex(&["review-mini"]));
+        app.key(KeyCode::Enter.into());
+        assert!(app.found_row().is_none() && app.overlay == Overlay::Ribbon);
+        // an arrow chooses again
+        app.key(KeyCode::Down.into());
+        assert_eq!(app.found_row(), model("review-mini"));
+    });
+}
+
 /// A switch chosen at work stands with what waits, with what it waits for, until it is taken back; one that failed says why,
 /// until that is put away. alt ↑ takes the message first, which stands nearer.
 #[test]
@@ -1903,6 +2024,12 @@ fn a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back() {
         // on its way it can't be taken back, and no other is chosen
         assert!(says(&mut app, switch(At::Going, None, false)).contains("switching to luna"));
         assert!(!app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));
+        // the message that waits stands nearer: alt ↑ takes that, and the switch waits on
+        says(&mut app, switch(At::Waits, None, false));
+        app.session.queue.push("later".to_string().into());
+        app.take_back();
+        assert_eq!((app.session.queue.len(), app.input.text.as_str(), app.switch_waits()), (0, "later", true), "{}", app.session.note);
+        app.input.clear();
         for gone in [switch(At::Failed, None, true), switch(At::Done, None, false), Msg::Switch(0, None, None)] { assert_eq!(says(&mut app, gone), ""); }
     });
 }
