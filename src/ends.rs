@@ -42,7 +42,9 @@ impl Look {
     fn now(t: &Thread) -> Result<Self, String> {
         let look = Self::at(t, &mux::try_all_panes()?);
         let own_box = look.agent.as_ref().is_some_and(|p| tmux::box_screen(&p.id, &p.agent).and_then(|screen| tmux::check_box(&p.agent, &screen, true)).is_err());
-        let switched = look.helpers.iter().chain(&look.agent).find_map(|p| crate::switching::may_type(&p.id, None).err());
+        // (a helper by its name, for in this thread there is nothing to choose)
+        let of = |p: &mux::Pane| crate::switching::may_type(&p.id, None).err();
+        let switched = look.agent.as_ref().and_then(of).or_else(|| look.helpers.iter().find_map(|p| of(p).map(|why| format!("{}: {why}", sub::called(p)))));
         Ok(Self { own_box, switched, ..look })
     }
 
