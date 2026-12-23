@@ -198,6 +198,17 @@ mod tests {
                 for _ in 0..4 { goes_on(&mut slow, 500); }
                 slow.key(key.into());
                 assert!(slow.question.sending, "{key:?} {:?}", slow.question.error);
+                // over a slow line every step takes longer than a second: stopped once, and the next choice goes. Hung, it doesn't
+                for (then, goes) in [(1200, true), (5000, false)] {
+                    let (mut line, _tx) = new();
+                    goes_on(&mut line, 1200);
+                    line.key(key.into());
+                    assert!(!line.question.sending, "{key:?}");
+                    line.stood = Some(ago(1600));
+                    goes_on(&mut line, then);
+                    line.key(KeyCode::Char('1').into());
+                    assert_eq!(line.question.sending, goes, "{key:?} {then} {:?}", line.question.error);
+                }
                 // the computer slept: its one clock stood, the other didn't
                 let (mut slept, _tx) = new();
                 slept.step = (Instant::now(), SystemTime::now() - Duration::from_secs(60));

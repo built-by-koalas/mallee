@@ -490,8 +490,11 @@ const CLOSED: Duration = Duration::from_millis(700);
 /// This long or longer from one step of its loop to the next, where a quarter second is usual: this window stood still
 /// (suspended, hung, or the computer slept). What it shows is from before, and another question can stand there by now, in the
 /// same words. A slow computer is slow at each step, and adds up to more without that.
-// ponytail: where one step alone takes this long each time, nothing is answered here, only in the agent's own terminal
 const STILL: Duration = Duration::from_secs(1);
+/// A step as long as this always counts. A shorter one doesn't within `AGAIN` of the last that did: over a slow line each drawing
+/// can take a second, and nothing could ever be answered.
+const HUNG: Duration = Duration::from_secs(4);
+const AGAIN: Duration = Duration::from_secs(10);
 /// How long after that its keys can still be meant for the old one, and a new look at the screen may be on its way.
 const AWAKE: Duration = Duration::from_millis(1500);
 pub(crate) const STOOD: &str = "This window stood still for a while. Look, then choose again.";
@@ -3345,7 +3348,8 @@ impl App {
     fn goes_on(&mut self) {
         let (at, clock) = std::mem::replace(&mut self.step, clocks());
         // (a clock set back says nothing)
-        if at.elapsed().max(clock.elapsed().unwrap_or_default()) < STILL { return; }
+        let still = at.elapsed().max(clock.elapsed().unwrap_or_default());
+        if still < STILL || still < HUNG && self.stood.is_some_and(|t| t.elapsed() < AGAIN) { return; }
         self.stood = Some(Instant::now());
         self.inbox_pick = None;
         if self.question.pick.is_some() || self.question.ticks.is_some() { self.choose_anew(); }
