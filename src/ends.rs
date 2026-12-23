@@ -105,6 +105,8 @@ fn changed(why: &str) -> Refusal { Refusal::NotSwitched("changed", format!("{CHA
 fn end(t: &Thread, shown: &str) -> Result<usize, Refusal> {
     const NOTHING: &str = "Nothing was ended.";
     let look = Look::now(t).map_err(failed)?;
+    // (asked again under a key that this mallee doesn't know any more: it ended then)
+    if look.agent.is_none() { return Err(Refusal::NotSwitched("changed", "Nothing runs in it.".into())); }
     if !look.is(t, shown) { return Err(changed(NOTHING)); }
     let p = look.end().map_err(failed)?;
     let all: Vec<&mux::Pane> = look.helpers.iter().chain([p]).collect();

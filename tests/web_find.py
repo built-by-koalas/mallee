@@ -263,6 +263,7 @@ def ended(browser: Browser, m: Mallee) -> None:
         assert not {lead, helper, late} & set(panes(m)) and other in panes(m), panes(m)
         heard = waits.communicate(timeout=50)[0]
         assert "the person stopped it" in heard, heard
+        assert w.ask("thread_end", {"thread": thread, "stamp": look["stamp"]}).get("error") == "Nothing runs in it."
         look = asked(w, "thread_ends", thread=thread)
         assert "agent" not in look and look["end"] is not True and look["delete"] is True and look["waiting"] == 1, look
         time.sleep(5)
@@ -270,16 +271,25 @@ def ended(browser: Browser, m: Mallee) -> None:
         assert len(launched(m)) == 1, f"what waited started an agent: {launched(m)}"
 
 
-def in_shell(browser: Browser, m: Mallee, session: str) -> None:
-    """Begun by hand in a shell of the person's own: ended from the browser, it ends alone, and the shell takes a command again."""
+def in_shell(browser: Browser, m: Mallee, how: str) -> None:
+    """Begun by hand in a shell of the person's own: ended from the browser, it ends alone, and the shell takes a command again. One that
+    doesn't end when told to ("deaf") runs on, and that is said with its name."""
+    session, deaf = how.removesuffix("_deaf"), how.endswith("_deaf")
     other = m.agent("Count the plums")
     switching(m, "claude")
+    if deaf: (m.home / "deaf").touch()
     s = Shell(m, session, "claude", WORDS)
     thread = f"claude:{s.conv}"
     with tab(m) as w:
         w.lists(thread)
         until("it can't be ended", lambda: (look := asked(w, "thread_ends", thread=thread))["end"] is True and look["agent"]["does"] == "rests", 20)
-        assert asked(w, "thread_end", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])["ended"] == 1
+        said = w.ask("thread_end", {"thread": thread, "stamp": asked(w, "thread_ends", thread=thread)["stamp"]})
+        if deaf:
+            assert "result" not in said and said.get("code") in (None, "maybe") and "claude still runs" in said["error"], said
+            s.stays("after an end that it didn't hear")
+            assert runs(s.pid) and asked(w, "thread_ends", thread=thread)["agent"]["name"] == "claude", "it was killed, or let go"
+            return
+        assert said.get("result") == {"ended": 1}, said
         until("the agent runs on", lambda: not runs(s.pid) and not runs(s.its), 5)
         time.sleep(2)   # (what goes with it goes in that time)
         s.stays("after its end")
@@ -291,4 +301,4 @@ def in_shell(browser: Browser, m: Mallee, session: str) -> None:
 
 if __name__ == "__main__":
     ends_cleanly()
-    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended)} | each(in_shell, "mallee-own", "work"))
+    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended)} | each(in_shell, "mallee-own", "work", "mallee-own_deaf", "work_deaf"))
