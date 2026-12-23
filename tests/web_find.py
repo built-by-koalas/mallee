@@ -272,6 +272,20 @@ def ended(browser: Browser, m: Mallee) -> None:
         assert len(launched(m)) == 1, f"what waited started an agent: {launched(m)}"
 
 
+def at_rest(w: Tab, thread: str, before: int) -> None:
+    """Since that many events: the list ends up with it at rest, its state (where it is open) not busy, and neither ever said failed."""
+    def rows() -> list[str]:
+        return [r["state"] for e in w.events[before:] if e.get("event") == "home" for r in e.get("threads", []) if r["thread"] == thread]
+    if not any(one in ("idle", "unread") for one in rows()):
+        w.until(lambda e: any(one in ("idle", "unread") for one in rows()), 15)
+    time.sleep(4)   # (two more rounds of the list)
+    w.told("home")
+    assert rows()[-1] in ("idle", "unread") and "failed" not in rows(), f"the list says {rows()}"
+    states = [e for e in w.events[before:] if e.get("event") == "state"]
+    assert not any(e.get("failed") for e in states), "its state says that it failed"
+    assert not states or states[-1]["busy"] is False, f"its state says that it works: {states[-1]}"
+
+
 def ended_at_work(browser: Browser, m: Mallee) -> None:
     """Ended while it works: that is no failure, neither in the thread's state nor in the list, in this window or another."""
     pane = m.agent("work")
@@ -281,19 +295,10 @@ def ended_at_work(browser: Browser, m: Mallee) -> None:
         for one in (w, beside): one.lists(thread)
         w.open(thread)
         until("it never worked", lambda: asked(w, "thread_ends", thread=thread)["agent"]["does"] == "works", 20)
-        before = {one: len(one.events) for one in (w, beside)}
+        before = [(one, len(one.events)) for one in (w, beside)]
         asked(w, "thread_end", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])
         w.told("state", lambda e: not e.get("target"), 15)
-        row = lambda e: next((r for r in e.get("threads", []) if r["thread"] == thread), None) if e.get("event") == "home" else None
-        rests = lambda e: bool(row(e)) and row(e)["state"] in ("idle", "unread")
-        for one in (w, beside):
-            if not any(rests(e) for e in one.events[before[one]:]): one.until(rests, 15)
-        time.sleep(4)   # (two more rounds of the list)
-        for one in (w, beside):
-            one.told("home")
-            since = one.events[before[one]:]
-            assert not any(e.get("event") == "state" and e.get("failed") for e in since), "its state says that it failed"
-            assert not any((row(e) or {}).get("state") == "failed" for e in since), "the list says that it failed"
+        for one, since in before: at_rest(one, thread, since)
         assert beside.open(thread, take=True, runs=False).get("failed") is not True, "opened in the other window, it failed"
         assert pane not in panes(m) and other in panes(m)
 
@@ -325,11 +330,7 @@ def in_shell(browser: Browser, m: Mallee, how: str) -> None:
         s.answers()
         until("its thread still has an agent", lambda: "agent" not in asked(w, "thread_ends", thread=thread), 10)
         w.told("state", lambda e: not e.get("target"), 15)
-        time.sleep(4)   # (two more rounds of the list)
-        w.told("home")
-        for e in w.events[before:]:
-            assert not (e.get("event") == "state" and e.get("failed")), "its state says that it failed"
-            assert not (e.get("event") == "home" and any(r["thread"] == thread and r["state"] == "failed" for r in e["threads"])), "the list says that it failed"
+        if busy: at_rest(w, thread, before)   # (of one at rest already the list has nothing new to tell)
     s.let_go()
     assert other in panes(m)
 
