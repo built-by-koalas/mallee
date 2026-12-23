@@ -808,7 +808,9 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
             None => asks::on_pane(&t.pane, &t.agent, &seen),
         };
         asked = asks.is_some();
-        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen), moved_on: moved_on.clone() };
+        let state = WindowState { working, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: live::mode(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+            // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
+            draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
@@ -1388,19 +1390,20 @@ pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
 }
 
 pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg) {
-    launch_pane(root, agent, argv, tx, done, false, None, false, String::new());
+    launch_pane(root, agent, argv, tx, done, None, None, false, String::new());
 }
 
 /// `ahead`: of any message, so it is nobody's but this mallee's till one takes it in hand.
 /// `resumes`: the turn to take a conversation up, and its id, "" where the pane it is taken from still says it.
-fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replacing_sub: bool, resumes: Option<(std::fs::File, String)>, ahead: bool, made_for: String) {
+/// `replaces`: the agent that is closed for it once it is up, and whether that is a helper.
+fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replaces: Option<(String, bool)>, resumes: Option<(std::fs::File, String)>, ahead: bool, made_for: String) {
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
             let _ = tx.send(done(Err(format!("{agent} is not installed here"))));
             return;
         }
-        let sub = replacing_sub.then_some((mux::SWITCHING, ""));
+        let sub = replaces.as_ref().filter(|(_, helper)| *helper).map(|_| (mux::SWITCHING, ""));
         let (turn, conv) = match resumes { Some((turn, conv)) => (Ok(Some(turn)), conv), None => (mux::starts(&agent), String::new()) };
         let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub)?, turn))).and_then(|(pane, turn)| {
             // (first of all: whoever finds its switch left in the middle knows it by this)
@@ -1416,11 +1419,16 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
-            let up = ready(&pane, &agent);
+            let up = comes_up(&pane, &agent, replaces.is_some(), UP_WITHIN).map_err(|e| match &replaces {
+                Some((old, _)) if e == NOT_UP && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
+                Some((old, _)) if e == NOT_UP => format!("{agent} didn't come up. {old} stays."),
+                _ => e,
+            });
             mux::untag(&pane, "starting");
             if let Err(e) = up {
                 mux::release(&pane);
-                if agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
+                // (one that was to take another's place was told nothing, and nobody would find it)
+                if replaces.is_some() || agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
                 return Err(e);
             }
             Ok(pane)
@@ -1459,20 +1467,36 @@ pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
 /// claude's shortcuts hint, what it asks first, a sign-in) and holding still for two looks 100 ms apart;
 /// an agent that shows none of those, its screen still for 900 ms (and 1.5 s gone), at most 30 s. An
 /// agent that ended as it started is closed, and why said.
-pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
+pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, false, UP_WITHIN) }
+
+const UP_WITHIN: Duration = Duration::from_secs(30);
+const NOT_UP: &str = "It didn't come up.";
+
+/// `ready`. `replaces`: another agent is closed for it, so time alone never says that it is up: its box has to be there, or
+/// what it asks first. Slow, or never standing still, it is up by that all the same.
+// ponytail: one that needs longer than that for its box is given up and closed, told nothing: the old one stays, to be tried again
+pub(crate) fn comes_up(pane: &str, agent: &str, replaces: bool, within: Duration) -> Result<(), String> {
     let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
-    while began.elapsed() < Duration::from_secs(30) {
+    let there = || !replaces || box_there(agent, &tmux::screen(pane, agent));
+    while began.elapsed() < within {
         thread::sleep(Duration::from_millis(100));
         check_started(pane, agent)?;
         let screen = mux::capture(pane);
         if agent == "codex" && codex_locked(&screen) { return Err(CODEX_LOCKED.into()); }
         same = if screen == seen && !screen.trim().is_empty() { same + 1 } else { 0 };
         seen = screen;
-        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) {
-            break;
+        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) && there() {
+            return Ok(());
         }
     }
-    Ok(())
+    if there() { Ok(()) } else { Err(NOT_UP.into()) }
+}
+
+/// Whether the box an agent is written to in is on its screen, or what it asks before that. For one whose mode isn't known too.
+fn box_there(agent: &str, screen: &str) -> bool {
+    let lines: Vec<_> = screen.lines().collect();
+    let starts = |mark: char| lines.iter().any(|l| l.trim_start().starts_with(mark));
+    !no_models(agent, screen) && (takes_words(agent, screen) || tmux::editor(agent, &lines).is_some_and(|r| r.start > 0) || agent == "codex" && starts('›') || agent == "opencode" && starts('┃'))
 }
 
 /// opencode before its models are there.
@@ -1903,7 +1927,9 @@ impl Session {
             p.id != h.pane || (selected.is_empty() && !resume_recipient(p, &h.conv, false))
                 || (!selected.is_empty() && p.id != selected)
         }) {
-            return self.note = "The active agent is ambiguous or changed. Select the live thread again.".into();
+            let two = panes.iter().filter(|p| matches_conversation(p, &h.conv)).count() > 1;
+            return self.note = if two { "This thread is open in two places · close one of them first" }
+                else { "The active agent is ambiguous or changed. Select the live thread again." }.into();
         }
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
         // (started from elsewhere since: what was said is for the chosen model, not for whatever that one is on)
@@ -1940,7 +1966,7 @@ impl Session {
         let model = if model.is_empty() { h.model.clone() } else { model };
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model, effort, words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, false, Some((turn, h.conv.id)), false, String::new());
+        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, None, Some((turn, h.conv.id)), false, String::new());
     }
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
@@ -2937,7 +2963,7 @@ impl Session {
     pub fn see(&mut self, mut state: WindowState) {
         // (one look that couldn't tell its conversation doesn't make it anybody's)
         if let (Some(was), Some(now)) = (&self.state.asks, &mut state.asks) && now.conv.is_empty() && asks::same(was, now) { now.conv = was.conv.clone(); }
-        self.resting_since = if state.working { None } else { self.resting_since.or(Some(Instant::now())) };
+        self.resting_since = if state.working || state.draws_work { None } else { self.resting_since.or(Some(Instant::now())) };
         if state.live != self.state.live {
             self.screen_moved = Instant::now();
         }
@@ -3011,12 +3037,12 @@ impl Session {
     fn launch_next(&mut self, start: Starting, argv: Vec<String>, turn: Option<std::fs::File>) {
         let sub = start.replaces.as_ref().filter(|(p, _)| !mux::tagged(p, "parent").is_empty());
         let cwd = sub.map(|(p, _)| mux::cwd(p)).filter(|cwd| !cwd.is_empty()).unwrap_or_else(|| self.root.to_string_lossy().into_owned());
-        let replacing_sub = sub.is_some();
+        let replaces = start.replaces.as_ref().map(|_| (self.target().agent, sub.is_some()));
         // (two panes that say one conversation are nobody's to open: the one it replaces says it till it is closed)
         let conv = start.conv.as_ref().filter(|_| start.replaces.is_none()).map_or(String::new(), |c| c.id.clone());
         self.starting = Some(start);
         self.hand_started = Some(Instant::now());
-        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replacing_sub, turn.map(|turn| (turn, conv)), false, self.made_for.clone());
+        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replaces, turn.map(|turn| (turn, conv)), false, self.made_for.clone());
     }
 
     /// The agent started again on its conversation with argv, in place of its pane.
@@ -3939,7 +3965,7 @@ impl Session {
             self.model = started.model;
         }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
-        launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, false, None, true, String::new());
+        launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, None, None, true, String::new());
     }
 
     /// Reads the agent's own screen for why its turn ended with no reply,
@@ -4100,11 +4126,13 @@ impl Session {
                 }
                 on
             }
-            (None, None) => self.state.working,
+            (None, None) => self.state.working || self.state.draws_work,
             (Some(_), None) if self.state.working => {
                 self.worked = true;
                 true
             }
+            // (a long command, with no news of it)
+            (Some(_), None) if self.state.draws_work => true,
             (Some(at), None) => {
                 let replied = self.last_said > self.sent_after && self.changed.elapsed() >= STILL;
                 // never seen at work, its screen resting since: it refused before it began (opencode's model not found)
@@ -4985,6 +5013,19 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_up_by_its_box_where_another_is_closed_for_it() {
+        let rule = "─".repeat(40);
+        for (agent, box_) in [("claude", format!("{rule}\n❯ \n{rule}")), ("codex", "› Ask for anything\n\n  gpt-6 · ~/shop".into()), ("agy", format!("{rule}\n>\n{rule}")),
+            ("pi", format!("{rule}\n \n{rule}\n0.0%/1.0M (auto)   gemini-4-neon")), ("grok", "  ╭────╮\n  │ ❯  │\n  ╰────╯".into()), ("opencode", "  ┃\n  ┃  Shopkeeper · Kimi\n  ╹▀▀▀▀".into())] {
+            assert!(box_there(agent, &box_), "{agent}");
+            // (nothing, a word that stands for good, a line across)
+            for not in ["", "Loading…", format!("Welcome\n{rule}").as_str()] { assert!(!box_there(agent, not), "{agent}: {not}"); }
+        }
+        assert!(!box_there("opencode", "  ┃\n  ┃  Build · No provider selected"));
+        assert!(box_there("codex", "› 1. Update now\n  2. Skip"), "it asks first");
+    }
+
+    #[test]
     fn an_agent_that_starts_again_for_a_model_is_not_cut_off_at_work() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "agy".into(), Arc::default(), tx, rx);
@@ -5302,6 +5343,29 @@ mod tests {
         let lines = ["Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 80982. To", "increase, visit https://example.invalid/billing.", "", "> "];
         assert_eq!(unwrapped(&lines), "Error: This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 80982. To increase, visit https://example.invalid/billing.");
         assert_eq!(sentences("One. Two three four.", 10), "One.");
+    }
+
+    /// One long command: the thread and the screen's words stand still. Ended without its hook (codex refusing its model), it is over
+    /// all the same, once the agent has drawn no work for a while.
+    #[test]
+    fn a_quiet_turn_is_over_only_when_the_agent_draws_no_work() {
+        for (agent, hook) in [("pi", "busy"), ("pi", ""), ("codex", "busy")] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = Arc::new(Mutex::new(Target { pane: "no such pane".into(), agent: agent.into(), ..Default::default() }));
+            let mut s = Session::new("/x".into(), agent.into(), target, tx, rx);
+            let long_ago = Instant::now() - STALLED - Duration::from_secs(1);
+            (s.hook, s.sent, s.changed, s.screen_moved, s.resting_since) = (hook.into(), Some(long_ago), long_ago, long_ago, Some(long_ago));
+            s.see(WindowState { working: agent == "codex", draws_work: agent == "pi", ..Default::default() });
+            assert!(s.busy && s.hook == hook, "{agent} {hook:?}: at work");
+            s.see(WindowState::default());
+            assert!(s.busy && s.hook == hook, "{agent} {hook:?}: only just not drawn");
+            s.resting_since = Some(long_ago);
+            s.settle();
+            assert!(!s.busy && s.hook == if hook.is_empty() { "" } else { "done" }, "{agent} {hook:?}: over");
+            // the next one begun in its own terminal
+            s.see(WindowState { draws_work: true, ..Default::default() });
+            assert_eq!(s.busy, hook.is_empty(), "{agent} {hook:?}: its hooks say it, where it has any");
+        }
     }
 
     #[test]

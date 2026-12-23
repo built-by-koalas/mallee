@@ -31,13 +31,13 @@ pub(crate) fn there_unsaid(t: &session::Target) -> Option<bool> {
 
 /// pi's spinner over its box, "⠹ Working ~s", or since 0.85 in the box's upper edge, "── ⠹ Working ────": there also while it
 /// compacts or tries again.
-// ponytail: read for that sentence, and before anything is typed or stopped there (`acts::draws_work`). In `live::working` it would tell the list and the Inbox too that a pi without hooks
+// ponytail: read for that sentence, and before anything is typed or closed there (`acts::draws_work`). In `live::working` it would tell the list and the Inbox too that a pi without hooks
 // works and is done: more than a sentence, and the notes say that they don't
 pub(crate) fn pi_works(screen: &str) -> bool {
     let turns = |l: &str| l.starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c));
     let lines: Vec<_> = screen.lines().collect();
-    let edges = lines.iter().rev().map(|l| l.trim()).filter(|l| l.starts_with('─') && l.ends_with('─'));
-    if edges.skip(1).next().is_some_and(|l| turns(l.trim_start_matches('─').trim_start())) { return true; }
+    let mut edges = lines.iter().rev().map(|l| l.trim()).filter(|l| l.starts_with('─') && l.ends_with('─'));
+    if edges.nth(1).is_some_and(crate::tmux::pi_edge) { return true; }
     let over = crate::tmux::editor("pi", &lines).map_or(0, |r| r.start.saturating_sub(1));
     lines[..over].iter().rev().map(|l| l.trim()).find(|l| !l.is_empty())
         .is_some_and(|l| turns(l) && l.contains("Working"))
