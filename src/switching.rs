@@ -238,14 +238,14 @@ fn last_chosen(panes: &[mux::Pane], conv: &readers::Conversation, said: impl Fn(
     (c.agent == conv.agent && c.conv == conv.id).then(|| (p.id.clone(), c))
 }
 
-/// What of it holds, by what the conversation says since: another model's reply takes all of it back, and so does what was typed into
-/// claude itself, which writes that down. An effort stands in no reply: it holds only until the next one, then the model alone does.
+/// What of it holds, by what the conversation says since: another model's reply takes all of it back, and so does another name typed
+/// into claude itself, which writes that down. A line that says just what was chosen doesn't, whoever typed it and whenever it came.
+/// An effort stands in no reply: it holds only until the next one, then the model alone does.
 fn holds(c: &Chosen, turns: &[readers::Turn]) -> Option<(String, String)> {
     let at = |t: &readers::Turn| crate::types::seconds(&t.at);
     let (last, model) = turns.iter().rev().find_map(|t| t.usage.as_ref().filter(|u| !u.model.is_empty() && !u.model.starts_with('<')).map(|u| (t, &u.model)))?;
-    // (mallee's own line for an effort chosen after the model)
-    let own = |t: &readers::Turn| t.text == format!("/effort {}", c.effort) && at(t).is_some_and(|at| at <= c.effort_at);
-    let typed = turns.iter().any(|t| t.kind == "command" && ["/model", "/effort", "/config"].iter().any(|c| t.text.starts_with(c)) && at(t).is_none_or(|at| at > c.at) && !own(t));
+    let same = |t: &readers::Turn| t.text == format!("/model {}", c.model) || t.text == format!("/effort {}", c.effort);
+    let typed = turns.iter().any(|t| t.kind == "command" && ["/model", "/effort", "/config"].iter().any(|c| t.text.starts_with(c)) && at(t).is_none_or(|at| at > c.at) && !same(t));
     let replied = at(last)?;
     if typed || replied > c.at && !sub::same_model(&c.agent, &c.model, model) { return None; }
     Some((c.model.clone(), if replied <= c.effort_at { c.effort.clone() } else { String::new() }))
@@ -903,9 +903,11 @@ mod tests {
         let own = || vec![before(), typed(99, "/model opus"), typed(100, "/effort high")];
         assert_eq!(holds(&opus("high"), &own()), on("high"));
         assert_eq!(holds(&opus("high"), &[own(), vec![reply(120, "claude-opus-5-6")]].concat()), on(""));
+        // the same names, written down 5 s after they were chosen
+        assert_eq!(holds(&opus("high"), &[before(), typed(105, "/model opus"), typed(105, "/effort high")]), on("high"));
         // changed in claude itself: seen by a reply, or by what was typed there
         assert_eq!(holds(&opus("high"), &[before(), reply(120, "claude-sonnet-5-6")]), None);
-        for line in ["/model", "/effort low", "/config"] {
+        for line in ["/model", "/model sonnet", "/effort", "/effort low", "/config"] {
             assert_eq!(holds(&opus("high"), &[before(), typed(110, line)]), None, "{line}");
             assert_eq!(holds(&opus("high"), &[before(), typed(110, line), reply(120, "claude-opus-5-6")]), None, "{line}");
         }
@@ -916,7 +918,6 @@ mod tests {
         assert_eq!(holds(&later, &[before(), reply(120, "claude-opus-5-6"), typed(130, "/effort high")]), on("high"));
         assert_eq!(holds(&later, &[before(), typed(130, "/effort high"), reply(140, "claude-opus-5-6")]), on(""));
         for line in ["/model sonnet", "/effort low"] { assert_eq!(holds(&later, &[before(), typed(110, line), typed(130, "/effort high")]), None, "{line}"); }
-        assert_eq!(holds(&later, &[before(), typed(130, "/effort high"), typed(135, "/effort high")]), None);
         // no reply says a model, or not when
         assert_eq!(holds(&opus("high"), &[typed(99, "/model opus")]), None);
         assert_eq!(holds(&opus("high"), &[readers::Turn { at: String::new(), ..reply(120, "claude-opus-5-6") }]), None);

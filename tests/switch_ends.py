@@ -38,6 +38,15 @@ SLOW = changed(SWITCHED,
     # ("says": the model that its replies name, as the real one's do)
     ('sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role=role,', 'sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role=role, '
      '**(dict(model=(home / "says").read_text(), usage=dict(input_tokens=1, output_tokens=1)) if role != "user" and (home / "says").exists() else {}),'),
+    # (and what is typed into it as a command it writes down, here 3 s late)
+    ('json.dumps([pane, words]) + "\\n")\n            elif words:\n', '''json.dumps([pane, words]) + "\\n")
+            if words.startswith(("/model", "/effort")) and (home / "says").exists():
+                name, _, rest = words.partition(" ")
+                line = f"<command-name>{name}</command-name>\\n<command-message>{name[1:]}</command-message>\\n<command-args>{rest}</command-args>"
+                __import__("threading").Timer(3, lambda line=line: write(log, json.dumps(dict(type="user", uuid=f"{cid}-{time.time_ns()}", sessionId=cid, cwd=cwd, timestamp=stamp(), message=dict(role="user", content=line))) + "\\n")).start()
+            elif words.startswith(("/model", "/effort", "/thinking")): pass
+            elif words:
+'''),
     ('        elif part.startswith("\\033"): pass\n', '''        elif part in ("\\033", "\\x03") and now:
             shown, now = [*shown, "  Interrupted"], ""
             write(home / "stopped", pane + "\\n")
@@ -457,7 +466,7 @@ def same_again(browser: Browser, m: Mallee, how: str) -> None:
     until("the effort was never marked", lambda: runs_on(m, pane)[1] == "high")
     assert runs_on(m, pane) == ("opus", "high") and typed(m)[0] == "/model opus" and typed(m)[-1] == "/effort high", f"{runs_on(m, pane)} {typed(m)}"
     if how == "marked": return
-    time.sleep(2)
+    time.sleep(5)   # (claude's own lines for both are there by now, later than mallee's mark)
     if how in ("replied", "changed"):
         (m.home / "says").write_text("claude-opus-5-6" if how == "replied" else "claude-haiku-5-5")
         sends(t, "Rake the leaves, quick")
