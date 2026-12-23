@@ -554,12 +554,10 @@ impl App {
 
     /// What the question named, stopped.
     pub(crate) fn stop_named(&mut self, subs: &[mux::Pane], own: Option<&(mux::Pane, bool)>) {
-        let ended = subs.iter().try_for_each(|p| sub::end(&sub::folder_of(p), p).map(|_| ())).and_then(|()| match own {
-            Some((p, true)) => sub::end(&sub::folder_of(p), p).map(|_| ()),
-            Some((p, false)) => sub::end_agent(p),
-            None => Ok(()),
-        });
-        if let Err(e) = ended { return self.session.note = e; }
+        // each is tried: one that runs on doesn't keep the others
+        let one = |p: &mux::Pane, agents: bool| if agents { sub::end(&sub::folder_of(p), p).map(|_| ()) } else { sub::end_agent(p) };
+        let left: Vec<String> = subs.iter().map(|p| (p, true)).chain(own.map(|(p, agents)| (p, *agents))).filter_map(|(p, agents)| one(p, agents).err()).collect();
+        if !left.is_empty() { return self.session.note = format!("{} · {}", self.session.note, left.join(" · ")); }
         self.sidebar.panes.retain(|p| own.is_none_or(|(o, _)| o.id != p.id) && !subs.iter().any(|s| s.id == p.id));
     }
 

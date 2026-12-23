@@ -414,7 +414,7 @@ impl Home {
                 return None; // `tick` answers, before anything of the thread
             }
             "places" => return self.ask_places(id).err().map(Err),
-            "thread_ends" | "thread_delete" => return self.ends(s, method, p, id).err().map(Err),
+            "thread_ends" | "thread_end" | "thread_delete" => return self.ends(s, method, p, id).err().map(Err),
             "older" | "search" | "rename" | "mark" => return self.finds(s, method, p, id),
             "start" => return self.start(s, p, id).err().map(Err),
             "home" | "select" | "new" => {

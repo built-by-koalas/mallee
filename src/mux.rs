@@ -245,6 +245,17 @@ fn pane_file(pane: &str, purpose: &str) -> Result<std::fs::File, String> {
         .open(dir.join(format!("{purpose}-{}", crate::hex(pane.as_bytes())))).map_err(|e| e.to_string())
 }
 
+/// The person themself ends the agent that runs there now: whoever started it hears that. In a file, for the pane goes.
+pub(crate) fn person_ends(p: &Pane) {
+    use std::io::Write;
+    if let Ok(mut file) = pane_file(&p.id, "ended-by-person") { let _ = file.set_len(0).and_then(|()| write!(file, "{}", p.pid)); }
+}
+
+pub(crate) fn person_ended(p: &Pane) -> bool {
+    let file = crate::config_file("locks").join(format!("ended-by-person-{}", crate::hex(p.id.as_bytes())));
+    p.pid != 0 && std::fs::read_to_string(file).is_ok_and(|pid| pid == p.pid.to_string())
+}
+
 pub(crate) fn pane_lock(pane: &str, purpose: &str) -> Result<Option<std::fs::File>, String> {
     let file = pane_file(pane, purpose)?;
     match file.try_lock() {

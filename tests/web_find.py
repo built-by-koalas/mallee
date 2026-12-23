@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
+import subprocess
 import time
 from typing import Any
 
@@ -13,7 +14,8 @@ from playwright.sync_api import Browser
 
 from phone_home import mux
 from switch_ends import Tab, tab
-from switch_terminal import panes
+from switch_terminal import launched, panes, switching
+import tui_terminal
 from tui_terminal import ends_cleanly
 from web_harness import Mallee, main, until
 from web_pages import with_mallee
@@ -217,6 +219,45 @@ def silent(browser: Browser, m: Mallee) -> None:
         assert not list((m.home / ".claude/projects").rglob(thread.split(":")[1] + ".jsonl"))
 
 
+def ended(browser: Browser, m: Mallee) -> None:
+    """Looked at, then ended with what it started, and only that: another's helper, or another look, ends nothing. A lead hears whose doing it was."""
+    helper, late, other = m.agent("work", name="pears"), m.agent("work", name="late"), m.agent("Count the plums")
+    tagged = lambda pane, key, value: mux(m.home, "set-option", "-p", "-t", pane, "@mallee_" + key, value)
+    switching(m, "claude")   # (this one has a box that shows what is typed)
+    lead = m.agent()
+    cid = next(row[1] for row in launched(m) if row[0] == lead)
+    tagged(lead, "session", cid)
+    mux(m.home, "send-keys", "-t", lead, "-l", "Paint the gate, quick")
+    time.sleep(.5)
+    mux(m.home, "send-keys", "-t", lead, "Enter")
+    tagged(helper, "parent", lead)
+    thread = "claude:" + cid
+    with tab(m) as w:
+        w.lists(thread)
+        until("its helper isn't seen", lambda: [h["name"] for h in asked(w, "thread_ends", thread=thread)["helpers"]] == ["pears"], 20)
+        until("it never rests", lambda: asked(w, "thread_ends", thread=thread)["agent"]["does"] == "rests", 20)
+        look = asked(w, "thread_ends", thread=thread)
+        assert look["end"] is True and look["helpers"][0]["works"] and look["delete"] is not True, look
+        # a second helper since
+        tagged(late, "parent", lead)
+        refused(w, "thread_end", "changed", thread=thread, stamp=look["stamp"])
+        assert {lead, helper, late, other} <= set(panes(m)), "something ended all the same"
+        look = asked(w, "thread_ends", thread=thread)
+        assert len(look["helpers"]) == 2 and "own_box" not in look, look
+        # words in its own box since
+        mux(m.home, "send-keys", "-t", lead, "-l", "And the")
+        until("words in its own box aren't seen", lambda: asked(w, "thread_ends", thread=thread).get("own_box"), 10)   # (named, and lost with it)
+        refused(w, "thread_end", "changed", thread=thread, stamp=look["stamp"])
+        waits = subprocess.Popen([tui_terminal.BIN, "sub", "wait", "pears", "--timeout", "40"], cwd=m.repo, env={**m.env, "TMUX_PANE": lead}, text=True, stdout=subprocess.PIPE)
+        time.sleep(2)
+        assert asked(w, "thread_end", thread=thread, stamp=asked(w, "thread_ends", thread=thread)["stamp"])["ended"] == 3
+        assert not {lead, helper, late} & set(panes(m)) and other in panes(m), panes(m)
+        heard = waits.communicate(timeout=50)[0]
+        assert "the person stopped it" in heard, heard
+        look = asked(w, "thread_ends", thread=thread)
+        assert "agent" not in look and look["end"] is not True and look["delete"] is True, look
+
+
 if __name__ == "__main__":
     ends_cleanly()
-    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent)})
+    main({play.__name__: with_mallee(play) for play in (older, found, beside, goes_on, deleted, silent, ended)})

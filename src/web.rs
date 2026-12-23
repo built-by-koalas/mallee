@@ -339,7 +339,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
     };
     Some(match method {
         "open" | "read" | "review" | "plan" | "thread_ends" => json!({"thread": p["thread"]}),
-        "thread_delete" => json!({"thread": p["thread"], "stamp": p["stamp"]}),
+        "thread_end" | "thread_delete" => json!({"thread": p["thread"], "stamp": p["stamp"]}),
         "home" | "places" => json!({}),
         "older" => json!({"of": p["of"], "next": p["next"]}),
         "search" => json!({"words": p["words"], "next": p["next"]}),
@@ -626,7 +626,7 @@ impl Server {
 
     fn ask(&self, ask: &Ask) -> Value {
         if self.stopping.load(SeqCst) { return refused(STOPPED, "stream"); }
-        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep" | "rename" | "mark" | "thread_delete") { return self.act(ask, ""); }
+        if !matches!(ask.method.as_str(), "say" | "interrupt" | "start" | "queue" | "answer" | "switch" | "fork" | "take_back" | "keep" | "rename" | "mark" | "thread_end" | "thread_delete") { return self.act(ask, ""); }
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
@@ -712,9 +712,9 @@ impl Server {
                 told
             }
             // the words that wait here are no longer those that the look named: nobody would hear them
-            "thread_delete" => {
+            "thread_end" | "thread_delete" => {
                 let (stamp, mark) = p["stamp"].as_str().unwrap_or("").rsplit_once('.').unwrap_or_default();
-                if mark != self.words.left(&self.words.now(thread)).2 { return refused("Words were written for it since you looked. Nothing was deleted.", "changed"); }
+                if mark != self.words.left(&self.words.now(thread)).2 { return refused(if method == "thread_end" { "Words were written for it since you looked. Nothing was ended." } else { "Words were written for it since you looked. Nothing was deleted." }, "changed"); }
                 params["stamp"] = json!(stamp);
                 stream.ask(method, params, None, true)
             }
@@ -813,7 +813,7 @@ impl Server {
                 if let Err(why) = answers(&stream.asks.lock().unwrap(), p) { return why; }
                 stream.ask(method, params, None, true)
             }
-            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "rename" | "mark" | "thread_delete")),
+            _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "rename" | "mark" | "thread_end" | "thread_delete")),
         }
     }
 
