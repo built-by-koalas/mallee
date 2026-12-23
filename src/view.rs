@@ -2903,9 +2903,9 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (said.into_iter().chain([key("enter"), word(enter), key("up down"), word(" pick   "), key("delete"), word(" takes it out   "), key("esc")]).collect(), vec![])
     } else if app.overlay == Overlay::Modes {
         let hints = if w < 38 {
-            vec![key("shift-tab"), word(" next  "), key("enter"), word(" pick  "), key("esc")]
+            vec![key("shift-tab"), word(" next  "), key("enter"), word(" choose  "), key("esc")]
         } else {
-            vec![key("shift-tab"), word(" next · "), key("enter"), word(" choose · "), key("esc"), word(" cancel")]
+            vec![key("shift-tab"), word(" next   "), key("enter"), word(" choose   "), key("esc"), word(" cancel")]
         };
         (hints, vec![])
     } else if app.overlay == Overlay::Ribbon {
