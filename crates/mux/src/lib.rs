@@ -689,16 +689,6 @@ impl Mux {
         }
     }
 
-    /// Types text into a pane of the session, Enter after when `enter`; a pane no longer the
-    /// session's is refused (its id may have gone to something else).
-    pub fn answer(self, session: &str, pane: &str, text: &str, enter: bool) -> Result<(), String> {
-        match self {
-            Mux::Tmux => tmux::answer(session, pane, text, enter),
-            Mux::Hc => Herdr::here().answer(session, pane, text, enter),
-            Mux::Kitty | Mux::Ghostty | Mux::Rex => Err(self.cannot("answer")),
-        }
-    }
-
     /// What a pane is, kept on it (tmux's @mallee_kind, @mallee_label; Herdr's mallee.kind, mallee.label).
     pub fn mark(self, pane: &str, what: &What) -> Result<(), String> {
         match self {
