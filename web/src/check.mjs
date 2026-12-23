@@ -1326,6 +1326,11 @@ const rules = {
     assert.deepEqual([at.length, new Set(at.map((r) => r.top)).size], [3, 1], JSON.stringify(at));
     assert.ok(at[2].right > 350, JSON.stringify(at));
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    // Nor is a key named there, as on a phone.
+    await p.locator("[data-switch]").click();
+    await p.getByRole("textbox", { name: "Find a model, command or thread" }).fill("sonn");
+    await p.locator(".sw-row", { hasText: "Sonnet" }).waitFor();
+    assert.equal(await p.locator(".sw kbd").isVisible(), false);
   },
   async "to pi goes only with a second yes, which doesn't stay for another choice, and the message box says who gets it"() {
     const p = await open("/t/paths?sample=shop");

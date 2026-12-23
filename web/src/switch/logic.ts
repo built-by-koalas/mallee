@@ -149,7 +149,7 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   if (now.closed !== undefined) return refused(now.closed);
   const agent = agents.find((a) => a.name === to.agent);
   if (same(runs, to)) return chosen ? { does: "back", says: `Takes your choice back: ${runs.agent} stays with ${nameOf(runs, agent?.models)}.`, also: [] } : { does: "nothing", says: "", also: [] };
-  if (chosen && same(chosen, to)) return { does: "nothing", says: "Chosen already.", also: [] };
+  if (chosen && same(chosen, to)) return { does: "nothing", says: chosen.agent === runs.agent && (now.at === "works" || now.at === "asks") ? `Switches to ${nameOf(to, agent?.models)} when ${runs.agent} is done, or stopped.` : "Chosen already.", also: [] };
   const model = agent?.models.find((m) => m.id === to.model);
   const other = to.agent !== runs.agent;
   if (!agent) return refused(`${to.agent} isn’t on this computer.`);
@@ -214,7 +214,7 @@ export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
   const none = its === undefined ? undefined : { says: its, off: true as const };
   const goes = { says: "on its way", off: true as const };
   return [
-    { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" ? not : at !== "works" && { says: at === "stops" ? `${agent} is stopping` : `${agent} isn’t working`, off: true as const }) },
+    { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" || at === "asks" ? not : at !== "works" && { says: at === "stops" ? `${agent} is stopping` : `${agent} isn’t working`, off: true as const }) },
     { act: "compact", label: "Compact", ...(at === "works" && closed === undefined ? (none ?? { says: `when ${agent} is done` }) : (not ?? none)) },
     { act: "fresh", label: "New conversation", ...(doing === "fresh" ? goes : (not ?? none)) },
     { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : (not ?? none ?? { ...(empty ? { says: "Write its task in the message box first. Both work in the same folder.", off: true as const } : { says: "both work in the same folder" }) })) },

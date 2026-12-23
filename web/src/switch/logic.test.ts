@@ -22,7 +22,7 @@ test("what runs now, chosen again, takes back what was chosen before, also while
   const sonnet = { ...runs, model: "sonnet" };
   const again = (at: Now["at"], to: Choice) => planOf(now({ at }), to, AGENTS, today, sonnet);
   for (const at of ["works", "asks", "rests", "sleeps"] as const) assert.deepEqual([again(at, runs).does, again(at, runs).says], ["back", "Takes your choice back: claude stays with Opus · high."]);
-  assert.equal(again("works", sonnet).does, "nothing", "chosen already");
+  assert.deepEqual([again("works", sonnet).does, again("works", sonnet).says, again("rests", sonnet).says], ["nothing", "Switches to Sonnet · high when claude is done, or stopped.", "Chosen already."]);
   assert.equal(again("works", { ...runs, model: "haiku" }).does, "waits", "it takes the place of the other");
 });
 
@@ -42,7 +42,7 @@ test("no row can be pressed that the agent can't take now, and a fork says where
   assert.deepEqual([rows({ sending: true }).fresh, rows({ doing: "fresh" }).fresh, rows({ doing: "fork" }).fork], ["off: a message is on its way", "off: on its way", "off: on its way"]);
   const with_pi = rowsOf(now(), undefined, { agent: "pi", model: "kimi-k2", effort: "" });
   assert.deepEqual(with_pi.filter((r) => r.off).map((r) => r.act), ["stop", "compact", "fresh", "fork"]);
-  assert.deepEqual([rows({ empty: true }).fork, rows({ at: "stops" }).stop], ["off: Write its task in the message box first. Both work in the same folder.", "off: claude is stopping"]);
+  assert.deepEqual([rows({ empty: true }).fork, rows({ at: "stops" }).stop, rows({ at: "asks" }).stop], ["off: Write its task in the message box first. Both work in the same folder.", "off: claude is stopping", "off: answer the question first"]);
   const names = (at: Now["at"]) => rowsOf(now({ at })).map((r) => r.act);
   for (const at of ["works", "asks", "starting", "sleeps"] as const) assert.deepEqual(names(at), names("rests"), "no row comes or goes");
 });

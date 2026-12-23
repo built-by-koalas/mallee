@@ -29,6 +29,7 @@
 .sw-row small { color: var(--t3); font-size: 13px; }
 .sw-says { flex: none; margin-left: auto; color: var(--t3); }
 .sw-says kbd { margin-left: 10px; font: inherit; color: var(--t2); }
+@media (pointer: coarse), (max-width: 720px) { .sw-says kbd { display: none; } }
 .sw-found h3 { margin: 0; padding: 8px 16px 4px; color: var(--t3); font-size: 12px; font-weight: 500; }
 .sw-none { margin: 0; padding: 4px 16px; color: var(--t3); }
 .sw-none:empty { display: none; }
