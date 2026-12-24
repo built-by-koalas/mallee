@@ -2131,6 +2131,23 @@ mod tests {
         });
     }
 
+    /// No test reaches a person's tmux: with no socket of its own, the one place that starts tmux panics.
+    #[test]
+    fn a_test_with_no_socket_of_its_own_never_starts_tmux() {
+        if std::env::var_os("MALLEE_TEST_NO_SOCKET").is_some() {
+            let _ = mallee_mux::tmux::run(&["ls"]);
+            return;
+        }
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", "mux::tests::a_test_with_no_socket_of_its_own_never_starts_tmux", "--nocapture"]).env("MALLEE_TEST_NO_SOCKET", "1");
+        // (nor is there a tmux to start, should the guard be gone)
+        run.env("PATH", "/nonexistent");
+        for var in ["TMUX", "TMUX_PANE", "TMUX_TMPDIR", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+        let out = run.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("a person's tmux"), "{said}");
+    }
+
     /// A lead's second task comes while the first is being given: its words are sent, and are looked for in the box still.
     #[test]
     fn a_second_task_comes_after_the_one_being_given_and_neither_is_lost() {
