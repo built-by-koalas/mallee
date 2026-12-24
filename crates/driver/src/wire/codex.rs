@@ -234,7 +234,11 @@ impl Wire for Codex {
         }
         let mut now = kept_settings(dir);
         now.insert(setting.into(), json!(value));
-        if setting == "mode" { keep_mode(dir, value)?; }
+        if setting == "mode" {
+            keep_mode(dir, value)?;
+            // what its own terminal said up to now is older than this
+            std::fs::write(dir.join("mode_after"), Seen::of(dir).moves.to_string()).map_err(|e| e.to_string())?;
+        }
         std::fs::write(dir.join("settings.json"), Value::Object(now).to_string()).map_err(|e| e.to_string())
     }
 
@@ -260,7 +264,8 @@ impl Wire for Codex {
     fn mode(&self, dir: &Path) -> Result<String, String> {
         let kept = std::fs::read_to_string(dir.join("mode")).map_err(|_| "The mode it works in isn't known, so it isn't opened elsewhere")?;
         let seen = Seen::of(dir);
-        let Some(now) = &seen.moved else { return Ok(kept) };
+        let after = std::fs::read_to_string(dir.join("mode_after")).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let Some(now) = seen.moved.as_ref().filter(|_| seen.moves > after) else { return Ok(kept) };
         let held = |v: &Value, sandbox: &str| (v["approvalPolicy"].clone(), v["approvalsReviewer"].clone(), v[sandbox]["type"].clone());
         let now = held(now, "sandboxPolicy");
         if held(&seen.opened, "sandbox") == now {
@@ -474,6 +479,8 @@ struct Seen {
     models: Value,
     /// what `thread/settings/updated` said last
     moved: Option<Value>,
+    /// how often it did
+    moves: u64,
 }
 
 static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
@@ -549,7 +556,10 @@ impl Seen {
                 self.changes.clear();
                 self.failed = failure(&params["turn"]);
             }
-            (Some("thread/settings/updated"), None) if ours => self.moved = Some(params["threadSettings"].clone()),
+            (Some("thread/settings/updated"), None) if ours => {
+                self.moved = Some(params["threadSettings"].clone());
+                self.moves += 1;
+            }
             (Some("item/fileChange/patchUpdated"), None) => {
                 self.changes.insert(params["itemId"].as_str().unwrap_or("").into(), params["changes"].clone());
             }

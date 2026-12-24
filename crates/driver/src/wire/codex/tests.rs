@@ -302,6 +302,13 @@ fn the_mode_now_is_what_its_own_terminal_made_it_or_nothing() {
     assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("ask"));
     Codex.tell(&s.dir, "tui-auto", &[]).unwrap();
     until(|| (Codex.mode(&s.dir).as_deref() == Ok("auto")).then_some(()));
+    // set here since: that stands, also before a turn has told codex
+    Codex.set(&s.dir, "mode", "ask").unwrap();
+    assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("ask"));
+    assert!(!Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
+    // and moved there again after that, it is its terminal's again
+    Codex.tell(&s.dir, "tui-auto", &[]).unwrap();
+    until(|| (Codex.mode(&s.dir).as_deref() == Ok("auto")).then_some(()));
     assert!(Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
     Codex.tell(&s.dir, "tui-open", &[]).unwrap();
     until(|| Codex.mode(&s.dir).is_err().then_some(()));
