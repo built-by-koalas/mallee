@@ -785,7 +785,8 @@ Object.assign(rules, {
     await says("Round the total", "Up");
     await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 2 comments" }).click();
-    await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
+    // (two ways to the same end: the refusal comes first, or the new plan does and the card says it is a new question)
+    await p.getByText(/The plan changed\. Look at it again first\. Nothing was sent\.|The one before is gone, and nothing was sent\./).first().waitFor();
     await p.getByText("This line is gone: “1. Add the rows first”").waitFor();
     await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
     assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
