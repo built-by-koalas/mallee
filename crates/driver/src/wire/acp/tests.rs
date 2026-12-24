@@ -49,6 +49,16 @@ fn active_stream(name: &str) -> (PathBuf, std::fs::File) {
 }
 
 #[test]
+fn grok_default_cannot_stand_in_for_ask() {
+    let (dir, _held) = active_stream("grok-default");
+    keep(&dir, "session.json", &json!({"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Agent"}]}}).to_string()).unwrap();
+    let s = Start { dir: dir.clone(), agent: "grok".into(), mode: "ask".into(), ..Default::default() };
+    assert!(hold_to(&Acp, &s).is_err());
+    assert_eq!(read(&dir.join("in.jsonl"), 0).0.len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_duplicate_option_id_cancels_the_permission_once() {
     let (dir, _held) = active_stream("options");
     let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();

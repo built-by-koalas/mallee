@@ -57,9 +57,9 @@ MODES = {
         ("build", "Build", "The default agent. Executes tools based on configured permissions."),
         ("plan", "Plan", "Read-only agent for exploring the codebase and planning work before implementation."),
     ],
-    "agy": [("auto", "Auto"), ("plan", "Plan"), ("ask", "Ask"), ("accept-edits", "Accept edits")],
+    "agy": [("auto", "Auto"), ("plan", "Plan"), ("default", "Default"), ("accept-edits", "Accept edits")],
 }
-START_MODE = {"grok": "ask", "opencode": "build", "agy": "ask"}
+START_MODE = {"grok": "ask", "opencode": "build", "agy": "default"}
 MODELS = {
     "grok": [("grok-4.7", "Grok 4.7"), ("Auto", "Auto")],
     "opencode": [("kimi-k3.1-pro", "Kimi K3.1 Pro"), ("shop-zero", "Shop Zero")],

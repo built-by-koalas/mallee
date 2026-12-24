@@ -360,18 +360,12 @@ def play(agent: str, browser) -> list[str]:
             assert f"{agent} own terminal, a stand-in" in t.tmux("capture-pane", "-pt", "look"), "ctrl-\\ does not show it"
             t.keys("C-\\")
             time.sleep(1)
-            if agent == "agy":
-                # its protocol can't be held to ask, which its terminal does: it stays there, and says so
-                mallee("sub", "back", "till", may_fail=True)
-                assert "can't be held to ask" in said[-1], said[-1]
-                assert own(), "its terminal went with the refusal"
-            else:
-                mallee("sub", "back", "till")
-                time.sleep(4)
-                picture("terminal-back", screen())
-                assert not own(), "its terminal is still there"
-                assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
-                assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
+            mallee("sub", "back", "till")
+            time.sleep(4)
+            picture("terminal-back", screen())
+            assert not own(), "its terminal is still there"
+            assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
+            assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
         mallee("sub", "stop", "till", may_fail=True)
     finally:
         (OUT / f"{name}.txt").write_text("\n".join(said))

@@ -648,11 +648,12 @@ fn hold_to(acp: &Acp, s: &Start) -> Result<(), String> {
     match s.mode.as_str() {
         "" => Ok(()),
         "plan" => choose(&s.dir, acp, Kind::Mode, "plan").map_err(|_| no()),
-        // grok's line says it, and its session must agree
-        "ask" if s.agent == "grok" => {
-            let asks = |m: &str| m == "ask" || m == "default";
-            if acp.settings(&s.dir).iter().any(|x| x.kind == Kind::Mode && asks(&x.current)) { return Ok(()); }
-            choose(&s.dir, acp, Kind::Mode, "ask").or_else(|_| choose(&s.dir, acp, Kind::Mode, "default")).map_err(|_| no())
+        // Grok's default Agent mode can write without asking. agy calls its review mode default.
+        "ask" if matches!(s.agent.as_str(), "grok" | "agy") => {
+            let want = if s.agent == "agy" { "default" } else { "ask" };
+            if seen(&s.dir).mode_now(&s.dir) == want { return Ok(()); }
+            choose(&s.dir, acp, Kind::Mode, want).map_err(|_| no())?;
+            if seen(&s.dir).mode_now(&s.dir) == want { Ok(()) } else { Err(no()) }
         }
         // opencode's ask is held by OPENCODE_CONFIG_CONTENT (experimental.tool.auto denies shell and
         // edit; version >= 2.4.4 and config check ran before starting)
