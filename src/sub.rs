@@ -509,6 +509,9 @@ pub(crate) fn as_json(name: &str, id: &str, said: &str) -> serde_json::Value {
     serde_json::json!({"name": name, "id": id, "result": result, "why": why})
 }
 
+/// Ends what `interrupt` says of one whose screen still draws work.
+const WORKS_ON: &str = "was told to stop and works on: check its screen or try again";
+
 /// Told to one whose turn `--now` cut off.
 const GO_ON: &str = "Your turn was cut off to switch your model. Go on with what you were doing.";
 
@@ -520,7 +523,8 @@ pub(crate) fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
         // (the key that stops it clears its box: words somebody typed and hasn't sent are left, and it works on)
         .and_then(|()| crate::tmux::box_screen(&p.id, &p.agent).and_then(|s| crate::tmux::check_box(&p.agent, &s, true)))
         .and_then(|()| interrupt(p));
-    if let Err(why) = can { return format!("not changed: {why}"); }
+    // (the key has gone: whatever its screen still draws, it is switched or waits for that, and is told to go on)
+    if let Err(why) = can && !why.ends_with(WORKS_ON) { return format!("not changed: {why}"); }
     // (claude, stopped, tells its hooks nothing: at rest once its screen is)
     if p.agent == "claude" { crate::acts::rests_after_stop(p); }
     let mut tries = 0;
@@ -752,7 +756,7 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
             loop {
                 std::thread::sleep(Duration::from_millis(300));
                 if !crate::acts::draws_work(p) { return Ok(()); }
-                if since.elapsed() >= crate::session::STOP_TIMEOUT { return Err(format!("{} was told to stop and works on: check its screen or try again", p.name)); }
+                if since.elapsed() >= crate::session::STOP_TIMEOUT { return Err(format!("{} {WORKS_ON}", p.name)); }
             }
         }
     }

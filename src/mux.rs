@@ -3164,7 +3164,7 @@ esac
             std::fs::write(dir.join("claude.py"), r#"
 import os, sys, tty
 tty.setraw(0)
-box, asks, works = b"", False, False
+box, asks, works, stuck = b"", False, False, False
 def draw():
     rule = "─" * 40
     if asks: return os.write(1, ("\x1b[2J\x1b[H%s\r\n Switch model?\r\n\r\n Your next response will be slower.\r\n\r\n ❯ 1. Yes, switch to Haiku 5.5\r\n   2. No, go back\r\n\r\n Enter to confirm · Esc to cancel" % rule).encode())
@@ -3178,13 +3178,13 @@ while True:
         with open("lines", "ab") as f: f.write(b"key " + got + b"\n")
         asks, got = False, b""
     if works and got == b"\x03":
-        works, got = False, b""
+        works, got = stuck, b""
         with open("lines", "ab") as f: f.write(b"esc\n")
     box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
     while b"\r" in box:
         line, box = box.split(b"\r", 1)
         asks = line.startswith(b"/model")
-        works = line == b"work"
+        works, stuck = line in (b"work", b"stuck"), line == b"stuck"
         with open("lines", "ab") as f: f.write(line + b"\n")
     draw()
 "#).unwrap();
@@ -3206,6 +3206,16 @@ while True:
             }
             tag(&pane, "state", "busy");
             let at_once = crate::sub::switch_now(&it(), "claude", "sonnet");
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            // one whose screen still draws work after the key isn't left stopped: it is told to go on, and switches after
+            tmux::run(&["send-keys", "-t", &pane, "-l", "stuck"]).unwrap();
+            tmux::run(&["send-keys", "-t", &pane, "Enter"]).unwrap();
+            for _ in 0..250 {
+                if capture(&pane).contains("esc to interrupt") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            tag(&pane, "state", "busy");
+            let stood = crate::sub::switch_now(&it(), "claude", "haiku");
             std::thread::sleep(std::time::Duration::from_secs(4));
             // words typed there and not sent: no key, and nothing changes
             tmux::run(&["send-keys", "-t", &pane, "-l", "work"]).unwrap();
@@ -3229,9 +3239,10 @@ while True:
             assert_eq!(other, "not changed: it is claude, and this command keeps the kind of agent");
             assert_eq!(changed, ("changed".to_string(), "haiku".to_string()));
             assert_eq!(at_once, "changed, and was told to go on");
+            assert_eq!(stood, "after this turn, and was told to go on");
             assert!(drafted.starts_with("not changed: ") && kept, "{drafted}");
             assert_eq!(waits, "after this turn");
-            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1", "work", "esc", "/model sonnet", "key 1", "Your turn was cut off to switch your model. Go on with what you were doing.", "work"]);
+            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1", "work", "esc", "/model sonnet", "key 1", "Your turn was cut off to switch your model. Go on with what you were doing.", "stuck", "esc", "Your turn was cut off to switch your model. Go on with what you were doing.", "work"]);
         });
     }
 
