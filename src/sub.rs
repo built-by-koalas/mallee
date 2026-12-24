@@ -7,6 +7,7 @@
 pub mod back;
 pub(crate) mod close;
 pub(crate) mod names;
+mod queue;
 
 use crate::halt::Who;
 use crate::session::NotSwitched;
@@ -33,6 +34,7 @@ Every name below also accepts a pane ID such as s124. Get IDs with list --json.
 On hc, t<hex> and st<hex> are terminal IDs too.
 
 mallee sub list [--all] [--json] [--week]  tokens and speed, --week includes the weekly total in JSON
+mallee sub limit [n|off]                   cap helper starts here (waiting approvals count)
 mallee sub rename <name> <new-name>        change a live name, keeping its ID and thread
 mallee sub wait [<name>…] [--timeout s]    wait for short reports or a question (default 540 s)
 mallee sub ask <name> <words…>             tell a sub more as its next turn
@@ -71,6 +73,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     match cmd.as_str() {
         "start" => start(&root, rest, None).map(|said| print!("{said}")),
+        "limit" => queue::configure(&root, rest),
         "wait" => wait(&root, rest),
         "ask" => {
             let (id, words) = rest.split_first().ok_or(HELP)?;
@@ -160,7 +163,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         serde_json::json!({
                             "id": id_of(&p.id), "name": p.name, "agent": p.agent, "session": p.agent_session,
                             "tokens": used.tokens, "week_tokens": used.since, "speed": used.speed,
-                            "phase": said_phase(&ph), "asks": asks, "task": p.task, "folder": folder_of(p),
+                            "phase": queue::shown(p, &ph), "asks": asks, "task": p.task, "folder": folder_of(p),
                             "from": parent(p).map_or("", |x| &x.agent_session),
                             "parent": parent(p).filter(|x| !x.parent.is_empty()).map(|x| id_of(&x.id)),
                             "machine": p.machine, "branch": p.branch, "stream": tag(&p.id, "stream"),
@@ -192,7 +195,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 };
                 let folder = if all { format!("  [{}]", folder_of(&p)) } else { String::new() };
                 let under = parent(&p).filter(|q| !q.name.is_empty()).map_or(String::new(), |q| format!("  (under {})", q.name));
-                println!("{:<16}  {kind:<12}  {:<9}  {tokens} tokens  {speed}  {task}{under}{at}{folder}", p.name, said_phase(&phase(&p).0));
+                println!("{:<16}  {kind:<12}  {:<9}  {tokens} tokens  {speed}  {task}{under}{at}{folder}", p.name, queue::shown(&p, &phase(&p).0));
             }
             let total = week.tokens.map_or_else(|| "unknown".into(), |n| n.to_string());
             println!("This week (since Monday {} 00:00 local, {}, including closed): {total} tokens · {} unknown", week.monday, week.scope, week.unknown);
@@ -1254,6 +1257,7 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let Some(_giving) = mux::pane_lock(&p.id, "held")? else { return Ok(()) };
     if tag(&p.id, "pending") != task { return Ok(()); }
     if crate::halt::of(&p.id).is_some() { return Err(format!("{} {} has its task then.", crate::halt::HELD, p.name)); }
+    if !queue::admit(p)? { return Ok(()); }
     // one still coming up shows no question either: a claude or pi has to show its prompt
     let up = !p.stream.is_empty() || !matches!(p.agent.as_str(), "claude" | "pi") || prompts(&p.agent, &mux::capture(&p.id));
     // when that began: its reply is looked for from there
@@ -1942,7 +1946,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
     let mut skipped = false;
-    if !new && !compare && mode != "plan" {
+    let session = tmux::session(root);
+    if !new && !compare && mode != "plan" && queue::limit(&session).is_none() {
         for (p, _taken) in free(root, agent, &model)? {
             let input = if mode.is_empty() { None } else {
                 let Some(input) = mode_input(&p, &mode) else { skipped = true; continue };
@@ -2050,7 +2055,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     // Release the claim before any readiness wait or cleanup (which may need SSH).
     let (pane, name, stream) = names::with_claim(group, || {
-        let name = names::choose(&mux::try_all_panes()?, explicit, &shown, &branch, agent, compare)?;
+        let panes = mux::try_all_panes()?;
+        let name = names::choose(&panes, explicit, &shown, &branch, agent, compare)?;
+        let queued = mux::factory_run().is_none() && !queue::room(&session, &panes, u128::MAX)?;
+        if queued && (headless || given) {
+            return Err("Helper limit reached. This start takes its task at launch and cannot queue. Nothing was started.".into());
+        }
         // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
         // lines of out.jsonl, read by mallee as they are written; its pane only holds it
         let stream = if headless && !wired { Some(stream_dir()?) } else { None };
@@ -2100,6 +2110,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             mux::tag(&pane, "sent", &now().to_string());
         } else if !headless {
             mux::starts_up(&pane);
+            if queued {
+                let ticket = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string();
+                mux::tag(&pane, "queued", &ticket);
+                if tag(&pane, "queued") != ticket {
+                    mux::close(&pane);
+                    return Err("Could not queue the helper. Nothing was sent.".into());
+                }
+            }
             // From here on it has its task, whatever becomes of this mallee. Not on its command line, which any program can read
             if let Err(e) = keep(&pane, &task) {
                 // one that ended at once can have taken its pane with it: that is why, then
@@ -2200,6 +2218,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     mux::untag(&pane, "starting");
     if let Some(a) = first {
         return Ok(held(a));
+    }
+    if !tag(&pane, "queued").is_empty() {
+        return Ok(format!("{notice}{name} {agent} queued; mallee sub wait {name} for its reply\n"));
     }
     crate::trace("sub listed");
     // refused for a moment (its hook just named its conversation): tried again, its pane read anew
@@ -3197,7 +3218,7 @@ impl Watch {
                 // it is given its task once it rests
                 let pending = tag(&p.id, "pending");
                 if !pending.is_empty() {
-                    self.state = "resting";
+                    self.state = if tag(&p.id, "queued").is_empty() { "resting" } else { "queued" };
                     if rest.elapsed() >= Duration::from_secs(2) && p.can_send().is_ok() && !mux::starting(&p.id)
                         && let Err(e) = give_held(p, &pending) && maybe_sent(&e) {
                         return Some((format!("{}:unsure", tag(&p.id, "sent")), format!("{name} {agent} replied:\n(Mallee, not {name}: {e} Look there before you give it again: mallee sub read {target})")));
