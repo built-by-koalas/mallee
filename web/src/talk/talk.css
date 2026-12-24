@@ -25,10 +25,14 @@ div.dock { max-width: calc(var(--talk) + 40px); }
    write in. One rhythm: 8 from a heading to its words, 16 between paragraphs and blocks, 24 after a list, 32 between parts, 4 in a list,
    and nothing else. What is hidden takes no room. */
 :root[data-canvas] .log { display: flex; flex-direction: column; flex: 0 1 auto; }
-:root[data-canvas] .log > .scroll { flex: 0 1 auto; height: auto; min-height: 0; scrollbar-gutter: stable; }
+:root[data-canvas] .log > .scroll { display: flex; flex-direction: column; flex: 0 1 auto; height: auto; min-height: 0; scrollbar-gutter: stable; }
+/* (the air over the first words gives way before anything has to scroll) */
+:root[data-canvas] .log > .scroll::before { content: ""; flex: 0 1 min(12vh, 128px); min-height: 16px; }
+:root[data-canvas] .log > .scroll > * { flex: none; }
+:root[data-canvas] .log > .scroll > .column { width: 100%; }
 :root[data-canvas] .log .column, :root[data-canvas] div.dock { max-width: calc(var(--talk) + 80px); padding-inline: 40px; }
 /* (a page begins below its upper edge: a talk of one line stands as calmly as a long one) */
-:root[data-canvas] .log .column { padding-block: min(12vh, 128px) 0; font-size: var(--read); line-height: var(--read-l); }
+:root[data-canvas] .log .column { padding-block: 0; font-size: var(--read); line-height: var(--read-l); }
 :root[data-canvas] .column > *, :root[data-canvas] .column > .rest > * { margin-block: 0 16px; }
 :root[data-canvas] .column > :last-child:is(.rest) > :last-child:not(.hidden) { margin-bottom: 0; }
 :root[data-canvas] .column .prose { position: relative; }
@@ -78,7 +82,8 @@ div.dock { max-width: calc(var(--talk) + 40px); }
 :root[data-canvas] .prose > .turn-end { z-index: 1; }
 
 /* The work between two pieces of words: a sentence, only quieter. */
-:root[data-canvas] .column .steps, :root[data-canvas] .column :is(.now, .helpers, .marker, .note) { font-size: inherit; line-height: inherit; }
+:root[data-canvas] .column .steps, :root[data-canvas] .column :is(.now, .helpers, .marker) { font-size: inherit; line-height: inherit; }
+:root[data-canvas] .log .column .note { font-size: inherit; line-height: inherit; }
 :root[data-canvas] .column .steps .inside { padding-left: 0; border-left: 0; }
 :root[data-canvas] .column .steps .inside > * { margin-top: 8px; }
 :root[data-canvas] .column .now { margin-top: 0; }
@@ -110,7 +115,7 @@ div.dock { max-width: calc(var(--talk) + 40px); }
 :root[data-canvas] .dock .box > :is(.sw, .onbox) { bottom: 40px; }
 @media (max-width: 700px) {
   :root[data-canvas] .log .column, :root[data-canvas] div.dock { padding-inline: 16px; }
-  :root[data-canvas] .log .column { padding-top: 24px; }
+  :root[data-canvas] .log > .scroll::before { flex-basis: 24px; }
   :root[data-canvas] .dock .box > .line-sign { display: none; }
   /* no margin there: the sign stands behind the words */
   :root[data-canvas] .column .person { display: grid; grid-template-columns: minmax(0, 1fr) 20px; column-gap: 8px; }

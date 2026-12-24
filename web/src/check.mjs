@@ -91,10 +91,13 @@ const rules = {
             return (what ?? e).getBoundingClientRect();
           });
           return {
-            left: [".at-home h2", ".at-home .box", ".at-home .picks > .pick:first-child", ".at-home .in-link > :first-child"].flatMap((s) => at(s).map((r) => [s, r.left])),
+            left: [".at-home h2", ".at-home .box", ".at-home .in-link > :first-child"].flatMap((s) => at(s).map((r) => [s, r.left])),
             right: [".at-home .box", ".at-home .in-link", ".at-home .in-link > :last-child"].flatMap((s) => at(s).map((r) => [s, r.right])),
           };
         });
+        // (the pickers stand in the field, on its words' edge)
+        const [words, picker] = await Promise.all([".at-home textarea", ".at-home .picks > .pick"].map((q) => p.locator(q).first().evaluate((e) => e.getBoundingClientRect().left)));
+        assert.ok(Math.abs(words - picker) <= 0.5, `${width}x${height}: words at ${words}, pickers at ${picker}`);
         for (const side of ["left", "right"]) {
           const [, one] = edges[side][0];
           const off = edges[side].filter(([, x]) => Math.abs(x - one) > 0.5);

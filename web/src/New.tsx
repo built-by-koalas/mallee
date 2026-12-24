@@ -9,6 +9,7 @@ import { bothIn, inProject, KOALA, places, repeats, type Where } from "./places.
 import { lastNameOf } from "./start/logic.ts";
 import { offered, whyNotNamed } from "./switch/logic.ts";
 import { Top } from "./Top.tsx";
+import { Tip } from "./ui/Tip.tsx";
 import type { Agent, Places, Row } from "./wire.ts";
 
 const IDEAS = ["Explain to me what is in this folder", "Find something that doesn’t work, and tell me before you change it", "Start it, so I can look at it"];
@@ -52,8 +53,9 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   // (as in a thread's box: nothing unless mallee says that this agent takes files)
   const adds = props.agents?.find((a) => a.name === at?.agent?.name)?.adds;
   const take = (files: File[]): void => {
-    if (files.length === 0 || !up || starting) return;
-    if (FIRST && adds === true) void desk.add(NEW, files);
+    if (files.length === 0 || starting) return;
+    if (!up) desk.refuse(NEW, "Not connected yet. Nothing was added.");
+    else if (FIRST && adds === true) void desk.add(NEW, files);
     else desk.refuse(NEW, adds === true ? "Nothing was added. Send the picture with your next message." : (adds ?? "Files can't be added to a new thread yet."));
   };
   useDrop(take);
@@ -93,12 +95,25 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           {!home && <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>}
           <div class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
             <Added files={box.files} onRemove={(id) => void desk.unadd(NEW, id)} />
+            <span class="line-sign" aria-hidden="true"><Icon of="right" /></span>
             <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
             <div class="under">
+              <div class="picks" aria-busy={at === undefined}>
+                {at && (
+                  <>
+                    <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
+                    <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
+                    {at.agent && at.agent.models.length > 0 && <Pick label="Model" own={home} value={at.model} of={[["", home ? (at.agent.model || "model") : at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
+                    {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" sign={<Icon of="effort" />} own={home} value={at.effort} of={[["", home ? "effort" : "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
+                    {!koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
+                    {!koala && !home && at.where === undefined && <label class="branch">New branch <input type="text" value={branch} readOnly={starting} placeholder="named after your words" autocapitalize="off" autocomplete="off" spellcheck={false} onInput={(e) => setBranch(e.currentTarget.value)} /></label>}
+                  </>
+                )}
+              </div>
               {adds === true && (FIRST ? <Attach off={!up || starting} onAdd={take} /> : <span class="count">Send the picture with your next message</span>)}
               {box.adding && <span class="count" role="status">Adding…</span>}
-              <span class="hint">{!up ? "Not connected. Your words are kept." : box.text.trim() !== "" && !starting && "Enter starts, Shift+Enter makes a new line"}</span>
-              <button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button>
+              {!up && <span class="hint">Not connected. Your words are kept.</span>}
+              <Tip words="Start" keys="↵"><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
@@ -112,18 +127,6 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           ))}
           {again && <p class="note bad" role="alert">{begin.at === "maybe" && begin.error} Nobody knows yet whether it began. {same(box.text) ? "Press Start again: mallee begins the same one only once." : "Start now begins another one."}</p>}
           {none !== undefined && <p class="note bad" role="alert">{none} {typeof told === "object" && <button onClick={() => look(looks + 1)}>Look again</button>}</p>}
-          <div class="picks" aria-busy={at === undefined}>
-            {at && (
-              <>
-                <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
-                <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
-                {at.agent && at.agent.models.length > 0 && <Pick label="Model" own={home} value={at.model} of={[["", home ? (at.agent.model || "model") : at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
-                {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" sign={<Icon of="effort" />} own={home} value={at.effort} of={[["", home ? "effort" : "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
-                {!koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
-                {!koala && !home && at.where === undefined && <label class="branch">New branch <input type="text" value={branch} readOnly={starting} placeholder="named after your words" autocapitalize="off" autocomplete="off" spellcheck={false} onInput={(e) => setBranch(e.currentTarget.value)} /></label>}
-              </>
-            )}
-          </div>
           <div role="status">{both !== undefined && <p class="note bad">{both}</p>}</div>
           {(!home || at?.where === "") && at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
           {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
@@ -148,6 +151,6 @@ function Pick(props: { label: string; value: string; of: [value: string, name: s
     // (icon and value: the icon says which picker it is; its name is the select's)
     <span class="pick">{props.sign}<select aria-label={props.label} title={props.label} value={props.value} disabled={props.still} onChange={(e) => props.onPick(e.currentTarget.value)}>
       {props.own && first ? <><optgroup label="Default">{option(first)}</optgroup><optgroup label="Or choose">{rest.map(option)}</optgroup></> : props.of.map(option)}
-    </select></span>
+    </select><Icon of="updown" /></span>
   );
 }

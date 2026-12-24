@@ -219,19 +219,48 @@ th { font-weight: 600; }
 .cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue .why { flex: 1; min-width: 0; color: var(--t3); font-size: var(--small); }
 .queue .why.bad { color: var(--delt); }
-.first { padding-top: 80px; }
 .first .koala { display: block; transform: scale(2); transform-origin: 0 0; margin-bottom: 32px; }
-.first h2 { margin: 0 0 8px; font-size: var(--title); line-height: var(--read-l); font-weight: 600; text-wrap: balance; }
+.first h2 { margin: 0; font-size: var(--title); line-height: var(--read-l); font-weight: 600; text-wrap: balance; }
 .lead { max-width: 560px; color: var(--t3); font-size: var(--read); line-height: var(--ui-l); }
-.first .box { margin: 24px 0 8px; }
-.picks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 32px; margin: 0; }
+/* The bar under the line: where and with what it starts, and Start. A picker is its icon and its value. */
+.picks { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 16px; min-width: 0; min-height: 32px; }
+.picks .pick { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: var(--t3); }
+.picks .pick:hover { color: var(--t1); }
+.picks .pick > .icon:last-child { flex: none; width: 12px; height: 12px; margin-left: -18px; stroke: currentColor; pointer-events: none; }
 /* (as wide as what it says, so that the gaps between them are the same) */
-.picks select { field-sizing: content; height: 32px; max-width: 100%; padding: 0; border: 0; border-radius: var(--r1); background: var(--bg); color: var(--t3); font: var(--ui)/var(--ui-l) var(--sans); }
-.picks select:hover { background: var(--sel); }
-.ideas { margin-top: 26px; max-width: 620px; font-size: var(--ui); }
-.ideas p { color: var(--t3); font-size: var(--ui); }
-.ideas button { display: block; width: 100%; padding: 8px 0; border-top: 1px solid var(--line); text-align: left; color: var(--t3); }
+.picks select { appearance: none; field-sizing: content; height: 32px; min-width: 0; max-width: 100%; padding: 0 18px 0 0; border: 0; border-radius: var(--r1); background: none; color: inherit; font: var(--ui)/var(--ui-l) var(--sans); text-overflow: ellipsis; cursor: pointer; }
+.picks option, .picks optgroup { background: var(--pop); color: var(--t1); }
+.picks .branch { display: flex; align-items: center; gap: 8px; min-height: 32px; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
+.picks .branch input { field-sizing: content; min-width: 148px; max-width: 100%; height: 24px; padding: 0; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--t1); font: inherit; outline: 0; }
+.picks .branch input:focus { border-color: var(--tint); }
+:root .column > .ideas { margin-top: 32px; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
+.ideas p { margin-bottom: 4px; }
+.ideas button { display: block; width: 100%; padding: 6px 0; text-align: left; color: var(--t2); }
 .ideas button:hover { color: var(--t1); }
+
+/* Start page and New thread stand where a talk does: its width, its edge, its first line's height. */
+.first { max-width: calc(var(--talk) + 80px); padding-top: min(12vh, 128px); }
+/* (:root, so that these hold over the talk's own spaces) */
+.first > h2 { color: var(--t1); }
+:root .column.first > .koala { margin-bottom: 40px; }
+:root .column.first > .lead { max-width: none; margin: 4px 0 0; line-height: var(--read-l); }
+:root .column.first > .box { margin: 16px 0 0; }
+.first .box .line-sign { display: none; }
+.first .under { align-items: flex-end; margin-top: 12px; }
+.first .under > .hint { order: 0; flex: none; align-self: center; }
+:root .column.first > .note { margin: 8px 0 0; font-size: var(--ui); line-height: var(--ui-l); }
+/* (and one writes on a line there as in the talk, not in a frame) */
+:root[data-canvas] .first .box { padding: 0; border: 0; background: none; }
+:root[data-canvas] .first .box .line-sign { display: block; float: left; margin: 3px 0 0 -28px; }
+:root[data-canvas] .first .box:focus-within .line-sign .icon { stroke: var(--tint-t); }
+:root[data-canvas] .first .box textarea { caret-color: var(--tint); font-weight: 600; }
+:root[data-canvas] .first .box textarea:placeholder-shown, :root[data-canvas] .first .box textarea::placeholder { font-weight: 400; }
+@media (max-width: 720px) {
+  .first { padding-top: 24px; }
+  :root[data-canvas] .first .box .line-sign { display: none; }
+  .picks .branch { min-height: 44px; }
+  .picks .branch input { flex: 1; font-size: var(--read); }
+}
 
 /* As narrow as a phone: the list or a thread, not both. */
 @media (max-width: 720px) {
@@ -273,7 +302,10 @@ th { font-weight: 600; }
   .under .hint { display: none; }
   .under { flex-wrap: wrap; }
   .under .runs { flex: 1 0 auto; }
-  .under .b:last-child { margin-left: auto; }
+  /* (with words written there are three buttons: they get the row under what runs) */
+  .under:has(.b:not(.sq)) .runs { flex-basis: 100%; }
+  .under { justify-content: flex-end; }
+  .under .mode { margin-right: auto; }
   .queue li { flex-wrap: wrap; }
   .queue .cut { flex: 1; }
   .queue .why { order: 9; flex: 1 0 100%; }
@@ -308,18 +340,13 @@ th { font-weight: 600; }
   .beside-files .ch-split:not([data-files]) > .ch-files { display: none; }
   .beside-files .ch-split > .ch-files { grid-column: 1; z-index: 3; align-self: start; max-height: 60vh; margin: 8px 20px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
 }
-/* New thread's one written choice, under the others. */
-.picks .branch { display: flex; align-items: center; gap: 8px; padding-left: 10px; color: var(--t3); }
-.picks .branch input { min-width: 0; flex: 1; min-height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: var(--r1); background: var(--bg); color: inherit; font: inherit; }
-@media (max-width: 720px) { .picks .branch { grid-column: 1 / -1; } .picks .branch input { min-height: 44px; font-size: var(--read); } }
-
 /* (in a narrow talk column it stays one line) */
 .top .waits { flex: none; white-space: nowrap; }
 .gl-scroll .in-item .q-by { display: none; }
 /* (a sign and a count, apart from what stands before it) */
 .top .waits { margin-left: 8px; color: var(--wait); }
 /* (on the title's edge: the icon 14, the sign 13, two gaps of 8) */
-.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding: 8px 0 16px 43px; }
+.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding: 4px 0 16px 43px; }
 /* (the numbers on the title's edge: the press area reaches out by the padding 12 and the border 1) */
 .gl-scroll .in-item .q-option { margin-inline: -13px; }
 
@@ -336,7 +363,4 @@ th { font-weight: 600; }
 /* (a narrow head: the thread's title keeps its room) */
 @media (max-width: 720px) { .top .title { min-width: 50vw; } .top .waits { margin-left: 0; } }
 @media (max-width: 720px) { .top:has(.works) { gap: 4px; padding-right: 4px; } .top:has(.works) .space { display: none; } .top:has(.works) .title { flex: 1; min-width: 0; } }
-/* (a picker: its icon, then the value) */
-.picks .pick { display: flex; align-items: center; gap: 4px; max-width: 100%; color: var(--t3); }
-.picks .pick select { min-width: 0; }
 .top .sign.nums, .top .sign.waits { display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-variant-numeric: tabular-nums; }
