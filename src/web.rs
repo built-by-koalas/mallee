@@ -1419,7 +1419,13 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
                 let done = answer.get("error").is_none();
                 if let Some(a) = answer.as_object_mut() { a.remove("id"); }
                 // (`places`: the first machine is this one, and of another nothing is known here)
-                if let Some(agents) = answer.pointer_mut("/result/machines/0/agents") { signed(agents); }
+                if let Some(agents) = answer.pointer_mut("/result/machines/0/agents") {
+                    signed(agents);
+                    // (for a new thread's box, as `state` says it for an open one. With files off it is told as it came)
+                    for a in agents.as_array_mut().into_iter().flatten().filter(|_| stream.takes.is_some()) {
+                        a["adds"] = no_files(stream.takes, a["name"].as_str().unwrap_or("")).map_or(json!(true), |why| json!(why));
+                    }
+                }
                 if let Some(rest) = asked.rest.filter(|_| done) {
                     let new = rest.thread.is_none();
                     if let Some(thread) = rest.thread.or_else(|| answer["result"]["thread"].as_str().map(Into::into)) {
@@ -2013,6 +2019,13 @@ mod tests {
         assert_eq!(act("say", json!({"target": {"agent": "codex"}})), no("codex"));
         // another thread than the window's: nobody knows whose
         assert_eq!(act("say", json!({"thread": "claude:c2"}))["code"], "unsupported");
+        // and places says it of each agent, for a new thread's box
+        let (answer, places) = mpsc::channel();
+        stream.asked.lock().unwrap().insert(7, Asked { answer, opened: None, acts: false, rest: None });
+        let line = json!({"id": 7, "result": {"machines": [{"agents": [{"name": "claude"}, {"name": "codex"}]}]}});
+        hear(&stream, format!("{}\n{line}\n", json!({"host": "here"})).as_bytes(), "one", &server.words, mpsc::sync_channel(8).0);
+        let adds: Vec<_> = places.try_recv().unwrap()["result"]["machines"][0]["agents"].as_array().unwrap().iter().map(|a| a["adds"].clone()).collect();
+        assert_eq!(adds, [json!(true), json!("codex wasn't seen to take files in mallee yet.")]);
         // without files nothing is asked of the table
         assert_eq!(state("codex"), "codex wasn't seen to take files in mallee yet.");
         assert_ne!(act("queue", json!({"files": []}))["code"], "unsupported");

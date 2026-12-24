@@ -56,6 +56,8 @@ export interface Agent {
   signed_in?: boolean;
   /** why it can't be chosen */
   missing?: string;
+  /** Pictures and files can go with a new thread's first words to it. Words: why not. Missing: not said, so no button */
+  adds?: true | string;
   model: string;
   models: Model[];
   efforts: string[];
@@ -480,7 +482,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
    *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
    *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
   start: {
-    params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string; n?: number };
+    params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string; /** ids of what goes with the first words, from New thread's box */ files?: string[]; n?: number };
     result: { thread: ThreadId };
   };
   /** 5. The folders in one, the home folder first; `up` is the one around it, `path` is only to be read, `more` how many
