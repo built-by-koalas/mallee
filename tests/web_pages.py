@@ -1466,7 +1466,7 @@ def says_nothing_where_a_key_may_do(browser: Browser) -> None:
     with mallee({"ANTHROPIC_API_KEY": "made-up"}) as m:
         only(m, "claude")
         with window(browser, m, "/new/garden") as w:
-            expect(w.page.get_by_role("combobox", name="Agent").locator("option")).to_have_text(["claude"])
+            expect(w.page.get_by_role("combobox", name="Agent").locator("option:not([disabled])")).to_have_text(["claude"])   # (those not here are named, and can't be picked)
             w.page.goto(f"http://{m.host}/start")
             page = w.page.get_by_role("main")
             expect(page.get_by_role("heading", name="claude is on this computer")).to_be_visible()
@@ -1514,7 +1514,7 @@ def begins_with_no_agent(browser: Browser, m: Mallee) -> None:
         chooser.get_by_role("button", name="shop", exact=True).click()
         chooser.get_by_role("button", name=re.compile("^Use ")).click()
         expect(w.page.get_by_role("heading", name="What should we do in shop?")).to_be_visible()
-        expect(w.page.get_by_role("combobox", name="Agent").locator("option")).to_have_text(["claude"])
+        expect(w.page.get_by_role("combobox", name="Agent").locator("option:not([disabled])")).to_have_text(["claude"])   # (those not here are named, and can't be picked)
         w.page.get_by_role("textbox", name="What should be done").fill("Paint the gate")
         w.button("Start").click()
         expect(w.conversation).to_contain_text("Reply to Paint the gate")
