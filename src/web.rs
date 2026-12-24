@@ -765,15 +765,15 @@ impl Server {
     }
 
     /// Words with files go only to an agent that takes them: said here, whatever the page shows. A switch goes to the one
-    /// it names, the rest to the thread's, as the child said it. A start and a fork take none.
+    /// it names, a start to the one it starts, the rest to the thread's, as the child said it. A fork takes none.
     fn takes_them(&self, method: &str, p: &Value, stream: &str) -> Result<(), Value> {
         let Some(stream) = self.streams.lock().unwrap().get(stream).cloned() else { return Err(lost()) };
         let thread = p["thread"].as_str().unwrap_or("");
         let named = |who: &Value| who["agent"].as_str().map(str::to_owned);
-        // the first words of a new thread or a fork reach their agent as it starts: not proven yet that it takes a picture
-        // among them as a picture
-        if matches!(method, "start" | "fork") { return Err(refused("Send the picture with your next message. Nothing was started.", "unsupported")); }
+        // the first words of a fork: not proven yet that its agent takes a picture among them as a picture
+        if method == "fork" { return Err(refused("Send the picture with your next message. Nothing was started.", "unsupported")); }
         let to = match method {
+            "start" => vec![named(p).unwrap_or_default()],
             _ => match named(&p["with"]).filter(|with| named(&p["from"]).as_ref() != Some(with)) {
                 Some(with) => vec![with],
                 // (and the one that was looked at, where it is another by now)
@@ -781,7 +781,7 @@ impl Server {
             },
         };
         match to.iter().find_map(|agent| no_files(self.takes_now(), agent)) {
-            Some(why) => Err(refused(&format!("{why} Nothing was sent."), "unsupported")),
+            Some(why) => Err(refused(&format!("{why} Nothing was {}.", if method == "start" { "started" } else { "sent" }), "unsupported")),
             None => Ok(()),
         }
     }
@@ -2036,8 +2036,11 @@ mod tests {
         // (past the table: here it ends at a file that isn't there, or in the queue's own words)
         assert_ne!(act("queue", json!({}))["code"], "unsupported");
         assert_eq!(act("say", json!({"with": {"agent": "codex"}, "from": {"agent": "claude"}})), no("codex"));
-        // the first words of a start and of a fork take none, also for an agent that takes them
-        for method in ["start", "fork"] { assert_eq!(act(method, json!({"agent": "claude"})), refused("Send the picture with your next message. Nothing was started.", "unsupported"), "{method}"); }
+        // a start goes by the agent it names, whatever the window has open; a fork takes none
+        assert!(server.takes_them("start", &json!({"agent": "claude"}), "one").is_ok());
+        assert_eq!(act("start", json!({"agent": "codex"})), refused("codex wasn't seen to take files in mallee yet. Nothing was started.", "unsupported"));
+        assert_eq!(act("start", json!({}))["code"], "unsupported");
+        assert_eq!(act("fork", json!({"agent": "claude"})), refused("Send the picture with your next message. Nothing was started.", "unsupported"));
         assert_eq!(act("say", json!({"target": {"agent": "codex"}})), no("codex"));
         // another thread than the window's: nobody knows whose
         assert_eq!(act("say", json!({"thread": "claude:c2"}))["code"], "unsupported");

@@ -643,12 +643,12 @@ export class Desk {
       return [its.through !== undefined && s.at === "maybe" ? { ...s, at: "sent", through: its.through, late: true } : s];
     });
     // (this window's own start is still in the box: pressed again it is the same one)
-    const news = theirs.filter((s) => !(this.own(s.key) && box.text === s.text) && !box.done.includes(s.key) && !mine.some((m) => m.key === s.key || m.instead === s.key));
+    const news = theirs.filter((s) => !(this.own(s.key) && box.text === s.text && (s.text !== "" || box.files?.length)) && !box.done.includes(s.key) && !mine.some((m) => m.key === s.key || m.instead === s.key));
     for (const s of news) {
       if (s.failed !== undefined) continue;
       setTimeout(() => void this.doubts(thread, s), LATE);
     }
-    return [...news.map(({ key, text, seen, through, failed, from, age, with: to }): Sent => ({ key, text, through: through ?? seen, ...(to && { with: to }), ...(age !== undefined && { left: Date.now() - age }), ...(from !== undefined && { from }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
+    return [...news.map(({ key, text, files, seen, through, failed, from, age, with: to }): Sent => ({ key, text, ...(files && { files }), through: through ?? seen, ...(to && { with: to }), ...(age !== undefined && { left: Date.now() - age }), ...(from !== undefined && { from }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
   }
 
   /** One from another window that no turn has yet. That window heard no answer, but mallee may know by now. */
@@ -976,6 +976,11 @@ export class Desk {
 
   refuse(thread: ThreadId, why: string): void {
     this.set(thread, { error: why });
+  }
+
+  /** A line that no longer holds goes, if it is still the one that stands. */
+  unsay(thread: ThreadId, why: string): void {
+    if (this.kept(thread).error === why) this.set(thread, { error: undefined });
   }
 
   /** One after another, as mallee takes no more than two at once. */
@@ -1461,14 +1466,16 @@ export class Desk {
     }
     this.start = undefined;
     this.begin = { at: "idle" };
-    this.began(told.result.thread, params.text, start.key);
+    // (asked for again, it named none: they are with its words)
+    this.began(told.result.thread, params.text, start.key, held.length > 0 ? held : this.kept(NEW).sent.find((s) => s.key === start.key)?.files);
     await this.unflies(NEW, held);
     return told.result.thread;
   }
 
   /** A thread began with these words: mallee keeps them as sent, until its first turn is there. */
-  private began(thread: ThreadId, text: string, key: string): void {
-    const sent: Sent = { key, text, at: "sent", through: 0 };
+  private began(thread: ThreadId, text: string, key: string, files: readonly Added[] = []): void {
+    // (with no words its files alone say which turn is theirs)
+    const sent: Sent = { key, text, at: "sent", through: 0, ...(files.length > 0 && { files: [...files] }) };
     this.mine.add(thread);
     this.set(thread, { sent: [sent] });
     const box = this.kept(NEW);
