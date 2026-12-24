@@ -3317,15 +3317,16 @@ def one_worktree(root: Path):
     print("PASS  one worktree in focus: found, gone to, left by f and ×, renamed, its folder asked about, a thread begun there")
 
 
-def stops_and_answers(root: Path):
-    """The stop menu ends only what it named, and an answer goes only to the question it was given for."""
+def asking_subs(root: Path, reply: str = "All said.", width: int = 130, height: int = 44, layout: str = ""):
+    """A thread of claude's, open, and how to start a sub of it that asks as agy does."""
     from tui_terminal import prepare
     home, repo, config, agent = prepare(root)
     (config / "hooks-off").touch()
+    if layout: (config / "write").write_text(layout + "\n")
     history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
     history.mkdir(parents=True)
     said = lambda who, text: json.dumps(dict(type=who, cwd=str(repo), message=dict(role=who, stop_reason="end_turn", content=[dict(type="text", text=text)]))) + "\n"
-    (history / "First.jsonl").write_text(said("user", "First thread\nFirst message") + said("assistant", "All said."))
+    (history / "First.jsonl").write_text(said("user", "First thread\nFirst message") + said("assistant", reply))
     # a turn of its own ends at once: esc in the stop menu would stop one that runs
     agent.write_text(f"#!{sys.executable}" + r'''
 import json, os, signal, subprocess, sys, tty
@@ -3379,15 +3380,14 @@ while True:
         if b"\r" in key: (here / "screen").write_text("Working\n")
         with (here / "sent").open("ab") as f: f.write(key)
 ''')
-    ask = lambda text, a, b: (root / "screen").write_text(f"{text}\n> {a}\n  {b}\n  ↑/↓ Navigate · enter Confirm\n")
     def sub(parent, name, who, state, *command):
         pane = private("new-window", "-dP", "-F", "#{pane_id}", "-t", host + ":", "-n", name, *(command or ("sleep", "300")))
         for key, value in dict(started="1", parent=parent, name=name, agent=who, state=state).items():
             private("set-option", "-p", "-t", pane, "@mallee_" + key, value)
         return pane
     t = Terminal(home, cwd=repo, args=("claude", "--thread", "First"))
-    t.tmux("resize-window", "-t", t.target, "-x", "130", "-y", "44")
-    t.expect("First message")
+    t.tmux("resize-window", "-t", t.target, "-x", str(width), "-y", str(height))
+    t.expect("All said.")
     # the thread's words can show before its pane is tagged: wait for the tag, 10 s at most
     for _ in range(100):
         tagged = [p.split()[:2] for p in private("list-panes", "-a", "-F", "#{session_name} #{pane_id} #{@mallee_session}").splitlines() if "First" in p]
@@ -3395,6 +3395,59 @@ while True:
         time.sleep(.1)
     assert tagged, "no pane was ever tagged @mallee_session for the First thread"
     host, main = tagged[0]
+    return home, repo, private, alive, sub, host, main, asker, t
+
+
+def standing_card(root: Path):
+    """On a canvas a sub's question stands still right over the writing line, one card at a time."""
+    words = "\n".join(f"word {n}" for n in range(60))
+    home, repo, private, alive, sub, host, main, asker, t = asking_subs(root, words + "\nAll said.", layout="canvas")
+    def asks(name, text, a, b):
+        (root / name).mkdir(exist_ok=True)
+        (root / name / "screen").write_text(f"{text}\n> {a}\n  {b}\n  ↑/↓ Navigate · enter Confirm\n")
+    def row(screen, words): return next(i for i, line in enumerate(screen.split("\n")) if words in line)
+    asks("docs", "Keep the log append-only?", "Yes, append-only", "Allow checkpoints")
+    sub(main, "docs", "agy", "asks", sys.executable, str(asker), str(root / "docs"))
+    screen = t.expect("Allow checkpoints")
+    at = row(screen, "Allow checkpoints")
+    assert at > 44 - 12, screen
+    # what the lead says goes by above it
+    time.sleep(.9)
+    t.keys("say more", "Enter")
+    screen = t.expect("say more")
+    time.sleep(1)
+    screen = t.expect("Noted.")
+    assert row(screen, "Allow checkpoints") == at, screen
+    # a later one only counts
+    asks("till", "Rotate the key?", "Yes, rotate it", "Not now")
+    sub(main, "till", "agy", "asks", sys.executable, str(asker), str(root / "till"))
+    screen = t.expect("1 of 2 · tab next")
+    assert "asks, below" in screen and "Not now" not in screen and row(screen, "Allow checkpoints") == at, screen
+    # a new question of the first goes to the back of the line
+    asks("docs", "Delete the old log?", "Yes, delete it", "Keep it")
+    screen = t.expect("Not now", absent="Open docs to answer")
+    assert "Keep it" not in screen and "1 of 2 · tab next" in screen, screen
+    # scrolled up, the card stays and what lies below is told over it
+    at = row(screen, "Not now")
+    t.keys("PageUp")
+    screen = t.expect("pgdn")
+    assert row(screen, "Not now") == at and row(screen, "pgdn") < row(screen, "│ Rotate the key?"), screen
+    t.keys("PageDown", "PageDown")
+    t.expect("Not now", absent="pgdn")
+    # no room for its choices: one line that opens its thread
+    t.tmux("resize-window", "-t", t.target, "-x", "130", "-y", "11")
+    screen = t.expect("asks · tab or click to answer")
+    assert "Not now" not in screen, screen
+    t.tmux("resize-window", "-t", t.target, "-x", "80", "-y", "24")
+    screen = t.expect("Not now", absent="tab or click to answer")
+    assert not (root / "till" / "sent").exists(), (root / "till" / "sent").read_bytes()
+
+
+def stops_and_answers(root: Path):
+    """The stop menu ends only what it named, and an answer goes only to the question it was given for."""
+    home, repo, private, alive, sub, host, main, asker, t = asking_subs(root)
+    history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(repo))
+    ask = lambda text, a, b: (root / "screen").write_text(f"{text}\n> {a}\n  {b}\n  ↑/↓ Navigate · enter Confirm\n")
     ask("Keep the log append-only?", "Yes, append-only", "Allow checkpoints")
     docs = sub(main, "docs", "agy", "asks", sys.executable, str(asker), str(root))
     t.expect("Yes, append-only")
@@ -3556,7 +3609,7 @@ if __name__ == "__main__":
         run_check(lambda r: split_inbox(r, True), "split_inbox True"),
         *(run_check(check) for check in (
             remote_inbox, layout, thread_config,
-            live_layout_request, right_sidebar, review_layout, review_pass, review_outdated, review_split, document_tabs, thread_tabs, action_keys, long_question, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox,
+            live_layout_request, right_sidebar, review_layout, review_pass, review_outdated, review_split, document_tabs, thread_tabs, action_keys, long_question, standing_card, stops_and_answers, late_thread, hook_health, interrupted_layout, checkout_branch, branch_stack, places, sidebar_mouse, exercise, create, inbox,
         )),
     )
     if not run_all(checks):

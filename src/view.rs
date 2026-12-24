@@ -2085,7 +2085,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let in_hand = canvas.then(|| {
         let order = app.asked_order.borrow();
         let at = app.sub_card.as_ref().and_then(|on| order.iter().position(|o| o.0 == on.0)).unwrap_or(0);
-        order.get(at).map(|o| (o.0.clone(), at, order.len()))
+        order.get(at).map(|o| o.0.clone())
     }).flatten();
     let below = |s: &crate::sub::Sub| -> Line<'static> { Line::from(vec![Span::styled("◆ ", Style::new().fg(Color::Yellow)), Span::styled(s.name.clone(), Style::new().bold()), Span::styled(format!("  {}  asks, below", s.agent), grey())]) };
     let mut due: Vec<&crate::sub::Sub> = Vec::new();
@@ -2382,14 +2382,8 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             out.extend([Line::default(), Line::styled(format!("◆ {} asks too · after yours", s.name), Style::new().fg(Color::Yellow))]);
         }
     } else {
-        due.extend(subs.iter().filter(|s| open(s) && (!canvas || of(s).is_some_and(|o| in_hand.as_ref().is_some_and(|h| h.0 == o.0)))));
-        let from = out.len();
+        due.extend(subs.iter().filter(|s| open(s) && (!canvas || of(s).is_some_and(|o| in_hand.as_ref().is_some_and(|h| *h == o.0)))));
         block(&mut due, &mut out);
-        if let Some((_, at, n)) = in_hand.as_ref().filter(|h| h.2 > 1)
-            && let Some(who) = out[from..].iter_mut().find(|l| l.spans.iter().any(|s| s.content.contains(" asks · "))) {
-            let count = format!("   {} of {n} · tab next", at + 1);
-            if who.width() + shown(&count) <= width { who.spans.push(Span::styled(count, grey())); }
-        }
     }
     charge("end", &mut since);
     laid_done();
@@ -6203,7 +6197,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let after = field.as_ref().map_or(0, |d| if modes { 0 } else { rows.saturating_sub(d.cursor.0 + 1) });
     let rows = app.fit_page(body.height, tail, after);
     // (by what stands around the page, not by how the page is laid out: else a card too big and its one line take turns)
-    let card_room = bottom.saturating_sub(below + chips + 2);
+    let card_room = bottom.saturating_sub(below + chips + gap + 2);
     if card_room != app.card_room {
         app.card_room = card_room;
         if app.canvas_on() && !app.asked_order.borrow().is_empty() { app.session.dirty = true; }
