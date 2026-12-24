@@ -22,7 +22,7 @@ from web_pages import YES, sign_in, started, types, with_mallee
 
 def named(name: str) -> re.Pattern[str]: return re.compile(name, re.I)   # (a model by its id or by its label: sonnet, Sonnet)
 def panel(w: Window) -> Locator: return w.page.get_by_role("dialog", name="Switch")
-def find(w: Window) -> Locator: return panel(w).get_by_role("textbox", name="Find a model, command or thread")
+def find(w: Window) -> Locator: return panel(w).get_by_role("textbox", name="Find a model, a command or a thread")
 def radio(w: Window, name: str) -> Locator: return w.page.get_by_role("radio", name=named(rf"^{re.escape(name)}\b"))
 def choice(w: Window, name: str) -> Locator: return panel(w).locator(radio(w, name))
 def press(w: Window) -> Locator: return panel(w).get_by_role("button", name=re.compile(r"^(Switch|Choose \w+)$"))

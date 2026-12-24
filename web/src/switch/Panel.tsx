@@ -137,7 +137,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
           else go();
         }}
       >
-        <input class="sw-find" type="text" autocomplete="off" spellcheck={false} aria-label="Find a model, command or thread" placeholder="Find a model, command or thread" value={words} onInput={(e) => setWords(e.currentTarget.value)} />
+        <input class="sw-find" type="text" autocomplete="off" spellcheck={false} aria-label="Find a model, a command or a thread" placeholder="Find a model, a command or a thread" value={words} onInput={(e) => setWords(e.currentTarget.value)} />
         {found ? (
           <div class="sw-found">
             <Group title="Models" more={found.more.models}>
@@ -153,7 +153,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
             <Group title="Threads" more={found.more.threads}>
               {found.threads.map((t, i) => <Row key={t.thread} enter={top === "threads" && i === 0} says={t.project} onPress={() => onThread(t.thread)}><Logo agent={t.agent} /><span class="cut">{t.title}</span></Row>)}
             </Group>
-            <p class="sw-none" role="status">{found.models.length + found.commands.length + found.threads.length === 0 ? "Nothing here has that name." : ""}</p>
+            <p class="sw-none" role="status">{found.models.length + found.commands.length + found.threads.length === 0 ? "Nothing matches" : ""}</p>
             {rest.length > 0 && <p class="sw-none">Models not searched: {rest.join(", ")}.</p>}
           </div>
         ) : (

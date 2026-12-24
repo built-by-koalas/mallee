@@ -2171,7 +2171,7 @@ const rules = {
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     // Nor is a key named there, as on a phone.
     await p.locator("[data-switch]").click();
-    await p.getByRole("textbox", { name: "Find a model, command or thread" }).fill("sonn");
+    await p.getByRole("textbox", { name: "Find a model, a command or a thread" }).fill("sonn");
     await p.locator(".sw-row", { hasText: "Sonnet" }).waitFor();
     assert.equal(await p.locator(".sw kbd").isVisible(), false);
   },

@@ -56,7 +56,7 @@ export function Models({ agent, value, own, models, onPick, onEscape, onClose }:
           </button>
         );
       })}
-      <p class="sw-none" role="status">{rows.length === 0 ? "Nothing here has that name." : ""}</p>
+      <p class="sw-none" role="status">{rows.length === 0 ? "Nothing matches" : ""}</p>
     </div>
   );
 }
