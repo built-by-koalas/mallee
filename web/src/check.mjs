@@ -1497,6 +1497,8 @@ const rules = {
       p.setDefaultTimeout(6000);
       p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
       await p.goto(`${AT}/new?sample=listed`);
+      // (chosen by itself is the agent started last here, which may take no files)
+      await p.getByLabel("Agent", { exact: true }).selectOption("claude");
       await p.locator('input[type="file"]').waitFor({ state: "attached" });
       const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
       const sign = p.locator("label.attach");
