@@ -191,13 +191,14 @@ pub(super) fn typed(turn: &str, sent: impl Fn(&str) -> bool) -> Typed {
 }
 
 const SENT: &str = "CREATE TABLE IF NOT EXISTS thread_sent(
-    id INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL, words TEXT NOT NULL, after INTEGER NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL, words TEXT NOT NULL, after INTEGER NOT NULL, made INTEGER NOT NULL,
     turn INTEGER, UNIQUE(conversation, turn))";
 
-/// The person sent `words` by mallee to this conversation, whose last message was number `after` then.
-pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64) -> Result<(), String> {
+/// The person sent `words` by mallee to this conversation at `made` (unix seconds), its last message then number
+/// `after`.
+pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64, made: i64) -> Result<(), String> {
     db.execute_batch(SENT).map_err(|e| e.to_string())?;
-    db.execute("INSERT INTO thread_sent(conversation, words, after) VALUES (?1,?2,?3)", params![conversation, words, after])
+    db.execute("INSERT INTO thread_sent(conversation, words, after, made) VALUES (?1,?2,?3,?4)", params![conversation, words, after, made])
         .map(drop)
         .map_err(|e| e.to_string())
 }
@@ -208,7 +209,7 @@ pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64)
 /// oldest. Where in doubt the words are held.
 /// The caller asks for EVERY message of the person's, in order, from when the send was made, and takes an error
 /// for no.
-pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, words: &str) -> Result<bool, String> {
+pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, _at: i64, words: &str) -> Result<bool, String> {
     db.execute_batch(SENT).map_err(|e| e.to_string())?;
     let e = |e: rusqlite::Error| e.to_string();
     let tx = db.unchecked_transaction().map_err(e)?;
@@ -370,15 +371,15 @@ mod tests {
     #[test]
     fn an_agent_that_repeats_the_persons_yes_does_not_go_out_as_the_person() {
         let db = Connection::open_in_memory().unwrap();
-        sent(&db, "c1", "yes", 4).unwrap();
-        let is = |conversation: &str, turn: i64, words: &str| claim(&db, conversation, turn, words).unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        let is = |conversation: &str, turn: i64, words: &str| claim(&db, conversation, turn, 1002, words).unwrap();
         assert!(is("c1", 5, "yes"));
         assert!(!is("c1", 9, "yes"), "repeated by an agent");
         assert_eq!(typed("yes", |words| is("c1", 9, words)), Typed::Held);
         assert!(is("c1", 5, "yes"), "the same message read again");
         assert!(!is("c1", 3, "yes"), "from before the person pressed");
         assert!(!is("c2", 5, "yes"), "another conversation");
-        sent(&db, "c1", "yes", 9).unwrap();
+        sent(&db, "c1", "yes", 9, 1000).unwrap();
         assert!(is("c1", 11, "yes") && !is("c1", 12, "yes"), "said again by the person: once more");
     }
 
@@ -386,21 +387,33 @@ mod tests {
     #[test]
     fn a_send_that_a_later_message_passed_is_no_longer_open() {
         let db = Connection::open_in_memory().unwrap();
-        let is = |turn: i64, words: &str| claim(&db, "c1", turn, words).unwrap();
+        let is = |turn: i64, words: &str| claim(&db, "c1", turn, 1002, words).unwrap();
         // the conversation kept other words than were sent
-        sent(&db, "c1", "yes", 4).unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
         assert!(!is(5, "yes\nand a file"));
         assert!(!is(9, "yes"), "its own message went by");
         assert!(!is(5, "yes\nand a file"), "read again, the same");
         // a later send was claimed, so an earlier one never showed
-        sent(&db, "c1", "yes", 10).unwrap();
-        sent(&db, "c1", "no", 10).unwrap();
+        sent(&db, "c1", "yes", 10, 1000).unwrap();
+        sent(&db, "c1", "no", 10, 1000).unwrap();
         assert!(is(12, "no"));
         assert!(!is(13, "yes"), "passed");
         // two waiting sends, each with its message, in order
-        sent(&db, "c1", "one", 20).unwrap();
-        sent(&db, "c1", "two", 20).unwrap();
+        sent(&db, "c1", "one", 20, 1000).unwrap();
+        sent(&db, "c1", "two", 20, 1000).unwrap();
         assert!(is(21, "one") && is(23, "two"));
+    }
+
+    /// koala: a send that matches nothing runs out; an agent's later 'yes' never takes it.
+    #[test]
+    fn a_send_that_became_no_message_runs_out() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        // the very next message, an hour on: the agent's own
+        assert!(!claim(&db, "c1", 5, 4600, "yes").unwrap());
+        sent(&db, "c1", "yes", 8, 5000).unwrap();
+        assert!(!claim(&db, "c1", 9, 4000, "yes").unwrap(), "said before it was sent");
+        assert!(claim(&db, "c1", 10, 5030, "yes").unwrap());
     }
 
     /// SHARE.md's one safety rule, as far as a test can hold it: this module names nothing that reaches an agent.
