@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side, leftSays } from "./logic.ts";
+import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, ranked, type Choice, type Cut, type Now, type Side, leftSays } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -187,4 +187,13 @@ test("the panel has the server's word on what is left, a model's and its agent's
   const of = (percent: number) => ({ percent, window: "week", as_of: "2026-12-24T05:30:00Z" });
   const [agent] = offered([{ name: "claude", installed: true, switches: "typed", model: "", efforts: [], left: of(20), models: [{ id: "opus", label: "Opus", left: of(90) }] }]);
   assert.deepEqual([agent?.left, agent?.models[0]?.left], [of(20), of(90)]);
+});
+
+test("what is typed hits a name before a description, and a name that can't be chosen passes Enter to no other", () => {
+  const rows = [{ name: "default", about: "opus 5.6" }, { name: "Opus 5.6 [1m]", about: "" }, { name: "opus", about: "for long work" }, { name: "fable", about: "", off: true }, { name: "haiku", about: "quicker than fable" }, { name: "old opus", about: "" }];
+  const typed = (words: string) => ranked(rows, words, (r) => r.name, (r) => r.about, (r) => r.off === true).map((r) => r.name);
+  assert.deepEqual(typed("opus"), ["opus", "Opus 5.6 [1m]", "old opus", "default"]);
+  assert.deepEqual(typed("Fable"), ["fable", "haiku"]);
+  assert.deepEqual(typed(""), ["default", "Opus 5.6 [1m]", "opus", "haiku", "old opus", "fable"]);
+  assert.deepEqual(typed("nothing"), []);
 });

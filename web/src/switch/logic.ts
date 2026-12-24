@@ -283,21 +283,29 @@ export interface Found {
 const MOST = 6;
 
 /** Every word has to be there, whatever its case. What begins with the first one comes first, then the order they had. */
+/** The rows that have every typed word, in the order they are shown: Enter takes the first. */
+export function ranked<T>(of: readonly T[], words: string, name: (t: T) => string, rest: (t: T) => string, off: (t: T) => boolean = () => false): T[] {
+  const all = words.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = of.filter((t) => { const text = `${name(t)} ${rest(t)}`.toLowerCase(); return all.every((w) => text.includes(w)); });
+  const [first = ""] = all;
+  // the smaller the sooner: a hit in the name, then what can be chosen, then the name typed whole, then one that begins so
+  const rank = (t: T): number => {
+    const named = name(t).toLowerCase();
+    return (all.every((w) => named.includes(w)) ? 0 : 8) + (off(t) ? 4 : 0) + (named === all.join(" ") ? 0 : 2) + (named.startsWith(first) ? 0 : 1);
+  };
+  return all.length === 0 ? [...hits.filter((t) => !off(t)), ...hits.filter(off)] : hits.sort((a, b) => rank(a) - rank(b));
+}
+
 export function find(words: string, agents: readonly AgentOf[], commands: readonly Command[], threads: readonly Listed[], today: Date): Found | undefined {
   const all = words.toLowerCase().split(/\s+/).filter(Boolean);
   const [first] = all;
   if (first === undefined) return undefined;
-  const fits = <T,>(of: readonly T[], name: (t: T) => string, rest: (t: T) => string): T[] => {
-    const hits = of.filter((t) => { const text = `${name(t)} ${rest(t)}`.toLowerCase(); return all.every((w) => text.includes(w)); });
-    const begins = (t: T): boolean => name(t).toLowerCase().startsWith(first);
-    return [...hits.filter(begins), ...hits.filter((t) => !begins(t))];
-  };
-  const models = fits(agents.flatMap((agent) => agent.models.map((model) => ({ agent, model }))), ({ model }) => model.label, ({ agent, model }) => `${model.id} ${agent.name}`)
-    .map((m) => { const why = whyNot(m.agent, today) ?? whyNot(m.model, today); return { ...m, ...(why !== undefined && { why }) }; });
-  // (what can be chosen first)
-  const ordered = [...models.filter((m) => m.why === undefined), ...models.filter((m) => m.why !== undefined)];
-  const its = fits(commands, (c) => c.name.replace(/^\//, ""), (c) => c.name);
-  const rows = fits(threads, (t) => t.title, (t) => `${t.agent} ${t.project}`);
+  const ordered = ranked(
+    agents.flatMap((agent) => agent.models.map((model) => { const why = whyNot(agent, today) ?? whyNot(model, today); return { agent, model, ...(why !== undefined && { why }) }; })),
+    words, ({ model }) => model.label, ({ agent, model }) => `${model.id} ${agent.name}`, ({ why }) => why !== undefined,
+  );
+  const its = ranked(commands, words, (c) => c.name.replace(/^\//, ""), (c) => c.name);
+  const rows = ranked(threads, words, (t) => t.title, (t) => `${t.agent} ${t.project}`);
   const over = (n: number): number => Math.max(0, n - MOST);
   return {
     models: ordered.slice(0, MOST), commands: its.slice(0, MOST), threads: rows.slice(0, MOST),

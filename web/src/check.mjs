@@ -824,7 +824,7 @@ const rules = {
     const p = await open("/new/shop?sample=listed");
     await p.getByLabel("Agent", { exact: true }).selectOption("claude");
     await p.getByRole("button", { name: /^Model:/ }).click();
-    const fable = p.getByRole("dialog", { name: "Models" }).getByRole("button", { name: /^Fable/ });
+    const fable = p.getByRole("dialog", { name: "Models" }).getByRole("button", { name: /^fable/i });
     const list = p.getByRole("dialog", { name: "Models" });
     assert.equal(await fable.getAttribute("aria-disabled"), "true");
     assert.match(await fable.innerText(), /your rule: never/);

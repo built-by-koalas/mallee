@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { leftSays, whyNotNamed, type AgentOf } from "./logic.ts";
+import { leftSays, ranked, whyNotNamed, type AgentOf } from "./logic.ts";
 import "./switch.css";
 
 /** The models a new thread can be given, as the panel's list has them: the agent's own first, then in the server's order,
@@ -28,9 +28,7 @@ export function Models({ agent, value, own, models, onPick, onEscape, onClose }:
     const rule = its?.rule === undefined ? undefined : `Your rule: ${its.rule}`;
     return { id, label: label || id, about: rule ?? its?.about, left: its?.left, why: whyNotNamed(agent, id, today) };
   })];
-  const asked = words.toLowerCase().split(/\s+/).filter(Boolean);
-  const found = all.filter((m) => { const text = `${m.label} ${m.id} ${m.about ?? ""}`.toLowerCase(); return asked.every((w) => text.includes(w)); });
-  const rows = [...found.filter((m) => !("why" in m) || m.why === undefined), ...found.filter((m) => "why" in m && m.why !== undefined)];
+  const rows = ranked(all, words, (m) => `${m.label} ${m.id}`, (m) => m.about ?? "", (m) => "why" in m && m.why !== undefined);
   const step = (e: KeyboardEvent, by: 1 | -1): void => {
     const stops = [...(list.current?.querySelectorAll<HTMLElement>("input, button") ?? [])];
     e.preventDefault();
@@ -46,13 +44,13 @@ export function Models({ agent, value, own, models, onPick, onEscape, onClose }:
         else if (e.key === "ArrowUp") step(e, -1);
       }}>
       <input class="sw-find" type="text" autocomplete="off" spellcheck={false} aria-label="Find a model" placeholder="Find a model" value={words} onInput={(e) => setWords(e.currentTarget.value)}
-        onKeyDown={(e) => { if (e.key !== "Enter") return; e.preventDefault(); if (!e.repeat) list.current?.querySelector<HTMLButtonElement>("button:not([aria-disabled])")?.click(); }} />
-      {rows.map((m) => {
+        onKeyDown={(e) => { if (e.key !== "Enter") return; e.preventDefault(); if (!e.repeat) list.current?.querySelector<HTMLButtonElement>("button")?.click(); }} />
+      {rows.map((m, i) => {
         const why = "why" in m ? m.why : undefined;
         return (
           <button key={m.id} type="button" class="sw-row" aria-current={m.id === value ? "true" : undefined} aria-disabled={why === undefined ? undefined : "true"} onClick={() => why === undefined && onPick(m.id)}>
             <span class="cut">{m.label} <small>{[m.about, leftSays(m.left, today)].filter(Boolean).join(" · ")}</small></span>
-            <span class="sw-says">{why ?? (m.id === value ? "current" : "")}</span>
+            <span class="sw-says">{why ?? (m.id === value ? "current" : "")}{i === 0 && why === undefined && <kbd>Enter</kbd>}</span>
           </button>
         );
       })}
