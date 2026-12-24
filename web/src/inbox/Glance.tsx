@@ -2,13 +2,15 @@ import type { ComponentChildren, JSX } from "preact";
 import { Go } from "../Go.tsx";
 import { nameOf } from "../list.ts";
 import type { Row } from "../wire.ts";
-import { answerable, glance, inboxHeadline, opensHere } from "./inbox.ts";
+import { answerable, glance, inboxHeadline, longest, opensHere } from "./inbox.ts";
 import { Text, When } from "./Inbox.tsx";
 import "./glance.css";
 
 /** The start page: what waits, who works and what was finished, each leading there. `answer` is drawn under each that waits. */
 export function Glance({ threads, nowMs, host, answer }: { threads: readonly Row[]; nowMs: number; host: string | undefined; answer?: (row: Row) => ComponentChildren }): JSX.Element {
   const { waiting, more, working, unread } = glance(threads);
+  // (the row over the card is one thing with it: it names the thread, the card asks)
+  const carded = answer && longest(threads, host)?.thread;
   const part = (title: string, rows: Row[], { quiet, head = inboxHeadline, meta, after, under }: { under?: ((row: Row) => ComponentChildren) | undefined; quiet?: boolean; head?: (row: Row) => string; meta?: (row: Row) => string; after?: JSX.Element | false } = {}) => rows.length > 0 && (
     <section class={quiet ? "in-section gl-quiet" : "in-section"} aria-label={title}>
       <h2>{title}</h2>
@@ -16,7 +18,7 @@ export function Glance({ threads, nowMs, host, answer }: { threads: readonly Row
         {rows.map((row) => (
           <li key={row.thread} class="in-item">
             <Go class="in-link" to={{ at: opensHere(row, host) ? "inbox" : "thread", thread: row.thread }}>
-              <Text row={row} all={threads} headline={head(row)} {...(meta && { meta: meta(row) })} />
+              <Text row={row} all={threads} headline={row.thread === carded ? nameOf(row) : head(row)} {...(row.thread === carded ? { meta: [row.agent, row.project].filter(Boolean).join(" · ") } : meta && { meta: meta(row) })} />
               <When row={row} nowMs={nowMs} />
             </Go>
             {under?.(row)}
