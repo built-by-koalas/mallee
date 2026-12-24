@@ -167,6 +167,31 @@ pub fn native(agent: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// What `/plan` is where this agent runs.
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    /// its own command, or a skill of that name
+    Own,
+    /// it has a plan mode and no command for it: the mode is taken
+    Mode,
+    None,
+}
+
+pub fn plan(agent: &str, skills: &[Skill]) -> Plan {
+    let own = builtins(agent).iter().any(|b| b.0 == "plan")
+        || native(agent).iter().any(|(_, names)| names.split_whitespace().any(|n| n == "plan"))
+        || skills.iter().any(|s| s.name == "plan");
+    if own { Plan::Own } else if crate::live::modes(agent).iter().any(|m| m.0 == "plan") { Plan::Mode } else { Plan::None }
+}
+
+/// A model row offered only because the word stands somewhere inside its name: Enter doesn't take it unasked.
+pub fn only_contains(input: &str, item: &Item) -> bool {
+    let Some(word) = input.strip_prefix('/').filter(|w| !w.is_empty() && !w.contains(' ')) else { return false };
+    let model = (item.insert.starts_with("/model ") || item.insert.starts_with("/agent ")) && !item.label.starts_with('/');
+    let (word, name) = (word.to_lowercase(), item.label.to_lowercase());
+    model && !name.starts_with(&word) && !name.rsplit('/').next().is_some_and(|n| n.starts_with(&word))
+}
+
 pub fn complete(input: &str, agent: &str, current: &str, agents: &[AgentInfo], skills: &[Skill]) -> Vec<Item> {
     let Some(cmd) = input.strip_prefix('/') else { return vec![] };
     let words: Vec<&str> = cmd.split(' ').collect();
@@ -234,6 +259,9 @@ pub fn complete(input: &str, agent: &str, current: &str, agents: &[AgentInfo], s
                     &format!("{agent}'s own"),
                     builtins(agent).iter().filter(|(n, _)| matches(n, q) && !OWN.iter().any(|o| o.0 == *n) && *n != "new").map(|(n, hint)| item(format!("/{n}"), &format!("/{n}"), hint, true)).collect(),
                 ));
+            }
+            if plan(agent, skills) == Plan::Mode && matches("plan", q) {
+                out.extend(grouped(&format!("{agent}'s own"), vec![item("/plan".into(), "/plan", "reads and plans, changes nothing", true)]));
             }
             out.extend(grouped(
                 "skills",
