@@ -2327,6 +2327,8 @@ impl Session {
     /// Says `text` to the agent: a number while it asks answers that (never with leave: `ON_CARD`), words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
+        // (the browser's words come here without the card's commands)
+        if text.trim() == "/plan" && crate::slash::plan(&self.agent, &self.skills) == crate::slash::Plan::Mode { return self.take_mode("plan"); }
         // (sent after any Stop there was)
         self.hand_began = None;
         self.send_held(text, None);
