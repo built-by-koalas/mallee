@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { Added, Attach, pasted, useDrop } from "./Added.tsx";
 import { Field } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
 import { Koala } from "./Marks.tsx";
@@ -40,14 +41,23 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   /** With these words the next press is the same start. */
   // The start page has no field for a branch, and what isn't seen is never sent: a start that had one is another one there.
   const held = home ? "" : branch;
-  const same = (text: string): boolean => again && !(home && desk.undecided?.branch) && desk.undecided?.text === text && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
+  const same = (text: string): boolean => again && !(home && desk.undecided?.branch) && desk.undecided?.text === text && !desk.box(NEW).files?.length && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
   const at = typeof told === "object" ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }) : undefined;
   const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
-  const ready = up && !starting && box.text.trim() !== "" && (koala || at?.project !== undefined) && at?.agent !== undefined;
+  const added = (box.files?.length ?? 0) > 0;
+  const ready = up && !starting && !box.adding && (box.text.trim() !== "" || added) && (koala || at?.project !== undefined) && at?.agent !== undefined;
+  // (as in a thread's box: no button unless mallee says that this agent takes files)
+  const adds = at?.agent?.adds;
+  const take = (files: File[]): void => {
+    if (files.length === 0 || !up || starting) return;
+    if (adds === true) void desk.add(NEW, files);
+    else desk.refuse(NEW, adds ?? "Files can't be added to a new thread yet.");
+  };
+  useDrop(take);
   const start = (): void => {
     // (what stands there now: Enter can come before the last key was drawn)
-    const { text } = desk.box(NEW);
-    if (!up || desk.begin.at === "starting" || text.trim() === "" || !(koala || at?.project) || !at?.agent) return;
+    const { text, files } = desk.box(NEW);
+    if (!up || desk.begin.at === "starting" || (text.trim() === "" && !files?.length) || !(koala || at?.project) || !at?.agent) return;
     const params: Start = { machine: at.machine, ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), ...(at.where === undefined && held.trim() !== "" && { branch: held.trim() }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
     // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
     const { undecided: was } = desk;
@@ -78,13 +88,17 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
           {props.over}
           <h2>{koala ? "What should the koala see to?" : name ? `What should we do in ${name}?` : "What should we do?"}</h2>
           {!home && <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>}
-          <div class="box">
+          <div class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
+            <Added files={box.files} onRemove={(id) => void desk.unadd(NEW, id)} />
             <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
             <div class="under">
+              {adds === true && <Attach off={!up || starting} onAdd={take} />}
+              {box.adding && <span class="count" role="status">Adding…</span>}
               <span class="hint">{!up ? "Not connected. Your words are kept." : box.text.trim() !== "" && !starting && "Enter starts, Shift+Enter makes a new line"}</span>
               <button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button>
             </div>
           </div>
+          {box.error && <p class="note bad" role="alert">{box.error}</p>}
           {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
           {box.sent.map((s) => (
             <p key={s.key} class="note bad" role="status">

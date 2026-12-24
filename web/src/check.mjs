@@ -1105,6 +1105,32 @@ const rules = {
     assert.equal(await p.getByRole("button", { name: "Send it again" }).count(), 0);
     await p.close();
   },
+  async "a pasted picture and a chosen file stand in the box of a new thread, and go with its first words"() {
+    const p = await open("/new?sample=shop");
+    const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    // (the button is there once mallee has said that the agent takes files)
+    await p.locator("input[type=file]").waitFor({ state: "attached" });
+    await box(p).evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["abc"], "shot.png", { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    await p.locator("input[type=file]").setInputFiles({ name: "stock.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") });
+    await chips.nth(1).waitFor();
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/answer-newfiles.png` });
+    await box(p).fill("Look at these");
+    await p.getByRole("button", { name: "Start", exact: true }).click();
+    await said(p, "Look at these").waitFor();
+    await p.getByRole("link", { name: "New thread" }).first().click();
+    await box(p).waitFor();
+    // (what mallee has in the box is read as the page is come to)
+    await p.waitForTimeout(800);
+    assert.equal(await chips.count(), 0);
+    // (no button for one that mallee hasn't said takes files)
+    await p.getByLabel("Agent", { exact: true }).selectOption("codex");
+    assert.equal(await p.locator("input[type=file]").count(), 0);
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");

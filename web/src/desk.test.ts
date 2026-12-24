@@ -2749,3 +2749,21 @@ test("a file goes without words, is seen as arrived by its id, and one too big n
   desk.look(withFiles(open({ target }, [[99, ""]]), [{ id: "0123456789ab", name: "a.png" }]));
   assert.deepEqual(desk.box("a").sent, []);
 });
+
+test("files in New thread's box go with its first words, and are the box's again where surely none began", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "f1", name: "a.png", size: 3 }];
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  await desk.load("new");
+  const ids = (): string[] => (desk.box("new").files ?? []).map((f) => f.id);
+  const params = { machine: "here", agent: "claude" as const, model: "", effort: "", text: "Look" };
+  desk.type("new", "Look");
+  mallee.told["start"] = { error: "Nothing was started.", code: "not_started" };
+  assert.equal(await desk.starts(params), undefined);
+  assert.deepEqual(mallee.asked.findLast((a) => a.method === "start")?.params["files"], ["f1"]);
+  assert.deepEqual(ids(), ["f1"]);
+  mallee.told["start"] = { result: { thread: "t1" } };
+  assert.equal(await desk.starts(params), "t1");
+  assert.deepEqual(mallee.asked.findLast((a) => a.method === "start")?.params["files"], ["f1"]);
+});
