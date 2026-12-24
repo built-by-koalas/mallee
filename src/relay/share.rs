@@ -190,6 +190,8 @@ pub(super) fn typed(turn: &str, sent: impl Fn(&str) -> bool) -> Typed {
     Typed::Words(if more { format!("{own}\n{LEFT_OUT}") } else { own })
 }
 
+/// ponytail: one fixed time; a message the agent takes up later than this is held, never shared.
+const OPEN_SECS: i64 = 60;
 const SENT: &str = "CREATE TABLE IF NOT EXISTS thread_sent(
     id INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL, words TEXT NOT NULL, after INTEGER NOT NULL, made INTEGER NOT NULL,
     turn INTEGER, UNIQUE(conversation, turn))";
@@ -207,9 +209,10 @@ pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64,
 /// words made before that message, and that send stands for no other message. No send stays open for a later
 /// message to take: those older than the one taken are dropped, and a message that is none of them uses up the
 /// oldest. Where in doubt the words are held.
+/// A send runs out: its message is one dated no more than `OPEN_SECS` after it (a little before, for clocks).
 /// The caller asks for EVERY message of the person's, in order, from when the send was made, and takes an error
 /// for no.
-pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, _at: i64, words: &str) -> Result<bool, String> {
+pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, at: i64, words: &str) -> Result<bool, String> {
     db.execute_batch(SENT).map_err(|e| e.to_string())?;
     let e = |e: rusqlite::Error| e.to_string();
     let tx = db.unchecked_transaction().map_err(e)?;
@@ -217,9 +220,10 @@ pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, _at: i64, wo
     let took: Option<i64> = tx
         .query_row(
             "UPDATE thread_sent SET turn=?2 WHERE turn IS NULL AND id=(SELECT id FROM thread_sent
-                 WHERE conversation=?1 AND words=?3 AND turn IS NULL AND after<?2 ORDER BY id LIMIT 1)
+                 WHERE conversation=?1 AND words=?3 AND turn IS NULL AND after<?2 AND ?4 BETWEEN made-5 AND made+?5
+                 ORDER BY id LIMIT 1)
              AND NOT EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn=?2) RETURNING id",
-            params![conversation, turn, words],
+            params![conversation, turn, words, at, OPEN_SECS],
             |r| r.get(0),
         )
         .optional()
@@ -231,9 +235,9 @@ pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, _at: i64, wo
         ),
         None => tx.execute(
             "UPDATE thread_sent SET turn=?2 WHERE id=(SELECT id FROM thread_sent
-                 WHERE conversation=?1 AND turn IS NULL AND after<?2 ORDER BY id LIMIT 1)
+                 WHERE conversation=?1 AND turn IS NULL AND after<?2 AND ?3 BETWEEN made-5 AND made+?4 ORDER BY id LIMIT 1)
              AND NOT EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn=?2)",
-            params![conversation, turn],
+            params![conversation, turn, at, OPEN_SECS],
         ),
     }
     .map_err(e)?;
