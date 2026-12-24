@@ -1768,6 +1768,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let stream = if headless && !wired { Some(stream_dir()?) } else { None };
         if let Some(dir) = &stream {
             crate::headless::say(dir, &task)?;
+            // (what Wire::mode reads)
+            std::fs::write(dir.join("mode"), &mode).map_err(|e| format!("mallee sub: {e}"))?;
             // marked mallee's (entrypoint): mallee shows a headless run another program made (sdk-cli) as no thread
             let mut run = format!(
                 "CLAUDE_CODE_ENTRYPOINT=mallee MALLEE_REVIEW_AGENT=1 MALLEE_REVIEW_AUTHOR={agent} {} {}",
