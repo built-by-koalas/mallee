@@ -52,7 +52,7 @@ export interface ChangesProps {
 }
 
 const FILES_PAGE = 40;
-/** Two columns only where the lines have this much room. */
+/** Two columns only where the changes have this much room. */
 const TWO_FROM = 900;
 const NONE: readonly FileEntry[] = [];
 
@@ -437,10 +437,11 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
     return () => removeEventListener("scroll", moved, true);
   }, []);
   useEffect(() => {
-    const lines = scrollRef.current;
-    if (!lines) return;
-    const watch = new ResizeObserver(() => setWide(lines.clientWidth >= TWO_FROM));
-    watch.observe(lines);
+    // (the whole of the changes, a list beside the lines counted in)
+    const all = splitRef.current;
+    if (!all) return;
+    const watch = new ResizeObserver(() => setWide(all.clientWidth >= TWO_FROM));
+    watch.observe(all);
     return () => watch.disconnect();
   }, [view]);
   const set = (name: string, on: boolean, keep: (on: boolean) => void): void => {
