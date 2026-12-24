@@ -202,6 +202,10 @@ For long replies, the manager and `sub wait` get the opening line, up to two lik
 
 For a fresh Codex terminal use `mallee sub start codex --fast "Check the diff"` or `--no-fast` for standard speed. These flags override the service tier for that launch only. Without either flag the usual settings and idle helper reuse apply. The agent and account must support the requested tier.
 
+Run `mallee sub codex-updates off` once to skip startup update checks in future local Codex helper terminals across projects. Use `mallee sub codex-updates` to inspect the setting or add `inherit` to restore Codex defaults. Mallee saves the choice in its own user settings. Ordinary Codex sessions and remote helpers keep their own settings.
+
+Before launching a batch, review each hook you intend to run in Codex with `/hooks`. Codex remembers trust for the reviewed definition in that Codex home. A new or changed hook needs fresh review. Skipping a prompt once leaves the hook untrusted. Helpers already waiting at a prompt may still need an answer. Mallee never replays a trust choice.
+
 **Usage.** Each live helper shows its full thread’s input (including cache reads and writes) plus output tokens. Speed comes from the latest Codex thread setting or Claude reply. Missing measurements show as `unknown` in the terminal and `null` in JSON.
 
 The weekly total starts Monday at midnight in local time. It counts distinct local helper threads in the list’s scope, including saved closed helpers. A resumed thread counts once. Remote helpers and threads without usage are excluded from the sum and reported as unknown. A stopped helper with no saved record is outside this total.

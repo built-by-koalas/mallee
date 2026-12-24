@@ -235,7 +235,7 @@ fn hooks_review(screen: &str) -> Option<Asks> {
     }
     let need = screen.lines().rev().find(|l| l.contains("need review before they can run")).map_or("hooks need review before they can run", |l| l.trim().trim_start_matches('⚠').trim());
     Some(Asks {
-        text: format!("codex: {need} (mallee's own among them, changed by a newer mallee)"),
+        text: format!("codex: {need} Review individual hooks in the Codex terminal. Closing leaves untrusted hooks off."),
         options: vec!["Trust them all".into(), "Close, and leave them off".into()],
         selected: 1,
         numbered: false,

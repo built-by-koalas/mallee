@@ -49,7 +49,8 @@ trust_level = "trusted"
         assert "inherit" in updates()
         updates("off")
         assert "checks: off" in updates()
-        assert "Hooks need review" in start("first")
+        first = start("first")
+        assert "Hooks need review" in first and "Skipping once" in first
         # Explicitly trust the sole inert fixture in this temporary home.
         assert "1 hook is new or changed" in tmux("capture-pane", "-pt", "%0")
         tmux("send-keys", "-t", "%0", "Down", "Enter")

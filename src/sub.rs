@@ -2684,7 +2684,10 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
         else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
     let to = asks::shown_id(&p.id, &p.agent, a, request).map_or_else(|| "in its own terminal, for another in the same words can't be told from it".into(),
         |id| format!("mallee sub answer {target} --ask {id} {how}"));
-    format!("{}\n{}\nanswer it ({who}): {to}", a.text, opts.join("\n"))
+    let hint = if p.agent == "codex" && a.options.iter().any(|o| o == "Review hooks") {
+        "\nReview individual hooks in Codex. It remembers trusted definitions in this Codex home. Skipping once leaves them untrusted."
+    } else { "" };
+    format!("{}\n{}\nanswer it ({who}): {to}{hint}", a.text, opts.join("\n"))
 }
 
 /// Whether a question asks leave to do something (run a command, trust a folder, edit a file) rather
