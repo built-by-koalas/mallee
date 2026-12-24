@@ -212,6 +212,8 @@ pub fn hold(dir: &Path, argv: &[String], cwd: &Path, env: &[(String, String)]) -
     let agent = crate::at::command(Command::new(program).args(args).current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v))));
     let env = agent.get_envs().filter_map(|(k, v)| Some(format!("{}={} ", k.to_string_lossy(), quote(&v?.to_string_lossy()))));
     let run = env.collect::<String>() + &std::iter::once(agent.get_program()).chain(agent.get_args()).map(|w| quote(&w.to_string_lossy())).collect::<Vec<_>>().join(" ");
+    // `tail -f` outlives the agent: its end is told by `exit`
+    let run = format!("{{ {run}; echo $? > {}; }}", quote(&dir.join("exit").to_string_lossy()));
     let mut sh = Command::new("sh");
     sh.arg("-c").arg(crate::headless::pipe(dir, &run));
     if let Some(d) = agent.get_current_dir() {
@@ -223,9 +225,9 @@ pub fn hold(dir: &Path, argv: &[String], cwd: &Path, env: &[(String, String)]) -
     Ok(child.id())
 }
 
-/// Whether the group `hold` started is there.
+/// Whether what `hold` started is there.
 pub fn alive(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("pid")).is_ok_and(|pid| {
+    !dir.join("exit").exists() && std::fs::read_to_string(dir.join("pid")).is_ok_and(|pid| {
         Command::new("kill").args(["-0", "--", &format!("-{}", pid.trim())]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     })
 }
