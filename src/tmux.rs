@@ -64,6 +64,8 @@ pub(crate) const OWN_SCREEN: &str = "The agent's own screen is open in the termi
 
 /// Direct terminal input bypasses Mallee's lock. Include linked native views.
 pub(crate) fn check_unattached(pane: &str) -> Result<(), String> {
+    // no terminal, so nobody's screen
+    if crate::wired::is(pane) { return if crate::wired::there(pane) { Ok(()) } else { Err("The koala is no longer running.".into()) }; }
     let rows = run(&["list-panes", "-a", "-F", "#{pane_id} #{window_active} #{session_attached}"])?;
     let mut found = false;
     for row in rows.lines() {

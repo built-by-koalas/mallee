@@ -758,12 +758,57 @@ fn jobs_told(line: &str) -> Option<usize> {
     n.parse().ok()
 }
 
+/// What a thread with no screen says and does, from its protocol's stream, sent as it changes while it is the one shown.
+/// The new lines alone are read at each look, so its words are on the screen within a moment of their coming.
+fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<(), ()> {
+    let dir = crate::wired::dir(&t.pane).to_string_lossy().into_owned();
+    let (mut heard, mut last, mut sent) = (crate::wired::Heard::default(), String::new(), Instant::now());
+    let (mut asked, mut closed) = (false, String::new());
+    while target.lock().unwrap().epoch == t.epoch {
+        heard.hear(&t.pane);
+        let (asks, whole) = sub::wire_pending(&dir).map_or((None, None), |q| (Some(types::Asks { prompt: Some(q.id), ..q.asks }), q.whole));
+        // a request that went with its agent or its turn says why: nobody answered it
+        if asks.is_some() { closed.clear(); }
+        else if asked && let Some(why) = crate::wired::failure(&t.pane) { closed = format!("The question closed unanswered: {why}"); }
+        asked = asks.is_some();
+        let state = WindowState {
+            closed: closed.clone(),
+            whole,
+            working: mux::tagged(&t.pane, "state") == "busy",
+            limit: None,
+            interrupted: false,
+            background: 0,
+            asks,
+            live: live::Live { writing: heard.writing.clone(), doing: heard.doing.clone(), detail: String::new() },
+            mode: String::new(),
+            sign_in: false,
+            works_on: false,
+            draws_work: false,
+            moved_on: mux::tagged(&t.pane, "moved_on"),
+        };
+        let now = format!("{state:?}");
+        // (once a second too: a question answered elsewhere and asked again alike is told apart by when)
+        if now != last || sent.elapsed() > Duration::from_secs(1) {
+            tx.send(Msg::State(t.epoch, state)).map_err(drop)?;
+            if heard.full.is_some() { tx.send(Msg::Full(t.epoch, heard.full)).map_err(drop)?; }
+            (last, sent) = (now, Instant::now());
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    Ok(())
+}
+
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
 /// each change (and again each second, for what waits on time), so an answer comes in as it is written.
 fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
     let (mut epoch, mut stream, mut screen, mut stood, mut asked, mut moved_on) = (None, None, None, true, false, String::new());
     loop {
         let t = target.lock().unwrap().clone();
+        if crate::wired::is(&t.pane) {
+            (epoch, stream) = (None, None);
+            if wired_screen(&target, &t, &tx).is_err() { return; }
+            continue;
+        }
         if epoch != Some(t.epoch) {
             epoch = Some(t.epoch);
             stream = (!t.pane.is_empty()).then(|| {
@@ -824,7 +869,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         let limit = crate::acts::menu_says(&t.pane, &t.agent, || seen.clone());
         let state = WindowState { working: working && limit.is_none(), limit, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
             // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
-            draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone() };
+            draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone(), closed: String::new(), whole: None };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }
@@ -3211,6 +3256,10 @@ impl Session {
         let asks = state.asks.as_ref().is_some_and(|a| !a.options.is_empty());
         if asks != self.asked_at.is_some() { self.dirty = true; }
         self.asked_at = if asks { self.asked_at.or(Some(Instant::now())) } else { None };
+        if !state.closed.is_empty() && state.closed != self.state.closed {
+            self.note = state.closed.clone();
+            self.dirty = true;
+        }
         if !state.mode.is_empty() && state.mode != self.mode {
             self.mode = state.mode.clone();
             self.dirty = true;
@@ -3661,7 +3710,7 @@ impl Session {
             }
             if let Some(p) = t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
                 if mux::tagged(&t.pane, "state") != "busy" { return Err("The turn has ended".into()); }
-                return crate::headless::interrupt(Path::new(&p.stream), &format!("mallee-{}", now()));
+                return sub::wire_stop(&p.stream);
             }
             if let Some(p) = &t.recipient {
                 let panes = mux::all_panes();
