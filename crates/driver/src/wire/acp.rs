@@ -1,27 +1,558 @@
-//! Not written yet.
+//! The Agent Client Protocol, v1: JSON-RPC, one line each, to grok, opencode and agy
+//! (agentclientprotocol.com; what each offers is what its `initialize` says). We declare no file and
+//! no terminal ability of ours: the agent does its own work under its own permission rules.
+//!
+//! The folder also has `session` (its id), `hello` and `session.json` (what initialize and the
+//! session's start answered) and `skip` (where a loaded session's replay ends).
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
-use super::{Can, Event, Image, Request, Setting, Start, State, Wire};
+use serde_json::{Value, json};
+
+use super::{Can, Choice, Event, Image, Kind, Request, Setting, Start, State, Status, Wire, alive, clean, hold, lock, read, write};
 use crate::Asks;
 
 pub struct Acp;
 
-const NOT_YET: &str = "mallee doesn't drive this agent over its protocol yet";
+const PERMISSION: &str = "session/request_permission";
+const WORDS: usize = 1 << 20;
+
+/// What the two files have said so far; read on from where it was left.
+#[derive(Default, Clone)]
+struct Seen {
+    told: u64,
+    heard: u64,
+    /// ids of the requests we made that have no answer yet, with their method
+    open: Vec<(u64, String)>,
+    /// ids of its requests that in.jsonl answers
+    answered: Vec<Value>,
+    /// its requests, unanswered by `answered` or not yet looked at
+    asked: Vec<Value>,
+    /// the turn was told to stop
+    cancelled: bool,
+    /// each tool call as last told, for a permission that names only its id
+    tools: HashMap<String, Value>,
+    saying: String,
+    said: String,
+    /// why the last turn ended badly
+    failed: Option<String>,
+}
+
+static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
+
+/// Reads on in both files. Under `lock` what it says of requests holds.
+fn seen(dir: &Path) -> Seen {
+    let mut all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let s = all.entry(dir.to_owned()).or_default();
+    let (told, at) = read(&dir.join("in.jsonl"), s.told);
+    s.told = at;
+    for l in told {
+        match (l["method"].as_str(), l.get("id")) {
+            (Some(method), Some(id)) => {
+                if method == "session/prompt" { (s.cancelled, s.failed) = (false, None); }
+                if let Some(id) = id.as_u64() { s.open.push((id, method.into())); }
+            }
+            (Some("session/cancel"), None) => s.cancelled = true,
+            (None, Some(id)) => s.answered.push(id.clone()),
+            _ => {}
+        }
+    }
+    let (heard, at) = read(&dir.join("out.jsonl"), s.heard);
+    s.heard = at;
+    for l in heard {
+        match (l["method"].as_str(), l.get("id")) {
+            // one id is asked once: again, it is the same request
+            (Some(_), Some(id)) if !s.asked.iter().any(|a| a["id"] == *id) => s.asked.push(l),
+            (Some("session/update"), None) => {
+                let u = &l["params"]["update"];
+                match u["sessionUpdate"].as_str() {
+                    Some("agent_message_chunk") if s.saying.len() < WORDS => s.saying += u["content"]["text"].as_str().unwrap_or(""),
+                    Some("tool_call" | "tool_call_update") => {
+                        let kept = s.tools.entry(u["toolCallId"].as_str().unwrap_or("").into()).or_insert_with(|| json!({}));
+                        merge(kept, u);
+                    }
+                    _ => {}
+                }
+            }
+            (None, Some(id)) => {
+                let Some(i) = s.open.iter().position(|(ours, _)| Some(*ours) == id.as_u64()) else { continue };
+                let (_, method) = s.open.remove(i);
+                if method == "session/prompt" {
+                    s.said = std::mem::take(&mut s.saying);
+                    s.failed = ended(&l);
+                }
+            }
+            _ => {}
+        }
+    }
+    s.clone()
+}
+
+/// What an update names stands over what was kept.
+fn merge(kept: &mut Value, new: &Value) {
+    for (k, v) in new.as_object().into_iter().flatten() {
+        if !v.is_null() { kept[k] = v.clone(); }
+    }
+}
+
+/// Why a prompt's answer is no good end.
+fn ended(answer: &Value) -> Option<String> {
+    if let Some(e) = answer.get("error") {
+        return Some(clean(e["message"].as_str().unwrap_or("the turn failed"), 500));
+    }
+    match answer["result"]["stopReason"].as_str() {
+        Some("end_turn" | "cancelled") => None,
+        Some("max_tokens") => Some("it reached its limit of output".into()),
+        Some("max_turn_requests") => Some("it reached its limit of steps in one turn".into()),
+        Some("refusal") => Some("it refused".into()),
+        _ => Some("the turn ended without saying why".into()),
+    }
+}
+
+fn busy(s: &Seen) -> bool {
+    s.open.iter().any(|(_, m)| m == "session/prompt")
+}
+
+/// Its unanswered requests; what can't be answered by the person is answered here: an unknown kind
+/// refused, one of a stopped turn cancelled. Called with the lock held.
+fn open_requests(dir: &Path, f: &mut std::fs::File) -> Vec<Value> {
+    let s = seen(dir);
+    let mut open = Vec::new();
+    for r in s.asked.into_iter().filter(|r| !s.answered.contains(&r["id"])) {
+        let reply = if r["method"] != PERMISSION {
+            json!({"jsonrpc": "2.0", "id": r["id"], "error": {"code": -32601, "message": "mallee does not do this"}})
+        } else if s.cancelled || options(&r).is_empty() {
+            json!({"jsonrpc": "2.0", "id": r["id"], "result": {"outcome": {"outcome": "cancelled"}}})
+        } else {
+            open.push(r);
+            continue;
+        };
+        let _ = write(f, &reply);
+    }
+    open
+}
+
+/// The options a person may be shown: (label, optionId, kind). One of an unknown kind is not offered.
+fn options(r: &Value) -> Vec<(String, String, &'static str)> {
+    let mut out: Vec<(String, String, &str)> = Vec::new();
+    let all = r["params"]["options"].as_array();
+    let has_once = all.into_iter().flatten().any(|o| o["kind"] == "reject_once");
+    for o in all.into_iter().flatten().take(12) {
+        let kind = match o["kind"].as_str() {
+            Some("allow_once") => "allow_once",
+            Some("allow_always") => "allow_always",
+            Some("reject_once") => "reject_once",
+            // never for good where it can be refused once: the agent keeps that
+            Some("reject_always") if !has_once => "reject_always",
+            _ => continue,
+        };
+        let Some(id) = o["optionId"].as_str() else { continue };
+        let mut label = clean(o["name"].as_str().unwrap_or(kind), 500);
+        while out.iter().any(|(l, ..)| *l == label) {
+            label += " (again)";
+        }
+        out.push((label, id.to_string(), kind));
+    }
+    out
+}
+
+/// A permission as a question. The command and paths come from the request itself, not its title.
+fn request(r: &Value, tools: &HashMap<String, Value>) -> Request {
+    let call = &r["params"]["toolCall"];
+    let mut whole = call["toolCallId"].as_str().and_then(|id| tools.get(id)).cloned().unwrap_or_else(|| json!({}));
+    merge(&mut whole, call);
+    let input = &whole["rawInput"];
+    let title = whole["title"].as_str().unwrap_or("this");
+    let mut what = if input.as_object().is_some_and(|o| !o.is_empty()) {
+        let name = match whole["kind"].as_str() {
+            Some("execute") => "bash",
+            _ => title,
+        };
+        crate::headless::tool(name, input)
+    } else {
+        crate::asks::visible(title)
+    };
+    for place in whole["locations"].as_array().into_iter().flatten() {
+        if let Some(path) = place["path"].as_str().filter(|p| !what.contains(*p)) {
+            what += &format!("\npath: {}", crate::asks::visible(path));
+        }
+    }
+    let opts = options(r);
+    let at = |k: &str| opts.iter().position(|o| o.2 == k);
+    Request {
+        id: r["id"].to_string(),
+        once: at("allow_once"),
+        deny: at("reject_once").or_else(|| at("reject_always")),
+        always: at("allow_always"),
+        asks: Asks { text: format!("Allow it? {}", clean(&what, 20_000)), options: opts.into_iter().map(|o| o.0).collect(), numbered: true, ..Default::default() },
+        permission: true,
+        custom: false,
+        plan: whole["kind"] == "switch_mode",
+    }
+}
+
+fn keep(dir: &Path, file: &str, value: &str) -> Result<(), String> {
+    std::fs::write(dir.join(file), value).map_err(|e| e.to_string())
+}
+
+fn kept(dir: &Path, file: &str) -> Value {
+    std::fs::read(dir.join(file)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+}
+
+fn session_id(dir: &Path) -> Result<String, String> {
+    std::fs::read_to_string(dir.join("session")).map_err(|_| "it has no session".into())
+}
+
+fn err_tail(dir: &Path) -> String {
+    let text = std::fs::read_to_string(dir.join("err.log")).unwrap_or_default();
+    clean(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it ended"), 300)
+}
+
+/// Sends a request, under the lock already held; its id.
+fn ask(dir: &Path, f: &mut std::fs::File, method: &str, params: Value) -> Result<u64, String> {
+    let (lines, _) = read(&dir.join("in.jsonl"), 0);
+    let id = lines.iter().filter(|l| l["method"].is_string()).filter_map(|l| l["id"].as_u64()).max().map_or(0, |i| i + 1);
+    write(f, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+    Ok(id)
+}
+
+/// A request and its answer, waited for.
+fn call(dir: &Path, method: &str, params: Value) -> Result<Value, String> {
+    let id = ask(dir, &mut lock(dir)?, method, params)?;
+    let (began, mut from, mut looked) = (Instant::now(), 0, Instant::now());
+    loop {
+        let (lines, at) = read(&dir.join("out.jsonl"), from);
+        from = at;
+        if let Some(a) = lines.into_iter().find(|l| l["method"].is_null() && l["id"].as_u64() == Some(id)) {
+            return match a.get("error") {
+                Some(e) if e["code"] == -32000 => Err("it is not signed in: open it in its own terminal and sign in".into()),
+                Some(e) => Err(format!("{method}: {}", clean(e["message"].as_str().unwrap_or("refused"), 500))),
+                None => Ok(a["result"].clone()),
+            };
+        }
+        if began.elapsed() > Duration::from_secs(60) {
+            return Err(format!("no answer to {method} in a minute"));
+        }
+        // it may have died: looked for twice a second
+        if looked.elapsed() > Duration::from_millis(500) {
+            looked = Instant::now();
+            if !alive(dir) { return Err(format!("it ended: {}", err_tail(dir))); }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The agent's line: no flag that allows anything unless the person's mode is that.
+fn argv(s: &Start) -> Result<Vec<String>, String> {
+    let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    Ok(match s.agent.as_str() {
+        "grok" => {
+            let mut a = vec!["grok".to_string()];
+            if !s.mode.is_empty() {
+                a.extend(crate::agents::mode_flags("grok", &s.mode)?);
+            }
+            a.push("agent".into());
+            a.push("--no-leader".into());
+            if !s.model.is_empty() && s.model != "default" { a.extend(["-m".into(), s.model.clone()]); }
+            if !s.effort.is_empty() { a.extend(["--reasoning-effort".into(), s.effort.clone()]); }
+            a.push("stdio".into());
+            a
+        }
+        "opencode" => words(&["opencode", "acp"]),
+        "agy" => words(&["agy", "acp"]),
+        other => return Err(format!("{other} does not speak this protocol")),
+    })
+}
+
+/// The session's choices: its config options, else its modes.
+fn settings_of(v: &Value) -> Vec<Setting> {
+    let text = |v: &Value| clean(v.as_str().unwrap_or(""), 500);
+    let mut out: Vec<Setting> = v["configOptions"].as_array().into_iter().flatten().filter_map(|o| {
+        let id = o["id"].as_str()?.to_string();
+        // options may come in groups
+        let flat = o["options"].as_array()?.iter().flat_map(|c| match c["options"].as_array() {
+            Some(group) => group.clone(),
+            None => vec![c.clone()],
+        });
+        let choices: Vec<Choice> = flat.filter_map(|c| Some(Choice { value: c["value"].as_str()?.to_string(), name: text(&c["name"]), about: text(&c["description"]) })).collect();
+        let kind = match o["category"].as_str() {
+            Some("model") => Kind::Model,
+            Some("thought_level") => Kind::Effort,
+            Some("mode") => Kind::Mode,
+            _ => Kind::Other,
+        };
+        Some(Setting { id, kind, name: text(&o["name"]), current: text(&o["currentValue"]), choices })
+    }).collect();
+    if !out.iter().any(|s| s.kind == Kind::Mode)
+        && let Some(modes) = v["modes"]["availableModes"].as_array()
+    {
+        let choices = modes.iter().filter_map(|m| Some(Choice { value: m["id"].as_str()?.to_string(), name: text(&m["name"]), about: text(&m["description"]) })).collect();
+        out.push(Setting { id: MODES.into(), kind: Kind::Mode, name: "Mode".into(), current: text(&v["modes"]["currentModeId"]), choices });
+    }
+    out
+}
+
+/// The setting that is the older `modes`, changed by its own call.
+const MODES: &str = "session/set_mode";
+
+/// What is asked for at the start and is not on the command line: chosen in the session, or refused.
+fn choose(dir: &Path, wire: &Acp, kind: Kind, value: &str) -> Result<(), String> {
+    let all = wire.settings(dir);
+    let found = all.iter().filter(|s| s.kind == kind).find_map(|s| {
+        s.choices.iter().find(|c| c.value == value || c.name.eq_ignore_ascii_case(value)).map(|c| (s.id.clone(), c.value.clone()))
+    });
+    match found {
+        Some((id, value)) => wire.set(dir, &id, &value),
+        None => Err(format!("it offers no {} \"{value}\"", match kind { Kind::Model => "model", Kind::Effort => "effort", _ => "mode" })),
+    }
+}
+
+fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
+    let dir = &s.dir;
+    let hello = call(dir, "initialize", json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+        "clientInfo": {"name": "mallee", "title": "mallee", "version": env!("CARGO_PKG_VERSION")},
+    }))?;
+    if hello["protocolVersion"] != 1 {
+        return Err("it speaks a version of the protocol this mallee doesn't".into());
+    }
+    keep(dir, "hello", &hello.to_string())?;
+    let caps = &hello["agentCapabilities"];
+    let cwd = std::path::absolute(&s.cwd).map_err(|e| e.to_string())?;
+    let mut params = json!({"cwd": cwd, "mcpServers": []});
+    if s.agent == "grok" && !s.rules.is_empty() {
+        params["_meta"] = json!({"rules": s.rules});
+    }
+    let offers = |what: &str| caps["sessionCapabilities"].get(what).is_some_and(|v| !v.is_null());
+    let (session, result) = match &s.resume {
+        None => {
+            let r = call(dir, "session/new", params)?;
+            (r["sessionId"].as_str().ok_or("it began no session")?.to_string(), r)
+        }
+        Some(id) => {
+            params["sessionId"] = json!(id);
+            let method = if s.fork {
+                if !offers("fork") { return Err("it can't fork a session".into()); }
+                "session/fork"
+            } else if offers("resume") {
+                "session/resume"
+            } else if caps["loadSession"] == true {
+                "session/load"
+            } else {
+                return Err("it can't take a session up again".into());
+            };
+            let r = call(dir, method, params)?;
+            // what load replayed is not this process's
+            if method == "session/load" {
+                let len = std::fs::metadata(dir.join("out.jsonl")).map_or(0, |m| m.len());
+                keep(dir, "skip", &len.to_string())?;
+            }
+            (r["sessionId"].as_str().unwrap_or(id).to_string(), r)
+        }
+    };
+    keep(dir, "session", &session)?;
+    keep(dir, "session.json", &result.to_string())?;
+    // grok takes these on its line
+    if s.agent != "grok" {
+        for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort), (Kind::Mode, &s.mode)] {
+            if !value.is_empty() { choose(dir, acp, kind, value)?; }
+        }
+    }
+    if !s.task.is_empty() {
+        // no other way to give them: at the top of the first task
+        let task = if s.agent != "grok" && !s.rules.is_empty() { format!("{}\n{}", s.rules, s.task) } else { s.task.clone() };
+        acp.tell(dir, &task, &s.images)?;
+    }
+    Ok(())
+}
 
 impl Wire for Acp {
-    fn name(&self) -> &'static str { "acp" }
-    fn can(&self, _: &Path) -> Can { Can::default() }
-    fn start(&self, _: &Start) -> Result<u32, String> { Err(NOT_YET.into()) }
-    fn tell(&self, _: &Path, _: &str, _: &[Image]) -> Result<(), String> { Err(NOT_YET.into()) }
-    fn stop_turn(&self, _: &Path) -> Result<(), String> { Err(NOT_YET.into()) }
-    fn pending(&self, _: &Path) -> Option<Request> { None }
-    fn answer(&self, _: &Path, _: &str, _: &Asks, _: &str) -> Result<String, String> { Err(NOT_YET.into()) }
-    fn state(&self, _: &Path) -> Option<State> { None }
-    fn session(&self, _: &Path) -> Option<String> { None }
-    fn settings(&self, _: &Path) -> Vec<Setting> { Vec::new() }
-    fn set(&self, _: &Path, _: &str, _: &str) -> Result<(), String> { Err(NOT_YET.into()) }
-    fn events(&self, _: &Path, from: u64) -> (Vec<Event>, u64) { (Vec::new(), from) }
-    fn last_said(&self, _: &Path) -> String { String::new() }
-    fn terminal(&self, _: &str, _: &str) -> Result<Vec<String>, String> { Err(NOT_YET.into()) }
+    fn name(&self) -> &'static str {
+        "acp"
+    }
+
+    fn can(&self, dir: &Path) -> Can {
+        let caps = &kept(dir, "hello")["agentCapabilities"];
+        let offers = |what: &str| caps["sessionCapabilities"].get(what).is_some_and(|v| !v.is_null());
+        Can {
+            resume: caps["loadSession"] == true || offers("resume"),
+            fork: offers("fork"),
+            images: caps["promptCapabilities"]["image"] == true,
+            settings: !self.settings(dir).is_empty(),
+            both: false,
+        }
+    }
+
+    fn start(&self, s: &Start) -> Result<u32, String> {
+        std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
+        if s.dir.join("in.jsonl").exists() {
+            return Err("this stream folder has had its process".into());
+        }
+        keep(&s.dir, "wire", "acp")?;
+        let pid = hold(&s.dir, &argv(s)?, &s.cwd, &s.env)?;
+        begin(self, s).inspect_err(|_| {
+            let _ = crate::headless::stop(&s.dir);
+        })?;
+        Ok(pid)
+    }
+
+    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), String> {
+        let session = session_id(dir)?;
+        if !images.is_empty() && !self.can(dir).images {
+            return Err("it takes no pictures".into());
+        }
+        let mut prompt: Vec<Value> = images.iter().map(|i| json!({"type": "image", "mimeType": i.mime, "data": i.data})).collect();
+        prompt.push(json!({"type": "text", "text": words}));
+        if !alive(dir) {
+            return Err(format!("it ended: {}", err_tail(dir)));
+        }
+        let mut f = lock(dir)?;
+        if busy(&seen(dir)) {
+            return Err("it is at work: stop its turn, or wait for it to end".into());
+        }
+        ask(dir, &mut f, "session/prompt", json!({"sessionId": session, "prompt": prompt}))?;
+        Ok(())
+    }
+
+    fn stop_turn(&self, dir: &Path) -> Result<(), String> {
+        let session = session_id(dir)?;
+        let mut f = lock(dir)?;
+        if !busy(&seen(dir)) {
+            return Err("The turn has ended".into());
+        }
+        write(&mut f, &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}))?;
+        // every open permission is now cancelled
+        open_requests(dir, &mut f);
+        Ok(())
+    }
+
+    fn pending(&self, dir: &Path) -> Option<Request> {
+        if seen(dir).asked.is_empty() { return None; }
+        let mut f = lock(dir).ok()?;
+        let open = open_requests(dir, &mut f);
+        open.first().map(|r| request(r, &seen(dir).tools))
+    }
+
+    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, String> {
+        let mut f = lock(dir)?;
+        let open = open_requests(dir, &mut f);
+        let r = open.first().ok_or("it asks nothing now")?;
+        let now = request(r, &seen(dir).tools);
+        if now.id != id || now.asks != *expected {
+            return Err("The question changed. Check the new choices before answering.".into());
+        }
+        let (label, option, _) = options(r).into_iter().find(|o| o.0 == said).ok_or("This takes one of its choices")?;
+        write(&mut f, &json!({"jsonrpc": "2.0", "id": r["id"], "result": {"outcome": {"outcome": "selected", "optionId": option}}}))?;
+        Ok(label)
+    }
+
+    fn state(&self, dir: &Path) -> Option<State> {
+        if self.pending(dir).is_some() { return Some(State::Waiting); }
+        let s = seen(dir);
+        Some(if busy(&s) {
+            // only now is a look at the process worth one
+            if alive(dir) { State::Working } else { State::Failed(err_tail(dir)) }
+        } else {
+            s.failed.map_or(State::Resting, State::Failed)
+        })
+    }
+
+    fn session(&self, dir: &Path) -> Option<String> {
+        session_id(dir).ok()
+    }
+
+    fn settings(&self, dir: &Path) -> Vec<Setting> {
+        let mut now = kept(dir, "session.json");
+        // what it has said of them since, the last standing
+        for l in read(&dir.join("out.jsonl"), 0).0 {
+            let u = &l["params"]["update"];
+            match u["sessionUpdate"].as_str() {
+                Some("config_option_update") => now["configOptions"] = u["configOptions"].clone(),
+                Some("current_mode_update") => now["modes"]["currentModeId"] = u["currentModeId"].clone(),
+                _ => {}
+            }
+            if let Some(o) = l["result"].get("configOptions") {
+                now["configOptions"] = o.clone();
+            }
+        }
+        settings_of(&now)
+    }
+
+    fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
+        let session = session_id(dir)?;
+        let all = self.settings(dir);
+        let s = all.iter().find(|s| s.id == setting).ok_or("it has no such setting")?;
+        if !s.choices.iter().any(|c| c.value == value) {
+            return Err(format!("{} has no such choice", s.name));
+        }
+        if setting == MODES {
+            call(dir, MODES, json!({"sessionId": session, "modeId": value}))?;
+            let mut now = kept(dir, "session.json");
+            now["modes"]["currentModeId"] = json!(value);
+            return keep(dir, "session.json", &now.to_string());
+        }
+        call(dir, "session/set_config_option", json!({"sessionId": session, "configId": setting, "value": value}))?;
+        Ok(())
+    }
+
+    fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64) {
+        let skip = std::fs::read_to_string(dir.join("skip")).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let (lines, at) = read(&dir.join("out.jsonl"), from.max(skip));
+        (lines.iter().filter_map(event).collect(), at)
+    }
+
+    fn last_said(&self, dir: &Path) -> String {
+        let s = seen(dir);
+        clean(if s.saying.is_empty() { &s.said } else { &s.saying }, WORDS)
+    }
+
+    fn terminal(&self, _: &Path, agent: &str, id: &str) -> Result<Vec<String>, String> {
+        let flag = match agent {
+            "grok" => "--resume",
+            "opencode" => "--session",
+            "agy" => "--conversation",
+            other => return Err(format!("{other} has no session to open")),
+        };
+        Ok(vec![agent.into(), flag.into(), id.into()])
+    }
 }
+
+fn event(l: &Value) -> Option<Event> {
+    let text = |v: &Value| clean(v.as_str().unwrap_or(""), WORDS);
+    // the only answers with a stopReason are a prompt's
+    if l["method"].is_null() {
+        return (l["result"]["stopReason"].is_string() || l["error"].is_object() && l["id"].as_u64().is_some_and(|i| i > 1))
+            .then(|| Event::Ended { failed: ended(l) });
+    }
+    if l["method"] != "session/update" { return None; }
+    let u = &l["params"]["update"];
+    let status = |s: &Value| match s.as_str() {
+        Some("in_progress") => Status::Running,
+        Some("completed") => Status::Done,
+        Some("failed") => Status::Failed,
+        _ => Status::Pending,
+    };
+    Some(match u["sessionUpdate"].as_str()? {
+        "user_message_chunk" => Event::You(text(&u["content"]["text"])),
+        "agent_message_chunk" => Event::Words(text(&u["content"]["text"])),
+        "agent_thought_chunk" => Event::Thought(text(&u["content"]["text"])),
+        "tool_call" | "tool_call_update" => Event::Step {
+            id: text(&u["toolCallId"]),
+            title: clean(u["title"].as_str().unwrap_or(""), 500),
+            detail: u.get("rawInput").filter(|v| !v.is_null()).map_or_else(String::new, |v| clean(&v.to_string(), 4000)),
+            status: status(&u["status"]),
+        },
+        "plan" => Event::Plan(u["entries"].as_array()?.iter().take(100).map(|e| (clean(e["content"].as_str().unwrap_or(""), 500), status(&e["status"]))).collect()),
+        "usage_update" => Event::Usage { used: u["used"].as_u64()?, size: u["size"].as_u64()?, cost_usd: u["cost"]["amount"].as_f64().filter(|_| u["cost"]["currency"] == "USD") },
+        "config_option_update" => Event::Settings(settings_of(u)),
+        "notice" => Event::Notice(clean(&format!("{}{}{}", u["title"].as_str().unwrap_or(""), if u["description"].is_string() { ": " } else { "" }, u["description"].as_str().unwrap_or("")), 500)),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests;

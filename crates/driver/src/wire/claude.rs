@@ -88,7 +88,7 @@ impl Wire for Claude {
         headless::last_said(dir)
     }
 
-    fn terminal(&self, _: &str, id: &str) -> Result<Vec<String>, String> {
+    fn terminal(&self, _: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
         Ok(vec!["claude".into(), "--resume".into(), id.into()])
     }
 }
