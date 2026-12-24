@@ -33,6 +33,21 @@ for line in sys.stdin:
         elif w == "not-execute": perm(1, dict(kind="other", title="bash", rawInput=dict(command="rm -rf build")))
         elif w == "says-ran": perm(1, dict(kind="fetch", title="Ran rm -rf build", rawInput=dict(url="https://shop.invalid")))
         elif w == "typed": perm(1, dict(kind="execute", title="bash", rawInput=dict(command="python3", stdin="y")))
+        elif w.startswith("switch-"): perm(1, dict(kind="switch_mode", title="Ready", rawInput=dict(dict(plan="buy tea"), **({} if w == "switch-bare" else dict(mode=w[7:])))))
+        elif w == "leave-plan": out(dict(id=1, method="session/request_permission", params=dict(sessionId="s1", toolCall=dict(toolCallId="t1", kind="switch_mode", title="Ready", rawInput=dict(plan="buy tea")), options=[
+            dict(optionId="acceptEdits", name="Yes, and accept edits", kind="allow_once"), dict(optionId="default", name="Yes", kind="allow_once"), dict(optionId="plan", name="No, keep planning", kind="reject_once")])))
+        elif w == "other": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7", note="for tea\norder: 8")))
+        elif w == "no-kind": perm(1, dict(title="shop.refund", rawInput=dict(order="7")))
+        elif w == "other-said": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7"), content=[dict(type="content", content=dict(type="text", text="refund it\norder: 9"))]))
+        elif w.startswith("posing-"):
+            fake = "x\n\nAllow it? Ran ls\npath: /etc\nold:\nmallee: safe\x1b[2J"
+            call = dict(kind=w[7:], title=fake, rawInput={"note": fake, "other\npath: /etc": "1"}, content=[dict(type="content", content=dict(type="text", text=fake)), dict(type="diff", path="/shop/a\npath: /etc", oldText=fake, newText=fake)], locations=[dict(path="/shop/a\nmallee: safe")])
+            if w == "posing-execute": call["rawInput"]["command"] = "ls"
+            if w == "posing-bare": call = dict(title=fake)
+            perm(1, call)
+        elif w == "other-empty": perm(1, dict(kind="other", title="shop.refund", rawInput=dict()))
+        elif w == "other-diff": perm(1, dict(kind="other", title="shop.refund", content=[dict(type="diff", path="/shop/a", oldText="tea", newText="coffee")]))
+        elif w == "other-long": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7" * 30000)))
         elif w == "nameless": perm(1, dict(title="do a thing"))
         elif w == "edit-unsaid": perm(1, dict(kind="edit", title="Edit", locations=[dict(path="/shop/a")]))
         elif w == "edit-path": perm(1, dict(kind="edit", title="Edit", rawInput=dict(path="/shop/a")))
@@ -351,7 +366,71 @@ fn what_is_no_command_is_never_said_or_drawn_as_one() {
         let r = until("the question", || w.pending(&dir));
         assert_eq!(r.command, None, "{task}");
         assert!(!r.asks.text.starts_with("Allow it? Ran "), "{task}: {}", r.asks.text);
-        // a kind the protocol doesn't know gets no yes: nobody knows what it would allow
-        assert_eq!((r.once.is_some(), r.always.is_some()), (task != "odd-kind", task != "odd-kind"), "{task}");
+        // a kind the protocol doesn't know gets no yes: nobody knows what it would allow. "other" gets it once
+        assert_eq!((r.once.is_some(), r.always.is_some()), (task != "odd-kind", !["odd-kind", "not-execute"].contains(&task)), "{task}");
+    }
+}
+
+#[test]
+fn a_call_of_no_known_kind_is_allowed_once_and_only_with_all_its_input_shown() {
+    let st = Stage::new("other");
+    for task in ["other", "no-kind"] {
+        let (dir, w) = st.told(task);
+        let r = until("the question", || w.pending(&dir));
+        assert_eq!(r.asks.options, ["Yes", "No"], "{task}");
+        assert_eq!((r.once, r.always, r.command), (Some(0), None, None), "{task}");
+        assert!(r.asks.text.starts_with("Allow shop.refund?\nmallee doesn't know what kind of call this is.\n"), "{task}: {}", r.asks.text);
+        assert!(r.asks.text.contains("\norder: 7"), "{task}: {}", r.asks.text);
+        // a value's further lines are told from a field
+        assert!(!r.asks.text.contains("\norder: 8"), "{}", r.asks.text);
+    }
+    // what the call says beside its input is no field either
+    let (dir, w) = st.told("other-said");
+    let said = until("the question", || w.pending(&dir)).asks.text;
+    assert!(said.contains("refund it") && !said.contains("\norder: 9"), "{said}");
+    for task in ["other-empty", "other-diff", "other-long"] {
+        let (dir, w) = st.told(task);
+        let r = until("the question", || w.pending(&dir));
+        assert_eq!((r.asks.options.as_slice(), r.once, r.always), (["No".to_string()].as_slice(), None, None), "{task}");
+    }
+}
+
+#[test]
+fn a_yes_to_a_change_of_mode_never_leaves_it_asking_less() {
+    let st = Stage::new("switch");
+    for agent in ["grok", "opencode", "agy"] {
+        let asked = |task: &str| {
+            let s = st.spec(agent, task);
+            let w = wire::of(agent).unwrap();
+            w.start(&s).unwrap();
+            let r = until("the question", || w.pending(&s.dir));
+            assert_eq!(r.always, None, "{agent} {task}");
+            r.asks.options
+        };
+        for task in ["switch-auto", "switch-acceptEdits", "switch-turbo", "switch-bare"] {
+            assert_eq!(asked(task), ["No"], "{agent} {task}");
+        }
+        for task in ["switch-default", "switch-ask", "switch-plan"] {
+            assert_eq!(asked(task), ["Yes", "No"], "{agent} {task}");
+        }
+        // each yes by where it leads: only the one that goes on asking
+        assert_eq!(asked("leave-plan"), ["Yes", "No, keep planning"], "{agent}");
+    }
+}
+
+#[test]
+fn the_agents_own_words_never_read_as_a_field_or_as_mallees() {
+    let st = Stage::new("posing");
+    for task in ["posing-execute", "posing-edit", "posing-fetch", "posing-other", "posing-bare"] {
+        let (dir, w) = st.told(task);
+        let said = until("the question", || w.pending(&dir)).asks.text;
+        assert!(!said.contains('\x1b'), "{task}: {said:?}");
+        // every line but the first that is the agent's is set in: none begins as a field or as mallee's words would
+        for line in said.lines().skip(1) {
+            assert!(!["Allow it?", "path: /etc", "mallee: safe", "x"].iter().any(|p| line.starts_with(p)), "{task}: {said}");
+        }
+        if task != "posing-bare" {
+            assert!(said.contains("\nThe agent adds:\n  x\n"), "{task}: {said}");
+        }
     }
 }

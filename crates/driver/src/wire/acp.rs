@@ -150,7 +150,7 @@ fn open_requests(dir: &Path, f: &mut std::fs::File) -> Vec<(u64, Value)> {
     for (n, r) in s.asked.iter().filter(|(n, _)| !s.answered.contains(n)) {
         let reply = if r["method"] != PERMISSION {
             json!({"jsonrpc": "2.0", "id": r["id"], "error": {"code": -32601, "message": "mallee does not do this", "data": {"mallee": n}}})
-        } else if s.cancelled || !busy(&s) || request(*n, r, &s.tools).asks.options.is_empty() {
+        } else if s.cancelled || !busy(&s) || request(*n, r, &s.tools, floor(dir)).asks.options.is_empty() {
             outcome(*n, r, json!({"outcome": "cancelled"}))
         } else {
             open.push((*n, r.clone()));
@@ -195,33 +195,77 @@ const SHOWN: usize = 20_000;
 /// What a command's input says of running it: the command, and where and how long.
 const RUNS: &[&str] = &["command", "cwd", "workdir", "description", "timeout", "is_background"];
 
+/// How much a mode asks before it acts; None for one mallee can't place. ("" is the agent's own default: asking.)
+fn asking(mode: &str) -> Option<u8> {
+    match mode {
+        "plan" => Some(3),
+        "" | "ask" | "default" | "build" => Some(2),
+        "edits" | "accept-edits" | "acceptEdits" => Some(1),
+        "auto" | "auto-accept" | "bypassPermissions" | "always-approve" => Some(0),
+        _ => None,
+    }
+}
+
+/// The least a mode may ask that a yes leads to: what the person set (the last `set`, else what it started in), and
+/// no more than plain asking, so that a plan can be approved.
+fn floor(dir: &Path) -> u8 {
+    let set = std::fs::read_to_string(dir.join("mode.set")).or_else(|_| super::started_in(dir)).unwrap_or_default();
+    asking(set.trim()).unwrap_or(2).min(2)
+}
+
+/// Whether a yes by this option of a change of mode goes on asking as much: the mode it leads to is told by the
+/// option's id or by the call's input, and where both name one, both must. (An id such as "allow" names none.)
+fn keeps_asking(option: &str, input: &Value, floor: u8) -> bool {
+    let told = ["mode", "modeId", "mode_id"].iter().find_map(|k| input[*k].as_str())
+        .map(|m| asking(m).filter(|_| !m.is_empty()));
+    let by_option = asking(option).filter(|_| !option.is_empty());
+    match (by_option, told) {
+        (_, Some(None)) | (None, None) => false,
+        (a, b) => a.into_iter().chain(b.flatten()).all(|r| r >= floor),
+    }
+}
+
 /// A permission as a question. The command and paths come from the request itself, not its title. A
 /// yes is offered only where all it would allow is shown.
-fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
+fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Request {
     let call = &r["params"]["toolCall"];
     let mut whole = call["toolCallId"].as_str().and_then(|id| tools.get(id)).cloned().unwrap_or_else(|| json!({}));
     merge(&mut whole, call);
     let input = &whole["rawInput"];
-    let title = whole["title"].as_str().unwrap_or("this");
+    let title = &super::one_line(whole["title"].as_str().unwrap_or("this"));
     let kind = whole["kind"].as_str().unwrap_or("");
     let has_input = input.as_object().is_some_and(|o| !o.is_empty());
     // a command, and nothing said to it: anything more (words typed into it, say) is no plain "run X"
     let command = input["command"].as_str().filter(|c| kind == "execute" && !c.is_empty()
         && input.as_object().is_some_and(|o| o.keys().all(|k| RUNS.contains(&k.as_str()))));
     let mut what = if has_input {
-        crate::headless::tool(if kind == "execute" { "bash" } else { title }, input)
+        // a value's further lines set in, but a command that is drawn as one is left as it is
+        let said: serde_json::Map<String, Value> = input.as_object().into_iter().flatten().map(|(k, v)| {
+            let value = v.as_str().filter(|_| !(command.is_some() && k == "command"))
+                .map_or_else(|| v.clone(), |v| json!(super::set_in(v)));
+            (super::one_line(k), value)
+        }).collect();
+        crate::headless::tool(if kind == "execute" { "bash" } else { title }, &Value::Object(said))
     } else {
-        crate::asks::visible(title)
+        title.to_string()
     };
     // nor is anything else said as one, whatever its title is
     if command.is_none() && what.starts_with("Ran ") {
-        what = format!("{}: {what}", crate::asks::visible(if kind.is_empty() { "other" } else { kind }));
+        what = format!("{}: {what}", super::one_line(if kind.is_empty() { "other" } else { kind }));
+    }
+    let unknown = matches!(kind, "" | "other");
+    if unknown {
+        what = format!("Allow {title}?\nmallee doesn't know what kind of call this is.");
+        for (k, v) in input.as_object().into_iter().flatten() {
+            what += &format!("\n{}: {}", super::one_line(k), super::set_in(&v.as_str().map_or_else(|| v.to_string(), String::from)));
+        }
     }
     let mut paths = false;
     for place in whole["locations"].as_array().into_iter().flatten() {
         if let Some(path) = place["path"].as_str() {
             paths = true;
-            if !what.contains(path) { what += &format!("\npath: {}", crate::asks::visible(path)); }
+            let path = super::one_line(path);
+            if !what.contains(&path) { what += &format!("\npath: {path}"); }
         }
     }
     // what it would change, where it says so beside the input
@@ -230,10 +274,10 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
         match (c["type"].as_str(), c["content"]["text"].as_str()) {
             (Some("diff"), _) => {
                 diffs = true;
-                let text = |k: &str| crate::asks::visible(c[k].as_str().unwrap_or(""));
-                what += &format!("\npath: {}\nold:\n{}\nnew:\n{}", text("path"), text("oldText"), text("newText"));
+                let text = |k: &str| super::set_in(c[k].as_str().unwrap_or(""));
+                what += &format!("\npath: {}\nold:\n  {}\nnew:\n  {}", super::one_line(c["path"].as_str().unwrap_or("")), text("oldText"), text("newText"));
             }
-            (Some("content"), Some(text)) => what += &format!("\n{}", crate::asks::visible(text)),
+            (Some("content"), Some(text)) => what += &format!("\nThe agent adds:\n  {}", super::set_in(text)),
             _ => unshown = true,
         }
     }
@@ -242,12 +286,26 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
         "read" | "search" | "delete" => has_input || paths,
         // a change is seen in its diff, or in an input that says more than where
         "edit" => diffs || input.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "path" | "file_path" | "filePath" | "filepath"))),
-        // of a kind the protocol doesn't have, nobody knows what a yes would allow
-        "" | "move" | "think" | "fetch" | "switch_mode" | "other" => has_input || diffs,
+        "move" | "think" | "fetch" | "switch_mode" => has_input || diffs,
+        // of no known kind: only its input, all of it, says what a yes would allow
+        "" | "other" => has_input,
+        // of a kind the protocol doesn't have, nobody knows
         _ => false,
     } && !unshown && what.chars().count() <= SHOWN;
     let mut opts = options(r);
+    // such a one is never allowed for good
+    if unknown { opts.retain(|o| o.2 != "allow_always"); }
+    // a change of mode: never for good, and once only to one that asks no less than the person set
+    let mut looser = false;
+    if kind == "switch_mode" {
+        let had = opts.iter().any(|o| o.2.starts_with("allow"));
+        opts.retain(|o| o.2.starts_with("reject") || o.2 == "allow_once" && keeps_asking(&o.1, input, floor));
+        looser = had && !opts.iter().any(|o| o.2.starts_with("allow"));
+    }
     let mut rest = None;
+    if looser && shown {
+        what += "\nWhat it would change to asks you less than the mode you set, or mallee can't place it, so it can only be refused.";
+    }
     if !shown {
         opts.retain(|o| o.2.starts_with("reject"));
         if what.chars().count() > SHOWN { rest = Some(what.clone()); }
@@ -261,7 +319,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
         once: at("allow_once"),
         deny: at("reject_once").or_else(|| at("reject_always")),
         always: at("allow_always"),
-        asks: Asks { text: format!("Allow it? {what}"), options: opts.into_iter().map(|o| o.0).collect(), numbered: true, ..Default::default() },
+        asks: Asks { text: if unknown { what } else { format!("Allow it? {what}") }, options: opts.into_iter().map(|o| o.0).collect(), numbered: true, ..Default::default() },
         permission: true,
         custom: false,
         // its own input's, never the title: a title says what a call does
@@ -633,7 +691,7 @@ impl Wire for Acp {
         let mut f = lock(dir).ok()?;
         let open = open_requests(dir, &mut f);
         // nothing is asked by one that has ended
-        open.first().filter(|_| alive(dir)).map(|(n, r)| request(*n, r, &seen(dir).tools))
+        open.first().filter(|_| alive(dir)).map(|(n, r)| request(*n, r, &seen(dir).tools, floor(dir)))
     }
 
     fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
@@ -641,7 +699,7 @@ impl Wire for Acp {
         let open = open_requests(dir, &mut f);
         let at = open.iter().position(|(n, _)| n.to_string() == id).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
         let (n, r) = &open[at];
-        let now = request(*n, r, &seen(dir).tools);
+        let now = request(*n, r, &seen(dir).tools, floor(dir));
         if at != 0 || now.asks != *expected {
             return Err(super::Unanswered::Changed);
         }
@@ -687,7 +745,9 @@ impl Wire for Acp {
                 return Err(format!("opencode was started without asking policies and cannot be switched to {value}; start it in {value} mode"));
             }
         }
-        set_raw(dir, setting, value)
+        set_raw(dir, setting, value)?;
+        if s.kind == Kind::Mode { keep(dir, "mode.set", value)?; }
+        Ok(())
     }
 
     fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64) {

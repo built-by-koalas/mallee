@@ -70,7 +70,7 @@ fn a_thread_is_started_told_asked_and_taken_up() {
 
     Codex.tell(&dir, "edit", &[]).unwrap();
     let r = asked(&dir);
-    assert_eq!(r.asks.text, "Allow it to change files?\nadd /w/shop.txt\n+apples\n");
+    assert_eq!(r.asks.text, "Allow it to change files?\nadd /w/shop.txt\n  +apples");
     Codex.answer(&dir, &r.id, &r.asks, "Yes").unwrap();
     rests(&dir);
 
@@ -451,5 +451,25 @@ fn only_a_new_command_is_asked_as_one_and_every_other_kind_can_only_be_refused()
         assert!(Codex.answer(&s.dir, &r.id, &r.asks, "Yes").is_err());
         Codex.answer(&s.dir, &r.id, &r.asks, "No").unwrap();
         rests(&s.dir);
+    }
+}
+
+#[test]
+fn codexs_own_words_never_read_as_a_field_or_as_mallees_in_any_question() {
+    for what in ["command", "net", "kind", "files", "more", "server", "question"] {
+        let (_run, s) = run(&format!("f{what}"), &format!("forge-{what}"), &[]);
+        Codex.start(&s).unwrap();
+        let r = asked(&s.dir);
+        let mut text = r.asks.text.as_str();
+        assert!(text.contains("forged"), "{what}: {text}");
+        // a command that is drawn as one stands as it is, after its words: every screen draws it apart
+        if what == "command" {
+            let command = r.command.as_deref().expect("drawn as one");
+            assert!(command.contains('\n'), "of several lines");
+            text = text.strip_prefix(&format!("Allow it? Ran {command}")).unwrap_or_else(|| panic!("not as drawn:\n{text}"));
+        }
+        let forged = |l: &str| ["in: /forged", "why: forged", "## Allow"].iter().any(|f| l.starts_with(f));
+        assert!(!text.lines().any(forged), "{what}:\n{text}");
+        assert!(r.asks.options.iter().chain(&r.asks.notes).all(|o| !o.contains('\n')), "{what}: {:?}", r.asks.options);
     }
 }

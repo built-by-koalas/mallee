@@ -643,12 +643,13 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
         let answers = std::fs::read(half(dir, &r["n"])).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
         let q = next_question(p, &answers).cloned().unwrap_or_default();
         let options = q["options"].as_array().cloned().unwrap_or_default();
-        let word = |v: &Value| clean(v.as_str().unwrap_or(""), 2000);
+        // the question's further lines set in; a choice and its note keep to their line
+        let word = |v: &Value| super::one_line(&clean(v.as_str().unwrap_or(""), 2000));
         out.permission = false;
         // a secret is not kept in a file of mallee's: it is told in codex's own terminal
         let secret = q["isSecret"] == true;
         out.custom = !secret && (q["isOther"] == true || options.is_empty());
-        let text = word(&q["question"]);
+        let text = super::set_in(&q["question"].as_str().unwrap_or("").chars().take(2000).collect::<String>());
         let mut labels: Vec<String> = options.iter().map(|o| word(&o["label"])).collect();
         // no options at all: a row to write in, as a screen with none shows no question
         if out.custom && labels.is_empty() {
@@ -665,29 +666,33 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
         };
         return out;
     }
-    let said = |v: &Value| v.as_str().unwrap_or("").to_string();
+    // none of codex's words may begin a line of the question: there they would read as a field, or as mallee's
+    let said = |v: &Value| super::one_line(v.as_str().unwrap_or(""));
+    let more = |v: &Value| super::set_in(v.as_str().unwrap_or(""));
     let (mut text, mut whole, mut session) = match method {
         COMMAND => {
-            let command = said(&p["command"]);
+            let raw = p["command"].as_str().unwrap_or("");
+            let command = more(&p["command"]);
             let net = &p["networkApprovalContext"];
             // "writeStdin" sends input to a terminal that runs: not a command to run, and what is sent is not said
             let kind = p["kind"].as_str().unwrap_or("command");
-            if kind == "command" && !net.is_object() && !command.is_empty() {
-                out.command = Some(clean(&command, usize::MAX));
+            if kind == "command" && !net.is_object() && !raw.is_empty() {
+                out.command = Some(clean(raw, usize::MAX));
             }
             let mut t = if kind != "command" {
                 // codex's request has no field for the input, so it is never shown whole: only No
                 if kind == "writeStdin" {
                     format!("Not a new command: send input to the running {command}\nWhat would be sent is not part of what codex asked, so it can only be refused.")
                 } else {
-                    format!("Not a new command: codex asks for something of kind \"{kind}\" that mallee does not know, so it can only be refused.\n{command}")
+                    format!("Not a new command: codex asks for something of kind \"{kind}\" that mallee does not know, so it can only be refused.\n  {command}", kind = super::one_line(kind))
                 }
             } else if net.is_object() {
                 format!("Allow network access to {}://{}?\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
             } else {
-                format!("Allow it? Ran {command}")
+                // as it is: screens find `Request.command` here and draw it apart, and the rules judge these words
+                format!("Allow it? Ran {raw}")
             };
-            if let Some(cwd) = p["cwd"].as_str() { t += &format!("\nin: {cwd}"); }
+            if p["cwd"].is_string() { t += &format!("\nin: {}", said(&p["cwd"])); }
             (t, kind == "command" && (!command.is_empty() || net.is_object()), true)
         }
         FILES => {
@@ -695,21 +700,21 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
             let mut t = "Allow it to change files?".to_string();
             for c in &changes {
                 t += &format!("\n{} {}", said(&c["kind"]["type"]), said(&c["path"]));
-                if let Some(to) = c["kind"]["move_path"].as_str() { t += &format!(" -> {to}"); }
-                t += &format!("\n{}", said(&c["diff"]));
+                if c["kind"]["move_path"].is_string() { t += &format!(" -> {}", said(&c["kind"]["move_path"])); }
+                t += &format!("\n  {}", super::set_in(c["diff"].as_str().unwrap_or("").trim_end_matches('\n')));
             }
-            if let Some(root) = p["grantRoot"].as_str() { t += &format!("\nand write anywhere under {root} for the rest of the session"); }
+            if p["grantRoot"].is_string() { t += &format!("\nand write anywhere under {} for the rest of the session", said(&p["grantRoot"])); }
             (t, !changes.is_empty(), true)
         }
-        PERMISSIONS => (format!("Allow it more access?\n{}", serde_json::to_string_pretty(&granted(&p["permissions"])).unwrap_or_default()), true, true),
+        PERMISSIONS => (format!("Allow it more access?\n{}", super::set_in(&serde_json::to_string_pretty(&granted(&p["permissions"])).unwrap_or_default())), true, true),
         _ => {
             let form = p["requestedSchema"]["properties"].as_object();
-            let url = p["url"].as_str().map(|u| format!("\n{u}")).unwrap_or_default();
+            let url = if p["url"].is_string() { format!("\n  {}", said(&p["url"])) } else { String::new() };
             // only a plain yes or no: a form with fields, or a page to visit, is not filled in here
-            (format!("{} asks: {}{url}", said(&p["serverName"]), said(&p["message"])), form.is_some_and(Map::is_empty), false)
+            (format!("{} asks: {}{url}", said(&p["serverName"]), more(&p["message"])), form.is_some_and(Map::is_empty), false)
         }
     };
-    if let Some(why) = p["reason"].as_str() { text += &format!("\nwhy: {why}"); }
+    if p["reason"].is_string() { text += &format!("\nwhy: {}", more(&p["reason"])); }
     if text.chars().count() > SHOWN {
         out.whole = Some(clean(&text, usize::MAX));
         text = text.chars().take(SHOWN).collect::<String>() + "\nNot all of it is shown here, so it can only be refused.";

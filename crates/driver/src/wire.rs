@@ -245,6 +245,17 @@ fn started_in(dir: &Path) -> Result<String, String> {
     std::fs::read_to_string(dir.join("mode")).map_err(|_| "The mode it works in isn't known, so it isn't opened elsewhere".to_string())
 }
 
+/// An agent's words kept to their line: what a screen hides spelled out, and no line begun by them.
+pub(crate) fn one_line(text: &str) -> String {
+    crate::asks::visible(text).replace('\n', "\\n")
+}
+
+/// An agent's words of several lines, each further one set in: in a question none of them reads as a field, or as
+/// mallee's own words.
+pub(crate) fn set_in(text: &str) -> String {
+    crate::asks::visible(text).replace('\n', "\n  ")
+}
+
 /// `argv` of a terminal held to `mode`, for a program's own default may go ahead without asking.
 pub(crate) fn mode_argv(agent: &str, mode: &str, argv: Vec<String>) -> Result<Vec<String>, String> {
     Ok(match (agent, mode) {
