@@ -201,6 +201,8 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
   const says = goes.length > 0;
   // Only a retry of this same Send may count without moving away first.
   const thisSend = useMemo(() => Symbol(), [thread, d.asked, says]);
+  const [blocked, setBlocked] = useState<symbol>();
+  const moveAway = blocked === thisSend && up && !d.flies ? "Send was here. Tap another part of the button or choice." : undefined;
 
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
   const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined} ${says}`;
@@ -311,6 +313,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
           const control = (e.target as Element).closest(ANSWERS);
           if (!control) return;
           const repeat = sentAt && e.detail > 0 && (sentAt.send !== thisSend || control.matches(".q-option"));
+          setBlocked(repeat ? thisSend : undefined);
           if (!repeat && performance.now() - born.current >= OPENS) return;
           e.preventDefault();
           e.stopPropagation();
@@ -380,7 +383,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
             <button type="button" key="comments" ref={send} class="q-comments" aria-disabled={!up || d.flies !== undefined || !still} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
               {d.flies ? "Sending…" : goes.length === 1 ? "Send 1 comment" : `Send ${goes.length} comments`}
             </button>
-            <span id="q-hint" role={unsaid || early ? "alert" : undefined}>{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself."
+            <span id="q-hint" role={moveAway || unsaid || early ? "alert" : undefined}>{moveAway ? moveAway : d.flies ? "" : !up ? "Not connected. Nothing is sent by itself."
               : early ? MOVED
               : unsaid ? "Nothing was sent: a comment is still being written. Press Comment, or put it aside."
               : goes.length >= MOST ? `At most ${MOST} comments go at once.` : <><Exact of={who(q)} /> makes the plan again.<span class="q-wide"> Take your comments out to answer it instead.</span></>}</span>
@@ -400,7 +403,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
               >
                 {d.flies ? "Sending…" : "Send answer"}
               </button>
-              <span id="q-hint" role={early ? "alert" : undefined}>{q.plan && lines.some((l) => l.takes) && up && !early && !d.flies && d.picks.length === 0 && !d.own
+              <span id="q-hint" role={moveAway || early ? "alert" : undefined}>{moveAway ? moveAway : q.plan && lines.some((l) => l.takes) && up && !early && !d.flies && d.picks.length === 0 && !d.own
                 ? <><span class="q-wide">Press a line of the plan to comment on it, or {lettersOn() ? <><kbd>↑↓</kbd> and <kbd>c</kbd></> : <>choose it with <kbd>↑↓</kbd> and press <kbd>Enter</kbd></>}.</span><span class="q-narrow">Tap a line of the plan to comment on it.</span></>
                 : inbox && up && !early && !d.flies && d.picks.length === 0 && !d.own ? `Pick an answer first.${inbox.more ? " Then the next one opens." : ""}`
                 : hint(q, d, { up, ready, seen, early })}</span>
