@@ -1,5 +1,5 @@
 """Run python3 tests/web_files.py target/debug/mallee [--browser=chromium] [part of a scene's name …], with a TEST build
-of mallee: web.rs ADDS = true, TAKES_FILES = &["claude"], and web/dist built from the same tree. Pictures and files added to
+of mallee: web.rs ADDS = true, TAKES_FILES = &["claude"], web/src/New.tsx FIRST = true, web.rs takes_them letting a "start" through to the agent it names (`"start" => vec![named(p).unwrap_or_default()],`, and only "fork" refused), and web/dist built from the same tree. Pictures and files added to
 a message in the page reach a stand-in claude once, whole and with their bytes, whatever the line and the window do."""
 import base64
 import json
@@ -62,7 +62,7 @@ BOX = r'''def takes_all():
             else: typed += part
 '''
 assert phone_home.AGENT.count('    if words.startswith("plan "):') == 1 and phone_home.AGENT.count("tag(\"session\", cid)\n") >= 1
-phone_home.AGENT = phone_home.AGENT.replace('def planning():', BOX + 'def planning():', 1).replace('    if words.startswith("plan "):', '    if words == "box": takes_all()\n    if words.startswith("plan "):', 1)
+phone_home.AGENT = phone_home.AGENT.replace('def planning():', BOX + 'def planning():', 1).replace('    if words.startswith("plan "):', '    if words == "box": takes_all()\n    if words.startswith("plan "):', 1).replace('todo = []\n', 'if (home / "boxed").exists(): takes_all()   # (one that the page starts takes a paste from its first words)\ntodo = []\n', 1)
 
 
 def thread(m: Mallee, w: Window, title: str = "Count the pears") -> str:
@@ -337,12 +337,41 @@ def a_picture_not_taken_sends_nothing(browser: Browser, m: Mallee) -> None:
         assert got(m, pane) == [], got(m, pane)
 
 
+def a_new_thread_of_a_file_alone(browser: Browser, m: Mallee) -> None:
+    """Started with a file and no words: it arrives once, and the page does not leave a bubble that invites a second send."""
+    (m.home / "boxed").touch()
+    arrived = lambda: [json.loads(line) for f in m.home.glob("*.got") for line in f.read_text().splitlines()]
+    with window(browser, m, "/new") as w:
+        w.page.get_by_role("combobox", name=re.compile("agent", re.I)).select_option("claude")
+        only: list[FilePayload] = [{"name": "beds.csv", "mimeType": "text/csv", "buffer": CSV}]
+        w.page.locator("input[type=file]").set_input_files(only)
+        expect(w.page.get_by_role("list", name="Added to the message")).to_contain_text("beds.csv")
+        w.wait(.7)
+        w.button("Start").click()
+        w.until("nothing arrived", lambda: len(arrived()) >= 1, 40)
+        assert "beds.csv" in arrived()[0]["text"], arrived()
+        for when in ("then", "loaded again"):
+            if when == "loaded again": w.page.reload()
+            expect(w.conversation).to_contain_text("beds.csv")
+            w.wait(8)
+            for name, there in (("Send it again", w.button("Send it again")), ("Try again", w.button("Try again")), ("Sending…", w.page.get_by_text("Sending…")),
+                    ("no sign of it", w.page.get_by_text("no sign of it yet")), ("may or may not", w.page.get_by_text("may or may not have arrived"))):
+                expect(there, f"{when}: {name}").to_have_count(0)
+            expect(w.page.get_by_role("list", name="Sent with it")).to_have_count(1)
+            expect(w.box).to_have_value("")
+            # the thread is named by the file, never by the line written for it with its path
+            expect(w.page.locator("nav"), f"{when}: the title").to_contain_text("beds.csv")
+            for inside in ("web-files", "beds.csv ("):
+                expect(w.page.locator("body"), f"{when}: {inside}").not_to_contain_text(inside)
+        assert len(arrived()) == 1, arrived()
+
+
 def with_mallee(play: Callable[[Browser, Mallee], None]) -> Scene:
     def scene(browser: Browser) -> None:
         with mallee() as m: play(browser, m)
     return scene
 
 
-REAL = [chosen_and_sent_once, dropped_and_pasted_go_without_words, added_then_loaded_again, answer_lost_and_the_line_cut, answer_lost_and_loaded_again, send_when_done, another_agent_takes_none, the_picture_goes_as_a_picture, a_typed_picture_path, a_picture_not_taken_sends_nothing]
+REAL = [chosen_and_sent_once, dropped_and_pasted_go_without_words, added_then_loaded_again, answer_lost_and_the_line_cut, answer_lost_and_loaded_again, send_when_done, another_agent_takes_none, the_picture_goes_as_a_picture, a_typed_picture_path, a_picture_not_taken_sends_nothing, a_new_thread_of_a_file_alone]
 
 if __name__ == "__main__": main({s.__name__: with_mallee(s) for s in REAL})
