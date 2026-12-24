@@ -182,6 +182,7 @@ def play(agent: str, browser) -> list[str]:
         # a command is drawn as one: its heading, and it as a block
         assert "Run this command?" in t.tmux("capture-pane", "-pt", "look"), "the command is not drawn as one"
         assert "Answer in Terminal" not in t.tmux("capture-pane", "-pt", "look"), "it leads nowhere here"
+        assert "in: /w" not in t.tmux("capture-pane", "-pt", "look"), "a field as it came"
         # nothing is chosen at first, so Enter at once sends nothing
         assert "❯ 1" not in (shown := t.tmux("capture-pane", "-pt", "look")) and "Send to " not in shown, shown
         t.keys("Enter")
@@ -219,14 +220,28 @@ def play(agent: str, browser) -> list[str]:
         picture("terminal-answered", screen())
 
         # its own terminal and back
-        mallee("sub", "terminal", "till", may_fail=True)
-        time.sleep(3)
+        def own() -> str:
+            """What the panes running the agent's own screen show."""
+            ids = tmux("list-panes", "-a", "-F", "#{pane_id}").split()
+            return "".join(s for i in ids if "own terminal, a stand-in" in (s := tmux("capture-pane", "-pt", i)))
+        mallee("sub", "terminal", "till")
+        time.sleep(4)
         picture("terminal-own", screen())
-        mallee("sub", "list", may_fail=True)
-        mallee("sub", "back", "till", may_fail=True)
-        time.sleep(3)
+        assert f"{agent} own terminal, a stand-in" in own(), "its own screen is not there"
+        # the screen that showed it goes along
+        assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
+        t.keys("C-\\")
+        time.sleep(2)
+        picture("terminal-own-screen", screen())
+        assert f"{agent} own terminal, a stand-in" in t.tmux("capture-pane", "-pt", "look"), "ctrl-\\ does not show it"
+        t.keys("C-\\")
+        time.sleep(1)
+        mallee("sub", "back", "till")
+        time.sleep(4)
         picture("terminal-back", screen())
-        mallee("sub", "list", may_fail=True)
+        assert not own(), "its terminal is still there"
+        assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
+        assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
         mallee("sub", "stop", "till", may_fail=True)
     finally:
         (OUT / f"{name}.txt").write_text("\n".join(said))

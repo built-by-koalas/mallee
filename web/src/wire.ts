@@ -148,6 +148,10 @@ export interface Question {
   whole?: boolean;
   /** no screen of mallee can say yes to it: over a protocol of its own, the request offers only no */
   only_no?: boolean;
+  /** why it asks, in its agent's words */
+  why?: string;
+  /** `cwd` is where the request itself says it would run, and that is not the thread's folder */
+  elsewhere?: boolean;
   /** all of a request of which `text` has only the start; no yes is offered then */
   full?: string;
   /** an edit whose box is taller than its window: the change it asks leave for, from the agent's transcript. `once` may be

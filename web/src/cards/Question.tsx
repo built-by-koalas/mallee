@@ -305,7 +305,8 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
             return <span key={i} style={{ paddingLeft: `min(${inset}ch, 25%)` }}><Exact of={line.slice(inset) || " "} /></span>;
           })}</p>}
           {q.full !== undefined && <details class="q-command"><summary>Show all of it</summary><pre tabIndex={0} aria-label="The whole request"><bdo dir="ltr"><Exact of={q.full} /></bdo></pre></details>}
-          {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
+          {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo>{q.elsewhere && ", not this thread’s folder"}</p>}
+          {q.why !== undefined && <p class="q-where"><Exact of={q.why} /></p>}
           {q.plan && plan && on && <Lines key={version} lines={lines} of={on} can={!none && !d.flies} at={line} setAt={(at) => { setUnsaid(false); setWrites(at === undefined || version === undefined ? undefined : { version, at }); }} change={say} />}
           {q.command !== undefined && (
             <div class={folded ? "q-command q-folded" : "q-command"}>

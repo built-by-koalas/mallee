@@ -215,6 +215,20 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
     said.iter().flat_map(|l| fit(l, w, "")).collect()
 }
 
+/// Begins a line drawn as small grey words, only on a card of a thread with no terminal.
+const SMALL: char = '\u{2063}';
+
+/// A request's folder and reason as such words; its folder is the one that counts, and another than the thread's is said.
+fn small_fields(text: &str, root: &std::path::Path) -> String {
+    let (mut text, folder, why) = mallee::wired::fields(text);
+    let mut add = |line: String| text += &format!("\n{SMALL}{line}");
+    if let Some(why) = why { why.lines().for_each(|l| add(l.to_string())); }
+    if let Some(folder) = folder {
+        add(format!("in {folder}{}", if std::path::Path::new(&folder) == root { "" } else { ", not this thread's folder" }));
+    }
+    text
+}
+
 /// One line of a question in rows of `w`, each it carries on in begun with `turn`.
 fn fit(whole: &str, w: usize, turn: &str) -> Vec<String> {
     let mut rows = Vec::new();
@@ -265,7 +279,11 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     let written = own.filter(|_| !ticks.is_empty() && q.words.as_ref().is_some_and(|w| !w.text.trim().is_empty()));
     // in an approval a row of our own making is told from a line of the command
     let turn = if crate::sub::leave(a) { "↪ " } else { "" };
-    for line in question_lines(&crate::sub::drawn(&a.text), usize::MAX) {
+    // (its agent's words have no hidden sign left in them: the mark is ours)
+    let mut parts = if q.no_cursor.get() { a.text.split(SMALL).collect() } else { vec![a.text.as_str()] }.into_iter();
+    let asked = question_lines(&crate::sub::drawn(parts.next().unwrap_or_default().trim_end()), usize::MAX);
+    let small = parts.map(|p| (crate::sub::drawn(p.trim_end()), Some(grey())));
+    for (line, said_small) in asked.into_iter().map(|l| (l, None)).chain(small) {
         // a diff's numbered lines in its colours, as the agent shows them
         let style = match diff_row(&line).map(|(_, sign)| sign) {
             Some('+') => Style::new().fg(Color::Green),
@@ -273,6 +291,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
             Some(_) => Style::new(),
             None => Style::new().bold(),
         };
+        let style = said_small.unwrap_or(style);
         for (i, part) in fit(&line, w as usize, turn).into_iter().enumerate() {
             rows.push((match part.split_once(turn).filter(|_| i > 0 && !turn.is_empty()) {
                 Some((pad, rest)) => Line::from(vec![Span::styled(format!("{pad}{turn}"), dim()), Span::styled(rest.to_string(), style)]),
@@ -394,9 +413,9 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
         let plan = app.session.state.whole.as_ref().map(|all| crate::types::Asks { text: format!("{}\n\n{}", mallee_driver::wire::clean(all, 200_000), a.text), ..a.clone() }).or(plan);
         // a command of a thread with no terminal, drawn as one; only drawn
         // an agent's words over its protocol, their long runs of spaces marked
-        let marked = (plan.is_none() && mallee::wired::is(&app.session.pane())).then(|| crate::types::Asks { text: mallee::wired::marked(&a.text), ..a.clone() });
+        let marked = (plan.is_none() && mallee::wired::is(&app.session.pane())).then(|| crate::types::Asks { text: small_fields(&mallee::wired::marked(&a.text), &app.session.root), ..a.clone() });
         let command = plan.is_none().then(|| mallee::wired::drawn_command(&app.session.pane(), a)).flatten().map(|(command, rest)| {
-            let rest = mallee::wired::marked(&rest);
+            let rest = small_fields(&mallee::wired::marked(&rest), &app.session.root);
             let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
             crate::types::Asks { text: format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" }), ..a.clone() }
         });
@@ -6989,6 +7008,18 @@ pub(crate) mod tests {
         let at_a_screen = lit();
         q.no_cursor.set(true);
         assert_eq!([at_a_screen, lit()], [true, false]);
+    }
+
+    #[test]
+    fn a_requests_folder_and_reason_are_small_words() {
+        let q = crate::Question::default();
+        q.no_cursor.set(true);
+        let text = small_fields("Allow it to change files?\nin: /w\nwhy: to build", std::path::Path::new("/shop"));
+        let a = crate::types::Asks { text, options: vec!["No".into()], ..Default::default() };
+        let rows = question_body(&q, &a, None, 80, crate::tui::Notes::All, 20);
+        let said: Vec<String> = rows.iter().take(3).map(|r| r.0.to_string()).collect();
+        assert_eq!(said, ["Allow it to change files?", "to build", "in /w, not this thread's folder"]);
+        assert!(rows[1].0.style.fg == grey().fg && rows[2].0.style.fg == grey().fg, "{rows:?}");
     }
 
     #[test]

@@ -1113,14 +1113,21 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         let (root, tx) = (root.clone(), tx.clone());
         thread::spawn(move || watch_heads(&root, &tx))
     });
+    // what told the pane watched apart, taken while it stood: by it the one that took its place is found
+    let mut was: (String, Option<String>) = Default::default();
     for tick in 0u64.. {
         let t = target.lock().unwrap().clone();
+        if was.0 != t.pane && !t.pane.is_empty() && mux::alive(&t.pane) { was = (t.pane.clone(), mux::stamp(&t.pane, mux::pid(&t.pane))); }
         // (one opened on a phone or in the browser goes along too, but not to another conversation; a koala selected there by its
         // pane doesn't)
         let over = |last| match crate::switching::follows(&t.pane, t.address())
             .filter(|new| t.observing.is_none() || t.opened.is_some() && !crate::switching::handed(new, t.address())) {
             Some(new) => Msg::Replaced(t.epoch, new),
-            None => Msg::Ended(t.epoch, last),
+            // gone to its own terminal or back: no conversation may be known of it yet
+            None => match mux::successor(&t.pane, was.1.as_deref().filter(|_| was.0 == t.pane)) {
+                Some(new) => Msg::Replaced(t.epoch, new),
+                None => Msg::Ended(t.epoch, last),
+            },
         };
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));

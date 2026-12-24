@@ -312,6 +312,23 @@ pub(crate) fn noted_answers(dir: &std::path::Path) -> Vec<(String, bool)> {
     std::fs::read_to_string(dir.join("answers.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// The folder and the reason a request's text ends with (codex's `in:` and `why:`), apart from what it asks: drawn
+/// as a card's small words. An agent's own lines are set in, so only the request's begin at the edge.
+pub fn fields(text: &str) -> (String, Option<String>, Option<String>) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let field = |l: &str| l.starts_with("in: ") || l.starts_with("why: ");
+    let from = (1..lines.len()).find(|&i| field(lines[i]) && lines[i..].iter().all(|l| field(l) || l.starts_with("  ")));
+    let Some(from) = from else { return (text.to_string(), None, None) };
+    let (mut folder, mut why) = (None::<String>, None::<String>);
+    let mut into = &mut folder;
+    for l in &lines[from..] {
+        if let Some(v) = l.strip_prefix("in: ") { into = &mut folder; *into = Some(v.into()); }
+        else if let Some(v) = l.strip_prefix("why: ") { into = &mut why; *into = Some(v.into()); }
+        else if let Some(said) = into { *said = format!("{said}\n{}", &l[2..]); }
+    }
+    (lines[..from].join("\n"), folder, why)
+}
+
 /// An agent's words in a question as they are drawn (what is judged and answered is untouched): a run of more than
 /// 8 spaces as a mark with its number, so none of it is pushed out of sight. A line set in stays set in.
 pub fn marked(text: &str) -> String {
@@ -494,6 +511,15 @@ mod tests {
         // the next turn's steps stand alone
         h.take(Event::Step { id: "d".into(), title: "Read x".into(), detail: String::new(), status: Status::Done });
         assert_eq!(told(&mut h, None, &[]), ["Read x / ok"]);
+    }
+
+    #[test]
+    fn a_requests_folder_and_reason_stand_apart_from_what_it_asks() {
+        let of = |text| fields(text);
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(of("Allow it? Ran make\nin: /w\nwhy: to build\n  and test"), ("Allow it? Ran make".into(), some("/w"), some("to build\nand test")));
+        // the command's own lines are no field, and a text with none is left whole
+        assert_eq!(of("Allow it? Ran a\n  in: /etc"), ("Allow it? Ran a\n  in: /etc".into(), None, None));
     }
 
     #[test]
