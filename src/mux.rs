@@ -1402,6 +1402,38 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_starts_with_a_long_memory() {
+        apart("every_agent_starts_with_a_long_memory", || {
+            let here = std::env::var("HOME").unwrap();
+            let bin = std::path::Path::new(&here).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            // 40 KB of it, with what a shell would read otherwise
+            let file = crate::memory::global_file();
+            for n in 0..40 { crate::memory::add(&file, &format!("shop {n}: the person's $HOME, `run` and 'quotes' {}", "plum ".repeat(200)), "").unwrap(); }
+            for agent in super::AGENTS {
+                use std::os::unix::fs::PermissionsExt;
+                let program = bin.join(agent);
+                std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/began-${0##*/}\"\nexec sleep 30\n").unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            for agent in super::AGENTS {
+                let argv = crate::agents::argv(agent, "", "", &[]);
+                super::open(&here, &here, agent, &argv, Who::now()).unwrap();
+            }
+            let began = std::time::Instant::now();
+            let got = |agent: &str| std::fs::read_to_string(format!("{here}/began-{agent}")).unwrap_or_default();
+            while (super::AGENTS.iter().any(|a| !std::path::Path::new(&format!("{here}/began-{a}")).exists()) || !got("grok").contains("shop 39")) && began.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let missing: Vec<_> = super::AGENTS.iter().filter(|a| !std::path::Path::new(&format!("{here}/began-{a}")).exists()).collect();
+            let grok = got("grok");
+            let _ = tmux::run(&["kill-server"]);
+            assert!(missing.is_empty(), "{missing:?}");
+            assert!(grok.len() > 40_000 && (0..40).all(|n| grok.contains(&format!("shop {n}: the person's $HOME, `run` and 'quotes'"))), "{}", grok.len());
+        });
+    }
+
+    #[test]
     fn a_new_one_started_for_a_switch_says_itself_what_it_is() {
         apart("a_new_one_started_for_a_switch_says_itself_what_it_is", || {
             let here = std::env::var("HOME").unwrap();

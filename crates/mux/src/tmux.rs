@@ -65,6 +65,22 @@ fn listed(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// tmux takes about 16 KB of command (grok's rules alone can be twice that): a longer one is run from a script of the
+/// person's alone, which removes itself first. On another machine no file of this one is there, and tmux says it is too long.
+fn fits(line: String) -> Result<String, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if line.len() <= 12_000 || !crate::at::At::now().prefix.is_empty() { return Ok(line); }
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let file = std::env::temp_dir().join(format!("mallee-start-{}-{at}-{n}.sh", std::process::id()));
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)
+        .and_then(|mut f| writeln!(f, "rm -f -- \"$0\"\nexec {line}"))
+        .map_err(|e| format!("the start command couldn't be written down: {e}"))?;
+    Ok(format!("exec /bin/sh {}", crate::quote(&file.to_string_lossy())))
+}
+
 /// Starts a command in a new window `name` of `session`, in `cwd`, and says which pane it is in.
 /// The session is made with it when there is none.
 pub fn open(session: &str, cwd: &str, name: &str, argv: &[String]) -> Result<String, String> {
@@ -75,6 +91,7 @@ pub fn open(session: &str, cwd: &str, name: &str, argv: &[String]) -> Result<Str
     // to the person's own server, of another pane.)
     let enter = ["/bin/sh", "-c", r#"[ -n "$TMUX" ] && tmux set-option -p -t "$TMUX_PANE" remain-on-exit on 2>/dev/null; cd -- "$1" 2>/dev/null || { echo "The folder $1 is gone. Nothing was started."; exit 1; }; shift; exec "$@""#, "sh", cwd];
     let line = enter.into_iter().chain(argv.iter().map(String::as_str)).map(crate::quote).collect::<Vec<_>>().join(" ");
+    let line = fits(line)?;
     let has = run(&["has-session", "-t", &format!("={session}")]).is_ok();
     let id = if has {
         run(&["new-window", "-d", "-t", &format!("={session}:"), "-c", cwd, "-n", name, "-P", "-F", "#{pane_id}", &line])?
@@ -89,7 +106,7 @@ pub fn open(session: &str, cwd: &str, name: &str, argv: &[String]) -> Result<Str
 
 /// Starts a command in a new pane to the right of `pane`, in `cwd`: which pane.
 pub fn split(pane: &str, cwd: &str, argv: &[String]) -> Result<String, String> {
-    let line = argv.iter().map(|w| crate::quote(w)).collect::<Vec<_>>().join(" ");
+    let line = fits(argv.iter().map(|w| crate::quote(w)).collect::<Vec<_>>().join(" "))?;
     Ok(run(&["split-window", "-d", "-h", "-t", pane, "-c", cwd, "-P", "-F", "#{pane_id}", &line])?.trim().to_string())
 }
 
