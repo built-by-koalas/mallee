@@ -100,6 +100,8 @@ pub struct Request {
     pub call: Option<String>,
     /// all of it, where `asks.text` has only the start: to be opened and read
     pub whole: Option<String>,
+    /// Every option that grants permission. There may be several of the same kind.
+    pub grants: Vec<usize>,
     /// among `asks.options`: once, never, and for good (only where the agent offers it)
     pub once: Option<usize>,
     pub deny: Option<usize>,

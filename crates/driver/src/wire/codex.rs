@@ -886,6 +886,7 @@ fn request(r: &Value, seen: &Seen, answers: &Map<String, Value>) -> Request {
             options.push("Yes, and don't ask again this session".to_string());
         }
     }
+    out.grants = [out.once, out.always].into_iter().flatten().collect();
     out.deny = Some(options.len());
     options.push("No".into());
     out.asks = Asks { text: clean(&text, usize::MAX), options, numbered: true, ..Default::default() };

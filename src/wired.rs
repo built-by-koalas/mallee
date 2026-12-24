@@ -227,8 +227,14 @@ pub(crate) fn close(pane: &str) {
     let _ = std::fs::rename(dir(pane).join(LABELS), dir(pane).join(CLOSED));
 }
 
-/// A tool call: id, what it did, how it went, and the command it named.
-type Step = (String, String, Status, String);
+#[derive(Clone)]
+struct Step {
+    id: String,
+    title: String,
+    status: Status,
+    command: String,
+    before: String,
+}
 
 /// What it says and does, gathered as its stream grows: `from` is where to read on.
 #[derive(Default)]
@@ -257,7 +263,7 @@ impl Heard {
 
     /// Whether the turn that ended left its last call with no result: it was stopped there.
     pub fn cut(&self) -> bool {
-        self.ended && self.steps.last().is_some_and(|s| matches!(s.2, Status::Pending | Status::Running))
+        self.ended && self.steps.last().is_some_and(|s| matches!(s.status, Status::Pending | Status::Running))
     }
 
     /// Takes in what came since; whether anything did.
@@ -280,35 +286,38 @@ impl Heard {
                 self.writing.push_str(&words);
                 if self.writing.len() > SHOWN * 4 {
                     let cut = self.writing.char_indices().rev().nth(SHOWN).map_or(0, |(i, _)| i);
-                    self.writing.drain(..cut);
+                    self.writing = format!("…{}", &self.writing[cut..]);
                 }
             }
             Event::Step { id, title, detail, status } => {
                 // a call that begins after a turn's end is the next turn's, also under an id used before; a late word
                 // of one that ran is not
-                if self.ended && (matches!(status, Status::Pending | Status::Running) || !self.steps.iter().any(|s| s.0 == id)) {
+                if self.ended && (matches!(status, Status::Pending | Status::Running) || !self.steps.iter().any(|s| s.id == id)) {
                     (self.ended, _) = (false, self.steps.clear());
                 }
                 // the command its input names, where it does (codex says it as it is)
                 let command = serde_json::from_str::<serde_json::Value>(&detail).ok().and_then(|v| v["command"].as_str().map(String::from))
                     .or_else(|| (title == "Ran").then_some(detail));
-                let at = self.steps.iter().position(|s| s.0 == id).unwrap_or_else(|| { self.steps.push((id.clone(), String::new(), status, String::new())); self.steps.len() - 1 });
+                let at = self.steps.iter().position(|s| s.id == id).unwrap_or_else(|| {
+                    let before = std::mem::take(&mut self.writing);
+                    self.steps.push(Step { id: id.clone(), title: String::new(), status, command: String::new(), before });
+                    self.steps.len() - 1
+                });
                 let step = &mut self.steps[at];
-                step.2 = status;
+                step.status = status;
                 match command.filter(|c| !c.is_empty()) {
-                    Some(c) => step.3 = mallee_driver::asks::visible(&c),
-                    None => if !title.is_empty() { step.1 = title.clone(); }
+                    Some(c) => step.command = mallee_driver::asks::visible(&c),
+                    None => if !title.is_empty() { step.title = title.clone(); }
                 }
-                // what it wrote before the tool is in its transcript by now
-                self.writing.clear();
                 if matches!(status, Status::Pending | Status::Running) {
                     if !title.is_empty() { (self.step, self.doing) = (id, title); }
                 } else if id == self.step { self.doing.clear(); }
             }
             Event::Usage { used, size, .. } => self.full = (size > 0).then_some((used, size)),
             Event::Ended { failed } => {
-                // (a turn of words alone ran nothing: the steps still there are the turn's before)
-                self.done.push((if self.ended { Vec::new() } else { self.steps.clone() }, self.writing.clone()));
+                // Without a user echo or a tool, the steps still here belong to the previous turn.
+                if self.ended { self.steps.clear(); }
+                self.done.push((self.steps.clone(), self.writing.clone()));
                 (self.writing, self.doing, self.failed, self.ended) = (String::new(), String::new(), failed, true);
                 self.turn += 1;
             }
@@ -320,7 +329,6 @@ impl Heard {
 impl Heard {
     /// What a thread with no transcript shows: every message it was told, each with its turn's steps and last words.
     /// `asking` is the call it asks a yes for now (the card says that one), `notes` what was asked and answered.
-    // ponytail: an earlier turn's words are its last ones, and no longer than the live ones are kept
     pub(crate) fn turns(&self, task: String, reply: &str, asking: Option<&str>, notes: &[Note], said: &[(usize, String)]) -> Vec<crate::types::Turn> {
         // the turn whose steps these are
         let turns = self.turn - usize::from(self.ended);
@@ -340,7 +348,11 @@ impl Heard {
             } else {
                 (&self.steps, self.ended, asking, reply)
             };
-            all.extend(steps.iter().filter_map(|step| drawn(step, k, ended, asking, notes)));
+            for step in steps {
+                // The current reply already includes its earlier words.
+                if k < current && !step.before.is_empty() { all.push(turn("said", step.before.clone())); }
+                all.extend(drawn(step, k, ended, asking, notes));
+            }
             if !words.is_empty() { all.push(turn("said", words.to_string())); }
         }
         all.iter_mut().zip(0..).for_each(|(t, n)| t.n = n);
@@ -353,7 +365,7 @@ fn turn(kind: &str, text: String) -> crate::types::Turn {
 }
 
 /// A step of turn `turns` as it is drawn, or None where the card or nothing says it.
-fn drawn((id, title, status, command): &Step, turns: usize, ended: bool, asking: Option<&str>, notes: &[Note]) -> Option<crate::types::Turn> {
+fn drawn(Step { id, title, status, command, .. }: &Step, turns: usize, ended: bool, asking: Option<&str>, notes: &[Note]) -> Option<crate::types::Turn> {
     let noted = || notes.iter().filter(|n| n.0 == turns && n.1 == *id);
     let (said, status) = (noted().filter_map(|n| n.2).next_back(), *status);
     let done = status == Status::Done;
@@ -712,6 +724,41 @@ mod tests {
         h.take(Event::Ended { failed: None });
         h.take(step("c"));
         assert_eq!(told(&h, &asked), ["One?", "read", "One.", "And two?", "Two.", "And three?", "read"]);
+    }
+
+    #[test]
+    fn fallback_history_keeps_a_refused_command_out_of_the_next_reply() {
+        let mut h = Heard::default();
+        h.take(Event::Step { id: "t".into(), title: "Ran".into(), detail: "pwd".into(), status: Status::Failed });
+        h.take(Event::Ended { failed: None });
+        h.take(Event::Words("Two.".into()));
+        h.take(Event::Ended { failed: None });
+        let told = h.turns("One?".into(), "Two.", None, &[(0, "t".into(), Some(false))], &[(1, "Two?".into())]);
+        assert_eq!(told.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["One?", "You refused pwd", "Two?", "Two."]);
+    }
+
+    #[test]
+    fn fallback_history_keeps_words_around_tools() {
+        let mut h = Heard::default();
+        let step = |status| Event::Step { id: "a".into(), title: "Read".into(), detail: String::new(), status };
+        h.take(Event::Words("Warning. ".into()));
+        h.take(step(Status::Running));
+        h.take(Event::Words("Do".into()));
+        h.take(step(Status::Done));
+        h.take(Event::Words("ne".into()));
+        h.take(Event::Ended { failed: None });
+        let history = |said: &[(usize, String)]| h.turns("First".into(), "Warning. Done", None, &[], said).into_iter().map(|t| t.text).collect::<Vec<_>>();
+        assert_eq!(history(&[]), ["First", "Read", "Warning. Done"]);
+        assert_eq!(history(&[(1, "Next".into())]), ["First", "Warning. ", "Read", "Done", "Next"]);
+    }
+
+    #[test]
+    fn fallback_history_marks_a_cut() {
+        let mut h = Heard::default();
+        h.take(Event::Words("a".repeat(SHOWN * 4) + "梨"));
+        h.take(Event::Ended { failed: None });
+        let kept = &h.turns("First".into(), "", None, &[], &[(1, "Next".into())])[1].text;
+        assert!(kept.starts_with('…') && kept.ends_with('梨') && kept.len() < SHOWN * 4);
     }
 
     #[test]

@@ -53,13 +53,15 @@ impl Wire for Claude {
         let p = headless::pending(dir)?;
         let asks = headless::asks(&p);
         let question = p.tool == "AskUserQuestion";
+        let once = (!question && asks.options.len() > 1).then_some(0);
         let folder = std::fs::read_to_string(dir.join("cwd")).ok().filter(|_| !question).map(|at| super::one_line(&at));
         Some(Request {
             custom: question,
             plan: p.tool == "ExitPlanMode",
             permission: !question,
             // (its request to leave plan mode offers the No alone)
-            once: (!question && asks.options.len() > 1).then_some(0),
+            once,
+            grants: once.into_iter().collect(),
             deny: (!question).then(|| asks.options.len() - 1),
             always: None,
             command: p.input["command"].as_str().filter(|_| p.tool == "Bash").map(String::from),

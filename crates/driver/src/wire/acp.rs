@@ -336,6 +336,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
         once: at("allow_once"),
         deny: at("reject_once").or_else(|| at("reject_always")),
         always: at("allow_always"),
+        grants: opts.iter().enumerate().filter_map(|(i, o)| o.2.starts_with("allow").then_some(i)).collect(),
         asks: Asks { text: if unknown { what } else { format!("Allow it? {what}") }, options: opts.into_iter().map(|o| o.0).collect(), numbered: true, ..Default::default() },
         permission: true,
         custom: false,
