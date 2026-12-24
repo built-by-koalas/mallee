@@ -284,9 +284,13 @@ th { font-weight: 600; }
 .own blockquote { margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; user-select: text; color: var(--t1); }
 /* The thread and what it changed, side by side (a window from 1200 wide). */
 .beside { display: flex; flex: 1; min-width: 0; min-height: 0; }
-.beside-talk { display: flex; flex-direction: column; flex: none; width: 400px; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.beside-talk { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.beside-edge { flex: none; width: 1px; background: var(--line); cursor: col-resize; position: relative; }
+.beside-edge::after { content: ""; position: absolute; inset: 0 -4px; }
+.beside-edge:focus-visible, .beside-edge[data-dragging] { background: var(--leaf); outline: 0; box-shadow: 0 0 0 1px var(--leaf); }
 .beside:not(.alone) .beside-talk .column { padding-inline: 20px; }
-.beside.alone .beside-talk { flex: 1; width: auto; border: 0; }
+.beside.alone .beside-talk { flex: 1; }
+.beside-in { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .beside:not(.alone) .beside-talk .top .nums { display: none; }
 .beside-files { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .mc-leads { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
