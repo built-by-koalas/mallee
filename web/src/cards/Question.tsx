@@ -52,6 +52,22 @@ const GOES_ON = 6000;
 /** So long a question that can't be told from another one may still become answerable here. After it the card says where to answer. */
 const UNNAMED = 5000;
 
+// The next card can replace this one under a still pointer, even after the old card is gone.
+let sentAt: { x: number; y: number } | undefined;
+function rememberSend(e: MouseEvent): void {
+  if (e.detail === 0) return;
+  sentAt = { x: e.clientX, y: e.clientY };
+  document.addEventListener("pointermove", away, true);
+  document.addEventListener("pointerdown", away, true);
+}
+
+function away(e: PointerEvent): void {
+  if (!sentAt || Math.hypot(e.clientX - sentAt.x, e.clientY - sentAt.y) <= 4) return;
+  sentAt = undefined;
+  document.removeEventListener("pointermove", away, true);
+  document.removeEventListener("pointerdown", away, true);
+}
+
 export function QuestionCard(props: QuestionProps) {
   const { thread, state, question } = props;
   const [, again] = useReducer((n: number) => n + 1, 0);
@@ -250,6 +266,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
     const what = params(thread, state, question, mine, up && answerable);
     if (!what) return;
     if (!counts(repeat)) return;
+    rememberSend(e);
     const key = crypto.randomUUID();
     const says = told(q, mine);
     change(thread, () => flies(mine, key));
@@ -265,6 +282,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
     const mine = draft(thread);
     if (!up || !state.target || version === undefined || !on || !mine || mine.id !== d.id || mine.flies || !counts(repeat, false)) return;
     if (line !== undefined && begun(on, line).trim() !== (on.made.find((m) => m.at === line)?.words ?? "")) return setUnsaid(true);
+    rememberSend(e);
     const key = crypto.randomUUID();
     change(thread, () => flies(mine, key));
     void ask("plan_comment", { thread, target: state.target, version, comments: goes }, key).then((was) => {
@@ -288,7 +306,10 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
       {d.note && <Noted note={d.note} agent={who(q)} text={d.text} />}
       <div
         onClickCapture={(e) => {
-          if (performance.now() - born.current >= OPENS || !(e.target as Element).closest(ANSWERS)) return;
+          const control = (e.target as Element).closest(ANSWERS);
+          if (!control) return;
+          const repeat = sentAt && e.detail > 0 && control.matches(".q-option");
+          if (!repeat && performance.now() - born.current >= OPENS) return;
           e.preventDefault();
           e.stopPropagation();
         }}
