@@ -167,6 +167,35 @@ pub fn native(agent: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// What `/plan` is where this agent runs.
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    /// its own command, or a skill of that name
+    Own,
+    /// it has a plan mode and no command for it: the mode is taken
+    Mode,
+    None,
+}
+
+pub fn plan(agent: &str, skills: &[Skill]) -> Plan {
+    let own = builtins(agent).iter().any(|b| b.0 == "plan")
+        || native(agent).iter().any(|(_, names)| names.split_whitespace().any(|n| n == "plan"))
+        || skills.iter().any(|s| s.name == "plan");
+    if own { Plan::Own } else if crate::live::modes(agent).iter().any(|m| m.0 == "plan") { Plan::Mode } else { Plan::None }
+}
+
+/// A model row offered only because the word stands somewhere inside its name: Enter doesn't take it unasked.
+/// It takes one whose own id, after its provider, has a word that begins so.
+pub fn only_contains(input: &str, item: &Item) -> bool {
+    let Some(word) = input.strip_prefix('/').filter(|w| !w.is_empty() && !w.contains(' ')) else { return false };
+    if !(item.insert.starts_with("/model ") || item.insert.starts_with("/agent ")) || item.label.starts_with('/') { return false; }
+    let (word, name) = (word.to_lowercase(), item.label.to_lowercase());
+    // (a provider counts only where it was typed with its slash)
+    if word.contains('/') { return !name.starts_with(&word); }
+    let own = name.rsplit('/').next().unwrap_or_default();
+    !std::iter::once(0).chain(own.match_indices(['-', '.', '_']).map(|(at, _)| at + 1)).any(|at| own[at..].starts_with(&word))
+}
+
 pub fn complete(input: &str, agent: &str, current: &str, agents: &[AgentInfo], skills: &[Skill]) -> Vec<Item> {
     let Some(cmd) = input.strip_prefix('/') else { return vec![] };
     let words: Vec<&str> = cmd.split(' ').collect();
@@ -234,6 +263,9 @@ pub fn complete(input: &str, agent: &str, current: &str, agents: &[AgentInfo], s
                     &format!("{agent}'s own"),
                     builtins(agent).iter().filter(|(n, _)| matches(n, q) && !OWN.iter().any(|o| o.0 == *n) && *n != "new").map(|(n, hint)| item(format!("/{n}"), &format!("/{n}"), hint, true)).collect(),
                 ));
+            }
+            if plan(agent, skills) == Plan::Mode && matches("plan", q) {
+                out.extend(grouped(&format!("{agent}'s own"), vec![item("/plan".into(), "/plan", "reads and plans, changes nothing", true)]));
             }
             out.extend(grouped(
                 "skills",
@@ -416,6 +448,28 @@ mod tests {
             let all = menu("/native ");
             assert_eq!(all.iter().map(|r| &r.insert).collect::<std::collections::HashSet<_>>().len(), all.len());
         }
+    }
+
+    #[test]
+    fn slash_plan_is_the_mode_never_a_model_with_plan_in_its_name() {
+        let agents = vec![AgentInfo { name: "opencode".into(), installed: true, models: vec![Model { id: "google-ai-plan/gemini".into(), label: "".into(), ..Default::default() }], ..Default::default() }];
+        let first = complete("/plan", "opencode", "", &agents, &[]).into_iter().next().unwrap();
+        assert_eq!((first.label.as_str(), first.insert.as_str()), ("/plan", "/plan"));
+    }
+
+    #[test]
+    fn enter_takes_a_model_by_any_word_of_its_own_id_never_by_its_provider() {
+        let row = |id: &str| Item { insert: format!("/model {id} "), label: id.into(), hint: String::new(), run: true, group: String::new(), agent: "a".into(), key: String::new() };
+        let taken = |typed: &str, id: &str| !only_contains(typed, &row(id));
+        for (typed, id) in [("/opus", "claude-opus-5-6"), ("/opus-5", "claude-opus-5-6"), ("/neon", "google-ai-plan/gemini-4-neon"), ("/gemini", "google-ai-plan/gemini-4-neon"), ("/mini", "openai/o4_mini"), ("/6", "openai/gpt-5.6"), ("/google-ai-plan/gem", "google-ai-plan/gemini-4-neon")] {
+            assert!(taken(typed, id), "{typed} {id}");
+        }
+        for (typed, id) in [("/plan", "google-ai-plan/gemini-4-neon"), ("/google", "google-ai-plan/gemini-4-neon"), ("/ai", "google-ai-plan/gemini-4-neon"), ("/pus", "claude-opus-5-6"), ("/open", "openrouter/meta/llama")] {
+            assert!(!taken(typed, id), "{typed} {id}");
+        }
+        // a mode's own name stands before a model that has it as a word
+        let agents = vec![AgentInfo { name: "opencode".into(), installed: true, models: vec![Model { id: "x/plan-mini".into(), label: "".into(), ..Default::default() }], ..Default::default() }];
+        assert_eq!(complete("/plan", "opencode", "", &agents, &[])[0].insert, "/plan");
     }
 
     #[test]

@@ -771,11 +771,20 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
     let (mut heard, mut last, mut sent) = (crate::wired::Heard::default(), String::new(), Instant::now());
     let (mut asked, mut closed) = (false, String::new());
     let (mut told, mut reply) = (Vec::new(), String::new());
+    let mut model = String::new();
     while target.lock().unwrap().epoch == t.epoch {
         let news = heard.hear(&t.pane);
         // what it was given and said last, for one whose transcript isn't read: never an empty talk
         let working = mux::tagged(&t.pane, "state") == "busy";
-        if news { reply = mallee_driver::wire::at(std::path::Path::new(&dir)).last_said(std::path::Path::new(&dir)); }
+        if news {
+            let (wire, at) = (mallee_driver::wire::at(std::path::Path::new(&dir)), std::path::Path::new(&dir));
+            reply = wire.last_said(at);
+            // what its agent last confirmed it runs on, whoever changed it
+            if let Some(now) = wire.settings(at).into_iter().find(|s| s.kind == mallee_driver::wire::Kind::Model).map(|s| s.current) && !now.is_empty() && now != model {
+                tx.send(Msg::Model(t.epoch, now.clone(), 0)).map_err(drop)?;
+                model = now;
+            }
+        }
         let pending = sub::wire_pending(&dir);
         let (at, asking) = (std::path::Path::new(&dir), pending.as_ref().and_then(|q| q.call.as_deref()));
         let mut notes = crate::wired::notes(at);
@@ -784,7 +793,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
             let note = (heard.turn(), call.to_string(), None);
             if !notes.contains(&note) { crate::wired::note_command(at, &note); notes.push(note); }
         }
-        let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply }, asking, &notes);
+        let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply }, asking, &notes, &crate::wired::said(at));
         if said != told {
             tx.send(Msg::Unwritten(t.epoch, said.clone())).map_err(drop)?;
             told = said;
@@ -2433,6 +2442,8 @@ impl Session {
     /// Says `text` to the agent: a number while it asks answers that (never with leave: `ON_CARD`), words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
+        // (the browser's words come here without the card's commands)
+        if text.trim() == "/plan" && crate::slash::plan(&self.agent, &self.skills) == crate::slash::Plan::Mode { return self.take_mode("plan"); }
         // (sent after any Stop there was)
         self.hand_began = None;
         self.send_held(text, None);
@@ -5162,6 +5173,28 @@ mod tests {
         assert_eq!(s.live.keys().copied().collect::<Vec<_>>(), [7]);
         s.take(super::Msg::Unwritten(e, vec![turn(0, "asked", "count the apples")]));
         assert_eq!(s.live.keys().copied().collect::<Vec<_>>(), [7]);
+    }
+
+    #[test]
+    fn a_thread_with_no_terminal_shows_the_model_its_agent_last_confirmed() {
+        let (pane, dir) = crate::wired::fresh().unwrap();
+        let options = |model: &str| serde_json::json!({"configOptions": [{"id": "model", "category": "model", "type": "select", "name": "Model", "currentValue": model, "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]}]});
+        std::fs::write(dir.join("wire"), "acp").unwrap();
+        std::fs::write(dir.join("session.json"), options("a").to_string()).unwrap();
+        let t = super::Target { pane, epoch: 1, ..Default::default() };
+        let (target, (tx, rx)) = (std::sync::Arc::new(std::sync::Mutex::new(t.clone())), std::sync::mpsc::channel());
+        let (held, its) = (target.clone(), t.clone());
+        let looks = std::thread::spawn(move || super::wired_screen(&held, &its, &tx));
+        let mut update = options("b");
+        update["sessionUpdate"] = "config_option_update".into();
+        std::fs::write(dir.join("out.jsonl"), format!("{}\n", serde_json::json!({"method": "session/update", "params": {"update": update}}))).unwrap();
+        // (its state comes each second, so the wait has its own end)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let heard = std::iter::from_fn(|| rx.recv_timeout(until.checked_duration_since(std::time::Instant::now())?).ok()).find_map(|m| match m { super::Msg::Model(_, model, _) if model == "b" => Some(model), _ => None });
+        target.lock().unwrap().epoch = 2;
+        let _ = looks.join();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(heard.as_deref(), Some("b"));
     }
 
     #[test]

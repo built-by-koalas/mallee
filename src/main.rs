@@ -1102,6 +1102,8 @@ struct App {
     scroll: usize,
     shown_id: String,
     pick: usize,
+    /// the row of the `/` menu was moved to with the arrows
+    arrowed: bool,
     menu_shut: bool,
     quit_armed: Option<Instant>,
     /// the review, on mallee's screen while it is open
@@ -1344,6 +1346,7 @@ impl App {
             scroll: 0,
             shown_id: String::new(),
             pick: 0,
+            arrowed: false,
             menu_shut: false,
             quit_armed: None,
             review: None,
@@ -2864,7 +2867,8 @@ impl App {
     /// be a yes to whatever it asks there, a folder to trust as well. It is offered, for ⌃\ to open. Of another agent than the
     /// thread's own it isn't known here whether it asks just now.
     fn kept_out(&mut self, pane: &str, at: Option<&str>) -> bool {
-        if !self.entered { return false; }
+        // (a thread with no terminal has none an Enter could go into)
+        if !self.entered || mallee::wired::is(pane) { return false; }
         let own = at.is_none() && pane == self.session.pane();
         // (an agent just started may ask already what wasn't read yet)
         if own && self.session.state.asks.is_none() && !self.session.state.sign_in && !self.session.target().may_ask_now() { return false; }
@@ -3636,6 +3640,8 @@ impl App {
                     }
                 _ => {}
             }
+            // (not a command of mallee's: where the agent has its own, that one goes to it)
+            if cmd.trim() == "plan" && slash::plan(&self.session.agent, &self.session.skills) == slash::Plan::Mode { return self.session.take_mode("plan"); }
             // Anything else is the agent's own command.
         }
         let commented = if command { None } else { self.plan_commented(text) };
@@ -5112,6 +5118,7 @@ impl App {
         self.menu_shut = false;
         self.sub_card = None;
         self.pick = 0;
+        self.arrowed = false;
         self.quit_armed = None;
         self.check_next_for();
     }
@@ -8041,8 +8048,8 @@ impl App {
             // esc with nothing typed or said: back to koala, the work left running
             KeyCode::Esc if self.koala_first && !self.is_koala() && self.shown.is_empty() && self.input.text.is_empty() && self.session.note.is_empty() && menu.is_empty() => self.koala_agent(),
             KeyCode::Esc => self.session.note.clear(),
-            KeyCode::Up if !menu.is_empty() => self.pick = self.pick.checked_sub(1).unwrap_or(menu.len() - 1),
-            KeyCode::Down if !menu.is_empty() => self.pick = (self.pick + 1) % menu.len(),
+            KeyCode::Up if !menu.is_empty() => (self.pick, self.arrowed) = (self.pick.checked_sub(1).unwrap_or(menu.len() - 1), true),
+            KeyCode::Down if !menu.is_empty() => (self.pick, self.arrowed) = ((self.pick + 1) % menu.len(), true),
             KeyCode::Tab if !menu.is_empty() => {
                 self.fill(menu[self.pick.min(menu.len() - 1)].insert.clone());
                 self.pick = 0;
@@ -8050,12 +8057,23 @@ impl App {
             KeyCode::Enter => {
                 if let Some(item) = menu.get(self.pick.min(menu.len().saturating_sub(1)))
                     && item.insert.trim_end() != self.input.text.trim_end() {
+                        if !self.arrowed && slash::only_contains(&self.input.text, item) {
+                            let word = self.input.text.trim();
+                            self.session.note = match word {
+                                "/plan" => format!("{} has no plan mode · ↑↓ then Enter takes a model named with it", self.session.agent),
+                                _ => format!("no command {word} · ↑↓ then Enter takes a model named with it"),
+                            };
+                            return;
+                        }
                         self.fill(item.insert.clone());
                         self.pick = 0;
                         if !item.run {
                             return;
                         }
                     }
+                if self.input.text.trim() == "/plan" && slash::plan(&self.session.agent, &self.session.skills) == slash::Plan::None {
+                    return self.session.note = format!("{} has no plan mode", self.session.agent);
+                }
                 self.submit();
             }
             KeyCode::Backspace => {
@@ -9983,6 +10001,49 @@ mod tests {
         assert!(fuzzy("gaf", "gpt-6-astra-fast").unwrap() < fuzzy("gaf", "gpt-6-astra-healthcare-flex").unwrap());
     }
 
+    /// A word after `/` takes a model only where the model's name begins with it, or the arrows chose it.
+    #[test]
+    fn enter_takes_no_model_that_only_contains_the_word() {
+        crate::plan_comments::alone("tests::enter_takes_no_model_that_only_contains_the_word", || {
+            use ratatui::crossterm::event::KeyCode;
+            let (mut app, _tx) = crate::plan_comments::app();
+            (app.session.state.asks, app.session.model) = (None, "sol".into());
+            let type_in = |app: &mut super::App, words: &str| {
+                app.input.clear();
+                app.edited();
+                words.chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+            };
+            let with = |app: &mut super::App, agent: &str| {
+                app.session.agent = agent.into();
+                let model = mallee::agents::Model { id: "google-ai-plan/gemini".into(), label: "Gemini".into(), ..Default::default() };
+                app.session.agents = vec![mallee::agents::AgentInfo { name: agent.into(), installed: true, models: vec![model], ..Default::default() }];
+            };
+            // one with a plan mode and no command of its own for it: /plan is the mode
+            with(&mut app, "opencode");
+            type_in(&mut app, "/plan");
+            app.key(KeyCode::Enter.into());
+            assert_eq!(app.session.model, "sol", "{}", app.session.note);
+            assert!(app.session.note.contains("goes into plan"), "{}", app.session.note);
+            // one with none: nothing happens, and it says so
+            with(&mut app, "other");
+            type_in(&mut app, "/plan");
+            app.key(KeyCode::Enter.into());
+            assert_eq!((app.input.text.as_str(), app.session.model.as_str()), ("/plan", "sol"));
+            assert!(app.session.note.contains("no plan mode"), "{}", app.session.note);
+            type_in(&mut app, "/emin");
+            app.key(KeyCode::Enter.into());
+            assert_eq!((app.input.text.as_str(), app.session.model.as_str()), ("/emin", "sol"), "{}", app.session.note);
+            assert!(app.session.note.contains("↑↓"), "{}", app.session.note);
+            // chosen with the arrows, or begun by its name, it is taken
+            app.key(KeyCode::Down.into());
+            app.key(KeyCode::Enter.into());
+            assert_ne!(app.input.text, "/emin", "{}", app.session.note);
+            type_in(&mut app, "/gem");
+            app.key(KeyCode::Enter.into());
+            assert_ne!(app.input.text, "/gem", "{}", app.session.note);
+        });
+    }
+
     /// An effort can be picked alone where the agent takes one beside its model; agy's is part of the name.
     #[test]
     fn an_effort_is_picked_beside_the_model() {
@@ -10326,4 +10387,18 @@ mod moves {
 /// Whether the person is still on the thread that moved: `on` what they look at, `from` it was, `to` it went.
 fn still_on(on: &str, from: &str, to: Option<&str>) -> bool {
     on == from || to == Some(on)
+}
+
+#[cfg(test)]
+#[test]
+fn a_thread_with_no_terminal_is_not_kept_out_of_one() {
+    let (tx, rx) = mpsc::channel();
+    let target = Arc::new(std::sync::Mutex::new(mallee::session::Target { pane: "w-abc123".into(), agent: "opencode".into(), ..Default::default() }));
+    let session = Session::new("/shop".into(), "opencode".into(), target, tx, rx);
+    let (refresh_machines, _) = mpsc::sync_channel(1);
+    let (refresh_projects, _) = mpsc::channel();
+    let mut app = App::new(session, tui::Layout::default(), Arc::default(), Arc::default(), refresh_machines, refresh_projects);
+    app.entered = true;
+    app.session.state.asks = Some(Default::default());
+    assert!(!app.kept_out("w-abc123", None), "{}", app.session.note);
 }

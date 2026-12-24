@@ -310,23 +310,27 @@ impl Heard {
 impl Heard {
     /// What a thread with no transcript shows: what it was told, the steps of its turn, and what it said at rest.
     /// `asking` is the call it asks a yes for now (the card says that one), `notes` what was asked and answered.
-    pub(crate) fn turns(&self, task: String, reply: &str, asking: Option<&str>, notes: &[Note]) -> Vec<crate::types::Turn> {
+    pub(crate) fn turns(&self, task: String, reply: &str, asking: Option<&str>, notes: &[Note], said: &[(usize, String)]) -> Vec<crate::types::Turn> {
         let turn = |kind: &str, text: String| crate::types::Turn { kind: kind.into(), text, ..Default::default() };
-        let mut all: Vec<_> = Some(task).filter(|t| !t.is_empty()).map(|t| turn("asked", t)).into_iter().collect();
         // the turn whose steps these are
         let turns = self.turn - usize::from(self.ended);
-        for (id, title, status, command) in &self.steps {
+        // said since the last turn's end, and nothing of it here yet: what that turn did isn't under it
+        let begun = self.ended && said.iter().any(|s| s.0 == self.turn);
+        // ponytail: one said while a turn works heads that turn, as a steer does; a queued one only early
+        let task = said.iter().rev().find(|s| s.0 <= if begun { self.turn } else { turns }).map_or(task, |s| s.1.clone());
+        let mut all: Vec<_> = Some(task).filter(|t| !t.is_empty()).map(|t| turn("asked", t)).into_iter().collect();
+        for (id, title, status, command) in self.steps.iter().filter(|_| !begun) {
             let noted = || notes.iter().filter(|n| n.0 == turns && n.1 == *id);
             let (said, status) = (noted().filter_map(|n| n.2).next_back(), *status);
             let done = status == Status::Done;
             if command.is_empty() && title.is_empty() || !done && asking == Some(id.as_str()) { continue; }
             // never done, and refused, or its turn over before anything let it begin: it is not said to have run
-            let (words, how) = if command.is_empty() {
+            let (words, how) = if !done && said == Some(false) {
+                ("You refused ", "rejected")
+            } else if command.is_empty() {
                 ("", match status { Status::Done => "ok", Status::Failed => "error", _ if self.ended => "interrupted", _ => "running" })
             } else if done {
                 ("Ran ", "ok")
-            } else if said == Some(false) {
-                ("You refused ", "rejected")
             } else if self.ended && (status == Status::Pending || said.is_none() && noted().next().is_some()) {
                 ("Not run: ", "interrupted")
             } else if status == Status::Failed {
@@ -344,7 +348,7 @@ impl Heard {
             t.status = how.into();
             all.push(t);
         }
-        if !reply.is_empty() { all.push(turn("said", reply.to_string())); }
+        if !reply.is_empty() && !begun { all.push(turn("said", reply.to_string())); }
         all.iter_mut().zip(0..).for_each(|(t, n)| t.n = n);
         all
     }
@@ -353,6 +357,18 @@ impl Heard {
 /// Of a tool call that asked for a yes: its turn, its id, and what was said (None: asked, nothing said).
 /// Its stream says neither that the person said no, nor afterwards that it ever asked.
 pub(crate) type Note = (usize, String, Option<bool>);
+
+/// What was said to a thread, by the turn it began or went into: its stream does not say it.
+pub(crate) fn note_said(dir: &std::path::Path, words: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("said.jsonl")) {
+        let _ = writeln!(f, "{}", serde_json::json!((turn_of(dir), words)));
+    }
+}
+
+pub(crate) fn said(dir: &std::path::Path) -> Vec<(usize, String)> {
+    std::fs::read_to_string(dir.join("said.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
 
 pub(crate) fn note_command(dir: &std::path::Path, note: &Note) {
     use std::io::Write;
@@ -380,7 +396,12 @@ pub fn unsaid(text: &str, folder: Option<&str>, reason: Option<&str>) -> String 
     };
     // (the field spells a line's end; in the text the further lines are set in)
     let text = reason.map_or_else(|| text.to_string(), |why| without(text.to_string(), format!("why: {}", why.replace("\\n", "\n  "))));
-    folder.map_or_else(|| text.clone(), |at| without(text.clone(), format!("in: {at}")))
+    let text = folder.map_or_else(|| text.clone(), |at| without(text.clone(), format!("in: {at}")));
+    // an input's own key for the folder, and a path named by the input and again over its change, stand once
+    let lines: Vec<&str> = text.split('\n').collect();
+    let again = |i: usize, line: &str| folder.is_some_and(|at| line.strip_prefix("cwd: ").or_else(|| line.strip_prefix("workdir: ")) == Some(at))
+        || line.starts_with("path: ") && lines.get(i + 1) != Some(&"old:") && lines.iter().enumerate().any(|(j, l)| j != i && *l == line && (j > i || lines.get(j + 1) == Some(&"old:")));
+    lines.iter().enumerate().filter(|(i, l)| !again(*i, l)).map(|(_, l)| *l).collect::<Vec<_>>().join("\n")
 }
 
 /// The request's reason as a card draws it, on one line.
@@ -555,7 +576,7 @@ mod tests {
     fn a_command_is_a_step_in_the_words_of_what_became_of_it() {
         let step = |title: &str, detail: &str, status| Event::Step { id: "c".into(), title: title.into(), detail: detail.into(), status };
         let told = |h: &Heard, asking: Option<&str>, notes: &[Note]| {
-            h.turns("count".into(), "", asking, notes).iter().skip(1).map(|t| format!("{} / {}", t.text, t.status)).collect::<Vec<_>>()
+            h.turns("count".into(), "", asking, notes, &[]).iter().skip(1).map(|t| format!("{} / {}", t.text, t.status)).collect::<Vec<_>>()
         };
         let echo = || step("Run echo stand-1", r#"{"command":"echo stand-1"}"#, Status::Pending);
         let said = |yes| [(0, "c".to_string(), Some(yes))];
@@ -588,6 +609,40 @@ mod tests {
         h.take(Event::Ended { failed: None });
         h.take(again("c", Status::Running));
         assert_eq!(told(&h, None, &said(false)), ["Running echo stand-1 / running"]);
+    }
+
+    #[test]
+    fn a_refused_call_that_is_no_command_says_so_too() {
+        let mut h = Heard::default();
+        h.take(Event::Step { id: "w".into(), title: "write".into(), detail: r#"{"path":"/shop/hello.txt"}"#.into(), status: Status::Failed });
+        let told = h.turns("t".into(), "", None, &[(0, "w".into(), Some(false))], &[]);
+        assert_eq!((told[1].text.as_str(), told[1].status.as_str()), ("You refused write", "rejected"));
+    }
+
+    #[test]
+    fn the_folder_and_a_path_stand_once() {
+        assert_eq!(unsaid("cwd: /shop", Some("/shop"), None), "");
+        assert_eq!(unsaid("Allow it? Ran ls\ncwd: /shop", Some("/shop"), None), "Allow it? Ran ls");
+        let edit = "Allow it? write:\ncontent: hi\npath: /shop/a\npath: /shop/a\nold:\n  \nnew:\n  hi";
+        assert_eq!(unsaid(edit, Some("/shop"), None), "Allow it? write:\ncontent: hi\npath: /shop/a\nold:\n  \nnew:\n  hi");
+        // two changes of one file keep their heads, another folder stays
+        let two = "path: /a\nold:\n  1\nnew:\n  2\npath: /a\nold:\n  3\nnew:\n  4";
+        assert_eq!(unsaid(two, None, None), two);
+        assert_eq!(unsaid("cwd: /x", Some("/shop"), None), "cwd: /x");
+    }
+
+    #[test]
+    fn a_later_turn_stands_under_its_own_prompt() {
+        let step = |id: &str| Event::Step { id: id.into(), title: "read".into(), detail: String::new(), status: Status::Done };
+        let mut h = Heard::default();
+        h.take(step("a"));
+        h.take(Event::Ended { failed: None });
+        let asked = [(1, "Plan how to add a readme".to_string())];
+        let told = |h: &Heard| h.turns("Run: echo hello".into(), "", None, &[], &asked).into_iter().map(|t| t.text).collect::<Vec<_>>();
+        // said, and nothing of it yet: the steps before are not under it
+        assert_eq!(told(&h), ["Plan how to add a readme"]);
+        h.take(step("b"));
+        assert_eq!(told(&h), ["Plan how to add a readme", "read"]);
     }
 
     #[test]

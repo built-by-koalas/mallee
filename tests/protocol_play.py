@@ -281,30 +281,35 @@ def play(agent: str, browser) -> list[str]:
         picture("terminal-answered", screen())
 
         # its own terminal and back
-        mallee("sub", "terminal", "till")
-        time.sleep(4)
-        picture("terminal-own", screen())
-        assert f"{agent} own terminal, a stand-in" in own(), "its own screen is not there"
-        # the screen that showed it goes along
-        assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
-        t.keys("C-\\")
-        time.sleep(2)
-        picture("terminal-own-screen", screen())
-        assert f"{agent} own terminal, a stand-in" in t.tmux("capture-pane", "-pt", "look"), "ctrl-\\ does not show it"
-        t.keys("C-\\")
-        time.sleep(1)
-        if agent == "agy":
-            # its protocol can't be held to ask, which its terminal does: it stays there, and says so
-            mallee("sub", "back", "till", may_fail=True)
-            assert "can't be held to ask" in said[-1], said[-1]
-            assert own(), "its terminal went with the refusal"
+        if agent == "codex":
+            # its own terminal isn't opened yet, and it says so; the thread stays as it is
+            mallee("sub", "terminal", "till", may_fail=True)
+            assert "can't be opened yet" in said[-1], said[-1]
         else:
-            mallee("sub", "back", "till")
+            mallee("sub", "terminal", "till")
             time.sleep(4)
-            picture("terminal-back", screen())
-            assert not own(), "its terminal is still there"
-            assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
+            picture("terminal-own", screen())
+            assert f"{agent} own terminal, a stand-in" in own(), "its own screen is not there"
+            # the screen that showed it goes along
             assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
+            t.keys("C-\\")
+            time.sleep(2)
+            picture("terminal-own-screen", screen())
+            assert f"{agent} own terminal, a stand-in" in t.tmux("capture-pane", "-pt", "look"), "ctrl-\\ does not show it"
+            t.keys("C-\\")
+            time.sleep(1)
+            if agent == "agy":
+                # its protocol can't be held to ask, which its terminal does: it stays there, and says so
+                mallee("sub", "back", "till", may_fail=True)
+                assert "can't be held to ask" in said[-1], said[-1]
+                assert own(), "its terminal went with the refusal"
+            else:
+                mallee("sub", "back", "till")
+                time.sleep(4)
+                picture("terminal-back", screen())
+                assert not own(), "its terminal is still there"
+                assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
+                assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
         mallee("sub", "stop", "till", may_fail=True)
     finally:
         (OUT / f"{name}.txt").write_text("\n".join(said))
