@@ -4,13 +4,15 @@ import { pieces, type Inline } from "./markdown.ts";
 import type { AgentName, OpenState, Turn, Row } from "./wire.ts";
 import type { Entry } from "./world.ts";
 
-export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker";
+export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker" | "work";
 
 export interface Block {
   /** Its first turn's. */
   id: string;
   kind: Kind;
   turns: readonly Turn[];
+  /** of a block of work: the blocks it gathers (talk/work.ts) */
+  of?: readonly Block[];
 }
 
 const isTool = (t: Turn): boolean => t.kind === "tool" || t.kind === "did";

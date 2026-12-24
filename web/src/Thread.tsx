@@ -4,6 +4,7 @@ import { createContext } from "preact";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { gathered, line } from "./talk/work.ts";
 import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
@@ -27,7 +28,7 @@ const MOST = 4 * PAGE;
 
 export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk; /** its agent ended before it was done */ failed: boolean }) {
   const { entries, state } = open;
-  const told = useMemo(() => blocks(entries ?? []), [entries]);
+  const told = useMemo(() => gathered(blocks(entries ?? [])), [entries]);
   const { sent, goes } = desk.box(open.thread);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
@@ -359,10 +360,21 @@ const BlockView = memo(
         return <Steps block={block} folder={folder} />;
       case "marker":
         return <p class="marker">{marker(t)}</p>;
+      case "work":
+        return <Work block={block} folder={folder} live={live} agent={agent} />;
     }
   },
   (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply,
 );
+
+/** The work between two of the agent's words: one line, and what it was when opened. */
+function Work({ block, folder, live, agent }: Omit<BlockProps, "reply">) {
+  return (
+    <Fold says={line(block, folder)}>
+      {block.of?.map((b, i) => <BlockView key={b.id} block={b} folder={folder} live={live && i === block.of!.length - 1} agent={agent} reply={undefined} />)}
+    </Fold>
+  );
+}
 
 /** Words of this window that no turn has yet, and what became of them. */
 function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; desk: Desk }) {
@@ -440,10 +452,11 @@ function helperState(t: Turn, live: boolean): [sign: string, kind: string, says:
 function Helper({ turn, live }: { turn: Turn; live: boolean }) {
   const [sign, kind, says] = helperState(turn, live);
   const agent = turn.from;
+  const own = useContext(Helpers).find((h) => h.name !== "" && h.name === turn.name);
   return (
     <li>
       <Logo agent={agent} />
-      <span class="name">{turn.name || agent || "helper"}</span>
+      <span class="name">{own ? <Go class="more" to={{ at: "thread", thread: own.thread }}>{own.name}</Go> : turn.name || agent || "helper"}</span>
       <span class="task" title={turn.text}>{turn.text}</span>
       <span class={`glyph ${kind}`} aria-hidden="true">{sign}</span>
       <span class="count">{says}</span>
