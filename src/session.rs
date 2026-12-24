@@ -776,14 +776,20 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         // what it was given and said last, for one whose transcript isn't read: never an empty talk
         let working = mux::tagged(&t.pane, "state") == "busy";
         if news { reply = mallee_driver::wire::at(std::path::Path::new(&dir)).last_said(std::path::Path::new(&dir)); }
-        let turn = |n, kind: &str, text: String| Turn { n, kind: kind.into(), text, ..Default::default() };
-        let mut said: Vec<Turn> = Some(mux::tagged(&t.pane, "task")).filter(|task| !task.is_empty()).map(|task| turn(0, "asked", task)).into_iter().collect();
-        if !working && !reply.is_empty() { said.push(turn(1, "said", reply.clone())); }
+        let pending = sub::wire_pending(&dir);
+        let (at, asking) = (std::path::Path::new(&dir), pending.as_ref().and_then(|q| q.call.as_deref()));
+        let mut notes = crate::wired::notes(at);
+        // that it asked is written down once: stopped there, its stream says no more than that it began
+        if let Some(call) = asking {
+            let note = (crate::wired::turn_of(at), call.to_string(), None);
+            if !notes.contains(&note) { crate::wired::note_command(at, &note); notes.push(note); }
+        }
+        let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply }, asking, &notes);
         if said != told {
             tx.send(Msg::Unwritten(t.epoch, said.clone())).map_err(drop)?;
             told = said;
         }
-        let (asks, whole) = sub::wire_pending(&dir).map_or((None, None), |q| (Some(types::Asks { prompt: Some(q.id), ..q.asks }), q.whole));
+        let (asks, whole) = pending.map_or((None, None), |q| (Some(types::Asks { prompt: Some(q.id), ..q.asks }), q.whole));
         // a request that went with its agent or its turn says why: nobody answered it
         if asks.is_some() { closed.clear(); }
         else if asked && let Some(why) = crate::wired::failure(&t.pane) { closed = format!("The question closed unanswered: {why}"); }
@@ -1113,14 +1119,21 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         let (root, tx) = (root.clone(), tx.clone());
         thread::spawn(move || watch_heads(&root, &tx))
     });
+    // what told the pane watched apart, taken while it stood: by it the one that took its place is found
+    let mut was: (String, Option<String>) = Default::default();
     for tick in 0u64.. {
         let t = target.lock().unwrap().clone();
+        if was.0 != t.pane && !t.pane.is_empty() && mux::alive(&t.pane) { was = (t.pane.clone(), mux::stamp(&t.pane, mux::pid(&t.pane))); }
         // (one opened on a phone or in the browser goes along too, but not to another conversation; a koala selected there by its
         // pane doesn't)
         let over = |last| match crate::switching::follows(&t.pane, t.address())
             .filter(|new| t.observing.is_none() || t.opened.is_some() && !crate::switching::handed(new, t.address())) {
             Some(new) => Msg::Replaced(t.epoch, new),
-            None => Msg::Ended(t.epoch, last),
+            // gone to its own terminal or back: no conversation may be known of it yet
+            None => match mux::successor(&t.pane, was.1.as_deref().filter(|_| was.0 == t.pane)) {
+                Some(new) => Msg::Replaced(t.epoch, new),
+                None => Msg::Ended(t.epoch, last),
+            },
         };
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e));
@@ -2576,6 +2589,9 @@ impl Session {
         // the question just answered can still be what was last read: the screen looked at now says whether it is there
         let asks = self.state.asks.is_some() && !self.answered_just_now(&serde_json::Value::Null);
         if (self.busy && !steer && !limited) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
+            // (which check said busy, in a failed test's output: both say the same words to the person)
+            #[cfg(test)]
+            eprintln!("busy, before the screen: busy {} limited {limited} stopping {} asks {asks} sign-in {} first {}", self.busy, self.stopping.is_some(), self.state.sign_in, self.first.is_some());
             return Err(Busy(CHECK.into()));
         }
         mux::may_key(&target.pane, &self.agent).map_err(Busy)?;
@@ -2584,7 +2600,11 @@ impl Session {
         let empty = |screen: &str| tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok();
         let mut screen = settled(read, |screen| ready(screen) && empty(screen));
         while ready(&screen) && !empty(&screen) && crate::acts::just_sent(&target.pane) { screen = settled(read, |screen| ready(screen) && empty(screen)); }
-        if !ready(&screen) { return Err(Busy(CHECK.into())); }
+        if !ready(&screen) {
+            #[cfg(test)]
+            eprintln!("busy, the screen isn't ready: hook {:?} limited {limited}\n{screen}", mux::try_tagged(&target.pane, "state"));
+            return Err(Busy(CHECK.into()));
+        }
         tmux::check_phone_input(&target.pane, &self.agent, &screen).map_err(Draft)?;
         let canonical = tmux::line_input(&target.pane).map_err(Busy)?;
         if canonical && words.contains('\n') {

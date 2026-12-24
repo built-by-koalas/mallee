@@ -151,6 +151,17 @@ impl Opened {
             if whole && !question && let Some((command, rest)) = now.as_ref().and_then(crate::wired::split) {
                 (asks["command"], asks["text"]) = (json!(command), json!(rest));
             }
+            // the request's folder is the one that counts, said once: the card's own line, not a second folder over it
+            if let Some(q) = &now {
+                if let Some(text) = asks["text"].as_str() { asks["text"] = json!(crate::wired::unsaid(text, q.folder.as_deref(), q.reason.as_deref())); }
+                if let Some(its) = q.folder.as_deref() {
+                    if its != folder { asks["elsewhere"] = json!(true); }
+                    asks["cwd"] = json!(tilde(its));
+                }
+                if let Some(why) = q.reason.as_deref() { asks["why"] = json!(crate::wired::one_line_reason(why)); }
+            }
+            // as drawn: its agent's long runs of spaces marked
+            if let Some(text) = asks["text"].as_str() { asks["text"] = json!(crate::wired::marked(text)); }
             if let Some(q) = now.filter(|_| !question) {
                 if let Some(n) = q.once { asks["once"] = json!(n + 1); }
                 // (a yes for good alone is still a yes the terminal lists)

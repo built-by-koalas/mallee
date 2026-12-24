@@ -8,6 +8,7 @@
 .q:focus { outline: 0; }
 .q-text, .q-where { margin: -4px 0 12px; font-size: var(--ui); line-height: var(--ui-l); }
 .q-text { white-space: pre-wrap; }
+.q-text > span { display: block; }
 .q-where, .q-why { color: var(--t3); }
 .q-why { margin-bottom: 12px; font-size: var(--ui); line-height: var(--ui-l); }
 .q-why summary { margin-top: 8px; color: var(--tint-t); cursor: pointer; }

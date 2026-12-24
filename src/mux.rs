@@ -1134,6 +1134,9 @@ fn moved_to(pane: &str, was: Option<&str>) -> Option<Pane> {
     all_panes().into_iter().find(|p| p.id == new)
 }
 
+/// The same, as an id: what a screen goes along to.
+pub(crate) fn successor(pane: &str, was: Option<&str>) -> Option<String> { moved_to(pane, was).map(|p| p.id) }
+
 /// For an opencode pane held in ask or plan, re-checks its configuration before sending a message.
 pub(crate) fn check_opencode_mode(pane: &str, agent: &str) -> Result<(), String> {
     if agent != "opencode" { return Ok(()); }

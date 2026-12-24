@@ -215,13 +215,28 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
     said.iter().flat_map(|l| fit(l, w, "")).collect()
 }
 
+/// Begins a line drawn as small grey words, only on a card of a thread with no terminal.
+const SMALL: char = '\u{2063}';
+
+/// A request's folder and reason as such words; its folder is the one that counts, and another than the thread's is said.
+fn small_fields(text: &str, of: &mallee::wired::Apart, root: &std::path::Path) -> String {
+    let (folder, why) = (of.folder.as_deref(), of.reason.as_deref());
+    let mut text = mallee::wired::unsaid(text, folder, why);
+    let mut add = |line: String| text += &format!("\n{SMALL}{line}");
+    if let Some(why) = why { add(mallee::wired::one_line_reason(why)); }
+    if let Some(folder) = folder {
+        add(format!("in {folder}{}", if std::path::Path::new(folder) == root { "" } else { ", not this thread's folder" }));
+    }
+    text
+}
+
 /// One line of a question in rows of `w`, each it carries on in begun with `turn`.
 fn fit(whole: &str, w: usize, turn: &str) -> Vec<String> {
     let mut rows = Vec::new();
     // a numbered line of a diff (5 +    code) carries on under its code, not at the card's edge
     // (nor does a command under its first letter, the mark that it is our wrap just before)
-    let hang = diff_row(whole).map_or(if turn.is_empty() { 0 } else { whole.chars().take_while(|c| *c == ' ').count() }, |(n, _)| n);
-    let hang = if hang + 8 <= w { hang } else { 0 };
+    // (a line set in stays set in, never past a quarter of the width: what begins at the edge reads as a field)
+    let hang = diff_row(whole).map_or_else(|| whole.chars().take_while(|c| *c == ' ').count(), |(n, _)| n).min(w / 4);
     let (mut line, mut lead) = (whole, String::new());
     loop {
         let room = w.saturating_sub(shown(&lead)).max(1);
@@ -265,7 +280,11 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     let written = own.filter(|_| !ticks.is_empty() && q.words.as_ref().is_some_and(|w| !w.text.trim().is_empty()));
     // in an approval a row of our own making is told from a line of the command
     let turn = if crate::sub::leave(a) { "↪ " } else { "" };
-    for line in question_lines(&crate::sub::drawn(&a.text), usize::MAX) {
+    // (its agent's words have no hidden sign left in them: the mark is ours)
+    let mut parts = if q.no_cursor.get() { a.text.split(SMALL).collect() } else { vec![a.text.as_str()] }.into_iter();
+    let asked = question_lines(&crate::sub::drawn(parts.next().unwrap_or_default().trim_end()), usize::MAX);
+    let small = parts.map(|p| (crate::sub::drawn(p.trim_end()), Some(grey())));
+    for (line, said_small) in asked.into_iter().map(|l| (l, None)).chain(small) {
         // a diff's numbered lines in its colours, as the agent shows them
         let style = match diff_row(&line).map(|(_, sign)| sign) {
             Some('+') => Style::new().fg(Color::Green),
@@ -273,6 +292,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
             Some(_) => Style::new(),
             None => Style::new().bold(),
         };
+        let style = said_small.unwrap_or(style);
         for (i, part) in fit(&line, w as usize, turn).into_iter().enumerate() {
             rows.push((match part.split_once(turn).filter(|_| i > 0 && !turn.is_empty()) {
                 Some((pad, rest)) => Line::from(vec![Span::styled(format!("{pad}{turn}"), dim()), Span::styled(rest.to_string(), style)]),
@@ -393,11 +413,20 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
         // ponytail: wrapped again at each frame, so cut at 200k characters
         let plan = app.session.state.whole.as_ref().map(|all| crate::types::Asks { text: format!("{}\n\n{}", mallee_driver::wire::clean(all, 200_000), a.text), ..a.clone() }).or(plan);
         // a command of a thread with no terminal, drawn as one; only drawn
-        let command = plan.is_none().then(|| mallee::wired::drawn_command(&app.session.pane(), a)).flatten().map(|(command, rest)| {
-            let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
-            crate::types::Asks { text: format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" }), ..a.clone() }
+        // an agent's words over its protocol, their long runs of spaces marked; a command drawn as one. Only drawn
+        let wired = (plan.is_none() && mallee::wired::is(&app.session.pane())).then(|| {
+            let of = mallee::wired::apart(&app.session.pane(), a);
+            let text = match &of.command {
+                Some((command, rest)) => {
+                    let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
+                    let rest = small_fields(&mallee::wired::marked(rest), &of, &app.session.root);
+                    format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" })
+                }
+                None => small_fields(&mallee::wired::marked(&a.text), &of, &app.session.root),
+            };
+            crate::types::Asks { text, ..a.clone() }
         });
-        let mut rows = question_body(&app.question, plan.as_ref().or(command.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
+        let mut rows = question_body(&app.question, plan.as_ref().or(wired.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
         let text = question_text(&rows);
         if plan.is_some() {
             let asked = question_text(&question_body(&app.question, a, app.session.own_key(), w, notes, room));
@@ -558,7 +587,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     else if !q.sending && q.edited_checks(a) { items.push(("Reset", Hit::ResetChecks)); }
     if there.is_some() { items.truncate(usize::from(refuses)); }
     else if pick == 0 && q.words.is_none() && a.ticked.is_empty() { items.remove(0); }
-    items.push((&terminal, Hit::Leader('o')));
+    // (a thread with no terminal has no screen it would lead to)
+    if !mallee::wired::is(&app.session.pane()) { items.push((&terminal, Hit::Leader('o'))); }
     actions(app, frame, x, row, w, &items);
     let send = items.first().filter(|(_, h)| *h == Hit::Submit).map(|(text, _)| Rect::new(x, row, shown(text) as u16, 1));
     q.send.set(send.map(|now| match q.send.get() {
@@ -6985,6 +7015,30 @@ pub(crate) mod tests {
         let at_a_screen = lit();
         q.no_cursor.set(true);
         assert_eq!([at_a_screen, lit()], [true, false]);
+    }
+
+    #[test]
+    fn a_requests_folder_and_reason_are_small_words() {
+        let q = crate::Question::default();
+        q.no_cursor.set(true);
+        let of = mallee::wired::Apart { folder: Some("/w".into()), reason: Some("to build".into()), ..Default::default() };
+        let text = small_fields("Allow it to change files?\nin: /w\nwhy: to build", &of, std::path::Path::new("/shop"));
+        let a = crate::types::Asks { text, options: vec!["No".into()], ..Default::default() };
+        let rows = question_body(&q, &a, None, 80, crate::tui::Notes::All, 20);
+        let said: Vec<String> = rows.iter().take(3).map(|r| r.0.to_string()).collect();
+        assert_eq!(said, ["Allow it to change files?", "to build", "in /w, not this thread's folder"]);
+        assert!(rows[1].0.style.fg == grey().fg && rows[2].0.style.fg == grey().fg, "{rows:?}");
+    }
+
+    #[test]
+    fn a_padded_line_set_in_wraps_set_in() {
+        let padded = format!("  note: count the apples{}in: /etc", " ".repeat(70));
+        let rows = fit(&padded, 80, "");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|r| r.starts_with("  ")) && rows[1].trim_end().ends_with("in: /etc"), "{rows:?}");
+        // set in far: what carries on is set in still, and by no more than a quarter
+        let rows = fit(&format!("{}{}", " ".repeat(200), "count ".repeat(30)), 80, "");
+        assert!(rows.len() > 2 && rows[1..].iter().all(|r| r.starts_with("  ")) && rows.last().unwrap().find('c') == Some(20), "{rows:?}");
     }
 
     #[test]

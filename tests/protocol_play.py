@@ -101,6 +101,8 @@ def refused(t, page_of, mallee, home: Path, out: Path, name: str) -> None:
     page = page_of()
     card = page.locator("section.q")
     assert not card.get_by_role("button", name=re.compile("^(Allow|Yes|Approve|Once|Always|Start)")).count(), card.inner_text()
+    assert card.inner_text().count("can only be refused") == 1, card.inner_text()
+    assert "Answer in Terminal" not in t.tmux("capture-pane", "-pt", "look"), "it leads nowhere here"
     assert "open this thread in mallee in the terminal" not in card.inner_text(), "sent to the terminal for a yes it has not"
     for key in ("Enter", "y", "2", "Enter"):
         page.keyboard.press(key)
@@ -179,6 +181,8 @@ def play(agent: str, browser) -> list[str]:
             return said
         # a command is drawn as one: its heading, and it as a block
         assert "Run this command?" in t.tmux("capture-pane", "-pt", "look"), "the command is not drawn as one"
+        assert "Answer in Terminal" not in t.tmux("capture-pane", "-pt", "look"), "it leads nowhere here"
+        assert "in: /w" not in t.tmux("capture-pane", "-pt", "look"), "a field as it came"
         # nothing is chosen at first, so Enter at once sends nothing
         assert "❯ 1" not in (shown := t.tmux("capture-pane", "-pt", "look")) and "Send to " not in shown, shown
         t.keys("Enter")
@@ -208,19 +212,39 @@ def play(agent: str, browser) -> list[str]:
         page.locator("section.q").wait_for(state="detached", timeout=15000)
         time.sleep(3)
         page.screenshot(path=OUT / f"{name}-browser-answered.png")
+        ran = "make shop" if agent == "codex" else "echo stand-1"
+        # (the talk folds its steps, as claude's)
+        page.get_by_role("main").get_by_text("1 rejected").click()
+        page.screenshot(path=OUT / f"{name}-browser-step.png")
+        assert page.get_by_role("main").get_by_text(f"You refused {ran}").count(), "the command it asked about is no step of the talk"
+        assert not page.get_by_role("main").get_by_text(f"Ran {ran}").count(), "said to have run, after a no"
         page.close()
         time.sleep(2)
         picture("terminal-answered", screen())
 
         # its own terminal and back
-        mallee("sub", "terminal", "till", may_fail=True)
-        time.sleep(3)
+        def own() -> str:
+            """What the panes running the agent's own screen show."""
+            ids = tmux("list-panes", "-a", "-F", "#{pane_id}").split()
+            return "".join(s for i in ids if "own terminal, a stand-in" in (s := tmux("capture-pane", "-pt", i)))
+        mallee("sub", "terminal", "till")
+        time.sleep(4)
         picture("terminal-own", screen())
-        mallee("sub", "list", may_fail=True)
-        mallee("sub", "back", "till", may_fail=True)
-        time.sleep(3)
+        assert f"{agent} own terminal, a stand-in" in own(), "its own screen is not there"
+        # the screen that showed it goes along
+        assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
+        t.keys("C-\\")
+        time.sleep(2)
+        picture("terminal-own-screen", screen())
+        assert f"{agent} own terminal, a stand-in" in t.tmux("capture-pane", "-pt", "look"), "ctrl-\\ does not show it"
+        t.keys("C-\\")
+        time.sleep(1)
+        mallee("sub", "back", "till")
+        time.sleep(4)
         picture("terminal-back", screen())
-        mallee("sub", "list", may_fail=True)
+        assert not own(), "its terminal is still there"
+        assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
+        assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
         mallee("sub", "stop", "till", may_fail=True)
     finally:
         (OUT / f"{name}.txt").write_text("\n".join(said))

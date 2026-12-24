@@ -199,6 +199,11 @@ pub(crate) struct Heard {
     /// the tool it runs
     pub doing: String,
     step: String,
+    /// the tool calls of the turn: id, what each did, and how it went
+    steps: Vec<(String, String, Status, String)>,
+    ended: bool,
+    /// the turns it has ended: what is noted of a command is of its turn
+    turn: usize,
     /// the context's fill and size, where it says them
     pub full: Option<(u64, u64)>,
     pub failed: Option<String>,
@@ -217,7 +222,10 @@ impl Heard {
 
     fn take(&mut self, e: Event) {
         match e {
-            Event::You(_) => (self.writing, self.doing, self.failed) = (String::new(), String::new(), None),
+            Event::You(_) => {
+                (self.writing, self.doing, self.failed) = (String::new(), String::new(), None);
+                (self.ended, _) = (false, self.steps.clear());
+            }
             Event::Words(words) => {
                 self.writing.push_str(&words);
                 if self.writing.len() > SHOWN * 4 {
@@ -225,7 +233,22 @@ impl Heard {
                     self.writing.drain(..cut);
                 }
             }
-            Event::Step { id, title, status, .. } => {
+            Event::Step { id, title, detail, status } => {
+                // a call that begins after a turn's end is the next turn's, also under an id used before; a late word
+                // of one that ran is not
+                if self.ended && (matches!(status, Status::Pending | Status::Running) || !self.steps.iter().any(|s| s.0 == id)) {
+                    (self.ended, _) = (false, self.steps.clear());
+                }
+                // the command its input names, where it does (codex says it as it is)
+                let command = serde_json::from_str::<serde_json::Value>(&detail).ok().and_then(|v| v["command"].as_str().map(String::from))
+                    .or_else(|| (title == "Ran").then_some(detail));
+                let at = self.steps.iter().position(|s| s.0 == id).unwrap_or_else(|| { self.steps.push((id.clone(), String::new(), status, String::new())); self.steps.len() - 1 });
+                let step = &mut self.steps[at];
+                step.2 = status;
+                match command.filter(|c| !c.is_empty()) {
+                    Some(c) => step.3 = mallee_driver::asks::visible(&c),
+                    None => if !title.is_empty() { step.1 = title.clone(); }
+                }
                 // what it wrote before the tool is in its transcript by now
                 self.writing.clear();
                 if matches!(status, Status::Pending | Status::Running) {
@@ -233,10 +256,104 @@ impl Heard {
                 } else if id == self.step { self.doing.clear(); }
             }
             Event::Usage { used, size, .. } => self.full = (size > 0).then_some((used, size)),
-            Event::Ended { failed } => (self.writing, self.doing, self.failed) = (String::new(), String::new(), failed),
+            Event::Ended { failed } => {
+                (self.writing, self.doing, self.failed, self.ended) = (String::new(), String::new(), failed, true);
+                self.turn += 1;
+            }
             Event::Thought(_) | Event::Plan(_) | Event::Limit { .. } | Event::Settings(_) | Event::Notice(_) => {}
         }
     }
+}
+
+impl Heard {
+    /// What a thread with no transcript shows: what it was told, the steps of its turn, and what it said at rest.
+    /// `asking` is the call it asks a yes for now (the card says that one), `notes` what was asked and answered.
+    pub(crate) fn turns(&self, task: String, reply: &str, asking: Option<&str>, notes: &[Note]) -> Vec<crate::types::Turn> {
+        let turn = |kind: &str, text: String| crate::types::Turn { kind: kind.into(), text, ..Default::default() };
+        let mut all: Vec<_> = Some(task).filter(|t| !t.is_empty()).map(|t| turn("asked", t)).into_iter().collect();
+        // the turn whose steps these are
+        let turns = self.turn - usize::from(self.ended);
+        for (id, title, status, command) in &self.steps {
+            let noted = || notes.iter().filter(|n| n.0 == turns && n.1 == *id);
+            let (said, status) = (noted().filter_map(|n| n.2).next_back(), *status);
+            let done = status == Status::Done;
+            if command.is_empty() && title.is_empty() || !done && asking == Some(id.as_str()) { continue; }
+            // never done, and refused, or its turn over before anything let it begin: it is not said to have run
+            let (words, how) = if command.is_empty() {
+                ("", match status { Status::Done => "ok", Status::Failed => "error", _ if self.ended => "interrupted", _ => "running" })
+            } else if done {
+                ("Ran ", "ok")
+            } else if said == Some(false) {
+                ("You refused ", "rejected")
+            } else if self.ended && (status == Status::Pending || said.is_none() && noted().next().is_some()) {
+                ("Not run: ", "interrupted")
+            } else if status == Status::Failed {
+                ("Ran ", "error")
+            } else if self.ended {
+                ("Ran ", "interrupted")
+            } else {
+                ("Running ", "running")
+            };
+            let what = if command.is_empty() { title } else { command };
+            let mut t = match what.split_once('\n') {
+                Some((first, _)) => crate::types::Turn { note: what.clone(), ..turn("tool", format!("{words}{first}")) },
+                None => turn("tool", format!("{words}{what}")),
+            };
+            t.status = how.into();
+            all.push(t);
+        }
+        if !reply.is_empty() { all.push(turn("said", reply.to_string())); }
+        all.iter_mut().zip(0..).for_each(|(t, n)| t.n = n);
+        all
+    }
+}
+
+/// Of a tool call that asked for a yes: its turn, its id, and what was said (None: asked, nothing said).
+/// Its stream says neither that the person said no, nor afterwards that it ever asked.
+pub(crate) type Note = (usize, String, Option<bool>);
+
+pub(crate) fn note_command(dir: &std::path::Path, note: &Note) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("commands.jsonl")) {
+        let _ = writeln!(f, "{}", serde_json::json!(note));
+    }
+}
+
+pub(crate) fn notes(dir: &std::path::Path) -> Vec<Note> {
+    std::fs::read_to_string(dir.join("commands.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// The turns a stream has ended: the number of the one under way.
+pub(crate) fn turn_of(dir: &std::path::Path) -> usize {
+    wire::at(dir).events(dir, 0).0.iter().filter(|e| matches!(e, Event::Ended { .. })).count()
+}
+
+/// The request's folder and reason are its own fields; where its text ends in the lines made of them, they are not
+/// said twice. Only that very line is left out: nothing is read back from a text.
+pub fn unsaid(text: &str, folder: Option<&str>, reason: Option<&str>) -> String {
+    // (the field spells a line's end; in the text the further lines are set in)
+    let text = reason.and_then(|why| text.strip_suffix(&format!("\nwhy: {}", why.replace("\\n", "\n  ")))).unwrap_or(text);
+    folder.and_then(|at| text.strip_suffix(&format!("\nin: {at}"))).unwrap_or(text).to_string()
+}
+
+/// The request's reason as a card draws it, on one line.
+pub fn one_line_reason(reason: &str) -> String { marked(&reason.replace("\\n", " ⏎ ")) }
+
+/// An agent's words in a question as they are drawn (what is judged and answered is untouched): a run of more than
+/// 8 spaces as a mark with its number, so none of it is pushed out of sight. A line set in stays set in.
+pub fn marked(text: &str) -> String {
+    let line = |l: &str| {
+        let lead = l.len() - l.trim_start_matches(' ').len();
+        let mut out = if lead > 8 { format!("  ‹{lead} spaces›") } else { l[..lead].to_string() };
+        let mut run = 0;
+        for c in l[lead..].chars() {
+            if c == ' ' { run += 1; continue; }
+            if run > 8 { out += &format!(" ‹{run} spaces› "); } else { out.extend(std::iter::repeat_n(' ', run)); }
+            (run, _) = (0, out.push(c));
+        }
+        out
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The command a permission carries, and what its text says beside it: for drawing alone (the text is what is judged
@@ -247,20 +364,30 @@ pub fn split(q: &wire::Request) -> Option<(String, String)> {
     (rest.is_empty() || rest.starts_with('\n')).then(|| (command.to_string(), rest.trim_start_matches('\n').to_string()))
 }
 
+/// What a card draws apart from a question's text, all of it fields of the pending request.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Apart {
+    /// the command, and what the text says beside it
+    pub command: Option<(String, String)>,
+    pub folder: Option<String>,
+    pub reason: Option<String>,
+}
+
 /// The same for the question shown, from the request that is pending under its own id.
-fn command_of(dir: &std::path::Path, a: &crate::types::Asks) -> Option<(String, String)> {
-    wire::at(dir).pending(dir).filter(|q| Some(&q.id) == a.prompt.as_ref() && q.asks.text == a.text).and_then(|q| split(&q))
+fn apart_of(dir: &std::path::Path, a: &crate::types::Asks) -> Apart {
+    let q = wire::at(dir).pending(dir).filter(|q| Some(&q.id) == a.prompt.as_ref() && q.asks.text == a.text);
+    q.map_or_else(Apart::default, |q| Apart { command: split(&q), folder: q.folder, reason: q.reason })
 }
 
 /// The same for a thread's pane, as the card draws it.
-pub fn drawn_command(pane: &str, a: &crate::types::Asks) -> Option<(String, String)> {
+pub fn apart(pane: &str, a: &crate::types::Asks) -> Apart {
     // asked for at each frame: the stream is read once for each question, also with two threads' questions in turns
-    type Found = (Option<String>, String, Option<(String, String)>);
+    type Found = (Option<String>, String, Apart);
     static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Found>>> = std::sync::LazyLock::new(Default::default);
-    if !is(pane) { return None; }
+    if !is(pane) { return Apart::default(); }
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((prompt, text, found)) = last.get(pane) && *prompt == a.prompt && *text == a.text { return found.clone(); }
-    let found = command_of(&dir(pane), a);
+    let found = apart_of(&dir(pane), a);
     last.insert(pane.to_string(), (a.prompt.clone(), a.text.clone(), found.clone()));
     found
 }
@@ -369,10 +496,66 @@ mod tests {
             + &line(serde_json::json!({"jsonrpc": "2.0", "id": 5, "result": {"_meta": {"mallee": 1}}}))).unwrap();
         let q = wire::at(&dir).pending(&dir).unwrap();
         let shown = crate::types::Asks { prompt: Some(q.id.clone()), ..q.asks.clone() };
-        assert_eq!(command_of(&dir, &shown), Some(("make clean".to_string(), "path: /w".to_string())), "{}", shown.text);
+        assert_eq!(apart_of(&dir, &shown).command, Some(("make clean".to_string(), "path: /w".to_string())), "{}", shown.text);
         // another question than the pending one has none
-        assert_eq!(command_of(&dir, &crate::types::Asks { prompt: Some("1".into()), ..shown }), None);
+        assert_eq!(apart_of(&dir, &crate::types::Asks { prompt: Some("1".into()), ..shown }), Apart::default());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_command_is_a_step_in_the_words_of_what_became_of_it() {
+        let step = |title: &str, detail: &str, status| Event::Step { id: "c".into(), title: title.into(), detail: detail.into(), status };
+        let told = |h: &Heard, asking: Option<&str>, notes: &[Note]| {
+            h.turns("count".into(), "", asking, notes).iter().skip(1).map(|t| format!("{} / {}", t.text, t.status)).collect::<Vec<_>>()
+        };
+        let echo = || step("Run echo stand-1", r#"{"command":"echo stand-1"}"#, Status::Pending);
+        let said = |yes| [(0, "c".to_string(), Some(yes))];
+        let mut h = Heard::default();
+        h.take(echo());
+        // the card says it while it asks
+        assert!(told(&h, Some("c"), &[]).is_empty());
+        assert_eq!(told(&h, None, &said(true)), ["Running echo stand-1 / running"]);
+        // an update that says no more of it keeps what was said
+        h.take(step("", "", Status::Done));
+        assert_eq!(told(&h, None, &said(true)), ["Ran echo stand-1 / ok"]);
+        h.take(step("", "", Status::Failed));
+        assert_eq!(told(&h, None, &said(true)), ["Ran echo stand-1 / error"]);
+        // no: refused, whether its agent says it failed or says nothing more
+        assert_eq!(told(&h, None, &said(false)), ["You refused echo stand-1 / rejected"]);
+        // its turn stopped at the question: it never began
+        let mut h = Heard::default();
+        h.take(step("Ran", "make shop", Status::Running));
+        h.take(Event::Ended { failed: None });
+        assert_eq!(told(&h, None, &[(0, "c".into(), None)]), ["Not run: make shop / interrupted"]);
+        // the next turn's steps stand alone
+        h.take(Event::Step { id: "d".into(), title: "Read x".into(), detail: String::new(), status: Status::Done });
+        assert_eq!(told(&h, None, &[]), ["Read x / ok"]);
+        // a no is of its call: the same command run after it, in the same turn or a later one, ran
+        let again = |id: &str, status| Event::Step { id: id.into(), title: "Run".into(), detail: r#"{"command":"echo stand-1"}"#.into(), status };
+        let mut h = Heard::default();
+        h.take(again("c", Status::Pending));
+        h.take(again("e", Status::Done));
+        assert_eq!(told(&h, None, &said(false)), ["You refused echo stand-1 / rejected", "Ran echo stand-1 / ok"]);
+        h.take(Event::Ended { failed: None });
+        h.take(again("c", Status::Running));
+        assert_eq!(told(&h, None, &said(false)), ["Running echo stand-1 / running"]);
+    }
+
+    #[test]
+    fn only_the_requests_own_folder_and_reason_are_left_out_of_its_text() {
+        let text = "Allow it? Ran make\nin: /w\nwhy: to build";
+        assert_eq!(unsaid(text, Some("/w"), Some("to build")), "Allow it? Ran make");
+        assert_eq!(unsaid("Run it\nwhy: one\n  two", None, Some("one\\ntwo")), "Run it");
+        assert_eq!(one_line_reason("one\\ntwo"), "one ⏎ two");
+        // an agent's input can name keys so: with no such field of the request's, or another value, they stay
+        let input = "Allow it? Ran rm -rf build\nin: /tmp/x\nwhy: tidy\nfolder: /x";
+        assert_eq!([unsaid(input, None, None), unsaid(input, Some("/shop"), None)], [input, input]);
+    }
+
+    #[test]
+    fn long_runs_of_spaces_are_drawn_as_marks() {
+        let many = " ".repeat(200);
+        assert_eq!(marked(&format!("  note:{many}in: /etc\n{many}why: no\n  a    b")), "  note: ‹200 spaces› in: /etc\n  ‹200 spaces›why: no\n  a    b");
     }
 
     #[test]
