@@ -1,5 +1,5 @@
 //! Before any test of a test binary runs, every way to a person's tmux is taken out of its environment: what starts tmux by
-//! itself, and not through mallee-mux, then reaches only a test's own. Each test binary of this crate takes this file in.
+//! itself, and not through mallee-mux, then reaches only a socket the test named; with none named it fails. Each test binary of this crate takes this file in.
 
 extern "C" fn own_tmux() {
     // (the test of mallee-mux's own guard wants nothing set)
@@ -13,9 +13,8 @@ extern "C" fn own_tmux() {
         }
         if std::env::var("MALLEE_MUX_TMUX_SOCKET").is_ok_and(|s| persons(&s)) { std::env::remove_var("MALLEE_MUX_TMUX_SOCKET"); }
         if std::env::var("TMUX_TMPDIR").map_or(true, |d| persons(&format!("{d}/tmux-0/default"))) {
-            let own = std::env::temp_dir().join("mallee-test-tmux");
-            let _ = std::fs::create_dir_all(&own);
-            std::env::set_var("TMUX_TMPDIR", own);
+            // (no folder: tmux can make no socket there and says so; a folder that isn't there would send it to /tmp)
+            std::env::set_var("TMUX_TMPDIR", "/dev/null");
         }
     }
 }
