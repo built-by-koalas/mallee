@@ -182,7 +182,10 @@ def play(agent: str, browser) -> list[str]:
         # a command is drawn as one: its heading, and it as a block
         assert "Run this command?" in t.tmux("capture-pane", "-pt", "look"), "the command is not drawn as one"
         assert "Answer in Terminal" not in t.tmux("capture-pane", "-pt", "look"), "it leads nowhere here"
-        assert "in: /w" not in t.tmux("capture-pane", "-pt", "look"), "a field as it came"
+        # (the card's own lines: the side list's preview is the request's words as they are)
+        card = [l.split("\u2502")[0] for l in t.tmux("capture-pane", "-pt", "look").splitlines() if l.lstrip().startswith("\u258c")]
+        assert card, "no card to read"
+        assert not any("in: /w" in l for l in card), "a field as it came"
         # nothing is chosen at first, so Enter at once sends nothing
         assert "❯ 1" not in (shown := t.tmux("capture-pane", "-pt", "look")) and "Send to " not in shown, shown
         t.keys("Enter")
