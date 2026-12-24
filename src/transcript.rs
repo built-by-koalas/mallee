@@ -31,17 +31,20 @@ pub fn inline<'a>(l: &'a str, mut span: impl FnMut(&'a str, Inline, bool)) {
 
 /// Words between single stars are slanted, the stars gone. Only where both clearly are marks: a space or a bracket
 /// before the first and a letter or a number after it, and the other way round behind. So "2*3*4", "5 * 3", "*.ts" and
-/// "src/*/*.rs" stand as they are.
+/// "src/*/*.rs" stand as they are. No character an agent said may vanish: what reads like a command between two stars
+/// ("*rs -o -name b*") keeps them.
 fn italics<'a>(text: &'a str, bold: bool, span: &mut impl FnMut(&'a str, Inline, bool)) {
     let opens = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '—' | '“'));
     let closes = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '—' | '”'));
+    // in doubt, as written: a flag, or what a path, a name in code or a shell is made of
+    let command = |said: &str| said.contains(['/', '\\', '_', '|', '$', '=', '<', '>', '~', '&']) || said.split_whitespace().any(|word| word.starts_with('-'));
     let (mut done, mut from) = (0, 0);
     while let Some(at) = text[from..].find('*').map(|i| from + i) {
         from = at + 1;
         if !opens(text[..at].chars().next_back()) || !text[from..].starts_with(char::is_alphanumeric) { continue; }
         // the next star or none: one that can't close is not reached past
         let Some(end) = text[from..].find('*').map(|i| from + i)
-            .filter(|&end| !text[..end].ends_with(char::is_whitespace) && closes(text[end + 1..].chars().next())) else { continue };
+            .filter(|&end| !text[..end].ends_with(char::is_whitespace) && closes(text[end + 1..].chars().next()) && !command(&text[from..end])) else { continue };
         if done < at { span(&text[done..at], Inline::Text, bold); }
         span(&text[from..end], Inline::Italic, bold);
         (done, from) = (end + 1, end + 1);
@@ -490,7 +493,8 @@ mod tests {
         };
         assert_eq!(read("a line says *rounded from 12.98*."), [("a line says ", false), ("rounded from 12.98", true), (".", false)]);
         assert_eq!(read("*all* of it"), [("all", true), (" of it", false)]);
-        for plain in ["2*3*4", "5 * 3 * 2", "*.ts and *.js", "src/*/*.rs", "a * b", "**", "*not closed", "find *rs -name *.c or b*", ""] {
+        for plain in ["2*3*4", "5 * 3 * 2", "*.ts and *.js", "src/*/*.rs", "a * b", "**", "*not closed", "find *rs -name *.c or b*", "",
+            "find -name *rs -o -name b*", "ls *md src/a*", "rm *log tmp_*", "cat *toml | grep b*"] {
             assert!(read(plain).iter().all(|(_, slanted)| !slanted), "{plain}");
             assert_eq!(read(plain).iter().map(|(p, _)| *p).collect::<String>(), plain.replace("**", ""), "{plain}");
         }
