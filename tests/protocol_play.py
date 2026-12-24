@@ -101,6 +101,8 @@ def refused(t, page_of, mallee, home: Path, out: Path, name: str) -> None:
     page = page_of()
     card = page.locator("section.q")
     assert not card.get_by_role("button", name=re.compile("^(Allow|Yes|Approve|Once|Always|Start)")).count(), card.inner_text()
+    assert card.inner_text().count("can only be refused") == 1, card.inner_text()
+    assert "Answer in Terminal" not in t.tmux("capture-pane", "-pt", "look"), "it leads nowhere here"
     assert "open this thread in mallee in the terminal" not in card.inner_text(), "sent to the terminal for a yes it has not"
     for key in ("Enter", "y", "2", "Enter"):
         page.keyboard.press(key)
@@ -179,6 +181,7 @@ def play(agent: str, browser) -> list[str]:
             return said
         # a command is drawn as one: its heading, and it as a block
         assert "Run this command?" in t.tmux("capture-pane", "-pt", "look"), "the command is not drawn as one"
+        assert "Answer in Terminal" not in t.tmux("capture-pane", "-pt", "look"), "it leads nowhere here"
         # nothing is chosen at first, so Enter at once sends nothing
         assert "❯ 1" not in (shown := t.tmux("capture-pane", "-pt", "look")) and "Send to " not in shown, shown
         t.keys("Enter")
@@ -208,6 +211,8 @@ def play(agent: str, browser) -> list[str]:
         page.locator("section.q").wait_for(state="detached", timeout=15000)
         time.sleep(3)
         page.screenshot(path=OUT / f"{name}-browser-answered.png")
+        ran = "make shop" if agent == "codex" else "echo stand-1"
+        assert page.get_by_role("main").get_by_text(ran).count(), "the command it asked about is no step of the talk"
         page.close()
         time.sleep(2)
         picture("terminal-answered", screen())

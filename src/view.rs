@@ -220,7 +220,8 @@ fn fit(whole: &str, w: usize, turn: &str) -> Vec<String> {
     let mut rows = Vec::new();
     // a numbered line of a diff (5 +    code) carries on under its code, not at the card's edge
     // (nor does a command under its first letter, the mark that it is our wrap just before)
-    let hang = diff_row(whole).map_or(if turn.is_empty() { 0 } else { whole.chars().take_while(|c| *c == ' ').count() }, |(n, _)| n);
+    // (a line set in stays set in, however it is padded: what begins at the edge reads as a field of the question)
+    let hang = diff_row(whole).map_or_else(|| whole.chars().take_while(|c| *c == ' ').count(), |(n, _)| n);
     let hang = if hang + 8 <= w { hang } else { 0 };
     let (mut line, mut lead) = (whole, String::new());
     loop {
@@ -558,7 +559,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     else if !q.sending && q.edited_checks(a) { items.push(("Reset", Hit::ResetChecks)); }
     if there.is_some() { items.truncate(usize::from(refuses)); }
     else if pick == 0 && q.words.is_none() && a.ticked.is_empty() { items.remove(0); }
-    items.push((&terminal, Hit::Leader('o')));
+    // (a thread with no terminal has no screen it would lead to)
+    if !mallee::wired::is(&app.session.pane()) { items.push((&terminal, Hit::Leader('o'))); }
     actions(app, frame, x, row, w, &items);
     let send = items.first().filter(|(_, h)| *h == Hit::Submit).map(|(text, _)| Rect::new(x, row, shown(text) as u16, 1));
     q.send.set(send.map(|now| match q.send.get() {
@@ -6985,6 +6987,14 @@ pub(crate) mod tests {
         let at_a_screen = lit();
         q.no_cursor.set(true);
         assert_eq!([at_a_screen, lit()], [true, false]);
+    }
+
+    #[test]
+    fn a_padded_line_set_in_wraps_set_in() {
+        let padded = format!("  note: count the apples{}in: /etc", " ".repeat(70));
+        let rows = fit(&padded, 80, "");
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|r| r.starts_with("  ")) && rows[1].trim_end().ends_with("in: /etc"), "{rows:?}");
     }
 
     #[test]

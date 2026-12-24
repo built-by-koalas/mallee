@@ -299,7 +299,11 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
           </p>
           {/* (in the inbox our own words stand in the row; the agent's stay here, where it is measured that all was seen) */}
           <h2 id="q-title" class={inbox && ours(q) ? "hidden" : undefined} ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
-          {under !== "" && <p class="q-text"><Exact of={under} /></p>}
+          {under !== "" && <p class="q-text">{under.split("\n").map((line, i) => {
+            // (a line set in stays set in as it wraps: what begins at the edge reads as a field of the question)
+            const inset = line.length - line.replace(/^ +/, "").length;
+            return <span key={i} style={{ paddingLeft: `${inset}ch` }}><Exact of={line.slice(inset) || " "} /></span>;
+          })}</p>}
           {q.full !== undefined && <details class="q-command"><summary>Show all of it</summary><pre tabIndex={0} aria-label="The whole request"><bdo dir="ltr"><Exact of={q.full} /></bdo></pre></details>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
           {q.plan && plan && on && <Lines key={version} lines={lines} of={on} can={!none && !d.flies} at={line} setAt={(at) => { setUnsaid(false); setWrites(at === undefined || version === undefined ? undefined : { version, at }); }} change={say} />}
@@ -369,7 +373,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
               : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</p>
               : edit && q.whole !== true && whole.choices.length > 1 ? <p class="q-why">Here you can allow this one edit, or say no. For another choice, open this thread in mallee in the terminal.</p>
               : edit && q.whole !== true ? <p class="q-why">To this edit you can only say no here. To allow it, open this thread in mallee in the terminal.</p>
-              : q.kind === "permission" && q.whole !== true && <p class="q-why">{q.only_no ? "This request can only be refused." : "mallee can’t show all of this request here, so you can only say no. To allow it, open this thread in mallee in the terminal."}</p>}
+              : q.kind === "permission" && q.whole !== true && !(q.only_no && q.text.includes("can only be refused")) && <p class="q-why">{q.only_no ? "This request can only be refused." : "mallee can’t show all of this request here, so you can only say no. To allow it, open this thread in mallee in the terminal."}</p>}
             <div class="q-send">
               <button
                 type="button" ref={send} aria-disabled={!ready} aria-describedby="q-hint"

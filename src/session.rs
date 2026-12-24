@@ -776,9 +776,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         // what it was given and said last, for one whose transcript isn't read: never an empty talk
         let working = mux::tagged(&t.pane, "state") == "busy";
         if news { reply = mallee_driver::wire::at(std::path::Path::new(&dir)).last_said(std::path::Path::new(&dir)); }
-        let turn = |n, kind: &str, text: String| Turn { n, kind: kind.into(), text, ..Default::default() };
-        let mut said: Vec<Turn> = Some(mux::tagged(&t.pane, "task")).filter(|task| !task.is_empty()).map(|task| turn(0, "asked", task)).into_iter().collect();
-        if !working && !reply.is_empty() { said.push(turn(1, "said", reply.clone())); }
+        let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply });
         if said != told {
             tx.send(Msg::Unwritten(t.epoch, said.clone())).map_err(drop)?;
             told = said;

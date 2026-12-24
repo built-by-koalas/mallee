@@ -199,6 +199,9 @@ pub(crate) struct Heard {
     /// the tool it runs
     pub doing: String,
     step: String,
+    /// the tool calls of the turn: id, what each did, and how it went
+    steps: Vec<(String, String, Status, String)>,
+    ended: bool,
     /// the context's fill and size, where it says them
     pub full: Option<(u64, u64)>,
     pub failed: Option<String>,
@@ -217,7 +220,10 @@ impl Heard {
 
     fn take(&mut self, e: Event) {
         match e {
-            Event::You(_) => (self.writing, self.doing, self.failed) = (String::new(), String::new(), None),
+            Event::You(_) => {
+                (self.writing, self.doing, self.failed) = (String::new(), String::new(), None);
+                self.steps.clear();
+            }
             Event::Words(words) => {
                 self.writing.push_str(&words);
                 if self.writing.len() > SHOWN * 4 {
@@ -225,7 +231,18 @@ impl Heard {
                     self.writing.drain(..cut);
                 }
             }
-            Event::Step { id, title, status, .. } => {
+            Event::Step { id, title, detail, status } => {
+                if std::mem::take(&mut self.ended) && !self.steps.iter().any(|s| s.0 == id) { self.steps.clear(); }
+                // the command its input names, where it does (codex says it as it is)
+                let command = serde_json::from_str::<serde_json::Value>(&detail).ok().and_then(|v| v["command"].as_str().map(String::from))
+                    .or_else(|| (title == "Ran").then_some(detail));
+                let at = self.steps.iter().position(|s| s.0 == id).unwrap_or_else(|| { self.steps.push((id.clone(), String::new(), status, String::new())); self.steps.len() - 1 });
+                let step = &mut self.steps[at];
+                step.2 = status;
+                match command.filter(|c| !c.is_empty()) {
+                    Some(c) => step.3 = mallee_driver::asks::visible(&c),
+                    None => if !title.is_empty() { step.1 = title.clone(); }
+                }
                 // what it wrote before the tool is in its transcript by now
                 self.writing.clear();
                 if matches!(status, Status::Pending | Status::Running) {
@@ -233,9 +250,36 @@ impl Heard {
                 } else if id == self.step { self.doing.clear(); }
             }
             Event::Usage { used, size, .. } => self.full = (size > 0).then_some((used, size)),
-            Event::Ended { failed } => (self.writing, self.doing, self.failed) = (String::new(), String::new(), failed),
+            Event::Ended { failed } => (self.writing, self.doing, self.failed, self.ended) = (String::new(), String::new(), failed, true),
             Event::Thought(_) | Event::Plan(_) | Event::Limit { .. } | Event::Settings(_) | Event::Notice(_) => {}
         }
+    }
+}
+
+impl Heard {
+    /// What a thread with no transcript shows: what it was told, the steps of its turn, and what it said at rest.
+    pub(crate) fn turns(&self, task: String, reply: &str) -> Vec<crate::types::Turn> {
+        let turn = |kind: &str, text: String| crate::types::Turn { kind: kind.into(), text, ..Default::default() };
+        let mut all: Vec<_> = Some(task).filter(|t| !t.is_empty()).map(|t| turn("asked", t)).into_iter().collect();
+        for (_, title, status, command) in &self.steps {
+            let mut t = match command.split_once('\n') {
+                Some((first, _)) => crate::types::Turn { note: command.clone(), ..turn("tool", format!("Ran {first}")) },
+                None if !command.is_empty() => turn("tool", format!("Ran {command}")),
+                None if !title.is_empty() => turn("tool", title.clone()),
+                None => continue,
+            };
+            t.status = match status {
+                Status::Done => "ok",
+                Status::Failed => "error",
+                // (its turn over and it never ended: refused, or stopped)
+                _ if self.ended => "interrupted",
+                _ => "running",
+            }.into();
+            all.push(t);
+        }
+        if !reply.is_empty() { all.push(turn("said", reply.to_string())); }
+        all.iter_mut().zip(0..).for_each(|(t, n)| t.n = n);
+        all
     }
 }
 
@@ -373,6 +417,26 @@ mod tests {
         // another question than the pending one has none
         assert_eq!(command_of(&dir, &crate::types::Asks { prompt: Some("1".into()), ..shown }), None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_command_it_ran_or_was_refused_is_a_step() {
+        let step = |title: &str, detail: &str, status| Event::Step { id: "c".into(), title: title.into(), detail: detail.into(), status };
+        let told = |h: &Heard| h.turns("count".into(), "").iter().map(|t| format!("{} {} {}", t.n, t.text, t.status)).collect::<Vec<_>>();
+        let mut h = Heard::default();
+        h.take(step("Run echo stand-1", r#"{"command":"echo stand-1"}"#, Status::Pending));
+        assert_eq!(told(&h), ["0 count ", "1 Ran echo stand-1 running"]);
+        // an update that says no more of it keeps what was said
+        h.take(step("", "", Status::Done));
+        assert_eq!(told(&h), ["0 count ", "1 Ran echo stand-1 ok"]);
+        // refused, and nothing more heard of it: not said to have run well
+        let mut h = Heard::default();
+        h.take(step("Ran", "make shop", Status::Running));
+        h.take(Event::Ended { failed: None });
+        assert_eq!(told(&h), ["0 count ", "1 Ran make shop interrupted"]);
+        // the next turn's steps stand alone
+        h.take(Event::Step { id: "d".into(), title: "Read x".into(), detail: String::new(), status: Status::Done });
+        assert_eq!(told(&h), ["0 count ", "1 Read x ok"]);
     }
 
     #[test]
