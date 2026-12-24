@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allows, freest, loosens, ranked, strayed } from "./modes.ts";
+import { allows, askHint, freest, loosens, ranked, strayed } from "./modes.ts";
 
 const claude = [
   { id: "auto", does: "edits and safe commands go ahead", free: true },
@@ -30,4 +30,9 @@ test("another mode than the chosen one is said, with what it does unasked", () =
   assert.equal(strayed("claude", claude, "plan", "auto"), "claude is in Auto now, not in Plan: edits and safe commands go ahead.");
   // (one that can't be chosen here, and isn't in the list)
   assert.equal(strayed("claude", claude, "plan", "bypass permissions"), "claude is in Bypass permissions now, not in Plan: everything goes ahead.");
+});
+
+test("opencode's ask says what it covers, and no other mode or agent is said to", () => {
+  assert.equal(askHint("opencode", "ask"), "Asks before commands and edits");
+  assert.deepEqual([askHint("opencode", "auto"), askHint("opencode", ""), askHint("opencode", undefined), askHint("claude", "ask")], [undefined, undefined, undefined, undefined]);
 });

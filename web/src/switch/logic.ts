@@ -185,12 +185,12 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
       says: `${agent.name} takes over with this message.`,
       also: [
         // (nobody knows any more what the one before was allowed)
-        ...(sleeps && agent.name !== "pi" ? [`It asks you before changes and commands, whatever ${runs.agent} was allowed.`] : []),
+        ...(sleeps && agent.name !== "pi" ? [`It asks you before ${agent.name === "opencode" ? "commands and edits" : "changes and commands"}, whatever ${runs.agent} was allowed.`] : []),
         `${agent.name} gets this thread. A model sums it up first, which counts as usage. Thoughts and tool output stay with ${runs.agent}.`,
         ...programs(now.background),
       ],
       ...(agent.name === "pi" && (sleeps || now.may === undefined ? { yes: "pi never asks before it does something. Go on with pi all the same." }
-        : now.may !== "" && { yes: `${LOSES[now.may](runs.agent)} pi never does. Go on with pi all the same.` })),
+        : now.may !== "" && { yes: `${now.may === "ask" && runs.agent === "opencode" ? "opencode asks you before commands and edits," : LOSES[now.may](runs.agent)} pi never does. Go on with pi all the same.` })),
     };
   }
   // Nothing runs that a switch could wait for or be typed into: it goes with the message that starts the agent.

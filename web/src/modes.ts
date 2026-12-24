@@ -29,6 +29,10 @@ const rank = (m: ModeOf): number => (m.id === "plan" ? 0 : !m.free ? 1 : !freest
 /** The one that changes nothing first, and those that do the most unasked last. */
 export const ranked = (modes: readonly ModeOf[]): ModeOf[] => modes.toSorted((a, b) => rank(a) - rank(b));
 
+/** What opencode's "ask" covers, in the page's words. */
+export const askHint = (agent: AgentName, may: string | undefined): string | undefined =>
+  agent === "opencode" && may === "ask" ? "Asks before commands and edits" : undefined;
+
 /** Whether it needs a yes of its own: it lets more go ahead unasked than the one it is in. Where nobody can tell, it does. */
 export function loosens(modes: readonly ModeOf[], from: string, to: ModeOf): boolean {
   const was = modes.find((m) => m.id === from);
