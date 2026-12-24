@@ -83,10 +83,15 @@ export function bothIn(beside: Beside | undefined, { project, where }: Pick<Chos
 }
 
 /** `shown`: what stood there last. It holds in that project, whatever other threads do meanwhile. */
-export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>, shown?: { project: string | undefined; agent: string }): Chosen {
+export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>, shown?: { project: string | undefined; agent: string }, now?: readonly Agent[]): Chosen {
   const here = hereOf(told, host);
   const projects = here?.projects ?? [];
-  const agents = (here?.agents ?? []).filter((a) => a.installed);
+  // (`places` is asked once; `now` is the list the panel has, which comes late and changes: where there is one, it alone says the models)
+  const agents = (here?.agents ?? []).filter((a) => a.installed).map((a): Agent => {
+    if (!now) return a;
+    const its = now.find((n) => n.name === a.name);
+    return { ...a, model: its?.model ?? "", models: its?.models ?? [], efforts: its?.efforts ?? [] };
+  });
   // (where it isn't known whether somebody is signed in, it can be tried: after one that surely is, before one that surely isn't)
   const usable = agents.filter((a) => a.signed_in !== false);
   const project = picked.project === KOALA ? undefined : projects.find((p) => p.id === picked.project) ?? called(projects, name) ?? (name === undefined ? projects[0] : undefined);

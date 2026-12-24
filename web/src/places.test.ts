@@ -119,3 +119,15 @@ test("what was shown holds in its project, and one that is gone is said and not 
   const gone = places(two, "macbook", "shop", rows, {}, { project: "id-shop", agent: "pi" });
   assert.deepEqual([gone.agent, gone.gone], [undefined, "pi"]);
 });
+
+test("models and efforts are those of the list that stays current, and none that it doesn't have", () => {
+  const of = (picked: Partial<{ agent: string; model: string }>, now?: Parameters<typeof places>[6]) => {
+    const at = places(told(["shop"]), "macbook", undefined, [], picked, undefined, now);
+    return [at.model, at.agent?.model, at.agent?.models.map((m) => m.id), at.agent?.efforts];
+  };
+  const list = [{ name: "claude", installed: true, model: "new", models: [{ id: "new", label: "New" }], efforts: ["high"] }];
+  assert.deepEqual(of({ agent: "claude" }, list), ["", "new", ["new"], ["high"]]);
+  assert.deepEqual(of({ agent: "claude", model: "big" }, list)[0], "", "gone from the list: not choosable");
+  assert.deepEqual(of({ agent: "codex" }, list), ["", "", [], []], "not in the list at all");
+  assert.deepEqual(of({ agent: "claude", model: "big" })[0], "big", "a mallee that tells no list");
+});

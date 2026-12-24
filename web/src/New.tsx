@@ -48,7 +48,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
   const held = home ? "" : branch;
   const same = (text: string): boolean => again && !(home && desk.undecided?.branch) && desk.undecided?.text === text && !desk.box(NEW).files?.length && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
   const shown = useRef<{ project: string | undefined; agent: string }>(undefined);
-  const at = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }, shown.current) : undefined;
+  const at = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }, shown.current, props.agents) : undefined;
   if (at?.agent) shown.current = { project: at.project?.id, agent: at.agent.name };
   const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
   const added = (box.files?.length ?? 0) > 0;
