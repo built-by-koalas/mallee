@@ -1355,14 +1355,14 @@ mod tests {
             let mut page = blank_page(answer);
             let marked = |s: &str| s.lines().find(|l| l.contains("│ ▸ ")).map(str::to_string).unwrap_or_else(|| panic!("no mark\n{s}"));
             let s = draw_text(&mut page, 80, 20);
-            assert!(marked(&s).contains("claude") && s.contains("all · 3 more below"), "{s}");
+            assert!(marked(&s).contains("claude") && s.contains("All · 3 more below"), "{s}");
             for name in ["codex", "opencode", "agy", "grok", "pi"] {
                 page.key(&mut app, KeyCode::Down.into());
                 let s = draw_text(&mut page, 80, 20);
                 assert!(marked(&s).contains(name), "{name}\n{s}");
-                if name == "agy" { assert!(s.contains("all · 1 more above, 2 below"), "{s}"); }
+                if name == "agy" { assert!(s.contains("All · 1 more above, 2 below"), "{s}"); }
             }
-            assert!(draw_text(&mut page, 80, 20).contains("all · 3 more above"));
+            assert!(draw_text(&mut page, 80, 20).contains("All · 3 more above"));
             for (w, says) in [(60, "    All ↑3"), (36, "    All")] { let s = draw_text(&mut page, w, 20); assert!(s.contains(says), "{w}\n{s}"); }
             // a larger window has them all again
             let s = draw_text(&mut page, 80, 50);
