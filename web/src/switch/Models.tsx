@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { leftSays, whyNotNamed, type AgentOf } from "./logic.ts";
+import { leftOf, leftSays, whyNotNamed, type AgentOf } from "./logic.ts";
 import "./switch.css";
 
 /** The models a new thread can be given, as the panel's list has them: the agent's own first, then in the server's order,
@@ -26,7 +26,7 @@ export function Models({ agent, value, own, models, onPick, onEscape, onClose }:
   const all = [{ id: "", label: "default", about: own, left: agent?.left }, ...models.map(({ id, label }) => {
     const its = agent?.models.find((m) => m.id === id);
     const rule = its?.rule === undefined ? undefined : `Your rule: ${its.rule}`;
-    return { id, label: label || id, about: rule ?? its?.about, left: its?.left, why: whyNotNamed(agent, id, today) };
+    return { id, label: label || id, about: rule ?? its?.about, left: its?.left && leftOf(its.left, agent?.left), why: whyNotNamed(agent, id, today) };
   })];
   const asked = words.toLowerCase().split(/\s+/).filter(Boolean);
   const found = all.filter((m) => { const text = `${m.label} ${m.id} ${m.about ?? ""}`.toLowerCase(); return asked.every((w) => text.includes(w)); });

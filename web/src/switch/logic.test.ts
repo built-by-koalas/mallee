@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side, leftSays } from "./logic.ts";
+import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side, leftSays, leftOf } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -181,4 +181,14 @@ test("what is left of a plan is said in the terminal's words, and nothing where 
   const at = new Date(2026, 11, 24, 0, 30);
   assert.equal(leftSays({ percent: 62, window: "week", as_of: at.toISOString() }, at), "62% of the week left, as of 00:30");
   assert.equal(leftSays(undefined, at), undefined);
+});
+
+test("a model's left is never more than its agent's plan has left", () => {
+  const of = (percent: number, window: string) => ({ percent, window, as_of: "2026-12-24T05:30:00Z" });
+  const [week, own] = [of(20, "week"), of(90, "week")];
+  assert.equal(leftOf(own, week), week);
+  assert.equal(leftOf(week, own), week);
+  assert.equal(leftOf(undefined, week), week);
+  assert.equal(leftOf(own, undefined), own);
+  assert.equal(leftOf(undefined, undefined), undefined);
 });
