@@ -21,7 +21,7 @@ pub(crate) fn once_and_deny(agent: &str, a: &Asks) -> (Option<usize>, Option<usi
     let (known, once, deny, deny_starts): (bool, &[&str], &[&str], &[&str]) = match agent {
         // its "Yes" is also how it keeps an API key or trusts a server: only under a tool's own question
         "claude" => (asks(&["Do you want to proceed?", "Do you want to make this edit", "Do you want to create ", "Do you want to overwrite ",
-            "Do you want to allow Claude to ", "Allow it? "]) && own_key(a, agent).is_none(), &["Yes"], &["No"], &["No, and tell Claude"]),
+            "Do you want to allow Claude to ", "Allow it? ", mallee_driver::headless::LEAVING]) && own_key(a, agent).is_none(), &["Yes"], &["No"], &["No, and tell Claude"]),
         "codex" => (true, if asks(&["Would you like to "]) { &["Yes, proceed", "Yes, just this once"] } else { &["Yes, just this once"] },
             &["No, continue without running it"], &["No, and tell Codex"]),
         "agy" => (true, if asks(&["Run this command?"]) { &["Yes, run command", "Yes, allow once"] } else { &["Yes, allow once", "Allow once"] },
@@ -428,20 +428,6 @@ fn creates(new: &str, rows: &[Row]) -> bool {
         && rows.iter().all(|r| r.sign == ' ' && r.n.checked_sub(1).and_then(|i| new.get(i)).is_some_and(|(words, _)| *words == r.words))
 }
 
-/// The command of a stream's request, and whether it is all the request asks for: claude's own Bash, with nothing
-/// beside it but words about it. What is allowed is the whole input: a switch or a host nobody was shown as well.
-pub(crate) fn requested(tool: &str, input: &serde_json::Value) -> Option<Run> {
-    if tool != "Bash" { return None; }
-    let whole = input.as_object()?.keys().all(|k| matches!(k.as_str(), "command" | "description" | "timeout"));
-    Some(Run { command: input["command"].as_str()?.to_owned(), whole, folder: None })
-}
-
-/// Whether `text` ends in all a request gives its tool: one thing alone, for of two it does not say which is which.
-pub(crate) fn said_whole(text: &str, input: &serde_json::Value) -> bool {
-    let Some(given) = input.as_object().filter(|o| o.len() == 1).and_then(|o| o.values().next()?.as_str()) else { return false };
-    !given.is_empty() && text.strip_suffix(given).is_some_and(|before| before.ends_with(' '))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,22 +499,6 @@ mod tests {
         assert_eq!(named("Do you want to make this edit to\n /srv/shop/ca\n rt.ts?").as_deref(), Some("/srv/shop/cart.ts"));
         assert_eq!(named("Do you want to create a.rs?").as_deref(), Some("a.rs"));
         assert_eq!((named("Do you want to proceed?"), named("Do you want to create ?")), (None, None));
-    }
-
-    #[test]
-    fn a_request_is_whole_only_when_all_of_its_input_was_shown() {
-        use serde_json::json;
-        let is = |tool: &str, input| requested(tool, &input).map(|r| (r.command, r.whole));
-        let ls = |whole| Some(("ls".to_string(), whole));
-        assert_eq!(is("Bash", json!({"command": "ls", "description": "List", "timeout": 5000})), ls(true));
-        // allowed with them, and shown nowhere
-        assert_eq!(is("Bash", json!({"command": "ls", "dangerouslyDisableSandbox": true})), ls(false));
-        assert_eq!(is("Bash", json!({"command": "ls", "run_in_background": true})), ls(false));
-        assert_eq!(is("mcp__hosts__run", json!({"command": "ls", "host": "prod"})), None);
-        // of another tool: one thing, told to its end
-        let host = json!({"command": "rm -rf /data # prod", "host": "prod"});
-        assert!(!said_whole("Allow it? mcp__hosts__run: rm -rf /data # prod", &host));
-        assert!(!said_whole("Allow it? mcp__hosts__drop", &json!({"name": "op"})) && !said_whole("Allow it? Search: a…", &json!({"query": "a"})));
     }
 
     #[test]
@@ -739,10 +709,5 @@ mod tests {
         }
         assert!(file_known("Allow it? Edited a.rs +1 −1", [edit("/w/src/a.rs")].iter()));
         assert!(!file_known("Bash command\ncat a.rs\nDo you want to proceed?", [edit("/w/a.rs")].iter()), "a command that names the file");
-        use serde_json::json;
-        assert!(said_whole("Allow it? Fetched https://a.test/x", &json!({"url": "https://a.test/x"})));
-        for input in [json!({"url": "https://a.test/x", "prompt": "all of it"}), json!({}), json!(null), json!({"n": 1})] {
-            assert!(!said_whole("Allow it? Fetched https://a.test/x", &input), "{input}");
-        }
     }
 }

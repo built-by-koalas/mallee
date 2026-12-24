@@ -159,6 +159,11 @@ def got(line):
             time.sleep(1)
         send({"id": i, "result": {"turn": {"id": "tu-%d" % (turns + 1), "items": [], "status": "inProgress"}}})
         begin(turn(words), words)
+    elif method == "turn/steer" and p["input"][-1]["text"] in ("lost", "refused"):
+        # "lost": the turn ended just before the words came; "refused": it goes on and won't take them
+        if p["input"][-1]["text"] == "lost":
+            done(p["expectedTurnId"])
+        send({"id": i, "error": {"code": -32600, "message": "no active turn to steer"}})
     elif method == "turn/steer":
         send({"id": i, "result": {"turnId": p["expectedTurnId"]}})
         say(p["expectedTurnId"], "steered: " + p["input"][-1]["text"])

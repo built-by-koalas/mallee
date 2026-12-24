@@ -98,9 +98,23 @@ impl Wire for Codex {
                 None => ("turn/start", turn_settings(dir)),
             };
             params["threadId"] = json!(thread);
-            params["input"] = Value::Array(input);
-            let kind = if method == "turn/start" { "turn" } else { "steer" };
-            return write(&mut f, &json!({"id": id(kind), "method": method, "params": params}));
+            params["input"] = Value::Array(input.clone());
+            if method == "turn/start" {
+                return write(&mut f, &json!({"id": id("turn"), "method": method, "params": params}));
+            }
+            // a steer can lose the race with its turn's end: its answer is waited for
+            let (sent, from) = (json!(id("steer")), std::fs::metadata(dir.join("out.jsonl")).map_or(0, |m| m.len()));
+            write(&mut f, &json!({"id": sent, "method": method, "params": params}))?;
+            drop(f);
+            let Some(why) = steered(dir, from, &sent, end)? else { return Ok(()) };
+            // refused because the turn is over: the words begin the next one
+            let over = Instant::now() + Duration::from_secs(2);
+            while Seen::of(dir).turn.as_deref() == params["expectedTurnId"].as_str() {
+                if Instant::now() > over {
+                    return Err(format!("codex did not take that: {why}. Nothing was sent."));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 
@@ -356,6 +370,19 @@ fn answer_to(dir: &Path, id: &str) -> Result<Value, String> {
 
 fn nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+/// Codex's answer to the steer `sent`: why it refused it, or nothing where it took it.
+fn steered(dir: &Path, from: u64, sent: &Value, end: Instant) -> Result<Option<String>, String> {
+    loop {
+        if let Some(l) = read(&dir.join("out.jsonl"), from).0.iter().find(|l| l["id"] == *sent && l.get("method").is_none()) {
+            return Ok(l.get("error").map(|e| clean(e["message"].as_str().unwrap_or("it was refused"), 400)));
+        }
+        if !alive(dir) || Instant::now() > end {
+            return Err("codex has not said that it took this: look before you send it again".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn id(kind: &str) -> String {
