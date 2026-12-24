@@ -1607,7 +1607,7 @@ pub fn auto_notice(a: &Asks) -> bool {
 }
 
 /// The notice, which changes what is allowed from then on, or the approval that follows it.
-pub fn unchecked(a: &Asks) -> bool { a.text.contains(AUTO_NOTICE) }
+pub fn unchecked(a: &Asks) -> bool { squeezed(&a.text).contains(&squeezed(AUTO_NOTICE)) }
 
 /// The approval that follows the notice also explicitly requires the person to check the action.
 pub fn manual_only(a: &Asks) -> bool {

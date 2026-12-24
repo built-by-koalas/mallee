@@ -2042,10 +2042,11 @@ pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Res
     Ok(())
 }
 
-/// Why this answer isn't a command's to give, for agents run commands: whatever an agent of a factory run asks, and a yes
-/// to a plan. A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
+/// Commands leave manual decisions, factory questions and plan approvals to the person.
+/// A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
 /// ponytail: it stops mistakes and shortcuts, not an agent that sets out to get around it (docs/commands.md, Factory).
 pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: &asks::Reply) -> Result<(), String> {
+    if asks::manual_only(a) { return Err("Only the person can answer this in the agent's terminal. Nothing was sent.".into()); }
     if of_a_run(p)? { return Err("An agent of a factory run asks this. Only the person can answer it, in mallee: open the Inbox. Nothing was sent.".into()); }
     if !asks_for_plan(p, a, request) { return Ok(()); }
     let no = match reply {
@@ -2218,6 +2219,7 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
+    if asks::manual_only(a) { return format!("{}\n{}\nanswer it (only the person can): in the agent's terminal", a.text, opts.join("\n")); }
     let who = if asks_for_plan(p, a, request) { "a plan: only the person can say yes, in mallee's Inbox. You can send it back" } else if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
     let to = asks::shown_id(&p.id, &p.agent, a, request).map_or_else(|| "in its own terminal, for another in the same words can't be told from it".into(),
         |id| format!("mallee sub answer {target} --ask {id} {how}"));
