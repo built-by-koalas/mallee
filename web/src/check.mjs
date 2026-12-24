@@ -72,6 +72,30 @@ async function working() {
 }
 
 const rules = {
+  async "a question is answered in its branch of the tree: nothing chosen, Enter alone never answers, and the thread isn't taken for the open one"() {
+    for (const width of [1280, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      p.setDefaultTimeout(8000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=shop`);
+      const q = p.locator(".gl-scroll section.q");
+      await q.locator("input").first().waitFor();
+      assert.equal(await q.count(), 1, "one question is open, the one that waits longest");
+      assert.equal(await q.locator("input:checked").count(), 0);
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/answer-${width}.png` });
+      await p.keyboard.press("Enter");
+      await p.waitForTimeout(200);
+      assert.equal(await p.getByText("You answered").count(), 0);
+      // (a card just drawn takes no choice)
+      await p.waitForTimeout(400);
+      await q.locator("input").first().check();
+      await p.waitForTimeout(900);
+      await q.getByRole("button", { name: "Send answer" }).click();
+      await p.getByText("You answered").waitFor();
+      assert.equal(new URL(p.url()).pathname, "/");
+      await p.close();
+    }
+  },
   async "from 1200 wide the changes stand beside the thread, a file's name there leads to its changes, and the list folds away under 1500"() {
     for (const width of [1280, 1600]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });
