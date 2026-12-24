@@ -98,11 +98,13 @@
 }
 
 /* In the list, and at the head of a page. */
+/* Its three dots are drawn by the style, not by two more elements a row. As the sign of 15 px was. */
+.day-dots::before { content: ""; width: 2px; height: 2px; border-radius: 50%; background: var(--t3); box-shadow: -3.75px 0 var(--t3), 3.75px 0 var(--t3); }
+@media (forced-colors: active) { .day-dots::before { forced-color-adjust: none; background: ButtonText; box-shadow: -3.75px 0 ButtonText, 3.75px 0 ButtonText; } }
 .line .day-dots { position: absolute; z-index: 1; top: 50%; right: 6px; translate: 0 -50%; }
 /* (the title has the whole width until the dots are shown; a finger's window always shows them, below) */
 @media (min-width: 721px) and (pointer: fine) { .line:has(> .day-dots):is(:hover, :focus-within, :has([aria-current])) > .row { padding-right: 34px; } }
 .line:not(:hover, :focus-within, :has([aria-current])) > .day-dots { opacity: 0; }
-.day-dots .icon { stroke-width: 3; }
 .day-note:empty { display: none; }
 .day-note { position: fixed; z-index: 3; bottom: 45px; left: 8px; display: flex; align-items: center; gap: 10px; width: 320px; padding: 8px 6px 8px 12px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); }
 .day-note span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
