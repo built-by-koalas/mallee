@@ -10,6 +10,7 @@ pub(crate) mod names;
 mod queue;
 mod reuse;
 mod routing;
+mod recovery;
 
 use crate::halt::Who;
 use crate::session::NotSwitched;
@@ -52,6 +53,7 @@ mallee sub answer <name> --ask <id> <n | words…>
 mallee sub reply <name>                    answer a specific question using JSON on stdin
 mallee sub terminal <name>                open in its own terminal one that has none (its protocol)
 mallee sub back <name>                    close that terminal and drive it over its protocol again
+mallee sub recover <name> [--to agent:model --checked ID]  inspect a limit or authorize a fresh handoff
 mallee sub interrupt <name>                stop the current turn and leave the sub running
 mallee sub model <agent:model> <name…> | --all | --from <agent:model> [--fresh] [--now] [--and-new] [--json]
                                           keep the same agent’s thread, or use --fresh for a short handoff
@@ -105,6 +107,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         "board" => board(&root, rest),
         "model" => models(&root, rest),
+        "recover" => recovery::run(&root, rest),
         "rename" => {
             let [key, name] = rest else { return Err("mallee sub rename <name|id> <new-name>".into()) };
             println!("{}", rename(key, name)?);
@@ -2556,7 +2559,7 @@ fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 /// still stand in its box.
 fn idle(p: &mux::Pane) -> bool {
     let (sent, reported) = (tag(&p.id, "sent"), tag(&p.id, "reported"));
-    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting | Phase::Limit(_)) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
+    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting) && !recovery::held(p) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
 }
 
 /// Idle helpers of this agent and, if named, model. Hold each until it is told or skipped so two starts cannot both take it.
@@ -3467,8 +3470,10 @@ impl Watch {
             Phase::Limit(says) => {
                 // on its pane, as claude's hook says it: every queue asks there. (without hooks nothing would take it off again)
                 if tag(&p.id, "state") == "busy" { mux::tag(&p.id, "state", "failed"); }
+                if !sent.is_empty() && p.factory.is_empty() { mux::tag(&p.id, "limit_hold", &sent); }
                 (self.state, self.said) = ("ended", says.clone());
-                Some((format!("{sent}:limit"), format!("{name} {agent} ended: {says}")))
+                let hint = if p.factory.is_empty() { recovery::waiting(p) } else { String::new() };
+                Some((format!("{sent}:limit"), format!("{name} {agent} ended: {says}{hint}")))
             }
         }
     }
