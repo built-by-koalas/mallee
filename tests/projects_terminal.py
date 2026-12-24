@@ -3410,6 +3410,11 @@ while True:
     assert not (root / "sent").exists(), (root / "sent").read_bytes()
     # (claude at rest: while it works the card moves as its last line comes and goes, and one click goes beside it)
     t.expect("Message claude", absent="Waiting for claude")
+    # (the lead is told of each question and says so, the second time about now: on a canvas that pushes the card down)
+    end = time.monotonic() + 16
+    while t.tmux("capture-pane", "-pt", t.target).count("Noted.") < 2:
+        assert time.monotonic() < end, t.tmux("capture-pane", "-pt", t.target)
+        time.sleep(.05)
     # (at rest, that line has just gone and the card has moved: a click counts once it has stood still)
     time.sleep(.9)
     t.click("Keep it")
