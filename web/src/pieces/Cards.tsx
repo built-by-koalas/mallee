@@ -1,9 +1,11 @@
 import { createContext } from "preact";
 import type { JSX } from "preact";
-import { useCallback, useEffect, useState, useContext } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useContext } from "preact/hooks";
 import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
 import { patchRows, totals, splitLines } from "./patch.ts";
+import { ansiLines, plain } from "./ansi.ts";
+import { Copy } from "../Unsaid.tsx";
 import "./cards.css";
 
 const DIFF_PREVIEW = 24;
@@ -74,6 +76,23 @@ export function useScrollable(): { ref: (node: HTMLDivElement | null) => void; s
     return () => watch.disconnect();
   }, [el]);
   return { ref, scrollable };
+}
+
+/** Keeps a box that scrolls at its end as `now` grows, until somebody scrolls up; and again once they are back at the end. */
+function useFollowsEnd(now: string): { ref: { current: HTMLDivElement | null }; onScroll(): void } {
+  const ref = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (box && atEnd.current) box.scrollTop = box.scrollHeight;
+  }, [now]);
+  return {
+    ref,
+    onScroll: () => {
+      const box = ref.current;
+      if (box) atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 4;
+    },
+  };
 }
 
 export function CodeLine(props: { text: string; lang: string }): JSX.Element {
@@ -214,7 +233,10 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
   const status = statusOf(props.turn, props.running);
   const rawOutput = props.turn.kind === "command" ? props.turn.note : props.turn.output;
   const allOutput = splitLines(rawOutput);
-  const shownOutput = allOutput.slice(-TERM_PREVIEW);
+  // (from the first line on, so that a colour left open above still holds)
+  const painted = ansiLines(allOutput);
+  const shownOutput = painted.slice(-TERM_PREVIEW);
+  const follows = useFollowsEnd(rawOutput);
   const totalLines = Math.max(props.turn.lines, allOutput.length);
   const displayedCmd = showCommand ? cmdLines : cmdLines.slice(0, 1);
 
@@ -226,10 +248,12 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
         {status !== undefined && (
           <span class={status.failed ? "mc-fail" : "mc-muted"}>{status.text}</span>
         )}
+        {shownOutput.length > 0 && <Copy text={plain(shownOutput)} says="Copy" look="mc-copy" named="Copy the output" />}
       </header>
       <div
         class="mc-body mc-term-body"
-        ref={scrollRef}
+        ref={(node) => { follows.ref.current = node; scrollRef(node); }}
+        onScroll={follows.onScroll}
         tabIndex={scrollable ? 0 : undefined}
         role={scrollable ? "group" : undefined}
         aria-label={scrollable ? `Output of ${title}` : undefined}
@@ -261,11 +285,13 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
               {showCommand ? "Show less" : "Show the whole command"}
             </button>
           )}
-          {shownOutput.map((line, i) => {
-            const passed = line.endsWith("... ok") || line.startsWith("PASS ");
+          {shownOutput.map((runs, i) => {
+            const line = runs.map((r) => r.text).join("");
+            // (where the command wrote no colour of its own)
+            const passed = !runs.some((r) => r.cls) && (line.endsWith("... ok") || line.startsWith("PASS "));
             return (
               <div key={i} class={passed ? "mc-term-line mc-addt" : "mc-term-line"}>
-                {line}
+                {runs.map((r, n) => (r.cls ? <span key={n} class={r.cls}>{r.text}</span> : r.text))}
               </div>
             );
           })}

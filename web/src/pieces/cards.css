@@ -146,7 +146,8 @@
 
 .mc-term-body {
   padding: 8px 12px;
-  overflow-x: auto;
+  overflow: auto;
+  max-height: 40vh;
 }
 
 .mc-cmd {
@@ -203,3 +204,30 @@
   white-space: nowrap;
   user-select: none;
 }
+
+.mc-copy {
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 6px;
+  background: transparent;
+  color: var(--t3);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mc-copy:hover {
+  background: var(--hov);
+  color: var(--t1);
+}
+
+.an-plain { color: var(--t1); }
+.an-grey { color: var(--t3); }
+.an-red { color: var(--delt); }
+.an-green { color: var(--addt); }
+.an-yellow { color: var(--wait); }
+.an-blue { color: var(--call); }
+.an-magenta { color: var(--keyword); }
+.an-cyan { color: var(--tint-t); }
+.an-bold { font-weight: 600; }
+.an-dim { opacity: 0.65; }
