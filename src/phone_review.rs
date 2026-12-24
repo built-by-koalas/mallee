@@ -58,7 +58,10 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
     let load = |i: usize, path: String, (added, removed): (u64, u64), at: &Path, rows: &dyn Fn(&str) -> Result<Vec<Row>, String>| {
         // one file that cannot be read leaves the others: `cut` says rows are missing
         // (one kept shut is read all the same: a new file can be that one renamed)
-        let read = if i >= FILES && !shut(&path) || !within(at, &path) || alone::too_large(&at.join(&path)).is_some() { None } else { rows(&path).ok() };
+        // (a picture has no lines, so no git is started to read them, however many there are)
+        let read = if pictured(&path) && within(at, &path) { Some(vec![Row::notice("binary: not shown")]) }
+            else if i >= FILES && !shut(&path) || !within(at, &path) || alone::too_large(&at.join(&path)).is_some() { None }
+            else { rows(&path).ok() };
         match read {
             Some(rows) => File { added: count(&rows, "add"), removed: count(&rows, "del"), path, rows: Some(rows) },
             None => File { path, added, removed, rows: None },
@@ -131,28 +134,67 @@ fn says(told: &mut Value, at: &Path, base: &str, head: Option<&str>) {
     }
     let renamed: Vec<String> = of.values().filter_map(|(_, from)| from.clone()).collect();
     for old in renamed { of.entry(old).or_insert(("deleted", None)); }
+    // (one git for all of them, never one a file: a folder can hold thousands of new screenshots)
+    let listed: Vec<String> = told["stops"].as_array().into_iter().flatten().filter_map(|s| s["file"].as_str().filter(|p| !p.is_empty()).map(str::to_owned)).collect();
+    let pictures: HashSet<&str> = listed.iter().map(String::as_str).filter(|p| pictured(p) && !shut(p)).collect();
+    let mut ids: std::collections::HashMap<String, String> = Default::default();
+    // (git's diff leaves out what it doesn't follow yet)
+    let mut new: HashSet<String> = HashSet::new();
+    if let Some(rev) = head {
+        let tree = if pictures.is_empty() { None } else { git(at, &["ls-tree", "-r", "-z", "--full-tree", rev]).ok().flatten() };
+        for entry in tree.unwrap_or_default().split(|b| *b == 0) {
+            let entry = String::from_utf8_lossy(entry);
+            let Some((meta, path)) = entry.split_once('\t') else { continue };
+            if !pictures.contains(path) { continue; }
+            if let [_, "blob", id] = meta.split(' ').collect::<Vec<_>>()[..] { ids.insert(path.into(), id.into()); }
+        }
+    } else {
+        let others = git(at, &["ls-files", "--others", "--exclude-standard", "-z"]).ok().flatten().unwrap_or_default();
+        new.extend(others.split(|b| *b == 0).map(|p| String::from_utf8_lossy(p).into_owned()));
+        let mut small = Vec::new();
+        for path in pictures {
+            let Ok(meta) = at.join(path).symlink_metadata() else { continue };
+            if !meta.is_file() || !within(at, path) { continue; }
+            // (one too big to show isn't read either: its size and time tell it from the last)
+            if meta.len() > PICTURE {
+                let time = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
+                ids.insert(path.into(), format!("{}-{time}", meta.len()));
+            // ponytail: a name git would read as quoted, or two lines, gets no id
+            } else if !path.starts_with('"') && !path.contains('\n') { small.push(path); }
+        }
+        ids.extend(hashed(at, &small));
+    }
     for stop in told["stops"].as_array_mut().into_iter().flatten() {
-        let Some(path) = stop["file"].as_str().filter(|p| !p.is_empty()).map(str::to_owned) else { continue };
-        let there = || within(at, &path) && at.join(&path).symlink_metadata().is_ok();
-        let had = || base.is_some_and(|base| git(at, &["cat-file", "-e", &format!("{base}:{path}")]).is_ok_and(|o| o.is_some()));
+        let Some(path) = stop["file"].as_str().map(str::to_owned) else { continue };
         match of.get(&path) {
             Some((change, from)) => {
                 stop["change"] = json!(change);
                 if let Some(from) = from { stop["from"] = json!(from); }
             }
-            // (git's diff leaves out what it doesn't follow yet)
-            None if head.is_none() && !had() && there() => stop["change"] = json!("new"),
+            None if new.contains(&path) => stop["change"] = json!("new"),
             None => {}
         }
-        if !pictured(&path) || shut(&path) { continue; }
-        let id = match head {
-            Some(rev) => git(at, &["rev-parse", "--verify", "-q", &format!("{rev}:{path}")]),
-            // (as it lies there: no filter of the repository's is run)
-            None if there() && at.join(&path).symlink_metadata().is_ok_and(|m| m.is_file()) => git(at, &["hash-object", "--no-filters", "--", &path]),
-            None => continue,
-        };
-        if let Ok(Some(id)) = id { stop["blob"] = json!(String::from_utf8_lossy(&id).trim()); }
+        if let Some(id) = ids.get(&path) { stop["blob"] = json!(id); }
     }
+}
+
+/// git's id of each of these files as it lies there (no filter of the repository's is run), from one git that is told
+/// the names on its input: they needn't fit on a command line.
+fn hashed(at: &Path, paths: &[&str]) -> Vec<(String, String)> {
+    use std::{io::Write, process::Stdio};
+    if paths.is_empty() { return Vec::new(); }
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(at).args(["hash-object", "--no-filters", "--stdin-paths"]).env("GIT_NO_LAZY_FETCH", "1");
+    let Ok(mut child) = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return Vec::new() };
+    let Some(mut input) = child.stdin.take() else { return Vec::new() };
+    let names: String = paths.iter().map(|p| format!("{p}\n")).collect();
+    // (written aside: git answers while it is still being told, and either pipe can fill)
+    let out = std::thread::scope(|s| {
+        s.spawn(move || input.write_all(names.as_bytes()));
+        child.wait_with_output()
+    });
+    let Ok(out) = out else { return Vec::new() };
+    paths.iter().zip(String::from_utf8_lossy(&out.stdout).lines()).map(|(p, id)| (p.to_string(), id.to_string())).collect()
 }
 
 /// By its name, as the page chooses which card draws a picture.
@@ -162,7 +204,8 @@ fn pictured(path: &str) -> bool {
 
 /// A side of a changed picture is told up to this many bytes, and no more pixels than this.
 const PICTURE: u64 = 5 << 20;
-const PIXELS: u64 = 40_000_000;
+/// Drawn, a pixel is four bytes: this is 64 MB a side, and a 5K screen's picture still fits.
+const PIXELS: u64 = 16 << 20;
 
 /// One side of a picture that this change has: as it was in the change's base, or as it is now. Of a file of this change
 /// only, none that is kept shut, and only png, jpeg, webp or gif by its first bytes. Nothing of it on that side: `{}`.
@@ -410,10 +453,36 @@ mod tests {
         assert!(was.as_str().is_some_and(|id| id.len() >= 40), "{was}");
         std::fs::write(root.join("shelf.png"), png(4)).unwrap();
         assert_ne!(blob("shelf.png"), was);
+        // one too big to show isn't read, and still has a name that changes with it
+        std::fs::write(root.join("big.png"), vec![0; PICTURE as usize + 1]).unwrap();
+        assert!(blob("big.png").as_str().is_some_and(|id| id.starts_with(&format!("{}-", PICTURE + 1))));
+        assert_eq!(said("big.png", "change"), json!("new"));
         assert_eq!((blob("link.png"), blob(".env")), (Value::Null, Value::Null));
         std::fs::remove_file(root.join("shelf.png")).unwrap();
         assert_eq!((blob("shelf.png"), said("shelf.png", "change")), (Value::Null, json!("deleted")));
         assert_eq!((of("shelf.png", false).unwrap(), of("shelf.png", true).unwrap()["width"].clone()), (json!({}), json!(1)));
+    }
+
+    #[test]
+    fn two_thousand_new_pictures_are_read_by_a_few_gits() {
+        // (in a process of its own: what counts them is set in the environment, which the other tests share)
+        const AT: &str = "MALLEE_TEST_PICTURES";
+        if let Ok(folder) = std::env::var(AT) {
+            let v = read(&folder).unwrap();
+            let stops = v["stops"].as_array().unwrap();
+            assert!(stops.len() == 2000 && stops.iter().all(|s| s["change"] == "new" && s["blob"].is_string()), "{:?}", stops.first());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (root, trace) = (dir.path().join("shop"), dir.path().join("trace"));
+        std::fs::create_dir(&root).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&root).args(["init", "-q"]).status().unwrap().success());
+        for i in 0..2000 { std::fs::write(root.join(format!("shelf-{i}.png")), format!("\0{i}")).unwrap(); }
+        let name = format!("{}::two_thousand_new_pictures_are_read_by_a_few_gits", module_path!().split_once("::").unwrap().1);
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args([&name, "--exact"]).env(AT, &root).env("GIT_TRACE2_EVENT", &trace).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let started = std::fs::read_to_string(&trace).unwrap().matches(r#""event":"start""#).count();
+        assert!((1..40).contains(&started), "{started} gits");
     }
 
     #[test]
