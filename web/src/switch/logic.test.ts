@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side } from "./logic.ts";
+import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type AgentOf, type Choice, type Cut, type Now, type Side } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -175,4 +175,13 @@ test("typing finds every word, what can be chosen first, and says how many more 
   assert.equal(find("  ", AGENTS, [], rows, today), undefined);
   assert.equal(find("sold claude", AGENTS, [], rows, today)?.threads.length, 0);
   assert.ok((find("model", AGENTS, [], [], today)?.more.models ?? 0) > 0);
+});
+
+test("of opencode it is said that it asks before commands and edits, not before every change", () => {
+  const opencode: AgentOf = { name: "opencode", usable: true, switches: "restart", more: 0, models: [{ id: "shop/one", label: "One", usable: true, efforts: [] }] };
+  const said = (more: Partial<Now>, to: Choice) => planOf(now(more), to, [...AGENTS, opencode], today);
+  const its: Choice = { agent: "opencode", model: "shop/one", effort: "" };
+  assert.equal(said({ at: "sleeps" }, its).also[0], "It asks you before commands and edits, whatever claude was allowed.");
+  const pi = agent("pi");
+  assert.equal(said({ runs: its, at: "rests" }, { agent: "pi", model: pi.models[0]!.id, effort: "" }).yes, "opencode asks you before commands and edits, pi never does. Go on with pi all the same.");
 });
