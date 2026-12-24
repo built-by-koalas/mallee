@@ -532,9 +532,12 @@ const rules = {
     await p.getByRole("tab", { name: "Changes" }).click();
     const card = p.locator('.ch-card[aria-label="src/till.ts"]');
     await card.locator(".mc-num", { hasText: /^12$/ }).first().click();
+    const [line, field] = [await card.locator(".mc-row.ch-about").boundingBox(), await card.locator(".ch-say").boundingBox()];
+    assert.ok(Math.abs(field.y - (line.y + line.height)) <= 1, "the field is not under its line");
     await card.locator(".ch-say input").fill("keep this");
     await p.keyboard.press("Enter");
     const box = p.locator(".dock textarea");
+    assert.equal(await card.locator(".mc-row.ch-said").count(), 1);
     await p.waitForFunction(() => document.querySelector(".dock textarea")?.value.includes("src/till.ts:12 keep this"));
     assert.equal(await card.locator(".ch-say").count(), 0);
     assert.equal(await box.evaluate((e) => e.value.trim()), "src/till.ts:12 keep this");

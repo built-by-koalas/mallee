@@ -130,6 +130,9 @@ export function DiffLine(props: {
   text: string;
   lang: string;
   marks?: readonly (readonly [number, number])[] | undefined;
+  /** a name to find the line by, and a class of the caller's for it */
+  at?: string | undefined;
+  mark?: string | undefined;
 }): JSX.Element {
   const addedRow = props.sign === "+";
   const removedRow = props.sign === "-";
@@ -137,7 +140,7 @@ export function DiffLine(props: {
   const rowClass = addedRow ? "mc-row mc-add" : removedRow ? "mc-row mc-del" : "mc-row";
   const signClass = addedRow ? "mc-sign mc-addt" : removedRow ? "mc-sign mc-delt" : "mc-sign";
   return (
-    <div class={rowClass}>
+    <div class={props.mark === undefined ? rowClass : `${rowClass} ${props.mark}`} data-at={props.at}>
       <span class="mc-num" aria-hidden="true">
         {props.n === undefined ? "" : String(props.n)}
       </span>
