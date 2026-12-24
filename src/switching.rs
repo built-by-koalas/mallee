@@ -859,6 +859,12 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
 /// Of `s` the process, `at` and `why` are found here.
 pub fn choose(pane: &str, s: Switch) -> Result<Option<Job>, NotSwitched> {
     let going = || NotSwitched::Busy(GOING.into());
+    // over a protocol nothing is typed or started again: set there, it holds from the next turn
+    if crate::wired::is(pane) {
+        if !s.agent.is_empty() { return Err(NotSwitched::Unsupported("Not switched: this thread can't be handed to another agent yet.".into())); }
+        crate::wired::set_model(pane, &s.model, &s.effort).map_err(|e| NotSwitched::Unsupported(format!("Not switched: {e}")))?;
+        return Ok(None);
+    }
     may_type(pane, None).map_err(|e| if e == CUT { NotSwitched::Unsupported(e) } else { NotSwitched::Busy(e) })?;
     let held = Held::take(pane).map_err(NotSwitched::Failed)?.ok_or_else(going)?;
     if read(pane).map_err(NotSwitched::Failed)?.is_some_and(|s| s.at == At::Going) { return Err(going()); }

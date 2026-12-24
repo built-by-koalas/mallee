@@ -193,6 +193,9 @@ pub struct Layout {
     pub questions: Questions,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Custom>,
+    /// the agents whose helpers are driven over their protocol, with no terminal of their own
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub protocol: Vec<String>,
 }
 
 impl Layout {
@@ -238,6 +241,7 @@ impl Default for Layout {
             chat: Thread::default(),
             questions: Questions::default(),
             buttons: Vec::new(),
+            protocol: Vec::new(),
             accent: String::new(),
         }
     }

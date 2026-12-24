@@ -8,7 +8,7 @@ pub fn work_name(label: &str) -> Option<&str> {
     let label = label.trim();
     let (first, rest) = label.split_once(" · ").unwrap_or((label, ""));
     let pane =
-        first.len() > 1 && first.starts_with(['s', '%']) && mux::pane_of(first).starts_with('%');
+        first.len() > 1 && first.starts_with(['s', '%']) && (mux::pane_of(first).starts_with('%') || crate::wired::is(&mux::pane_of(first)));
     let name = if pane { rest } else { label };
     (!name.is_empty()).then_some(name)
 }

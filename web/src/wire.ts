@@ -142,6 +142,8 @@ export interface Question {
   command?: string;
   /** all of what would run is known. Without it only `deny` may be offered, and beside a `change` shown whole `once` too */
   whole?: boolean;
+  /** all of a request of which `text` has only the start; no yes is offered then */
+  full?: string;
   /** an edit whose box is taller than its window: the change it asks leave for, from the agent's transcript. `once` may be
    *  offered only with all of this on the page, and no other yes. A Write that `replaces` writes a file anew that is there.
    *  Another `id` is another question */
