@@ -1081,7 +1081,7 @@ const rules = {
     await p.close();
   },
   async "a picture pasted or dropped while a question stands is answered with a line, and nothing is added"() {
-    const p = await open("/t/seeds?sample=shop");
+    const p = await open("/t/ask-permission?sample=cards");
     await p.locator("section.q").waitFor();
     const its = p.getByRole("textbox", { name: /^Message to/ });
     await its.fill("Then this one");
@@ -1091,10 +1091,22 @@ const rules = {
         data.items.add(new File(["x"], "shot.png", { type: "image/png" }));
         el.dispatchEvent(how === "paste" ? new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }) : new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
       }, how);
-      await p.getByRole("alert").filter({ hasText: "Answer the question first, then add the picture." }).waitFor();
+      const line = p.getByRole("alert").filter({ hasText: "Answer the question first, then add the picture." });
+      await line.waitFor();
+      assert.equal(await its.inputValue(), "Then this one");
+      assert.equal(await p.getByRole("list", { name: "Added to the message" }).count(), 0);
+      // (typing takes it away, so each way has to say it itself; the drop's stays for the answer below)
+      if (how === "paste") {
+        await its.fill("Then this one.");
+        await line.waitFor({ state: "detached" });
+        await its.fill("Then this one");
+      }
     }
-    assert.equal(await its.inputValue(), "Then this one");
-    assert.equal(await p.getByRole("list", { name: "Added to the message" }).count(), 0);
+    await p.waitForTimeout(1000); // (a card just come takes no press yet)
+    await p.locator(".q-option", { hasText: "Yes" }).first().click();
+    await p.waitForTimeout(1000);
+    await p.locator(".q-send button").click();
+    await p.getByRole("alert").filter({ hasText: "Answer the question first" }).waitFor({ state: "detached" });
     await p.close();
   },
   async "a pasted picture and a chosen file are added, and go with Send and not before"() {

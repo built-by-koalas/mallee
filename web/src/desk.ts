@@ -978,6 +978,11 @@ export class Desk {
     this.set(thread, { error: why });
   }
 
+  /** A line that no longer holds goes, if it is still the one that stands. */
+  unsay(thread: ThreadId, why: string): void {
+    if (this.kept(thread).error === why) this.set(thread, { error: undefined });
+  }
+
   /** One after another, as mallee takes no more than two at once. */
   async add(thread: ThreadId, files: readonly File[]): Promise<void> {
     if (!this.upload || files.length === 0) return;
