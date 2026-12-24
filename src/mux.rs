@@ -1402,6 +1402,27 @@ mod tests {
     }
 
     #[test]
+    fn worktrees_started_at_once_each_get_a_folder() {
+        apart("worktrees_started_at_once_each_get_a_folder", || {
+            let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+            std::fs::create_dir_all(home.join(".config/mallee")).unwrap();
+            std::fs::write(home.join(".config/mallee/places.toml"), "names = [\"shop\", \"till\"]\n").unwrap();
+            let root = home.join("work");
+            std::fs::create_dir_all(&root).unwrap();
+            let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).status().unwrap().success());
+            git(&["init", "-q", "-b", "main"]);
+            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+            let root = root.to_string_lossy().into_owned();
+            let made: Vec<_> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..6).map(|n| { let root = &root; s.spawn(move || crate::sub::new_worktree(root, Some(&format!("b{n}")), "")) }).collect();
+                all.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let paths: std::collections::BTreeSet<_> = made.iter().filter_map(|m| m.as_ref().ok()).collect();
+            assert_eq!(paths.len(), 6, "{made:?}");
+        });
+    }
+
+    #[test]
     fn a_new_one_started_for_a_switch_says_itself_what_it_is() {
         apart("a_new_one_started_for_a_switch_says_itself_what_it_is", || {
             let here = std::env::var("HOME").unwrap();

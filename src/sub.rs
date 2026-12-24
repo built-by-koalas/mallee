@@ -480,7 +480,7 @@ fn models(root: &str, rest: &[String]) -> Result<(), String> {
             // an agent changes only its own helpers; a person any that is named
             let lead = panes.iter().any(|q| q.id == me && !q.agent.is_empty());
             who.iter().map(|name| match names::resolve(&panes, name) {
-                Ok(p) if lead && p.parent != me => Err((name.clone(), "not changed: it isn't a helper of yours".into())),
+                Ok(p) if lead && p.parent != me => Err((name.clone(), not_yours(&panes, p))),
                 Ok(p) => Ok(p.clone()),
                 Err(e) => Err((name.clone(), format!("not changed: {e}"))),
             }).collect()
@@ -541,6 +541,14 @@ pub(crate) fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
         Ok(()) => format!("{said}, and was told to go on"),
         Err(why) => format!("{said}, and it was stopped but not told to go on: {why}"),
     }
+}
+
+/// Why an agent can't switch this one, and who can: the agent that started it, or the person.
+fn not_yours(panes: &[mux::Pane], p: &mux::Pane) -> String {
+    let lead = panes.iter().find(|q| q.id == p.parent && !q.agent.is_empty());
+    let who = lead.map(|q| if q.name.is_empty() { q.agent.as_str() } else { q.name.as_str() });
+    let ask = who.map_or(String::new(), |who| format!("ask {who}, which started it, or "));
+    format!("not changed: it isn't a helper of yours; {ask}run this command yourself in a terminal")
 }
 
 /// Who holds new helpers: a lead by its conversation, which outlives its pane; "" is the person.
@@ -1928,8 +1936,11 @@ pub(crate) fn new_worktree(root: &str, branch: Option<&str>, words: &str) -> Res
 
 /// A worktree of its own for a sub, on a new branch: made, recorded and readied (its setup run). Its path.
 fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String> {
+    // (one at a time from the folder's name to the folder: two at once would take the same)
+    let turn = crate::files::turn(&repo.common.join("mallee/places/turn"))?;
     let place = crate::branch::next_place(repo)?.unwrap_or_else(|| crate::alone::worktree_name(branch));
     let path = repo.create(branch, None, Some(&place)).map(|r| r.path.to_string_lossy().into_owned()).map_err(|e| format!("mallee sub start: no worktree for {branch}: {e}"))?;
+    drop(turn);
     // the repository's setup, run in a pane of the worktree's session
     if !repo.config.setup.is_empty() {
         mux::under().open(&tmux::session(&path), "setup", &path, &[], &repo.config.setup).map_err(|e| format!("mallee sub start: {path} made, but its setup did not start: {e}"))?;
