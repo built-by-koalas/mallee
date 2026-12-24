@@ -2,7 +2,7 @@
 import type { Row } from "../wire.ts";
 import type { Ends, Mark } from "./calls.ts";
 
-export type Act = "rename" | "pin" | "mute" | "hide" | "archive" | "end" | "delete";
+export type Act = "rename" | "pin" | "mute" | "hide" | "archive" | "end" | "delete" | "photo";
 export interface Item { act: Act; key: string; label: string; /** why not now: it can be read, not pressed */ why?: string; /** what to know before it is pressed */ says?: string; risk?: true }
 
 /** Names, pins and hiding are kept on this computer, for the person's own threads. A helper's name stands on its pane. */
@@ -21,8 +21,11 @@ export function itemsOf(row: Row, host: string | undefined): Item[] {
   ];
 }
 
+/** A phone has no paste worth the name for a photo: its thread's "…" has this, where the box takes files. */
+export const PHOTO: Item = { act: "photo", key: "o", label: "Add a photo" };
+
 /** `was`: as the menu showed it, so that a press does what it said. */
-export const markOf = (act: Exclude<Act, "rename" | "end" | "delete">, was: Row): Mark =>
+export const markOf = (act: Exclude<Act, "rename" | "end" | "delete" | "photo">, was: Row): Mark =>
   act === "pin" ? { pinned: !was.pinned } : act === "mute" ? { muted: !was.muted } : act === "archive" ? { archived: true } : { hidden: true };
 
 /** Who waits after the open one, the longest first, then round again. */
