@@ -2131,6 +2131,23 @@ mod tests {
         });
     }
 
+    /// Whatever starts tmux by itself finds no way to a person's: it is gone from a test's environment before the test runs.
+    #[test]
+    fn a_test_is_never_left_with_a_persons_tmux() {
+        if std::env::var_os("MALLEE_TEST_PERSONS_TMUX").is_some() {
+            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { assert!(std::env::var_os(var).is_none(), "{var} is left"); }
+            let folder = std::env::var("TMUX_TMPDIR").unwrap();
+            assert!(mallee_mux::tmux::private(&std::path::Path::new(&folder).join("tmux-1/default")), "{folder}");
+            return;
+        }
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", "mux::tests::a_test_is_never_left_with_a_persons_tmux", "--nocapture"]).env("MALLEE_TEST_PERSONS_TMUX", "1");
+        run.env("TMUX", "/tmp/tmux-1/default,1,0").env("TMUX_PANE", "%1").env("MALLEE_MUX_TMUX_SOCKET", "/tmp/tmux-1/mallee").env("TMUX_TMPDIR", "/tmp");
+        let out = run.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     /// No test reaches a person's tmux: with no socket of its own, the one place that starts tmux panics.
     #[test]
     fn a_test_with_no_socket_of_its_own_never_starts_tmux() {
