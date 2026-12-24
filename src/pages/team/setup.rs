@@ -5,13 +5,13 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use mallee::relay::ui::grouped;
+use super::grouped;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use zeroize::Zeroizing;
 
-use super::{Run, WARN, relay, remote, wrap};
+use super::{Run, WARN, pinned, relay, remote, wrap};
 use crate::view::{HOME_META, HOME_TEXT, home_key};
 
 type Secret = Zeroizing<String>;
@@ -197,8 +197,8 @@ impl Setup {
 }
 
 /// `args` to `mallee relay`, at the team's relay.
-fn at(args: &[&str], input: &str, relay: Run) -> Result<String, String> {
-    let at = remote(relay);
+fn at(team: &str, args: &[&str], input: &str, relay: Run) -> Result<String, String> {
+    let at = remote(team, relay);
     let args: Vec<&str> = args.iter().copied().chain(at.iter().map(String::as_str)).collect();
     relay(&args, input)
 }
@@ -248,39 +248,47 @@ fn run(kind: Kind, values: &[Secret], ask: impl FnOnce(Secret) -> Option<Secret>
         (Kind::Start | Kind::Join, &[machine, team, name, _]) => {
             // (as typed: a password may begin or end with a space)
             let password = values[3].as_str();
-            if !machine.is_empty() && remote(relay).is_empty() {
-                relay(&["remote", "add", team, machine], "")?;
+            // The machine typed is the one used. A team's name already another's is said, not passed over.
+            match pinned(team, relay) {
+                Some(there) if there != machine => {
+                    return Err(format!(
+                        "This computer already knows a team {team} on {there}. Nothing was changed. Type that machine, or remove it first: mallee relay remote remove {team}"
+                    ));
+                }
+                Some(_) => {}
+                None if !machine.is_empty() => _ = relay(&["remote", "add", team, machine], "")?,
+                None => {}
             }
             // An account made before is signed in to; the login says what is wrong where neither works.
-            let _ = at(&["signup", name, "--password-stdin"], password, relay);
-            at(&["login", name, "--password-stdin"], password, relay)?;
-            let roster = at(&["roster", "list"], "", relay)?;
+            let _ = at(team, &["signup", name, "--password-stdin"], password, relay);
+            at(team, &["login", name, "--password-stdin"], password, relay)?;
+            let roster = at(team, &["roster", "list"], "", relay)?;
             if roster.contains("\"revision\":0") {
-                enroll(at(&["roster", "fingerprint"], "", relay)?.trim(), remote(relay), ask)?;
+                enroll(at(team, &["roster", "fingerprint"], "", relay)?.trim(), remote(team, relay), ask)?;
             }
             if kind == Kind::Join {
                 return Ok(format!("Tell whoever started the team your name: {name}\nWhen they have invited you, press c."));
             }
-            at(&["org", "create", team], "", relay)?;
+            at(team, &["org", "create", team], "", relay)?;
             Ok(format!(
                 "The team {team} is made. Tell the others the relay machine and the team's name.\nPress i to invite each by name, and l to let them in with the code they send."
             ))
         }
         (Kind::Accept, &[team]) => {
-            at(&["org", "accept", team], "", relay)?;
-            let code = at(&["roster", "fingerprint"], "", relay)?;
+            at(team, &["org", "accept", team], "", relay)?;
+            let code = at(team, &["roster", "fingerprint"], "", relay)?;
             Ok(format!("Send this code to whoever started the team, by a way you both trust:\n{}", grouped(code.trim())))
         }
         (Kind::Invite, &[team, name]) => {
-            at(&["org", "invite", team, name], "", relay)?;
+            at(team, &["org", "invite", team, name], "", relay)?;
             Ok(format!("{name} is invited. They choose Accept an invitation (c), then send you their code."))
         }
         (Kind::LetIn, &[team, name, code]) => {
-            let listed = at(&["org", "devices", team], "", relay)?;
+            let listed = at(team, &["org", "devices", team], "", relay)?;
             let device = device(&listed, name, code).ok_or_else(|| {
                 format!("That code is not {name}'s computer as the relay has it. Nobody was let in. Ask them for it again.")
             })?;
-            at(&["org", "approve", team, name, &device], "", relay)?;
+            at(team, &["org", "approve", team, name, &device], "", relay)?;
             Ok(format!("{name} is in."))
         }
         _ => Err("something is missing".into()),

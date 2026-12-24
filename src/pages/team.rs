@@ -16,7 +16,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use mallee::relay::ui::sanitize;
+use mallee::relay::ui::{grouped, sanitize};
 use serde::Deserialize;
 
 use super::{Did, Page, keys};
@@ -85,6 +85,35 @@ struct Review {
 }
 
 #[derive(Deserialize)]
+struct Draft {
+    held: bool,
+    text: Option<Text>,
+}
+
+#[derive(Deserialize)]
+struct Drafts {
+    epoch: u32,
+    head: String,
+    recipients: Vec<Person>,
+    drafts: Vec<Draft>,
+}
+
+/// Posts written for other readers than there are now: they go only when the person says so.
+struct Held {
+    epoch: u32,
+    head: String,
+    readers: Vec<Person>,
+    texts: Vec<String>,
+}
+
+fn held(log: &str, relay: Run) -> Option<Held> {
+    let drafts = relay(&["drafts", log, "--json"], "").and_then(parsed::<Drafts>).ok()?;
+    let texts: Vec<String> =
+        drafts.drafts.into_iter().filter(|d| d.held).map(|d| d.text.map_or_else(String::new, |t| t.text)).collect();
+    (!texts.is_empty()).then_some(Held { epoch: drafts.epoch, head: drafts.head, readers: drafts.recipients, texts })
+}
+
+#[derive(Deserialize)]
 struct Here {
     account: String,
 }
@@ -96,6 +125,7 @@ struct Seen {
     readers: Result<Vec<Person>, String>,
     /// Those of them who did not read what this device wrote last.
     added: Vec<Person>,
+    held: Option<Held>,
     here: Vec<String>,
     /// Why the relay wasn't reached: what is shown is this computer's copy.
     offline: Option<String>,
@@ -136,17 +166,30 @@ fn parsed<T: serde::de::DeserializeOwned>(said: String) -> Result<T, String> {
 /// `mallee relay`, or in a test what stands in for it.
 type Run<'a> = &'a dyn Fn(&[&str], &str) -> Result<String, String>;
 
-/// The first pinned relay, or the one on this computer.
-fn remote(relay: Run) -> Vec<String> {
+/// The machine the relay pinned under this team's name is on.
+fn pinned(team: &str, relay: Run) -> Option<String> {
     let listed = relay(&["remote", "list"], "").unwrap_or_default();
-    match listed.split_once('\t') {
-        Some((name, _)) => vec!["--remote".into(), name.into()],
+    listed.lines().find_map(|l| {
+        let mut parts = l.split('\t');
+        (parts.next() == Some(team)).then(|| parts.next().unwrap_or_default().to_owned())
+    })
+}
+
+/// The team's relay: the one pinned under its name, else the one on this computer. Never another team's.
+fn remote(team: &str, relay: Run) -> Vec<String> {
+    match pinned(team, relay) {
+        Some(_) => vec!["--remote".into(), team.into()],
         None => Vec::new(),
     }
 }
 
+/// The relay said no to this device, so nothing written here would ever arrive.
+fn shut_out(why: &str) -> bool {
+    why.starts_with("relay access denied") || why.starts_with("relay session refused") || why.contains("run mallee relay login")
+}
+
 fn online(command: &str, log: &str, relay: Run) -> Result<String, String> {
-    let at = remote(relay);
+    let at = remote(log.split('/').next().unwrap_or_default(), relay);
     let args: Vec<&str> = [command, log].into_iter().chain(at.iter().map(String::as_str)).collect();
     relay(&args, "")
 }
@@ -155,8 +198,12 @@ fn read(log: &str, relay: Run) -> Result<Seen, String> {
     let offline = online("sync", log, relay).err();
     let posts = parsed::<Reader>(relay(&["show", log, "--json"], "")?)?.posts;
     let review = relay(&["review", log, "--json"], "").and_then(parsed::<Review>);
+    let shut = offline.as_deref().filter(|why| shut_out(why));
     let added = review.as_ref().ok().and_then(|r| r.since.as_ref()).map(|s| s.added.clone()).unwrap_or_default();
-    let readers = review.map(|r| r.recipients);
+    let readers = match shut {
+        Some(why) => Err(format!("Nothing can be written from here: {why}\nWhat you see is this computer's copy. To sign in again, press j on the list.")),
+        None => review.map(|r| r.recipients),
+    };
     let here = match &offline {
         Some(_) => Vec::new(),
         None => online("presence", log, relay)
@@ -166,7 +213,7 @@ fn read(log: &str, relay: Run) -> Result<Seen, String> {
             .map(|h| h.account)
             .collect(),
     };
-    Ok(Seen { posts, readers, added, here, offline })
+    Ok(Seen { posts, readers, added, held: held(log, relay), here, offline })
 }
 
 /// The same devices, so what the person was shown still holds.
@@ -181,6 +228,12 @@ fn same(shown: &[Person], now: &[Person]) -> bool {
 
 /// Sends only to the readers that stood on the screen.
 fn send(log: &str, words: &str, shown: &[Person], relay: Run) -> Msg {
+    // The newest readers there are, before they are compared with the ones shown.
+    if let Err(why) = online("sync", log, relay)
+        && shut_out(&why)
+    {
+        return Msg::Sent(log.into(), Err(why), None);
+    }
     let review = match relay(&["review", log, "--json"], words).and_then(parsed::<Review>) {
         Ok(review) => review,
         Err(why) => return Msg::Sent(log.into(), Err(why), None),
@@ -188,8 +241,25 @@ fn send(log: &str, words: &str, shown: &[Person], relay: Run) -> Msg {
     if !same(shown, &review.recipients) {
         return Msg::Sent(log.into(), Err("who reads this has changed: look, then Enter again".into()), Some(review.recipients));
     }
-    let posted = relay(&["post", log, "--review", &review.code], words);
-    Msg::Sent(log.into(), posted.map(|_| online("sync", log, relay).err()), None)
+    if let Err(why) = relay(&["post", log, "--review", &review.code], words) {
+        return Msg::Sent(log.into(), Err(why), None);
+    }
+    let later = online("sync", log, relay).err();
+    match held(log, relay) {
+        Some(_) => Msg::Sent(log.into(), Err("Not sent: who reads this changed meanwhile. It is held below".into()), None),
+        None => Msg::Sent(log.into(), Ok(later), None),
+    }
+}
+
+/// Send the held posts to the readers of this epoch and head, which stood on the screen.
+fn confirm(log: &str, epoch: u32, head: &str, relay: Run) -> Msg {
+    let (team, thread) = log.split_once('/').unwrap_or_default();
+    let at = remote(team, relay);
+    let epoch = epoch.to_string();
+    let args: Vec<&str> =
+        ["membership", "confirm", team, thread, &epoch, head].into_iter().chain(at.iter().map(String::as_str)).collect();
+    let sent = relay(&args, "").and_then(|_| online("sync", log, relay));
+    Msg::Sent(log.into(), sent.map(|_| None), None)
 }
 
 fn named(account: &str, name: Option<&str>) -> String {
@@ -233,7 +303,8 @@ impl Open {
             (Some(before), Ok(now)) => !same(before, now),
             (before, now) => before.is_some() || now.is_ok(),
         };
-        if other {
+        let held = |s: &Seen| s.held.as_ref().map(|h| h.head.clone());
+        if other || self.seen.as_ref().and_then(held) != held(&seen) {
             self.readers_new = Some(Instant::now());
         }
         self.seen = Some(seen);
@@ -312,7 +383,10 @@ impl Team {
                         app.session.note = queued.map_or_else(|| "Sent".into(), |why| format!("Kept, goes out later · {why}"));
                         self.read_at = None;
                     }
-                    Err(why) => app.session.note = why,
+                    Err(why) => {
+                        app.session.note = why;
+                        self.read_at = None;
+                    }
                 }
             }
         }
@@ -327,7 +401,23 @@ impl Team {
             self.busy = false;
             return self.load();
         };
-        if open.words.trim().is_empty() || self.sending || open.readers_new.is_some_and(|at| at.elapsed() < LOOK) {
+        if self.sending || open.readers_new.is_some_and(|at| at.elapsed() < LOOK) {
+            return;
+        }
+        if let Some(held) = open.seen.as_ref().and_then(|s| s.held.as_ref()) {
+            // What is held goes first: words typed since would only queue behind it.
+            if !open.words.trim().is_empty() && !held.texts.iter().any(|t| t.trim() == open.words.trim()) {
+                app.session.note = "Send what is held first: empty the line, then Enter".into();
+                return;
+            }
+            self.sending = true;
+            let (log, epoch, head, tx) = (open.log.clone(), held.epoch, held.head.clone(), self.tx.clone());
+            thread::spawn(move || {
+                let _ = tx.send(confirm(&log, epoch, &head, &relay));
+            });
+            return;
+        }
+        if open.words.trim().is_empty() {
             return;
         }
         let Some(Seen { readers: Ok(shown), added, .. }) = &open.seen else {
@@ -447,6 +537,28 @@ impl Team {
                 let new: Vec<String> = seen.added.iter().map(|p| named(&p.account, p.name.as_deref())).collect();
                 let new = format!("New since you last wrote: {}", new.join(", "));
                 under.extend(wrap(&new, width).into_iter().map(|l| Line::styled(l, WARN)));
+            }
+            // Names are the relay's word. Where somebody is new, their code is here to compare.
+            let new = match &seen.held {
+                Some(held) => &held.readers,
+                None => &seen.added,
+            };
+            if seen.held.is_some() || !seen.added.is_empty() {
+                for p in new.iter().filter(|p| !p.you) {
+                    let code = format!("{}'s code: {}", named(&p.account, p.name.as_deref()), grouped(&p.fingerprint));
+                    under.extend(wrap(&code, width).into_iter().map(|l| Line::styled(l, HOME_META)));
+                }
+            }
+            if let Some(held) = &seen.held {
+                let names: Vec<String> =
+                    held.readers.iter().filter(|p| !p.you).map(|p| named(&p.account, p.name.as_deref())).collect();
+                let names = if names.is_empty() { "only you".into() } else { names.join(", ") };
+                for text in &held.texts {
+                    posts.push(Line::styled("held, not sent", WARN));
+                    posts.extend(wrap(text, width.saturating_sub(2)).into_iter().map(|l| Line::styled(format!("  {l}"), WARN)));
+                }
+                let ask = format!("Held: who reads this changed. Empty line and Enter sends it to {names}");
+                under.extend(wrap(&ask, width).into_iter().map(|l| Line::styled(l, WARN)));
             }
         } else {
             under.push(Line::styled("Reading…", HOME_META));
@@ -636,7 +748,7 @@ mod tests {
     #[test]
     fn the_readers_stand_above_the_line_written_on_and_others_than_were_shown_stop_the_send() {
         let readers = vec![person("ada", "a"), person("bo", "b")];
-        let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), added: Vec::new(), here: vec!["bo-account".into()], offline: None };
+        let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), added: Vec::new(), held: None, here: vec!["bo-account".into()], offline: None };
         let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new() };
         let lines = drawn(&open);
         assert_eq!(&lines[6..], ["Read by bo and you · here now: bo", "> Try the till▏"], "{lines:#?}");
