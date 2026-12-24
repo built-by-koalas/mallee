@@ -8,8 +8,9 @@
 
 mod bridge;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -136,11 +137,11 @@ impl Wire for Codex {
     }
 
     fn pending(&self, dir: &Path) -> Option<Request> {
+        let seen = Seen::of(dir);
         // (what a dead one asked can't be answered)
-        if !alive(dir) {
+        if seen.open.is_empty() || !alive(dir) {
             return None;
         }
-        let seen = Seen::of(dir);
         if seen.open.iter().any(|r| !known(r)) {
             refuse_unknown(dir);
         }
@@ -195,13 +196,15 @@ impl Wire for Codex {
         if seen.open.iter().any(|r| !known(r)) {
             refuse_unknown(dir);
         }
-        Some(if !alive(dir) {
+        let busy = seen.turn.is_some() || seen.starting || seen.open.iter().any(known);
+        // only then is a look at the process worth one (it is a program run)
+        Some(if busy && !alive(dir) {
             let log = std::fs::read_to_string(dir.join("err.log")).unwrap_or_default();
             let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("codex has ended");
             State::Failed(clean(why, 400))
         } else if seen.open.iter().any(known) {
             State::Waiting
-        } else if seen.turn.is_some() || seen.starting {
+        } else if busy {
             State::Working
         } else if let Some(why) = seen.failed {
             State::Failed(why)
@@ -215,10 +218,11 @@ impl Wire for Codex {
     }
 
     fn settings(&self, dir: &Path) -> Vec<Setting> {
-        let (lines, _) = read(&dir.join("out.jsonl"), 0);
-        let Some(models) = lines.iter().rev().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with("models-"))) else { return Vec::new() };
-        let opened = lines.iter().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with("open-")));
-        choices(&models["result"], opened.map_or(&Value::Null, |o| &o["result"]), &kept_settings(dir))
+        let seen = Seen::of(dir);
+        if seen.models.is_null() {
+            return Vec::new();
+        }
+        choices(&seen.models, &seen.opened, &kept_settings(dir))
     }
 
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
@@ -255,14 +259,11 @@ impl Wire for Codex {
     /// What it was started or set to, unless its own terminal has moved it since.
     fn mode(&self, dir: &Path) -> Result<String, String> {
         let kept = std::fs::read_to_string(dir.join("mode")).map_err(|_| "The mode it works in isn't known, so it isn't opened elsewhere")?;
-        let (lines, _) = read(&dir.join("out.jsonl"), 0);
-        let opened = lines.iter().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with("open-")));
-        let thread = opened.and_then(|o| o["result"]["thread"]["id"].as_str());
-        let Some(now) = lines.iter().rev().find(|l| l["method"] == "thread/settings/updated" && l["params"]["threadId"].as_str() == thread) else { return Ok(kept) };
-        let now = &now["params"]["threadSettings"];
+        let seen = Seen::of(dir);
+        let Some(now) = &seen.moved else { return Ok(kept) };
         let held = |v: &Value, sandbox: &str| (v["approvalPolicy"].clone(), v["approvalsReviewer"].clone(), v[sandbox]["type"].clone());
         let now = held(now, "sandboxPolicy");
-        if opened.is_some_and(|o| held(&o["result"], "sandbox") == now) {
+        if held(&seen.opened, "sandbox") == now {
             return Ok(kept);
         }
         ["ask", "auto"].into_iter().find(|m| held(&mode_of(m, true), "sandboxPolicy") == now).map(String::from)
@@ -436,19 +437,25 @@ fn choices(models: &Value, opened: &Value, kept: &Map<String, Value>) -> Vec<Set
 
 /// Whether the model in use takes pictures; so, where codex doesn't say.
 fn sees(dir: &Path) -> bool {
-    let (lines, _) = read(&dir.join("out.jsonl"), 0);
-    let find = |kind: &str| lines.iter().rev().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with(kind)));
-    let model = kept_settings(dir).get("model").cloned().or_else(|| Some(find("open-")?["result"]["model"].clone()));
-    let takes = find("models-").and_then(|m| m["result"]["data"].as_array()?.iter().find(|m| Some(&m["model"]) == model.as_ref())?["inputModalities"].as_array());
+    let seen = Seen::of(dir);
+    let model = kept_settings(dir).get("model").cloned().unwrap_or_else(|| seen.opened["model"].clone());
+    let takes = seen.models["data"].as_array().and_then(|all| all.iter().find(|m| m["model"] == model)?["inputModalities"].as_array());
     takes.is_none_or(|t| t.iter().any(|m| m == "image"))
 }
 
-/// What the stream says now.
-#[derive(Default)]
+/// What the two files have said so far; read on from where it was left.
+#[derive(Default, Clone)]
 struct Seen {
+    /// bytes of out.jsonl and in.jsonl read
+    heard: u64,
+    told: u64,
     thread: Option<String>,
     /// the turn running
     turn: Option<String>,
+    /// turns asked for, not yet answered
+    asked_turns: Vec<Value>,
+    /// turns that have ended
+    done: Vec<String>,
     /// a turn asked for, not yet answered
     starting: bool,
     /// why the last turn failed
@@ -457,78 +464,108 @@ struct Seen {
     said: String,
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
+    count: u64,
+    /// ids answered whose request has not been read yet
+    answered: Vec<Value>,
     /// file changes by item id
-    changes: std::collections::HashMap<String, Value>,
+    changes: HashMap<String, Value>,
+    /// the answers to the session's start and to `model/list`
+    opened: Value,
+    models: Value,
+    /// what `thread/settings/updated` said last
+    moved: Option<Value>,
 }
 
+static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
+
 impl Seen {
-    // ponytail: both files are read whole at each call; keep an offset and a summary if long threads are slow
     fn of(dir: &Path) -> Seen {
-        let (told, _) = read(&dir.join("in.jsonl"), 0);
-        let (lines, _) = read(&dir.join("out.jsonl"), 0);
-        let mut s = Seen::default();
-        let mut done: Vec<String> = Vec::new();
-        let mut began: Vec<&Value> = Vec::new();
-        let mut asked = 0u64;
-        for l in &lines {
-            let params = &l["params"];
-            let ours = params["threadId"].as_str().is_none_or(|t| Some(t) == s.thread.as_deref());
-            match (l["method"].as_str(), l.get("id")) {
-                (Some(_), Some(i)) => {
-                    // sent again: what stands now is what is shown, and answered
-                    s.open.retain(|r| r["id"] != *i);
-                    asked += 1;
-                    let mut r = l.clone();
-                    r["n"] = json!(asked);
-                    s.open.push(r);
-                }
-                (None, Some(i)) => {
-                    let i = i.as_str().unwrap_or("");
-                    if i.starts_with("open-") {
-                        s.thread = l["result"]["thread"]["id"].as_str().map(String::from);
-                    } else if i.starts_with("turn-") {
-                        began.push(l);
-                        if let Some(e) = l.get("error") {
-                            s.failed = Some(clean(e["message"].as_str().unwrap_or("the turn did not start"), 400));
-                        } else if let Some(t) = l["result"]["turn"]["id"].as_str().filter(|t| !done.iter().any(|d| d == t)) {
-                            s.turn = Some(t.into());
-                        }
-                    }
-                }
-                (Some("turn/started"), None) if ours => {
-                    s.turn = params["turn"]["id"].as_str().map(String::from);
-                    s.failed = None;
-                    s.said.clear();
-                }
-                (Some("turn/completed"), None) if ours => {
-                    let turn = params["turn"]["id"].as_str().unwrap_or("").to_string();
-                    s.open.retain(|r| r["params"]["turnId"] != turn.as_str());
-                    if s.turn.as_deref() == Some(&turn) {
-                        s.turn = None;
-                    }
-                    done.push(turn);
-                    s.failed = failure(&params["turn"]);
-                }
-                (Some("item/fileChange/patchUpdated"), None) => {
-                    s.changes.insert(params["itemId"].as_str().unwrap_or("").into(), params["changes"].clone());
-                }
-                (Some("serverRequest/resolved"), None) => s.open.retain(|r| r["id"] != params["requestId"]),
-                (Some("item/started" | "item/completed"), None) => {
-                    let item = &params["item"];
-                    if item["type"] == "fileChange" {
-                        s.changes.insert(item["id"].as_str().unwrap_or("").into(), item["changes"].clone());
-                    }
-                    if ours && item["type"] == "agentMessage" && l["method"] == "item/completed" {
-                        if !s.said.is_empty() { s.said.push_str("\n\n"); }
-                        s.said.push_str(&clean(item["text"].as_str().unwrap_or(""), WORDS));
-                    }
-                }
+        let mut all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let s = all.entry(dir.to_owned()).or_default();
+        // out.jsonl is read first: what it answers was asked before, and so is in the look at in.jsonl
+        let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
+        let (told, told_to) = read(&dir.join("in.jsonl"), s.told);
+        (s.heard, s.told) = (heard_to, told_to);
+        for t in told {
+            match t.get("method") {
+                Some(m) if m == "turn/start" => s.asked_turns.push(t["id"].clone()),
+                None => s.answered.extend(t.get("id").cloned()),
                 _ => {}
             }
         }
-        s.starting = told.iter().any(|t| t["method"] == "turn/start" && !began.iter().any(|b| b["id"] == t["id"]));
-        s.open.retain(|r| !told.iter().any(|t| t.get("method").is_none() && t["id"] == r["id"]));
-        s
+        for l in heard {
+            s.take(l);
+        }
+        let Seen { open, answered, .. } = s;
+        answered.retain(|a| {
+            let had = open.len();
+            open.retain(|r| r["id"] != *a);
+            open.len() == had
+        });
+        s.starting = !s.asked_turns.is_empty();
+        s.clone()
+    }
+
+    fn take(&mut self, l: Value) {
+        let params = &l["params"];
+        let ours = params["threadId"].as_str().is_none_or(|t| Some(t) == self.thread.as_deref());
+        match (l["method"].as_str(), l.get("id")) {
+            (Some(_), Some(i)) => {
+                // sent again: what stands now is what is shown, and answered
+                self.open.retain(|r| r["id"] != *i);
+                self.count += 1;
+                let mut r = l.clone();
+                r["n"] = json!(self.count);
+                self.open.push(r);
+            }
+            (None, Some(i)) => {
+                let kind = i.as_str().unwrap_or("");
+                if kind.starts_with("open-") {
+                    self.thread = l["result"]["thread"]["id"].as_str().map(String::from);
+                    self.opened = l["result"].clone();
+                } else if kind.starts_with("models-") {
+                    self.models = l["result"].clone();
+                } else if kind.starts_with("turn-") {
+                    self.asked_turns.retain(|t| t != i);
+                    if let Some(e) = l.get("error") {
+                        self.failed = Some(clean(e["message"].as_str().unwrap_or("the turn did not start"), 400));
+                    } else if let Some(t) = l["result"]["turn"]["id"].as_str().filter(|t| !self.done.iter().any(|d| d == t)) {
+                        self.turn = Some(t.into());
+                    }
+                }
+            }
+            (Some("turn/started"), None) if ours => {
+                self.turn = params["turn"]["id"].as_str().map(String::from);
+                self.failed = None;
+                self.said.clear();
+            }
+            (Some("turn/completed"), None) if ours => {
+                let turn = params["turn"]["id"].as_str().unwrap_or("").to_string();
+                self.open.retain(|r| r["params"]["turnId"] != turn.as_str());
+                if self.turn.as_deref() == Some(&turn) {
+                    self.turn = None;
+                }
+                self.done.push(turn);
+                self.changes.clear();
+                self.failed = failure(&params["turn"]);
+            }
+            (Some("thread/settings/updated"), None) if ours => self.moved = Some(params["threadSettings"].clone()),
+            (Some("item/fileChange/patchUpdated"), None) => {
+                self.changes.insert(params["itemId"].as_str().unwrap_or("").into(), params["changes"].clone());
+            }
+            (Some("serverRequest/resolved"), None) => self.open.retain(|r| r["id"] != params["requestId"]),
+            (Some(method @ ("item/started" | "item/completed")), None) => {
+                let item = &params["item"];
+                if item["type"] == "fileChange" {
+                    self.changes.insert(item["id"].as_str().unwrap_or("").into(), item["changes"].clone());
+                }
+                if ours && item["type"] == "agentMessage" && method == "item/completed" && self.said.len() < WORDS {
+                    if !self.said.is_empty() { self.said.push_str("\n\n"); }
+                    self.said.push_str(&clean(item["text"].as_str().unwrap_or(""), WORDS));
+                }
+            }
+            _ => {}
+        }
     }
 }
 

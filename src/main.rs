@@ -8114,7 +8114,19 @@ fn main() {
     // codex's app server, its socket turned into the lines a stream folder holds (mallee_driver::wire::codex)
     if let [_, cmd, run] = &std::env::args().collect::<Vec<_>>()[..] && cmd == "wire-codex" {
         let stdin = std::io::BufReader::new(std::io::stdin());
-        if let Err(e) = mallee_driver::wire::codex::bridge(Path::new(run), stdin, std::io::stdout()) { eprintln!("{e}"); std::process::exit(1) }
+        // the plan's limits it says on the way are kept for `mallee usage`
+        struct Limits(std::io::Stdout, PathBuf);
+        impl std::io::Write for Limits {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.write(buf) }
+            fn flush(&mut self) -> std::io::Result<()> { self.0.flush() }
+            // (the bridge writes one message whole)
+            fn write_all(&mut self, line: &[u8]) -> std::io::Result<()> {
+                if line.windows(10).any(|w| w == b"rateLimits") { let _ = mallee_threads::usage::keep_told(&self.1, line); }
+                self.0.write_all(line)
+            }
+        }
+        let home = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex"));
+        if let Err(e) = mallee_driver::wire::codex::bridge(Path::new(run), stdin, Limits(std::io::stdout(), home)) { eprintln!("{e}"); std::process::exit(1) }
         return;
     }
     if let Ok(mallee) = std::env::current_exe() { mallee_driver::wire::codex::bridge_with(mallee) }

@@ -307,3 +307,21 @@ fn the_mode_now_is_what_its_own_terminal_made_it_or_nothing() {
     until(|| Codex.mode(&s.dir).is_err().then_some(()));
     assert!(Codex.terminal(&s.dir, "codex", "th-1").is_err());
 }
+
+#[test]
+fn a_long_stream_is_read_once() {
+    let (_run, s) = run("long", "", &[]);
+    Codex.start(&s).unwrap();
+    let delta = json!({"method": "item/agentMessage/delta", "params": {"threadId": "th-1", "delta": "x".repeat(400)}});
+    let mut out = std::fs::OpenOptions::new().append(true).open(s.dir.join("out.jsonl")).unwrap();
+    use std::io::Write;
+    out.write_all(format!("{delta}\n").repeat(20_000).as_bytes()).unwrap();
+    Codex.state(&s.dir);
+    let began = Instant::now();
+    for _ in 0..20 {
+        assert_eq!(Codex.state(&s.dir), Some(State::Resting));
+        assert_eq!(Codex.settings(&s.dir).len(), 3);
+    }
+    // 9 MB read anew each of these 40 times takes seconds
+    assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
+}
