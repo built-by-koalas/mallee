@@ -54,7 +54,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const take = (files: File[]): void => {
     if (files.length === 0 || !up || starting) return;
     if (FIRST && adds === true) void desk.add(NEW, files);
-    else desk.refuse(NEW, adds === true ? "Nothing was added. Send the picture with your next message." : (adds ?? "Files can't be added to a new thread yet."));
+    else desk.refuse(NEW, adds === true ? "Nothing was added. Send the file with your next message." : (adds ?? "Files can't be added to a new thread yet."));
   };
   useDrop(take);
   const start = (): void => {
@@ -95,7 +95,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
             <Added files={box.files} onRemove={(id) => void desk.unadd(NEW, id)} />
             <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
             <div class="under">
-              {adds === true && (FIRST ? <Attach off={!up || starting} onAdd={take} /> : <span class="count">Send the picture with your next message</span>)}
+              {adds === true && (FIRST ? <Attach off={!up || starting} onAdd={take} /> : <span class="count">Send a picture or file with your next message</span>)}
               {box.adding && <span class="count" role="status">Adding…</span>}
               <span class="hint">{!up ? "Not connected. Your words are kept." : box.text.trim() !== "" && !starting && "Enter starts, Shift+Enter makes a new line"}</span>
               <button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button>

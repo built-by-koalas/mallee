@@ -1461,14 +1461,16 @@ export class Desk {
     }
     this.start = undefined;
     this.begin = { at: "idle" };
-    this.began(told.result.thread, params.text, start.key);
+    // (asked for again, it named none: they are with its words)
+    this.began(told.result.thread, params.text, start.key, held.length > 0 ? held : this.kept(NEW).sent.find((s) => s.key === start.key)?.files);
     await this.unflies(NEW, held);
     return told.result.thread;
   }
 
   /** A thread began with these words: mallee keeps them as sent, until its first turn is there. */
-  private began(thread: ThreadId, text: string, key: string): void {
-    const sent: Sent = { key, text, at: "sent", through: 0 };
+  private began(thread: ThreadId, text: string, key: string, files: readonly Added[] = []): void {
+    // (with no words its files alone say which turn is theirs)
+    const sent: Sent = { key, text, at: "sent", through: 0, ...(files.length > 0 && { files: [...files] }) };
     this.mine.add(thread);
     this.set(thread, { sent: [sent] });
     const box = this.kept(NEW);

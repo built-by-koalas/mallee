@@ -1421,7 +1421,38 @@ pub fn title(text: &str) -> String {
             }
         }
     }
+    // what was added in the browser names no thread: the words before it, or with none the first one's name
+    let mut at = 0;
+    for line in rest.split_inclusive('\n') {
+        if let Some(name) = added(line) {
+            rest = if rest[..at].trim().is_empty() { name } else { &rest[..at] };
+            break;
+        }
+        at += line.len();
+    }
     one_line(rest.trim_start_matches("/goal "))
+}
+
+/// The name in a line that `mallee web` wrote for a file added to a message (`src/web/added.rs`): `name (id): path`, a
+/// picture's path taken out again as it was typed.
+fn added(line: &str) -> Option<&str> {
+    let mut line = line.trim();
+    while let Some((_, rest)) = line.strip_prefix("[Image #").and_then(|l| l.split_once(']')) { line = rest.trim_start(); }
+    line.match_indices("):").find_map(|(at, _)| {
+        let (name, id) = line[..at].rsplit_once(" (")?;
+        let path = line[at + 2..].trim();
+        (id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()) && (path.is_empty() || path.contains(&format!("web-files/{id}")))).then_some(name)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn an_added_file_names_no_thread_by_its_path() {
+    let file = "beds.csv (e4ad7c153307): /tmp/x/web-files/e4ad7c153307.csv";
+    assert_eq!(title(file), "beds.csv");
+    assert_eq!(title(&format!("Count these\n\n{file}\nb.txt (0123456789ab): /tmp/x/web-files/0123456789ab.txt")), "Count these");
+    assert_eq!(title("[Image #1] mug.png (3f0c9a41b27e):"), "mug.png");
+    assert_eq!(title("Look at beds (e4ad7c153307): all of it"), "Look at beds (e4ad7c153307): all of it");
 }
 
 fn named(title: &str, request: String) -> String {
