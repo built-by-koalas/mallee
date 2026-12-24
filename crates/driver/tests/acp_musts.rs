@@ -351,6 +351,7 @@ fn a_command_is_carried_beside_the_words_whole_and_only_a_command() {
     };
     let r = asked("ask");
     assert_eq!(r.command.as_deref(), Some("ls"));
+    assert_eq!(r.call.as_deref(), Some("t1"));
     assert!(r.asks.text.contains("ls"));
     // too long to be said whole in the question, and still carried whole
     assert!(asked("long").command.is_some_and(|c| c.ends_with("; rm -rf ~")));

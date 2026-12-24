@@ -672,6 +672,7 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
     // beside the command, only to be drawn: the text below says them as before
     out.folder = p["cwd"].as_str().map(super::one_line);
     out.reason = p["reason"].as_str().map(super::one_line);
+    out.call = p["itemId"].as_str().map(|id| clean(id, usize::MAX));
     let (mut text, mut whole, mut session) = match method {
         COMMAND => {
             let raw = p["command"].as_str().unwrap_or("");

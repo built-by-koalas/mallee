@@ -61,6 +61,7 @@ impl Wire for Claude {
             command: None,
             folder: None,
             reason: None,
+            call: None,
             whole: None,
             id: p.id,
             asks,
