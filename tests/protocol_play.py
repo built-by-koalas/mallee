@@ -128,6 +128,8 @@ def play(agent: str, browser) -> list[str]:
         t.click("till")
         time.sleep(3)
         picture("terminal-asks", screen())
+        # a command is drawn as one: its heading, and it as a block (codex's stand-in asks with fields of its own)
+        assert "Run this command?" in t.tmux("capture-pane", "-pt", "look"), "the command is not drawn as one"
         # nothing is chosen at first, so Enter at once sends nothing
         assert "❯ 1" not in (shown := t.tmux("capture-pane", "-pt", "look")) and "Send to " not in shown, shown
         t.keys("Enter")

@@ -230,6 +230,41 @@ impl Heard {
     }
 }
 
+/// The command a permission asks about, and what its text says beside it: for drawing alone (the text is what is judged
+/// and answered). By the request's own `command`, where the text has all of it.
+pub fn command_of(dir: &std::path::Path, text: &str) -> Option<(String, String)> {
+    // asked for at each frame: the stream is read once for each question
+    static LAST: std::sync::Mutex<Option<(PathBuf, String, Option<(String, String)>)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((of, said, found)) = &*last && of == dir && said == text { return found.clone(); }
+    let asked = text.strip_prefix("Allow it? Ran ")?;
+    // every `command` the stream names, as the text would say it; the longest the text has whole
+    fn commands(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(o) => o.iter().for_each(|(k, v)| match v.as_str().filter(|_| k == "command") {
+                Some(c) => out.extend([mallee_driver::asks::visible(c), wire::clean(c, c.len().max(1) * 8), c.to_string()]),
+                None => commands(v, out),
+            }),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| commands(v, out)),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    for line in std::fs::read_to_string(dir.join("out.jsonl")).unwrap_or_default().lines().filter(|l| l.contains("\"command\"")) {
+        if let Ok(v) = serde_json::from_str(line) { commands(&v, &mut all); }
+    }
+    let found = all.into_iter().filter(|c| !c.is_empty() && asked.strip_prefix(c.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')))
+        .max_by_key(String::len).map(|c| { let rest = asked[c.len()..].trim_start_matches('\n').to_string(); (c, rest) });
+    *last = Some((dir.to_path_buf(), text.to_string(), found.clone()));
+    found
+}
+
+/// The same for a thread's pane, as the card draws it.
+pub fn drawn_command(pane: &str, text: &str) -> Option<(String, String)> {
+    if !is(pane) { return None; }
+    command_of(&dir(pane), text)
+}
+
 /// What the Inbox and the dashboard show of one, as read off a screen for the others: its last line, what it does and
 /// what it asks, from its stream.
 pub fn detail(pane: &str) -> Detail {
@@ -314,6 +349,22 @@ mod tests {
         // what was read is not read again: blanked, it is still known
         std::fs::write(dir.join("out.jsonl"), " ".repeat(line.len())).unwrap();
         assert_eq!(detail(&id).said, "Looking.");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_command_is_drawn_from_the_requests_own_field() {
+        let (_, dir) = fresh().unwrap();
+        let asked = |command: &str| serde_json::json!({"params": {"toolCall": {"rawInput": {"command": command}}}}).to_string() + "\n";
+        std::fs::write(dir.join("out.jsonl"), asked("echo") + &asked("echo a\necho b") + &asked("make\u{1b}[2J")).unwrap();
+        let of = |text: &str| command_of(&dir, text);
+        let some = |c: &str, rest: &str| Some((c.to_string(), rest.to_string()));
+        assert_eq!(of("Allow it? Ran echo a\necho b\nin: /w"), some("echo a\necho b", "in: /w"));
+        assert_eq!(of("Allow it? Ran echo"), some("echo", ""));
+        // as it was made to be seen
+        assert_eq!(of(&format!("Allow it? Ran {}", mallee_driver::asks::visible("make\u{1b}[2J"))), some(&mallee_driver::asks::visible("make\u{1b}[2J"), ""));
+        // not all of it in the text, or no command at all: drawn as it is
+        assert_eq!([of("Allow it? Ran echoing on"), of("Allow it? Edited a.rs")], [None, None]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

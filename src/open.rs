@@ -145,6 +145,10 @@ impl Opened {
             let whole = now.as_ref().is_some_and(|q| q.whole.is_none() && (q.once.is_some() || !q.permission));
             asks["whole"] = json!(whole && asks["request"].is_string());
             if let Some(all) = now.as_ref().and_then(|q| q.whole.as_deref()) { asks["full"] = json!(mallee_driver::wire::clean(all, 200_000)); }
+            // a command is drawn as claude's are, where all of it is shown: what is judged and answered stays as it is
+            if whole && !question && let Some((command, rest)) = crate::wired::command_of(Path::new(&p.stream), &a.text) {
+                (asks["command"], asks["text"]) = (json!(command), json!(rest));
+            }
             if let Some(q) = now.filter(|_| !question) {
                 if let Some(n) = q.once { asks["once"] = json!(n + 1); }
                 if let Some(n) = q.deny { asks["deny"] = json!(n + 1); }
