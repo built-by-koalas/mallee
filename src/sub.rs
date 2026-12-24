@@ -14,8 +14,9 @@ use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
+const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--fast|--no-fast] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
     Reuse an idle conversation or start one named from the branch or task.
+    --fast and --no-fast start a fresh Codex terminal with its own speed setting.
     With --mode, reuse only a helper whose screen confirms that mode.
     --new and --name start fresh. Compare starts each agent on the same task,
     e.g. claude,codex --name save gives save-claude and save-codex.
@@ -1746,6 +1747,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if names.len() > 1 && rest.iter().any(|a| ["--model", "-m", "--worktree", "-w"].contains(&a.as_str())) {
             return Err("mallee sub start: with several agents, name each one's model as agent:model; --worktree takes one (one branch each would be several worktrees: start them one by one)".into());
         }
+        if names.len() > 1 && rest.iter().any(|a| matches!(a.as_str(), "--fast" | "--no-fast"))
+            && names.iter().any(|n| n.split(':').next() != Some("codex")) {
+            return Err("mallee sub start: --fast and --no-fast require Codex for every helper".into());
+        }
         // Check every member's model and rule side by side before starting any pane in a comparison.
         if names.len() > 1 {
             let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
@@ -1841,6 +1846,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err(format!("mallee sub: no agent {agent} (one of {})", mux::AGENTS.join(", ")));
     }
     let (mut model, mut effort, mut words, mut new, mut branch, mut machine, mut from) = (String::new(), String::new(), Vec::new(), false, String::new(), String::new(), String::new());
+    let mut fast = None;
     let mut mode = String::new();
     let mut headless = false;
     let (mut explicit, mut press) = (None, String::new());
@@ -1850,6 +1856,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             "--model" | "-m" => model = it.next().cloned().unwrap_or_default(),
             "--effort" | "-e" => effort = it.next().cloned().unwrap_or_default(),
             "--mode" => mode = it.next().cloned().unwrap_or_default(),
+            "--fast" | "--no-fast" => {
+                if agent != "codex" { return Err(format!("mallee sub start: {agent} does not support --fast or --no-fast")); }
+                if fast.is_some() { return Err("mallee sub start: choose --fast or --no-fast once".into()); }
+                fast = Some(a == "--fast");
+                new = true;
+            }
             "--new" => new = true,
             "--name" => {
                 if explicit.is_some() { return Err("mallee sub start: give one --name".into()); }
@@ -1903,6 +1915,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let wired = !headless && machine.is_empty() && (mode != "plan" || agent == "claude") && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent)
         // (every protocol but claude's stream is behind wire::off until its real try: its screen till then)
         && (agent == "claude" || !acp_try().is_empty());
+    if wired && fast.is_some() { return Err("mallee sub start: Codex speed selection requires a terminal".into()); }
     let headless = headless || wired;
     crate::trace("sub args");
     model = held_model(root, &lead_of(&me()), agent, &model)?;
@@ -2012,6 +2025,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         crate::agents::opencode_ask_allowed(std::path::Path::new(&cwd), &[]).map_err(|e| format!("mallee sub: {e}"))?;
     }
     let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
+    // Interactive Codex takes this override at launch. Its /fast command saves a user default.
+    if let Some(fast) = fast {
+        argv.extend(["-c".into(), if fast { "service_tier=priority" } else { "service_tier=default" }.into()]);
+    }
     // On another machine its hooks don't reach this one: its session is noted there.
     let own = if matches!(agent.as_str(), "claude" | "codex" | "pi") && !machine.is_empty() && !headless { session_id()? } else { String::new() };
     if !own.is_empty() && agent == "claude" { argv.extend(["--session-id".into(), own.clone()]); }

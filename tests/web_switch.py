@@ -741,6 +741,19 @@ def marked_in_browser(browser: Browser, m: Mallee) -> None:
         assert all(switches(m, p) == ["/model sonnet"] for p in pair)
 
 
+def codex_speed(browser: Browser, m: Mallee) -> None:
+    switching(m, "codex")
+    start = [tui_terminal.BIN, "sub", "start"]
+    for args in (["claude", "--fast"], ["codex,claude", "--no-fast"], ["codex", "--fast", "--no-fast"]):
+        result = subprocess.run([*start, *args, "Check till"], cwd=m.repo, env=m.env, capture_output=True, text=True)
+        assert result.returncode and "--fast" in result.stderr, result
+    for name, flags, tier in [("quick", ["--fast"], "priority"), ("steady", ["--no-fast"], "default"), ("usual", [], "")]:
+        subprocess.check_output([*start, "codex", "--name", name, *flags, "Check till"], cwd=m.repo, env=m.env)
+        args = launched(m)[-1][2]
+        assert re.findall(r"-c service_tier=(\w+)", args) == ([tier] if tier else []), args
+    assert len(launched(m)) == 3
+
+
 def bulk_cli(browser: Browser, m: Mallee) -> None:
     lead = claude(m, "Check the shop")
     other = m.agent("Count pears", model="opus", parent=lead, name="pears")
@@ -754,7 +767,7 @@ def bulk_cli(browser: Browser, m: Mallee) -> None:
     assert not switches(m, other) and not switches(m, lead)
 
 
-SCENES = (bulk_cli, marked_in_terminal, marked_in_browser, opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
+SCENES = (codex_speed, bulk_cli, marked_in_terminal, marked_in_browser, opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
           not_over_words_in_its_own_box, waits_on_over_words_in_its_own_box, after_a_stop_it_goes_and_no_message_does, never_is_never, started_again_it_asks_as_before,
           the_old_one_stays_where_the_new_one_fails, handed_over_with_the_message, a_hand_over_that_fails_gives_the_words_back,
           another_agent_not_while_it_works, to_one_that_never_asks_takes_a_second_yes, new_thread_gets_models_late, a_new_conversation_keeps_the_old_one,

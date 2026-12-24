@@ -189,6 +189,8 @@ For two models of the same agent, omit `--name` or start them separately. On Her
 
 Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused thread keeps its name. Stopping or renaming releases the old name.
 
+For a fresh Codex terminal use `mallee sub start codex --fast "Check the diff"` or `--no-fast` for standard speed. These flags override the service tier for that launch only. Without either flag the usual settings and idle helper reuse apply. The agent and account must support the requested tier.
+
 **Usage.** Each live helper shows its full thread’s input (including cache reads and writes) plus output tokens. Speed comes from the latest Codex thread setting or Claude reply. Missing measurements show as `unknown` in the terminal and `null` in JSON.
 
 The weekly total starts Monday at midnight in local time. It counts distinct local helper threads in the list’s scope, including saved closed helpers. A resumed thread counts once. Remote helpers and threads without usage are excluded from the sum and reported as unknown. A stopped helper with no saved record is outside this total.
