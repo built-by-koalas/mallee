@@ -3429,8 +3429,15 @@ while True:
                 id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
             };
             let mut refused = 0;
-            // (as if the three seconds were over in which what was typed last counts as a turn)
-            let later = || untag(&pane, "acted");
+            // (as if the three seconds were over in which what was typed last counts as a turn: by then its box has emptied too,
+            // which on a loaded machine comes some time after the Enter)
+            let later = || {
+                for _ in 0..250 {
+                    if capture(&pane).lines().any(|l| l.trim_end() == "❯") { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                untag(&pane, "acted");
+            };
             for n in 0..5 {
                 later();
                 let job = switching::choose(&pane, chosen(format!("s{n}"), &format!("claude-shop-{n}"), "high", ("opus", "high"))).unwrap().expect("it rests");
