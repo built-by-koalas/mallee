@@ -19,7 +19,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
 BIN, OUT = str(Path(sys.argv[1]).resolve()), Path(sys.argv[2]).resolve()
 # (codex:<kind> plays a request of that kind, which can only be refused)
-AGENTS = sys.argv[3:] or ["grok", "opencode", "agy", "codex", "codex:writeStdin", "codex:later",
+AGENTS = sys.argv[3:] or ["grok", "opencode", "agy", "codex", "codex:writeStdin", "codex:later", "codex:unanswered",
                         "grok:resume", "opencode:resume", "agy:resume", "codex:resume"]
 sys.argv = [sys.argv[0], BIN]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -173,10 +173,31 @@ def resumed(t, mallee, own, home: Path, in_browser, in_env: dict) -> None:
     assert len(modes) == 1, f"another mode: {modes}"
 
 
+def unanswered(t, mallee, said: list[str], home: Path, serve, look) -> None:
+    """Codex takes a lead's second message and says nothing: it is there once, the lead is told to look, and nothing sends it
+    again, a mallee started anew included."""
+    def sends() -> list[str]:
+        return [line for sent in (home / ".cache/mallee/streams").glob("w-*/in.jsonl") for line in sent.read_text().splitlines()
+                if '"unanswered"' in line and '"turn/' in line]
+    mallee("sub", "ask", "till", "unanswered", may_fail=True)
+    assert " -> 0\n" not in said[-1] and "may already be" in said[-1] and "look before you send it again" in said[-1], said[-1]
+    assert len(sends()) == 1, sends()
+    serve()
+    time.sleep(10)
+    mallee("web", "stop")
+    t.tmux("kill-session", "-t", "look")
+    serve()
+    again = look()
+    again.click("till")
+    time.sleep(20)
+    assert len(sends()) == 1, f"sent again: {sends()}"
+    assert "steered: unanswered" in again.tmux("capture-pane", "-pt", "look"), again.tmux("capture-pane", "-pt", "look")
+
+
 def play(agent: str, browser) -> list[str]:
     agent, _, kind = agent.partition(":")
     name = f"{agent}-{kind}" if kind else agent
-    task = "hello shop" if kind == "resume" else f"kind-{kind}" if kind else TASK[agent]
+    task = "slow" if kind == "unanswered" else "hello shop" if kind == "resume" else f"kind-{kind}" if kind else TASK[agent]
     said: list[str] = []
     root = Path(tempfile.mkdtemp(prefix="pp-", dir="/tmp"))
     home, repo = root / "home", root / "shop"
@@ -226,6 +247,21 @@ def play(agent: str, browser) -> list[str]:
         t.click("till")
         time.sleep(3)
         picture("terminal-asks", screen())
+        if kind == "unanswered":
+            def serve() -> None:
+                nonlocal web
+                if web:
+                    web.kill(); web.wait()
+                web = subprocess.Popen([BIN, "web", "--serve"], cwd=repo, env=env, stdout=subprocess.PIPE, text=True, start_new_session=True)
+                assert web.stdout and web.stdout.readline() == "ready\n", "mallee web did not start"
+
+            def look():
+                again = tui_terminal.Terminal(home, "look", cwd=repo, binary="env", args=("MALLEE_ACP_TRY=1", f"ACP_STAND_HOME={home / 'stand'}", BIN))
+                again.expect(tui_terminal.READY)
+                return again
+
+            unanswered(t, mallee, said, home, serve, look)
+            return said
         if kind == "resume":
             def in_browser() -> str:
                 nonlocal web
