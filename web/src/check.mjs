@@ -559,6 +559,7 @@ const rules = {
       assert.equal(await card("sign.png").getByRole("img", { name: "New: art/sign.png" }).count(), 1);
       assert.equal(await card("sign.png").locator(".ch-pic").count(), 1);
       assert.match(await card("old-sign.png").locator("figcaption").innerText(), /^Deleted · /);
+      for (const [name, told] of [["sign.png", "new"], ["old-sign.png", "deleted"], ["shelf.png", "changed"]]) assert.equal(await card(name).locator(".ch-card-head .ch-told").innerText(), told);
       await card("window.jpg").getByText("Too big to show: at most 5 MB.").first().waitFor();
       assert.equal(await p.locator(".mc-row").count(), 0);
       assert.ok(await p.locator(".ch-pic canvas").evaluateAll((all) => all.every((e) => e.getBoundingClientRect().right <= e.closest(".ch-card").getBoundingClientRect().right)), `${width}: a picture runs past its card`);

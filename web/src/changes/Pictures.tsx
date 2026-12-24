@@ -52,9 +52,12 @@ function One({ of, words, path }: { of: Side; words: string; path: string }): JS
   );
 }
 
+/** A picture with one side only. */
+export type Alone = "new" | "deleted" | undefined;
+
 /** A changed picture, as it was beside as it is. Asked for once it comes near the view, and again when `mark` changes;
  *  what is shown stays until the new one is there. */
-export function Pictures({ thread, path, ask, mark }: { thread: ThreadId; path: string; ask: Link["ask"]; mark: string }): JSX.Element {
+export function Pictures({ thread, path, ask, mark, onAlone }: { thread: ThreadId; path: string; ask: Link["ask"]; mark: string; onAlone: (alone: Alone) => void }): JSX.Element {
   const box = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [sides, setSides] = useState<Sides>();
@@ -78,7 +81,9 @@ export function Pictures({ thread, path, ask, mark }: { thread: ThreadId; path: 
       if (before && "error" in before) return setSides(before);
       const after = await one(false);
       if (!on) return;
-      setSides(after && "error" in after ? after : { before, after });
+      if (after && "error" in after) return setSides(after);
+      setSides({ before, after });
+      onAlone(before && !after ? "deleted" : after && !before ? "new" : undefined);
     }).catch(() => {});
     return () => void (on = false);
   }, [near, thread, path, ask, mark, again]);
