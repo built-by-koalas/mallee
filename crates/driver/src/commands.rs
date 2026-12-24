@@ -649,13 +649,19 @@ pub(crate) fn parse_jsonc(text: &str, env: &[(String, String)]) -> Option<serde_
     (p.pos == p.src.len()).then_some(serde_json::Value::Object(obj))
 }
 
+fn clean_setting_name(name: &str) -> String {
+    let vis = crate::asks::visible(name);
+    let cut: String = vis.chars().take(40).collect();
+    if cut.len() < vis.len() { format!("{cut}…") } else { cut }
+}
+
 fn check_policies(val: &serde_json::Value, label: &str) -> Result<(), String> {
     if val.is_null() { return Ok(()); }
     let arr = val.as_array().ok_or_else(|| format!("opencode config {label} could not be verified"))?;
     for item in arr {
         let obj = item.as_object().ok_or_else(|| format!("opencode config {label} could not be verified"))?;
         if let Some(unknown) = obj.keys().find(|k| !matches!(k.as_str(), "action" | "resource" | "effect")) {
-            return Err(format!("opencode config {label} has a setting mallee doesn't know: {unknown}"));
+            return Err(format!("opencode config {label} has a setting mallee doesn't know: {}", clean_setting_name(unknown)));
         }
         let action = obj.get("action").and_then(serde_json::Value::as_str)
             .ok_or_else(|| format!("opencode config {label} could not be verified"))?;
@@ -671,7 +677,7 @@ fn check_policies(val: &serde_json::Value, label: &str) -> Result<(), String> {
 fn check_config_doc(doc: &serde_json::Value, label: &str) -> Result<(), String> {
     let root = doc.as_object().ok_or_else(|| format!("opencode config {label} could not be verified"))?;
     if let Some(unknown) = root.keys().find(|k| !KNOWN_TOP_KEYS.contains(&k.as_str())) {
-        return Err(format!("opencode config {label} has a setting mallee doesn't know: {unknown}"));
+        return Err(format!("opencode config {label} has a setting mallee doesn't know: {}", clean_setting_name(unknown)));
     }
     if let Some(p) = root.get("policies") {
         check_policies(p, label)?;
@@ -679,7 +685,7 @@ fn check_config_doc(doc: &serde_json::Value, label: &str) -> Result<(), String> 
     if let Some(exp) = root.get("experimental") && !exp.is_null() {
         let obj = exp.as_object().ok_or_else(|| format!("opencode config {label} could not be verified"))?;
         if let Some(unknown) = obj.keys().find(|k| !KNOWN_EXPERIMENTAL_KEYS.contains(&k.as_str())) {
-            return Err(format!("opencode config {label} has a setting mallee doesn't know: experimental.{unknown}"));
+            return Err(format!("opencode config {label} has a setting mallee doesn't know: experimental.{}", clean_setting_name(unknown)));
         }
         if let Some(p) = obj.get("policies") {
             check_policies(p, label)?;
@@ -904,7 +910,7 @@ mod tests {
         .unwrap();
         assert!(opencode_ask_allowed(&sub, &env).is_ok());
 
-        // Unknown setting names say the setting is unknown (not that it lets tools run without asking).
+        // Unknown setting names say the setting is unknown (bounded and cleaned, not that it lets tools run without asking).
         for (form, key) in [
             (r#"{"unknown_top":true}"#, "unknown_top"),
             (r#"{"experimental":{"unknown_exp":true}}"#, "experimental.unknown_exp"),
@@ -914,6 +920,11 @@ mod tests {
             let err = opencode_ask_allowed(&sub, &env).unwrap_err();
             assert!(err.contains("has a setting mallee doesn't know:") && err.contains(key) && !err.contains("without asking"), "{err}");
         }
+        let long_key = format!("bad\u{202e}{}", "k".repeat(120));
+        fs::write(&varf, format!("{{\"{long_key}\":true}}")).unwrap();
+        let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+        let shown = err.split("doesn't know: ").nth(1).unwrap();
+        assert!(shown.starts_with("bad\\u{202e}k") && shown.ends_with('…') && !shown.contains('\u{202e}') && shown.chars().count() == 41, "{err}");
 
         // Env value containing JSON quotes or newlines is refused.
         let mut env_quoted = clean_env(&home);

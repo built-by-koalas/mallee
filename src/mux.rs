@@ -1153,14 +1153,11 @@ pub(crate) fn send_typed(owner: &Pane, words: &str, who: Who) -> Result<bool, St
 fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
-<<<<<<< HEAD
     if wired::is(pane) {
         owner.current(&try_all_panes()?)?;
         return say_stream(owner, text, who);
     }
-=======
     check_opencode_mode(pane, agent)?;
->>>>>>> 095458d3 (driver: verify opencode configuration before ask or plan turns)
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by, who); }
     crate::switching::may_type(pane, by)?;
     crate::halt::may(pane, who)?;
