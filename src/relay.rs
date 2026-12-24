@@ -948,7 +948,7 @@ fn agent_here() -> Option<String> {
     }
 }
 
-const OWN_TERMINAL: &str = "Use a terminal of your own, outside any agent";
+const OWN_TERMINAL: &str = "Use a terminal of your own, outside any agent, or unset it if you set it yourself";
 
 /// SHARE.md: an agent neither posts as the person nor shares or unshares, and doesn't read a shared thread. A guard,
 /// not a wall: it runs as the same user and can leave its pane's environment. Other ways of changing who reads are

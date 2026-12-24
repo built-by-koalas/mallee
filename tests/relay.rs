@@ -842,7 +842,7 @@ fn kit_pipe_says(set: &str) -> String {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mallee"));
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().into_owned();
-        if name.starts_with("CODEX_") || ["CLAUDECODE", "OPENCODE", "MALLEE_AGENT", "TMUX_PANE"].contains(&name.as_str()) {
+        if name.starts_with("CODEX_") || ["CLAUDECODE", "OPENCODE", "MALLEE_AGENT", "MALLEE_REVIEW_AGENT", "TMUX_PANE"].contains(&name.as_str()) {
             command.env_remove(name);
         }
     }

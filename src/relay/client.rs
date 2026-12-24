@@ -1347,7 +1347,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             // (what gave it away is said, so that a person wrongly taken for one has a way out)
             if let Some(why) = super::agent_here() {
                 return Err(format!(
-                    "--kit-pipe is refused where an agent runs ({why}): a recovery kit is for a person. Start mallee from a terminal of your own, outside any agent"
+                    "--kit-pipe is refused where an agent runs ({why}): a recovery kit is for a person. Start mallee from a terminal of your own, outside any agent, or unset it if you set it yourself"
                 )
                 .into());
             }
