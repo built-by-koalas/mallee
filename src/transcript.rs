@@ -395,7 +395,7 @@ pub fn sub_news(text: &str) -> Vec<SubNews<'_>> {
         } else { return None };
         let (agent, how) = rest.split_once([' ', ':'])?;
         let how = how.trim_start_matches(':').trim();
-        if !crate::mux::AGENTS.contains(&agent) || !["replied:", "asks:", "ended:", "the person answered"].iter().any(|s| how.starts_with(s)) { return None; }
+        if !crate::mux::AGENTS.contains(&agent) || !["replied:", "asks:", "ended:", "the person answered", "the manager answered", "the question is no longer visible"].iter().any(|s| how.starts_with(s)) { return None; }
         Some(SubNews { id, name, agent, how, body: Vec::new() })
     }
     let mut blocks = Vec::new();
@@ -511,6 +511,9 @@ mod tests {
             SubStanding::Replied("Done.".into()),
         ]);
         assert_eq!(news.iter().map(|n| n.id).collect::<Vec<_>>(), ["s1", "s2", "s3"]);
+        let updates = sub_news("[mallee] x\n[s1] one agy: the manager answered its question\n[s2] two codex: the question is no longer visible");
+        assert_eq!(updates[0].standing(), SubStanding::Working);
+        assert_eq!(updates[1].standing(), SubStanding::Other("the question is no longer visible".into()));
         assert_eq!(sub_news("[mallee] x\ns12 codex replied:\nDone.")[0].id, "s12");
         assert!(sub_compare("Ran mallee sub start claude,codex --name save fix it"));
         assert!(!sub_compare("Ran mallee sub start claude a; mallee sub start codex b"));

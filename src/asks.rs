@@ -291,6 +291,18 @@ pub(crate) fn answers(pane: &str, a: &Asks, id: &str) -> String {
     mark
 }
 
+/// Unlike moved_on, this is written only after a successful send. A raw terminal key has no known author.
+pub(crate) fn confirmed(pane: &str, prompt: Option<&str>, who: crate::halt::Who) {
+    use crate::halt::Who;
+    let Some(id) = prompt.filter(|id| !id.is_empty()) else { return };
+    let author = match who {
+        Who::Itself => "manager",
+        Who::Person(_) if IN_TERMINAL.load(std::sync::atomic::Ordering::Relaxed) => "person",
+        _ => return,
+    };
+    crate::mux::tag(pane, "answered_by", &format!("{author} {id}"));
+}
+
 /// The answer that left `mine` was refused: what stood there `before` is so again, who was quicker, unless another came since.
 pub(crate) fn refused(pane: &str, mine: &str, before: &str) {
     if crate::mux::tagged(pane, "moved_on") != mine { return; }
@@ -657,7 +669,10 @@ pub(crate) fn reply_locked(input: std::fs::File, pane: &str, agent: &str, expect
     let said = reply_under(pane, agent, expected, reply, request, asked);
     let was = crate::mux::tagged(pane, "tried");
     // (before a stop that still looks for agents at work gets the lock, and breaks off what was just allowed)
-    if said.is_ok() { who.went(pane); }
+    if said.is_ok() {
+        if was != before { confirmed(pane, expected.prompt.as_deref(), who); }
+        who.went(pane);
+    }
     drop(input);
     // (one that pressed nothing has nothing to look for)
     if was != before { look_gone(pane, agent, &was); }
@@ -1058,7 +1073,12 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     gone();
     assert!(!held(&agent.pane, agent.agent, &agent.asks()));
     agent.put("then", "gone");
-    let _ = agent.answer(&agent.asks(), 1);
+    let second = agent.asks();
+    let input = crate::mux::queued_input(&agent.pane).unwrap();
+    reply_locked(input, &agent.pane, agent.agent, &second, &Reply::Choices(vec![1]), None, None, crate::halt::Who::Itself).unwrap();
+    let update = |a: &Asks| crate::sub::question_update(&agent.pane, &format!("123:asks:{}", a.prompt.as_ref().unwrap()));
+    assert_eq!(update(&second), Some("the manager answered its question"));
+    assert_eq!(update(&first), Some("the question is no longer visible"));
     assert!(taken(&agent.pane));
     agent.typed("11");
     agent.put("mode", "asked");
@@ -1068,12 +1088,18 @@ fn one_answer_until_the_agent_took_it(dir: &std::path::Path, asked: &str, marked
     let _ = agent.answer(&third, 1);
     IN_TERMINAL.store(false, std::sync::atomic::Ordering::Relaxed);
     said(&third, "terminal");
+    assert_eq!(update(&third), None, "a still visible question stays open");
     agent.typed("111");
     // with no hook the same words are held, until a reader has seen them gone a while
     crate::mux::tag(&agent.pane, "state", "busy");
     assert_eq!(agent.answer(&agent.asks(), 1), late);
     gone();
-    let _ = agent.answer(&agent.asks(), 1);
+    let fourth = agent.asks();
+    agent.put("then", "gone");
+    IN_TERMINAL.store(true, std::sync::atomic::Ordering::Relaxed);
+    agent.answer(&fourth, 1).unwrap();
+    IN_TERMINAL.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(update(&fourth), Some("the person answered its question"));
     agent.typed("1111");
     // a choice that isn't the one marked is told in the same words as one that is
     gone();

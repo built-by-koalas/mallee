@@ -4760,11 +4760,10 @@ impl Session {
         let parent = self.pane();
         if crate::acts::why_no_report(&parent).is_some() { return self.retry = Some(Instant::now() + SOON); }
         let mut news: Vec<(String, String, String)> = std::mem::take(&mut self.sub_news).into_iter().filter(|(p, k, _)| sub::reported(p) != *k && mux::tagged(p, "parent") == parent).collect();
-        // a question since answered in the sub's own chat (by you): said so, not asked again
         for (p, k, words) in &mut news {
-            if k.contains(":asks:") && asks::on_screen(&mux::tagged(p, "agent"), &mux::capture(p)).is_none_or(|a| a.options.is_empty()) {
+            if let Some(update) = sub::question_update(p, k) {
                 let who = words.lines().next().unwrap_or("").trim_end_matches(" asks:").to_string();
-                *words = format!("{who}: the person answered its question in its chat; it goes on");
+                *words = format!("{who}: {update}");
             }
         }
         if news.is_empty() {

@@ -2336,6 +2336,7 @@ pub(crate) fn answer_wired(pane: &str, shown: &Asks, reply: asks::Reply) -> Resu
     let request = shown.prompt.clone().ok_or(CHANGED)?;
     let shown = Asks { prompt: None, conv: String::new(), ..shown.clone() };
     answer_stream(&crate::wired::dir(pane), &request, &shown, reply)?;
+    asks::confirmed(pane, Some(&request), Who::of_command());
     mux::tag(pane, "sent", &now().to_string());
     Ok(())
 }
@@ -2434,6 +2435,7 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
             // said as it is, for who tells "nothing went" by it
             if e == CHANGED { e } else { format!("mallee sub answer {}: {e}", p.name) }
         })?;
+        asks::confirmed(&p.id, Some(request), who);
         who.went(&p.id);
         mux::tag(&p.id, "sent", &now().to_string());
         return Ok(format!("{} {} answered: {said}; mallee sub wait {}", p.name, p.agent, p.name));
@@ -3136,7 +3138,8 @@ impl Watch {
                 (self.state, self.said) = ("asks", a.text.clone());
                 let custom = asks::own_key(a, &p.agent).is_some();
                 self.question = Some(Question { asks: a.clone(), request: request.clone(), custom });
-                Some((format!("{sent}:asks:{text}"), format!("{name} {agent} asks:\n{}", said_asks(target, p, a, request.as_deref()))))
+                let id = request.as_deref().or(a.prompt.as_deref()).unwrap_or(&text);
+                Some((format!("{sent}:asks:{id}"), format!("{name} {agent} asks:\n{}", said_asks(target, p, a, request.as_deref()))))
             }
             Phase::Ended(why) => {
                 self.state = "ended";
@@ -3260,6 +3263,23 @@ pub fn watch(root: String, shown: impl Fn() -> String, on: impl Fn(String, Strin
 }
 
 
+/// A queued question can be answered, withdrawn or replaced while the lead works.
+pub(crate) fn question_update(pane: &str, key: &str) -> Option<&'static str> {
+    let (_, id) = key.split_once(":asks:")?;
+    let stream = tag(pane, "stream");
+    let current = if stream.is_empty() {
+        asking(pane, &tag(pane, "agent"), &mux::capture(pane)).map(|a| a.prompt.unwrap_or_else(|| asks::squeezed(&a.text)))
+    } else {
+        stream_question(&stream).and_then(|q| q.request)
+    };
+    if current.as_deref() == Some(id) { return None; }
+    Some(match tag(pane, "answered_by").split_once(' ') {
+        Some(("manager", at)) if !id.is_empty() && at == id => "the manager answered its question",
+        Some(("person", at)) if !id.is_empty() && at == id => "the person answered its question",
+        _ => "the question is no longer visible",
+    })
+}
+
 pub fn reported(pane: &str) -> String {
     tag(pane, "reported")
 }
@@ -3284,8 +3304,15 @@ mod tests {
         crate::wired::open(&id, &[("mallee_agent", "claude"), ("mallee_name", "till"), ("mallee_stream", &dir.to_string_lossy())]).unwrap();
         let p = crate::mux::Pane { id: id.clone(), agent: "claude".into(), name: "till".into(), ..Default::default() };
         let mut watch = super::Watch::default();
-        watch.step("/shop", &p, "till");
+        let (key, _) = watch.step("/shop", &p, "till").unwrap();
         assert_eq!(watch.state, "asks");
+        assert_eq!(super::question_update(&id, &key), None);
+        let mut stale = watch.question.unwrap().asks;
+        stale.prompt = Some("wrong-request".into());
+        assert!(super::answer_wired(&id, &stale, crate::asks::Reply::Choices(vec![1])).is_err());
+        assert!(crate::mux::tagged(&id, "answered_by").is_empty());
+        std::fs::write(dir.join("out.jsonl"), "").unwrap();
+        assert_eq!(super::question_update(&id, &key), Some("the question is no longer visible"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
