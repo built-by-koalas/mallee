@@ -2191,6 +2191,11 @@ mod tests {
                 draw(&working("WORDS"), "❯ WORDS");
                 sent.join().unwrap()
             });
+            // (the stand-in writes what it gets when it can: the Enter of that send, come late, is not the next one's words)
+            for _ in 0..500 {
+                if typed("gate").ends_with('\r') { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             let began = tagged(&there.id, "acted");
             // again at its limit, and a turn begins in its own window while the next words are typed: no Enter into that
             let file = crate::readers::homes("claude").remove(0).1.join("projects/-shop/gate.jsonl");
