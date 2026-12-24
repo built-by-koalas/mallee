@@ -5999,6 +5999,9 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     app.hits.borrow_mut().clear();
     app.rows.borrow_mut().clear();
     app.tabs.clear_body();
+    // a card the last frame didn't draw has left: back where it stood, it has only just come, and takes no click at once
+    let seen = std::mem::take(&mut *app.card_seen.borrow_mut());
+    app.card_rows.borrow_mut().retain(|line, _| seen.contains(line));
     if app.overlay == Overlay::Stack { return stack_page(app, frame); }
     if app.overlay == Overlay::NewWorktree { return new_wt_card(app, frame); }
     if app.page.is_none() && let Some(says) = opening(app) {

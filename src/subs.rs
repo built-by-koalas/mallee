@@ -658,6 +658,19 @@ mod tests {
             let hit = row(&app, "pick|");
             crate::plan_comments::click(&mut app, hit);
             assert_eq!(app.sub_answer.get("%docs"), Some(&(question("two").key(), 2)));
+            // the thread's own question takes the card's place and goes: back where it stood, with its mark, the card has
+            // only just come, and a click at once on Send sends nothing
+            draw(&mut app, "two");
+            app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            app.session.state.asks = Some(crate::plan_comments::runs("ls"));
+            app.session.dirty = true;
+            draw(&mut app, "two");
+            app.session.state.asks = None;
+            app.session.dirty = true;
+            draw(&mut app, "two");
+            let hit = row(&app, "send|");
+            crate::plan_comments::click(&mut app, hit);
+            assert!(app.session.note == crate::CARD_MOVED && app.sending_choice.is_empty(), "{} {:?}", app.session.note, app.sending_choice);
         });
     }
 

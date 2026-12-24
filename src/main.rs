@@ -879,6 +879,8 @@ struct App {
     pub sub_answer: std::collections::HashMap<String, (u64, u64)>,
     /// where each choice and Send of the subs' cards was last drawn, and when it last moved from there
     pub card_rows: std::cell::RefCell<std::collections::HashMap<String, (u16, Option<Instant>)>>,
+    /// the lines of cards the frame now drawn has on it: what it hasn't, comes anew
+    card_seen: std::cell::RefCell<std::collections::HashSet<String>>,
     /// the subs that ask, the one asked first at the front, with each's question (a canvas draws one card at a time)
     pub asked_order: std::cell::RefCell<Vec<(String, u64)>>,
     /// a sub's question last answered, kept where another had taken its place: its pane, which
@@ -1320,6 +1322,7 @@ impl App {
             unfold_tools: false,
             sub_answer: Default::default(),
             card_rows: Default::default(),
+            card_seen: Default::default(),
             asked_order: Default::default(),
             stop: None,
             halting: None,
@@ -5499,6 +5502,7 @@ impl App {
     /// A line of a sub's card is drawn at this row.
     pub fn card_drawn(&self, key: &str, y: u16) {
         let Some(at) = card_line(key) else { return };
+        self.card_seen.borrow_mut().insert(at.into());
         let mut rows = self.card_rows.borrow_mut();
         let row = rows.entry(at.into()).or_insert((y, Some(Instant::now())));
         if row.0 != y { *row = (y, Some(Instant::now())); }
