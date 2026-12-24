@@ -53,10 +53,10 @@ const GOES_ON = 6000;
 const UNNAMED = 5000;
 
 // The next card can replace this one under a still pointer, even after the old card is gone.
-let sentAt: { x: number; y: number } | undefined;
-function rememberSend(e: MouseEvent): void {
+let sentAt: { x: number; y: number; send: symbol } | undefined;
+function rememberSend(e: MouseEvent, send: symbol): void {
   if (e.detail === 0) return;
-  sentAt = { x: e.clientX, y: e.clientY };
+  sentAt = { x: e.clientX, y: e.clientY, send };
   document.addEventListener("pointermove", away, true);
   document.addEventListener("pointerdown", away, true);
 }
@@ -199,6 +199,8 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
   /** What stands in the open box isn't in yet: it, or what it changes, would be left out. */
   const [unsaid, setUnsaid] = useState(false);
   const says = goes.length > 0;
+  // Only a retry of this same Send may count without moving away first.
+  const thisSend = useMemo(() => Symbol(), [thread, d.asked, says]);
 
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
   const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined} ${says}`;
@@ -266,7 +268,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
     const what = params(thread, state, question, mine, up && answerable);
     if (!what) return;
     if (!counts(repeat)) return;
-    rememberSend(e);
+    rememberSend(e, thisSend);
     const key = crypto.randomUUID();
     const says = told(q, mine);
     change(thread, () => flies(mine, key));
@@ -282,7 +284,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
     const mine = draft(thread);
     if (!up || !state.target || version === undefined || !on || !mine || mine.id !== d.id || mine.flies || !counts(repeat, false)) return;
     if (line !== undefined && begun(on, line).trim() !== (on.made.find((m) => m.at === line)?.words ?? "")) return setUnsaid(true);
-    rememberSend(e);
+    rememberSend(e, thisSend);
     const key = crypto.randomUUID();
     change(thread, () => flies(mine, key));
     void ask("plan_comment", { thread, target: state.target, version, comments: goes }, key).then((was) => {
@@ -308,7 +310,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
         onClickCapture={(e) => {
           const control = (e.target as Element).closest(ANSWERS);
           if (!control) return;
-          const repeat = sentAt && e.detail > 0 && control.matches(".q-option");
+          const repeat = sentAt && e.detail > 0 && (sentAt.send !== thisSend || control.matches(".q-option"));
           if (!repeat && performance.now() - born.current >= OPENS) return;
           e.preventDefault();
           e.stopPropagation();
