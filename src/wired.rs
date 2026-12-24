@@ -210,6 +210,9 @@ pub(crate) struct Heard {
 }
 
 impl Heard {
+    /// The turn under way, by what it has heard: the stream isn't read again for it.
+    pub fn turn(&self) -> usize { self.turn }
+
     /// Takes in what came since; whether anything did.
     pub fn hear(&mut self, pane: &str) -> bool {
         let dir = dir(pane);
@@ -331,9 +334,14 @@ pub(crate) fn turn_of(dir: &std::path::Path) -> usize {
 /// The request's folder and reason are its own fields; where its text ends in the lines made of them, they are not
 /// said twice. Only that very line is left out: nothing is read back from a text.
 pub fn unsaid(text: &str, folder: Option<&str>, reason: Option<&str>) -> String {
+    // (where the command is apart, the first of these lines can be all that is left)
+    let without = |text: String, line: String| match text.strip_suffix(&line) {
+        Some(before) if before.is_empty() || before.ends_with('\n') => before.trim_end_matches('\n').to_string(),
+        _ => text,
+    };
     // (the field spells a line's end; in the text the further lines are set in)
-    let text = reason.and_then(|why| text.strip_suffix(&format!("\nwhy: {}", why.replace("\\n", "\n  ")))).unwrap_or(text);
-    folder.and_then(|at| text.strip_suffix(&format!("\nin: {at}"))).unwrap_or(text).to_string()
+    let text = reason.map_or_else(|| text.to_string(), |why| without(text.to_string(), format!("why: {}", why.replace("\\n", "\n  "))));
+    folder.map_or_else(|| text.clone(), |at| without(text.clone(), format!("in: {at}")))
 }
 
 /// The request's reason as a card draws it, on one line.
@@ -371,12 +379,14 @@ pub struct Apart {
     pub command: Option<(String, String)>,
     pub folder: Option<String>,
     pub reason: Option<String>,
+    /// the folder of the thread that asks, which is not the one a screen was opened on
+    pub own: String,
 }
 
 /// The same for the question shown, from the request that is pending under its own id.
 fn apart_of(dir: &std::path::Path, a: &crate::types::Asks) -> Apart {
     let q = wire::at(dir).pending(dir).filter(|q| Some(&q.id) == a.prompt.as_ref() && q.asks.text == a.text);
-    q.map_or_else(Apart::default, |q| Apart { command: split(&q), folder: q.folder, reason: q.reason })
+    q.map_or_else(Apart::default, |q| Apart { command: split(&q), folder: q.folder, reason: q.reason, ..Default::default() })
 }
 
 /// The same for a thread's pane, as the card draws it.
@@ -387,7 +397,7 @@ pub fn apart(pane: &str, a: &crate::types::Asks) -> Apart {
     if !is(pane) { return Apart::default(); }
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((prompt, text, found)) = last.get(pane) && *prompt == a.prompt && *text == a.text { return found.clone(); }
-    let found = apart_of(&dir(pane), a);
+    let found = Apart { own: labelled(pane, "mallee_cwd"), ..apart_of(&dir(pane), a) };
     last.insert(pane.to_string(), (a.prompt.clone(), a.text.clone(), found.clone()));
     found
 }
@@ -547,9 +557,25 @@ mod tests {
         assert_eq!(unsaid(text, Some("/w"), Some("to build")), "Allow it? Ran make");
         assert_eq!(unsaid("Run it\nwhy: one\n  two", None, Some("one\\ntwo")), "Run it");
         assert_eq!(one_line_reason("one\\ntwo"), "one ⏎ two");
+        // with the command apart, these lines are all that is left
+        assert_eq!(unsaid("in: /w\nwhy: to build", Some("/w"), Some("to build")), "");
+        assert_eq!(unsaid("Run it in: /w", Some("/w"), None), "Run it in: /w");
         // an agent's input can name keys so: with no such field of the request's, or another value, they stay
         let input = "Allow it? Ran rm -rf build\nin: /tmp/x\nwhy: tidy\nfolder: /x";
         assert_eq!([unsaid(input, None, None), unsaid(input, Some("/shop"), None)], [input, input]);
+    }
+
+    #[test]
+    fn each_threads_card_is_told_against_its_own_folder() {
+        let asks = crate::types::Asks { prompt: Some("1".into()), text: "Allow it?".into(), ..Default::default() };
+        let panes: Vec<_> = ["/shop", "/shop.till"].into_iter().map(|at| {
+            let (id, dir) = fresh().unwrap();
+            open(&id, &[("mallee_cwd", at)]).unwrap();
+            (id, dir, at)
+        }).collect();
+        // switching between them and back again
+        for i in [0, 1, 0] { assert_eq!(apart(&panes[i].0, &asks).own, panes[i].2); }
+        panes.iter().for_each(|p| std::fs::remove_dir_all(&p.1).unwrap());
     }
 
     #[test]

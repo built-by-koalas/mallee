@@ -182,7 +182,10 @@ def play(agent: str, browser) -> list[str]:
         # a command is drawn as one: its heading, and it as a block
         assert "Run this command?" in t.tmux("capture-pane", "-pt", "look"), "the command is not drawn as one"
         assert "Answer in Terminal" not in t.tmux("capture-pane", "-pt", "look"), "it leads nowhere here"
-        assert "in: /w" not in t.tmux("capture-pane", "-pt", "look"), "a field as it came"
+        # (the card's own lines: the side list's preview is the request's words as they are)
+        card = [l.split("\u2502")[0] for l in t.tmux("capture-pane", "-pt", "look").splitlines() if l.lstrip().startswith("\u258c")]
+        assert card, "no card to read"
+        assert not any("in: /w" in l for l in card), "a field as it came"
         # nothing is chosen at first, so Enter at once sends nothing
         assert "❯ 1" not in (shown := t.tmux("capture-pane", "-pt", "look")) and "Send to " not in shown, shown
         t.keys("Enter")
@@ -239,12 +242,18 @@ def play(agent: str, browser) -> list[str]:
         assert f"{agent} own terminal, a stand-in" in t.tmux("capture-pane", "-pt", "look"), "ctrl-\\ does not show it"
         t.keys("C-\\")
         time.sleep(1)
-        mallee("sub", "back", "till")
-        time.sleep(4)
-        picture("terminal-back", screen())
-        assert not own(), "its terminal is still there"
-        assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
-        assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
+        if agent == "agy":
+            # its protocol can't be held to ask, which its terminal does: it stays there, and says so
+            mallee("sub", "back", "till", may_fail=True)
+            assert "can't be held to ask" in said[-1], said[-1]
+            assert own(), "its terminal went with the refusal"
+        else:
+            mallee("sub", "back", "till")
+            time.sleep(4)
+            picture("terminal-back", screen())
+            assert not own(), "its terminal is still there"
+            assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
+            assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
         mallee("sub", "stop", "till", may_fail=True)
     finally:
         (OUT / f"{name}.txt").write_text("\n".join(said))
