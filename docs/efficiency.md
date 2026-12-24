@@ -53,3 +53,16 @@ Run `mallee context read src/main.rs` or `mallee context grep "fn run" src/main.
 An unchanged response includes the source paths, a renewed stamp and the age in seconds of the reference supplied. Reuse your original result only when `unchanged` is true. Without that original, omit `--since`. No results are stored by Mallee. Each request opens the current files under the checkout reader’s permission rules and checks their contents again. A hit saves repeated context and search formatting, not disk reads.
 
 Search is a case-sensitive literal match in 1–16 explicitly listed files, including eligible untracked files. One request accepts up to 4 MiB of UTF-8 text and 10,000 matching lines. Other searches and all build or test commands keep their usual execution path. Set `local_reads = false` under `[efficiency]` to always return the full result.
+
+## Project discoveries
+
+```sh
+mallee context discoveries add file --for codex,claude src/main.rs
+mallee context discoveries add tests --for codex src/main.rs tests/factory.rs
+mallee context discoveries list
+mallee context discoveries rm "$id"
+```
+
+A `file` record confirms the presence and fingerprint of a readable text source. `entry`, `tests` and `all_entries` are hypotheses about entry points, related tests or an exhaustive list of entry points. A matching fingerprint never proves an interpretation. Inspect the sources before relying on them. Use one to eight checkout-relative paths, each at most 4 MiB. Submit the same claim and recipient set again to renew it. The command prints its identifier.
+
+Records live in the common Git directory under `mallee/discoveries.json`. Each holds the kind, paths, permitted providers, observation time, revision and evidence fingerprint. The file stores no free-form notes, source text or chat. The list rechecks the current worktree. Source edits, lost access, a different revision or seven days of age require verification again. An exhaustive claim also depends on the visible file list, including eligible untracked paths. Remove a record to revoke it for future use.
