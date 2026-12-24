@@ -153,6 +153,8 @@ impl Opened {
             }
             if let Some(q) = now.filter(|_| !question) {
                 if let Some(n) = q.once { asks["once"] = json!(n + 1); }
+                // (a yes for good alone is still a yes the terminal lists)
+                if q.once.is_none() && q.always.is_none() { asks["only_no"] = json!(true); }
                 if let Some(n) = q.deny { asks["deny"] = json!(n + 1); }
             }
             return;

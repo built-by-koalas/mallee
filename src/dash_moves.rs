@@ -467,6 +467,21 @@ fn claudes_plan_takes_no_yes_from_its_row() {
     });
 }
 
+/// A request that offers only no (codex's input to a running command, a kind mallee doesn't know): /auto has no yes to give.
+#[test]
+fn auto_gives_no_yes_where_only_no_is_offered() {
+    alone("auto_gives_no_yes_where_only_no_is_offered", || {
+        let (mut app, tx) = dashboard();
+        let key = inbox_key("local", "/w/side", "%1");
+        let asks = Asks { prompt: Some("one".into()), text: "Not a new command: send input to the running make shop".into(), options: vec!["No".into()], numbered: true, ..Default::default() };
+        hear(&mut app, &tx, Msg::Details([(key.clone(), Detail { pane: "%1".into(), asks: Some(asks), ..Default::default() })].into()));
+        let row = app.dash_rows().into_iter().find(|r| r.key == key).unwrap();
+        app.auto.push(row.target);
+        app.auto_answer();
+        assert!(app.sending_choice.is_empty() && sent(&app).is_empty(), "{}", app.session.note);
+    });
+}
+
 /// /auto answers for its worktree's agent, but never one that works for a factory run.
 #[test]
 fn auto_leaves_an_agent_of_a_run_to_the_person() {

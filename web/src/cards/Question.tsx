@@ -369,7 +369,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
               : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</p>
               : edit && q.whole !== true && whole.choices.length > 1 ? <p class="q-why">Here you can allow this one edit, or say no. For another choice, open this thread in mallee in the terminal.</p>
               : edit && q.whole !== true ? <p class="q-why">To this edit you can only say no here. To allow it, open this thread in mallee in the terminal.</p>
-              : q.kind === "permission" && q.whole !== true && <p class="q-why">mallee can’t show all of this request here, so you can only say no. To allow it, open this thread in mallee in the terminal.</p>}
+              : q.kind === "permission" && q.whole !== true && <p class="q-why">{q.only_no ? "This request can only be refused." : "mallee can’t show all of this request here, so you can only say no. To allow it, open this thread in mallee in the terminal."}</p>}
             <div class="q-send">
               <button
                 type="button" ref={send} aria-disabled={!ready} aria-describedby="q-hint"

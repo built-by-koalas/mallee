@@ -2994,11 +2994,17 @@ impl Session {
         if !same { self.dirty = true; }
         match msg {
             Msg::Unwritten(e, turns) if e == epoch && (self.unwritten || self.live.is_empty()) => {
-                (self.live, self.unwritten, self.dirty) = (turns.into_iter().map(|t| (t.n, Box::new(t))).collect(), true, true);
+                // each one said as changed: `mallee web` is told only what is
+                let gone: Vec<u64> = self.live.keys().copied().filter(|n| !turns.iter().any(|t| t.n == *n)).collect();
+                for n in gone { changed(n, self.live.remove(&n).map(|b| *b)); }
+                for t in turns { changed(t.n, self.live.insert(t.n, Box::new(t)).map(|b| *b)); }
+                (self.unwritten, self.dirty) = (true, true);
             }
             Msg::Turns(e, turns) if e == epoch => {
                 // the transcript is read: it alone says what was said
-                if !turns.is_empty() && std::mem::take(&mut self.unwritten) { self.live.clear(); }
+                if !turns.is_empty() && std::mem::take(&mut self.unwritten) {
+                    for (n, t) in std::mem::take(&mut self.live) { changed(n, Some(*t)); }
+                }
                 if turns.iter().any(|t| t.kind == "asked") { self.plan_asked = false; }
                 if self.frozen.last().is_some_and(|f| turns.iter().any(|t| t.n <= f.last)) {
                     self.thaw();
@@ -5083,8 +5089,9 @@ mod tests {
         let turn = |n, kind: &str, text: &str| super::Turn { n, kind: kind.into(), text: text.into(), ..Default::default() };
         let e = s.target().epoch;
         let shown = |s: &super::Session| s.live.values().map(|t| t.text.clone()).collect::<Vec<_>>();
-        s.take(super::Msg::Unwritten(e, vec![turn(0, "asked", "count the apples")]));
-        assert_eq!(shown(&s), ["count the apples"]);
+        let mut told = Vec::new();
+        s.take_with_changes(super::Msg::Unwritten(e, vec![turn(0, "asked", "count the apples")]), |n, _| told.push(n));
+        assert_eq!((shown(&s), told), (vec!["count the apples".to_string()], vec![0]), "`mallee web` is told what changed, and nothing else");
         s.take(super::Msg::Unwritten(e, vec![turn(0, "asked", "count the apples"), turn(1, "said", "Three.")]));
         assert_eq!(shown(&s), ["count the apples", "Three."]);
         // its transcript has the say from then on

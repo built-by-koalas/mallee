@@ -3916,7 +3916,8 @@ impl App {
     /// card has two rows then: its own terminal (`pick` 0, the one in hand), and that no.
     pub(crate) fn there(&self) -> Option<Option<u64>> {
         let a = self.session.state.asks.as_ref()?;
-        (self.session.plan_question() == Some(None) || asks::unread(self.session.runs(), a)).then(|| asks::no(self.session.runs(), a).filter(|_| a.prompt.is_some()))
+        // (with no screen there is nothing a screen's rules can find cut off: its request says whether all of it is there)
+        (self.session.plan_question() == Some(None) || !mallee::wired::is(&self.session.pane()) && asks::unread(self.session.runs(), a)).then(|| asks::no(self.session.runs(), a).filter(|_| a.prompt.is_some()))
     }
 
     /// At each step of the loop, and before each key. A choice made before it stood still is made anew; words of yours stay.
