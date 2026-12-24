@@ -154,7 +154,7 @@ impl Wire for Codex {
     fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && r["n"].to_string() == request_id).ok_or(super::Unanswered::Gone)?;
+        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && request_id.parse::<u64>().is_ok_and(|n| r["n"] == n)).ok_or(super::Unanswered::Gone)?;
         let now = request(dir, r, &seen);
         if now.asks != *expected {
             return Err(super::Unanswered::Changed);
@@ -670,6 +670,9 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
         COMMAND => {
             let command = said(&p["command"]);
             let net = &p["networkApprovalContext"];
+            if !net.is_object() && !command.is_empty() {
+                out.command = Some(clean(&command, usize::MAX));
+            }
             let mut t = if net.is_object() {
                 format!("Allow network access to {}://{}?\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
             } else {

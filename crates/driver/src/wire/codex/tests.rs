@@ -414,3 +414,22 @@ fn half_answers_go_also_when_the_request_is_seen_closed_before_its_turn_ends() {
     assert!(Codex.pending(&s.dir).is_none() && Codex.state(&s.dir) == Some(State::Working));
     assert!(!s.dir.join(format!("answers-{}.json", first.id)).exists());
 }
+
+#[test]
+fn a_command_approval_carries_its_command_to_be_drawn_and_nothing_else_does() {
+    let command = |task: &str| {
+        let (_run, s) = run(task, task, &[]);
+        Codex.start(&s).unwrap();
+        let r = asked(&s.dir);
+        (r.command, r.asks.text)
+    };
+    let (run, text) = command("run");
+    let run = run.expect("the command approval's");
+    assert!(run.starts_with("make shop") && !run.contains('\u{1b}') && text.contains(&run), "as its text has it: {run}");
+    // too long to be allowed, and all of it all the same
+    let (big, text) = command("big");
+    assert!(big.is_some_and(|c| c.len() == 30005) && text.ends_with("it can only be refused."));
+    for other in ["net", "edit", "ask"] {
+        assert_eq!(command(other).0, None, "{other}");
+    }
+}
