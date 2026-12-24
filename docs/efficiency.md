@@ -229,3 +229,26 @@ suggested first source, stored as a zero-based index on the original record.
 It is withheld when evidence expires. Reverify stale claims before selecting
 them. Background receipts live in the Git common directory under
 `mallee/learning/usage.jsonl`. An unmatched start means usage is unknown.
+
+### Context evaluation
+
+Group comparable routine read-only tasks with `--low-risk docs`, for example
+`mallee sub start codex --mode ask --model MODEL --low-risk docs "Read guide.md"`.
+Use a real model name. Only immediate protocol or headless starts with relevant
+approved sources participate. Queued, independent, comparison and factory
+starts retain the normal layout. No extra provider request is made.
+
+The printed observation ID accepts a complete list of operator-assessed
+attempts in order, for example `mallee context outcome ID diagnostics accepted`.
+Use `accepted`, `failed`, `diagnostics`, `verification`, `rework`, `permission`
+or `interrupted`. Later reports may append attempts and cannot erase history.
+Records in the Git common directory's `mallee/evaluation/context.json` store
+the strategy version, cohort hash, baseline, actual layout, bytes and outcomes.
+The cohort includes the group, agent, model, effort and protocol selection.
+
+Set `experiments = true` under `[efficiency]` to allow a layout trial after
+five straight single-attempt acceptances in the same cohort. After a trial
+another five baseline acceptances are needed. Any outstanding report, retry
+or regression holds that cohort at baseline. Switching experiments off keeps
+baseline reporting available. No model, reasoning, tool or check is changed.
+These observations do not establish provider cache or quota savings.
