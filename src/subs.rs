@@ -473,7 +473,8 @@ mod tests {
                 app.session.state.asks = Some(crate::plan_comments::runs("cargo test"));
                 app
             }
-            let rows: [Row; 5] = [
+            let mut rows: Vec<(&str, App, fn(&App) -> Option<Instant>)> = Vec::new();
+            let drawn: [Row; 7] = [
                 ("question", asked, |app| app.question.up.get()),
                 ("its Send", || { let mut app = asked(); app.question.pick = Some(0); app }, |app| app.question.send.get().map(|s| s.1)),
                 ("a sub's card", || {
@@ -495,18 +496,25 @@ mod tests {
                     app.halting = Some(crate::stop_all::closing());
                     app
                 }, |app| app.halting.as_ref()?.asked.get()),
+                // (a question just gone, as each is noted when it goes)
+                ("a question gone", || { let mut app = asked(); app.gone = Some(Instant::now()); app }, |app| app.gone),
+                ("one answered elsewhere", || { let mut app = asked(); app.closed = Some(Instant::now()); app }, |app| app.closed),
             ];
+            rows.extend(drawn.into_iter().map(|(name, open, clock)| (name, open(), clock)));
+            for (name, kind, page) in crate::pages::asking() {
+                let mut app = crate::plan_comments::app().0;
+                app.page = Some((kind, page()));
+                rows.push((name, app, |app| app.page.as_ref()?.1.clock()));
+            }
             let mut early = Vec::new();
-            for (name, open, clock) in rows {
-                let mut app = open();
+            for (name, mut app, clock) in rows {
                 (app.cols, app.reading) = (140, 74);
                 let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
                 // a frame that takes a while to reach the screen
                 let mut slow = |app: &mut App| {
                     if !app.dash { app.layout_thread(); }
-                    let began = Instant::now();
                     t.draw(|f| { view::draw(app, f); std::thread::sleep(Duration::from_millis(200)); }).unwrap();
-                    app.on_screen(began);
+                    app.on_screen();
                 };
                 slow(&mut app);
                 let since = clock(&app).unwrap_or_else(|| panic!("{name}: not drawn"));

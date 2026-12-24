@@ -414,7 +414,14 @@ impl RunPage {
 
 const WENT: &str = "Your answer went. The run goes by it.";
 
+#[cfg(test)]
+pub(super) use tests::sample;
+
 impl Page for RunPage {
+    fn on_screen(&mut self, seen: &dyn Fn(Instant) -> Instant) { (self.since, self.chosen) = (self.since.map(seen), self.chosen.map(seen)); }
+    #[cfg(test)]
+    fn clock(&self) -> Option<Instant> { if self.pick.is_some() { self.chosen } else { self.since } }
+
     fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect) {
         self.clicks.clear();
         self.stood = false;
@@ -608,6 +615,16 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
         terminal.draw(|f| page.draw(app, f, Rect::new(2, 1, 76, h - 2))).unwrap();
         terminal.backend().to_string()
+    }
+
+    pub(in crate::pages) fn sample(chosen: bool) -> Box<dyn Page> {
+        let mut page = RunPage::of(run(1, "3f9e1c2", "It passes."));
+        if chosen {
+            // drawn once, so that there is a question to choose in
+            draw(&mut page, &mut app().0, 30);
+            page.pick = page.options().first().map(|o| o.pick);
+        }
+        Box::new(page)
     }
 
     /// It has been on the screen for a while.

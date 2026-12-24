@@ -717,7 +717,16 @@ impl Team {
     }
 }
 
+#[cfg(test)]
+pub(super) use tests::sample;
+
 impl Page for Team {
+    fn on_screen(&mut self, seen: &dyn Fn(Instant) -> Instant) {
+        if let Some(open) = &mut self.open { open.readers_new = open.readers_new.map(seen); }
+    }
+    #[cfg(test)]
+    fn clock(&self) -> Option<Instant> { self.open.as_ref()?.readers_new }
+
     fn draw(&mut self, _app: &App, frame: &mut Frame, area: Rect) {
         // (the area has the signs' margin already; words end three from the pane's right edge)
         let (x, w) = (area.x, area.width.saturating_sub(1));
@@ -855,6 +864,14 @@ mod tests {
 
     fn person(name: &str, print: &str) -> Person {
         Person { account: format!("{name}-account"), name: Some(name.into()), fingerprint: print.into(), you: name == "ada" }
+    }
+
+    /// A thread open, with somebody new among its readers.
+    pub(in crate::pages) fn sample() -> Box<dyn Page> {
+        let seen = Seen { posts: Vec::new(), readers: Ok(vec![person("bo", "b")]), added: Vec::new(), held: None, here: Vec::new(), offline: None };
+        let mut open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
+        open.readers_changed(vec![person("bo", "b"), person("cy", "c")]);
+        Box::new(Team { open: Some(open), ..Team::new() })
     }
 
     fn drawn(open: &Open) -> Vec<String> {
