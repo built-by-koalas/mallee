@@ -2259,6 +2259,10 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         let left = mallee::models::Left { percent: 61, window: "week".into(), as_of: mallee::readers::rfc3339(mallee::session::now()) };
         hear(&mut app, &tx, Msg::Left([(("claude".to_string(), "opus".to_string()), left)].into()));
         assert!(screen(&mut app).join("\n").contains("61% of the week left, as of "), "{:#?}", screen(&mut app));
+        // right under the Model row: it tells of the model, not of the effort
+        let rows = screen(&mut app);
+        let row = |words: &str| rows.iter().position(|r| r.contains(words));
+        assert_eq!(row("61% of the week left"), row("Model   ").map(|y| y + 1), "{rows:#?}");
         // it ended while the panel was open
         hear(&mut app, &tx, limits(&[("claude", "sonnet")], mallee::session::now()));
         app.ribbon_to("claude", "sonnet");
