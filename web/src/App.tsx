@@ -1,28 +1,27 @@
 import type { VNode } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Changes } from "./changes/Changes.tsx";
 import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
-import { Back } from "./back/Back.tsx";
-import { Glance } from "./inbox/Glance.tsx";
 import { sameFile } from "./changes/changes.ts";
 import { FileLeads } from "./pieces/Cards.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
-import { Composer } from "./Composer.tsx";
 import { NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
 import { nameOf, type Came } from "./list.ts";
 import { Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
 import { Empty } from "./pieces/Empty.tsx";
 import { threadOf, type Route } from "./route.ts";
-import { placeOf, Sidebar } from "./Sidebar.tsx";
+import { placeOf } from "./Sidebar.tsx";
 import { FolderDialog } from "./start/FolderDialog.tsx";
 import { Start } from "./start/Start.tsx";
 import { resolveOs, terminalSteps } from "./start/logic.ts";
-import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
+import { Front } from "./tree/Front.tsx";
+import { Tree } from "./tree/Tree.tsx";
+import { Box, Talk } from "./talk/Talk.tsx";
+import { Work } from "./work/Work.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
 import { offered } from "./switch/logic.ts";
 import type { Switcher } from "./switch/Panel.tsx";
@@ -54,6 +53,8 @@ export interface Does {
   start(params: Params): void;
   /** Opens the thread again. `take`: also where another window has it. */
   open(thread: ThreadId, take: boolean): void;
+  /** On the start page: opens this one thread for its question alone, not marked read; undefined lets it go. */
+  glance(thread: ThreadId | undefined): void;
 }
 
 export function App({ world, status, route, projects, listed, came, now, does }: Shown & { does: Does }) {
@@ -87,9 +88,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
     <>
       {!narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>}
       <div class="gl-scroll">
-        <New key={`home ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start}
-          over={<Back ask={does.ask} up={up} />}
-          under={<Glance threads={world.threads} nowMs={now} host={world.host} />} />
+        <Front world={world} rows={world.threads} project={route.project} now={now} does={does} up={up} />
       </div>
     </>
   );
@@ -99,10 +98,10 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       <Day ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Sidebar over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
+        <Tree over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
-          {route.at === "thread" || (route.at === "changes" && wide) ? <Beside talk={<Page {...{ world, now, does, up }} thread={route.thread} />} files={route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} /> : undefined} />
-            : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
+          {route.at === "thread" || (route.at === "changes" && wide) ? <Beside talk={<Page {...{ world, now, does, up }} thread={route.thread} />} files={route.at === "changes" ? <Work thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} /> : undefined} />
+            : route.at === "changes" ? <Work thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
@@ -180,9 +179,9 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
         {row && <Dots row={row} />}
       </Top>
-      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
+      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
-      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
+      {shut(open) === undefined && <Box key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
     </>
   );
 }
