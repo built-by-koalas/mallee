@@ -802,6 +802,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
             working,
             limit: None,
             interrupted: false,
+            cut: heard.cut(),
             background: 0,
             asks,
             live: live::Live { writing: heard.writing.clone(), doing: heard.doing.clone(), detail: String::new() },
@@ -892,7 +893,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         };
         asked = asks.is_some();
         let limit = crate::acts::menu_says(&t.pane, &t.agent, || seen.clone());
-        let state = WindowState { working: working && limit.is_none(), limit, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
+        let state = WindowState { working: working && limit.is_none(), limit, interrupted, cut: false, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
             // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
             draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone(), closed: String::new(), whole: None };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
@@ -2189,6 +2190,10 @@ impl Session {
             return self.found(h);
         }
         self.note = format!("taking it up with {}…", h.agent);
+        if let Some(old) = crate::wired::last_of(&h.agent, &h.conv.id) {
+            let model = h.model.clone();
+            return self.go_on_over_protocol(old, Some(h.conv), model, wakes_on.map(|(model, effort, _)| (model, effort)), Some(turn));
+        }
         // (what was picked since it ended isn't known to fit: the choice from before is not put in its place)
         let picked = self.ended.is_some() && self.conv.as_ref().is_some_and(|c| c.id == h.conv.id) && (&self.model, &self.effort) != (&self.ended_on.0, &self.ended_on.1);
         self.woken = match wakes_on {
@@ -2203,6 +2208,21 @@ impl Session {
         self.starting = Some(Starting { agent: h.agent.clone(), model, effort, words: None, replaces: None, conv: Some(h.conv.clone()) });
         launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, None, Some((turn, h.conv.id)), false, String::new());
     }
+    /// A thread that was driven over its protocol goes on over it (`sub::go_on_wired`), off the screen's thread.
+    /// `turn`: held till it says its conversation, so that of two that ask at once one starts it.
+    fn go_on_over_protocol(&mut self, old: String, conv: Option<Conversation>, model: String, chosen: Option<(String, String)>, turn: Option<std::fs::File>) {
+        // (it may be another agent's than the one on screen)
+        let of = crate::wired::past(&old).unwrap_or_default();
+        let of = |k: &str| of.get(k).cloned().unwrap_or_default();
+        self.starting = Some(Starting { agent: of("mallee_agent"), model, effort: of("mallee_effort"), words: None, replaces: None, conv });
+        let (tx, who) = (self.tx.clone(), Who::now());
+        thread::spawn(move || {
+            let done = crate::sub::go_on_wired(&old, chosen, who);
+            drop(turn);
+            let _ = tx.send(Msg::Started(done));
+        });
+    }
+
     /// The words of a thread being taken up, at once: its agent can take seconds to come up. For a window of mallee's own: what a
     /// browser or a phone streams is told of the thread once its agent is there. (Read again then: turns go by their number.)
     pub fn show_waking(&mut self) {
@@ -2231,7 +2251,12 @@ impl Session {
                 return;
             }
             // its conversation taken up again, these words said to it once it runs
-            if let Some(c) = self.conv.clone() { self.take_up(head(c, &[]), false); }
+            if let Some(old) = self.ended.clone().filter(|old| crate::wired::past(old).is_some()) {
+                // (also where no transcript says which conversation it was: its own stream does)
+                let (conv, model) = (self.conv.clone(), self.model.clone());
+                self.note = format!("taking it up with {}…", self.agent);
+                self.go_on_over_protocol(old, conv, model, None, None);
+            } else if let Some(c) = self.conv.clone() { self.take_up(head(c, &[]), false); }
             if self.home() && self.starting.is_none() {
                 let why = if self.conv.is_some() { std::mem::take(&mut self.note) } else { "Agent exited · Reconnect or /resume".into() };
                 let _ = self.tx.send(Msg::SendFailed(self.target().epoch, why));
@@ -3312,6 +3337,12 @@ impl Session {
 
     /// What the agent's screen says now, taken in.
     pub fn see(&mut self, mut state: WindowState) {
+        // a transcript that keeps no results (grok) can't say it: the stream did
+        if state.cut && !state.working && let Some(mut last) = self.live.last_entry()
+            && last.get().kind == "tool" && last.get().status.is_empty() {
+            last.get_mut().stopped();
+            self.dirty = true;
+        }
         // (one look that couldn't tell its conversation doesn't make it anybody's)
         if let (Some(was), Some(now)) = (&self.state.asks, &mut state.asks) && now.conv.is_empty() && asks::same(was, now) { now.conv = was.conv.clone(); }
         self.resting_since = if state.working || state.draws_work { None } else { self.resting_since.or(Some(Instant::now())) };
@@ -3674,7 +3705,9 @@ impl Session {
     }
 
     pub fn disconnected(&self) -> bool {
-        self.stopped.is_some() && self.home() && (self.conv.is_some() || self.target().terminal.is_some())
+        self.stopped.is_some() && self.home() && (self.conv.is_some() || self.target().terminal.is_some()
+            // (one driven over its protocol says in its own stream which conversation it was)
+            || self.ended.as_deref().is_some_and(crate::wired::is))
     }
 
     /// Another thread comes next: asking for a plan was this one's.
@@ -5888,6 +5921,18 @@ mod tests {
     }
 
     /// pi can't be made to ask, and grok decides by its own settings: in place of one that asks, that is said first.
+    /// grok's transcript keeps no results: what was cut is told by the stream, and is not said to have run.
+    #[test]
+    fn a_call_cut_over_a_protocol_is_stopped_not_ran() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "grok".into(), Arc::new(Mutex::new(Target::default())), tx, rx);
+        s.live.insert(1, Box::new(Turn { n: 1, kind: "tool".into(), text: "Ran sleep 300".into(), ..Default::default() }));
+        s.see(WindowState { cut: true, working: true, ..Default::default() });
+        assert_eq!(s.live[&1].text, "Ran sleep 300");
+        s.see(WindowState { cut: true, ..Default::default() });
+        assert_eq!((s.live[&1].text.as_str(), s.live[&1].status.as_str()), ("Stopped sleep 300", "interrupted"));
+    }
+
     #[test]
     fn pi_and_grok_take_the_place_of_an_agent_that_asks_only_when_picked_twice() {
         let new = |agent: &str, mode: &str| {

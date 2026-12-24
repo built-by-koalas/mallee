@@ -95,10 +95,12 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
     let not = |why: String| Err(format!("{} not closed: {why}", p.name));
     let helpers: Vec<&str> = under(&panes, &p.id).iter().map(|h| super::called(h)).collect();
     if !helpers.is_empty() { return not(format!("it has helpers of its own ({}).", helpers.join(", "))); }
-    if !p.machine.is_empty() || !p.stream.is_empty() { return not("one on another machine, or headless, can't be taken up again yet.".into()); }
+    let goes_on = crate::wired::is(&p.id) && { let dir = crate::wired::dir(&p.id); mallee_driver::wire::at(&dir).can(&dir).resume };
+    if !p.machine.is_empty() || !p.stream.is_empty() && !goes_on { return not("one on another machine, or headless, can't be taken up again yet.".into()); }
     // (held until it has ended: a task sent meanwhile would be lost with it)
     let _input = mux::input(&p.id)?;
-    if let Err(e) = tmux::check_draft(&p.id, &p.agent) { return not(e); }
+    // (over a protocol there is no screen to read a half-typed line off)
+    if !crate::wired::is(&p.id) && let Err(e) = tmux::check_draft(&p.id, &p.agent) { return not(e); }
     if !super::at_rest(p) { return not("it is at work, asks something, or waits for its task. mallee sub wait it, or interrupt it, first.".into()); }
     let mut one = vec![p.clone()];
     super::place_sessions(&mut one);
@@ -106,7 +108,8 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
     let worktree = tag(&p.id, "worktree");
     let cwd = if worktree.is_empty() { mux::cwd(&p.id) } else { worktree };
     // (the id names its file)
-    if conv.is_empty() || conv.contains(['/', '.']) || conversation(&p.agent, &conv, &cwd).is_none() {
+    // (over a protocol its own stream says which session it is: no transcript is needed)
+    if conv.is_empty() || conv.contains(['/', '.']) || !goes_on && conversation(&p.agent, &conv, &cwd).is_none() {
         return not("its thread isn't found, so it couldn't be taken up again. mallee sub stop ends it.".into());
     }
     let kept = record(&panes, p, root, conv, cwd);
@@ -152,6 +155,14 @@ pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
     let called = if called.is_empty() { &c.agent } else { called };
     let not = |why: String| format!("{called} not resumed: {why}");
     if !std::path::Path::new(&c.cwd).is_dir() { return Err(not(format!("its folder {} is gone.", c.cwd))); }
+    let closed_as = |pane: &str| for (k, v) in [("task", &c.task), ("worktree", &c.worktree), ("base", &c.base), ("branch", &c.branch)] {
+        if !v.is_empty() { mux::tag(pane, k, v); }
+    };
+    if let Some(old) = crate::wired::last_of(&c.agent, &c.conv) {
+        closed_as(&super::go_on_wired(&old, None, who).map_err(not)?);
+        let _ = std::fs::remove_file(file(&c.conv));
+        return Ok(format!("{called} resumed. Nothing was sent to it."));
+    }
     let conv = conversation(&c.agent, &c.conv, &c.cwd).ok_or_else(|| not("its thread is gone.".into()))?;
     let (pane, lead) = {
         let _names = super::names::lock().map_err(not)?;

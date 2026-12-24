@@ -21,6 +21,9 @@ pub struct WindowState {
     /// The current prompt is preceded by the agent's interruption banner.
     #[serde(skip)]
     pub interrupted: bool,
+    /// Over a protocol: the turn ended with its last call unfinished.
+    #[serde(skip)]
+    pub cut: bool,
     /// Native background terminals can outlive the interrupted turn.
     #[serde(skip)]
     pub background: usize,

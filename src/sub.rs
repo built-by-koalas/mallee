@@ -727,6 +727,7 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     takes_over(&p.id, &pane, &id);
     mux::tag(&pane, "took", &took);
     mux::close(&p.id);
+    crate::wired::forget(&p.id);
     Ok(pane)
 }
 
@@ -762,6 +763,36 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     mux::tag(&pane, "took", &took);
     mux::close(&p.id);
     Ok(pane)
+}
+
+/// A thread that was driven over its protocol goes on over it: the same session, and the model (`chosen`: another one) and
+/// mode it had. Never in a terminal of its own by itself: where it can't, that is said, and the next time it goes there.
+pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who) -> Result<String, String> {
+    let labels = crate::wired::past(old).ok_or("it runs already, or is no thread that had a protocol")?;
+    let of = |k: &str| labels.get(&format!("mallee_{k}")).cloned().unwrap_or_default();
+    let (agent, cwd, dir) = (of("agent"), of("cwd"), crate::wired::dir(old));
+    let taken = (|| {
+        let wire = mallee_driver::wire::at(&dir);
+        if !wire.can(&dir).resume { return Err(format!("{agent} can't take a conversation up again over its protocol.")); }
+        let id = wire.session(&dir).ok_or_else(|| format!("{agent} never said which session this was."))?;
+        let mode = wire.mode(&dir)?;
+        let (model, effort) = chosen.unwrap_or_else(|| (of("model"), of("effort")));
+        let argv = crate::agents::argv(&agent, &model, &effort, &[]);
+        let mut env = if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { acp_try() };
+        env.extend(Some(of("koala_project")).filter(|p| !p.is_empty()).map(|p| ("MALLEE_KOALA_PROJECT".to_string(), p)));
+        let start = mallee_driver::wire::Start { cwd: cwd.as_str().into(), agent: agent.clone(), model, effort, argv, mode, resume: Some(id.clone()),
+            rules: wired_rules(&agent, &crate::memory::facts_here()), env, ..Default::default() };
+        let name = Some(of("name")).filter(|n| !n.is_empty() && mux::try_all_panes().is_ok_and(|p| names::available(&p, n).is_ok())).unwrap_or_default();
+        let pane = mux::open_wired(&cwd, &of("parent"), &name, start, who)?;
+        for k in MOVES { if !of(k).is_empty() { mux::tag(&pane, k, &of(k)); } }
+        mux::tag(&pane, "conv", &id);
+        Ok(pane)
+    })();
+    taken.map_err(|why: String| {
+        crate::wired::refused(old);
+        let why = why.trim_end_matches('.');
+        format!("{agent} can't go on over its protocol: {why}. Nothing was sent. Send or run it again and it leaves the protocol, to go on in a terminal of its own.")
+    })
 }
 
 /// A live sub renamed, if the name is free. What was done, said.
@@ -3641,6 +3672,19 @@ mod tests {
         let pane = |id: &str, parent: &str, name: &str| crate::mux::Pane { id: id.into(), parent: parent.into(), name: name.into(), agent: "claude".into(), ..Default::default() };
         let panes = [pane("%1", "", ""), pane("%2", "%1", "till"), pane("%3", "%2", "plum")];
         assert_eq!(super::not_yours(&panes, &panes[2]), "not changed: it isn't a helper of yours; ask till, which started it, or run this command yourself in a terminal");
+    }
+
+    /// Leaving the protocol is never silent: the first try says it would, and why; only the next one goes to a terminal.
+    #[test]
+    fn a_thread_that_cant_go_on_over_its_protocol_says_why_before_it_leaves_it() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        std::fs::write(dir.join("wire"), "acp").unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "grok"), ("mallee_cwd", "/shop")]).unwrap();
+        crate::wired::close(&id);
+        let why = super::go_on_wired(&id, None, crate::halt::Who::of_command()).unwrap_err();
+        assert_eq!(why, "grok can't go on over its protocol: grok can't take a conversation up again over its protocol. Nothing was sent. Send or run it again and it leaves the protocol, to go on in a terminal of its own.");
+        assert!(crate::wired::past(&id).is_none(), "the next try is the terminal's");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

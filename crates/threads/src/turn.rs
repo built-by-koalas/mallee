@@ -69,6 +69,16 @@ pub struct Turn {
 }
 
 impl Turn {
+    /// A call that was cut before it gave anything: it is not said to have run.
+    pub fn stopped(&mut self) {
+        self.status = "interrupted".into();
+        if let Some(what) = self.text.strip_prefix("Ran ") {
+            self.text = format!("Stopped {what}");
+        }
+    }
+}
+
+impl Turn {
     pub fn is_edit(&self) -> bool {
         matches!(self.kind.as_str(), "tool" | "did")
             && (!self.patch.is_empty() || !self.wrote.is_empty() || self.text.starts_with("Edited ") || self.text.starts_with("Wrote "))

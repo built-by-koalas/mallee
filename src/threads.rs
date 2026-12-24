@@ -195,6 +195,12 @@ pub(crate) fn resume(args: &[String]) -> Result<(), String> {
         println!("{:.80} ({} · {}) is open already in {}", c.asked, c.agent, id_of(c), if p.name.is_empty() { &p.id } else { &p.name });
         return Ok(());
     }
+    if wt.is_none() && let Some(old) = crate::wired::last_of(c.agent, &c.id) {
+        let chosen = (!model.is_empty() || !effort.is_empty()).then(|| (model.clone(), effort.clone()));
+        let pane = crate::sub::go_on_wired(&old, chosen, crate::halt::Who::of_command())?;
+        println!("{:.80} ({} · {}) goes on in {pane}", c.asked, c.agent, id_of(c));
+        return Ok(());
+    }
     let to = match wt {
         Some(wt) => {
             let here = std::env::current_dir().map_err(|e| e.to_string())?;

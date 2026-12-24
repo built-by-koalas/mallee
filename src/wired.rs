@@ -13,6 +13,12 @@ use mallee_driver::wire::{self, Event, Image, Kind, State, Status};
 /// The labels, kept in the folder. A folder without them is no thread: closed, or another's stream.
 const LABELS: &str = "labels.json";
 
+/// The labels of one that was closed: kept, so that it can go on over its protocol.
+const CLOSED: &str = "labels.closed";
+
+/// It could not be taken up over its protocol, and that was said: the next time it goes to a terminal.
+const REFUSED: &str = "refused";
+
 /// The words of its screen that are kept: what a screen would show.
 const SHOWN: usize = 4000;
 
@@ -44,7 +50,35 @@ pub(crate) fn fresh() -> Result<(String, PathBuf), String> {
 }
 
 fn read(dir: &Path) -> Option<BTreeMap<String, String>> {
-    serde_json::from_slice(&std::fs::read(dir.join(LABELS)).ok()?).ok()
+    read_at(&dir.join(LABELS))
+}
+
+fn read_at(file: &Path) -> Option<BTreeMap<String, String>> {
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
+/// The labels of one that runs no more (closed, or its process gone) and can go on over its protocol.
+pub(crate) fn past(pane: &str) -> Option<BTreeMap<String, String>> {
+    if !is(pane) || alive(pane) || dir(pane).join(REFUSED).exists() { return None; }
+    read(&dir(pane)).or_else(|| read_at(&dir(pane).join(CLOSED)))
+}
+
+/// The one that had this session of the agent's last, of those that run no more.
+pub(crate) fn last_of(agent: &str, session: &str) -> Option<String> {
+    let entries = std::fs::read_dir(streams()).ok()?;
+    entries.flatten().filter_map(|e| e.file_name().into_string().ok())
+        .filter(|w| past(w).is_some_and(|l| l.get("mallee_agent").is_some_and(|a| a == agent)) && wire::at(&dir(w)).session(&dir(w)).as_deref() == Some(session))
+        .max_by_key(|w| std::fs::metadata(dir(w).join("session")).and_then(|m| m.modified()).ok())
+}
+
+/// Said once that it can't go on over its protocol: `past` offers it no more.
+pub(crate) fn refused(pane: &str) {
+    let _ = std::fs::write(dir(pane).join(REFUSED), "");
+}
+
+/// It went on elsewhere (a terminal of its own): nothing of it is to be taken up from here.
+pub(crate) fn forget(pane: &str) {
+    let _ = std::fs::remove_file(dir(pane).join(CLOSED));
 }
 
 /// Every label it has, or None where it is no thread.
@@ -187,7 +221,7 @@ pub(crate) fn pid(pane: &str) -> Option<u32> {
 pub(crate) fn close(pane: &str) {
     if !there(pane) { return; }
     let _ = headless::stop(&dir(pane));
-    let _ = std::fs::remove_file(dir(pane).join(LABELS));
+    let _ = std::fs::rename(dir(pane).join(LABELS), dir(pane).join(CLOSED));
 }
 
 /// What it says and does, gathered as its stream grows: `from` is where to read on.
@@ -212,6 +246,11 @@ pub(crate) struct Heard {
 impl Heard {
     /// The turn under way, by what it has heard: the stream isn't read again for it.
     pub fn turn(&self) -> usize { self.turn }
+
+    /// Whether the turn that ended left its last call with no result: it was stopped there.
+    pub fn cut(&self) -> bool {
+        self.ended && self.steps.last().is_some_and(|s| matches!(s.2, Status::Pending | Status::Running))
+    }
 
     /// Takes in what came since; whether anything did.
     pub fn hear(&mut self, pane: &str) -> bool {
@@ -293,7 +332,7 @@ impl Heard {
             } else if status == Status::Failed {
                 ("Ran ", "error")
             } else if self.ended {
-                ("Ran ", "interrupted")
+                ("Stopped ", "interrupted")
             } else {
                 ("Running ", "running")
             };

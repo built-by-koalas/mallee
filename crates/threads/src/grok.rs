@@ -828,6 +828,12 @@ fn host(file: &Path) -> Vec<Turn> {
     if let Some(u) = usage(&id) {
         by_turn(&mut turns, &u);
     }
+    // the person's next words right after a call, with no reply between: it was stopped
+    for i in 1..turns.len() {
+        if turns[i].kind == "asked" && turns[i - 1].kind == "tool" && turns[i - 1].status.is_empty() {
+            turns[i - 1].stopped();
+        }
+    }
     let n = turns.len();
     for t in turns.iter_mut().take(n.saturating_sub(1)).filter(|t| t.kind == "tool" && t.status.is_empty()) {
         t.status = "ok".into();
@@ -919,6 +925,10 @@ mod tests {
         assert_eq!(read(3), [s("asked", "run date", ""), s("said", "I'll run it.", ""), s("tool", "Ran date > when.txt", "ok"), s("said", "written", "")]);
         // the call last, nothing after it yet: it still runs
         assert_eq!(read(2).last().unwrap(), &s("tool", "Ran date > when.txt", ""));
+        // the person's next words right after a call: it was stopped, and is not said to have run
+        std::fs::write(&file, [lines[0], lines[1], lines[0]].join("\n") + "\n").unwrap();
+        assert_eq!(host(&file)[2].text, "Stopped date > when.txt");
+        assert_eq!(host(&file)[2].status, "interrupted");
         let _ = std::fs::remove_file(&file);
         assert_eq!(transcripts("/Users/x/src/new_idea").file_name().unwrap(), "agent-transcripts");
         assert!(transcripts("/Users/x/src/new_idea").to_string_lossy().contains("/projects/Users-x-src-new-idea/"));

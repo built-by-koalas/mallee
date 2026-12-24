@@ -19,7 +19,8 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
 BIN, OUT = str(Path(sys.argv[1]).resolve()), Path(sys.argv[2]).resolve()
 # (codex:<kind> plays a request of that kind, which can only be refused)
-AGENTS = sys.argv[3:] or ["grok", "opencode", "agy", "codex", "codex:writeStdin", "codex:later"]
+AGENTS = sys.argv[3:] or ["grok", "opencode", "agy", "codex", "codex:writeStdin", "codex:later",
+                        "grok:resume", "opencode:resume", "agy:resume", "codex:resume"]
 sys.argv = [sys.argv[0], BIN]
 sys.path.insert(0, str(ROOT / "tests"))
 import tui_terminal  # noqa: E402  (reads the program from argv)
@@ -118,10 +119,53 @@ def refused(t, page_of, mallee, home: Path, out: Path, name: str) -> None:
     assert '"decision":"decline"' in told and '"decision":"accept' not in told, told
 
 
+def resumed(t, mallee, own, home: Path) -> None:
+    """A stopped thread, and a closed one, go on over the protocol with the same session: never in a terminal of its own."""
+    def took_up() -> list[str]:
+        """The session of every stream that took one up."""
+        found = []
+        for sent in (home / ".cache/mallee/streams").glob("w-*/in.jsonl"):
+            for line in sent.read_text().splitlines():
+                said = json.loads(line)
+                if said.get("method") in ("session/resume", "session/load", "thread/resume"):
+                    found.append(said["params"].get("sessionId") or said["params"]["threadId"])
+        return found
+
+    def shows(*words: str) -> str:
+        for _ in range(30):
+            shown = t.tmux("capture-pane", "-pt", "look")
+            if all(w in shown for w in words):
+                return shown
+            time.sleep(1)
+        raise AssertionError(f"not shown: {words}\n{t.tmux('capture-pane', '-pt', 'look')}")
+
+    shows("hello shop")
+    time.sleep(3)
+    mallee("sub", "stop", "till")
+    shows("your next message goes on")
+    t.tmux("send-keys", "-t", "look", "-l", "again shop")
+    t.keys("Enter")
+    time.sleep(6)
+    assert not own(), "it went on in a terminal of its own:\n" + t.tmux("capture-pane", "-pt", "look") + own() + "\n".join(f"{p.parent.name} {p.name}: {p.read_text()[:300]}" for p in (home / ".cache/mallee/streams").glob("w-*/*") if p.name in ("labels.json", "labels.closed", "session", "mode", "session.json", "in.jsonl", "refused", "held"))
+    assert len(took_up()) == 1, f"its session was not taken up over the protocol: {took_up()}\n{t.tmux('capture-pane', '-pt', 'look')}"
+    # every message of the person's is there, the earlier ones too
+    shows("hello shop", "again shop")
+    time.sleep(3)
+    listed = mallee("sub", "list", "--all", "--json")
+    assert '"till"' in listed, f"its name is lost: {listed}\n" + t.tmux("capture-pane", "-pt", "look") + "\n".join(f"{p.parent.name}/{p.name}: {p.read_text()[-400:]}" for p in sorted((home / ".cache/mallee/streams").glob("w-*/*")) if p.name != "session.json")
+    mallee("sub", "close", "till")
+    mallee("sub", "resume", "till")
+    time.sleep(4)
+    assert not own(), "resumed in a terminal of its own"
+    assert len(took_up()) == 2 and len(set(took_up())) == 1, f"not the same session: {took_up()}"
+    modes = {p.read_text() for p in (home / ".cache/mallee/streams").glob("w-*/mode")}
+    assert len(modes) == 1, f"another mode: {modes}"
+
+
 def play(agent: str, browser) -> list[str]:
     agent, _, kind = agent.partition(":")
     name = f"{agent}-{kind}" if kind else agent
-    task = f"kind-{kind}" if kind else TASK[agent]
+    task = "hello shop" if kind == "resume" else f"kind-{kind}" if kind else TASK[agent]
     said: list[str] = []
     root = Path(tempfile.mkdtemp(prefix="pp-", dir="/tmp"))
     home, repo = root / "home", root / "shop"
@@ -149,6 +193,11 @@ def play(agent: str, browser) -> list[str]:
         page.locator("pre").screenshot(path=OUT / f"{name}-{what}.png")
         page.close()
 
+    def own() -> str:
+        """What the panes running the agent's own screen show."""
+        ids = tmux("list-panes", "-a", "-F", "#{pane_id}").split()
+        return "".join(s for i in ids if "own terminal, a stand-in" in (s := tmux("capture-pane", "-pt", i)))
+
     web = None
     try:
         mallee("sub", "start", agent, "--name", "till", task)
@@ -159,12 +208,18 @@ def play(agent: str, browser) -> list[str]:
         assert not panes.strip(), f"a tmux pane was made for it:\n{panes}"
 
         # the terminal: the thread, its question, the answer
-        t = tui_terminal.Terminal(home, "look", cwd=repo)
+        # (its own environment says the try too, as the person's would: a resume starts from the screen)
+        t = tui_terminal.Terminal(home, "look", cwd=repo, binary="env", args=("MALLEE_ACP_TRY=1", f"ACP_STAND_HOME={home / 'stand'}", BIN))
         def screen() -> str: return t.tmux("capture-pane", "-epNt", "look")
         t.expect(tui_terminal.READY)
         t.click("till")
         time.sleep(3)
         picture("terminal-asks", screen())
+        if kind == "resume":
+            resumed(t, mallee, own, home)
+            picture("terminal-resumed", screen())
+            mallee("sub", "stop", "till", may_fail=True)
+            return said
         if kind:
             def page_of():
                 nonlocal web
@@ -226,10 +281,6 @@ def play(agent: str, browser) -> list[str]:
         picture("terminal-answered", screen())
 
         # its own terminal and back
-        def own() -> str:
-            """What the panes running the agent's own screen show."""
-            ids = tmux("list-panes", "-a", "-F", "#{pane_id}").split()
-            return "".join(s for i in ids if "own terminal, a stand-in" in (s := tmux("capture-pane", "-pt", i)))
         mallee("sub", "terminal", "till")
         time.sleep(4)
         picture("terminal-own", screen())
