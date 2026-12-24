@@ -669,6 +669,7 @@ export interface UsageNotCounted {
   why: string;
 }
 export interface UsageAnswer {
+  cache_summary?: string;
   as_of: string;
   days: number;
   by: UsageBy[];

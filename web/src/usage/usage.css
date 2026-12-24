@@ -21,7 +21,7 @@
 .us-an { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; }
 .us-an small { color: var(--t3); font-size: var(--small); line-height: var(--small-l); }
 .us-w, .us-t { color: var(--t3); }
-.us-t { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.us-t { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .us-lim b { color: var(--t1); font-weight: 400; text-align: right; font-variant-numeric: tabular-nums; }
 .us-lim.us-full b, .us-full .us-t { color: var(--wait); }
 .us-none, .us-ask-err, .us-hint { grid-column: 2 / -1; color: var(--t3); }

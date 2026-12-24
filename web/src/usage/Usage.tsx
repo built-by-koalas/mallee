@@ -8,7 +8,7 @@ import type { AgentName, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "../
 import {
   agentSubtitle,
   BY_OPTIONS,
-  cachedOf,
+  cachePair,
   DAY_OPTIONS,
   dayLabel,
   fitsChoice,
@@ -139,7 +139,7 @@ function Limits({
                       <span class="us-none">not known</span>
                     </>
                   )}
-                  <span class="us-t">{time}</span>
+                  <span class="us-t">{time} · {lim.from.endsWith("'s own answer") ? "CLI" : lim.from.replace(/^.*?'s (own )?/, "")}</span>
                 </div>
               );
             })}
@@ -156,7 +156,7 @@ function TokenCells({ row }: { row: UsageUsed }): JSX.Element {
   return (
     <>
       <td>{fmtTokens(row.input)}</td>
-      <td class="us-opt">{fmtTokens(cachedOf(row))}</td>
+      <td class="us-opt">{cachePair(row)}</td>
       <td>{fmtTokens(row.output)}</td>
       <td>
         {row.at_api_rates === undefined ? (
@@ -438,7 +438,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                             <span class="us-long">Tokens in</span>
                             <span class="us-short">In</span>
                           </th>
-                          <th scope="col" class="us-opt">Cached</th>
+                          <th scope="col" class="us-opt">Read/write</th>
                           <th scope="col">Out</th>
                           <th scope="col">At API rates</th>
                         </tr>
@@ -493,12 +493,13 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                         <tr>
                           <td>All</td>
                           <td>{fmtTokens(totals.input)}</td>
-                          <td class="us-opt">{fmtTokens(totals.cached)}</td>
+                          <td class="us-opt">{cachePair(totals)}</td>
                           <td>{fmtTokens(totals.output)}</td>
                           <td>{data.at_api_rates === undefined ? <span class="us-no">no price known</span> : fmtUsd(data.at_api_rates)}</td>
                         </tr>
                       </tfoot>
                     </table>}
+                    {fits.sum && data.cache_summary && <p class="us-foot">{data.cache_summary}</p>}
                     {fits.sum && own && <p class="us-foot">Cost the agents give themselves: {own}</p>}
                   </>
                 )}

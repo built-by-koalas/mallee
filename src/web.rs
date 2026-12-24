@@ -405,7 +405,8 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
         });
     }
     let ans = crate::used::so_far(days, &by).map_err(|e| format!("Couldn't read usage: {e}"))?;
-    let mut told = serde_json::to_value(ans).map_err(|e| e.to_string())?;
+    let mut told = serde_json::to_value(&ans).map_err(|e| e.to_string())?;
+    told["cache_summary"] = ans.cache_summary().into();
     told["asking"] = usage::asking().into();
     if let Some(hint) = crate::status_line::hint() { told["claude_hint"] = hint.into(); }
     Ok(told)

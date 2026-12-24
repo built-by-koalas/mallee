@@ -112,14 +112,11 @@ export function limitPercent(l: UsageLimit): number | undefined {
 export const isLimitHot = (l: UsageLimit): boolean =>
   l.reached || (l.used_percent !== undefined && l.used_percent >= 80);
 
-export const isAskedLimit = (l: UsageLimit): boolean => l.from.endsWith("'s own answer");
-
 export function limitTimeText(l: UsageLimit, now: Date): string {
   const when = l.resets_at ? fmtClock(l.resets_at, now) : "";
   const base = l.reached
     ? when ? `goes on ${when}` : "end not known"
     : when ? `resets ${when}` : "";
-  if (!isAskedLimit(l)) return base;
   const asked = fmtClock(l.as_of, now);
   if (!asked) return base;
   return base ? `${base}, as of ${asked}` : `as of ${asked}`;
@@ -129,20 +126,22 @@ export function dayLabel(days: UsageDays): string {
   return days === 1 ? "Today" : `${days} days`;
 }
 
-export function totalTokens(rows: readonly UsageUsed[]): { input: number; cached: number; output: number } {
+export function totalTokens(rows: readonly UsageUsed[]): { input: number; cache_read: number; cache_write: number; output: number } {
   let input = 0;
-  let cached = 0;
+  let cache_read = 0;
+  let cache_write = 0;
   let output = 0;
   for (const r of rows) {
     input += r.input;
-    cached += (r.cache_read ?? 0) + (r.cache_write ?? 0);
+    cache_read += r.cache_read ?? 0;
+    cache_write += r.cache_write ?? 0;
     output += r.output;
   }
-  return { input, cached, output };
+  return { input, cache_read, cache_write, output };
 }
 
-export function cachedOf(row: UsageUsed): number {
-  return (row.cache_read ?? 0) + (row.cache_write ?? 0);
+export function cachePair(row: Pick<UsageUsed, "cache_read" | "cache_write">): string {
+  return `${fmtTokens(row.cache_read ?? 0)}/${fmtTokens(row.cache_write ?? 0)}`;
 }
 
 export function rowLabel(row: UsageUsed, by: UsageBy, now: Date): string {
