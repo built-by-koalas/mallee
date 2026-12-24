@@ -321,7 +321,7 @@ pub(crate) fn arrived(agent: &str, words: &str, look: impl Fn() -> Result<String
 }
 
 /// What is in an agent's editor, and the screen around it.
-fn boxed(agent: &str, after: &str) -> Option<(String, String)> {
+pub(crate) fn boxed(agent: &str, after: &str) -> Option<(String, String)> {
     let mut lines: Vec<_> = after.lines().collect();
     let region = editor(agent, &lines)?;
     if (region.start == 0 && agent != "opencode") || selector(&lines[region.end..]) { return None; }
