@@ -26,6 +26,8 @@ Start other agents with `mallee sub`, in the folder of the repository the work i
 - `cd <repo> && mallee sub start codex "<task>"` (claude, codex, pi, opencode, agy, grok; `--model m`).
 - `--worktree <branch>` gives it a worktree of its own (its edits are not mixed with anyone's);
   `--worktree <branch> --on <machine>` runs it on another machine (`mallee machine list`).
+- When several helpers need heavy builds, have them use `mallee queue -- <command> [args…]` in their
+  worktrees. `mallee queue list` shows the shared queue.
 - Compare with `mallee sub start claude,codex --name save "<task>"`, then `mallee sub wait save-claude save-codex`.
 - `mallee sub wait <name>…` until each replies or asks; `mallee sub read <name>` for what it said;
   `mallee sub ask <name> <words…>` to tell it more; `mallee sub answer <name> --ask <id> <n | words>` when it asks

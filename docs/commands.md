@@ -224,6 +224,16 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 | `mallee review verdict approve \| changes \| comment` | Your verdict |
 | `mallee review help` | Every verb |
 
+## Shared build queue
+
+From any linked Git worktree, run `mallee queue -- cargo build` or `mallee queue -- make test`. Each invocation waits in submission order, then runs in its own directory with the caller's stdin, stdout, stderr and exit status. Arguments go directly to the executable. For a pipeline, use `mallee queue -- sh -c 'make build && make test'`.
+
+- `mallee queue list` shows ticket IDs, running or waiting status, executables and working directories. Arguments and environment values stay out of the listing.
+- `mallee queue cancel <waiting-id>` removes a waiting command. Its caller receives a nonzero exit status. Use Ctrl+C in the submitting terminal to interrupt a running command.
+- Each clone has its own queue. Only commands submitted through `mallee queue` participate. A nested submission to the same queue fails immediately.
+
+Use foreground commands that keep inherited file descriptors open. The command holds a lock until exit. A background child that inherits the lock can delay the next job, and closing the descriptor early releases it. The next queue operation clears abandoned tickets.
+
 ## Jobs and popups
 
 | Command | Does |

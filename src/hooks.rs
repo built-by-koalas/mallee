@@ -68,6 +68,9 @@ mallee thread search <words> | show <id> | fork <id> [--agent a] "<task>"   # pa
 mallee sub read <name>  ·  mallee sub list  ·  mallee sub stop <name>
 ```
 
+For heavy builds, `mallee queue -- <command> [args…]` waits its turn across the repository’s worktrees.
+Use `mallee queue list` to see running and waiting commands.
+
 Pick claude, codex, agy, grok, opencode or pi. Use the exact live name from any checkout.
 `--name save-tests` starts fresh. Otherwise the branch or task supplies the name on a new sub.
 Every command also accepts the pane ID (e.g. s124) from `mallee sub list --all --json`.
