@@ -304,27 +304,34 @@ const MAX_OPENCODE_CONFIG: u64 = 4 << 20;
 const MAX_JSON_DEPTH: usize = 64;
 
 const KNOWN_TOP_KEYS: &[&str] = &[
+    // V2 Config.Info (packages/schema/src/config.ts)
     "$schema", "shell", "model", "default_agent", "update", "share", "enterprise", "username",
     "timezone", "automations", "permissions", "policies", "agents", "snapshots", "watcher",
     "formatter", "lsp", "media", "tool_output", "mcp", "compaction", "skills", "commands",
     "instructions", "references", "websearch", "plugins", "worktree", "warming", "providers",
     "identities", "experimental",
-    // V1 compatibility keys accepted by ConfigNormalize
+    // V1 Config (packages/schema/script/config-v1.json, packages/core/src/config/normalize.ts)
     "logLevel", "server", "command", "reference", "snapshot", "plugin", "autoshare", "autoupdate",
     "disabled_providers", "enabled_providers", "small_model", "subagent_depth", "mode", "agent",
     "provider", "layout", "permission", "tools", "attachment",
+    // V1 TUI keys that lived in opencode.json (packages/tui/src/config/v1/index.tsx)
+    "theme", "keybinds", "tui", "plugin_enabled", "leader_timeout", "attention", "prompt",
+    "scroll_speed", "scroll_acceleration", "diff_style", "mouse", "cursor",
 ];
 
 const KNOWN_EXPERIMENTAL_KEYS: &[&str] = &[
+    // ConfigExperimental.Info + ConfigFlag.registry (packages/schema/src/config/{experimental,flag}.ts)
     "portable_shell_scanner", "codemode_vm", "session_tools", "all_flags", "todo", "media_blob",
     "session_asset", "artifacts", "console_watches", "model_promotions", "model_speeds",
     "full_codemode", "subagent_join", "codemode_repl", "codemode_shell_timeout", "codemode_agents",
-    "machines", "home_memory", "project_overlay", "opencode_api", "sqlite_fts", "portkey",
-    "bifrost", "browser_stream_tunnel", "rich_media", "mcp_apps", "no_project",
-    "sidebar_multi_select", "video_generate", "part_rows", "image_generate", "subagent_depth",
-    "location_idle_timeout", "machine_relays", "policies", "disable_paste_summary", "batch_tool",
-    "openTelemetry", "primary_tools", "continue_loop_on_deny", "mcp_timeout", "env_secrets",
-    "automations", "schedules",
+    "machines", "home_memory", "project_overlay", "opencode_api", "mcp_skills", "compaction_jobs",
+    "sqlite_fts", "litellm", "portkey", "bifrost", "browser_stream_tunnel", "identities",
+    "rich_media", "mcp_apps", "no_project", "sidebar_multi_select", "video_generate", "part_rows",
+    "image_generate", "subagent_depth", "location_idle_timeout", "machine_relays", "policies",
+    "env_secrets",
+    // V1 / retired experimental keys (packages/schema/script/config-v1.json, normalize.ts)
+    "disable_paste_summary", "batch_tool", "openTelemetry", "primary_tools",
+    "continue_loop_on_deny", "mcp_timeout", "automations", "schedules",
 ];
 
 /// Strict single-pass JSON/JSONC object parser used for opencode configuration verification:
@@ -642,41 +649,43 @@ pub(crate) fn parse_jsonc(text: &str, env: &[(String, String)]) -> Option<serde_
     (p.pos == p.src.len()).then_some(serde_json::Value::Object(obj))
 }
 
-fn policies_allow_auto(val: &serde_json::Value) -> bool {
-    if val.is_null() { return false; }
-    let Some(arr) = val.as_array() else { return true };
+fn check_policies(val: &serde_json::Value, label: &str) -> Result<(), String> {
+    if val.is_null() { return Ok(()); }
+    let arr = val.as_array().ok_or_else(|| format!("opencode config {label} could not be verified"))?;
     for item in arr {
-        let Some(obj) = item.as_object() else { return true };
-        if obj.keys().any(|k| !matches!(k.as_str(), "action" | "resource" | "effect")) {
-            return true;
+        let obj = item.as_object().ok_or_else(|| format!("opencode config {label} could not be verified"))?;
+        if let Some(unknown) = obj.keys().find(|k| !matches!(k.as_str(), "action" | "resource" | "effect")) {
+            return Err(format!("opencode config {label} has a setting mallee doesn't know: {unknown}"));
         }
-        let Some(action) = obj.get("action").and_then(serde_json::Value::as_str) else { return true };
-        let Some(effect) = obj.get("effect").and_then(serde_json::Value::as_str) else { return true };
+        let action = obj.get("action").and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("opencode config {label} could not be verified"))?;
+        let effect = obj.get("effect").and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("opencode config {label} could not be verified"))?;
         if action == "experimental.tool.auto" && effect != "deny" {
-            return true;
+            return Err(format!("opencode config {label} lets tools run without asking"));
         }
     }
-    false
+    Ok(())
 }
 
-fn config_allows_auto(doc: &serde_json::Value) -> bool {
-    let Some(root) = doc.as_object() else { return true };
-    if root.keys().any(|k| !KNOWN_TOP_KEYS.contains(&k.as_str())) {
-        return true;
+fn check_config_doc(doc: &serde_json::Value, label: &str) -> Result<(), String> {
+    let root = doc.as_object().ok_or_else(|| format!("opencode config {label} could not be verified"))?;
+    if let Some(unknown) = root.keys().find(|k| !KNOWN_TOP_KEYS.contains(&k.as_str())) {
+        return Err(format!("opencode config {label} has a setting mallee doesn't know: {unknown}"));
     }
-    if root.get("policies").is_some_and(policies_allow_auto) {
-        return true;
+    if let Some(p) = root.get("policies") {
+        check_policies(p, label)?;
     }
     if let Some(exp) = root.get("experimental") && !exp.is_null() {
-        let Some(obj) = exp.as_object() else { return true };
-        if obj.keys().any(|k| !KNOWN_EXPERIMENTAL_KEYS.contains(&k.as_str())) {
-            return true;
+        let obj = exp.as_object().ok_or_else(|| format!("opencode config {label} could not be verified"))?;
+        if let Some(unknown) = obj.keys().find(|k| !KNOWN_EXPERIMENTAL_KEYS.contains(&k.as_str())) {
+            return Err(format!("opencode config {label} has a setting mallee doesn't know: experimental.{unknown}"));
         }
-        if obj.get("policies").is_some_and(policies_allow_auto) {
-            return true;
+        if let Some(p) = obj.get("policies") {
+            check_policies(p, label)?;
         }
     }
-    false
+    Ok(())
 }
 
 fn env_get(env: &[(String, String)], key: &str) -> Option<String> {
@@ -711,15 +720,10 @@ fn check_opencode_file(path: &Path, env: &[(String, String)]) -> Result<(), Stri
     }
     let text = std::str::from_utf8(&buf)
         .map_err(|_| format!("opencode config {} could not be parsed", path.display()))?;
+    let label = path.display().to_string();
     let doc = parse_jsonc(text, env)
-        .ok_or_else(|| format!("opencode config {} could not be verified", path.display()))?;
-    if config_allows_auto(&doc) {
-        return Err(format!(
-            "opencode config {} sets experimental.tool.auto to allow",
-            path.display()
-        ));
-    }
-    Ok(())
+        .ok_or_else(|| format!("opencode config {label} could not be verified"))?;
+    check_config_doc(&doc, &label)
 }
 
 /// Checks every config OpenCode would merge for `cwd` and `env` (system, global and its project
@@ -788,9 +792,7 @@ fn opencode_ask_allowed_at(here: bool, cwd: &Path, env: &[(String, String)]) -> 
     if let Some(inline) = env_get(env, "OPENCODE_CONFIG_CONTENT").filter(|v| !v.trim().is_empty()) {
         let doc = parse_jsonc(&inline, env)
             .ok_or_else(|| "opencode config OPENCODE_CONFIG_CONTENT could not be verified".to_string())?;
-        if config_allows_auto(&doc) {
-            return Err("opencode config OPENCODE_CONFIG_CONTENT sets experimental.tool.auto to allow".into());
-        }
+        check_config_doc(&doc, "OPENCODE_CONFIG_CONTENT")?;
     }
     Ok(())
 }
@@ -828,7 +830,7 @@ mod tests {
         let proj = repo.join("opencode.json");
         fs::write(&proj, r#"{"username":"secret-tag","policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#).unwrap();
         let err = opencode_ask_allowed(&sub, &env).unwrap_err();
-        assert!(err.contains("opencode.json") && err.contains("experimental.tool.auto") && !err.contains("secret-tag"), "{err}");
+        assert!(err.contains("opencode.json") && err.contains("lets tools run without asking") && !err.contains("secret-tag"), "{err}");
         fs::remove_file(&proj).unwrap();
 
         // Ancestor .opencode/opencode.jsonc with comments, trailing commas, and experimental.policies allow: refused.
@@ -841,7 +843,7 @@ mod tests {
         )
         .unwrap();
         let err = opencode_ask_allowed(&sub, &env).unwrap_err();
-        assert!(err.contains("opencode.jsonc") && err.contains("experimental.tool.auto"), "{err}");
+        assert!(err.contains("opencode.jsonc") && err.contains("lets tools run without asking"), "{err}");
 
         // Valid JSONC with only deny policies and URLs containing //: allowed.
         fs::write(
@@ -858,7 +860,7 @@ mod tests {
         let gfile = gdir.join("opencode.json");
         fs::write(&gfile, r#"{"policies":[{"action":"experimental.tool.auto","resource":"edit:*","effect":"allow"}]}"#).unwrap();
         let err = opencode_ask_allowed(&sub, &env).unwrap_err();
-        assert!(err.contains("opencode.json") && err.contains("experimental.tool.auto"), "{err}");
+        assert!(err.contains("opencode.json") && err.contains("lets tools run without asking"), "{err}");
         fs::remove_file(&gfile).unwrap();
 
         // Explicit OPENCODE_CONFIG file: refused when it allows auto.
@@ -893,6 +895,25 @@ mod tests {
         assert!(opencode_ask_allowed(&sub, &env_key).is_ok());
         fs::write(&varf, r#"{"providers":{"shop":{"settings":{"apiKey":"{file:~/.secrets/shop-key}"}}}}"#).unwrap();
         assert!(opencode_ask_allowed(&sub, &env).is_ok());
+
+        // Ordinary older V1 config with theme, keybinds, tui, autoshare, layout, mode works.
+        fs::write(
+            &varf,
+            r#"{"theme":"nord","keybinds":{"leader":"ctrl+x"},"tui":{"scroll_speed":2},"autoshare":false,"autoupdate":"notify","layout":"stretch","mode":{"build":{"model":"shop/a"}},"small_model":"shop/s","diff_style":"auto","scroll_speed":1.5}"#,
+        )
+        .unwrap();
+        assert!(opencode_ask_allowed(&sub, &env).is_ok());
+
+        // Unknown setting names say the setting is unknown (not that it lets tools run without asking).
+        for (form, key) in [
+            (r#"{"unknown_top":true}"#, "unknown_top"),
+            (r#"{"experimental":{"unknown_exp":true}}"#, "experimental.unknown_exp"),
+            (r#"{"policies":[{"action":"tool.use","resource":"*","effect":"deny","extra":1}]}"#, "extra"),
+        ] {
+            fs::write(&varf, form).unwrap();
+            let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+            assert!(err.contains("has a setting mallee doesn't know:") && err.contains(key) && !err.contains("without asking"), "{err}");
+        }
 
         // Env value containing JSON quotes or newlines is refused.
         let mut env_quoted = clean_env(&home);
