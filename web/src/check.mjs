@@ -13,13 +13,14 @@ async function open(path) {
   page.setDefaultTimeout(6000);
   page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
   await page.goto(`${AT}${path}`);
-  await box(page).waitFor();
+  if (path.startsWith("/inbox")) await page.locator(".in-item").first().waitFor();
+  else await box(page).waitFor();
   // (its agent stands under the box once the thread is open)
   if (path.startsWith("/t/")) await page.locator(".runs").waitFor();
   return page;
 }
 // (not New thread's field for a branch)
-const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input, .gl-scroll .q-own)"));
+const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input, .q-own)"));
 const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
