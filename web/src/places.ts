@@ -31,6 +31,8 @@ export interface Chosen {
   missing: string[];
   project?: Machine["projects"][number];
   agent?: Agent;
+  /** The one that was picked or shown, which can't be started any more: no other takes its place. */
+  gone?: string;
   model: string;
   effort: string;
   /** Missing: a copy of its own. "": the folder itself. Else the copy of that name. */
@@ -80,7 +82,8 @@ export function bothIn(beside: Beside | undefined, { project, where }: Pick<Chos
   return `${row.agent} isn’t done in ${where || project?.name} yet. Both would change the same files.`;
 }
 
-export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>): Chosen {
+/** `shown`: what stood there last. It holds in that project, whatever other threads do meanwhile. */
+export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>, shown?: { project: string | undefined; agent: string }): Chosen {
   const here = hereOf(told, host);
   const projects = here?.projects ?? [];
   const agents = (here?.agents ?? []).filter((a) => a.installed);
@@ -90,10 +93,11 @@ export function places(told: Places, host: string | undefined, name: string | un
   // (one asked for that isn't there is none: the words must not go to work in another folder)
   // The agent that was started last in this project, by the person: a helper's was somebody else's choice.
   const last = rows.filter((r) => r.project === project?.name && r.parent === undefined && !r.koala).toSorted((a, b) => b.active - a.active)[0];
-  const agent = agents.find((a) => a.name === picked.agent) ?? usable.find((a) => a.name === last?.agent) ?? usable.find((a) => a.signed_in) ?? usable[0] ?? agents[0];
+  const wanted = picked.agent ?? (shown && shown.project === project?.id ? shown.agent : undefined);
+  const agent = wanted ? agents.find((a) => a.name === wanted) : usable.find((a) => a.name === last?.agent) ?? usable.find((a) => a.signed_in) ?? usable[0] ?? agents[0];
   return {
     machine: here?.name ?? "", projects, agents, missing: (here?.agents ?? []).filter((a) => !a.installed).map((a) => a.name),
-    ...(project && { project }), ...(agent && { agent }),
+    ...(project && { project }), ...(agent && { agent }), ...(wanted && !agent && { gone: wanted }),
     model: agent?.models.some((m) => m.id === picked.model) ? (picked.model ?? "") : "",
     effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
     ...(picked.worktree && project?.worktrees.some((w) => w.name === picked.worktree) ? { where: picked.worktree } : picked.own === false && { where: "" }),

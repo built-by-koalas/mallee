@@ -822,6 +822,7 @@ const rules = {
   },
   async "a new thread isn't offered a model that a rule of the person's forbids"() {
     const p = await open("/new/shop?sample=listed");
+    await p.getByLabel("Agent", { exact: true }).selectOption("claude");
     const fable = p.getByLabel("Model", { exact: true }).locator('option[value="fable"]');
     await p.waitForFunction(() => document.querySelector('option[value="fable"]')?.disabled);
     assert.equal(await fable.textContent(), "fable (your rule: never)");
@@ -1361,6 +1362,17 @@ const rules = {
     assert.equal(await chips.filter({ hasText: "stock.csv" }).locator("canvas").count(), 0);
     await p.close();
   },
+  async "the agent shown for a new thread holds while other threads go on, on New thread and on the start page"() {
+    for (const path of ["/new?sample=shop", "/?sample=shop"]) {
+      const p = await open(path);
+      const agent = p.getByLabel("Agent", { exact: true });
+      await agent.waitFor();
+      const shown = await agent.inputValue();
+      await p.waitForTimeout(2500); // (the made-up list moves once a second, and another agent's thread becomes the newest)
+      assert.equal(await agent.inputValue(), shown, path);
+      await p.close();
+    }
+  },
   async "a picture pasted or dropped while a question stands is answered with a line, and nothing is added"() {
     const p = await open("/t/ask-permission?sample=cards");
     await p.locator("section.q").waitFor();
@@ -1509,6 +1521,7 @@ const rules = {
   },
   async "a new thread takes a picture for an agent that takes files, and for no other"() {
     const p = await open("/new?sample=listed");
+    await p.getByLabel("Agent", { exact: true }).selectOption("claude");
     const add = p.locator('input[type="file"]');
     await add.waitFor({ state: "attached" });
     const paste = () => box(p).evaluate((on) => {
