@@ -213,6 +213,21 @@ impl From<&str> for Untold {
     fn from(why: &str) -> Self { Untold::NotSent(why.into()) }
 }
 
+/// A zero-based pick or the person's words, even when they read like a displayed option.
+pub enum Answer<'a> {
+    Choice(usize),
+    Words(&'a str),
+}
+
+impl<'a> Answer<'a> {
+    fn text(&self, expected: &'a Asks) -> Result<&'a str, Unanswered> {
+        match self {
+            Self::Choice(i) => expected.options.get(*i).map(String::as_str).ok_or(Unanswered::Changed),
+            Self::Words(text) => Ok(text),
+        }
+    }
+}
+
 /// A dialect. Every verb reads and writes the stream folder only, so any mallee can call it.
 pub trait Wire: Sync {
     fn name(&self) -> &'static str;
@@ -228,6 +243,10 @@ pub trait Wire: Sync {
     /// Answers request `id` if it is still open and reads as `expected`; `said` is an option's words
     /// (several joined by ", ") or the person's own. What went, to say.
     fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, Unanswered>;
+    /// Keep a pick separate from typed text for dialects whose labels need escaping.
+    fn answer_as(&self, dir: &Path, id: &str, expected: &Asks, answer: Answer<'_>) -> Result<String, Unanswered> {
+        self.answer(dir, id, expected, answer.text(expected)?)
+    }
     /// `None`: the dialect can't tell, its hooks do (claude).
     fn state(&self, dir: &Path) -> Option<State>;
     /// The agent's id of the session: how it is taken up again, here or in its own terminal.

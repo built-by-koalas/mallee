@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
-use super::{Can, Choice, Event, Image, Kind, Request, Setting, Start, State, Status, Untold, Wire, alive, clean, hold, lock, read, write};
+use super::{Answer, Can, Choice, Event, Image, Kind, Request, Setting, Start, State, Status, Untold, Wire, alive, clean, hold, lock, read, write};
 use crate::{Asks, headless};
 
 pub use bridge::serve as bridge;
@@ -166,6 +166,11 @@ impl Wire for Codex {
     }
 
     fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
+        let answer = expected.options.iter().position(|o| o == said).map_or(Answer::Words(said), Answer::Choice);
+        self.answer_as(dir, request_id, expected, answer)
+    }
+
+    fn answer_as(&self, dir: &Path, request_id: &str, expected: &Asks, answer: Answer<'_>) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
         let r = seen.open.iter().find(|r| known(r)).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
@@ -177,16 +182,17 @@ impl Wire for Codex {
         }
         let method = r["method"].as_str().unwrap_or("");
         let params = &r["params"];
-        let listed = expected.options.iter().position(|o| o == said);
+        let said = answer.text(expected)?;
+        let listed = match answer { Answer::Choice(i) => Some(i), Answer::Words(_) => None };
         let result = if method == QUESTIONS {
             if listed.is_none() && !now.custom {
                 return Err("Choose one of its options.".into());
             }
-            if now.custom && said == WRITE {
+            let (_, q) = next_question(params, &answers).ok_or("it asks nothing now")?;
+            if listed.is_some() && now.custom && q["options"].as_array().is_none_or(Vec::is_empty) {
                 return Err("Write your answer.".into());
             }
             let kept = half(dir, &r["n"]);
-            let (_, q) = next_question(params, &answers).ok_or("it asks nothing now")?;
             // The card escapes labels. A selected option answers with its original value.
             let answer = if now.deny.is_some() {
                 vec![]

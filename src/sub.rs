@@ -2219,19 +2219,22 @@ fn describe(a: &Asks, agent: &str, request: Option<&str>) -> serde_json::Value {
 }
 
 fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Reply) -> Result<String, String> {
+    use mallee_driver::wire::{Answer, Unanswered};
+    let mut pick = None;
     let words = match reply {
         asks::Reply::Choices(ns) => {
             asks::changes(a, &ns)?;
+            if let [n] = ns[..] { pick = Some(n as usize - 1); }
             ns.iter().map(|n| a.options[*n as usize - 1].as_str()).collect::<Vec<_>>().join(", ")
         }
         asks::Reply::Words(text) => text.trim().to_owned(),
         asks::Reply::Note(..) => return Err("This question does not take notes".into()),
     };
-    use mallee_driver::wire::Unanswered;
+    let answer = pick.map_or(Answer::Words(&words), Answer::Choice);
     // the call it asks a yes for, and whether this is one
     let asked = wire_pending(&dir.to_string_lossy()).filter(|q| q.id == request)
         .and_then(|q| Some((crate::wired::turn_of(dir), [q.once, q.always].into_iter().flatten().any(|i| q.asks.options.get(i) == Some(&words)), q.call?)));
-    let told = mallee_driver::wire::at(dir).answer(dir, request, a, &words).map_err(|e| match e {
+    let told = mallee_driver::wire::at(dir).answer_as(dir, request, a, answer).map_err(|e| match e {
         Unanswered::Gone | Unanswered::Changed => CHANGED.to_string(),
         refused => refused.to_string(),
     })?;
@@ -3491,6 +3494,31 @@ mod tests {
         let mut next = copy.clone();
         next.asks.prompt = Some("two".into());
         assert!(!copy.same(&next));
+    }
+
+    #[test]
+    fn stream_answer_keeps_typed_words_distinct_from_an_escaped_label() {
+        use mallee_driver::wire;
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("wire"), "codex").unwrap();
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+        wire::write(&mut out, &json!({"id":"open-1","result":{"thread":{"id":"t"}}})).unwrap();
+        let field = |id: &str| json!({"id":id,"question":"Which?","isOther":true,"options":[{"label":"A\nB"}]});
+        wire::write(&mut out, &json!({"id":9,"method":"item/tool/requestUserInput",
+            "params":{"threadId":"t","questions":[field("a"),field("b")]}})).unwrap();
+        let answer = |reply| {
+            let q = wire::at(dir).pending(dir).unwrap();
+            assert_eq!(q.asks.options, [r"A\nB"]);
+            answer_stream(dir, &q.id, &q.asks, reply).unwrap();
+        };
+        answer(asks::Reply::Words(r"A\nB".into()));
+        answer(asks::Reply::Choices(vec![1]));
+        let got = wire::read(&dir.join("in.jsonl"), 0).0;
+        assert_eq!(got[0]["result"]["answers"], json!({"a":{"answers":[r"A\nB"]},"b":{"answers":["A\nB"]}}));
     }
 
     #[test]
