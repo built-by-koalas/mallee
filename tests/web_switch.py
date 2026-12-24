@@ -66,7 +66,7 @@ def takes_model(m: Mallee) -> None:
         ('message=dict(role=role, model="opus", content=content)', 'timestamp=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), message=dict(role=role, **dict(model=model) if role == "assistant" else {}, content=content)'),
         ("todo = []\n", 'todo, model = [], "opus"\n'),
         # (stopped, it calls the next words a turn: a command is none, and its state stays as it stands)
-        ('                tag("state", "busy")\n                return typed.decode()', '                if not typed.startswith((b"/model ", b"/effort ")): tag("state", "busy")\n                return typed.decode()'),
+        ('                tag("state", "busy")\n                return typed.decode()', '                if typed != b"/model" and not typed.startswith((b"/model ", b"/effort ")): tag("state", "busy")\n                return typed.decode()'),
         ('    write("user", [dict(type="text", text=words)])\n    if words.startswith("plan "):', '''    if words.startswith("/model "):
         model = words.split()[1]
         write("user", f"<command-name>/model</command-name>\\n<command-args>{model}</command-args>")
