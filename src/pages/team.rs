@@ -198,7 +198,8 @@ fn online(command: &str, log: &str, relay: Run) -> Result<String, String> {
 }
 
 fn read(log: &str, relay: Run) -> Result<Seen, String> {
-    let offline = online("sync", log, relay).err();
+    // (a held post stops a sync after it has fetched: the relay is there)
+    let offline = online("sync", log, relay).err().filter(|why| !why.starts_with("thread audience changed"));
     let posts = parsed::<Reader>(relay(&["show", log, "--json"], "")?)?.posts;
     let review = relay(&["review", log, "--json"], "").and_then(parsed::<Review>);
     let shut = offline.as_deref().filter(|why| shut_out(why));
