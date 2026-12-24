@@ -21,7 +21,7 @@ import {
   openFindings,
   scrollDelta,
   showNote,
-  toldOf, sameFile, isPicture } from "./changes.ts";
+  toldOf, sameFile, isPicture, fitWidth } from "./changes.ts";
 
 const sampleChanges: Changes = {
   added: 3,
@@ -220,4 +220,8 @@ test("a file with no lines to count is told in the server's word", () => {
   const part = { added: 0, removed: 0, rows: [] };
   assert.deepEqual((["new", "deleted", "renamed", "changed", undefined] as const).map((change) => toldOf([{ ...part, ...(change && { change }) }])), ["new", "deleted", "renamed", "changed", "changed"]);
   assert.equal(toldOf([{ ...part, added: 1, change: "new" }]), "");
+});
+
+test("a picture is decoded no larger than 1600 either way: a tall one too", () => {
+  assert.deepEqual([fitWidth(800, 600), fitWidth(3200, 1000), fitWidth(1600, 25000), fitWidth(400, 3200)], [undefined, 1600, 102, 200]);
 });

@@ -569,6 +569,19 @@ const rules = {
       await p.close();
     }
   },
+  async "a picture far out of sight is let go of, its place kept, and is drawn again as it comes back"() {
+    const p = await browser.newPage({ viewport: { width: 390, height: 500 } });
+    await p.goto(`${AT}/t/till/changes?sample=changesPictures`);
+    const first = p.getByRole("group", { name: "art/shelf.png" });
+    await first.locator("canvas").first().waitFor();
+    const tall = (await first.boundingBox()).height;
+    await p.getByRole("group", { name: "art/window.jpg" }).scrollIntoViewIfNeeded();
+    await first.locator("canvas").first().waitFor({ state: "detached" });
+    assert.ok(Math.abs((await first.boundingBox()).height - tall) < 2);
+    await first.scrollIntoViewIfNeeded();
+    await first.locator("canvas").first().waitFor();
+    await p.close();
+  },
   async "with many files only the pane scrolls, a head hides the lines under it, and the list drops from the line at the top"() {
     for (const [at, width] of [["changesMany", 1280], ["shop", 1544]]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });

@@ -353,3 +353,10 @@ export function nextAt(tops: readonly number[], from: number, way: 1 | -1): numb
 
 /** A file the server can show as a picture: it says by the first bytes whether it is one. Never an svg, which is text. */
 export const isPicture = (path: string): boolean => /\.(png|jpe?g|gif|webp)$/i.test(path);
+
+/** How wide to decode a picture so that neither of its sides is over `MOST`; undefined: as it is. */
+export function fitWidth(width: number, height: number): number | undefined {
+  const over = Math.max(width, height) / MOST_PIXELS;
+  return over > 1 ? Math.max(1, Math.floor(width / over)) : undefined;
+}
+const MOST_PIXELS = 1600;
