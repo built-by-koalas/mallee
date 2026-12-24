@@ -1124,6 +1124,8 @@ mod tests {
             .env("PATH", shop.0.join("bin"))
             .output().unwrap();
         assert!(out.status.success(), "stdout:\n{}\nstderr:\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        // (a renamed inner test would run nothing and still succeed)
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "stdout:\n{}", String::from_utf8_lossy(&out.stdout));
     }
 
     #[cfg(unix)]
