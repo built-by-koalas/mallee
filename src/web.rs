@@ -26,6 +26,8 @@ use words::Words;
 const PAGE: &[u8] = include_bytes!("../web/dist/index.html");
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/app.js")),
+    // (loaded by app.js when the right side is first opened)
+    ("/resizable.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/resizable.js")),
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../web/dist/app.css")),
     ("/agy.png", "image/png", include_bytes!("../web/dist/agy.png")),
     ("/claude.png", "image/png", include_bytes!("../web/dist/claude.png")),

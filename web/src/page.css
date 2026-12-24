@@ -305,3 +305,6 @@ th { font-weight: 600; }
 .picks .branch { display: flex; align-items: center; gap: 8px; padding-left: 10px; color: var(--t3); }
 .picks .branch input { min-width: 0; flex: 1; min-height: 30px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 7px; background: var(--bg); color: inherit; font: inherit; }
 @media (max-width: 720px) { .picks .branch { grid-column: 1 / -1; } .picks .branch input { min-height: 44px; font-size: 16px; } }
+
+/* (in a narrow talk column it stays one line) */
+.top .waits { flex: none; white-space: nowrap; }
