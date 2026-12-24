@@ -944,7 +944,8 @@ fn not_for_an_agent(root: &std::path::Path, args: &[&str]) -> Result<(), String>
         ["read" | "show" | "review" | "handoff" | "watch", log, ..] if org::valid_log(log) => Some(*log),
         _ => return Ok(()),
     };
-    if crate::notes::writer() == "you" && !crate::sub::by_an_agent() {
+    // (`halt`'s knows mallee's reviewers, which have no pane of their own)
+    if crate::notes::writer() == "you" && !crate::halt::by_agent() && !crate::sub::by_an_agent() {
         return Ok(());
     }
     match shared {

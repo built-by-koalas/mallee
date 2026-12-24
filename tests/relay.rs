@@ -14,6 +14,7 @@ fn relay(data: &Path) -> Command {
         // (these are a person's commands, whoever runs the tests)
         .env_remove("CLAUDECODE")
         .env_remove("MALLEE_AGENT")
+        .env_remove("MALLEE_REVIEW_AGENT")
         .env_remove("OPENCODE")
         .env_remove("TMUX_PANE")
         .stdin(Stdio::piped())
@@ -38,9 +39,11 @@ fn run(data: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
 fn an_agent_neither_posts_nor_shares() {
     let data = tempfile::tempdir().unwrap();
     for args in [&["post", "lab/l"][..], &["queue", "lab/l", "x"], &["thread", "share", "lab", "l", "account", "bo"]] {
-        let out = relay(data.path()).args(args).env("CLAUDECODE", "1").output().unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success() && said.contains("refused where an agent runs"), "{args:?}: {said}");
+        for mark in ["CLAUDECODE", "MALLEE_REVIEW_AGENT"] {
+            let out = relay(data.path()).args(args).env(mark, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success() && said.contains("refused where an agent runs"), "{mark} {args:?}: {said}");
+        }
     }
 }
 
