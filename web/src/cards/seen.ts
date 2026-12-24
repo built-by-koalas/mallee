@@ -13,6 +13,8 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
   const [steady] = useState(() => new Steady());
   const sight = useRef(new Sight());
   const at = useRef("");
+  /** The glide whose end is waited for. */
+  const awaited = useRef<Animation | undefined>(undefined);
   const [seen, setSeen] = useState(false);
   /** Why the last press did nothing. */
   const [early, setEarly] = useState(false);
@@ -50,9 +52,13 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
     if (glide) {
       steady.moved(time);
       setStill(false);
-      // (also where it is cut short for another one: that one is then looked at)
-      const ended = (): void => { steady.moved(performance.now()); looks.current(); };
-      void glide.finished.then(ended, ended);
+      // (once for each, however often it is looked at while it goes: a reply that streams cuts one short for the next
+      // without end. One cut short is looked at too, and with it the one that took its place.)
+      if (glide !== awaited.current) {
+        awaited.current = glide;
+        const ended = (): void => { steady.moved(performance.now()); looks.current(); };
+        void glide.finished.then(ended, ended);
+      }
     }
   };
   const looks = useRef(look);
