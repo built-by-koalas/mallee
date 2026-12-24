@@ -237,6 +237,10 @@
   white-space: nowrap;
 }
 
+.ch-dir {
+  color: var(--t2);
+}
+
 .ch-folder {
   padding: 8px 14px 2px;
   font-size: 12px;
