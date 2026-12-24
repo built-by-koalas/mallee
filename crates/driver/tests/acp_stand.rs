@@ -201,7 +201,7 @@ fn what_it_refuses_at_the_start_or_in_a_turn_is_said() {
         let (dir, started) = stage.start(play, "no-image", |_| {});
         started.unwrap();
         let picture = Image { mime: "image/png".into(), data: "AA==".into() };
-        assert!(wire::of(play).unwrap().tell(&dir, "look", &[picture]).unwrap_err().contains("no pictures"));
+        assert!(wire::of(play).unwrap().tell(&dir, "look", &[picture]).unwrap_err().why().contains("no pictures"));
     }
 }
 

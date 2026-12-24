@@ -6,7 +6,7 @@ use std::sync::{LazyLock, Mutex};
 
 use serde_json::{Value, json};
 
-use super::{Can, Event, Image, Request, Setting, Start, State, Status, Wire, clean, lock, read, write};
+use super::{Can, Event, Image, Request, Setting, Start, State, Status, Untold, Wire, clean, lock, read, write};
 use crate::{Asks, headless};
 
 pub struct Claude;
@@ -32,15 +32,15 @@ impl Wire for Claude {
         std::fs::write(s.dir.join("mode"), &s.mode).map_err(|e| e.to_string())?;
         // the folder it runs in, for its requests to say (claude's own words about it are not asked)
         std::fs::write(s.dir.join("cwd"), s.cwd.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-        if !s.task.is_empty() { self.tell(&s.dir, &s.task, &s.images)?; }
+        if !s.task.is_empty() { self.tell(&s.dir, &s.task, &s.images).map_err(Untold::why)?; }
         Ok(pid)
     }
 
-    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), String> {
-        if images.is_empty() { return headless::say(dir, words); }
+    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), Untold> {
+        if images.is_empty() { return Ok(headless::say(dir, words)?); }
         let mut content: Vec<Value> = images.iter().map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}})).collect();
         content.push(json!({"type": "text", "text": words}));
-        headless::tell(dir, Value::Array(content))
+        Ok(headless::tell(dir, Value::Array(content))?)
     }
 
     fn stop_turn(&self, dir: &Path) -> Result<(), String> {

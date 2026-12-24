@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Can, Choice, Event, Image, Kind, Request, Setting, Start, State, Status, Wire, alive, clean, hold, lock, read, write};
+use super::{Can, Choice, Event, Image, Kind, Request, Setting, Start, State, Status, Untold, Wire, alive, clean, hold, lock, read, write};
 use crate::Asks;
 
 pub struct Acp;
@@ -381,7 +381,7 @@ fn call(dir: &Path, method: &str, params: Value) -> Result<Value, String> {
         // it may have died: looked for twice a second
         if looked.elapsed() > Duration::from_millis(500) {
             looked = Instant::now();
-            if !alive(dir) { return Err(format!("it ended: {}", err_tail(dir))); }
+            if !alive(dir) { return Err(format!("it ended: {}", err_tail(dir)).into()); }
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -588,7 +588,7 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     if !s.task.is_empty() {
         // no other way to give them: at the top of the first task
         let task = if s.agent != "grok" && !s.rules.is_empty() { format!("{}\n{}", s.rules, s.task) } else { s.task.clone() };
-        acp.tell(dir, &task, &s.images)?;
+        acp.tell(dir, &task, &s.images).map_err(Untold::why)?;
     }
     Ok(())
 }
@@ -658,7 +658,7 @@ impl Wire for Acp {
         Ok(pid)
     }
 
-    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), String> {
+    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), Untold> {
         let session = session_id(dir)?;
         if std::fs::read_to_string(dir.join("agent")).is_ok_and(|a| a.trim() == "opencode")
             && matches!(super::started_in(dir).as_deref(), Ok("ask" | "plan"))
@@ -672,7 +672,7 @@ impl Wire for Acp {
         let mut prompt: Vec<Value> = images.iter().map(|i| json!({"type": "image", "mimeType": i.mime, "data": i.data})).collect();
         prompt.push(json!({"type": "text", "text": words}));
         if !alive(dir) {
-            return Err(format!("it ended: {}", err_tail(dir)));
+            return Err(format!("it ended: {}", err_tail(dir)).into());
         }
         let mut f = lock(dir)?;
         if busy(&seen(dir)) {

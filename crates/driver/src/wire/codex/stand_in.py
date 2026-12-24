@@ -164,6 +164,10 @@ def got(line):
         if p["input"][-1]["text"] == "lost":
             done(p["expectedTurnId"])
         send({"id": i, "error": {"code": -32600, "message": "no active turn to steer"}})
+    elif method == "turn/steer" and p["input"][-1]["text"] == "unanswered":
+        # the words arrive, and it ends before it says so
+        say(p["expectedTurnId"], "steered: unanswered")
+        os._exit(0)
     elif method == "turn/steer":
         send({"id": i, "result": {"turnId": p["expectedTurnId"]}})
         say(p["expectedTurnId"], "steered: " + p["input"][-1]["text"])

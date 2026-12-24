@@ -1045,9 +1045,18 @@ pub(crate) fn say_stream(p: &Pane, words: &str, who: Who) -> Result<(), String> 
     let dir = std::path::Path::new(&p.stream);
     let wire = mallee_driver::wire::at(dir);
     let pictures = if wire.can(dir).images { wired::pictures(words) } else { Vec::new() };
-    wire.tell(dir, words, &pictures)?;
+    wire.tell(dir, words, &pictures).map_err(untold)?;
     wired::note_said(dir, words);
     Ok(())
+}
+
+/// A wire's state as every sender here reads it (`sub::maybe_sent`), across machines too.
+fn untold(u: mallee_driver::wire::Untold) -> String {
+    use mallee_driver::wire::Untold;
+    match u {
+        Untold::NotSent(why) => why,
+        Untold::NotKnown(why) => format!("What you sent {} there: {why}", crate::remote::machine::MAYBE_SENT),
+    }
 }
 
 /// Why words are not typed to an agent that left the conversation they were written for.
@@ -1455,6 +1464,13 @@ pub fn shut_out() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_words_known_unsent_are_given_again() {
+        use mallee_driver::wire::Untold;
+        assert!(crate::sub::maybe_sent(&untold(Untold::NotKnown("codex has not said that it took this".into()))));
+        assert!(!crate::sub::maybe_sent(&untold(Untold::NotSent("codex has ended".into()))));
+    }
 
     #[test]
     fn a_second_stop_key_goes_only_while_the_turn_goes_on() {

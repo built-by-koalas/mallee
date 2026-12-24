@@ -102,6 +102,8 @@ fn a_thread_is_started_told_asked_and_taken_up() {
     until(|| Codex.last_said(&dir).contains("steered: faster").then_some(()));
     // words it won't take are not said to have gone
     let refused = Codex.tell(&dir, "refused", &[]).unwrap_err();
+    assert!(matches!(refused, Untold::NotSent(_)), "{refused:?}");
+    let refused = refused.why();
     assert!(refused.contains("no active turn to steer") && refused.ends_with("Nothing was sent."), "{refused}");
     // words that lose the race with the turn's end start the next one
     Codex.tell(&dir, "lost", &[]).unwrap();
@@ -117,6 +119,20 @@ fn a_thread_is_started_told_asked_and_taken_up() {
     Codex.tell(&dir, "die", &[]).unwrap();
     until(|| (Codex.state(&dir) == Some(State::Failed("stand-in: died".into()))).then_some(()));
     assert!(Codex.tell(&dir, "again", &[]).is_err());
+}
+
+#[test]
+fn words_taken_and_never_answered_for_are_not_known_unsent() {
+    let (_tmp, s) = run("silent", "", &[]);
+    Codex.start(&s).unwrap();
+    let dir = s.dir.clone();
+    // they are not said to be unsent, and stand in it once
+    Codex.tell(&dir, "slow", &[]).unwrap();
+    until(|| (Codex.state(&dir) == Some(State::Working)).then_some(()));
+    let silent = Codex.tell(&dir, "unanswered", &[]).unwrap_err();
+    assert!(matches!(silent, Untold::NotKnown(_)), "{silent:?}");
+    let sent = std::fs::read_to_string(dir.join("in.jsonl")).unwrap();
+    assert_eq!(sent.matches("\"unanswered\"").count(), 1, "{sent}");
 }
 
 #[test]

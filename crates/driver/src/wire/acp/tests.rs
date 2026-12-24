@@ -283,6 +283,7 @@ fn opencode_modes_against_acp_stand() {
     )
     .unwrap();
     let err = w.tell(&late_dir, "next", &[]).unwrap_err();
+    let err = err.why();
     assert!(err.contains("opencode.json"), "{err}");
     let _ = crate::headless::stop(&late_dir);
 

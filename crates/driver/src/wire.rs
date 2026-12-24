@@ -191,6 +191,28 @@ impl From<&str> for Unanswered {
     fn from(why: &str) -> Self { Unanswered::Refused(why.into()) }
 }
 
+/// What became of words `tell` did not see taken (seen taken: `Ok`). Given again by itself only after `NotSent`.
+#[derive(Debug)]
+pub enum Untold {
+    NotSent(String),
+    /// they went, and whether the agent has them is not known
+    NotKnown(String),
+}
+
+impl Untold {
+    pub fn why(self) -> String {
+        match self { Untold::NotSent(why) | Untold::NotKnown(why) => why }
+    }
+}
+
+impl From<String> for Untold {
+    fn from(why: String) -> Self { Untold::NotSent(why) }
+}
+
+impl From<&str> for Untold {
+    fn from(why: &str) -> Self { Untold::NotSent(why.into()) }
+}
+
 /// A dialect. Every verb reads and writes the stream folder only, so any mallee can call it.
 pub trait Wire: Sync {
     fn name(&self) -> &'static str;
@@ -198,7 +220,7 @@ pub trait Wire: Sync {
     /// Starts it (`hold`), its session begun or taken up, its task given. Its process group's id.
     fn start(&self, s: &Start) -> Result<u32, String>;
     /// Words as its next turn (while it works: as the dialect takes them, else `Err`).
-    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), String>;
+    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), Untold>;
     /// Stops the turn, and it stays; open requests of the turn are cancelled.
     fn stop_turn(&self, dir: &Path) -> Result<(), String>;
     /// The first request open.

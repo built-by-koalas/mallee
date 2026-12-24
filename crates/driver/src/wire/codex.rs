@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
-use super::{Can, Choice, Event, Image, Kind, Request, Setting, Start, State, Status, Wire, alive, clean, hold, lock, read, write};
+use super::{Can, Choice, Event, Image, Kind, Request, Setting, Start, State, Status, Untold, Wire, alive, clean, hold, lock, read, write};
 use crate::{Asks, headless};
 
 pub use bridge::serve as bridge;
@@ -73,7 +73,7 @@ impl Wire for Codex {
         Ok(pid)
     }
 
-    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), String> {
+    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), Untold> {
         if !alive(dir) {
             return Err("codex has ended".into());
         }
@@ -100,7 +100,7 @@ impl Wire for Codex {
             params["threadId"] = json!(thread);
             params["input"] = Value::Array(input.clone());
             if method == "turn/start" {
-                return write(&mut f, &json!({"id": id("turn"), "method": method, "params": params}));
+                return Ok(write(&mut f, &json!({"id": id("turn"), "method": method, "params": params}))?);
             }
             // a steer can lose the race with its turn's end: its answer is waited for
             let (sent, from) = (json!(id("steer")), std::fs::metadata(dir.join("out.jsonl")).map_or(0, |m| m.len()));
@@ -111,7 +111,7 @@ impl Wire for Codex {
             let over = Instant::now() + Duration::from_secs(2);
             while Seen::of(dir).turn.as_deref() == params["expectedTurnId"].as_str() {
                 if Instant::now() > over {
-                    return Err(format!("codex did not take that: {why}. Nothing was sent."));
+                    return Err(format!("codex did not take that: {why}. Nothing was sent.").into());
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -339,7 +339,7 @@ impl Codex {
         }
         send(json!({"id": id("limits"), "method": "account/rateLimits/read"}))?;
         if !s.task.is_empty() {
-            self.tell(dir, &s.task, &s.images)?;
+            self.tell(dir, &s.task, &s.images).map_err(Untold::why)?;
         }
         Ok(())
     }
@@ -373,13 +373,13 @@ fn nanos() -> u128 {
 }
 
 /// Codex's answer to the steer `sent`: why it refused it, or nothing where it took it.
-fn steered(dir: &Path, from: u64, sent: &Value, end: Instant) -> Result<Option<String>, String> {
+fn steered(dir: &Path, from: u64, sent: &Value, end: Instant) -> Result<Option<String>, Untold> {
     loop {
         if let Some(l) = read(&dir.join("out.jsonl"), from).0.iter().find(|l| l["id"] == *sent && l.get("method").is_none()) {
             return Ok(l.get("error").map(|e| clean(e["message"].as_str().unwrap_or("it was refused"), 400)));
         }
         if !alive(dir) || Instant::now() > end {
-            return Err("codex has not said that it took this: look before you send it again".into());
+            return Err(Untold::NotKnown("codex has not said that it took this: look before you send it again".into()));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
