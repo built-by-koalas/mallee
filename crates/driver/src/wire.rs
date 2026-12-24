@@ -282,22 +282,37 @@ pub fn hold(dir: &Path, argv: &[String], cwd: &Path, env: &[(String, String)]) -
     let agent = crate::at::command(Command::new(program).args(args).current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v))));
     let env = agent.get_envs().filter_map(|(k, v)| Some(format!("{}={} ", k.to_string_lossy(), quote(&v?.to_string_lossy()))));
     let run = env.collect::<String>() + &std::iter::once(agent.get_program()).chain(agent.get_args()).map(|w| quote(&w.to_string_lossy())).collect::<Vec<_>>().join(" ");
-    // `tail -f` outlives the agent: its end is told by `exit`
-    // then the group is ended, `tail` and this shell with it
-    let run = format!("{{ {run}; echo $? > {}; kill 0; }}", quote(&dir.join("exit").to_string_lossy()));
-    let mut sh = Command::new("sh");
-    sh.arg("-c").arg(crate::headless::pipe(dir, &run));
-    if let Some(d) = agent.get_current_dir() {
-        sh.current_dir(d);
-    }
+    // Two processes beside the agent, in a group of their own, joined to each other and to nothing of mallee's:
+    // `tail`, and a shell that waits for the agent. `tail -f` outlives it: its end is told by `exit`, then the group
+    // is ended.
+    let q = |f: &str| quote(&dir.join(f).to_string_lossy());
+    // (`held` is on the shell's 9, not the agent's: what it leaves behind must not keep it)
+    let run = format!("exec 9>&2 > {} 2> {}; {run} 9>&-; echo $? > {}; kill 0", q("out.jsonl"), q("err.log"), q("exit"));
     use std::os::unix::process::CommandExt;
-    // held by the shell and `tail` (their stdin) for as long as they are there
+    // held by `tail` and the shell for as long as they are there
     let held = std::fs::File::create(dir.join("held")).and_then(|f| f.lock().map(|()| f)).map_err(|e| e.to_string())?;
-    let mut child = sh.stdin(held).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
-    drop(sh);
-    let id = child.id();
-    // reaped when it ends, or its group would seem to be there for as long as this mallee
-    std::thread::spawn(move || child.wait());
+    let shells = |line: String| {
+        let mut sh = Command::new("sh");
+        sh.arg("-c").arg(line);
+        if let Some(d) = agent.get_current_dir() {
+            sh.current_dir(d);
+        }
+        sh
+    };
+    let mut tail = shells(format!("exec {}", crate::headless::follow(dir)))
+        .stdin(held.try_clone().map_err(|e| e.to_string())?).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
+    let id = tail.id();
+    let lines = tail.stdout.take().ok_or("no pipe from tail")?;
+    let shell = shells(run).stdin(lines).stdout(Stdio::null()).stderr(held).process_group(id as i32).spawn();
+    // reaped when they end, or the group would seem to be there for as long as this mallee
+    std::thread::spawn(move || tail.wait());
+    match shell {
+        Ok(mut child) => std::thread::spawn(move || child.wait()),
+        Err(e) => {
+            let _ = Command::new("kill").args(["--", &format!("-{id}")]).status();
+            return Err(e.to_string());
+        }
+    };
     std::fs::write(dir.join("pid"), id.to_string()).map_err(|e| e.to_string())?;
     Ok(id)
 }

@@ -274,3 +274,38 @@ fn one_whose_holder_was_killed_is_lost_whatever_has_its_id_now() {
     assert!(!wire::alive(&dir));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Run in a process of its own by the test below: it holds a `cat` and is gone.
+#[test]
+fn holds_and_leaves() {
+    let Ok(dir) = std::env::var("MALLEE_TEST_HOLD") else { return };
+    wire::hold(Path::new(&dir), &["cat".into()], Path::new("/"), &[]).unwrap();
+}
+
+#[test]
+fn two_processes_beside_the_agent_and_it_stays_when_mallee_is_gone() {
+    let dir = std::env::temp_dir().join(format!("mallee-musts-left-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let left = std::process::Command::new(std::env::current_exe().unwrap()).args(["holds_and_leaves", "--exact"])
+        .env("MALLEE_TEST_HOLD", &dir).output().unwrap();
+    assert!(left.status.success());
+    let group = std::fs::read_to_string(dir.join("pid")).unwrap();
+    assert!(wire::alive(&dir));
+    wire::write(&mut wire::lock(&dir).unwrap(), &serde_json::json!({"said": "after it left"})).unwrap();
+    let heard = || std::fs::read_to_string(dir.join("out.jsonl")).unwrap_or_default().contains("after it left");
+    for _ in 0..300 {
+        if heard() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(heard());
+    let ps = std::process::Command::new("ps").args(["-axo", "pgid=,command="]).output().unwrap();
+    let ours: Vec<String> = String::from_utf8_lossy(&ps.stdout).lines().filter(|l| l.split_whitespace().next() == Some(group.trim())).map(String::from).collect();
+    assert_eq!(ours.len(), 3, "{ours:#?}");
+    std::process::Command::new("kill").args(["--", &format!("-{}", group.trim())]).status().unwrap();
+    for _ in 0..300 {
+        if !wire::alive(&dir) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!wire::alive(&dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}
