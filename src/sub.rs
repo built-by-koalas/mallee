@@ -22,6 +22,7 @@ const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--mod
     Prefer an idle helper on the same issue and revision. --new starts fresh.
     --independent isolates a review. --from THREAD forks or carries a chosen thread.
     --fresh-from THREAD uses only a short handoff from that thread.
+    --low-risk GROUP records comparable fresh ask tasks for context evaluation.
     --route CLASS selects among project-approved subscriptions for a local --mode ask task.
     --coordinate keeps a matching active owner. --no-overlap dismisses suggestions.
     --fast and --no-fast start a fresh Codex terminal with its own speed setting.
@@ -1923,6 +1924,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let mut share = true;
     let mut independent = false;
     let mut summary = false;
+    let mut cohort = None;
     let mut route = None;
     let mut coordinate = false;
     let mut dismiss = false;
@@ -1944,6 +1946,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 new = true;
             }
             "--terminal" => { terminal = true; new = true; }
+            "--low-risk" => {
+                let label = it.next().ok_or("--low-risk requires a group")?;
+                names::check(label)?;
+                cohort = Some(label.as_str());
+                new = true;
+            }
             "--route" => route = Some(it.next().ok_or("--route requires a task class")?),
             "--coordinate" => coordinate = true,
             "--no-overlap" => dismiss = true,
@@ -2228,7 +2236,16 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if queued && given {
             return Err("Helper limit reached. This start takes its task at launch and cannot queue. Nothing was started.".into());
         }
-        if share && headless && !queued { task = crate::context::prepared(&cwd, agent, &task); }
+        if share && headless && !queued {
+            if let (Some(label), Some(dir)) = (cohort, project.as_deref())
+                && !independent && !compare && mode == "ask" && !model.is_empty() && mux::factory_run().is_none()
+            {
+                let group = crate::context::trials::Group { label, agent, model: &model, effort: &effort, wired };
+                let (message, note) = crate::context::trials::prepare(dir, &cwd, &task, group)?;
+                if let Some(note) = note { let _ = writeln!(out, "{note}"); }
+                task = message;
+            } else { task = crate::context::prepared(&cwd, agent, &task); }
+        }
         // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
         // lines of out.jsonl, read by mallee as they are written; its pane only holds it
         let stream = if headless && !wired { Some(stream_dir()?) } else { None };

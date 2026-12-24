@@ -10,10 +10,12 @@ use std::{
 };
 
 mod discoveries;
+pub(crate) mod trials;
 pub(crate) use discoveries::{SOURCES, PATHS, original, prepared};
 mod local;
 
-const HELP: &str = "mallee context learn [ID]                     index sources or prioritize one approved discovery
+const HELP: &str = "mallee context outcome ID RESULT…             report each attempt of a grouped task
+mallee context learn [ID]                     index sources or prioritize one approved discovery
 mallee context brief AGENT TASK…              preview permitted evidence
 mallee context discoveries add file|entry|tests|all_entries --for AGENT,… PATH…
 mallee context discoveries [list | rm ID]      inspect or remove a project discovery
@@ -329,6 +331,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let message = prepared(".", agent, &task);
             if message != original(&task) { println!("{message}"); }
         }
+        ["outcome", id, attempts @ ..] => return trials::record(&repo.common.join("mallee"), id, attempts),
         ["learn", args @ ..] => return discoveries::learn(&repo, args),
         ["discoveries", args @ ..] => return discoveries::run(&repo, args),
         [op @ ("read" | "grep"), args @ ..] => return local::run(&repo, op, args),

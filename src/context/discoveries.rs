@@ -142,11 +142,15 @@ pub(crate) fn original(text: &str) -> &str {
 pub(crate) fn prepared(folder: &str, agent: &str, task: &str) -> String {
     let task = original(task);
     let Some((stable, sources)) = supplement(folder, agent, task) else { return task.into() };
+    render(task, &sources, stable)
+}
+
+pub(super) fn render(task: &str, sources: &str, stable: bool) -> String {
     if stable { format!("{PREFIX}{task}{PATHS}{sources}") } else { format!("{task}{SOURCES}{sources}") }
 }
 
 // Only primary artifacts travel, even when the caller doesn't identify a review.
-fn supplement(folder: &str, agent: &str, task: &str) -> Option<(bool, String)> {
+pub(super) fn supplement(folder: &str, agent: &str, task: &str) -> Option<(bool, String)> {
     if folder.is_empty() || task.trim_start().starts_with(['/', '!']) { return None; }
     let root = Path::new(folder);
     let Some(common) = mallee_branches::common_dir(root) else { return None };

@@ -15,6 +15,7 @@ struct Settings {
     coordination: Option<bool>,
     routing: Option<bool>,
     proactive: Option<bool>,
+    experiments: Option<bool>,
 }
 
 fn settings(path: &Path) -> Result<Settings, ()> {
@@ -58,6 +59,11 @@ pub(crate) fn routing(project: &Path) -> bool {
 
 pub(crate) fn proactive(project: &Path) -> bool {
     let (enabled, source) = policy(Some(project), |s| s.proactive);
+    enabled && source != "default"
+}
+
+pub(crate) fn experiments(project: &Path) -> bool {
+    let (enabled, source) = policy(Some(project), |s| s.experiments);
     enabled && source != "default"
 }
 
