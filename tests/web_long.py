@@ -448,9 +448,11 @@ def without_hooks(browser: Browser, m: Mallee, agent: str, asks: bool) -> None:
             w.wait(4)
             expect(them.get_by_role("link", name=re.compile(name))).to_have_count(1)   # (to see it there is not to have looked at it)
         them.get_by_role("link", name=re.compile(name)).click()
-        expect(w.title).to_have_text(name)
-        if asks: expect(w.card).to_contain_text("Which fruit?")
+        if asks:   # (an asking thread is answered where it stands, in the Inbox)
+            expect(w.title).to_have_text("Inbox")
+            expect(w.page.get_by_role("main")).to_contain_text("Which fruit?")
         else:
+            expect(w.title).to_have_text(name)
             w.wait(3)
             expect(inbox(w)).to_contain_text("Nothing waits for you")
         assert tag(m, pane, "state") == "", f"it has a state after all: {tag(m, pane, 'state')}"
@@ -1628,9 +1630,9 @@ def opencode_2_out_of_sight(browser: Browser, m: Mallee, screen: str, says: str)
         (m.home / "go").touch()
         waits = inbox(w).get_by_role("region", name="Waits for you").get_by_role("link", name=re.compile("Paint the gate"))
         expect(waits).to_have_count(1, timeout=20_000)
-        waits.click()
-        expect(w.title).to_have_text("Paint the gate")
-        expect(w.card).to_contain_text(says)
+        waits.click()   # (an asking thread is answered where it stands, in the Inbox)
+        expect(w.title).to_have_text("Inbox")
+        expect(w.page.get_by_role("main")).to_contain_text(says)
         assert tag(m, pane, "state") == "", f"it has a state after all: {tag(m, pane, 'state')}"
 
 
