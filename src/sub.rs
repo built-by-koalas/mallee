@@ -1251,32 +1251,32 @@ fn mode_line(screen: &str) -> Option<&str> {
     let foot = lines.iter().rposition(rule)?;
     let top = lines[..foot].iter().rposition(rule)?;
     if !lines[top + 1..foot].first()?.starts_with(['❯', '!']) { return None; }
-    lines[foot + 1..].iter().find_map(|l| {
+    let mut signed = lines[foot + 1..].iter().filter_map(|l| {
         let l = l.trim_start();
         let l = ["-- INSERT -- ", "-- NORMAL -- "].iter().find_map(|vim| l.strip_prefix(vim)).unwrap_or(l);
         ["⏵⏵ ", "⏸ "].iter().find_map(|sign| l.strip_prefix(sign))
-    })
+    });
+    let line = signed.next()?;
+    signed.next().is_none().then_some(line)
 }
 
 const CLAUDE_MODES: [(&str, &str); 4] = [("plan mode on", "plan"), ("manual mode on", "ask"), ("accept edits on", "edits"), ("auto mode on", "auto")];
 
-/// A start flag may be stale. Neither codex's model, pi's thinking level nor opencode's Build says what it may do.
+/// Only a mode named on screen. A start flag may be stale, and a missing mode can be a clipped or wrapped line.
 fn shown_mode(agent: &str, screen: &str) -> Option<&'static str> {
-    if agent == "claude" {
-        let line = mode_line(screen)?;
-        return CLAUDE_MODES.iter().find(|(says, _)| line.starts_with(says)).map(|(_, mode)| *mode);
-    }
-    if !prompts_there(agent, screen) { return None; }
-    match (agent, crate::live::mode(agent, screen)?.as_str()) {
-        ("grok", "default") | ("agy", "ask") => Some("ask"),
-        ("grok", "always-approve") => Some("auto"),
+    match agent {
+        "claude" => {
+            let line = mode_line(screen)?;
+            CLAUDE_MODES.iter().find(|(says, _)| line.starts_with(says)).map(|(_, mode)| *mode)
+        }
+        "grok" if prompts_there(agent, screen) && crate::live::mode(agent, screen).as_deref() == Some("always-approve") => Some("auto"),
         _ => None,
     }
 }
 
 /// Keep the same lock as a mode change until the task goes.
 pub(crate) fn mode_input(p: &mux::Pane, mode: &str) -> Option<std::fs::File> {
-    if !p.stream.is_empty() || !matches!(p.agent.as_str(), "claude" | "agy" | "grok") { return None; }
+    if !p.stream.is_empty() || !matches!(p.agent.as_str(), "claude" | "grok") { return None; }
     let input = mux::input(&p.id).ok()?;
     if mux::under() == mux::Mux::Tmux { tmux::check_unattached(&p.id).ok()?; }
     (shown_mode(&p.agent, &mux::capture(&p.id)) == Some(mode)).then_some(input)
@@ -1602,6 +1602,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if task.trim().is_empty() {
         return Err("mallee sub start: say its task".into());
     }
+    if agent == "pi" && mode == "ask" {
+        return Err(format!("mallee sub start: {}. Nothing was started.", crate::agents::asks(agent, &mode)));
+    }
     if mode == "plan" && (headless || !machine.is_empty()) {
         return Err("mallee sub start: --mode plan is for a sub with its own screen, here: a plan is approved there, and its file read here".into());
     }
@@ -1811,11 +1814,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine)) }
     })?;
     crate::trace("sub tagged");
-    let mut notice = String::new();
-    if skipped {
-        let _ = writeln!(notice, "No idle {agent} confirmed {mode} mode. Started fresh.");
-    }
-    if agent == "pi" && mode == "ask" { let _ = writeln!(notice, "{}", crate::agents::asks(agent, &mode)); }
+    let notice = if skipped { format!("No idle {agent} confirmed {mode} mode. Started fresh.\n") } else { String::new() };
     out.push_str(&notice);
     if headless || given {
         // A busy agent need never show an idle prompt. Allow time for ssh to connect first.
@@ -3064,11 +3063,14 @@ mod tests {
         assert_eq!(shown_mode("claude", &claude("⏸ manual mode on")), Some("ask"));
         assert_eq!(shown_mode("claude", &claude("⏵⏵ accept edits on")), Some("edits"));
         assert_eq!(shown_mode("claude", &claude("⏵⏵ auto mode on")), Some("auto"));
+        assert_eq!(shown_mode("claude", &claude("⏸ manual mode on\n  ⏵⏵ auto mode on")), None);
         let grok = |line: &str| format!("╭────╮\n│ ❯  │\n╰── Grok 1{line} ─╯\nShift+Tab:mode");
-        assert_eq!(shown_mode("grok", &grok("")), Some("ask"));
+        assert_eq!(shown_mode("grok", &grok("")), None);
         assert_eq!(shown_mode("grok", &grok(" · always-approve")), Some("auto"));
         for line in [" · ask", " · auto-review"] { assert_eq!(shown_mode("grok", &grok(line)), None); }
-        assert_eq!(shown_mode("agy", "────\n> \n────\n? for shortcuts    model · low"), Some("ask"));
+        for footer in ["? for shortcuts    auto · model", "? for shortcuts    auto ·\n     model · low", "? for shortcuts    model · low"] {
+            assert_eq!(shown_mode("agy", &format!("────\n> \n────\n{footer}")), None, "{footer}");
+        }
         for (agent, text) in [("agy", "model · low"), ("pi", "model • high"), ("opencode", "┃  Build · model"), ("codex", "› \nmodel")] {
             assert_eq!(shown_mode(agent, text), None, "{agent}");
         }
