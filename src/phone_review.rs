@@ -23,7 +23,7 @@ fn within(checkout: &Path, path: &str) -> bool {
     use std::path::Component;
     if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) { return false; }
     match (checkout.canonicalize(), checkout.join(path).canonicalize()) {
-        (Ok(root), Ok(file)) => file.strip_prefix(&root).ok().is_some_and(|rel| !shut(&rel.to_string_lossy())),
+        (Ok(root), Ok(file)) => file.strip_prefix(&root).ok().is_some_and(|rel| shut(path) || !shut(&rel.to_string_lossy())),
         // one that was deleted has its lines in git alone
         (_, Err(e)) => e.kind() == std::io::ErrorKind::NotFound,
         _ => false,
