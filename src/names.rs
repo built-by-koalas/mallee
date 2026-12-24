@@ -15,9 +15,6 @@ const MOST: usize = 100_000;
 
 struct Listed { folder: String, at: Instant, files: Vec<String>, open: Vec<(String, String)>, changed: HashSet<String> }
 
-#[cfg(test)]
-static LIST_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 #[derive(Default)]
 struct Now {
     last: Option<Arc<Listed>>,
@@ -29,7 +26,12 @@ struct Now {
 }
 
 #[derive(Default)]
-pub(crate) struct Names { now: Mutex<Now>, news: Condvar }
+pub(crate) struct Names {
+    now: Mutex<Now>,
+    news: Condvar,
+    #[cfg(test)]
+    list_calls: std::sync::atomic::AtomicUsize,
+}
 
 impl Names {
     /// What fits `typed`, as the terminal finds it. It can take as long as `WAIT`.
@@ -71,6 +73,8 @@ impl Names {
                 now.listing = true;
                 let (names, folder) = (self.clone(), folder.to_owned());
                 std::thread::spawn(move || {
+                    #[cfg(test)]
+                    names.list_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let listed = list(folder);
                     let mut now = names.now.lock().unwrap();
                     (now.last, now.listing) = (Some(Arc::new(listed)), false);
@@ -93,6 +97,8 @@ impl Names {
                 now.listing = true;
                 let (names, folder) = (self.clone(), folder.to_owned());
                 std::thread::spawn(move || {
+                    #[cfg(test)]
+                    names.list_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let listed = list(folder);
                     let mut now = names.now.lock().unwrap();
                     (now.last, now.listing) = (Some(Arc::new(listed)), false);
@@ -119,8 +125,6 @@ fn match_files(open: &[(String, String)], words: &[String], exact: &str) -> Vec<
 }
 
 fn list(folder: String) -> Listed {
-    #[cfg(test)]
-    LIST_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = Path::new(&folder);
     let mut files = alone::checkout_files(dir).unwrap_or_else(|_| alone::files_under(dir));
     files.retain(|f| !f.chars().any(misleads));
@@ -224,7 +228,7 @@ mod tests {
             open,
             changed: HashSet::new(),
         }));
-        let before = LIST_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let before = names.list_calls.load(std::sync::atomic::Ordering::Relaxed);
         let began = Instant::now();
         for (q, want_first) in [
             (vec!["file_49999".into()], "src/mod_49/file_49999.rs"),
@@ -235,7 +239,7 @@ mod tests {
             assert!(!hits.is_empty() && hits[0] == want_first, "{q:?}: {hits:?}");
         }
         assert!(names.search(folder, &["no_such_xyz_123".into()], "").unwrap().is_empty());
-        assert_eq!(LIST_CALLS.load(std::sync::atomic::Ordering::Relaxed), before, "must not re-list per key");
+        assert_eq!(names.list_calls.load(std::sync::atomic::Ordering::Relaxed), before, "must not re-list per key");
         assert!(began.elapsed() < Duration::from_secs(1));
         assert!(!crate::shut::shut("src/exact.rs") && crate::shut::shut(".env"));
     }
