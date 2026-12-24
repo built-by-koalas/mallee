@@ -135,7 +135,8 @@ impl Files {
     }
 
     /// The words with their files, as the agent gets them. A picture's path is taken out of it again and pasted by itself
-    /// (`mallee_mux::tmux`), and the agent writes a sign of its own for it: so the id stands beside the name, by which `apart` knows it.
+    /// (`mallee_mux::tmux::paste_images`), from the browser too where the agent is claude or codex, and the agent writes a
+    /// sign of its own for it: so the id stands beside the name, by which `apart` knows it.
     pub fn typed(&self, text: &str, files: &[Added]) -> String {
         if files.is_empty() { return text.into(); }
         let lines: Vec<String> = files.iter().map(|f| format!("{} ({}): {}", f.name, f.id, crate::compose::as_word(&self.path(f).to_string_lossy(), false))).collect();

@@ -51,6 +51,28 @@ export function pasted(data: DataTransfer | null): File[] {
   return text && !files.some((f) => text.includes(f.name)) ? [] : files;
 }
 
+/** How many places take a dropped file now. */
+let takers = 0;
+
+/** For the whole page, once: a dropped file never opens in its place. Where nothing takes it, that is said. */
+export function keepsDrops(): void {
+  const said = document.createElement("p");
+  said.className = "nodrop";
+  said.setAttribute("role", "alert");
+  said.textContent = "A file can’t be added here. Nothing was opened or sent.";
+  let gone: number | undefined;
+  const keep = (e: DragEvent): void => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    if (e.type !== "drop" || takers > 0) return;
+    document.body.append(said);
+    clearTimeout(gone);
+    gone = window.setTimeout(() => said.remove(), 5000);
+  };
+  window.addEventListener("dragover", keep);
+  window.addEventListener("drop", keep);
+}
+
 /** Files dropped anywhere on the page. The browser never opens one in the page's place. */
 export function useDrop(take: (files: File[]) => void): void {
   const now = useRef(take);
@@ -61,9 +83,11 @@ export function useDrop(take: (files: File[]) => void): void {
       e.preventDefault();
       if (e.type === "drop") now.current([...e.dataTransfer.files]);
     };
+    takers += 1;
     window.addEventListener("dragover", over);
     window.addEventListener("drop", over);
     return () => {
+      takers -= 1;
       window.removeEventListener("dragover", over);
       window.removeEventListener("drop", over);
     };

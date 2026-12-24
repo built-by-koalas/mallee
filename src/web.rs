@@ -1394,6 +1394,11 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             (Some("agents"), _) => {
                 let mut line: Value = serde_json::from_str(&line).unwrap_or_default();
                 signed(&mut line["agents"]);
+                // (by each, for a thread that isn't there yet: whether files can go to it, or why not)
+                for a in line["agents"].as_array_mut().into_iter().flatten() {
+                    let why = no_files(stream.takes, a["name"].as_str().unwrap_or(""));
+                    if let Some(a) = a.as_object_mut() { a.insert("adds".into(), why.map_or(json!(true), |why| json!(why))); }
+                }
                 let told = line.to_string();
                 *stream.agents.lock().unwrap() = line;
                 told
@@ -1421,7 +1426,13 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
                 let done = answer.get("error").is_none();
                 if let Some(a) = answer.as_object_mut() { a.remove("id"); }
                 // (`places`: the first machine is this one, and of another nothing is known here)
-                if let Some(agents) = answer.pointer_mut("/result/machines/0/agents") { signed(agents); }
+                if let Some(agents) = answer.pointer_mut("/result/machines/0/agents") {
+                    signed(agents);
+                    // (for a new thread's box, as `state` says it for an open one. With files off it is told as it came)
+                    for a in agents.as_array_mut().into_iter().flatten().filter(|_| stream.takes.is_some()) {
+                        a["adds"] = no_files(stream.takes, a["name"].as_str().unwrap_or("")).map_or(json!(true), |why| json!(why));
+                    }
+                }
                 if let Some(rest) = asked.rest.filter(|_| done) {
                     let new = rest.thread.is_none();
                     if let Some(thread) = rest.thread.or_else(|| answer["result"]["thread"].as_str().map(Into::into)) {
@@ -1614,7 +1625,10 @@ mod tests {
         let mut mine = json!([{"name": "claude", "installed": true}, {"name": "grok", "installed": true}]);
         if let Some(yes) = signed_in("claude") { mine[0]["signed_in"] = json!(yes); }
         let line = told.iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).find(|l| l["event"] == "agents").unwrap();
-        assert_eq!(line["agents"], mine);
+        // (in the list each says too whether files can go to it)
+        let mut listed = mine.clone();
+        for a in listed.as_array_mut().unwrap() { a["adds"] = json!("Files can't be added in the browser yet."); }
+        assert_eq!(line["agents"], listed);
         let places = answers.recv().unwrap();
         assert_eq!(places["result"]["machines"][0]["agents"], mine);
         assert_eq!(places["result"]["machines"][1]["agents"], agents, "of another computer it isn't known");
@@ -2007,6 +2021,11 @@ mod tests {
         assert_eq!(state("codex"), "codex wasn't seen to take files in mallee yet.");
         for method in ["say", "queue", "fork"] { assert_eq!(act(method, json!({})), no("codex"), "{method}"); }
         assert_eq!(state("claude"), true);
+        // the list of agents says it of each, for a thread that isn't there yet
+        let (send, told) = mpsc::sync_channel(8);
+        hear(&stream, format!("{}\n{}\n", json!({"host": "here"}), json!({"event": "agents", "agents": [{"name": "claude"}, {"name": "codex"}]})).as_bytes(), "one", &server.words, send);
+        let agents = told.iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).find(|l| l["event"] == "agents").unwrap();
+        assert_eq!((&agents["agents"][0]["adds"], &agents["agents"][1]["adds"]), (&json!(true), &json!("codex wasn't seen to take files in mallee yet.")));
         // (past the table: here it ends at a file that isn't there, or in the queue's own words)
         assert_ne!(act("queue", json!({}))["code"], "unsupported");
         assert_eq!(act("say", json!({"with": {"agent": "codex"}, "from": {"agent": "claude"}})), no("codex"));
@@ -2015,6 +2034,13 @@ mod tests {
         assert_eq!(act("say", json!({"target": {"agent": "codex"}})), no("codex"));
         // another thread than the window's: nobody knows whose
         assert_eq!(act("say", json!({"thread": "claude:c2"}))["code"], "unsupported");
+        // and places says it of each agent, for a new thread's box
+        let (answer, places) = mpsc::channel();
+        stream.asked.lock().unwrap().insert(7, Asked { answer, opened: None, acts: false, rest: None });
+        let line = json!({"id": 7, "result": {"machines": [{"agents": [{"name": "claude"}, {"name": "codex"}]}]}});
+        hear(&stream, format!("{}\n{line}\n", json!({"host": "here"})).as_bytes(), "one", &server.words, mpsc::sync_channel(8).0);
+        let adds: Vec<_> = places.try_recv().unwrap()["result"]["machines"][0]["agents"].as_array().unwrap().iter().map(|a| a["adds"].clone()).collect();
+        assert_eq!(adds, [json!(true), json!("codex wasn't seen to take files in mallee yet.")]);
         // without files nothing is asked of the table
         assert_eq!(state("codex"), "codex wasn't seen to take files in mallee yet.");
         assert_ne!(act("queue", json!({"files": []}))["code"], "unsupported");
