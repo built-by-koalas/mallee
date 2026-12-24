@@ -119,7 +119,7 @@ def refused(t, page_of, mallee, home: Path, out: Path, name: str) -> None:
     assert '"decision":"decline"' in told and '"decision":"accept' not in told, told
 
 
-def resumed(t, mallee, own, home: Path, in_browser) -> None:
+def resumed(t, mallee, own, home: Path, in_browser, in_env: dict) -> None:
     """A stopped thread, and a closed one, go on over the protocol with the same session: never in a terminal of its own."""
     def took_up() -> list[str]:
         """The session of every stream that took one up."""
@@ -160,7 +160,10 @@ def resumed(t, mallee, own, home: Path, in_browser) -> None:
     listed = mallee("sub", "list", "--all", "--json")
     assert '"till"' in listed, f"its name is lost: {listed}\n" + t.tmux("capture-pane", "-pt", "look") + "\n".join(f"{p.parent.name}/{p.name}: {p.read_text()[-400:]}" for p in sorted((home / ".cache/mallee/streams").glob("w-*/*")) if p.name != "session.json")
     mallee("sub", "close", "till")
-    mallee("sub", "resume", "till")
+    # asked twice at once (a person and a lead): one takes it up, the other is told, and one agent is started
+    two = [subprocess.Popen([BIN, "sub", "resume", "till"], cwd=home.parent / "shop", env=in_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
+    answers = [(p.wait(timeout=60), p.stdout.read() + p.stderr.read()) for p in two]
+    assert sorted(code == 0 for code, _ in answers) == [False, True], answers
     time.sleep(4)
     assert not own(), "resumed in a terminal of its own"
     t.click("till")
@@ -237,7 +240,7 @@ def play(agent: str, browser) -> list[str]:
                 said_there = page.get_by_role("main").inner_text()
                 page.close()
                 return said_there
-            resumed(t, mallee, own, home, in_browser)
+            resumed(t, mallee, own, home, in_browser, env)
             picture("terminal-resumed", screen())
             mallee("sub", "stop", "till", may_fail=True)
             return said

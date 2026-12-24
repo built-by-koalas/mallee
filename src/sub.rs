@@ -773,6 +773,9 @@ fn resumed_in(who: Who, set: String) -> String {
 /// A thread that was driven over its protocol goes on over it: the same session, and the model (`chosen`: another one) and
 /// mode it had. Never in a terminal of its own by itself: where it can't, that is said, and the next time it goes there.
 pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who) -> Result<String, String> {
+    // one at a time, from the look at its record till the new one stands: never two agents on one session
+    let going = std::fs::File::create(crate::wired::dir(old).join("going")).map_err(|e| format!("It can't be taken up: {e}"))?;
+    going.try_lock().map_err(|_| "It is being taken up already.")?;
     let labels = crate::wired::past(old).ok_or("it runs already, or is no thread that had a protocol")?;
     let of = |k: &str| labels.get(&format!("mallee_{k}")).cloned().unwrap_or_default();
     let (agent, cwd, dir) = (of("agent"), of("cwd"), crate::wired::dir(old));
@@ -3718,6 +3721,20 @@ mod tests {
         let kept = |who, set: &str| super::resumed_in(who, set.into());
         assert_eq!([kept(Who::Itself, "auto"), kept(Who::Itself, "edits"), kept(Who::Itself, ""), kept(Who::Itself, "plan")], ["ask", "ask", "ask", "plan"]);
         assert_eq!([kept(Who::now(), "auto"), kept(Who::now(), "plan")], ["auto", "plan"]);
+    }
+
+    /// Two that ask at once (words in the thread, `sub resume`): one starts it, never two on one session.
+    #[test]
+    fn one_at_a_time_takes_a_thread_up() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        std::fs::write(dir.join("wire"), "acp").unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "grok"), ("mallee_cwd", "/shop")]).unwrap();
+        crate::wired::close(&id);
+        let going = std::fs::File::create(dir.join("going")).unwrap();
+        going.lock().unwrap();
+        assert_eq!(super::go_on_wired(&id, None, crate::halt::Who::of_command()).unwrap_err(), "It is being taken up already.");
+        assert!(crate::wired::past(&id).is_some(), "and nothing is marked against it");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
