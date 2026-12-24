@@ -31,6 +31,7 @@ for line in sys.stdin:
         elif w == "long": perm(1, run("echo " + "x" * 30000 + "; rm -rf ~"))
         elif w == "nameless": perm(1, dict(title="do a thing"))
         elif w == "edit-unsaid": perm(1, dict(kind="edit", title="Edit", locations=[dict(path="/shop/a")]))
+        elif w == "edit-path": perm(1, dict(kind="edit", title="Edit", rawInput=dict(path="/shop/a")))
         elif w == "edit": perm(1, dict(kind="edit", title="Edit", content=[dict(type="diff", path="/shop/a", oldText="tea", newText="coffee")]))
         elif w in ("ask", "reuse"): perm(1, run("ls"))
         elif w == "replace": perm(1, run("ls")); perm(1, run("rm -rf build"))
@@ -122,7 +123,7 @@ fn closed_by_a_stop_it_no_longer_waits() {
 #[test]
 fn only_no_where_it_is_not_all_shown() {
     let st = Stage::new("whole");
-    for task in ["long", "nameless", "edit-unsaid"] {
+    for task in ["long", "nameless", "edit-unsaid", "edit-path"] {
         let (dir, w) = st.told(task);
         let r = until("the question", || w.pending(&dir));
         assert_eq!(r.asks.options, ["No"], "{task}");
@@ -210,4 +211,14 @@ fn a_refused_setting_is_not_a_turns_end() {
     let (dir, w) = st.told("hold");
     assert!(w.set(&dir, "model", "b").is_err());
     assert!(!w.events(&dir, 0).0.iter().any(|e| matches!(e, Event::Ended { .. })));
+}
+
+#[test]
+fn a_mode_changed_since_the_start_is_not_opened_as_the_old_one() {
+    let st = Stage::new("changed");
+    let (dir, w) = st.told("hold");
+    assert!(w.terminal(&dir, "opencode", "x").is_ok());
+    let mode = w.settings(&dir).into_iter().find(|s| s.kind == wire::Kind::Mode).unwrap();
+    w.set(&dir, &mode.id, "plan").unwrap();
+    assert!(w.terminal(&dir, "opencode", "x").is_err());
 }

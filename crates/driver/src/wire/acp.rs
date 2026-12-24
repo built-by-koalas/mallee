@@ -55,6 +55,8 @@ static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::de
 fn seen(dir: &Path) -> Seen {
     let mut all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let s = all.entry(dir.to_owned()).or_default();
+    // out.jsonl is read first: what it answers was asked before, and so is in the look at in.jsonl
+    let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
     let (told, at) = read(&dir.join("in.jsonl"), s.told);
     s.told = at;
     for l in told {
@@ -71,8 +73,7 @@ fn seen(dir: &Path) -> Seen {
             _ => {}
         }
     }
-    let (heard, at) = read(&dir.join("out.jsonl"), s.heard);
-    s.heard = at;
+    s.heard = heard_to;
     for l in heard {
         match (l["method"].as_str(), l.get("id")) {
             // an id used again closes what had it
@@ -220,6 +221,8 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
     let shown = match kind {
         "execute" => input["command"].is_string(),
         "read" | "search" | "delete" => has_input || paths,
+        // a change is seen in its diff, or in an input that says more than where
+        "edit" => diffs || input.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "path" | "file_path" | "filePath" | "filepath"))),
         _ => has_input || diffs,
     } && !unshown && what.chars().count() <= SHOWN;
     let mut opts = options(r);
@@ -408,6 +411,7 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "session.json", &result.to_string())?;
     hold_to(acp, s)?;
     keep(dir, "mode", &s.mode)?;
+    keep(dir, "mode.id", &acp.mode_now(dir))?;
     // grok takes these on its line
     if s.agent != "grok" {
         for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort)] {
@@ -439,6 +443,13 @@ fn hold_to(acp: &Acp, s: &Start) -> Result<(), String> {
         // looser than the default, and grok's line has it
         "auto" if s.agent == "grok" => Ok(()),
         _ => Err(no()),
+    }
+}
+
+impl Acp {
+    /// The id of the mode the session says it is in, "" where it says none.
+    fn mode_now(&self, dir: &Path) -> String {
+        self.settings(dir).into_iter().find(|s| s.kind == Kind::Mode).map(|s| s.current).unwrap_or_default()
     }
 }
 
@@ -568,6 +579,10 @@ impl Wire for Acp {
         if !s.choices.iter().any(|c| c.value == value) {
             return Err(format!("{} has no such choice", s.name));
         }
+        // the mode it was started in is no longer the folder's, whatever comes of this
+        if s.kind == Kind::Mode {
+            let _ = std::fs::remove_file(dir.join("mode"));
+        }
         if setting == MODES {
             call(dir, MODES, json!({"sessionId": session, "modeId": value}))?;
             let mut now = kept(dir, "session.json");
@@ -597,6 +612,10 @@ impl Wire for Acp {
             "agy" => "--conversation",
             other => return Err(format!("{other} has no session to open")),
         };
+        // changed since, by `set` or by itself: the mode it was started in is no longer it
+        if std::fs::read_to_string(dir.join("mode.id")).is_ok_and(|then| then != self.mode_now(dir)) {
+            return Err("Its mode has changed since it started, so it isn't opened in its own terminal".into());
+        }
         super::in_mode(dir, agent, vec![agent.into(), flag.into(), id.into()])
     }
 }
