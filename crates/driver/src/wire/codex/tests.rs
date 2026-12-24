@@ -293,3 +293,17 @@ fn dying_at_its_start_a_model_gone_and_no_eyes_for_pictures_are_said() {
     s.images = vec![Image { mime: "image/png".into(), data: "AA==".into() }];
     assert_eq!(Codex.start(&s).unwrap_err(), "this codex model takes no pictures");
 }
+
+#[test]
+fn the_mode_now_is_what_its_own_terminal_made_it_or_nothing() {
+    let (_run, mut s) = run("moved", "", &[]);
+    s.mode = "ask".into();
+    Codex.start(&s).unwrap();
+    assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("ask"));
+    Codex.tell(&s.dir, "tui-auto", &[]).unwrap();
+    until(|| (Codex.mode(&s.dir).as_deref() == Ok("auto")).then_some(()));
+    assert!(Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
+    Codex.tell(&s.dir, "tui-open", &[]).unwrap();
+    until(|| Codex.mode(&s.dir).is_err().then_some(()));
+    assert!(Codex.terminal(&s.dir, "codex", "th-1").is_err());
+}

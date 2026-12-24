@@ -45,7 +45,11 @@ def turn(words):
 
 
 def begin(t, words):
-    if words == "two":
+    if words.startswith("tui-"):  # the person changed the mode in codex's own terminal
+        policy, box = ("on-request", "workspaceWrite") if words == "tui-auto" else ("never", "dangerFullAccess")
+        note("thread/settings/updated", threadId=THREAD, threadSettings={"approvalPolicy": policy, "approvalsReviewer": "auto_review", "sandboxPolicy": {"type": box}})
+        done(t)
+    elif words == "two":
         request(20, t, "item/commandExecution/requestApproval", command="first", cwd="/w")
         request(21, t, "item/commandExecution/requestApproval", command="second", cwd="/w")
     elif words == "garbage":

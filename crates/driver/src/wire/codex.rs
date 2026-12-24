@@ -151,7 +151,7 @@ impl Wire for Codex {
     fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, String> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && r["n"].to_string() == request_id).ok_or("It no longer waits")?;
+        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && r["n"] == request_id.parse::<u64>().unwrap_or(0)).ok_or("It no longer waits")?;
         let now = request(dir, r, &seen);
         if now.asks != *expected {
             return Err("The question changed. Check the new choices before answering.".into());
@@ -252,6 +252,23 @@ impl Wire for Codex {
         Seen::of(dir).said
     }
 
+    /// What it was started or set to, unless its own terminal has moved it since.
+    fn mode(&self, dir: &Path) -> Result<String, String> {
+        let kept = std::fs::read_to_string(dir.join("mode")).map_err(|_| "The mode it works in isn't known, so it isn't opened elsewhere")?;
+        let (lines, _) = read(&dir.join("out.jsonl"), 0);
+        let opened = lines.iter().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with("open-")));
+        let thread = opened.and_then(|o| o["result"]["thread"]["id"].as_str());
+        let Some(now) = lines.iter().rev().find(|l| l["method"] == "thread/settings/updated" && l["params"]["threadId"].as_str() == thread) else { return Ok(kept) };
+        let now = &now["params"]["threadSettings"];
+        let held = |v: &Value, sandbox: &str| (v["approvalPolicy"].clone(), v["approvalsReviewer"].clone(), v[sandbox]["type"].clone());
+        let now = held(now, "sandboxPolicy");
+        if opened.is_some_and(|o| held(&o["result"], "sandbox") == now) {
+            return Ok(kept);
+        }
+        ["ask", "auto"].into_iter().find(|m| held(&mode_of(m, true), "sandboxPolicy") == now).map(String::from)
+            .ok_or_else(|| "codex now works in a mode mallee has no word for, so it isn't opened elsewhere".into())
+    }
+
     fn terminal(&self, dir: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
         let mut argv: Vec<String> = vec!["codex".into(), "resume".into()];
         if let Some(sock) = socket(dir) {
@@ -259,7 +276,7 @@ impl Wire for Codex {
         }
         argv.push(id.into());
         // the same leave to act as here, not its config's
-        super::in_mode(dir, "codex", argv)
+        super::mode_argv("codex", &self.mode(dir)?, argv)
     }
 }
 
@@ -354,7 +371,7 @@ fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
     std::fs::write(dir.join("settings.json"), Value::Object(kept).to_string()).map_err(|e| e.to_string())
 }
 
-/// `mode` as `mode_of` holds it, where `super::in_mode` reads it.
+/// `mode` as `mode_of` holds it, where `Wire::mode` reads it.
 fn keep_mode(dir: &Path, mode: &str) -> Result<(), String> {
     let held = match mode { "" => "", "auto" => "auto", _ => "ask" };
     std::fs::write(dir.join("mode"), held).map_err(|e| e.to_string())

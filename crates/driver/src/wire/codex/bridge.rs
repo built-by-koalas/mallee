@@ -23,7 +23,8 @@ pub fn serve(run: &Path, input: impl BufRead + Send + 'static, output: impl Writ
     let mut tries = 0;
     let stream = loop {
         // nothing is connected to but in a folder of this person's own that no other can enter
-        match ours(run).then(|| UnixStream::connect(&sock)).unwrap_or_else(|| Err(io::Error::other("its folder is not this person's alone"))) {
+        let found = if ours(run) { UnixStream::connect(&sock) } else { Err(io::Error::other("its folder is not this person's alone")) };
+        match found {
             Ok(s) => break s,
             Err(_) if tries < 600 && server.try_wait().ok().flatten().is_none() => {}
             Err(e) => return Err(format!("codex app-server did not start: {e}")),
