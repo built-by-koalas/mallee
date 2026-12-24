@@ -162,8 +162,9 @@ pub(super) enum Typed {
     Held,
 }
 
-/// Of a turn the agent calls the person's, what the person wrote.
-pub(super) fn typed(turn: &str, _sent: impl Fn(&str) -> bool) -> Typed {
+/// Of a turn the agent calls the person's, what the person wrote. `sent`: whether the person sent these words by
+/// mallee; where that isn't known, it wasn't.
+pub(super) fn typed(turn: &str, sent: impl Fn(&str) -> bool) -> Typed {
     if turn.starts_with("[mallee] ") || crate::handoff::is_handoff(turn) {
         return Typed::Words(LEFT_OUT.into());
     }
@@ -171,18 +172,22 @@ pub(super) fn typed(turn: &str, _sent: impl Fn(&str) -> bool) -> Typed {
     if turn.lines().any(|line| line.starts_with("[mallee] ")) {
         return Typed::Held;
     }
-    let words = match crate::plan::said(turn) {
-        Some(crate::plan::Said::Asked(words) | crate::plan::Said::Comment { words, .. }) => format!("{words}\n{LEFT_OUT}"),
-        Some(crate::plan::Said::Start) => LEFT_OUT.into(),
+    // the person's words, and whether something of mallee's stood with them
+    let (own, more) = match crate::plan::said(turn) {
+        Some(crate::plan::Said::Asked(words) | crate::plan::Said::Comment { words, .. }) => (words.to_string(), true),
+        Some(crate::plan::Said::Start) => return Typed::Words(LEFT_OUT.into()),
         None => match crate::web::added::apart(turn) {
-            Some((said, _)) if said.is_empty() => LEFT_OUT.into(),
-            Some((said, _)) => format!("{said}\n{LEFT_OUT}"),
-            None => turn.into(),
+            Some((said, _)) if said.is_empty() => return Typed::Words(LEFT_OUT.into()),
+            Some((said, _)) => (said, true),
+            None => (turn.into(), false),
         },
     };
     // Marks of what mallee or the agent puts around or before the words.
     const OURS: [&str; 5] = ["Memory koala keeps:", "<system-reminder>", "<command-name>", "/mallee/", "[Image #"];
-    if OURS.iter().any(|mark| words.contains(mark)) { Typed::Held } else { Typed::Words(words) }
+    if !sent(&own) || OURS.iter().any(|mark| own.contains(mark)) {
+        return Typed::Held;
+    }
+    Typed::Words(if more { format!("{own}\n{LEFT_OUT}") } else { own })
 }
 
 /// What goes out while the agent waits. `own`: a question known to be the agent's own, with its choices.
