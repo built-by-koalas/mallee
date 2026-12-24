@@ -696,7 +696,10 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
                 // as it is: screens find `Request.command` here and draw it apart, and the rules judge these words
                 format!("Allow it? Ran {raw}")
             };
-            if p["cwd"].is_string() { t += &format!("\nin: {}", said(&p["cwd"])); }
+            if p["cwd"].is_string() {
+                t += &format!("\nin: {}", said(&p["cwd"]));
+                out.folder_said = true;
+            }
             (t, kind == "command" && (!command.is_empty() || net.is_object()), true)
         }
         FILES => {
@@ -721,6 +724,7 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
     if p["reason"].is_string() { text += &format!("\nwhy: {}", more(&p["reason"])); }
     if text.chars().count() > SHOWN {
         out.whole = Some(clean(&text, usize::MAX));
+        out.folder_said = false;
         text = text.chars().take(SHOWN).collect::<String>() + "\nNot all of it is shown here, so it can only be refused.";
         whole = false;
     }

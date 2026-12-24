@@ -437,24 +437,6 @@ pub(crate) fn turn_of(dir: &std::path::Path) -> usize {
     wire::at(dir).events(dir, 0).0.iter().filter(|e| matches!(e, Event::Ended { .. })).count()
 }
 
-/// The request's folder and reason are its own fields; where its text ends in the lines made of them, they are not
-/// said twice. Only that very line is left out: nothing is read back from a text.
-pub fn unsaid(text: &str, folder: Option<&str>, reason: Option<&str>) -> String {
-    // (where the command is apart, the first of these lines can be all that is left)
-    let without = |text: String, line: String| match text.strip_suffix(&line) {
-        Some(before) if before.is_empty() || before.ends_with('\n') => before.trim_end_matches('\n').to_string(),
-        _ => text,
-    };
-    // (the field spells a line's end; in the text the further lines are set in)
-    let text = reason.map_or_else(|| text.to_string(), |why| without(text.to_string(), format!("why: {}", why.replace("\\n", "\n  "))));
-    let text = folder.map_or_else(|| text.clone(), |at| without(text.clone(), format!("in: {at}")));
-    // an input's own key for the folder, and a path named by the input and again over its change, stand once
-    let lines: Vec<&str> = text.split('\n').collect();
-    let again = |i: usize, line: &str| folder.is_some_and(|at| line.strip_prefix("cwd: ").or_else(|| line.strip_prefix("workdir: ")) == Some(at))
-        || line.starts_with("path: ") && lines.get(i + 1) != Some(&"old:") && lines.iter().enumerate().any(|(j, l)| j != i && *l == line && (j > i || lines.get(j + 1) == Some(&"old:")));
-    lines.iter().enumerate().filter(|(i, l)| !again(*i, l)).map(|(_, l)| *l).collect::<Vec<_>>().join("\n")
-}
-
 /// The request's reason as a card draws it, on one line.
 pub fn one_line_reason(reason: &str) -> String { marked(&reason.replace("\\n", " ⏎ ")) }
 
@@ -490,6 +472,9 @@ pub struct Apart {
     pub command: Option<(String, String)>,
     pub folder: Option<String>,
     pub reason: Option<String>,
+    /// the text says the folder itself, and the whole of the request is in it
+    pub folder_said: bool,
+    pub cut: bool,
     /// the folder of the thread that asks, which is not the one a screen was opened on
     pub own: String,
 }
@@ -497,7 +482,7 @@ pub struct Apart {
 /// The same for the question shown, from the request that is pending under its own id.
 fn apart_of(dir: &std::path::Path, a: &crate::types::Asks) -> Apart {
     let q = wire::at(dir).pending(dir).filter(|q| Some(&q.id) == a.prompt.as_ref() && q.asks.text == a.text);
-    q.map_or_else(Apart::default, |q| Apart { command: split(&q), folder: q.folder, reason: q.reason, ..Default::default() })
+    q.map_or_else(Apart::default, |q| Apart { command: split(&q), folder_said: q.folder_said, cut: q.whole.is_some(), folder: q.folder, reason: q.reason, ..Default::default() })
 }
 
 /// The same for a thread's pane, as the card draws it.
@@ -670,18 +655,6 @@ mod tests {
         assert_eq!((told[1].text.as_str(), told[1].status.as_str()), ("You refused write", "rejected"));
     }
 
-    #[test]
-    fn the_folder_and_a_path_stand_once() {
-        assert_eq!(unsaid("cwd: /shop", Some("/shop"), None), "");
-        assert_eq!(unsaid("Allow it? Ran ls\ncwd: /shop", Some("/shop"), None), "Allow it? Ran ls");
-        let edit = "Allow it? write:\ncontent: hi\npath: /shop/a\npath: /shop/a\nold:\n  \nnew:\n  hi";
-        assert_eq!(unsaid(edit, Some("/shop"), None), "Allow it? write:\ncontent: hi\npath: /shop/a\nold:\n  \nnew:\n  hi");
-        // two changes of one file keep their heads, another folder stays
-        let two = "path: /a\nold:\n  1\nnew:\n  2\npath: /a\nold:\n  3\nnew:\n  4";
-        assert_eq!(unsaid(two, None, None), two);
-        assert_eq!(unsaid("cwd: /x", Some("/shop"), None), "cwd: /x");
-    }
-
     /// Taken up again it has a new stream: the talk before comes along, the task once.
     #[test]
     fn a_thread_that_goes_on_keeps_the_talk_it_had() {
@@ -715,18 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_requests_own_folder_and_reason_are_left_out_of_its_text() {
-        let text = "Allow it? Ran make\nin: /w\nwhy: to build";
-        assert_eq!(unsaid(text, Some("/w"), Some("to build")), "Allow it? Ran make");
-        assert_eq!(unsaid("Run it\nwhy: one\n  two", None, Some("one\\ntwo")), "Run it");
-        assert_eq!(one_line_reason("one\\ntwo"), "one ⏎ two");
-        // with the command apart, these lines are all that is left
-        assert_eq!(unsaid("in: /w\nwhy: to build", Some("/w"), Some("to build")), "");
-        assert_eq!(unsaid("Run it in: /w", Some("/w"), None), "Run it in: /w");
-        // an agent's input can name keys so: with no such field of the request's, or another value, they stay
-        let input = "Allow it? Ran rm -rf build\nin: /tmp/x\nwhy: tidy\nfolder: /x";
-        assert_eq!([unsaid(input, None, None), unsaid(input, Some("/shop"), None)], [input, input]);
-    }
+    fn a_reason_is_drawn_on_one_line() { assert_eq!(one_line_reason("one\\ntwo"), "one ⏎ two"); }
 
     #[test]
     fn each_threads_card_is_told_against_its_own_folder() {

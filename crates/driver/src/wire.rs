@@ -94,6 +94,8 @@ pub struct Request {
     /// `command`: `asks` says what it says as before. None where the protocol tells neither.
     pub folder: Option<String>,
     pub reason: Option<String>,
+    /// `asks.text` already says `folder`, from the request's own field: a card need not say it a second time
+    pub folder_said: bool,
     /// the id of the tool call asked about, as its `Event::Step` carries it
     pub call: Option<String>,
     /// all of it, where `asks.text` has only the start: to be opened and read
