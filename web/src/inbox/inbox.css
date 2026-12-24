@@ -57,3 +57,15 @@ a.in-link .in-headline { display: -webkit-box; -webkit-box-orient: vertical; -we
   .in-there { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; margin-left: 0; }
   .in-done .in-there { margin-left: auto; }
 }
+
+.in-factory { margin-bottom: 24px; color: var(--t1); overflow-wrap: anywhere; }
+.in-factory summary { cursor: pointer; padding: 8px 0; }
+.in-factory summary strong, .in-factory [aria-current=step] { color: var(--tint); }
+.in-factory ol { margin: 14px 0; padding-left: 24px; color: var(--t3); }
+.in-factory li, .in-factory p { margin: 6px 0; }
+.in-factory pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.in-factory blockquote { margin: 14px 0; border-inline-start: 3px solid var(--t3); padding-inline-start: 12px; }
+.in-factory fieldset { display: grid; gap: 12px; min-width: 0; margin-top: 16px; }
+.in-factory label { cursor: pointer; }
+.in-factory input { margin-inline-end: 8px; }
+.in-factory textarea { width: 100%; min-height: 80px; }

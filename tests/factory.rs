@@ -301,7 +301,7 @@ fn the_person_answers() {
     std::fs::write(said, serde_json::to_string(&run.map_err(|e| e.to_string())).unwrap()).unwrap();
 }
 
-/// A run is answered from the page in the terminal, and from nowhere else: whoever adds a caller comes by here.
+/// Only built-in screens answer. Review every new caller here.
 #[test]
 fn only_the_persons_page_answers_a_run() {
     fn calls(dir: &Path, found: &mut Vec<String>) {
@@ -321,7 +321,8 @@ fn only_the_persons_page_answers_a_run() {
     }
     let mut found = vec![];
     for dir in ["src", "crates"] { calls(&Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut found); }
-    assert_eq!(found, ["src/pages/factory.rs"]);
+    found.sort();
+    assert_eq!(found, ["src/pages/factory.rs", "src/web.rs"]);
 }
 
 #[test]

@@ -546,6 +546,8 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** One file of the open thread's checkout, read only (never kept shut, ignored or outside the checkout). */
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
+  factory_runs: { params: Record<string, never>; result: FactoryRun[] };
+  factory_answer: { params: {project: string; question: FactoryKey; pick: string; reason: string}; result: true };
   usage_decisions: { params: Record<string, never>; result: string[] };
   usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
   /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
@@ -702,3 +704,14 @@ export interface UsageAnswer {
 export function read<T>(json: string): T {
   return JSON.parse(json, (_, value: unknown) => (value === null ? undefined : value)) as T;
 }
+
+export type FactoryKey = {run: string; step: string; attempt: number; inputs: string};
+export type FactoryRun = {
+  id: string; project: string; title: string; goal: string;
+  steps: {title: string; owner: string; passed: boolean; skipped: boolean; current: boolean; back: string | null}[];
+  ask: {
+    key: FactoryKey; title: string; question: string; why: string; bound: string[]; diff: string | null; cut: boolean;
+    pieces: {what: string; text: string}[];
+    options: {pick: string; label: string; consequence: string; needs_reason: boolean}[];
+  } | null;
+};

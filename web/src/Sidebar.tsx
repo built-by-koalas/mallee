@@ -19,7 +19,7 @@ const SOME = 50;
 
 const Marking = createContext<((row: Row) => ComponentChildren) | undefined>(undefined);
 
-export function Sidebar(props: { agents: World["agents"]; ask: Link["ask"]; threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void; /** the start page of a narrow window, which has no room beside the list */ over?: ComponentChildren }) {
+export function Sidebar(props: { runs: readonly import("./wire.ts").FactoryRun[]; agents: World["agents"]; ask: Link["ask"]; threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void; /** the start page of a narrow window, which has no room beside the list */ over?: ComponentChildren }) {
   const { threads, open, host, now, route } = props;
   const [marked, mark] = useState<Row[]>();
   const [panel, show] = useState(false);
@@ -56,7 +56,7 @@ export function Sidebar(props: { agents: World["agents"]; ask: Link["ask"]; thre
     <input type="checkbox" aria-label={`Mark ${nameOf(row)}`} checked={marked.some((r) => r.thread === row.thread)}
       onChange={(e) => mark(e.currentTarget.checked ? [...marked, row] : marked.filter((r) => r.thread !== row.thread))} />
   );
-  const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
+  const waits = (threads?.filter((t) => t.state === "asks").length ?? 0) + props.runs.filter(r => r.ask).length;
   const some = threads !== undefined && threads.length > 0;
   const all = threads && list(threads, now, props.projects);
   const [first, ...later] = all ? parts(all, props.came) : [];
@@ -77,7 +77,7 @@ export function Sidebar(props: { agents: World["agents"]; ask: Link["ask"]; thre
             {/* (a narrow window: the start page's box first, then what waits, and these in one row) */}
             {props.over}
             <div class={props.over ? "gl-nav" : undefined}>
-            {some && <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
+            {(some || props.runs.length > 0) && <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
             </Go>}
