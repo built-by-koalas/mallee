@@ -214,8 +214,8 @@ def answers(t: Terminal, as_of: str = "as of") -> None:
     """All that the three answered stands there. What isn't known is never 0%."""
     end, soon = clock(WEEK), clock(SOON)
     def row(*parts: str) -> bool: return any(re.search(".*".join(parts), r) for r in page(t))
-    for parts in (("agy", r"week \(gemini\)", r"\b23%", rf"{as_of} \d\d:\d\d · {end}"), (r"5 hours \(gemini\)", "reached", rf"goes on {soon}"), (r"week \(claude, gpt\)", "not known"),
-                  ("grok", "week", r"\b40%", rf"{as_of} \d\d:\d\d · {end}"), ("opencode", r"week \(OpenCode Go\)", r"\b18%", rf"{as_of} \d\d:\d\d · {end}")):
+    for parts in (("agy", r"week \(gemini\)", r"\b23%", rf"resets {end}, {as_of} \d\d:\d\d"), (r"5 hours \(gemini\)", "reached", rf"goes on {soon}"), (r"week \(claude, gpt\)", "not known"),
+                  ("grok", "week", r"\b40%", rf"resets {end}, {as_of} \d\d:\d\d"), ("opencode", r"week \(OpenCode Go\)", r"\b18%", rf"resets {end}, {as_of} \d\d:\d\d")):
         until(f"no row says {parts}", lambda: row(*parts), t)
     assert not any(re.search(r"(?<!\d)0%", r) for r in page(t)), whole(t)
     assert "not asked yet" not in whole(t) and "ask all" not in "\n".join(page(t)[:-3]), whole(t)
