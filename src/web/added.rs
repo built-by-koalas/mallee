@@ -200,7 +200,7 @@ fn of_line(line: &str) -> Option<Value> {
 }
 
 /// What a person wrote, and what they added, of the words an agent has. None: nothing was added.
-pub(super) fn apart(text: &str) -> Option<(String, Vec<Value>)> {
+pub(crate) fn apart(text: &str) -> Option<(String, Vec<Value>)> {
     let (mut said, mut files) = (Vec::new(), Vec::new());
     for line in text.lines() {
         let Some(file) = of_line(line) else { said.push(line); continue };

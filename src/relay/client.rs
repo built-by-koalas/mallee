@@ -434,6 +434,7 @@ impl Session {
                 "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
             ));
         }
+        super::share::gate(&tx, log, history.members.values(), &plaintext)?;
         if review.is_some_and(|code| super::ui::review_code(log, history.head(), &plaintext) != code) {
             return Err("the text or the thread audience changed since the review. Run mallee relay review again".into());
         }
@@ -1344,18 +1345,9 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             }
             // (an agent's tool shell reads pipes too: the kit is a person's alone)
             // (what gave it away is said, so that a person wrongly taken for one has a way out)
-            let marked = if crate::sub::by_an_agent() {
-                Some("this pane is an agent's".to_owned())
-            } else {
-                std::env::var("MALLEE_AGENT")
-                    .is_ok_and(|a| !a.is_empty())
-                    .then_some("MALLEE_AGENT")
-                    .or_else(|| crate::notes::agent_mark(|k| std::env::var_os(k).is_some()).map(|m| m.0))
-                    .map(|var| format!("{var} is set here"))
-            };
-            if let Some(why) = marked {
+            if let Some(why) = super::agent_here() {
                 return Err(format!(
-                    "--kit-pipe is refused where an agent runs ({why}): a recovery kit is for a person. Start mallee from a terminal of your own, outside any agent"
+                    "--kit-pipe is refused where an agent runs ({why}): a recovery kit is for a person. Start mallee from a terminal of your own, outside any agent, or unset it if you set it yourself"
                 )
                 .into());
             }

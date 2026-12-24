@@ -16,7 +16,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
 use std::time::{Duration, Instant};
 
-mod added;
+pub(crate) mod added;
 mod folders;
 mod words;
 use folders::Folders;
