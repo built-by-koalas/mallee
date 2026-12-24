@@ -176,7 +176,8 @@ def page(t: Terminal) -> list[str]:
 
 def says_row(t: Terminal, *parts: str) -> bool:
     """One row of the page has all of these, in this order, with only blanks, bars and signs between them."""
-    return any(re.search(r"(?<![\w$.])" + r"[\s█░▸▾·]+".join(re.escape(p) for p in parts) + r"(?![\w%])", row) for row in page(t))
+    # (the page's sum row is "All")
+    return any(re.search(r"(?<![\w$.])" + r"[\s█░▸▾·]+".join(re.escape("All" if p == "all" else p) for p in parts) + r"(?![\w%])", row) for row in page(t))
 
 
 def shows(t: Terminal, *parts: str, wait: float = 16) -> None:
@@ -427,7 +428,7 @@ def command(root: Path) -> None:
     assert asked(home) == [], f"asked without --ask: {asked(home)}"
     text = mallee(home, "usage", "--ask")
     assert asked(home) == ONE_ASKING, asked(home)
-    for words in (r"agy +week \(gemini\) 23%, as of \d\d:\d\d · " + clock(WEEK) + r" · 5 hours \(gemini\) reached, goes on " + clock(SOON), r"week \(claude, gpt\) not known", r"grok +week 40%, as of", r"opencode +week \(OpenCode Go\) 18%, as of"):
+    for words in (r"agy +week \(gemini\) 23%, resets " + clock(WEEK) + r", as of \d\d:\d\d · 5 hours \(gemini\) reached, goes on " + clock(SOON), r"week \(claude, gpt\) not known", r"grok +week 40%, as of", r"opencode +week \(OpenCode Go\) 18%, as of"):
         assert re.search(words, text), (words, text)
     t = opens(home, shop)
     answers(t)
@@ -498,7 +499,7 @@ def reached(t: Terminal) -> None:
         shows(t, whose()[0], *IN_30[whose()[0]], wait=2)
         order += whose()
         there = [who for who, numbers in IN_30.items() if who != "all" and says_row(t, who, *numbers)]
-        total = next((found for row in page(t) if (found := re.search(r"  all( · .*?)?\s{2,}" + r"\s+".join(map(re.escape, IN_30["all"])), row))), None)
+        total = next((found for row in page(t) if (found := re.search(r"  All( · .*?)?\s{2,}" + r"\s+".join(map(re.escape, IN_30["all"])), row))), None)
         assert total, f"the sum isn't there:\n{whole(t)}"
         told = {way: int(n) for n, way in re.findall(r"(\d+) (?:more )?(above|below)", total[1] or "")}
         mark = min(len(order) - 1, 11 - len(order))

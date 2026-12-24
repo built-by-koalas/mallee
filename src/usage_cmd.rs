@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::readers::{clock, offset, usage};
+use crate::readers::{clock, offset, seconds, usage};
 use usage::{Agent, Answer, By, Cost, Limit, NotCounted, PlanTimes, Used};
 
 /// The order agents appear in the limits list, matching the approved design.
@@ -172,32 +172,17 @@ pub(crate) fn limit_value(l: &Limit) -> String {
 }
 
 pub(crate) fn limit_time(l: &Limit, now: i64, offset: &impl Fn(i64) -> i64) -> String {
-    let asked = l.from.ends_with("'s own answer");
     let reset = l.resets_at.map(|at| clock(at, now, offset));
-    if asked {
-        let as_of = format!("as of {}", clock(l.as_of, now, offset));
-        if l.reached {
-            match reset {
-                Some(at) => format!("goes on {at} · {as_of}"),
-                None => format!("end not known · {as_of}"),
-            }
-        } else {
-            match reset {
-                Some(at) => format!("{as_of} · {at}"),
-                None => as_of,
-            }
-        }
-    } else if l.reached {
-        match reset {
-            Some(at) => format!("goes on {at}"),
-            None => "end not known".into(),
-        }
-    } else {
-        match reset {
-            Some(at) => format!("resets {at}"),
-            None => String::new(),
-        }
-    }
+    let says = match reset {
+        Some(at) if l.reached => format!("goes on {at}"),
+        Some(at) => format!("resets {at}"),
+        None if l.reached => "end not known".into(),
+        None => String::new(),
+    };
+    // (one that was asked for says how old the answer is)
+    if !l.from.ends_with("'s own answer") { return says; }
+    let as_of = format!("as of {}", clock(l.as_of, now, offset));
+    if says.is_empty() { as_of } else { format!("{says}, {as_of}") }
 }
 
 pub(crate) fn own_cost_line(costs: &[Cost]) -> Option<String> {
@@ -206,9 +191,9 @@ pub(crate) fn own_cost_line(costs: &[Cost]) -> Option<String> {
     Some(format!("Cost the agents give themselves: {}", parts.join(", ")))
 }
 
-/// "claude about 1.5x its plan, codex about 2.6x"
+/// "claude about 1.5× its plan, codex about 2.6×"
 pub(crate) fn plan_line(times: &[PlanTimes]) -> Option<String> {
-    let all: Vec<String> = times.iter().enumerate().map(|(i, p)| format!("{} {}x{}", p.agent, p.times, if i == 0 { " its plan" } else { "" })).collect();
+    let all: Vec<String> = times.iter().enumerate().map(|(i, p)| format!("{} {}×{}", p.agent, p.times, if i == 0 { " its plan" } else { "" })).collect();
     (!all.is_empty()).then(|| all.join(", "))
 }
 
@@ -227,13 +212,30 @@ pub(crate) fn days_label(days: u32) -> String {
     }
 }
 
+/// "Today", "Yesterday", else "Tue 22 Dec"; `today` counts days since 1970 as the clock here has them.
+fn day_words(day: &str, today: i64) -> String {
+    let Some(at) = seconds(&format!("{day}T00:00:00Z")) else { return day.into() };
+    let n = at.div_euclid(86400);
+    match today - n {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => {
+            let month = day.get(5..7).and_then(|m| m.parse::<usize>().ok()).and_then(|m| MONTHS.get(m.wrapping_sub(1)));
+            let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][n.rem_euclid(7) as usize];
+            format!("{weekday} {} {}", day.get(8..10).unwrap_or_default().trim_start_matches('0'), month.copied().unwrap_or_default())
+        }
+    }
+}
+
 pub(crate) fn used_label(u: &Used, by: &[By]) -> String {
-    let parts: Vec<&str> = by.iter().map(|b| match b {
-        By::Agent => u.agent.as_deref().unwrap_or("unknown"),
-        By::Project => u.project.as_deref().unwrap_or("no project"),
-        By::Model => u.model.as_deref().unwrap_or(usage::NO_MODEL),
-        By::Day => u.day.as_deref().unwrap_or("unknown"),
-        By::Thread => u.title.as_deref().filter(|t| !t.is_empty()).or(u.thread.as_deref()).unwrap_or("unknown"),
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let today = (now + offset(now)).div_euclid(86400);
+    let parts: Vec<String> = by.iter().map(|b| match b {
+        By::Agent => u.agent.as_deref().unwrap_or("unknown").into(),
+        By::Project => u.project.as_deref().filter(|p| !p.is_empty()).unwrap_or("Other folders").into(),
+        By::Model => u.model.as_deref().unwrap_or(usage::NO_MODEL).into(),
+        By::Day => u.day.as_deref().map_or_else(|| "unknown".into(), |d| day_words(d, today)),
+        By::Thread => u.title.as_deref().filter(|t| !t.is_empty()).or(u.thread.as_deref()).unwrap_or("Untitled").into(),
     }).collect();
     parts.join(" · ")
 }
@@ -441,7 +443,7 @@ mod tests {
         assert!(table.contains("no price known"));
         assert!(table.contains("Without glm-6, requests that name no model: no price known."));
         assert!(table.contains("At API rates: the makers' public prices of 23 Dec, not a bill."));
-        assert!(table.contains("\nclaude about 1.5x its plan, codex about 2.6x.\nYour own price for glm-6.\n"));
+        assert!(table.contains("\nclaude about 1.5× its plan, codex about 2.6×.\nYour own price for glm-6.\n"));
         assert!(table.contains("Cost the agents give themselves: opencode $6.62"));
         assert!(table.contains("Not counted: box, its mallee is older."));
         assert!(!table.contains("0%"));
@@ -450,5 +452,19 @@ mod tests {
         let steers = Answer { by: vec![By::Thread], used: vec![Used { title: Some(title.into()), ..Default::default() }], without: Some(format!("Without {title}")), ..ans };
         let table = render_table(&steers, None, now, utc, false);
         assert!(table.contains("Water]0;x the2J beds ") && !table.chars().any(|c| c.is_control() && c != '\n'), "{table:?}");
+    }
+
+    #[test]
+    fn rows_and_limits_are_said_in_the_browsers_words() {
+        let asked = Limit { name: "week".into(), used_percent: Some(23.0), resets_at: Some(1_798_003_600), reached: false, models: vec![], account: String::new(), from: "agy's own answer", as_of: 1_798_000_000 };
+        let time = limit_time(&asked, 1_798_000_000, &|_| 0);
+        assert!(time.starts_with("resets ") && time.contains(", as of "), "{time}");
+        // 2026-12-24 is a Thursday
+        let today = seconds("2026-12-24T00:00:00Z").unwrap() / 86400;
+        for (day, says) in [("2026-12-24", "Today"), ("2026-12-23", "Yesterday"), ("2026-12-22", "Tue 22 Dec"), ("2026-12-05", "Sat 5 Dec")] {
+            assert_eq!(day_words(day, today), says);
+        }
+        assert_eq!(used_label(&Used::default(), &[By::Project]), "Other folders");
+        assert_eq!(used_label(&Used::default(), &[By::Thread]), "Untitled");
     }
 }

@@ -259,6 +259,8 @@ impl UsagePage {
 
     fn set_days(&mut self, days: u32) {
         if self.days == days && self.picked_days { return; }
+        // (30 days that are not all counted can't be picked, as in the browser)
+        if days == 30 && self.thirty_incomplete() { return; }
         self.error = None;
         self.days = days;
         self.picked_days = true;
@@ -565,28 +567,9 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     let mut y = area.y;
     let narrow = w < 92;
 
-    // Header row: Usage  today  7 days  [30 days]              updated 3 min ago
-    let mut hx = x;
+    // Header row: Usage                                        updated 3 min ago
     let title = Span::styled("Usage", HOME_TEXT.bold());
     put(frame, hx, y, w, Line::from(title));
-    hx += 5 + 2;
-    let incomplete_30 = page.thirty_incomplete();
-    for (idx, &d) in DAY_CHOICES.iter().enumerate() {
-        let label = format!(" {} ", days_label(d));
-        let lw = label.len() as u16;
-        if hx + lw > x + w { break; }
-        let style = if page.days == d {
-            HOME_TEXT.bold().bg(HOME_SELECTED)
-        } else if d == 30 && incomplete_30 {
-            dim()
-        } else {
-            HOME_META
-        };
-        put(frame, hx, y, lw, Line::styled(label, style));
-        let hit_id = match idx { 0 => HIT_DAY_1, 1 => HIT_DAY_7, _ => HIT_DAY_30 };
-        hit(app, hx, y, lw, 1, Hit::Page(hit_id));
-        hx += lw + 1;
-    }
     let status = if let Some((done, of)) = page.progress {
         Line::styled(format!("Counting, {done} of {of} days"), home_key())
     } else if page.count_running {
@@ -600,7 +583,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     } else {
         Line::styled("counting…", home_key())
     };
-    if hx + 2 + (status.width() as u16) <= x + w {
+    if 7 + (status.width() as u16) <= w {
         right(frame, x, y, w, status);
     }
     y += 1;
@@ -610,7 +593,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         if let Some(err) = &page.error {
             put(frame, x, y, w, Line::styled(cut(err, w as usize), AMBER));
         } else {
-            put(frame, x, y, w, Line::styled("Counting usage…", HOME_META));
+            put(frame, x, y, w, Line::styled(cut("Counting the last 30 days. Numbers appear as each day is ready.", w as usize), HOME_META));
         }
         return;
     };
@@ -629,15 +612,18 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     let mut gaps = [area.height >= 16, true, true, area.height > 22 && (own_cost.is_some() || !not_counted.is_empty())];
     let mut limits_h = limits.len();
     loop {
-        // (the title, the sum, the table's head, and "all")
-        let taken = 4 + under.len() + limits_h + rows + gaps.iter().filter(|g| **g).count() + usize::from(own_cost.is_some()) + not_counted.len();
+        // (the title, "Used", the sum, the table's head, and "all")
+        let taken = 5 + under.len() + limits_h + rows + gaps.iter().filter(|g| **g).count() + usize::from(own_cost.is_some()) + not_counted.len();
         if taken <= area.height as usize { break; }
         if let Some(gap) = gaps.iter_mut().rev().find(|g| **g) { *gap = false; }
         else if own_cost.is_some() { own_cost = None; }
         else if limits_h > 1 { limits_h -= 1; }
         else { break; }
     }
-    if gaps[0] { y += 1; }
+    if gaps[0] {
+        put(frame, x, y, w, Line::styled("Limits", HOME_TEXT.bold()));
+        y += 1;
+    }
     let shown = if limits_h < limits.len() { limits_h - 1 } else { limits_h };
     let more = limits.len() - shown;
     for (line, ask) in limits.into_iter().take(shown) {
@@ -653,6 +639,29 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     }
     if gaps[1] { y += 1; }
 
+    // Used  Today  7 days  [30 days]
+    if y >= bottom { return; }
+    put(frame, x, y, w, Line::styled("Used", HOME_TEXT.bold()));
+    let mut hx = x + 4 + 2;
+    let incomplete_30 = page.thirty_incomplete();
+    for (idx, &d) in DAY_CHOICES.iter().enumerate() {
+        let label = if d == 1 { " Today ".to_string() } else { format!(" {} ", days_label(d)) };
+        let lw = label.len() as u16;
+        if hx + lw > x + w { break; }
+        let style = if page.days == d {
+            HOME_TEXT.bold().bg(HOME_SELECTED)
+        } else if d == 30 && incomplete_30 {
+            dim()
+        } else {
+            HOME_META
+        };
+        put(frame, hx, y, lw, Line::styled(label, style));
+        let hit_id = match idx { 0 => HIT_DAY_1, 1 => HIT_DAY_7, _ => HIT_DAY_30 };
+        hit(app, hx, y, lw, 1, Hit::Page(hit_id));
+        hx += lw + 1;
+    }
+    y += 1;
+
     // Total at API rates
     let total_line = if !sum_fits {
         vec![Span::styled(if page.error.is_some() { "" } else { "counting…" }, HOME_META)]
@@ -666,7 +675,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         vec![Span::styled("counting…", HOME_META)]
     } else {
         vec![
-            Span::styled(NO_PRICE, HOME_TEXT.bold()),
+            Span::styled("No price known", HOME_TEXT.bold()),
             Span::styled("   ", HOME_META),
             Span::styled(rates_note(ans.prices_of.as_deref(), false), HOME_META),
         ]
@@ -688,7 +697,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
 
     // Table header: Agent Project Model Day Thread     [tokens ]in  cached  out  at API rates
     if y >= bottom { return; }
-    let in_hdr = if narrow { "in" } else { "tokens in" };
+    let in_hdr = if narrow { "In" } else { "Tokens in" };
     let in_w: u16 = if narrow { 6 } else { 9 };
     let cache_w: u16 = 7;
     let out_w: u16 = 6;
@@ -709,7 +718,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     if cols_w <= w {
         let hdr = format!(
             "{:>in_w$}  {:>cache_w$}  {:>out_w$}  {:>rate_w$}",
-            in_hdr, "cached", "out", "at API rates",
+            in_hdr, "Cached", "Out", "At API rates",
             in_w = in_w as usize,
             cache_w = cache_w as usize,
             out_w = out_w as usize,
@@ -824,7 +833,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
             (above, below) => (format!(" · {above} more above, {below} below"), format!(" ↑{above} ↓{below}")),
         };
         let says = [long, short].into_iter().find(|s| 7 + s.chars().count() <= label_w as usize).unwrap_or_default();
-        put(frame, x, y, w, Line::styled(format!("    all{says}"), HOME_META));
+        put(frame, x, y, w, Line::styled(format!("    All{says}"), HOME_META));
         if cols_w <= w {
             let all_spans = vec![
                 Span::styled(format!("{:>in_w$}", fmt_tokens(tin), in_w = in_w as usize), HOME_TEXT.bold()),
@@ -1208,7 +1217,7 @@ mod tests {
             }]));
             let screen = draw_text(&mut page, 120, 30);
             assert!(screen.contains("claude work") && screen.contains("codex Plus"));
-            assert!(screen.contains("tokens in") && screen.contains("at API rates"));
+            assert!(screen.contains("Tokens in") && screen.contains("At API rates"));
             assert!(screen.contains("Without glm-6: no price known."));
             assert!(screen.contains("the makers' public prices of 23 Dec, not a bill"));
             assert!(screen.contains("Checkout in one step") && screen.contains("shop") && screen.contains("with 3 helpers"));
@@ -1226,7 +1235,7 @@ mod tests {
             assert!(screen.contains("agy, grok") && screen.contains("not asked yet"));
             assert!(screen.contains("opencode, pi") && screen.contains("don't say"));
             assert!(screen.contains("92%"));
-            assert!(!screen.contains("tokens in"));
+            assert!(!screen.contains("Tokens in"));
             assert!(screen.contains("Thread") && screen.contains(" in "));
         });
     }
@@ -1264,7 +1273,7 @@ mod tests {
 
             let times = |agent: &str, times: &str| usage::PlanTimes { agent: agent.into(), times: times.into() };
             let mut plans = blank_page(Answer { plan_times: vec![times("claude", "about 1.5"), times("codex", "about 2.6")], ..sample_answer(30, None, false, false, false) });
-            assert!(draw_text(&mut plans, 120, 30).contains("claude about 1.5x its plan, codex about 2.6x"));
+            assert!(draw_text(&mut plans, 120, 30).contains("claude about 1.5× its plan, codex about 2.6×"));
             plans.days = 7;
             assert!(!draw_text(&mut plans, 120, 30).contains("its plan"), "a plan's price is a month's");
 
@@ -1346,7 +1355,7 @@ mod tests {
                 if name == "agy" { assert!(s.contains("all · 1 more above, 2 below"), "{s}"); }
             }
             assert!(draw_text(&mut page, 80, 20).contains("all · 3 more above"));
-            for (w, says) in [(60, "    all ↑3"), (36, "    all")] { let s = draw_text(&mut page, w, 20); assert!(s.contains(says), "{w}\n{s}"); }
+            for (w, says) in [(60, "    All ↑3"), (36, "    All")] { let s = draw_text(&mut page, w, 20); assert!(s.contains(says), "{w}\n{s}"); }
             // a larger window has them all again
             let s = draw_text(&mut page, 80, 50);
             assert!(marked(&s).contains("pi") && s.contains("▸ claude") && !s.contains("more above"), "{s}");
@@ -1376,7 +1385,7 @@ mod tests {
             let mut page = blank_page(sample_answer(30, None, false, false, false));
             page.by = By::Project;
             let s = draw_text(&mut page, 120, 30);
-            assert!(s.contains("$217.44") && s.contains("counting…") && !s.contains("$150.48") && !s.contains("no project"), "{s}");
+            assert!(s.contains("$217.44") && s.contains("counting…") && !s.contains("$150.48") && !s.contains("Other folders"), "{s}");
             page.days = 7;
             let s = draw_text(&mut page, 120, 30);
             assert!(s.contains("counting…") && !s.contains("$217.44") && !s.contains("Without glm-6") && !s.contains("$6.62") && s.contains("34%"), "{s}");
