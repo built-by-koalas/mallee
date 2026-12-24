@@ -1,4 +1,6 @@
 //! A delete that fails, in folders of its own and with no agent anywhere: alone in this file, as it sets the environment.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use mallee::readers::Conversation;
 
 #[test]

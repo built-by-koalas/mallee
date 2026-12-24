@@ -2148,6 +2148,58 @@ mod tests {
         assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     }
 
+    /// Who starts tmux by itself, and not through mallee-mux, is named here: a new one is looked at once, that no test reaches
+    /// a person's tmux by it. And every test binary takes in what keeps it so.
+    #[test]
+    fn nobody_new_starts_tmux_by_itself() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ways = [concat!("new(\"tm", "ux\")"), concat!("(\"tm", "ux\", &"), concat!("![\"tm", "ux\"")];
+        let mut found = std::collections::BTreeMap::new();
+        let mut folders = vec![root.join("src"), root.join("crates")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+                let path = entry.path();
+                if path.is_dir() { if entry.file_name() != "tests" { folders.push(path); } continue; }
+                if path.extension().is_none_or(|e| e != "rs") { continue; }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let n: usize = ways.iter().map(|w| text.matches(w).count()).sum();
+                if n > 0 { found.insert(path.strip_prefix(root).unwrap().to_string_lossy().into_owned(), n); }
+            }
+        }
+        let known: std::collections::BTreeMap<String, usize> = [
+            ("crates/branches/src/at.rs", 1),
+            ("crates/driver/src/at.rs", 1),
+            ("crates/mux/src/at.rs", 1),
+            ("crates/mux/src/tmux.rs", 2),
+            ("src/alone.rs", 1),
+            ("src/asks.rs", 1),
+            ("src/browser.rs", 1),
+            ("src/compose.rs", 1),
+            ("src/hosted.rs", 4),
+            ("src/in_hand.rs", 3),
+            ("src/jobs.rs", 1),
+            ("src/killed.rs", 4),
+            ("src/koala.rs", 1),
+            ("src/main.rs", 12),
+            ("src/models.rs", 1),
+            ("src/mux.rs", 1),
+            ("src/plan_comments.rs", 1),
+            ("src/popups.rs", 3),
+            ("src/review.rs", 1),
+            ("src/serve.rs", 2),
+            ("src/sidebar.rs", 2),
+            ("src/sidebar/worktrees.rs", 1),
+            ("src/sub/back.rs", 1),
+            ("src/subs.rs", 1),
+            ("src/terminal_link.rs", 1),
+            ("src/tmux.rs", 2),
+        ].map(|(path, n)| (path.to_string(), n)).into();
+        assert_eq!(found, known, "start tmux through mallee-mux; a direct start that must be is added here");
+        for entry in std::fs::read_dir(root.join("tests")).unwrap().map(Result::unwrap).filter(|e| e.path().extension().is_some_and(|x| x == "rs")) {
+            assert!(std::fs::read_to_string(entry.path()).unwrap().contains("mod no_tmux;"), "{:?} doesn't take in src/no_tmux.rs", entry.path());
+        }
+    }
+
     /// No test reaches a person's tmux: with no socket of its own, the one place that starts tmux panics.
     #[test]
     fn a_test_with_no_socket_of_its_own_never_starts_tmux() {

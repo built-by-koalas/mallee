@@ -1,4 +1,6 @@
 //! The phone speaks the existing worktree stream and session protocol over one pipe.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};

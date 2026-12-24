@@ -1,4 +1,6 @@
 //! What another mallee has in hand, and no pane at all, which is no one's agent: alone in this file, as it sets the environment.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use std::process::Command;
 use std::time::{Duration, Instant};
 

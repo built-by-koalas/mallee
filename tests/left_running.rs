@@ -1,5 +1,7 @@
 //! A mallee whose terminal is gone ends itself once nothing can be lost, and one no one looks at starts
 //! next to no programs. Each test has a home, repository and tmux servers of its own.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

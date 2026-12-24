@@ -1,6 +1,8 @@
 //! A machine's stream end to end: `mallee connect` there, behind a fake ssh that runs it here, followed
 //! by `follow_machines` as mallee's screen follows it. Its own test binary: it sets this process's
 //! environment.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 use std::sync::mpsc;
