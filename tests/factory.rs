@@ -419,6 +419,7 @@ fn a_failed_setup_starts_no_sub() {
 #[test]
 fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let lab = Lab::new("");
+    std::fs::write(lab.dir.join("suite"), "echo 'running 50 tests'\nfor i in $(seq 1 50); do echo \"test case_$i ... ok\"; done\necho 'warning: keep this'\necho 'test result: ok. 50 passed; 0 failed'\n").unwrap();
     let main = git(&lab.repo, &["rev-parse", "main"]);
     let id = lab.start();
     // yesterday's click: the plan changes after it is shown
@@ -452,6 +453,21 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let shown: Vec<_> = tests.iter().map(|e| (e["name"].as_str().unwrap(), e["exit"].as_i64().unwrap(), e["expected"].as_bool().unwrap())).collect();
     assert_eq!(shown, [("regression", 1, true), ("regression", 0, true), ("suite", 0, true)]);
     assert_ne!(tests[0]["commit"], tests[1]["commit"]);
+    let key = format!("{id}-test-1-3");
+    let command = ["factory", "report", &id, &key];
+    let short = lab.try_mallee(&command);
+    assert!(short.status.success(), "{short:?}");
+    let text = String::from_utf8_lossy(&short.stdout);
+    assert!(text.contains("exit 0 · 50 passing lines omitted") && text.contains("warning: keep this"), "{text}");
+    let full = lab.try_mallee(&["factory", "report", &id, &key, "--raw"]);
+    assert!(full.status.success() && full.stdout.len() > short.stdout.len());
+    assert_eq!(lab.command(&command).env("MALLEE_COMPACT_REPORTS", "0").output().unwrap().stdout, full.stdout);
+    let receipts = std::fs::read_to_string(lab.repo.join(format!(".git/mallee/factory/{id}/reports.jsonl"))).unwrap();
+    let sent: Vec<Value> = receipts.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0]["sent_bytes"], short.stdout.len());
+    assert_eq!(sent[1]["sent_bytes"], full.stdout.len());
+    assert!(!lab.try_mallee(&["factory", "report", &id, "../other"]).status.success());
     let report = lab.json(&["usage", "--tasks"]);
     let attempts = report["tasks"][format!("factory/{id}")].as_array().unwrap();
     let checked = attempts.iter().find(|a| a["step"] == "test").unwrap();

@@ -84,6 +84,7 @@ The quotes around a model's name are needed, as many have a dot in them. What ca
 | `mallee factory preview <workflow> --goal <words> [--branch <name>] [--agent <agent>] [--json]` | What a run would do, its commands and what is missing. Changes nothing, and prints a stamp |
 | `mallee factory start <workflow> … --confirm <stamp>` | Start what the preview showed. Refused when anything changed since |
 | `mallee factory show [<run>] [--json]` | The runs here, or one with its steps, evidence and question |
+| `mallee factory report <run> [<job>] [--raw]` | Read a recorded check without running it again. A compact report includes the command for its full redacted output |
 | `mallee factory open <run>` | Show it, and carry it on if its process died |
 | `mallee factory stop <run>` | Stop it. Its worktree and commits stay |
 

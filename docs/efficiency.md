@@ -23,3 +23,11 @@ The window includes the start and excludes the end. Use a completed interval in 
 Mark a result accepted only after the required checks pass. Use failed, interrupted or pending otherwise. Count the first attempt plus every retry. Rework counts attempts beyond the first. The outcome and number of attempts are supplied by the operator. Speed is the recorded service tier, or unknown. Coverage counts replies with enough information for the cache ratio, among the records actually observed.
 
 Compare like tasks at the same revision, model and speed with the same verification requirements. Keep all retries. Report acceptance, rework and elapsed seconds alongside token deltas. Cache reads are included in the total. A smaller prompt or higher cache share alone cannot establish subscription savings. The report leaves quota delta unknown because account activity can include other sessions.
+
+## Send a factory check to a manager
+
+Use `mallee factory report <run>` to read the last recorded check in workflow order. Its first line names the job, the exit status or interruption, and the number of passing lines omitted. Use `mallee factory report <run> <job> --raw` to retrieve that same check after a retry. Set `MALLEE_COMPACT_REPORTS=0` to always get full output.
+
+For a completed Rust test suite the short form drops ordinary passing test names when that saves space. Failure details and warnings remain in place. Unrecognized and interrupted output stays whole. The source is the private redacted log already captured by the factory, subject to terminal scrollback limits. The command never reruns a check or changes live output.
+
+The run folder under the repository’s common Git directory contains `mallee/factory/<run>/reports.jsonl`. Each successful delivery appends a receipt with the job, time, exit, mode, omitted lines, source bytes and delivered bytes. For a comparison, add every delivery including expansions. These are bytes sent to the caller. Whether a model consumed them and how many tokens it used remain unknown.
