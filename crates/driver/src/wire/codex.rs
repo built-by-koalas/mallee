@@ -222,7 +222,9 @@ impl Wire for Codex {
         if seen.models.is_null() {
             return Vec::new();
         }
-        choices(&seen.models, &seen.opened, &kept_settings(dir))
+        let mut now = kept_settings(dir);
+        now.insert("mode".into(), json!(self.mode(dir).unwrap_or_default()));
+        choices(&seen.models, &seen.opened, &now)
     }
 
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
@@ -416,7 +418,8 @@ fn held(mode: &str, opened: &Value) -> Result<(), String> {
 
 fn turn_settings(dir: &Path) -> Value {
     let kept = kept_settings(dir);
-    let mut p = mode_of(kept.get("mode").and_then(Value::as_str).unwrap_or(""), true);
+    // the last mode the person set, here or in its own terminal; one with no word here is left alone
+    let mut p = mode_of(&Codex.mode(dir).unwrap_or_default(), true);
     for key in ["model", "effort"] {
         if let Some(v) = kept.get(key) {
             p[key] = v.clone();

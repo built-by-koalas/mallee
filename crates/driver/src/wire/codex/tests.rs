@@ -306,13 +306,24 @@ fn the_mode_now_is_what_its_own_terminal_made_it_or_nothing() {
     Codex.set(&s.dir, "mode", "ask").unwrap();
     assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("ask"));
     assert!(!Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
+    // the next turn goes in the last mode set, wherever it was set
+    let sent = || read(&s.dir.join("in.jsonl"), 0).0.into_iter().rev().find(|l| l["method"] == "turn/start").unwrap();
     // and moved there again after that, it is its terminal's again
     Codex.tell(&s.dir, "tui-auto", &[]).unwrap();
     until(|| (Codex.mode(&s.dir).as_deref() == Ok("auto")).then_some(()));
     assert!(Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
+    assert_eq!(Codex.settings(&s.dir)[2].current, "auto");
+    rests(&s.dir);
+    Codex.tell(&s.dir, "hello", &[]).unwrap();
+    assert_eq!(sent()["params"]["approvalsReviewer"], "auto_review");
+    rests(&s.dir);
     Codex.tell(&s.dir, "tui-open", &[]).unwrap();
     until(|| Codex.mode(&s.dir).is_err().then_some(()));
     assert!(Codex.terminal(&s.dir, "codex", "th-1").is_err());
+    // one mallee has no word for is left as the person set it, not overridden
+    rests(&s.dir);
+    Codex.tell(&s.dir, "hello", &[]).unwrap();
+    assert!(sent()["params"].get("approvalPolicy").is_none());
 }
 
 #[test]
