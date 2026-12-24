@@ -1083,8 +1083,10 @@ impl App {
         }
         let mut agents = Vec::new();
         let mut owners = HashMap::new();
+        let mut seen_runs = std::collections::HashSet::new();
         let runs: Vec<_> = projects.iter().enumerate()
-            .flat_map(|(i, p)| crate::pages::factory::rows(self, &p.path).into_iter().map(move |r| (i, r))).collect();
+            .flat_map(|(i, p)| crate::pages::factory::rows(self, &p.path).into_iter().map(move |r| (i, r)))
+            .filter(|(_, r)| seen_runs.insert(r.id.clone())).collect();
         for (i, run) in &runs {
             let mut row = Row::new(Item::Run(run.id.clone()), &run.title);
             row.glyph = Some(run.state);
