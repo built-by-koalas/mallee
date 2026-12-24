@@ -1128,15 +1128,19 @@ def cut(browser: Browser, m: Mallee, act: str, nth: int, arrives: bool, leave: s
                 if act == "take back": adds(w, "More words")
             # (when the page asked, answered or not: an answer that doesn't come in time is another fault than no question)
             sent: list[float] = []
+            streams: list[float] = []   # (whether it came back to mallee at all)
             def asks(r: Request) -> None:
+                if r.url.endswith("/api/stream"): streams.append(time.monotonic())
                 if r.url.endswith("/api/do") and (r.post_data_json or {}).get("method") == "kept": sent.append(time.monotonic())
             w.page.on("request", asks)
             w.breaks(gone)
             back = time.monotonic()
+            def got() -> str: return f"the agent got the words {m.words(pane).count(words)} times, held: {[h[1] for h in held]}"
+            assert m.words(pane).count(words) <= 1, got()   # (first, what matters most)
             try: w.until("the line did not break: what is kept was not asked for again", lambda: len(w.told("kept")) > asked)
             except AssertionError as no:
                 when = ", ".join(f"{t - back:+.2f}" for t in sent) or "never"
-                raise AssertionError(f"{no}; the page asked {len(sent)} times, seconds from when the line was back: {when}") from None
+                raise AssertionError(f"{no}; {got()}; the line was opened again {len(streams)} times; the page asked {len(sent)} times, seconds from when the line was back: {when}") from None
             in_one_place(m, pane, w, None, words, waits)
             if act == "take back": once_in_the_box(w, "Own words", "More words")
         elif leave == "loaded again":
@@ -1364,6 +1368,7 @@ def inbox_shows_what_waits(browser: Browser, m: Mallee) -> None:
     What is dealt with is gone by itself, and with the last of them it says that nothing waits."""
     m.agent("Count the pears")
     asks, fails = m.agent("run make water"), m.agent("work")
+    until("work took the terminal", lambda: tag(m, fails, "state") == "busy")   # (what is typed before that is thrown away)
     types(m, fails, "fail")
     with window(browser, m) as w:
         expect(w.page).to_have_title(re.compile("run make water waits for you"))
