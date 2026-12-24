@@ -2165,6 +2165,8 @@ mod tests {
                 if !second.is_finished() { draw("Mend the fence"); }
                 (first, second.join().unwrap())
             });
+            // (the stand-in writes down what reached it a moment after that was sent: the second's Enter too)
+            if second == Ok(None) { until("the second's Enter", &|| enters() == 2); }
             let (went, kept) = (typed("own"), tagged(&p.id, "pending"));
             // a mallee killed at the first: whether that arrived nobody knows, so nothing is joined to it, and that is said
             for (k, v) in [("pending", "Paint the gate"), ("giving", "7")] { tag(&p.id, k, v); }
