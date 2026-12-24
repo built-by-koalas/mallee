@@ -201,10 +201,10 @@ done
     t.expect("codex · s")
     assert info("#{@mallee_tab}") == "codex · shop.linked"
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
-    # beside the tabs the branch has the room there is; the machines are named from a wider window on
-    assert "fix/tabs" in t.expect("work on?").splitlines()[2]
+    # beside the tabs the worktree goes by its name (its branch joins in grey where there is room); the machines are named from a wider window on
+    assert "shop.linked" in t.expect("work on?").splitlines()[2]
     resize(100, 24)
-    assert "fix/tabs" in t.expect("3 of 3 responding").splitlines()[2]
+    assert "shop.linked" in t.expect("3 of 3 responding").splitlines()[2]
     t.keys("keep this draft", "C-q", ":", "layout")
     t.expect("Layout and appearance")
     t.click("3 of 3 responding")
