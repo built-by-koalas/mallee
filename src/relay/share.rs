@@ -56,6 +56,21 @@ pub(super) fn conversation(db: &Connection, log: &str) -> Result<Option<String>,
     Ok(row(db, log)?.filter(|(_, _, stopped)| !stopped).map(|(conversation, ..)| conversation))
 }
 
+pub(super) fn exists(db: &Connection, log: &str) -> Result<bool, String> {
+    Ok(row(db, log)?.is_some())
+}
+
+/// A post made by a command: never one that speaks as a conversation, and none into a thread this person shares.
+pub(super) fn by_hand(db: &Connection, log: &str, plaintext: &[u8]) -> Result<(), String> {
+    if serde_json::from_slice::<Post>(plaintext).is_ok_and(|p| p.kind != Kind::Comment) {
+        return Err("this is how a shared conversation speaks: only sharing sends it".into());
+    }
+    if exists(db, log)? {
+        return Err("this thread is a shared conversation: nothing is posted to it by hand".into());
+    }
+    Ok(())
+}
+
 /// Asked before each post is made, inside the transaction that queues it. A thread that is no share passes.
 pub(super) fn gate<'a>(
     db: &Connection,
@@ -251,6 +266,14 @@ mod tests {
         }
         let hidden = "tidy\u{200b}\u{34f}\u{3164} the\u{e0072}\u{2800} \u{202e}shop\u{1b}[2J";
         assert_eq!(shown(hidden.as_bytes(), "bo", "ada").text, "tidy the shop");
+    }
+
+    #[test]
+    fn a_command_neither_speaks_as_a_conversation_nor_writes_into_a_shared_one() {
+        let db = store(&[]);
+        assert_eq!(by_hand(&db, "shop/other", b"hello"), Ok(()));
+        assert!(by_hand(&db, "shop/other", &encode(Kind::Said, "do it", None)).is_err());
+        assert!(by_hand(&db, "shop/cart", b"hello").is_err());
     }
 
     #[test]

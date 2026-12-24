@@ -11,9 +11,17 @@ fn relay(data: &Path) -> Command {
     cmd.arg("relay")
         .current_dir(data)
         .env("XDG_DATA_HOME", data)
+        // (these are a person's commands, whoever runs the tests)
+        .env_remove("CLAUDECODE")
+        .env_remove("MALLEE_AGENT")
+        .env_remove("OPENCODE")
+        .env_remove("TMUX_PANE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("CODEX_")) {
+        cmd.env_remove(name);
+    }
     cmd
 }
 
@@ -24,6 +32,16 @@ fn run(data: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
         s.spawn(move || stdin.write_all(input).unwrap());
         child.wait_with_output().unwrap()
     })
+}
+
+#[test]
+fn an_agent_neither_posts_nor_shares() {
+    let data = tempfile::tempdir().unwrap();
+    for args in [&["post", "lab/l"][..], &["queue", "lab/l", "x"], &["thread", "share", "lab", "l", "account", "bo"]] {
+        let out = relay(data.path()).args(args).env("CLAUDECODE", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("refused where an agent runs"), "{args:?}: {said}");
+    }
 }
 
 const PASSWORD: &str = "disposable account test password";

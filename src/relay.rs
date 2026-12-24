@@ -882,6 +882,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let root = crate::data_dir();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
+    not_for_an_agent(&root, &args)?;
     if !matches!(args.first(), Some(&"read" | &"queue" | &"post" | &"checkpoint" | &"ops"))
         && args.ends_with(&["--stdio"])
         && (io::stdin().is_terminal() || io::stdout().is_terminal())
@@ -932,6 +933,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => client::run(&root, &args),
+    }
+}
+
+/// SHARE.md: an agent neither posts as the person nor changes who reads, and doesn't read a shared thread. A guard,
+/// not a wall: it runs as the same user and can leave its pane's environment.
+fn not_for_an_agent(root: &Path, args: &[&str]) -> Result<(), String> {
+    let shared = match args {
+        ["post" | "queue", ..] | ["thread", "share" | "unshare", ..] => None,
+        ["read" | "show" | "review" | "handoff" | "watch", log, ..] if org::valid_log(log) => Some(*log),
+        _ => return Ok(()),
+    };
+    if crate::notes::writer() == "you" && !crate::sub::by_an_agent() {
+        return Ok(());
+    }
+    match shared {
+        None => Err("relay: refused where an agent runs: posting and sharing are a person's".into()),
+        Some(log) if share::exists(&keychain::load_with_device(root)?.client(root, log)?, log)? => {
+            Err("relay: this thread is shared, and isn't read where an agent runs".into())
+        }
+        Some(_) => Ok(()),
     }
 }
 

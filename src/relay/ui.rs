@@ -989,9 +989,11 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         }
         Op::Review(log) => emit(json, &session.review(root, log, &stdin_post()?)?),
         Op::Post(log, id, code) => {
+            let bytes = stdin_post()?;
+            super::share::by_hand(&session.client(root, log)?, log, &bytes)?;
             match id {
-                Some(id) => session.queue_reviewed(root, log, id, code, io::stdin().lock())?,
-                None => println!("{}", session.post_reviewed(root, log, code, io::stdin().lock())?),
+                Some(id) => session.queue_reviewed(root, log, id, code, &bytes[..])?,
+                None => println!("{}", session.post_reviewed(root, log, code, &bytes[..])?),
             }
             Ok(())
         }
