@@ -3367,7 +3367,13 @@ while True:
     t = Terminal(home, cwd=repo, args=("claude", "--thread", "First"))
     t.tmux("resize-window", "-t", t.target, "-x", "130", "-y", "44")
     t.expect("First message")
-    host, main = next(p.split()[:2] for p in private("list-panes", "-a", "-F", "#{session_name} #{pane_id} #{@mallee_session}").splitlines() if "First" in p)
+    # the thread's words can show before its pane is tagged: wait for the tag, 10 s at most
+    for _ in range(100):
+        tagged = [p.split()[:2] for p in private("list-panes", "-a", "-F", "#{session_name} #{pane_id} #{@mallee_session}").splitlines() if "First" in p]
+        if tagged: break
+        time.sleep(.1)
+    assert tagged, "no pane was ever tagged @mallee_session for the First thread"
+    host, main = tagged[0]
     ask("Keep the log append-only?", "Yes, append-only", "Allow checkpoints")
     docs = sub(main, "docs", "agy", "asks", sys.executable, str(asker), str(root))
     t.expect("Yes, append-only")
