@@ -2,13 +2,23 @@
 //! through mallee-mux; mallee adds claude's own question as its transcript has it, found by the session
 //! its hooks label the pane with.
 
-pub use mallee_driver::asks::{own_key, unread, visible};
+pub use mallee_driver::asks::{unread, visible};
 mod codex;
 pub(crate) mod leave;
 pub use codex::takes_note;
 use mallee_driver::Asks;
 use serde_json::{Value, json};
 use std::time::Duration;
+
+/// grok's letter opens a field we cannot identify, except on its plan.
+pub fn terminal_write_in(a: &Asks, agent: &str) -> bool {
+    agent == "grok" && !a.own.is_empty() && (a.numbered || a.own != "s" || a.text != mallee_driver::asks::GROK_PLAN)
+}
+
+pub fn own_key(a: &Asks, agent: &str) -> Option<String> {
+    if terminal_write_in(a, agent) { return None; }
+    mallee_driver::asks::own_key(a, agent)
+}
 
 /// The same question and one-based option numbers serve threads and subs.
 pub fn describe(a: &Asks, agent: &str) -> Value {
@@ -669,7 +679,7 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
         if no(agent, expected).is_none_or(|n| *reply != Reply::Choices(vec![n])) { return Err(elsewhere(agent, expected)); }
         return refuse(&Prompt::new(pane, agent, expected)?, expected);
     }
-    let prompt = Prompt::new(pane, agent, expected)?;
+    let mut prompt = Prompt::new(pane, agent, expected)?;
     // answered, it goes on: a message that waits elsewhere is not for this turn
     crate::acts::mark(pane, crate::acts::Act::Steered);
     let current = || {
@@ -681,17 +691,26 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
     let (ns, custom) = match reply {
         Reply::Note(..) => return Err("This question does not take notes".into()),
         Reply::Words(text) if a.ticked.is_empty() => {
+            if terminal_write_in(&a, agent) { return Err("Write this answer in Terminal.".into()); }
             let key = own_key(&a, agent).ok_or("This question only takes one of the listed options")?;
             if key.len() > 1 { return Err(mallee_driver::asks::PAST_NINE.into()); }
-            if agent != "claude" && request.is_none() {
+            if agent == "grok" && a.text == mallee_driver::asks::GROK_PLAN && request.is_none() {
                 prompt.keys(&[&key], false)?;
                 std::thread::sleep(Duration::from_millis(400));
-                prompt.check(true)?;
-                // redraws say nothing of grok's review (steady): see that its keys are off before typing a letter
-                if a.text == mallee_driver::asks::GROK_PLAN && !takes_words(parse(pane, agent, &crate::mux::capture(pane)).as_ref()) { return Err(CHANGED.into()); }
-                crate::mux::may_key(pane, agent)?;
-                prompt.goes();
-                return crate::mux::under().say(pane, agent, text);
+                // Its plan stays up while its keys give way to an editor. A letter outside it could approve.
+                let field = || {
+                    let screen = crate::mux::capture(pane);
+                    if !takes_words(parse(pane, agent, &screen).as_ref()) { return Err(CHANGED); }
+                    crate::tmux::boxed(agent, &screen).ok_or(CHANGED)
+                };
+                let (empty, plan) = field()?;
+                if !empty.is_empty() { return Err(CHANGED.into()); }
+                prompt.paste(text, true)?;
+                std::thread::sleep(Duration::from_millis(400));
+                prompt.reads();
+                let (words, now) = field()?;
+                if plan != now || words.is_empty() || !rewrapped(&words, text) { return Err(CHANGED.into()); }
+                return prompt.answer(&["Enter"], true);
             }
             let n = key.parse::<u64>().map_err(|_| "Open this write-in field in Terminal.")?;
             let moved = a.selected != n;
@@ -699,13 +718,18 @@ fn reply_under(pane: &str, agent: &str, expected: &Asks, reply: &Reply, request:
             for _ in 0..8 {
                 std::thread::sleep(Duration::from_millis(100));
                 if current().is_ok_and(|q| q.selected == n) {
+                    crate::mux::may_key(pane, agent)?;
                     prompt.paste(text, moved)?;
                     std::thread::sleep(Duration::from_millis(400));
                     prompt.reads();
                     let live = parse(pane, agent, &crate::mux::capture(pane)).ok_or(CHANGED)?;
-                    let typed = written(&a, &live, n, text);
-                    if live.selected != n || (!typed && !same_content(&a, &live)) { return Err(CHANGED.into()); }
-                    return prompt.answer(&["Enter"], typed);
+                    if !written(&a, &live, n, text) { return Err("Check the write-in answer in Terminal before submitting".into()); }
+                    // agy's call is matched against the box as it stands now, with the answer in place of the hint.
+                    if agent == "agy" {
+                        prompt.asks.options = live.options;
+                        prompt.asks.notes = live.notes;
+                    }
+                    return prompt.answer(&["Enter"], true);
                 }
             }
             return Err("Check the write-in field in Terminal".into());
@@ -922,6 +946,7 @@ while True:
             assert_eq!(std::fs::read_to_string(own.join("keys")).unwrap_or_default(), sent, "{agent} {n}: {said:?}\n{}", crate::mux::capture(&pane));
         });
     });
+    write_ins_wait_for_the_words_in_the_same_field(&dir);
     one_answer_until_the_agent_took_it(&dir, &codex("colour", 1), &codex("colour", 2));
     ticks_and_a_notice_are_held_by_what_answers_them(&dir);
     a_long_comment_on_claudes_plan_goes(&dir);
@@ -943,6 +968,7 @@ impl Late {
 from pathlib import Path
 box = Path(sys.argv[1])
 modes, was, turn = json.loads((box / "modes").read_text()), None, 0
+if "lock" in modes: held = open(modes["lock"], "w")
 tty.setraw(0)
 while True:
     mode = (box / "mode").read_text() if (box / "mode").exists() else "asked"
@@ -953,8 +979,11 @@ while True:
         was = mode
     if (box / "reads").exists() and select.select([0], [], [], 0)[0]:
         with (box / "keys").open("ab") as f: f.write(os.read(0, 64))
-        if (box / "then").exists(): (box / "then").rename(box / "mode")
-    time.sleep(.1)
+        if (box / "then").exists():
+            (box / "then").rename(box / "mode")
+            if (box / "after").exists(): (box / "after").rename(box / "then")
+            continue
+    time.sleep(.01 if (box / "then").exists() else .1)
 "#).unwrap();
         let run = format!("exec python3 {} {}", own.join("run.py").display(), own.display());
         let pane = crate::tmux::run(&["new-session", "-d", "-x", "130", "-y", "30", "-P", "-F", "#{pane_id}", "-n", agent, &run]).unwrap().trim().to_string();
@@ -1363,6 +1392,50 @@ fn ticks_and_a_notice_are_held_by_what_answers_them(dir: &std::path::Path) {
     agent.typed(&format!("{keys}\r"));
 }
 
+/// One loses its editor after the paste; the other keeps the editor but misses the paste.
+#[cfg(test)]
+fn write_ins_wait_for_the_words_in_the_same_field(dir: &std::path::Path) {
+    let agy = "────────────────\nQuestion\n────────────────\nQuestion 1/1: Which fruit?\n\n> 1. Apple\n  2. Pear\n  3. Write-in...\n\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel   auto · model · low\n";
+    let claude = "Which fruit?\n❯ 1. Apple\n  2. Pear\n  3. Type something.\nEnter to select · ↑/↓ to navigate · Esc to cancel\n";
+    let base = dir.join(".gemini/antigravity-cli");
+    let logs = base.join("brain/fruit/.system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::create_dir_all(base.join("presence")).unwrap();
+    std::fs::write(logs.join("transcript.jsonl"), json!({"step_index": 1, "type":"PLANNER_RESPONSE",
+        "tool_calls":[{"name":"ask_question","args":{"questions":[{"question":"Which fruit?"}]}}]}).to_string()).unwrap();
+    for (kind, ask, mark, takes) in [("agy", agy, ">", false), ("claude", claude, "❯", false), ("agy", agy, ">", true)] {
+        let field = ask.replace(&format!("{mark} 1."), "  1.").replace("  3.", &format!("{mark} 3."));
+        let next = if takes { field.replace("Write-in...", "plum") }
+            else if kind == "agy" { ask.replace("Which fruit?", "Go ahead?").replace("Apple", "Yes") } else { field.clone() };
+        let mut frames = json!({"asked": [ask], "field": [field], "next": [next]});
+        if kind == "agy" { frames["lock"] = json!(base.join("presence/fruit.lock")); }
+        let agent = Late::new(dir, kind, frames);
+        if kind == "claude" { agent.hook("fruit"); }
+        agent.put("after", "next");
+        agent.put("then", "field");
+        agent.put("reads", "");
+        let asked = agent.asks();
+        if kind == "agy" { assert!(leave::called(&agent.pane, &asked).is_some()); }
+        let said = reply(&agent.pane, kind, &asked, &Reply::Words("plum".into()));
+        agent.typed(if takes { "3plum\r" } else { "3plum" });
+        assert_eq!(said.is_ok(), takes, "{kind}: {said:?}");
+    }
+    // grok's plan has an identifiable editor. Keep it, but never submit the same words under a different plan.
+    let review = |plan: &str, words: &str, keys: &str| format!("  │ {plan} │\n  ╰──────────╯\n  ╭──────────╮\n  │ ❯ {words} │\n  ╰───────── model · plan approval ─╯\n  {keys}\n");
+    let asked = review("Plant", "", "a:approve  │  Tab:prompt");
+    let field = review("Plant", "", "Tab:plan  │  Esc:back");
+    for (plan, takes) in [("Plant", true), ("Pick", false)] {
+        let next = review(plan, "plum", "Tab:plan  │  Esc:back");
+        let agent = Late::new(dir, "grok", json!({"asked": [asked], "field": [field], "next": [next]}));
+        agent.put("after", "next");
+        agent.put("then", "field");
+        agent.put("reads", "");
+        let said = reply(&agent.pane, "grok", &agent.asks(), &Reply::Words("plum".into()));
+        agent.typed(if takes { "splum\r" } else { "splum" });
+        assert_eq!(said.is_ok(), takes, "{plan}: {said:?}");
+    }
+}
+
 /// A comment takes as many rows in claude's field as it needs. Enter goes only where all of it stands there, the mark on its row.
 #[cfg(test)]
 fn a_long_comment_on_claudes_plan_goes(dir: &std::path::Path) {
@@ -1394,6 +1467,7 @@ fn a_long_comment_on_claudes_plan_goes(dir: &std::path::Path) {
 }
 
 fn written(before: &Asks, after: &Asks, n: u64, text: &str) -> bool {
+    if after.selected != n || text.trim().is_empty() || same_content(before, after) { return false; }
     let mut expected = before.clone();
     let Some(option) = expected.options.get_mut(n as usize - 1) else { return false };
     *option = text.trim().to_owned();
@@ -1437,6 +1511,19 @@ fn an_agys_question_is_the_same_however_often_it_is_drawn() {
     assert_eq!(drawn("agy", 1).nonce(), drawn("agy", 2).nonce());
     assert!(!drawn("agy", 1).called, "and still nobody knows which it is: not offered elsewhere");
     assert_ne!(drawn("pi", 1).nonce(), drawn("pi", 2).nonce());
+}
+
+#[test]
+fn a_lettered_answer_without_a_known_editor_stays_in_terminal() {
+    let screen = "  ┃  Which color do you prefer?\n  ┃\n  ┃  1 (○) Red\n  ┃  2 (○) Blue\n  ┃  z (○) Type your answer here\n  ┃\n  ┃  ↑/↓ navigate · y copy     Enter:submit\n";
+    let a = on_screen("grok", screen).unwrap();
+    assert_eq!(a.options, ["Red", "Blue"]);
+    assert_eq!(a.own, "z");
+    assert!(terminal_write_in(&a, "grok"));
+    assert_eq!(own_key(&a, "grok"), None);
+    assert_eq!(describe(&a, "grok")["custom"], false);
+    let plan = Asks { text: mallee_driver::asks::GROK_PLAN.into(), own: "s".into(), ..Default::default() };
+    assert_eq!(own_key(&plan, "grok").as_deref(), Some("s"));
 }
 
 #[test]

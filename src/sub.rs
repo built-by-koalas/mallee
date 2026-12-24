@@ -2494,7 +2494,8 @@ fn asking(pane: &str, agent: &str, screen: &str) -> Option<Asks> {
 
 fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> String {
     let opts: Vec<String> = a.options.iter().enumerate().map(|(i, o)| format!("  {} {o}", i + 1)).collect();
-    let how = if a.ticked.is_empty() { "<number | words of your own>" } else { "<numbers…> (several taken together: each is ticked, then sent)" };
+    let how = if asks::terminal_write_in(a, &p.agent) { "<number> (write your own answer in Terminal)" }
+        else if a.ticked.is_empty() { "<number | words of your own>" } else { "<numbers…> (several taken together: each is ticked, then sent)" };
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
