@@ -101,3 +101,18 @@ Shared prefix bytes measure text only. They cannot establish a cache hit.
 The source list is optional task data. Mallee selects it on demand and leaves
 native tool sets, permissions, hooks, effort and model choices intact. None
 of these paths offers a verified equivalent way to defer individual native tools.
+
+### Choosing a helper
+
+`mallee sub start codex "Retest #22"` prefers a ready helper on the same
+revision with the same task, then the same issue number. Only the first
+80 characters of the previous task are available. Unrelated or stale work
+gets a new thread. Missing revision or task evidence keeps the old idle
+ordering. No requests are sent to keep helpers warm.
+
+Use `--new` for a new thread or `--independent` to also exclude the reviewer
+from future automatic reuse. Set `reuse = false` under `[efficiency]` to
+always start fresh. To direct a follow-up, use `mallee sub ask NAME TASK`.
+Choose `--from THREAD` for a native fork or conversation transfer, or
+`--fresh-from THREAD` for a short handoff. These transfers require an explicit
+thread choice. Automatic selection never opens an arbitrary archived thread.

@@ -49,8 +49,19 @@ def check(home: Path) -> None:
     agent.chmod(0o700)
     received = home / "received"
     try:
-        for name, flags in [("reviewer", []), ("plain", ["--no-brief"])]:
-            run(BIN, "sub", "start", "claude", "--headless", "--name", name, "--independent", *flags, "Review main")
+        sessions = home / ".codex/sessions/2026/01/01"
+        sessions.mkdir(parents=True)
+        thread = "12345678-abcd"
+        rows = [dict(type="session_meta", payload=dict(cwd=str(root), id=thread))]
+        for text in ["First goal", "private middle turn", "Last request"]:
+            rows.append(dict(type="response_item", payload=dict(type="message", role="user", content=[dict(text=text)])))
+        (sessions / f"rollout-2026-01-01T00-00-00-{thread}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        thread = thread[:8]
+        start = (BIN, "sub", "start", "claude", "--headless")
+        run(*start, "--independent", "--fresh-from", thread, "Review main", refused=True)
+        for name, flags in [("reviewer", ["--independent"]), ("plain", ["--independent", "--no-brief"]),
+                            ("summary", ["--fresh-from", thread])]:
+            run(*start, "--name", name, *flags, "Review main")
             for _ in range(100):
                 if received.exists() and received.stat().st_size:
                     break
@@ -58,6 +69,8 @@ def check(home: Path) -> None:
             message = received.read_text()
             assert "Review main" in message and ("main.rs" in message) == (name == "reviewer"), message
             assert "hypothesis" not in message and "private message" not in message
+            if name == "summary":
+                assert "First goal" in message and "Last request" in message and "private middle turn" not in message, message
             received.unlink()
     finally:
         subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "kill-server"], env=env)
