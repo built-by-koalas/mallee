@@ -289,6 +289,23 @@ pub(super) fn drawn(app: &mut App, asks: Asks) {
 /// The question in front has stood there so long.
 fn stood(app: &App, ms: u64) { app.question.up.set(Some(Instant::now() - Duration::from_millis(ms))); }
 
+/// A move takes a start of its agent. It hangs here: the screen is drawn all the same, says so, and takes no second one.
+#[test]
+fn the_screen_draws_while_a_move_hangs() {
+    alone("the_screen_draws_while_a_move_hangs", || {
+        let (mut app, _tx) = app();
+        let pane = mallee::mux::Pane { id: "w-abc123".into(), agent: "codex".into(), name: "till".into(), ..Default::default() };
+        let began = Instant::now();
+        app.moves("Closing its terminal…", Some(pane.clone()), |_, _, _| { std::thread::sleep(Duration::from_secs(20)); Ok(None) });
+        let shown = screen(&mut app).join("\n");
+        assert!(began.elapsed() < Duration::from_secs(5), "the move held the screen");
+        assert!(shown.contains("Closing its terminal…"), "{shown}");
+        app.session.note = "another".into();
+        app.moves("Opening its terminal…", Some(pane), |_, _, _| Ok(None));
+        assert_eq!(app.session.note, "another");
+    });
+}
+
 #[test]
 fn a_key_for_what_was_there_before_answers_no_question() {
     alone("a_key_for_what_was_there_before_answers_no_question", || {

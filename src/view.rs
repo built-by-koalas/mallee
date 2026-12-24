@@ -392,7 +392,12 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
         // a request too long for its question, over a protocol: all of it, read by PgDn. Only drawn
         // ponytail: wrapped again at each frame, so cut at 200k characters
         let plan = app.session.state.whole.as_ref().map(|all| crate::types::Asks { text: format!("{}\n\n{}", mallee_driver::wire::clean(all, 200_000), a.text), ..a.clone() }).or(plan);
-        let mut rows = question_body(&app.question, plan.as_ref().unwrap_or(a), app.session.own_key(), w, notes, room);
+        // a command of a thread with no terminal, drawn as one; only drawn
+        let command = plan.is_none().then(|| mallee::wired::drawn_command(&app.session.pane(), a)).flatten().map(|(command, rest)| {
+            let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
+            crate::types::Asks { text: format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" }), ..a.clone() }
+        });
+        let mut rows = question_body(&app.question, plan.as_ref().or(command.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
         let text = question_text(&rows);
         if plan.is_some() {
             let asked = question_text(&question_body(&app.question, a, app.session.own_key(), w, notes, room));

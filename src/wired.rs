@@ -239,6 +239,32 @@ impl Heard {
     }
 }
 
+/// The command a permission carries, and what its text says beside it: for drawing alone (the text is what is judged
+/// and answered). None where it carries none, or the text doesn't say all of it: then the text is drawn.
+pub fn split(q: &wire::Request) -> Option<(String, String)> {
+    let command = q.command.as_deref()?;
+    let rest = q.asks.text.strip_prefix("Allow it? Ran ")?.strip_prefix(command)?;
+    (rest.is_empty() || rest.starts_with('\n')).then(|| (command.to_string(), rest.trim_start_matches('\n').to_string()))
+}
+
+/// The same for the question shown, from the request that is pending under its own id.
+fn command_of(dir: &std::path::Path, a: &crate::types::Asks) -> Option<(String, String)> {
+    wire::at(dir).pending(dir).filter(|q| Some(&q.id) == a.prompt.as_ref() && q.asks.text == a.text).and_then(|q| split(&q))
+}
+
+/// The same for a thread's pane, as the card draws it.
+pub fn drawn_command(pane: &str, a: &crate::types::Asks) -> Option<(String, String)> {
+    // asked for at each frame: the stream is read once for each question, also with two threads' questions in turns
+    type Found = (Option<String>, String, Option<(String, String)>);
+    static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Found>>> = std::sync::LazyLock::new(Default::default);
+    if !is(pane) { return None; }
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((prompt, text, found)) = last.get(pane) && *prompt == a.prompt && *text == a.text { return found.clone(); }
+    let found = command_of(&dir(pane), a);
+    last.insert(pane.to_string(), (a.prompt.clone(), a.text.clone(), found.clone()));
+    found
+}
+
 /// What the Inbox and the dashboard show of one, as read off a screen for the others: its last line, what it does and
 /// what it asks, from its stream.
 pub fn detail(pane: &str) -> Detail {
@@ -323,6 +349,29 @@ mod tests {
         // what was read is not read again: blanked, it is still known
         std::fs::write(dir.join("out.jsonl"), " ".repeat(line.len())).unwrap();
         assert_eq!(detail(&id).said, "Looking.");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_command_is_drawn_from_the_pending_request_alone() {
+        let (_, dir) = fresh().unwrap();
+        std::fs::write(dir.join("wire"), "acp").unwrap();
+        // one at work there, as `held` says it
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        let asks = |id: u64, command: &str, kind: &str| serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "toolCall": {"toolCallId": id.to_string(), "kind": kind, "rawInput": {"command": command}, "locations": [{"path": "/w"}]},
+            "options": [{"optionId": "y", "name": "Yes", "kind": "allow_once"}, {"optionId": "n", "name": "No", "kind": "reject_once"}]}}).to_string() + "\n";
+        // one asked and answered before, whose command reads like all of what is asked now
+        std::fs::write(dir.join("out.jsonl"), asks(5, "make clean\npath: /w", "execute") + &asks(6, "make clean", "execute")).unwrap();
+        let line = |v: serde_json::Value| v.to_string() + "\n";
+        std::fs::write(dir.join("in.jsonl"), line(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt"}))
+            + &line(serde_json::json!({"jsonrpc": "2.0", "id": 5, "result": {"_meta": {"mallee": 1}}}))).unwrap();
+        let q = wire::at(&dir).pending(&dir).unwrap();
+        let shown = crate::types::Asks { prompt: Some(q.id.clone()), ..q.asks.clone() };
+        assert_eq!(command_of(&dir, &shown), Some(("make clean".to_string(), "path: /w".to_string())), "{}", shown.text);
+        // another question than the pending one has none
+        assert_eq!(command_of(&dir, &crate::types::Asks { prompt: Some("1".into()), ..shown }), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
