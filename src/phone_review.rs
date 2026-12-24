@@ -718,4 +718,21 @@ mod tests {
         let v = told(&all, &[], &[]);
         assert_eq!((v["stops"].as_array().unwrap().iter().map(|s| s["rows"].as_array().unwrap().len()).sum::<usize>(), v["cut"].as_bool()), (ALL_ROWS, Some(true)));
     }
+
+    #[test]
+    fn a_secret_renamed_after_a_review_opened_is_still_refused_by_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("shop");
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=A", "-c", "user.email=a@example.com"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join(".env"), "KEY=hidden\nPORT=1234\n").unwrap();
+        std::fs::write(dir.join("cart.txt"), "one\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+        std::fs::write(dir.join("cart.txt"), "one\ntwo\n").unwrap();
+        Reviews::at(&dir).open(&mallee_review::Open::Worktree).unwrap();
+        std::fs::rename(dir.join(".env"), dir.join("env.bak")).unwrap();
+        assert!(super::file(dir.to_str().unwrap(), "env.bak").is_err(), "env.bak moved after review opened must be refused");
+    }
 }
