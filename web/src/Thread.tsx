@@ -45,12 +45,14 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   const last = all.at(-1);
   const whole = replies(all, state?.busy === true);
   const foot = useMemo(() => feet(entries ?? [], state?.busy === true), [entries, state?.busy]);
-  const footOf = (b: Block) => { const at = b.turns.find((t) => foot.has(t.n)); return at && <p class="turn-foot">{foot.get(at.n)}</p>; };
+  const footOf = (b: Block) => foot.get(b.turns.find((t) => foot.has(t.n))?.n ?? -1);
+  // (a reply's foot stands in one line with its Copy; only a turn that ends in no reply has a line of its own)
+  const lone = (b: Block) => { const said = footOf(b); return said !== undefined && !(b.kind === "prose" && whole.has(b.id)) && <p class="turn-foot">{said}</p>; };
   const folder = state?.cwd ?? "";
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
     <Helpers.Provider value={state?.helpers ?? []}>
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <Fragment key={b.id}><BlockView block={b} reply={whole.get(b.id)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{footOf(b)}</Fragment>}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <Fragment key={b.id}><BlockView block={b} reply={whole.get(b.id)} stats={footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
@@ -347,18 +349,20 @@ interface BlockProps {
   agent: AgentName;
   /** the whole reply that ends here */
   reply: string | undefined;
+  /** time · model · tokens · steps, in one line with its Copy */
+  stats?: string | undefined;
 }
 
 const BlockView = memo(
-  function BlockView({ block, folder, live, agent, reply }: BlockProps) {
+  function BlockView({ block, folder, live, agent, reply, stats }: BlockProps) {
     const t = block.turns[0];
     if (!t) return null;
-    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} />}<Plan turn={t} agent={agent} /></>;
+    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} stats={stats} />}<Plan turn={t} agent={agent} /></>;
     switch (block.kind) {
       case "person":
         return <Person text={t.text} files={t.added} />;
       case "prose":
-        return <Markdown text={t.text} reply={reply} />;
+        return <Markdown text={t.text} reply={reply} stats={stats} />;
       case "edit":
         return <><Steps block={block} folder={folder} /><Diff turn={t} file={fileOf(t, folder)} /></>;
       case "command":
@@ -379,7 +383,7 @@ const BlockView = memo(
         return <Work block={block} folder={folder} live={live} agent={agent} />;
     }
   },
-  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply,
+  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply && a.stats === b.stats,
 );
 
 /** The work between two of the agent's words: one line, and what it was when opened. */

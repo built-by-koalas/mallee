@@ -289,7 +289,6 @@ th { font-weight: 600; }
 .beside-edge { flex: none; width: 1px; background: var(--line); cursor: col-resize; position: relative; }
 .beside-edge::after { content: ""; position: absolute; inset: 0 -4px; }
 .beside-edge:focus-visible, .beside-edge[data-dragging] { background: var(--leaf); outline: 0; box-shadow: 0 0 0 1px var(--leaf); }
-.beside:not(.alone) .beside-talk .column { padding-inline: 20px; }
 .beside.alone .beside-talk { flex: 1; }
 .beside-in { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .beside:not(.alone) .beside-talk .top .nums { display: none; }

@@ -43,3 +43,11 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 /* What a known test runner said, above its output; the failed ones first. */
 .tool-tests { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; line-height: 20px; }
 .tool-tests ul { margin: 2px 0 0; font-family: var(--mono); color: var(--t1); overflow-wrap: anywhere; }
+
+/* A reply's foot and its Copy, one line; the Copy only under the pointer or the focus, on a phone from the … menu. */
+.turn-end { align-items: baseline; }
+@media (hover: hover) {
+  .turn-end button:not(:focus-visible, [data-told]) { opacity: 0; }
+  .prose:hover .turn-end button { opacity: 1; }
+}
+@media (hover: none) and (max-width: 700px) { .turn-end button:not([data-told]) { display: none; } }

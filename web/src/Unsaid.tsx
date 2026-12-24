@@ -14,7 +14,7 @@ export function Copy({ text, says, look = "b", named }: { text: string; says: st
   const told = was === "copied" ? "Copied" : was === "failed" ? "Couldn’t copy: select it instead" : "";
   return (
     <>
-      <button type="button" class={look} aria-label={told ? undefined : named} onClick={() => void copy()}>{told || says}</button>
+      <button type="button" class={look} aria-label={told ? undefined : named} data-told={told ? "" : undefined} onClick={() => void copy()}>{told || says}</button>
       <span class="hidden" role="status">{told}</span>
     </>
   );

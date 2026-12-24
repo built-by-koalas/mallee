@@ -80,5 +80,12 @@ export function Mode(_: { thread: ThreadId }) {
 
 /** The same switch as a row of the thread's … menu, for a phone. */
 export function LayoutRow({ onDone }: { onDone: () => void }) {
-  return <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { onDone(); turnTo(!canvas()); }}><span class="cut">Switch to {canvas() ? "Chat" : "Canvas"}</span></button>;
+  // (on a phone nothing hovers: the last reply's Copy is pressed from here, and then shows what it says)
+  const last = [...document.querySelectorAll<HTMLButtonElement>(".log .turn-end button")].at(-1);
+  return (
+    <>
+      {last && <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { last.click(); onDone(); }}><span class="cut">Copy last reply</span></button>}
+      <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { onDone(); turnTo(!canvas()); }}><span class="cut">Switch to {canvas() ? "Chat" : "Canvas"}</span></button>
+    </>
+  );
 }
