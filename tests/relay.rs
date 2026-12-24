@@ -790,3 +790,31 @@ fn an_agents_shell_cannot_take_a_kit_through_a_pipe() {
     let why = String::from_utf8_lossy(&said.stderr);
     assert!(!said.status.success() && why.contains("an agent"), "{why}");
 }
+
+/// `roster init --kit-pipe` with no agent's mark but `set`: what it says on stderr.
+fn kit_pipe_says(set: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mallee"));
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy().into_owned();
+        if name.starts_with("CODEX_") || ["CLAUDECODE", "OPENCODE", "MALLEE_AGENT", "TMUX_PANE"].contains(&name.as_str()) {
+            command.env_remove(name);
+        }
+    }
+    let said = command
+        .args(["relay", "roster", "init", &"ab".repeat(32), "--kit-pipe"])
+        .env("XDG_DATA_HOME", dir.path())
+        .env(set, dir.path())
+        .stdin(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&said.stderr).into_owned()
+}
+
+#[test]
+fn only_what_codex_gives_its_shells_makes_them_codexs() {
+    let person = kit_pipe_says("CODEX_HOME");
+    assert!(!person.contains("an agent"), "{person}");
+    let codex = kit_pipe_says("CODEX_THREAD_ID");
+    assert!(codex.contains("an agent") && codex.contains("CODEX_THREAD_ID") && codex.contains("your own"), "{codex}");
+}
