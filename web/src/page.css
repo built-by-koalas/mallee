@@ -324,4 +324,5 @@ th { font-weight: 600; }
 .attach { cursor: pointer; color: var(--t3); font-size: 18px; }
 .attach:focus-within { outline: 2px solid var(--tint); }
 /* (a narrow head: the thread's title keeps its room) */
-@media (max-width: 720px) { .top .title { min-width: 50vw; } .top .waits { margin-left: 6px; } }
+@media (max-width: 720px) { .top .title { min-width: 50vw; } .top .waits { margin-left: 0; } }
+@media (max-width: 720px) { .top:has(.works) { gap: 4px; } .top:has(.works) .space { display: none; } .top:has(.works) .title { flex: 1; } }
