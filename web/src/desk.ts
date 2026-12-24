@@ -1069,7 +1069,7 @@ export class Desk {
   async fork(open: Open): Promise<void> {
     const { thread, state } = open;
     const { text, forks } = this.kept(thread);
-    if (!state?.target || !mayWrite(open) || state.busy || text.trim() === "" || forks) return;
+    if (!state?.target || !mayWrite(open) || state.busy || text.trim() === "" || forks || this.kept(thread).waits) return;
     const params: Calls["fork"]["params"] = { thread: this.at(thread), target: state.target, text, from: { agent: state.agent, model: state.model, effort: state.effort } };
     const asked = JSON.stringify(params);
     const before = this.forked[params.thread];
@@ -1326,7 +1326,7 @@ export class Desk {
     const { thread } = open;
     const target = open.state?.target;
     const { text, forks, adding } = this.kept(thread);
-    if (!target || (text.trim() === "" && !this.kept(thread).files?.length) || forks || adding) return;
+    if (!target || (text.trim() === "" && !this.kept(thread).files?.length) || forks || adding || this.kept(thread).waits) return;
     await this.waits(thread, target, text, "", text, this.takes(thread));
   }
 
