@@ -234,6 +234,24 @@ From any linked Git worktree, run `mallee queue -- cargo build` or `mallee queue
 
 Use foreground commands that keep inherited file descriptors open. The command holds a lock until exit. A background child that inherits the lock can delay the next job, and closing the descriptor early releases it. The next queue operation clears abandoned tickets.
 
+## Build storage
+
+`mallee storage` reports disk usage in KiB across linked worktrees. It measures managed outputs and existing top-level `target`, `build` and `dist` directories with `du -sk`. Those existing directories are read-only to Mallee. The report shows free space on the volume holding the shared Git directory.
+
+Storage reports and queued commands warn below 5 GiB free. Set `MALLEE_MIN_FREE_GIB` to a whole number of GiB or `0` to disable warnings. Plain queued commands check the working directory's volume. Managed builds check the shared Git directory's volume.
+
+```sh
+mallee queue --build native -- cargo build
+mallee storage
+mallee storage clean
+```
+
+`--build native` names a storage profile. Mallee sets `CARGO_TARGET_DIR`, `CARGO_BUILD_BUILD_DIR` and `MALLEE_BUILD_DIR` for this command under the shared Git directory's `mallee-builds` folder. Other build tools can use `MALLEE_BUILD_DIR`. Explicit output paths elsewhere stay unmanaged.
+
+Repeat the same command in the same directory to reuse outputs. Different directories, profiles, arguments and common Rust or C compiler settings get separate outputs. Choose another profile for other incompatible changes, such as switching SDKs.
+
+`mallee storage clean` previews idle outputs. Review the directory and size, then run its printed `mallee storage clean --apply <preview-id>` command to remove that one output. Reusing it invalidates the preview. Keep all access to managed outputs under foreground `queue --build` commands so Mallee can detect active builds.
+
 ## Jobs and popups
 
 | Command | Does |

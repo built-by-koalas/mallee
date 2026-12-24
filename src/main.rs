@@ -8267,7 +8267,8 @@ fn args() -> Result<Args, String> {
                      mallee layout [show | check | test | undo | set KEY VALUE …]  ·  customize Chat, Canvas, questions and the window\n\
                      mallee keys [show | check]  ·  terminal bindings and named actions in keys.toml\n\
 mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee dash [agent]  ·  mallee hooks [status] [--json]  ·  mallee hooks on|off [--dry-run]\n\
-                     mallee queue -- <command…>  ·  mallee queue list  ·  mallee queue cancel <waiting-id>\n\
+                     mallee queue [--build <profile>] -- <command…>  ·  mallee queue list  ·  mallee queue cancel <waiting-id>\n\
+                     mallee storage [clean [--apply <preview-id>]]\n\
                      mallee run <name> [--wait | --ready <text>] -- <command…>  ·  mallee jobs [--all] [--json] [stop|clear|history <name>]  ·  mallee logs <name> [--lines N]  ·  mallee wait <name> [--timeout s]\n\
                      mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\

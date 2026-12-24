@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "mallee queue [--build <profile>] -- <command> [args…]\nmallee queue list\nmallee queue cancel <waiting-id>\nCtrl+C stops your foreground command.";
+const HELP: &str = "mallee queue [--build <profile>] -- <command> [args…]\nmallee queue list\nmallee queue cancel <waiting-id>\n--build sets Cargo output and MALLEE_BUILD_DIR for this command. Inspect with mallee storage.\nCtrl+C stops your foreground command.";
 
 struct Ticket {
     id: u128,

@@ -70,6 +70,7 @@ mallee sub read <name>  ·  mallee sub list  ·  mallee sub stop <name>
 
 For heavy builds, `mallee queue -- <command> [args…]` waits its turn across the repository’s worktrees.
 Use `mallee queue list` to see running and waiting commands.
+Use `mallee storage` to inspect disk usage and `mallee queue --build <profile> -- cargo build` for managed output.
 
 Pick claude, codex, agy, grok, opencode or pi. Use the exact live name from any checkout.
 `--name save-tests` starts fresh. Otherwise the branch or task supplies the name on a new sub.
