@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
     Reuse an idle conversation or start one named from the branch or task.
+    With --mode, reuse only a helper whose screen confirms that mode.
     --new and --name start fresh. Compare starts each agent on the same task,
     e.g. claude,codex --name save gives save-claude and save-codex.
     Use different kinds with --name, or omit it to compare two models of one kind.
@@ -931,17 +932,26 @@ fn same_panes(now: &[&mux::Pane], known: &[mux::Pane]) -> bool {
 pub fn tell(p: &mux::Pane, words: &str) -> Result<(), String> { tell_by(p, words, Who::Itself) }
 
 pub(crate) fn tell_by(p: &mux::Pane, words: &str, who: Who) -> Result<(), String> {
+    tell_with_input(p, words, who, None)
+}
+
+pub(crate) fn tell_with_input(p: &mux::Pane, words: &str, who: Who, input: Option<std::fs::File>) -> Result<(), String> {
     let may = |p: &mux::Pane| {
         if matches!(who, Who::Itself) { crate::halt::may_begin(&p.id)?; }
         crate::acts::may_ask(p)
     };
     crate::models::check_slash_model(&p.agent, words)?;
-    p.current(&mux::all_panes())?;
+    let panes = mux::all_panes();
+    let current = p.current(&panes)?;
     match p.stream.as_str() {
         s if !s.is_empty() => {
             mux::reach(&p.id)?;
             may(p)?;
             mux::say_stream(p, words, who)?;
+        }
+        _ if input.is_some() => {
+            may(current)?;
+            mux::say_to_locked(p, words, None, who)?;
         }
         _ => mux::say_if(&p.id, &p.agent, Some(p), words, who, may)?,
     }
@@ -1248,12 +1258,35 @@ fn mode_line(screen: &str) -> Option<&str> {
     })
 }
 
+const CLAUDE_MODES: [(&str, &str); 4] = [("plan mode on", "plan"), ("manual mode on", "ask"), ("accept edits on", "edits"), ("auto mode on", "auto")];
+
+/// A start flag may be stale. Neither codex's model, pi's thinking level nor opencode's Build says what it may do.
+fn shown_mode(agent: &str, screen: &str) -> Option<&'static str> {
+    if agent == "claude" {
+        let line = mode_line(screen)?;
+        return CLAUDE_MODES.iter().find(|(says, _)| line.starts_with(says)).map(|(_, mode)| *mode);
+    }
+    if !prompts_there(agent, screen) { return None; }
+    match (agent, crate::live::mode(agent, screen)?.as_str()) {
+        ("grok", "default") | ("agy", "ask") => Some("ask"),
+        ("grok", "always-approve") => Some("auto"),
+        _ => None,
+    }
+}
+
+/// Keep the same lock as a mode change until the task goes.
+pub(crate) fn mode_input(p: &mux::Pane, mode: &str) -> Option<std::fs::File> {
+    if !p.stream.is_empty() || !matches!(p.agent.as_str(), "claude" | "agy" | "grok") { return None; }
+    let input = mux::input(&p.id).ok()?;
+    if mux::under() == mux::Mux::Tmux { tmux::check_unattached(&p.id).ok()?; }
+    (shown_mode(&p.agent, &mux::capture(&p.id)) == Some(mode)).then_some(input)
+}
+
 /// The mode a claude is started again in: the one its last screen shows, for the person may have changed it there, and
 /// never one that asks less than it was started with. One that asks where the screen doesn't say.
 fn mode_again(started: &str, screen: &str) -> &'static str {
-    const STRICTEST: [(&str, &str); 4] = [("plan mode on", "plan"), ("manual mode on", "ask"), ("accept edits on", "edits"), ("auto mode on", "auto")];
-    let Some(shown) = mode_line(screen).and_then(|l| STRICTEST.iter().position(|(says, _)| l.starts_with(says))) else { return "ask" };
-    STRICTEST[STRICTEST.iter().position(|(_, mode)| *mode == started).unwrap_or(shown).min(shown)].1
+    let Some(shown) = mode_line(screen).and_then(|l| CLAUDE_MODES.iter().position(|(says, _)| l.starts_with(says))) else { return "ask" };
+    CLAUDE_MODES[CLAUDE_MODES.iter().position(|(_, mode)| *mode == started).unwrap_or(shown).min(shown)].1
 }
 
 /// Whether `again` can start it once it ended: a sub on another machine, its agent gone with the connection to it, and
@@ -1602,15 +1635,22 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     // a sub of yours of that agent (and model, where one is named) at rest, its last reply told: it takes the task
     let compare = group.is_some();
-    if !new && !compare && mode != "plan" && let Some((p, _taken)) = free(root, agent, &model)? {
-        // once told, nothing may fail: tried again, it would be told twice
-        pin(&p)?;
-        let by = crate::halt::asked(&p.id)?;
-        tell_by(&p, &task, by)?;
-        by.went(&p.id);
-        mux::tag(&p.id, "task", &headline(&task));
-        let _ = writeln!(out, "{} {} was idle and took the task (its thread goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
-        return Ok(out);
+    let mut skipped = false;
+    if !new && !compare && mode != "plan" {
+        for (p, _taken) in free(root, agent, &model)? {
+            let input = if mode.is_empty() { None } else {
+                let Some(input) = mode_input(&p, &mode) else { skipped = true; continue };
+                Some(input)
+            };
+            // once told, nothing may fail: tried again, it would be told twice
+            pin(&p)?;
+            let by = crate::halt::asked(&p.id)?;
+            tell_with_input(&p, &task, by, input)?;
+            by.went(&p.id);
+            mux::tag(&p.id, "task", &headline(&task));
+            let _ = writeln!(out, "{} {} was idle and took the task (its thread goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
+            return Ok(out);
+        }
     }
     // Check before creating a checkout, then check again under the lock after git and SSH.
     if !compare && let Some(name) = explicit && !branch.is_empty() {
@@ -1771,6 +1811,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine)) }
     })?;
     crate::trace("sub tagged");
+    let mut notice = String::new();
+    if skipped {
+        let _ = writeln!(notice, "No idle {agent} confirmed {mode} mode. Started fresh.");
+    }
+    if agent == "pi" && mode == "ask" { let _ = writeln!(notice, "{}", crate::agents::asks(agent, &mode)); }
+    out.push_str(&notice);
     if headless || given {
         // A busy agent need never show an idle prompt. Allow time for ssh to connect first.
         let began = Instant::now();
@@ -1821,7 +1867,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         }
     };
     let held = |a: Asks| {
-        format!("{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p.name, &p, &a, None))
+        format!("{notice}{} {} started, and asks before it takes the task:\n{}\n", p.name, agent, said_asks(&p.name, &p, &a, None))
     };
     // ready() returns on a question already on screen: only codex's comes after its prompt
     let late = if agent == "codex" { 1 } else { 0 };
@@ -1859,7 +1905,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     crate::trace("sub told");
     if let Some(a) = asks_now(1500 * late)? {
-        return Ok(format!("{} {} started, and may have its task already, look there before you give it again: mallee sub read {}\nIt asks:\n{}\n", p.name, agent, p.name, said_asks(&p.name, &p, &a, None)));
+        return Ok(format!("{notice}{} {} started, and may have its task already, look there before you give it again: mallee sub read {}\nIt asks:\n{}\n", p.name, agent, p.name, said_asks(&p.name, &p, &a, None)));
     }
     let there = if machine.is_empty() { String::new() } else { format!(" on {machine}") };
     let at = if branch.is_empty() { String::new() } else { format!(" in {cwd}{there} (branch {branch}; mallee sub stop takes it away if the sub leaves nothing in it)") };
@@ -1983,11 +2029,10 @@ fn idle(p: &mux::Pane) -> bool {
     !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting | Phase::Limit(_)) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
 }
 
-/// A sub of yours of this agent, and model where one is named, that can take a task: idle, and not at its limit. By one start
-/// at a time, held until it is told: another at once would find it idle too.
-pub(crate) fn free(root: &str, agent: &str, model: &str) -> Result<Option<(mux::Pane, std::fs::File)>, String> {
-    Ok(subs(&mux::try_all_panes()?, root, false).into_iter().filter(|p| p.agent == agent && (model.is_empty() || tag(&p.id, "model") == model))
-        .find_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p) && crate::acts::may_ask(&p).is_ok()).map(|lock| (p, lock))))
+/// Idle helpers of this agent and, if named, model. Hold each until it is told or skipped so two starts cannot both take it.
+pub(crate) fn free(root: &str, agent: &str, model: &str) -> Result<impl Iterator<Item = (mux::Pane, std::fs::File)>, String> {
+    Ok(subs(&mux::try_all_panes()?, root, false).into_iter().filter(move |p| p.agent == agent && (model.is_empty() || tag(&p.id, "model") == model))
+        .filter_map(|p| mux::pane_lock(&p.id, "held").ok().flatten().filter(|_| idle(&p) && crate::acts::may_ask(&p).is_ok()).map(|lock| (p, lock))))
 }
 
 /// At rest, or ended: nothing under way, nothing asked, no sign-in waited for, no task waiting to be told. Its
@@ -3010,6 +3055,23 @@ mod tests {
         let mut other = known.clone();
         other[0].pid = 9;
         assert!(!same_panes(&now, &other));
+    }
+
+    #[test]
+    fn only_a_shown_permission_mode_allows_reuse() {
+        let claude = |line: &str| format!("⏺ manual mode on\n────\n❯ \n────\n  {line}");
+        assert_eq!(shown_mode("claude", &claude("? for shortcuts")), None);
+        assert_eq!(shown_mode("claude", &claude("⏸ manual mode on")), Some("ask"));
+        assert_eq!(shown_mode("claude", &claude("⏵⏵ accept edits on")), Some("edits"));
+        assert_eq!(shown_mode("claude", &claude("⏵⏵ auto mode on")), Some("auto"));
+        let grok = |line: &str| format!("╭────╮\n│ ❯  │\n╰── Grok 1{line} ─╯\nShift+Tab:mode");
+        assert_eq!(shown_mode("grok", &grok("")), Some("ask"));
+        assert_eq!(shown_mode("grok", &grok(" · always-approve")), Some("auto"));
+        for line in [" · ask", " · auto-review"] { assert_eq!(shown_mode("grok", &grok(line)), None); }
+        assert_eq!(shown_mode("agy", "────\n> \n────\n? for shortcuts    model · low"), Some("ask"));
+        for (agent, text) in [("agy", "model · low"), ("pi", "model • high"), ("opencode", "┃  Build · model"), ("codex", "› \nmodel")] {
+            assert_eq!(shown_mode(agent, text), None, "{agent}");
+        }
     }
 
     #[test]
