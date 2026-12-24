@@ -3096,6 +3096,12 @@ impl App {
                 self.ribbon_again(picked);
             }
             if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
+            // a screen mallee doesn't know is answered in its terminal: opened, unless something is being typed here
+            if starts && self.session.note == mallee::session::FIRST_SCREEN && self.session.pane() != pane {
+                let its = self.session.pane();
+                if self.input == compose::Composer::default() { self.show_terminal(&its); }
+                else { (self.offered, self.offered_at) = (Some((its, self.session.note.clone())), None); }
+            }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }

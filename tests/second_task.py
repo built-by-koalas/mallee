@@ -188,11 +188,13 @@ def given_to_one_that_never_draws_its_box(root: Path) -> None:
     first = lead.begin("start", "codex", "--name", "trim", FIRST)
     until(lambda: lead.there("began"), "its start", 20)
     second = lead.sub("board", "give", "1", "trim")
-    neither(lead, second, ends(first))
-    time.sleep(1)
+    said = (ends(first), second)
+    print("      the lead read:", said, flush=True)
+    assert all(code == 0 for code, _ in said) and "does not have its task yet" in said[0][1] and all(t in lead.kept() for t in (FIRST, GATE)), (said, lead.kept())
+    lead.sub("wait", "trim", "--timeout", "4")
     got = (lead.home / "got").read_bytes() if lead.there("got") else b""
     assert not got, f"typed into one that never showed its box: {got[:120]!r}"
-    print("PASS  a helper that never draws its box is typed nothing, and the lead is told")
+    print("PASS  a helper that never draws its box is typed nothing, and both tasks stay kept")
 
 
 def given_to_one_that_ended(root: Path) -> None:

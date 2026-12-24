@@ -1016,6 +1016,9 @@ fn left_its_box(p: &mux::Pane, words: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What is said of an agent that ends with a task still kept for it.
+fn not_given(pane: &str) -> &'static str { if tag(pane, "pending").is_empty() { "" } else { ". Its task was not given." } }
+
 /// Whether a send that failed may have left words there all the same.
 pub fn maybe_sent(e: &str) -> bool {
     e.contains(crate::remote::machine::MAYBE_SENT)
@@ -1061,8 +1064,6 @@ pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, 
     tell(p, task).map(|()| None).or_else(|e| {
         if maybe_sent(&e) { return Err(e); }
         there()?;
-        // (kept, it would be typed into one that is still loading)
-        if e == mux::NO_BOX { return Err(format!("Not sent and not kept: {} hasn't shown its message box.", p.name)); }
         // left by a mallee killed once that task was settled: not of this one
         mux::untag(&p.id, "giving");
         match keep(&p.id, task) {
@@ -1789,6 +1790,13 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Ok(out);
     }
     if let Err(e) = crate::ready(&pane, agent) {
+        // alive, its box not there yet: its task stays kept, and whoever watches gives it once the box is there
+        if e == crate::session::NOT_UP || e == crate::session::UNKNOWN {
+            mux::untag(&pane, "starting");
+            let at = if e == crate::session::UNKNOWN { format!(" {name} {e}: answer it in its terminal.") } else { String::new() };
+            let _ = writeln!(out, "{name} {agent} started, and does not have its task yet: Nothing was sent. It is kept, and goes when {name} is ready.{at} mallee sub wait {name} for its reply");
+            return Ok(out);
+        }
         // said to whoever gave it, who gives it to another
         mux::untag(&pane, "pending");
         mux::untag(&pane, "starting");
@@ -1864,8 +1872,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
 pub fn end(root: &str, p: &mux::Pane) -> Result<String, String> {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
+    let ungiven = not_given(&p.id);
     end_agent(p).map_err(|e| format!("Not stopped: {} {e}", if p.name.is_empty() { &p.agent } else { &p.name }))?;
-    Ok(format!("{} {} stopped{}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine)))
+    Ok(format!("{} {} stopped{}{ungiven}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine)))
 }
 
 /// What git says in a folder, trimmed; "" when it fails.
@@ -2789,7 +2798,7 @@ impl Watch {
             }
             Phase::Ended(why) => {
                 self.state = "ended";
-                Some(("ended".into(), format!("{name} {agent} ended: {why}")))
+                Some(("ended".into(), format!("{name} {agent} ended: {why}{}", not_given(&p.id))))
             }
             // (told something this moment, the screen can still show the turn before's, and so can its file. One that
             // draws on, as if at work, is never still: two looks then)

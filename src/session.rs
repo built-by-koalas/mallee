@@ -1462,12 +1462,12 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
             let up = comes_up(&pane, &agent, UP_WITHIN).map_err(|e| match &replaces {
-                Some((old, _)) if e == NOT_UP && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
-                Some((old, _)) if e == NOT_UP => format!("{agent} didn't come up. {old} stays."),
+                Some((old, _)) if (e == NOT_UP || e == UNKNOWN) && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
+                Some((old, _)) if e == NOT_UP || e == UNKNOWN => format!("{agent} didn't come up. {old} stays."),
                 _ => e,
             });
             mux::untag(&pane, "starting");
-            if let Err(e) = up {
+            if let Err(e) = up && e != UNKNOWN {
                 mux::release(&pane);
                 // (one that was to take another's place was told nothing, and nobody would find it)
                 if replaces.is_some() || agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
@@ -1512,7 +1512,13 @@ pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
 pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, UP_WITHIN) }
 
 const UP_WITHIN: Duration = Duration::from_secs(30);
-const NOT_UP: &str = "It didn't come up.";
+pub(crate) const NOT_UP: &str = "It didn't come up.";
+/// What it draws is no box of its, and holds still: a screen of its own that a person answers (an update, a first run).
+pub(crate) const UNKNOWN: &str = "it waits at its first screen";
+/// What the person reads then, their words back in the box.
+pub const FIRST_SCREEN: &str = "It shows something Mallee doesn't know. Answer it there; your words are kept";
+/// How many looks, 100 ms apart, such a screen holds still before it is taken for one. A loading screen holds less long.
+const UNKNOWN_AFTER: u32 = 80;
 
 /// `ready`, in another time. Slow, or never standing still, it is up once its box is there, or what it asks first. Else
 /// its pane says so (`BOXLESS`), and nothing is typed there till the box is.
@@ -1530,10 +1536,12 @@ pub(crate) fn comes_up(pane: &str, agent: &str, within: Duration) -> Result<(), 
         if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && there() {
             return Ok(());
         }
+        if same >= UNKNOWN_AFTER && !there() { break; }
     }
     if there() { return Ok(()); }
     mux::tag(pane, mux::BOXLESS, "1");
-    Err(NOT_UP.into())
+    // nothing drawn at all is another matter: there is nothing to answer
+    Err(if seen.trim().is_empty() { NOT_UP } else { UNKNOWN }.into())
 }
 
 /// Whether the box an agent is written to in is on its screen, or what it asks before that. For one whose mode isn't known too.
@@ -4642,7 +4650,14 @@ impl Session {
         // said once it shows no question (claude asks to trust a new folder first, codex to update itself):
         // its screen read now, not the last pane's state, so a question already there holds the words
         let told = placed && !switched_on;
-        if let Some(words) = s.words.filter(|_| !told) {
+        // at a screen mallee doesn't know nothing is typed, and nothing goes by itself once its box comes
+        let unknown = !mux::tagged(&pane, mux::BOXLESS).is_empty() && !box_there(&self.agent, &tmux::screen(&pane, &self.agent));
+        if unknown {
+            (self.pending, self.hand_started) = (None, None);
+            self.note = FIRST_SCREEN.into();
+            if s.words.is_some() && !told { let _ = self.tx.send(Msg::SendFailed(self.target().epoch, FIRST_SCREEN.into())); }
+        }
+        if let Some(words) = s.words.filter(|_| !told && !unknown) {
             if words != self.handed {
                 self.pending = Some(words.clone());
             }
