@@ -73,6 +73,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     match cmd.as_str() {
         "start" => start(&root, rest, None).map(|said| print!("{said}")),
+        "_dispatch" => queue::dispatch(&root),
         "limit" => queue::configure(&root, rest),
         "wait" => wait(&root, rest),
         "ask" => {
@@ -1285,7 +1286,7 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let unsure = told.as_ref().is_err_and(|e| maybe_sent(e));
     // followed as one that was told, for it may be at work on it
     if unsure { mux::tag(&p.id, "sent", if left.is_empty() { &began } else { &left }); }
-    if unsure || told.is_ok() { for k in ["pending", "typed"] { mux::untag(&p.id, k); } }
+    if unsure || told.is_ok() { for k in ["pending", "typed", "queued"] { mux::untag(&p.id, k); } }
     mux::untag(&p.id, "giving");
     told.map_err(|e| if maybe_sent(&e) { e } else { format!("{e} {} is given it once it can be.", p.name) })
 }
@@ -2151,6 +2152,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }).map_err(|e| {
         if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine)) }
     })?;
+    if !tag(&pane, "queued").is_empty() && let Err(e) = queue::wake(root) {
+        let _ = writeln!(out, "Could not start the queue watcher ({e}). Use mallee sub wait {name} to deliver its task.");
+    }
     crate::trace("sub tagged");
     let notice = if skipped { format!("No idle {agent} confirmed {mode} mode. Started fresh.\n") } else { String::new() };
     out.push_str(&notice);
@@ -2220,7 +2224,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Ok(held(a));
     }
     if !tag(&pane, "queued").is_empty() {
-        return Ok(format!("{notice}{name} {agent} queued; mallee sub wait {name} for its reply\n"));
+        let _ = writeln!(out, "{name} {agent} queued; mallee sub wait {name} for its reply");
+        return Ok(out);
     }
     crate::trace("sub listed");
     // refused for a moment (its hook just named its conversation): tried again, its pane read anew

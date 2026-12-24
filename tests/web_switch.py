@@ -768,6 +768,19 @@ def helper_limit(browser: Browser, m: Mallee) -> None:
     assert "queued" in run("sub", "list")
     run("sub", "stop", waiting[0])
     assert queued() == waiting[1:]
+    assert "queued" in start("seven")
+    active = [n for n in names if n not in waiting]
+    run("sub", "stop", active[0])
+    until("oldest remaining helper did not start", lambda: len(sent()) >= 5, 30)
+    assert "Count " + waiting[1] in sent() and queued() == ["seven"], (sent(), queued())
+    run("stop", "--work")
+    run("sub", "stop", active[1])
+    time.sleep(4)
+    assert len(sent()) == 5 and queued() == ["seven"], (sent(), queued())
+    run("lift")
+    until("queued work did not resume", lambda: "Count seven" in sent(), 30)
+    assert len(sent()) == 6 and not queued(), (sent(), queued())
+    run("sub", "limit", "off")
 
 
 def codex_speed(browser: Browser, m: Mallee) -> None:
