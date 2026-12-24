@@ -707,10 +707,11 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     // as above: its protocol takes the session up first, and its terminal closes only then
     let pane = mux::open_wired(root, &p.parent, &p.name, start, who)?;
     stands(&pane, p)?;
-    mux::close(&p.id);
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     mux::tag(&pane, "conv", &id);
+    // said before the old one goes: a screen on it follows, instead of finding it ended
     mux::tag(&pane, "replaced", &format!("{} {old_pid} {id}", p.id));
+    mux::close(&p.id);
     Ok(pane)
 }
 
