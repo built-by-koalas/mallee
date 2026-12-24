@@ -44,7 +44,7 @@ fn a_turn_asked_answered_once_cancelled_and_the_agent_dying() {
     let dir = root.join("stream");
     let path = format!("{}:{}", root.display(), std::env::var("PATH").unwrap());
     let w = wire::of("grok").unwrap();
-    w.start(&Start { dir: dir.clone(), cwd: root.clone(), agent: "grok".into(), task: "go".into(), env: vec![("PATH".into(), path)], ..Default::default() }).unwrap();
+    w.start(&Start { dir: dir.clone(), cwd: root.clone(), agent: "grok".into(), task: "go".into(), env: vec![("PATH".into(), path.clone())], ..Default::default() }).unwrap();
     assert_eq!(wire::at(&dir).name(), "acp");
     until(|| w.pending(&dir).is_some());
     let r = w.pending(&dir).unwrap();
@@ -74,5 +74,13 @@ fn a_turn_asked_answered_once_cancelled_and_the_agent_dying() {
     until(|| matches!(w.state(&dir), Some(State::Failed(_))));
     assert!(w.tell(&dir, "x", &[]).is_err());
     let _ = crate::headless::stop(&dir);
+    // a mode that can't be shown to hold is refused before any task is given
+    std::fs::copy(root.join("grok"), root.join("opencode")).unwrap();
+    for (i, mode) in ["ask", "plan", "auto"].into_iter().enumerate() {
+        let dir = root.join(format!("held{i}"));
+        let s = Start { dir: dir.clone(), cwd: root.clone(), agent: "opencode".into(), mode: mode.into(), task: "go".into(), env: vec![("PATH".into(), path.clone())], ..Default::default() };
+        assert!(wire::of("opencode").unwrap().start(&s).is_err(), "{mode}");
+        assert!(!std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("session/prompt"));
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

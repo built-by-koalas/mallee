@@ -358,8 +358,15 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "session.json", &result.to_string())?;
     // grok takes these on its line
     if s.agent != "grok" {
-        for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort), (Kind::Mode, &s.mode)] {
+        for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort)] {
             if !value.is_empty() { choose(dir, acp, kind, value)?; }
+        }
+        // their `acp` takes none of what holds them to a mode on their command line, and a session's
+        // mode of the same name is shown to hold only for plan: the rest is refused, never loosened
+        match s.mode.as_str() {
+            "" => {}
+            "plan" => choose(dir, acp, Kind::Mode, "plan")?,
+            mode => return Err(format!("{} can't be held to {mode} over its protocol yet: start it in its own terminal", s.agent)),
         }
     }
     if !s.task.is_empty() {
