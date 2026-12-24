@@ -523,7 +523,7 @@ const GO_ON: &str = "Your turn was cut off to switch your model. Go on with what
 
 /// `--now`: one at work has its turn cut off, is switched, and told to go on. A question that is open gets no key.
 pub(crate) fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
-    if p.agent != agent || observe(p).0 != State::Working { return switch_model(p, agent, model).0; }
+    if p.agent != agent || crate::wired::is(&p.id) || observe(p).0 != State::Working { return switch_model(p, agent, model).0; }
     // (nothing is interrupted for a switch that can't be)
     let can = crate::halt::asked(&p.id).map(drop).and_then(|()| crate::models::may_switch(agent, model, "", Some(&model_now(p))).map(drop).map_err(|e| e.to_string()))
         // (the key that stops it clears its box: words somebody typed and hasn't sent are left, and it works on)
@@ -588,6 +588,12 @@ pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, 
     use crate::switching::{self, At, Switch};
     let here = |said: &str| (said.to_string(), p.id.clone());
     let not = |why: String| here(&format!("not changed: {}", why.strip_prefix("Not switched: ").unwrap_or(&why)));
+    if p.agent == agent && crate::wired::is(&p.id) {
+        return match crate::halt::asked(&p.id).map(drop).and_then(|()| crate::wired::set_model(&p.id, model, "")) {
+            Ok(()) => here("switched, from its next turn"),
+            Err(why) => not(why),
+        };
+    }
     if p.agent != agent { return not(format!("it is {}, and this command keeps the kind of agent", p.agent)); }
     // (all agents are stopped: an agent's command switches none, a person's may)
     if let Err(why) = crate::halt::asked(&p.id) { return not(why); }

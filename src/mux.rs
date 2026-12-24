@@ -505,6 +505,7 @@ pub(crate) fn open_wired(root: &str, parent: &str, name: &str, mut start: mallee
     start.env = [(PANE, id.as_str()), ("TMUX_PANE", ""), ("MALLEE_MUX", under().name()), ("MALLEE_REVIEW_AGENT", "1"), ("MALLEE_REVIEW_AUTHOR", &start.agent)]
         .into_iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(path.map(|p| ("PATH".into(), p))).chain(start.env.clone()).collect();
     start.dir = dir;
+    start.images = wired::pictures(&start.task);
     if let Err(e) = wire.start(&start) {
         wired::close(&id);
         return Err(e);
@@ -1033,7 +1034,9 @@ pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, 
 pub(crate) fn say_stream(p: &Pane, words: &str, who: Who) -> Result<(), String> {
     crate::halt::may(&p.id, who)?;
     let dir = std::path::Path::new(&p.stream);
-    mallee_driver::wire::at(dir).tell(dir, words, &[])
+    let wire = mallee_driver::wire::at(dir);
+    let pictures = if wire.can(dir).images { wired::pictures(words) } else { Vec::new() };
+    wire.tell(dir, words, &pictures)
 }
 
 /// Why words are not typed to an agent that left the conversation they were written for.

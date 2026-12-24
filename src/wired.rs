@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mallee_driver::headless;
-use mallee_driver::wire::{self, Event, State, Status};
+use mallee_driver::wire::{self, Event, Image, Kind, State, Status};
 
 /// The labels, kept in the folder. A folder without them is no thread: closed, or another's stream.
 const LABELS: &str = "labels.json";
@@ -91,6 +91,39 @@ fn told(pane: &str, key: &str) -> Option<String> {
         "mallee_session" => wire.session(&dir),
         _ => None,
     }
+}
+
+/// Another model, or effort, where its protocol offers it; "" leaves that one. Holds from its next turn.
+pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), String> {
+    let dir = dir(pane);
+    let wire = wire::at(&dir);
+    let offered = wire.settings(&dir);
+    for (kind, word, label) in [(Kind::Model, model, "model"), (Kind::Effort, effort, "effort")] {
+        if word.is_empty() { continue; }
+        let setting = offered.iter().find(|s| s.kind == kind).ok_or_else(|| format!("its {label} can't be changed while it runs"))?;
+        let choice = setting.choices.iter().find(|c| c.value.eq_ignore_ascii_case(word) || c.name.eq_ignore_ascii_case(word))
+            .ok_or_else(|| format!("it offers no {label} {word}"))?;
+        wire.set(&dir, &setting.id, &choice.value)?;
+        self::label(pane, &format!("mallee_{label}"), word);
+    }
+    Ok(())
+}
+
+/// The pictures the words name by path, as a protocol takes them. Their paths stay in the words.
+pub(crate) fn pictures(words: &str) -> Vec<Image> {
+    use base64::Engine;
+    const MOST: u64 = 10 << 20;
+    words.split_whitespace().filter(|w| w.starts_with('/')).filter_map(|w| {
+        let mime = match w.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            _ => return None,
+        };
+        std::fs::metadata(w).ok().filter(|m| m.is_file() && m.len() <= MOST)?;
+        Some(Image { mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(w).ok()?) })
+    }).collect()
 }
 
 /// Why it failed, where it did.
