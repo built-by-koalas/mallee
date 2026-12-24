@@ -504,3 +504,17 @@ fn coowner_revocations_allow_time_to_recover() {
     s.db().execute("UPDATE revocations SET at=unixepoch()-900", []).unwrap();
     s.ada.changed(s.path(), "lab", revoke);
 }
+
+#[test]
+fn unsharing_one_grant_says_who_still_reads_by_another() {
+    let s = Server::new();
+    let _bo = s.register("bo");
+    let mut owner = s.ada.pipe(s.path());
+    let mut say = |action: Value| owner.manage("lab", action);
+    say(json!({"action":"group_create","group":"backend"}));
+    say(json!({"action":"group_add","group":"backend","account":"bo"}));
+    say(json!({"action":"thread_share","thread":"l","kind":"group","target":"backend"}));
+    let unshare = |kind: &str, target: &str| json!({"action":"thread_unshare","thread":"l","kind":kind,"target":target});
+    assert_eq!(say(unshare("account", "bo")), json!({"op":"changed","still":["bo can still read lab/l"]}));
+    assert_eq!(say(unshare("group", "backend")), json!({"op":"changed"}));
+}

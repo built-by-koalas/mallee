@@ -319,8 +319,42 @@ pub(super) fn handle(db: &mut Connection, binding: &auth::Binding, request: Comm
         )?;
     }
     audit(&tx, &org, account, &device, &command)?;
+    let still = still_reading(&tx, &org, &command)?;
     tx.commit()?;
-    Ok(Reply::Changed)
+    Ok(Reply::Changed { still })
+}
+
+/// Taking one grant away leaves the others. Say who reads all the same, so nobody believes they were cut off.
+// ponytail: the first 64; a team larger than that needs the page treatment.
+fn still_reading(db: &Connection, org: &str, command: &Action) -> rusqlite::Result<Vec<String>> {
+    let (sql, first, second) = match command {
+        Action::ThreadUnshare { thread, kind: Target::Account, target } => (
+            "SELECT DISTINCT a.name,u.thread FROM audience u JOIN accounts a ON a.id=u.account
+             WHERE u.org=?1 AND u.thread=?2 AND a.name=?3 LIMIT 64",
+            thread,
+            target,
+        ),
+        Action::ThreadUnshare { thread, kind: Target::Group, target } => (
+            "SELECT DISTINCT a.name,u.thread FROM audience u JOIN accounts a ON a.id=u.account
+             JOIN group_members m ON m.org=u.org AND m.account=u.account
+             WHERE u.org=?1 AND u.thread=?2 AND m.team=?3 ORDER BY a.name LIMIT 64",
+            thread,
+            target,
+        ),
+        Action::GroupRemove { group, account } => (
+            "SELECT DISTINCT a.name,u.thread FROM group_grants g
+             JOIN audience u ON u.org=g.org AND u.thread=g.thread JOIN accounts a ON a.id=u.account
+             WHERE g.org=?1 AND g.team=?2 AND a.name=?3 ORDER BY u.thread LIMIT 64",
+            group,
+            account,
+        ),
+        _ => return Ok(Vec::new()),
+    };
+    let mut stmt = db.prepare(sql)?;
+    let rows = stmt.query_map([org, first, second], |r| {
+        Ok(format!("{} can still read {org}/{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    rows.collect()
 }
 
 pub(super) fn audit(db: &Connection, org: &str, account: &str, device: &str, command: &Action) -> rusqlite::Result<()> {

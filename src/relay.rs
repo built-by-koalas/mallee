@@ -205,7 +205,11 @@ enum Reply {
     Recovery {
         previous: String,
     },
-    Changed,
+    /// `still`: after taking access away, who has it all the same, by another grant.
+    Changed {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        still: Vec<String>,
+    },
     Forbidden,
     Page {
         items: Vec<org::Item>,

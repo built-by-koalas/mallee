@@ -198,7 +198,7 @@ pub(in crate::relay) fn handle(
                         params![id, device.fingerprint(), body, signer, device.wrapping,digest.as_slice()],
                     )
                     .map_err(sql)?;
-                return Ok(if changed == 1 { Reply::Changed } else { Reply::Forbidden });
+                return Ok(if changed == 1 { Reply::Changed { still: Vec::new() } } else { Reply::Forbidden });
             }
             let Command::Commit { entry, password, .. } = command else { unreachable!() };
             let change = &entry.change;
@@ -339,7 +339,7 @@ fn commit(
     )
     .map_err(sql)?;
     tx.commit().map_err(sql)?;
-    Ok(Reply::Changed)
+    Ok(Reply::Changed { still: Vec::new() })
 }
 
 fn retire(

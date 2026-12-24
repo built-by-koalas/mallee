@@ -1132,7 +1132,9 @@ pub(super) fn manage(
         send(out, &request)?;
         let Request::Manage(command) = &mut request else { unreachable!() };
         match receive(input)? {
-            Reply::Changed if !command.query() => return Ok("updated".into()),
+            Reply::Changed { still } if !command.query() => {
+                return Ok(still.iter().fold("updated".into(), |said, s| format!("{said}\nbut {s}, by another grant")));
+            }
             Reply::Page { items, more } if command.query() && items.len() <= 64 && (!more || items.len() == 64) => {
                 for item in items {
                     send(display, &item)?;
