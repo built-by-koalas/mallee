@@ -8,7 +8,7 @@
 
 mod bridge;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -527,7 +527,11 @@ struct Seen {
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
     count: u64,
-    /// closed request numbers, including replies read before their requests
+    /// RPC IDs by request number, until a reply accounts for them
+    issued: HashMap<u64, Value>,
+    /// Replies still to match (RPC ID, receipt). Older streams kept the number separately.
+    unmatched: Vec<(Value, Option<Value>)>,
+    legacy: usize,
     closed: Vec<u64>,
     /// file changes by thread and item id
     changes: HashMap<(String, String), Value>,
@@ -552,30 +556,45 @@ impl Seen {
         (s.heard, s.told) = (heard_to, told_to);
         for t in told {
             if t["method"] == "turn/start" { s.asked_turns.push(t["id"].clone()); }
-            if let Some(n) = t["_meta"]["mallee"].as_u64() { s.closed.push(n); }
+            if !t["method"].is_string() {
+                s.unmatched.push((t["id"].clone(), t.get("_meta").map(|m| m["mallee"].clone())));
+            }
         }
         for l in heard {
             s.take(l);
         }
-        if !s.open.is_empty() {
-            // Streams opened by an older driver kept their reply numbers separately.
-            let (answered, _) = read(&dir.join("answered.jsonl"), 0);
-            s.close(|r| answered.contains(&r["n"]));
-            s.open.retain(|r| !r["n"].as_u64().is_some_and(|n| s.closed.contains(&n)));
-        }
-        // Another writer may have seen more of out.jsonl than this look did.
-        s.closed.retain(|&n| {
-            if n > s.count { return true; }
+        s.match_replies(dir);
+        s.open.retain(|r| !r["n"].as_u64().is_some_and(|n| s.closed.contains(&n)));
+        for n in s.closed.drain(..) {
             let _ = std::fs::remove_file(half(dir, &json!(n)));
-            false
-        });
+        }
         s.starting = !s.asked_turns.is_empty();
         s.clone()
     }
 
+    // A reply may arrive before we have read its request. Never guess its number from the RPC ID.
+    fn match_replies(&mut self, dir: &Path) {
+        let mut old = Vec::new();
+        if self.unmatched.iter().any(|(_, n)| n.is_none()) {
+            let path = dir.join("answered.jsonl");
+            let (numbers, end) = super::read_lines(&path, 0, true);
+            if !std::fs::metadata(path).is_ok_and(|m| m.len() == end) { return; }
+            old = numbers;
+        }
+        self.unmatched.retain(|(id, receipt)| {
+            let Some(n) = receipt.as_ref().or_else(|| old.get(self.legacy)).and_then(Value::as_u64) else { return true };
+            if self.issued.get(&n) != Some(id) { return true; }
+            if receipt.is_none() { self.legacy += 1; }
+            self.issued.remove(&n);
+            self.closed.push(n);
+            false
+        });
+    }
+
     /// Under the send lock this must include every earlier reply, even after a short read.
     fn requests(&self, dir: &Path) -> Result<&[Value], &'static str> {
-        if !self.open.is_empty() && (self.told == 0 || !std::fs::metadata(dir.join("in.jsonl")).is_ok_and(|m| m.len() == self.told)) {
+        if !self.open.is_empty() && (!self.unmatched.is_empty() || self.told == 0 ||
+            !std::fs::metadata(dir.join("in.jsonl")).is_ok_and(|m| m.len() == self.told)) {
             return Err("Could not read all earlier replies. Check the thread before answering.");
         }
         Ok(&self.open)
@@ -596,6 +615,7 @@ impl Seen {
                 self.count += 1;
                 // Keep the numbering across restarts, never act for a different thread.
                 if !ours && (known(&l) || params.get("threadId").is_some()) { return; }
+                self.issued.insert(self.count, i.clone());
                 let mut r = l.clone();
                 r["n"] = json!(self.count);
                 self.open.push(r);
@@ -701,6 +721,14 @@ fn granted(asked: &Value) -> Value {
 
 fn answers(dir: &Path, r: &Value) -> Result<Map<String, Value>, &'static str> {
     if r["method"] != QUESTIONS { return Ok(Map::new()); }
+    const FIELDS: &str = "Cannot answer these questions. Each needs its own ID.";
+    let fields = r["params"]["questions"].as_array().ok_or(FIELDS)?;
+    if fields.is_empty() { return Err(FIELDS); }
+    let mut ids = HashSet::new();
+    for field in fields {
+        let id = field["id"].as_str().ok_or(FIELDS)?;
+        if id.is_empty() || !ids.insert(id) { return Err(FIELDS); }
+    }
     const BAD: &str = "Could not read the saved answers. Check the thread before answering.";
     let bytes = match std::fs::read(half(dir, &r["n"])) {
         Ok(bytes) => bytes,
@@ -709,18 +737,56 @@ fn answers(dir: &Path, r: &Value) -> Result<Map<String, Value>, &'static str> {
     };
     // A saved set always contains the first fields in order, with at least one still to ask.
     let saved: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
-    let fields = r["params"]["questions"].as_array().ok_or(BAD)?;
     if saved.is_empty() || saved.len() >= fields.len() { return Err(BAD); }
     for field in &fields[..saved.len()] {
         let answer = saved.get(field["id"].as_str().ok_or(BAD)?).ok_or(BAD)?;
-        let values = answer["answers"].as_array().ok_or(BAD)?;
-        if values.len() > 1 || !values.iter().all(Value::is_string) { return Err(BAD); }
+        if answer.as_object().is_none_or(|a| a.len() != 1) { return Err(BAD); }
+        let card = question(field);
+        let allowed = match answer["answers"].as_array().ok_or(BAD)?.as_slice() {
+            [] => card.deny.is_some(),
+            [v] if card.deny.is_none() && v.is_string() => card.custom ||
+                field["options"].as_array().is_some_and(|opts| opts.iter().any(|o| o["label"] == *v)),
+            _ => false,
+        };
+        if !allowed { return Err(BAD); }
     }
     Ok(saved)
 }
 
 fn next_question<'a>(params: &'a Value, answers: &Map<String, Value>) -> Option<(usize, &'a Value)> {
     params["questions"].as_array()?.iter().enumerate().find(|(_, q)| q["id"].as_str().is_some_and(|i| !answers.contains_key(i)))
+}
+
+fn question(q: &Value) -> Request {
+    let mut out = Request::default();
+    let options = q["options"].as_array().map(Vec::as_slice).unwrap_or_default();
+    // A literal backslash must stay distinct from a displayed line break or hidden character.
+    let word = |v: &Value| super::one_line(&v.as_str().unwrap_or("").replace('\\', "\\\\").replace('\t', "\\t"));
+    let mut text = super::set_in(q["question"].as_str().unwrap_or(""));
+    let mut labels: Vec<String> = options.iter().map(|o| word(&o["label"])).collect();
+    let mut notes: Vec<String> = options.iter().map(|o| word(&o["description"])).collect();
+    let cut = text.chars().count() + labels.iter().chain(&notes).map(|s| s.chars().count()).sum::<usize>() > SHOWN;
+    // A secret is never kept on disk. An incomplete question can only be skipped here.
+    if cut || q["isSecret"] == true {
+        let why = if cut { "Not all of this question is shown." } else { "This answer is secret." };
+        text = format!("{}\n{why} Skip it here or answer in codex's own terminal.", clean(&text, SHOWN));
+        out.deny = Some(0);
+        labels = vec!["Skip".into()];
+        notes.clear();
+    }
+    out.custom = out.deny.is_none() && (q["isOther"] == true || options.is_empty());
+    // no options at all: a row to write in, as a screen with none shows no question
+    if out.custom && labels.is_empty() {
+        labels.push(WRITE.into());
+    }
+    out.asks = Asks {
+        text, options: labels, notes,
+        // what every screen reads for "takes your own words" (asks::own_key)
+        own: if out.custom && !options.is_empty() { "words".into() } else { String::new() },
+        numbered: true,
+        ..Default::default()
+    };
+    out
 }
 
 /// What a request asks, in words the person sees whole, or else can only refuse.
@@ -732,35 +798,7 @@ fn request(r: &Value, seen: &Seen, answers: &Map<String, Value>) -> Request {
         let (field, q) = next_question(p, answers).unwrap_or((0, &Value::Null));
         // The fields of this request are fixed, but two can read exactly alike.
         if field != 0 { out.id = format!("{}:{field}", out.id); }
-        let options = q["options"].as_array().map(Vec::as_slice).unwrap_or_default();
-        // A literal backslash must stay distinct from a displayed line break or hidden character.
-        let word = |v: &Value| super::one_line(&v.as_str().unwrap_or("").replace('\\', "\\\\").replace('\t', "\\t"));
-        out.permission = false;
-        let mut text = super::set_in(q["question"].as_str().unwrap_or(""));
-        let mut labels: Vec<String> = options.iter().map(|o| word(&o["label"])).collect();
-        let mut notes: Vec<String> = options.iter().map(|o| word(&o["description"])).collect();
-        let cut = text.chars().count() + labels.iter().chain(&notes).map(|s| s.chars().count()).sum::<usize>() > SHOWN;
-        // A secret is never kept on disk. An incomplete question can only be skipped here.
-        if cut || q["isSecret"] == true {
-            let why = if cut { "Not all of this question is shown." } else { "This answer is secret." };
-            text = format!("{}\n{why} Skip it here or answer in codex's own terminal.", clean(&text, SHOWN));
-            out.deny = Some(0);
-            labels = vec!["Skip".into()];
-            notes.clear();
-        }
-        out.custom = out.deny.is_none() && (q["isOther"] == true || options.is_empty());
-        // no options at all: a row to write in, as a screen with none shows no question
-        if out.custom && labels.is_empty() {
-            labels.push(WRITE.into());
-        }
-        out.asks = Asks {
-            text, options: labels, notes,
-            // what every screen reads for "takes your own words" (asks::own_key)
-            own: if out.custom && !options.is_empty() { "words".into() } else { String::new() },
-            numbered: true,
-            ..Default::default()
-        };
-        return out;
+        return Request { id: out.id, ..question(q) };
     }
     // none of codex's words may begin a line of the question: there they would read as a field, or as mallee's
     let said = |v: &Value| super::one_line(v.as_str().unwrap_or(""));

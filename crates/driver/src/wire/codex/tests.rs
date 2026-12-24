@@ -133,6 +133,49 @@ fn a_malformed_reply_line_is_not_evidence_that_nothing_went() {
 }
 
 #[test]
+fn a_damaged_receipt_cannot_reopen_a_sent_approval() {
+    let (_run, dir, mut out) = stream("bad-receipt");
+    for id in [18, 19] {
+        write(&mut out, &json!({"id":id,"method":COMMAND,"params":{"threadId":"th-1","turnId":"tu-1","command":"pwd"}})).unwrap();
+    }
+    let q = Codex.pending(&dir).unwrap();
+    let send = || Codex.answer(&dir, &q.id, &q.asks, "Yes");
+    send().unwrap();
+    let log = dir.join("in.jsonl");
+    let original = std::fs::read_to_string(&log).unwrap();
+    // 2 is a real number, but belongs to the other request.
+    for number in ["null", "0", "2", "3", r#""1""#] {
+        let damaged = original.replace(r#""mallee":1"#, &format!(r#""mallee":{number}"#));
+        assert_ne!(original, damaged);
+        std::fs::write(&log, &damaged).unwrap();
+        SEEN.lock().unwrap().remove(&dir);
+        assert!(send().is_err(), "{number}");
+        assert!(Codex.pending(&dir).is_none());
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), damaged);
+    }
+    std::fs::write(&log, original).unwrap();
+    SEEN.lock().unwrap().remove(&dir);
+    assert_eq!(Codex.pending(&dir).unwrap().id, "2");
+}
+
+#[test]
+fn an_old_reply_requires_its_separate_receipt() {
+    let (_run, dir, mut out) = stream("old-reply");
+    write(&mut out, &json!({"id":18,"method":COMMAND,"params":{"threadId":"th-1","turnId":"tu-1","command":"pwd"}})).unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    write(&mut lock(&dir).unwrap(), &json!({"id":18,"result":{"decision":"accept"}})).unwrap();
+    let before = std::fs::read(dir.join("in.jsonl")).unwrap();
+    for entry in ["", "1", "bad\n", "null\n", "2\n", "1\n"] {
+        std::fs::write(dir.join("answered.jsonl"), entry).unwrap();
+        SEEN.lock().unwrap().remove(&dir);
+        assert!(Codex.answer(&dir, &q.id, &q.asks, "Yes").is_err(), "{entry:?}");
+        assert!(Codex.pending(&dir).is_none());
+        assert_eq!(std::fs::read(dir.join("in.jsonl")).unwrap(), before);
+        assert_eq!(Codex.state(&dir) == Some(State::Working), entry == "1\n");
+    }
+}
+
+#[test]
 fn a_damaged_saved_answer_cannot_reopen_the_first_field() {
     let (_run, s) = run("broken-field", "ask-same", &[]);
     Codex.start(&s).unwrap();
@@ -141,8 +184,10 @@ fn a_damaged_saved_answer_cannot_reopen_the_first_field() {
     let next = asked(&s.dir);
     let saved = s.dir.join(format!("answers-{}.json", first.id));
     let good = std::fs::read(&saved).unwrap();
-    for damaged in ["{", "{}", r#"{"b":{"answers":["Pear"]}}"#, r#"{"a":null}"#] {
+    for damaged in ["{", "{}", r#"{"b":{"answers":["Pear"]}}"#, r#"{"a":null}"#,
+        r#"{"a":{"answers":[]}}"#, r#"{"a":{"answers":["Green"]}}"#] {
         std::fs::write(&saved, damaged).unwrap();
+        assert!(Codex.answer(&s.dir, &next.id, &next.asks, "Pear").is_err(), "{damaged}");
         assert!(Codex.pending(&s.dir).is_none(), "{damaged}");
         assert!(matches!(Codex.state(&s.dir), Some(State::Failed(_))));
         assert!(Codex.answer(&s.dir, &first.id, &first.asks, "Pear").is_err());
@@ -151,6 +196,20 @@ fn a_damaged_saved_answer_cannot_reopen_the_first_field() {
     std::fs::write(&saved, good).unwrap();
     assert_eq!(Codex.pending(&s.dir).unwrap().id, next.id);
     assert_eq!(Codex.state(&s.dir), Some(State::Waiting));
+}
+
+#[test]
+fn two_fields_with_the_same_id_cannot_be_answered_as_one() {
+    let (_run, dir, mut out) = stream("repeated-field");
+    let ask = json!({"id":9,"method":QUESTIONS,"params":{"threadId":"th-1","turnId":"tu-1",
+        "questions":[{"id":"a","question":"Colour?","options":[{"label":"Red"},{"label":"Blue"}]},
+                     {"id":"a","question":"Size?","options":[{"label":"Small"},{"label":"Large"}]}]}});
+    write(&mut out, &ask).unwrap();
+    let first = request(&ask, &Seen::default(), &Map::new());
+    assert!(Codex.answer(&dir, "1", &first.asks, "Red").is_err());
+    assert!(Codex.pending(&dir).is_none());
+    assert!(matches!(Codex.state(&dir), Some(State::Failed(_))));
+    assert!(!read(&dir.join("in.jsonl"), 0).0.iter().any(|l| l["id"] == 9));
 }
 
 #[test]
@@ -208,11 +267,19 @@ fn the_question_keeps_its_qualifier_and_each_choice_its_original_value() {
 fn a_question_too_large_for_the_card_can_only_be_skipped() {
     let (_run, dir, mut out) = stream("cut-question");
     write(&mut out, &json!({"id":9,"method":QUESTIONS,"params":{"threadId":"th-1","turnId":"tu-1",
-        "questions":[{"id":"a","question":"x".repeat(SHOWN + 1),"isOther":true,"options":[{"label":"Yes"}]}]}})).unwrap();
+        "questions":[{"id":"a","question":"x".repeat(SHOWN + 1),"isOther":true,"options":[{"label":"Yes"}]},
+                     {"id":"b","question":"Anything else?"}]}})).unwrap();
     let q = Codex.pending(&dir).unwrap();
     assert!(!q.custom && q.asks.text.contains("Not all") && q.asks.options == ["Skip"]);
     assert!(Codex.answer(&dir, &q.id, &q.asks, "Yes").is_err());
     Codex.answer(&dir, &q.id, &q.asks, "Skip").unwrap();
+    let next = Codex.pending(&dir).unwrap();
+    let saved = dir.join(format!("answers-{}.json", q.id));
+    let skipped = std::fs::read(&saved).unwrap();
+    std::fs::write(&saved, r#"{"a":{"answers":["Yes"]}}"#).unwrap();
+    assert!(Codex.answer(&dir, &next.id, &next.asks, "Done").is_err());
+    std::fs::write(&saved, skipped).unwrap();
+    Codex.answer(&dir, &next.id, &next.asks, "Done").unwrap();
     assert_eq!(read(&dir.join("in.jsonl"), 0).0.last().unwrap()["result"]["answers"]["a"]["answers"], json!([]));
 }
 
@@ -633,7 +700,8 @@ fn half_answers_go_also_when_the_request_is_seen_closed_before_its_turn_ends() {
     Codex.start(&s).unwrap();
     let first = asked(&s.dir);
     Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
-    // what `stop_turn` records for it, read before codex has said the turn ended
+    // An older stop wrote the reply and then its number, before codex said the turn ended.
+    write(&mut lock(&s.dir).unwrap(), &json!({"id":9,"result":{"answers":{}}})).unwrap();
     std::fs::write(s.dir.join("answered.jsonl"), format!("{}\n", first.id)).unwrap();
     assert!(Codex.pending(&s.dir).is_none() && Codex.state(&s.dir) == Some(State::Working));
     assert!(!s.dir.join(format!("answers-{}.json", first.id)).exists());
