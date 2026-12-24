@@ -1143,6 +1143,8 @@ const PANEL_HEAD: Color = Color::Indexed(236);
 const YOURS: Color = Color::from_u32(0x2a2a2c);
 /// The space a code row starts with inside its panel.
 const PAD: &str = "  ";
+/// Marks a row that hangs a column into the gutter (never a modifier anything is drawn with).
+const HANGS: Modifier = Modifier::RAPID_BLINK;
 /// What an empty row of code is as text, so a block of code is copied whole (Y stops at a blank line);
 /// copying takes it out again.
 pub const EMPTY_CODE: char = '\u{2800}';
@@ -1253,6 +1255,7 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
     // prose, tables and code fill the column (as /width sets it)
     let prose = width;
     let mut fence = String::new();
+    let (mut pad, mut hangs) = ("", false);
     let mut lang = String::new();
     // a cited block's next line number (```246:249:app/src/a.rs), for its gutter
     let mut number: Option<usize> = None;
@@ -1290,28 +1293,33 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
             let (path, lines_said, named_lang, start) = cited(named);
             lang = named_lang;
             number = start;
+            // a block under a step keeps its pad (the step takes it off again, see `flat`); a reply's stands on the words
+            let literal = named.contains(" · ");
+            hangs = !literal && matches!(lang.split_whitespace().next(), Some("diff" | "patch"));
+            pad = if literal { PAD } else if hangs { " " } else { "" };
             // a panel, as Zed draws a code block: a head row (the file and its lines, its language, how to copy it), the code under it
             if !fence.is_empty() {
                 let head = Style::new().bg(PANEL_HEAD);
-                let mut spans = vec![Span::styled("  ", head)];
+                let mut spans = vec![Span::styled(pad, if hangs { head.add_modifier(HANGS) } else { head })];
                 if !path.is_empty() {
                     let linked = link(&path).is_some();
                     spans.push(Span::styled(path, if linked { head.fg(LINK).underlined() } else { head.fg(Color::Gray) }));
                     spans.push(Span::styled(format!("  {lines_said}"), dim().bg(PANEL_HEAD)));
                 }
-                let right = if style.copy.is_empty() { lang.clone() } else { format!("{}   {} copy  ", lang, style.copy) };
+                let right = if style.copy.is_empty() { lang.clone() } else { format!("{}   {} copy", lang, style.copy) };
                 let used: usize = spans.iter().map(|s| s.width()).sum();
-                spans.push(Span::styled(" ".repeat(block.saturating_sub(used + right.chars().count())), head));
+                spans.push(Span::styled(" ".repeat((block + usize::from(hangs)).saturating_sub(used + right.chars().count())), head));
                 spans.push(Span::styled(lang.clone(), dim().bg(PANEL_HEAD)));
                 if !style.copy.is_empty() {
                     spans.push(Span::styled("   ", head));
                     spans.push(Span::styled(format!("{} ", style.copy), Style::new().bold().bg(PANEL_HEAD)));
-                    spans.push(Span::styled("copy  ", dim().bg(PANEL_HEAD)));
+                    spans.push(Span::styled("copy", dim().bg(PANEL_HEAD)));
                 }
-                out.push(one_row(spans, block));
+                out.push(one_row(spans, block + usize::from(hangs)));
                 lang = lang.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
             } else {
-                out.push(Line::from(Span::styled(" ".repeat(block), Style::new().bg(PANEL))));
+                let panel = Style::new().bg(PANEL);
+                out.push(Line::from(Span::styled(" ".repeat(block + usize::from(hangs)), if hangs { panel.add_modifier(HANGS) } else { panel })));
             }
             continue;
         }
@@ -1327,8 +1335,11 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
             let gutter = number.map_or(0, |n| (n + 999).to_string().len() + 2);
             let shown = number;
             number = number.map(|n| n + 1);
-            for (k, part) in rows_of(coloured, block.saturating_sub(4 + hang + gutter).max(8)).into_iter().enumerate() {
-                let mut spans = vec![Span::styled(PAD, panel)];
+            let wide = block + usize::from(hangs);
+            // (a padded block keeps as much clear at its right; a reply's code runs to the edge)
+            for (k, part) in rows_of(coloured, wide.saturating_sub(2 * pad.len() + hang + gutter).max(8)).into_iter().enumerate() {
+                // a diff's sign is the pad's place: it hangs, and the text stands on the words' column
+                let mut spans = vec![Span::styled(if hangs { "" } else { pad }, if hangs { panel.add_modifier(HANGS) } else { panel })];
                 if let Some(n) = shown {
                     let said = if k == 0 { n.to_string() } else { String::new() };
                     spans.push(Span::styled(format!("{said:>w$}  ", w = gutter - 2), dim().bg(PANEL)));
@@ -1338,7 +1349,7 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
                 }
                 spans.extend(part.into_iter().map(|s| s.patch_style(panel)));
                 let used: usize = spans.iter().map(|s| s.width()).sum();
-                spans.push(Span::styled(" ".repeat(block.saturating_sub(used)), panel));
+                spans.push(Span::styled(" ".repeat(wide.saturating_sub(used)), panel));
                 out.push(Line::from(spans));
             }
             continue;
@@ -1828,10 +1839,15 @@ fn guttered(out: Vec<Line<'static>>, roles: bool) -> Vec<Line<'static>> {
             continue;
         }
         after_role = false;
-        let lead = match (&mark, blank(&l)) {
+        let mut lead = match (&mark, blank(&l)) {
             (Some(_), false) => mark.take().unwrap_or_default(),
             _ => Span::raw(" ".repeat(GUTTER)),
         };
+        // ponytail: vim's selection counts GUTTER columns, one off on a diff's rows; a per-row gutter when that bites
+        if l.spans.first().is_some_and(|s| s.style.add_modifier.contains(HANGS)) && let Some(less) = lead.content.strip_suffix(' ') {
+            lead.content = less.to_string().into();
+            l.spans[0].style.add_modifier.remove(HANGS);
+        }
         l.spans.insert(0, lead);
         done.push(l);
     }
@@ -2721,7 +2737,7 @@ pub fn plain(lines: &[Line]) -> Vec<String> {
             if words.first().is_some_and(|s| s.style.bg == Some(PANEL_HEAD)) {
                 return String::new();
             }
-            if words.first().is_some_and(|s| s.style.bg == Some(PANEL) && s.content == PAD) {
+            if words.first().is_some_and(|s| s.style.bg == Some(PANEL) && (s.content == PAD || s.content.is_empty())) {
                 let code: String = words[1..].iter().map(|s| s.content.as_ref()).collect::<String>().trim_end().to_string();
                 return if code.is_empty() { EMPTY_CODE.to_string() } else { code };
             }
@@ -4255,6 +4271,8 @@ pub fn column(app: &App, width: u16) -> (u16, u16) {
     let most = split_rule(app, width).map_or(most, |rule| rule.saturating_sub(x + 2));
     // the width said is the whole of it, the card's edges two columns out at each side included
     let w = if app.layout.width == 0 { most } else { app.layout.width.saturating_sub(4).min(most) };
+    // one right edge: your words, code and the composer end where a line of prose does
+    let w = w.min(READING + GUTTER as u16);
     (x + if app.layout.centered { (most - w) / 2 } else { 0 }, w)
 }
 
@@ -7310,7 +7328,18 @@ pub(crate) mod tests {
         assert_eq!(out[2].spans[1].style.fg, Some(Color::Green));
         assert!(out[2].spans.iter().all(|s| s.style.bg == Some(PANEL)));
         assert!(out[5].to_string().contains("```lua"));
-        assert!(out.iter().all(|l| l.width() <= 32));
+        // (a diff's rows hang a column into the gutter)
+        assert!(out.iter().all(|l| l.width() <= 33));
+    }
+
+    #[test]
+    fn code_stands_on_the_words_column_and_a_diffs_sign_hangs() {
+        let mut out = Vec::new();
+        said_lines(content(), "Words\n```rust\nfn a() {}\n```\n```diff\n-old\n+new\n```", 40, &mut out);
+        let rows: Vec<String> = out.iter().map(ToString::to_string).collect();
+        assert!(rows.iter().any(|r| r.starts_with("fn a()")) && rows.iter().any(|r| r.starts_with("+new")), "{rows:?}");
+        assert!(out.iter().filter(|l| l.spans[0].style.add_modifier.contains(HANGS)).all(|l| l.width() == 41), "{rows:?}");
+        assert!(rows.iter().any(|r| r.ends_with("copy") && r.chars().count() == 40), "{rows:?}");
     }
 
     #[test]
