@@ -296,7 +296,7 @@ function long(): Turn[] {
 const OFFER = {
   stamp: "c1,c2",
   rows: [{ name: "koala", agent: "claude", task: "", folder: "/home/sam/.config/mallee/agent" }, { name: "painter", agent: "pi", task: "Paint the shelf", folder: "/home/sam/code/shop" }],
-  notes: ["They come back in their conversations and ask before they change anything. Nothing is sent to them.", "pi asks for nothing: it changes things without asking."],
+  notes: ["They come back in their threads and ask before they change anything. Nothing is sent to them.", "pi asks for nothing: it changes things without asking."],
 };
 
 export function sample(kind: Kind): Connect {
@@ -671,7 +671,7 @@ class Host {
       case "names":
         return { names: ["src/till.ts", "src/till.test.ts", "README.md"].filter((p) => p.includes(ask.params.typed)).map((path) => ({ path, text: `@${path} ` })) };
       case "commands":
-        return { agent: "claude", commands: [{ name: "/compact", about: "Make the conversation shorter", kind: "own", text: "/compact " }, { name: "/review", about: "Read the changes", kind: "skill", text: "/review " }, { name: "/config", about: "Settings", kind: "own" }] };
+        return { agent: "claude", commands: [{ name: "/compact", about: "Make the thread shorter", kind: "own", text: "/compact " }, { name: "/review", about: "Read the changes", kind: "skill", text: "/review " }, { name: "/config", about: "Settings", kind: "own" }] };
       case "places":
         return PLACES;
       case "folders":

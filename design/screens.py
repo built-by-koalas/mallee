@@ -419,7 +419,7 @@ def scene(fn):
 
 @scene
 def home():
-    s = Screen(SHOP, start="koala"); s.wait("Resume conversation")
+    s = Screen(SHOP, start="koala"); s.wait("Resume thread")
     time.sleep(1)   # the koala, between two blinks
     s.shot("home"); return s
 

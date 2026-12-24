@@ -91,7 +91,7 @@ pub fn finish(s: &mut Session) -> Result<(), String> {
 /// `tell` says the person's words, once the agent that took the conversation up is ready for them.
 pub fn resume<T>(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, tell: impl FnOnce(&mut Session, &Pane) -> Result<T, String>) -> Result<T, String> {
     if head.conv.file.as_os_str().is_empty() || head.conv.id.is_empty() || head.agent.is_empty() {
-        return Err("No conversation to resume.".into());
+        return Err("No thread to resume.".into());
     }
     let mut offline = head.clone();
     offline.pane.clear();
@@ -109,7 +109,7 @@ pub fn resume<T>(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc
     let result = (|| {
         let look = || {
             let found = mux::all_panes().into_iter().find(|p| p.id == id && resume_recipient(p, &head.conv, launched));
-            found.ok_or("The conversation changed while resuming. Nothing was sent.")
+            found.ok_or("The thread changed while resuming. Nothing was sent.")
         };
         let mut p = look()?;
         // opencode's window says its conversation itself, a moment after it is up.

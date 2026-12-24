@@ -770,7 +770,7 @@ mod tests {
             saved("c2", "/src/shop", 40), saved("c5", "/agent", 20), saved("k", "/agent", 5)];
         let rows = list(&s, all.clone(), 1000, &mut seen);
         let row = |id: &str| rows.iter().find(|r| r.thread == format!("claude:{id}")).unwrap_or_else(|| panic!("{id}: {rows:?}"));
-        assert_eq!(rows.len(), 7, "a copied conversation is one thread: {rows:?}");
+        assert_eq!(rows.len(), 7, "a copied thread is one thread: {rows:?}");
         assert_eq!((row("c1").state, row("c1").worktree.as_str(), row("c1").branch.as_str(), row("c1").doing.as_str()), (State::Unread, "", "main", "Done."));
         let parent = row("c2");
         assert_eq!((parent.state, parent.worktree.as_str(), parent.project.as_str(), parent.helpers, parent.doing.as_str()), (State::Working, "cart", "shop", 2, "Testing"));
@@ -906,7 +906,7 @@ mod tests {
         home.threads = rows.iter().map(|r| Thread { row: r.clone(), ..Default::default() }).collect();
         let whole = json!({"event": "home", "host": "MacBook", "machines": [{"name": "MacBook", "state": "ok", "said": ""}], "threads": rows}).to_string().len();
         let told = home.changed().unwrap();
-        println!("a home line of 2000 conversations: {whole} bytes before, {} now", told.to_string().len());
+        println!("a home line of 2000 threads: {whole} bytes before, {} now", told.to_string().len());
         let ids: Vec<_> = told["threads"].as_array().unwrap().iter().map(|t| t["thread"].as_str().unwrap()).collect();
         assert_eq!((ids.len(), told["machines"][0]["more"].as_u64()), (104, Some(1896)));
         assert!([0, 99, 1500, 1600, 1700, 1800].iter().all(|&n| ids.contains(&rows[n].thread.as_str())) && !ids.contains(&rows[100].thread.as_str()));

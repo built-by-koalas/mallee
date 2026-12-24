@@ -23,7 +23,7 @@ from tui_terminal import BIN, READY, Terminal, end_servers, ends_cleanly, enviro
 
 NOW = time.time()
 DAY = 86400
-SEARCH = "Find a model, a command, a conversation or a file"   # the panel, with nothing typed in it
+SEARCH = "Find a model, a command, a thread or a file"   # the panel, with nothing typed in it
 
 # What each says when it is asked: one way for each of "says", a file in the home. "hold": it answers once that file is gone.
 STAND_IN = r'''#!/usr/bin/env python3

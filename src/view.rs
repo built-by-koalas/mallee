@@ -405,7 +405,7 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
     if no.is_some() { card.options.push("Don't run it".into()); }
     let mut rows = question_body(&app.question, &card, None, w, crate::tui::Notes::All, room);
     let text = question_text(&rows);
-    let why = if app.session.plan_question() == Some(None) { format!("{agent}'s plan can't be read here yet. Open this conversation in Terminal to answer.") } else { crate::asks::elsewhere(agent, a) };
+    let why = if app.session.plan_question() == Some(None) { format!("{agent}'s plan can't be read here yet. Open this thread in Terminal to answer.") } else { crate::asks::elsewhere(agent, a) };
     let why = fit(&why, w as usize, "").into_iter().map(|l| (Line::styled(l, Style::new().fg(Color::Yellow)), None));
     rows.splice(text + 1..text + 1, why.chain([(Line::default(), None)]).collect::<Vec<_>>());
     (rows, text)
@@ -2755,11 +2755,11 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
     }
     let asks = app.session.state.asks.as_ref().filter(|a| !a.options.is_empty());
     let (head, hint): (Vec<Span>, String) = if app.overlay == Overlay::Timeline {
-        (vec![Span::from("↑ ").bold()], "find a conversation".into())
+        (vec![Span::from("↑ ").bold()], "find a thread".into())
     } else if app.overlay == Overlay::Palette && !app.popup_choices.is_empty() {
         (vec![Span::styled("› ", home_key().bold())], "Search popups…".into())
     } else if app.overlay == Overlay::Palette {
-        (vec![Span::styled(format!("{} ", app.keys.shown("ctrl-k")), Style::new().fg(accent()).bold())], "a command, or a conversation here".into())
+        (vec![Span::styled(format!("{} ", app.keys.shown("ctrl-k")), Style::new().fg(accent()).bold())], "a command, or a thread here".into())
     } else if app.overlay == Overlay::Memory {
         (vec![Span::styled("/memory ", Style::new().fg(accent())), Span::styled("keep: ", dim())], "a fact every agent here should start with".into())
     } else {
@@ -3147,7 +3147,7 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         let r = if let Some(c) = mallee_counts(app) {
             c
         } else if app.session.home() {
-            vec![word(&if open > 0 { format!("{open} open ↑") } else { "↑ conversations".to_string() })]
+            vec![word(&if open > 0 { format!("{open} open ↑") } else { "↑ threads".to_string() })]
         } else {
             vec![]
         };
@@ -3542,7 +3542,7 @@ fn on_ground(mut line: Line<'static>) -> Line<'static> {
 
 fn search_field(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     app.input.draw_field(frame, Rect::new(x, y, w, 1));
-    if app.input.text.is_empty() { put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Find a model, a command, a conversation or a file", HOME_META)); }
+    if app.input.text.is_empty() { put(frame, x + 3, y, w.saturating_sub(3), Line::styled("Find a model, a command, a thread or a file", HOME_META)); }
     hit(app, x, y, w, 1, Hit::Search);
 }
 
@@ -3659,7 +3659,7 @@ fn timeline(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
     let heads = app.timeline();
     if heads.is_empty() {
         wipe(frame, bottom, bottom + 1);
-        put(frame, x, bottom, w, Line::styled(if !app.heads_read { "finding conversations…" } else if app.show_archived { "nothing archived: ⌥H shows the rest" } else if app.session.heads.iter().all(|h| app.archived.contains(&h.id)) && !app.session.heads.is_empty() { "every conversation here is archived: ⌥H shows them" } else if app.session.heads.is_empty() { "no conversations here yet" } else { "nothing matches" }, dim()));
+        put(frame, x, bottom, w, Line::styled(if !app.heads_read { "finding threads…" } else if app.show_archived { "nothing archived: ⌥H shows the rest" } else if app.session.heads.iter().all(|h| app.archived.contains(&h.id)) && !app.session.heads.is_empty() { "every thread here is archived: ⌥H shows them" } else if app.session.heads.is_empty() { "no threads here yet" } else { "nothing matches" }, dim()));
         return bottom;
     }
     let pick = app.pick.min(heads.len() - 1);
@@ -3669,7 +3669,7 @@ fn timeline(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
     let top = bottom + 1 - (shown.len() * 2) as u16;
     wipe(frame, top.saturating_sub(2), bottom + 1);
     let q = app.input.text.trim().to_string();
-    let mut title = vec![Span::styled(format!("{}conversations in {}", if app.show_archived { "archived " } else { "" }, app.repo), dim())];
+    let mut title = vec![Span::styled(format!("{}threads in {}", if app.show_archived { "archived " } else { "" }, app.repo), dim())];
     if !q.is_empty() {
         title.extend([Span::styled(format!("   {} of {} say ", heads.len(), app.session.heads.len()), dim()), Span::styled(q.clone(), Style::new().fg(Color::Yellow).bold()), Span::styled(" · every turn searched", dim())]);
     }
@@ -3858,7 +3858,7 @@ fn palette_lines(app: &App, w: u16, rows: &[Go], pick: Option<usize>, refused: b
             Go::Draft(..) => "Recover draft · newest first",
             Go::Link(..) => "thread links and bookmarks",
             Go::Do(..) | Go::Does(_) | Go::Button(..) | Go::Popup(_) => "Commands",
-            Go::Thread(_) => "Conversations here",
+            Go::Thread(_) => "Threads here",
             _ => "",
         };
         if !heading.is_empty() && heading != under {
@@ -4320,7 +4320,7 @@ pub fn opening(app: &App) -> Option<String> {
     if shown || app.opened.elapsed() > Duration::from_secs(4) {
         return None;
     }
-    Some(if s.conv.is_some() { format!("reading {}'s conversation", s.agent) } else { format!("finding {}'s conversation", s.agent) })
+    Some(if s.conv.is_some() { format!("reading {}'s thread", s.agent) } else { format!("finding {}'s thread", s.agent) })
 }
 
 /// The loading screen: the mallee in the middle, looking about, blinking and waving, and what it waits
@@ -4825,7 +4825,7 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
     let window_cards = !searching && edit.page == Page::Window && area.width >= 96 && area.height >= 20;
     let (w, h) = (area.width.min(if window_cards { 110 } else { 86 }), area.height.min(if window_cards { 28 } else { 26 }));
     let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-    frame.render_widget(Clear, rect);
+    wipe(frame, rect.y, rect.bottom()); // its whole rows: beside it only halves of words would be left
     if w < 18 || h < 7 {
         let label = app.keys.layout.hint(&app.keys, KeyCode::Esc, "cancel");
         actions(app, frame, 0, 0, w, &[(&label, Hit::LayoutKey(KeyCode::Esc))]);
@@ -5164,7 +5164,7 @@ pub(super) fn help(help: &mut crate::Help, keys: &crate::keys::Keys, vim_keys: b
     let (w, h) = (area.width.min(64), area.height.min(24));
     if w < 8 || h < 5 { return; }
     let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-    frame.render_widget(Clear, rect);
+    wipe(frame, rect.y, rect.bottom()); // its whole rows: beside it only halves of words would be left
     let query = help.filter.to_lowercase();
     let (label, rows, hint) = match &help.hooks {
         Some(status) => ("Agent hooks", hook_rows(status, &query, w as usize - 4), keys.hint("enter", "refresh")),
@@ -5754,7 +5754,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
                         }
                     } else {
                         body.push(Line::from(cut(&crate::sub::on_one_row(&a.text), inner)).bold());
-                        body.push(Line::styled(app.keys.hint("enter", "Open conversation to review and answer"), Style::new().fg(Color::Yellow)));
+                        body.push(Line::styled(app.keys.hint("enter", "Open thread to review and answer"), Style::new().fg(Color::Yellow)));
                         hit(app, x + 3, y + 3, inner as u16, 1, Hit::Inbox(i));
                     }
                 }
@@ -5795,7 +5795,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
             if r.dirty {
                 foot.push(Span::styled("   uncommitted", Style::new().fg(Color::Yellow)));
             }
-            let mut verbs = vec![key("enter"), word(if r.here { "its conversation" } else { "open" })];
+            let mut verbs = vec![key("enter"), word(if r.here { "its thread" } else { "open" })];
             if !r.here && !r.foreign {
                 for (binding, label) in [("d", "diff"), ("t", "tell next"), ("x", "remove")] {
                     if !app.keys.shown(binding).is_empty() { verbs.extend([word("    "), key(binding), word(label)]); }
@@ -6475,7 +6475,7 @@ fn welcome(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, room: u16) {
         actions.push((Inbox, attention.as_str(), "ctrl-l"));
     }
     actions.extend([
-        (Resume, "Resume conversation", "ctrl-z l"),
+        (Resume, "Resume thread", "ctrl-z l"),
         (NewWorktree, "New worktree", "ctrl-z n"),
         (Projects, "Switch project", "ctrl-z p"),
         (Commands, "Find commands", if app.input.text.is_empty() { "ctrl-k" } else { "prefix :" }),
@@ -6567,7 +6567,7 @@ fn koala_home(app: &App, frame: &mut Frame, x: u16, w: u16, footer: u16, gap: u1
 fn conversation_start(app: &App, frame: &mut Frame, body: Rect) -> u16 {
     let (x, w) = (body.x, body.width);
     let y = if app.canvas_on() { body.y } else { body.y + body.height.saturating_sub(11) / 2 };
-    put(frame, x, y, w, Line::styled("New conversation", HOME_TEXT.bold()));
+    put(frame, x, y, w, Line::styled("New thread", HOME_TEXT.bold()));
     let mut room = w;
     let mut action = |binding, label, target| {
         let line = Line::styled(app.keys.hint(binding, label), home_key());
