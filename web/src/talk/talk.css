@@ -155,6 +155,9 @@ button.runs:hover, button.runs[aria-expanded="true"] { background: var(--hov); c
 /* The foot of a turn, apart from the reply, as in the terminal. */
 .turn-foot { color: var(--t3); font-size: var(--small); line-height: var(--small-l); white-space: pre-wrap; }
 /* What tui.toml hides for this layout. */
+/* A command's or a change's ground hangs out by its padding; its words and its copy sign stand on the column's lines. */
+.column > .mc-card, .column > .steps .mc-card { margin-inline: -12px; }
+.column .mc-head .mc-copy { margin-right: -10px; }
 :root[data-no-thoughts] .steps[data-kind="thought"], :root[data-no-tools] .column .steps:not([data-kind]), :root[data-no-tools] .column .mc-card, :root[data-no-stats] .turn-foot { display: none; }
 
 /* A step's card: its head is the button where there is something to open. */
@@ -180,7 +183,7 @@ button.runs:hover, button.runs[aria-expanded="true"] { background: var(--hov); c
 .steps .inside .thought { color: var(--t3); }
 
 /* Code, with its Copy in a room of its own at the right: it hides none of the code. */
-.column .prose .pre { flex-direction: row; align-items: flex-start; border-radius: var(--r2); background: var(--code); }
+.column .prose .pre { margin-inline: -12px; flex-direction: row; align-items: flex-start; border-radius: var(--r2); background: var(--code); }
 .column .prose .pre pre { flex: 1; min-width: 0; border: 0; background: none; font-size: var(--ui); line-height: var(--ui-l); }
 .column .prose .pre .mc-copy { margin: 4px; }
 @media (hover: hover) {
