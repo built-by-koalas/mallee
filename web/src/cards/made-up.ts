@@ -128,4 +128,5 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-taken", title: "Open somewhere else", asks: { ...which, request: "r45" }, taken: true },
   { thread: "ask-line", title: "One very long line", asks: asks("r46", `Which of these is right? ${Array.from({ length: 90 }, (_, i) => `Shelf ${i + 1} by the door holds ${i + 3} pots.`).join(" ")}`, ["The first half", "The second half"]) },
   { thread: "ask-deaf", title: "An agent that asks on", asks: which, deaf: true },
+  { thread: "ask-kept", title: "A permission after a question", asks: which, then: { ms: 2500, asks: water } },
 ];

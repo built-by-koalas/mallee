@@ -304,6 +304,21 @@ const rules = {
     await p.locator(".q-sent").waitFor();
     assert.deepEqual(await answers(p), [{ to: "r2", n: [1] }]);
   },
+  async "unsent words stay visible through a permission"() {
+    const p = await open("A permission after a question", { clock: "still" });
+    await p.locator(".q-own").fill("keep blue");
+    await p.clock.runFor(3500);
+    await p.locator(".q-command", { hasText: "make water" }).waitFor();
+    assert.equal(await picked(p), 0);
+    assert.match(await p.locator(".q").innerText(), /keep blue/);
+    await option(p, "No").click();
+    await send(p).click();
+    await p.clock.runFor(800);
+    assert.deepEqual(await answers(p), [{ to: "r31", n: [3] }]);
+    assert.match(await p.locator(".q").innerText(), /keep blue/);
+    await p.clock.runFor(2500);
+    await p.locator(".q-over", { hasText: "keep blue" }).waitFor();
+  },
   async "answered somewhere else is said, with the words that were written"() {
     const p = await open("Answered somewhere else");
     await p.locator(".q-own").fill("Ask the bookkeeper");

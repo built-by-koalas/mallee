@@ -197,10 +197,37 @@ test("words that were given aren't shown again as the question goes, only others
   const still = stands(given);
   assert.deepEqual([still.text, leaves(still)], ["Green", undefined], "the words stay for one who is asked still");
   assert.equal(leaves(write(still, q, "Blue"))?.text, "Blue");
-  // words that stood there beside another choice weren't sent, but nobody waits for them
-  assert.equal(leaves(settles(flies(pick(write(fresh(q), q, "Green"), q, 1), "k"), "k", { result: true }, "Long") as Draft), undefined);
+  const picked = pick(write(fresh(q), q, "Green"), q, 1);
+  const sent = settles(flies(picked, "k"), "k", { result: true }, "Long");
+  assert.equal(sent && leaves(sent)?.text, "Green", "only the number went");
   // nobody knows: they are shown
   assert.equal(leaves(settles(sending, "k", { error: "", code: "maybe" }, "Green") as Draft)?.text, "Green");
+});
+
+test("unsent words survive the next permission and its answer", () => {
+  const q = asks();
+  const next = leave({ request: "r2" });
+  const kept = meets(leaves(write(fresh(q), q, "keep blue")), at, next);
+  const no = pick(kept, next, 3);
+  assert.deepEqual(reply(next, no, true), { n: [3] });
+  const sending = flies(no, "k");
+  const sent = settles(sending, "k", { result: true }, "No");
+  assert.equal(sent && leaves(sent)?.text, "keep blue");
+  for (const was of [sending, sent]) {
+    const later = meets(was, at, asks({ request: "r3" }));
+    assert.deepEqual([later.text, later.own, later.picks], ["keep blue", false, []]);
+  }
+});
+
+test("a late reply only clears words that were accepted", () => {
+  const q = asks();
+  const next = leave({ request: "r2" });
+  const waiting = meets(flies(write(fresh(q), q, "keep blue"), "k"), at, next);
+  for (const result of [closed, { error: "Lost", code: "maybe" as const }]) {
+    const kept = settles(waiting, "k", result, "keep blue");
+    assert.deepEqual([kept?.text, kept?.own, kept?.picks], ["keep blue", false, []]);
+  }
+  assert.equal(settles(waiting, "k", { result: true }, "keep blue")?.text, "");
 });
 
 test("drawn again without its command and its request, as claude does it, a question keeps its choice", () => {
