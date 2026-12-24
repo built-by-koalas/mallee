@@ -627,16 +627,19 @@ fn takes_over(old: &str, new: &str, id: &str) {
     mux::tag(new, "replaced", &format!("{old} {} {id}", mux::pid(old).unwrap_or_default()));
 }
 
-/// The mode to take a thread on a screen up in, over its protocol: what its screen says now; where it says none, the one
-/// it was started in only if that is to ask. Never a looser one than it is in.
-fn mode_to_keep(said: Option<&str>, started: &str) -> Result<String, String> {
-    match said {
-        Some("plan") => Ok("plan".into()),
-        Some("accept edits") => Ok("edits".into()),
-        Some("manual") => Ok("ask".into()),
-        Some("auto") => Ok("auto".into()),
-        None if matches!(started, "" | "ask") => Ok(started.into()),
-        _ => Err("the mode it is in can't be told for sure, so it stays in its terminal".into()),
+/// The mode to take a thread on a screen up in, over its protocol: the person's last, by what its screen says. grok's
+/// and opencode's say it whenever they can be read, so where they say nothing nobody can tell; claude's and codex's say
+/// none in their asking one. Never a looser mode than it is in.
+fn mode_to_keep(agent: &str, said: Option<&str>, started: &str) -> Result<String, String> {
+    let lost = || Err("the mode it is in can't be told for sure, so it stays in its terminal".to_string());
+    let Some(said) = said else {
+        return if matches!(agent, "claude" | "codex") && matches!(started, "" | "ask") { Ok(started.into()) } else { lost() };
+    };
+    // opencode says Build whether it asks or not: under ask or no mode, that is the one it was started in
+    if (agent, said) == ("opencode", "build") { return Ok(if started == "ask" { "ask".into() } else { String::new() }); }
+    match mallee_driver::commands::may(agent, said, started) {
+        "" => lost(),
+        may => Ok(may.into()),
     }
 }
 
@@ -684,7 +687,7 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     closable(p, None).map_err(|e| e.to_string())?;
     let id = p.conversation().to_string();
     if id.is_empty() { return Err(format!("{} has no conversation yet to take up", called(p))); }
-    let mode = mode_to_keep(mux::mode_there(&p.id, &p.agent).as_deref(), &mux::tagged(&p.id, "mode"))?;
+    let mode = mode_to_keep(&p.agent, mux::mode_there(&p.id, &p.agent).as_deref(), &mux::tagged(&p.id, "mode"))?;
     let labels = moved(&p.id);
     let of = |k: &str| labels.iter().find(|l| l.0 == k).map_or_else(String::new, |l| l.1.clone());
     let argv = crate::agents::argv(&p.agent, &of("model"), &of("effort"), &[]);
@@ -3004,10 +3007,15 @@ fn carried_on(thread: &str, task: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_thread_goes_back_to_its_protocol_in_no_looser_mode() {
-        let keep = super::mode_to_keep;
-        assert_eq!([keep(Some("plan"), "auto").unwrap(), keep(None, "ask").unwrap(), keep(None, "").unwrap()], ["plan", "ask", ""]);
-        assert!(keep(None, "auto").is_err() && keep(Some("bypass permissions"), "").is_err());
+    fn a_thread_goes_back_to_its_protocol_in_the_mode_it_is_in() {
+        let keep = |agent, said, started| super::mode_to_keep(agent, said, started).ok();
+        let is = |m: &str| Some(m.to_string());
+        // opencode says Build whether it asks or not: the mode it was started in. Its Plan stays
+        assert_eq!([keep("opencode", Some("build"), "ask"), keep("opencode", Some("build"), ""), keep("opencode", Some("plan"), "ask")], [is("ask"), is(""), is("plan")]);
+        assert_eq!([keep("grok", Some("default"), "auto"), keep("grok", Some("plan"), ""), keep("grok", Some("auto-review"), "ask"), keep("claude", Some("manual"), "auto")], [is("ask"), is("plan"), is("auto"), is("ask")]);
+        // grok's and opencode's screens say their mode when they can be read: nothing said, the person's switch could be lost
+        assert_eq!([keep("grok", None, "ask"), keep("grok", None, ""), keep("opencode", None, "ask"), keep("claude", None, "auto"), keep("grok", Some("always-approve"), "")], [None, None, None, None, None]);
+        assert_eq!(keep("claude", None, "ask"), is("ask"));
     }
 
     use super::*;
