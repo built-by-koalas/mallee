@@ -116,16 +116,29 @@ fn base_of(root: &Path, tree: &crate::places::Worktree) -> String {
 /// one kept shut.
 fn says(told: &mut Value, at: &Path, base: &str, head: Option<&str>) {
     let (base, head) = (Some(base).filter(|r| !r.starts_with('-')), head.filter(|r| !r.starts_with('-')));
-    let mut args = vec!["diff", "--name-status", "--no-ext-diff", "-M", "-z"];
+    // (raw: each line also says the old side's id, `was`)
+    let mut args = vec!["diff", "--raw", "--no-abbrev", "--no-ext-diff", "-M", "-z"];
     args.extend(base);
     args.extend(head);
     args.push("--");
     let out = git(at, &args).ok().flatten().unwrap_or_default();
     let mut words = out.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).into_owned());
     let mut of: std::collections::HashMap<String, (&str, Option<String>)> = Default::default();
-    while let (Some(status), Some(path)) = (words.next(), words.next()) {
+    let mut was: std::collections::HashMap<String, String> = Default::default();
+    while let (Some(line), Some(path)) = (words.next(), words.next()) {
+        let [_, _, old, _, status] = line.split(' ').collect::<Vec<_>>()[..] else { break };
+        let mut old = Some(old.to_owned()).filter(|id| id.bytes().any(|b| b != b'0'));
         match status.chars().next() {
-            Some('R') => { let Some(to) = words.next() else { break }; of.insert(to, ("renamed", Some(path))); }
+            Some('R') => {
+                let Some(to) = words.next() else { break };
+                if shut(&path) { old = None; }
+                if let Some(old) = old { was.insert(to.clone(), old); }
+                of.insert(to, ("renamed", Some(path)));
+                continue;
+            }
+            _ => { if let Some(old) = old { was.insert(path.clone(), old); } }
+        }
+        match status.chars().next() {
             // (the old name of a rename, where the list has it: gone)
             Some('D') => { of.insert(path, ("deleted", None)); }
             Some('A') => { of.insert(path, ("new", None)); }
@@ -175,6 +188,7 @@ fn says(told: &mut Value, at: &Path, base: &str, head: Option<&str>) {
             None => {}
         }
         if let Some(id) = ids.get(&path) { stop["blob"] = json!(id); }
+        if let Some(id) = was.get(&path).filter(|_| pictured(&path) && !shut(&path)) { stop["was"] = json!(id); }
     }
 }
 
@@ -453,6 +467,10 @@ mod tests {
         assert!(was.as_str().is_some_and(|id| id.len() >= 40), "{was}");
         std::fs::write(root.join("shelf.png"), png(4)).unwrap();
         assert_ne!(blob("shelf.png"), was);
+        // and the old side's id, which only another base changes
+        let (old, new) = (said("shelf.png", "was"), blob("shelf.png"));
+        assert!(old.as_str().is_some_and(|id| id.len() >= 40) && old != new, "{old} {new}");
+        assert_eq!((said("new.gif", "was"), said("moved.png", "was").is_string()), (Value::Null, true));
         // one too big to show isn't read, and still has a name that changes with it
         std::fs::write(root.join("big.png"), vec![0; PICTURE as usize + 1]).unwrap();
         assert!(blob("big.png").as_str().is_some_and(|id| id.starts_with(&format!("{}-", PICTURE + 1))));

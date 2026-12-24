@@ -346,6 +346,8 @@ export interface Changes {
     from?: string;
     /** of a picture file: git's id of its new side, another whenever its bytes are */
     blob?: string;
+    /** of a picture file: git's id of its old side, in the change's base; none for a new one */
+    was?: string;
     findings?: Finding[];
   }[];
 }
