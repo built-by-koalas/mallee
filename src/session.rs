@@ -1461,7 +1461,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
-            let up = comes_up(&pane, &agent, replaces.is_some(), UP_WITHIN).map_err(|e| match &replaces {
+            let up = comes_up(&pane, &agent, UP_WITHIN).map_err(|e| match &replaces {
                 Some((old, _)) if e == NOT_UP && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
                 Some((old, _)) if e == NOT_UP => format!("{agent} didn't come up. {old} stays."),
                 _ => e,
@@ -1506,19 +1506,20 @@ pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
 
 /// Waits until a just-started agent takes what is typed: its prompt drawn (the mode it shows under it,
 /// claude's shortcuts hint, what it asks first, a sign-in) and holding still for two looks 100 ms apart;
-/// an agent that shows none of those, its screen still for 900 ms (and 1.5 s gone), at most 30 s. An
+/// one that shows its box in another form, its screen still for 900 ms (and 1.5 s gone), at most 30 s. A screen that
+/// only stands still is no sign: one that is loading takes nothing typed, or takes it late, its Enter with it. An
 /// agent that ended as it started is closed, and why said.
-pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, false, UP_WITHIN) }
+pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, UP_WITHIN) }
 
 const UP_WITHIN: Duration = Duration::from_secs(30);
 const NOT_UP: &str = "It didn't come up.";
 
-/// `ready`. `replaces`: another agent is closed for it, so time alone never says that it is up: its box has to be there, or
-/// what it asks first. Slow, or never standing still, it is up by that all the same.
-// ponytail: one that needs longer than that for its box is given up and closed, told nothing: the old one stays, to be tried again
-pub(crate) fn comes_up(pane: &str, agent: &str, replaces: bool, within: Duration) -> Result<(), String> {
+/// `ready`, in another time. Slow, or never standing still, it is up once its box is there, or what it asks first. Else
+/// its pane says so (`BOXLESS`), and nothing is typed there till the box is.
+// ponytail: an agent whose box is drawn in a form not known here never comes up: its words stay, to be typed in Terminal
+pub(crate) fn comes_up(pane: &str, agent: &str, within: Duration) -> Result<(), String> {
     let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
-    let there = || !replaces || box_there(agent, &tmux::screen(pane, agent));
+    let there = || box_there(agent, &tmux::screen(pane, agent));
     while began.elapsed() < within {
         thread::sleep(Duration::from_millis(100));
         check_started(pane, agent)?;
@@ -1526,18 +1527,21 @@ pub(crate) fn comes_up(pane: &str, agent: &str, replaces: bool, within: Duration
         if agent == "codex" && codex_locked(&screen) { return Err(CODEX_LOCKED.into()); }
         same = if screen == seen && !screen.trim().is_empty() { same + 1 } else { 0 };
         seen = screen;
-        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) && there() {
+        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && there() {
             return Ok(());
         }
     }
-    if there() { Ok(()) } else { Err(NOT_UP.into()) }
+    if there() { return Ok(()); }
+    mux::tag(pane, mux::BOXLESS, "1");
+    Err(NOT_UP.into())
 }
 
 /// Whether the box an agent is written to in is on its screen, or what it asks before that. For one whose mode isn't known too.
-fn box_there(agent: &str, screen: &str) -> bool {
+/// Of any other program no box is known: none is looked for.
+pub(crate) fn box_there(agent: &str, screen: &str) -> bool {
     let lines: Vec<_> = screen.lines().collect();
     let starts = |mark: char| lines.iter().any(|l| l.trim_start().starts_with(mark));
-    !no_models(agent, screen) && (takes_words(agent, screen) || tmux::editor(agent, &lines).is_some_and(|r| r.start > 0) || agent == "codex" && starts('›') || agent == "opencode" && starts('┃'))
+    !mux::AGENTS.contains(&agent) || !no_models(agent, screen) && (takes_words(agent, screen) || tmux::editor(agent, &lines).is_some_and(|r| r.start > 0) || agent == "codex" && starts('›') || agent == "opencode" && starts('┃'))
 }
 
 /// opencode before its models are there.

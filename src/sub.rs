@@ -1061,6 +1061,8 @@ pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, 
     tell(p, task).map(|()| None).or_else(|e| {
         if maybe_sent(&e) { return Err(e); }
         there()?;
+        // (kept, it would be typed into one that is still loading)
+        if e == mux::NO_BOX { return Err(format!("Not sent and not kept: {} hasn't shown its message box.", p.name)); }
         // left by a mallee killed once that task was settled: not of this one
         mux::untag(&p.id, "giving");
         match keep(&p.id, task) {
@@ -1790,7 +1792,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         // said to whoever gave it, who gives it to another
         mux::untag(&pane, "pending");
         mux::untag(&pane, "starting");
-        return Err(e);
+        return Err(format!("Not sent and not kept: {e}"));
     }
     crate::trace("sub ready");
     let p = mux::panes(root).into_iter().find(|p| p.id == pane).ok_or("its pane is gone")?;

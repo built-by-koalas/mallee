@@ -1011,7 +1011,7 @@ fn words_taken_back_before_their_agent_is_up_go_once_when_sent_again() {
 #[test]
 fn opencode_is_not_up_before_its_models_are_there() {
     alone("opencode_is_not_up_before_its_models_are_there", || {
-        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", r"echo No provider selected; sleep 4; printf '\033[2J\033[Hready\n'; exec sleep 60"]);
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", r"echo No provider selected; sleep 4; printf '\033[2J\033[H┃  Build\n'; exec sleep 60"]);
         let began = std::time::Instant::now();
         let up = mallee::session::ready(&pane, "opencode");
         let took = began.elapsed().as_secs_f32();
