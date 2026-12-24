@@ -26,6 +26,7 @@ function draw(box: HTMLElement, { words, keys, also, side }: Said): void {
 }
 
 async function show(at: Element, said: Said): Promise<void> {
+  hide(asked); // (the button it was at no longer points at its words)
   asked = at;
   await import("@ui-sdk/web/tooltip");
   if (asked !== at || !at.isConnected) return;
