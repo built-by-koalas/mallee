@@ -1177,6 +1177,8 @@ pub(super) struct Content<'a> {
     chat: bool,
     thread: &'a crate::tui::Thread,
     copy: &'a str,
+    /// The rows go through `guttered`, which gives a diff's sign the column it hangs in.
+    hang: bool,
 }
 
 type Laid = std::collections::HashMap<(&'static str, u64, usize), Vec<Line<'static>>>;
@@ -1295,7 +1297,7 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
             number = start;
             // a block under a step keeps its pad (the step takes it off again, see `flat`); a reply's stands on the words
             let literal = named.contains(" · ");
-            hangs = !literal && matches!(lang.split_whitespace().next(), Some("diff" | "patch"));
+            hangs = style.hang && !literal && matches!(lang.split_whitespace().next(), Some("diff" | "patch"));
             pad = if literal { PAD } else if hangs { " " } else { "" };
             // a panel, as Zed draws a code block: a head row (the file and its lines, its language, how to copy it), the code under it
             if !fence.is_empty() {
@@ -1886,7 +1888,7 @@ fn question_history(turns: &mut Vec<&Turn>, active: Option<&crate::types::Asks>)
 pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let thread = app.layout.thread();
     let copy = app.keys.shown("Y");
-    let style = Content { chat: app.layout.mode == crate::tui::Mode::Chat, thread, copy: &copy };
+    let style = Content { chat: app.layout.mode == crate::tui::Mode::Chat, thread, copy: &copy, hang: false };
     // A conversation taken up again after a switch has its earlier turns
     // already shown above the band: only what it wrote since is its own here.
     let fresh = |t: &&Turn| app.session.live_from.is_none_or(|from| crate::types::seconds(&t.at).is_none_or(|at| at >= from));
@@ -2185,7 +2187,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             "said" => {
                 handed = false;
                 out.push(Line::default());
-                laid("said", &t.text, prose, &mut out, |o| reply_lines(style, &t.text, prose, o));
+                laid("said", &t.text, prose, &mut out, |o| reply_lines(Content { hang: true, ..style }, &t.text, prose, o));
             }
             // a picture: pasted into the thread, or shown by a tool (a screenshot, an image it read)
             "image" => {
@@ -2304,7 +2306,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let last_said = app.session.live.values().map(|t| &**t).rev().find(|t| t.kind == "said").map_or("", |t| t.text.as_str());
     if app.session.working() && !writing.is_empty() && !last_said.trim_start().starts_with(writing.lines().next().unwrap_or("")) {
         let mut said = Vec::new();
-        reply_lines(style, writing, prose, &mut said);
+        reply_lines(Content { hang: true, ..style }, writing, prose, &mut said);
         out.push(Line::default());
         // as the answer will read: only the cursor at its end says it is still being written
         out.extend(said);
@@ -5384,7 +5386,7 @@ fn doc_side(app: &App, frame: &mut Frame, mut head: Vec<Span<'static>>, title: &
     put(frame, x + w - 1, grid::RULE + 1, 1, Line::styled("×", dim()));
     hit(app, x + w - 1, grid::RULE + 1, 1, 1, Hit::PlanClose);
     let mut lines = Vec::new();
-    said_lines(Content { chat: false, thread: app.layout.thread(), copy: "" }, text, w as usize, &mut lines);
+    said_lines(Content { chat: false, thread: app.layout.thread(), copy: "", hang: false }, text, w as usize, &mut lines);
     // the plan's lines, as said, for a click to comment on one; the one commented on lit
     let pick = act.is_some();
     let said: Vec<String> = if pick { lines.iter().map(|l| mallee::plan::quote(text, &l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())).collect() } else { vec![] };
@@ -6755,7 +6757,7 @@ fn overlays(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item])
 pub(crate) mod tests {
     pub(crate) fn content() -> super::Content<'static> {
         static THREAD: std::sync::LazyLock<crate::tui::Thread> = std::sync::LazyLock::new(Default::default);
-        super::Content { chat: false, thread: &THREAD, copy: "Y" }
+        super::Content { chat: false, thread: &THREAD, copy: "Y", hang: false }
     }
     #[test]
     fn the_mode_gives_way_to_a_note_that_has_no_room_beside_it() {
@@ -7328,14 +7330,18 @@ pub(crate) mod tests {
         assert_eq!(out[2].spans[1].style.fg, Some(Color::Green));
         assert!(out[2].spans.iter().all(|s| s.style.bg == Some(PANEL)));
         assert!(out[5].to_string().contains("```lua"));
-        // (a diff's rows hang a column into the gutter)
-        assert!(out.iter().all(|l| l.width() <= 33));
+        assert!(out.iter().all(|l| l.width() <= 32));
     }
 
     #[test]
     fn code_stands_on_the_words_column_and_a_diffs_sign_hangs() {
         let mut out = Vec::new();
-        said_lines(content(), "Words\n```rust\nfn a() {}\n```\n```diff\n-old\n+new\n```", 40, &mut out);
+        let text = "Words\n```rust\nfn a() {}\n```\n```diff\n-old\n+new\n```";
+        // a panel with no gutter to hang into (the plan's, your own words) keeps to its width
+        said_lines(content(), text, 40, &mut out);
+        assert!(out.iter().all(|l| l.width() <= 40 && !l.spans.iter().any(|s| s.style.add_modifier.contains(HANGS))));
+        out.clear();
+        said_lines(super::Content { hang: true, ..content() }, text, 40, &mut out);
         let rows: Vec<String> = out.iter().map(ToString::to_string).collect();
         assert!(rows.iter().any(|r| r.starts_with("fn a()")) && rows.iter().any(|r| r.starts_with("+new")), "{rows:?}");
         assert!(out.iter().filter(|l| l.spans[0].style.add_modifier.contains(HANGS)).all(|l| l.width() == 41), "{rows:?}");
