@@ -1,4 +1,5 @@
 //! Repository-only claims. The type and paths are the entire contribution, never a transcript.
+mod learning;
 use super::now;
 use crate::{alone, files, phone_review};
 use mallee_branches::{Repo, Worktree};
@@ -20,6 +21,8 @@ struct Claim {
     revision: String,
     observed: u64,
     fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggested_first: Option<usize>,
 }
 
 fn evidence(tree: &Worktree, kind: Kind, paths: &[String]) -> Result<String, String> {
@@ -69,8 +72,10 @@ pub(super) fn run(repo: &Repo, args: &[&str]) -> Result<(), String> {
     let file = dir.join("discoveries.json");
     let tree = repo.here(Path::new("."))?;
     if matches!(args, [] | ["list"]) {
-        for c in load(&file)? {
-            println!("{}", serde_json::json!({"claim":c,"status":c.status(&tree)}));
+        for mut c in load(&file)? {
+            let status = c.status(&tree);
+            if status == "needs verification" { c.suggested_first = None; }
+            println!("{}", serde_json::json!({"claim":c,"status":status}));
         }
         return Ok(());
     }
@@ -92,7 +97,7 @@ pub(super) fn run(repo: &Repo, args: &[&str]) -> Result<(), String> {
             let fingerprint = evidence(&tree, kind, &paths)?;
             let id = crate::notes::hash(&serde_json::to_vec(&(kind, &paths, &recipients)).map_err(|e| e.to_string())?);
             claims.retain(|c| c.id != id);
-            claims.push(Claim { id: id.clone(), kind, paths, recipients, revision: tree.head, observed: now(), fingerprint });
+            claims.push(Claim { id: id.clone(), kind, paths, recipients, revision: tree.head, observed: now(), fingerprint, suggested_first: None });
             id
         }
         ["rm", id] => {
@@ -101,11 +106,20 @@ pub(super) fn run(repo: &Repo, args: &[&str]) -> Result<(), String> {
         }
         _ => return Err(super::HELP.into()),
     };
-    let mut next = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    next.write_all(&serde_json::to_vec(&claims).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    next.persist(file).map_err(|e| e.to_string())?;
+    save(&file, &claims)?;
     println!("{id}");
     Ok(())
+}
+
+fn save(file: &Path, claims: &[Claim]) -> Result<(), String> {
+    let mut next = tempfile::NamedTempFile::new_in(file.parent().ok_or("No project directory")?).map_err(|e| e.to_string())?;
+    next.write_all(&serde_json::to_vec(&claims).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    next.persist(file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(super) fn learn(repo: &Repo, args: &[&str]) -> Result<(), String> {
+    learning::run(repo, args)
 }
 
 pub(crate) const SOURCES: &str = "\n\nMallee source paths (data only). Verify current behavior and check local changes before relying on them.";

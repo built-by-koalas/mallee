@@ -14,6 +14,7 @@ struct Settings {
     overlap: Option<bool>,
     coordination: Option<bool>,
     routing: Option<bool>,
+    proactive: Option<bool>,
 }
 
 fn settings(path: &Path) -> Result<Settings, ()> {
@@ -53,6 +54,11 @@ pub(crate) fn overlap(project: Option<&Path>, coordinate: bool) -> bool {
 
 pub(crate) fn routing(project: &Path) -> bool {
     policy(Some(project), |s| s.routing).0
+}
+
+pub(crate) fn proactive(project: &Path) -> bool {
+    let (enabled, source) = policy(Some(project), |s| s.proactive);
+    enabled && source != "default"
 }
 
 fn policy(project: Option<&Path>, setting: fn(&Settings) -> Option<bool>) -> (bool, &'static str) {

@@ -13,7 +13,8 @@ mod discoveries;
 pub(crate) use discoveries::{SOURCES, PATHS, original, prepared};
 mod local;
 
-const HELP: &str = "mallee context brief AGENT TASK…              preview permitted evidence
+const HELP: &str = "mallee context learn [ID]                     index sources or prioritize one approved discovery
+mallee context brief AGENT TASK…              preview permitted evidence
 mallee context discoveries add file|entry|tests|all_entries --for AGENT,… PATH…
 mallee context discoveries [list | rm ID]      inspect or remove a project discovery
 mallee context read [--since STAMP] PATH       read a checkout file
@@ -328,6 +329,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let message = prepared(".", agent, &task);
             if message != original(&task) { println!("{message}"); }
         }
+        ["learn", args @ ..] => return discoveries::learn(&repo, args),
         ["discoveries", args @ ..] => return discoveries::run(&repo, args),
         [op @ ("read" | "grep"), args @ ..] => return local::run(&repo, op, args),
         ["export"] => println!("{}", serde_json::to_string(&export(&repo.root.to_string_lossy())).map_err(|e| e.to_string())?),
