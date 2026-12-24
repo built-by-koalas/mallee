@@ -455,7 +455,8 @@ def stats(root: Path):
     chat = t.expect("Enter Send")
     for tiny in (page, chat):
         assert "Esc" in tiny and "sample request 23" in tiny and "sample reply 23" in tiny, tiny
-        assert "draft row 59" in tiny and "› auto" in tiny, tiny
+        # (32 columns, less "Enter Send": the draft's last row wraps, so it is read across rows)
+        assert "draft row 59" in "".join(row.strip() for row in tiny.splitlines()) and "› auto" in tiny, tiny
     t.keys("Down", "Down")
     t.expect("› accept edits")
     t.keys("C-n")
