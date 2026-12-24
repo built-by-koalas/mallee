@@ -389,7 +389,7 @@ fn common(dir: &Path) -> Result<PathBuf, String> {
     Ok(match read(&own.join("commondir")) { Ok(up) => own.join(up), Err(_) => own })
 }
 
-fn home(dir: &Path) -> Result<PathBuf, String> { Ok(common(dir)?.join("mallee/factory")) }
+pub(super) fn home(dir: &Path) -> Result<PathBuf, String> { Ok(common(dir)?.join("mallee/factory")) }
 
 impl Store {
     pub fn at(dir: &Path, id: &str) -> Result<Self, String> {

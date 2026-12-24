@@ -1,0 +1,53 @@
+//! Local policy for automatic work. A master switch at either scope wins.
+use serde::Deserialize;
+use std::path::Path;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Settings {
+    enabled: Option<bool>,
+    compact_reports: Option<bool>,
+}
+
+fn settings(path: &Path) -> Result<Settings, ()> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Config { efficiency: Settings }
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str::<Config>(&text).map(|c| c.efficiency).map_err(|_| ()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(_) => Err(()),
+    }
+}
+
+pub(crate) fn reports(project: Option<&Path>) -> (bool, &'static str) {
+    let Ok(global) = settings(&crate::config_file("config.toml")) else { return (false, "unreadable global settings") };
+    let Ok(local) = project.map(|p| settings(&p.join("config.toml"))).transpose() else { return (false, "unreadable project settings") };
+    resolve(global, local.unwrap_or_default())
+}
+
+fn resolve(global: Settings, local: Settings) -> (bool, &'static str) {
+    if global.enabled == Some(false) { return (false, "global off switch"); }
+    if local.enabled == Some(false) { return (false, "project off switch"); }
+    if let Some(on) = local.compact_reports { return (on, "project setting"); }
+    if let Some(on) = global.compact_reports { return (on, "global setting"); }
+    (true, "default")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_overrides_defaults_but_cannot_enable_disabled_work() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let on = || Settings { enabled: Some(true), compact_reports: Some(true) };
+        std::fs::write(file.path(), "[efficiency]\ncompact_reports = false").unwrap();
+        assert_eq!(resolve(settings(file.path()).unwrap(), on()), (true, "project setting"));
+        std::fs::write(file.path(), "[efficiency]\nenabled = false").unwrap();
+        assert!(!resolve(settings(file.path()).unwrap(), on()).0);
+        assert!(!resolve(on(), settings(file.path()).unwrap()).0);
+        std::fs::write(file.path(), "[efficiency]\nenabled = 'yes'").unwrap();
+        assert!(settings(file.path()).is_err());
+    }
+}

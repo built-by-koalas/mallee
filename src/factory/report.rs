@@ -42,6 +42,10 @@ fn private(dir: &File, leaf: &str, flags: OFlags) -> std::io::Result<File> {
 pub fn report(dir: &Path, id: &str, job: Option<&str>, raw: bool, mut out: impl Write) -> Result<(), String> {
     let store = Store::at(dir, id)?;
     let run = store.read()?;
+    let (enabled, source) = crate::efficiency::reports(store.dir.parent().and_then(Path::parent));
+    let (raw, source) = if raw { (true, "explicit --raw") }
+        else if std::env::var("MALLEE_COMPACT_REPORTS").as_deref() == Ok("0") { (true, "environment") }
+        else { (!enabled, source) };
     let evidence = run.steps.iter().flat_map(|s| &s.attempts).flat_map(|a| &a.evidence);
     let (key, exit) = evidence.filter_map(|e| {
         let Evidence::Command { log, exit, .. } = e else { return None };
@@ -70,7 +74,8 @@ pub fn report(dir: &Path, id: &str, job: Option<&str>, raw: bool, mut out: impl 
     history.lock().map_err(|e| e.to_string())?;
     out.write_all(message.as_bytes()).and_then(|()| out.flush()).map_err(|e| e.to_string())?;
     let receipt = serde_json::json!({"job":key,"at":crate::session::now(),"exit":exit,"raw":raw,"omitted":omitted,
-        "source_bytes":source_bytes,"sent_bytes":message.len()});
+        "source_bytes":source_bytes,"sent_bytes":message.len(),"setting":source,
+        "reason": if raw { "disabled" } else if exit.is_none() { "incomplete" } else if omitted > 0 { "passing tests" } else { "no safe reduction" }});
     writeln!(history, "{receipt}").map_err(|e| format!("Report sent but receipt failed: {e}"))
 }
 
@@ -108,4 +113,49 @@ mod tests {
             assert_eq!(compact(raw), (raw.into(), 0));
         }
     }
+}
+
+/// Same on-demand view for Usage and the CLI. No command output or task text.
+pub fn decisions(here: Option<&Path>) -> Vec<String> {
+    use std::io::{BufRead, BufReader};
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        at: i64, job: String, omitted: usize, sent_bytes: usize,
+        #[serde(default)] setting: String,
+        #[serde(default)] reason: String,
+    }
+    let mut lines = vec!["Compact factory reports".to_string()];
+    let show = |project: Option<&Path>| {
+        let (on, why) = crate::efficiency::reports(project);
+        format!("{} ({why})", if on { "on" } else { "off" })
+    };
+    lines.push(format!("Global · {}", show(None)));
+    let mut seen = std::collections::HashSet::new();
+    let mut recent = vec![];
+    let saved = crate::alone::projects(&crate::config_file("projects"));
+    for dir in here.into_iter().chain(saved.iter().map(Path::new)) {
+        let Ok(home) = super::run::home(dir) else { continue };
+        if !seen.insert(home.clone()) { continue; }
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        lines.push(format!("{name} · {}", show(home.parent())));
+        let Ok(entries) = std::fs::read_dir(home) else { continue };
+        for entry in entries.flatten() {
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if id.len() != 8 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { continue; }
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let Ok(root) = rustix::fs::open(entry.path(), flags, Mode::empty()) else { continue };
+            let Ok(file) = private(&File::from(root), "reports.jsonl", OFlags::RDONLY) else { continue };
+            for line in BufReader::new(file).lines().map_while(Result::ok) {
+                let Ok(r) = serde_json::from_str::<Receipt>(&line) else { continue };
+                let action = if r.omitted > 0 { "compact" } else { "full" };
+                let reason = if r.reason.is_empty() { "legacy receipt".into() } else { format!("{} · {}", r.setting, r.reason) };
+                recent.push((r.at, format!("{name} · {} · {action} · {} bytes · {reason}", r.job, r.sent_bytes)));
+            }
+        }
+    }
+    lines.push("Use --raw for a full report. Set [efficiency] enabled = false to disable.".into());
+    recent.sort_by_key(|r| r.0);
+    lines.extend(recent.into_iter().rev().take(10).map(|(_, line)| line));
+    for l in &mut lines { l.retain(|c| !c.is_control()); }
+    lines
 }

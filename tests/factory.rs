@@ -467,6 +467,14 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[0]["sent_bytes"], short.stdout.len());
     assert_eq!(sent[1]["sent_bytes"], full.stdout.len());
+    assert_eq!(sent[1]["setting"], "explicit --raw");
+    let config = lab.repo.join(".git/mallee/config.toml");
+    std::fs::write(&config, "[efficiency]\ncompact_reports = false\n").unwrap();
+    assert_eq!(lab.try_mallee(&command).stdout, full.stdout);
+    std::fs::remove_file(&config).unwrap();
+    let history = lab.try_mallee(&["factory", "decisions"]);
+    let history = String::from_utf8_lossy(&history.stdout);
+    assert!(history.contains("project setting") && history.contains("passing tests"), "{history}");
     assert!(!lab.try_mallee(&["factory", "report", &id, "../other"]).status.success());
     let report = lab.json(&["usage", "--tasks"]);
     let attempts = report["tasks"][format!("factory/{id}")].as_array().unwrap();
@@ -604,7 +612,7 @@ fn a_blocker_sends_it_back_and_a_wontfix_does_not_clear_it() {
 fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     let lab = Lab::new("");
     lab.play("reproduce", &format!("while [ ! -e \"$HOME/go\" ]; do sleep 0.1; done\n{PASS}"));
-    let id = lab.start();
+    let id = lab.start_with(&[&Lab::BUG[..], &["--model", "sonnet"]].concat());
     lab.until(&id, "sub at work, its thread known", |r| step(r, "reproduce")["attempts"][0]["state"] == "working" && step(r, "reproduce")["attempts"][0]["sub"]["conversation"].is_string());
     assert!(lab.refused(&[&["factory", "start"], &Lab::BUG[..], &["--confirm", "000000000000"]].concat()).contains("changed since"));
     // its process dies, and two windows open it at once
@@ -619,6 +627,7 @@ fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     std::fs::write(lab.dir.join("go"), "").unwrap();
     let run = lab.asked(&id, "plan", "approve");
     assert_eq!((lab.launched("reproduce"), step(&run, "reproduce")["attempts"].as_array().unwrap().len()), (1, 1));
+    assert_eq!(last(&run, "plan")["sub"]["choice"]["model"], "sonnet");
     // and stopping it leaves its work
     assert!(!lab.alive(&id).is_empty(), "its idle subs are still there");
     lab.json(&["factory", "stop", &id]);

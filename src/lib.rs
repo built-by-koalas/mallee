@@ -53,6 +53,7 @@ pub mod look;
 pub mod memory;
 pub mod models;
 pub mod used;
+mod efficiency;
 pub mod notes;
 mod local_http;
 pub mod notes_page;
