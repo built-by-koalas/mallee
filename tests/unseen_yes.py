@@ -21,7 +21,7 @@ import traceback
 import web_beside   # (its claude and its other agents, and mallee as a person has it)
 import words_terminal
 from approvals_terminal import AGENT, approval
-from tui_terminal import Terminal, end_servers, ends_cleanly
+from tui_terminal import Terminal, end_servers, ends_cleanly, in_both_layouts
 from words_terminal import Garden, until
 
 SEEN = .7
@@ -308,6 +308,7 @@ def rows() -> dict[str, tuple[str, str, str]]:
 ROWS = rows()
 
 if __name__ == "__main__":
+    in_both_layouts()
     ends_cleanly()
     side = next((int(a.split("=")[1]) for a in sys.argv[2:] if a.startswith("--side=")), 1)
     parts = [a for a in sys.argv[2:] if not a.startswith("--")]

@@ -11,7 +11,7 @@ from typing import Callable
 from playwright.sync_api import Browser
 
 from phone_home import Phone, mux
-from tui_terminal import BIN, Terminal, ends_cleanly
+from tui_terminal import BIN, Terminal, ends_cleanly, in_both_layouts
 import web_beside
 from web_harness import PHONE, WIDE, Mallee, Window, main, window
 from web_long import begins_in_terminal, once
@@ -451,6 +451,7 @@ def drafted(works: bool, how: str) -> Callable[[Browser, Mallee, str], None]: re
 
 
 if __name__ == "__main__":
+    in_both_layouts()
     ends_cleanly()
     known = tuple(form for form in FORMS if not form.startswith("strange") and form not in ("agy_past", "agy_kept") and "scrolled" not in form)   # (empty, a scrolled one is as the others)
     scenes = each(goes, "goes", known) | each(quiet, "quiet", known)
