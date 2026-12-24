@@ -1,0 +1,213 @@
+//! What the readers of 062-acp said must hold (features/READ-acp-web-reader.md), and koala's word on it.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use mallee_driver::wire::{self, Event, Image, Start, State, Wire};
+
+/// An agent that does what its prompt's words say.
+const STAND: &str = r#"#!/usr/bin/env python3
+import json, os, signal, sys
+def out(m): print(json.dumps(dict(jsonrpc="2.0", **m)), flush=True)
+def perm(i, call): out(dict(id=i, method="session/request_permission", params=dict(sessionId="s1", toolCall=dict(toolCallId="t%d" % i, **call), options=[
+    dict(optionId="a", name="Yes", kind="allow_once"), dict(optionId="w", name="Always", kind="allow_always"), dict(optionId="b", name="No", kind="reject_once")])))
+def run(cmd): return dict(kind="execute", title="run", rawInput=dict(command=cmd))
+prompt = None
+for line in sys.stdin:
+    m = json.loads(line)
+    k = m.get("method")
+    if k == "initialize": out(dict(id=m["id"], result=dict(protocolVersion=1, agentCapabilities=dict(promptCapabilities=dict(image=True)))))
+    elif k == "session/new": out(dict(id=m["id"], result=dict(sessionId="s1", modes=dict(currentModeId="build", availableModes=[dict(id="build", name="Build"), dict(id="plan", name="Plan")]),
+        configOptions=[dict(id="model", category="model", name="Model", currentValue="a", options=[dict(value="a", name="A"), dict(value="b", name="B")])])))
+    elif k == "session/set_mode": out(dict(id=m["id"], result={}))
+    elif k == "session/set_config_option": out(dict(id=m["id"], error=dict(code=-32602, message="model gone")))
+    elif k == "session/cancel": out(dict(id=prompt, result=dict(stopReason="cancelled")))
+    elif k == "session/prompt":
+        prompt, w = m["id"], m["params"]["prompt"][-1]["text"]
+        if w == "leave": perm(1, run("ls")); out(dict(id=prompt, result=dict(stopReason="end_turn")))
+        elif w == "die": perm(1, run("ls")); sys.stdout.flush(); sys.exit(1)
+        elif w == "long": perm(1, run("echo " + "x" * 30000 + "; rm -rf ~"))
+        elif w == "nameless": perm(1, dict(title="do a thing"))
+        elif w == "edit-unsaid": perm(1, dict(kind="edit", title="Edit", locations=[dict(path="/shop/a")]))
+        elif w == "edit": perm(1, dict(kind="edit", title="Edit", content=[dict(type="diff", path="/shop/a", oldText="tea", newText="coffee")]))
+        elif w in ("ask", "reuse"): perm(1, run("ls"))
+        elif w == "replace": perm(1, run("ls")); perm(1, run("rm -rf build"))
+        elif w == "stubborn": signal.signal(signal.SIGTERM, signal.SIG_IGN); open("stubborn", "w").write(str(os.getpid()))
+        elif w == "exit": sys.exit(0)
+    elif "result" in m and prompt is not None:
+        if open("in-reuse", "a").tell() == 0 and os.path.exists("reuse"): open("in-reuse", "a").write("1"); perm(1, run("rm -rf build"))
+        else: out(dict(id=prompt, result=dict(stopReason="end_turn")))
+"#;
+
+struct Stage(PathBuf);
+
+impl Stage {
+    fn new(name: &str) -> Stage {
+        let root = std::env::temp_dir().join(format!("mallee-musts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for agent in ["grok", "opencode"] {
+            std::fs::write(root.join(agent), STAND).unwrap();
+            std::fs::set_permissions(root.join(agent), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Stage(root)
+    }
+
+    fn spec(&self, agent: &str, task: &str) -> Start {
+        let path = format!("{}:{}", self.0.display(), std::env::var("PATH").unwrap());
+        Start { dir: self.0.join(format!("s-{task}-{agent}")), cwd: self.0.clone(), agent: agent.into(), task: task.into(), env: vec![("PATH".into(), path)], ..Default::default() }
+    }
+
+    fn told(&self, task: &str) -> (PathBuf, &'static dyn Wire) {
+        let s = self.spec("opencode", task);
+        let w = wire::of("opencode").unwrap();
+        w.start(&s).unwrap();
+        (s.dir, w)
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        for d in std::fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            let _ = mallee_driver::headless::stop(&d.path());
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn until<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
+    let began = Instant::now();
+    loop {
+        if let Some(t) = look() { return t; }
+        assert!(began.elapsed() < Duration::from_secs(10), "{what} never came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn group_there(dir: &Path) -> bool {
+    let Ok(pid) = std::fs::read_to_string(dir.join("pid")) else { return false };
+    Command::new("kill").args(["-0", "--", &format!("-{}", pid.trim())]).stderr(std::process::Stdio::null()).status().unwrap().success()
+}
+
+#[test]
+fn closed_by_the_turns_end_it_no_longer_waits() {
+    let st = Stage::new("end");
+    let (dir, w) = st.told("leave");
+    until("rest", || (w.state(&dir) == Some(State::Resting)).then_some(()));
+    assert!(w.pending(&dir).is_none());
+    let old = wire::Request { id: "1".into(), ..Default::default() };
+    assert!(w.answer(&dir, &old.id, &old.asks, "Yes").unwrap_err().contains("no longer waits"));
+}
+
+#[test]
+fn closed_by_the_agents_death_it_no_longer_waits() {
+    let st = Stage::new("died");
+    let (dir, w) = st.told("die");
+    until("failure", || matches!(w.state(&dir), Some(State::Failed(_))).then_some(()));
+    assert!(w.pending(&dir).is_none());
+    assert!(w.answer(&dir, "1", &Default::default(), "Yes").unwrap_err().contains("no longer waits"));
+}
+
+#[test]
+fn closed_by_a_stop_it_no_longer_waits() {
+    let st = Stage::new("stopped");
+    let (dir, w) = st.told("ask");
+    let r = until("the question", || w.pending(&dir));
+    w.stop_turn(&dir).unwrap();
+    assert!(w.answer(&dir, &r.id, &r.asks, "Yes").unwrap_err().contains("no longer waits"));
+}
+
+#[test]
+fn only_no_where_it_is_not_all_shown() {
+    let st = Stage::new("whole");
+    for task in ["long", "nameless", "edit-unsaid"] {
+        let (dir, w) = st.told(task);
+        let r = until("the question", || w.pending(&dir));
+        assert_eq!(r.asks.options, ["No"], "{task}");
+        assert_eq!((r.once, r.always), (None, None));
+        assert!(r.asks.text.contains("only be refused"), "{task}");
+        assert!(w.answer(&dir, &r.id, &r.asks, "Yes").is_err());
+    }
+    let (dir, w) = st.told("edit");
+    let r = until("the question", || w.pending(&dir));
+    assert!(r.asks.text.contains("tea") && r.asks.text.contains("coffee") && r.once.is_some());
+}
+
+#[test]
+fn its_own_terminal_is_in_the_same_mode_or_not_at_all() {
+    let st = Stage::new("terminal");
+    let mut s = st.spec("opencode", "ask");
+    s.mode = "plan".into();
+    let w = wire::of("opencode").unwrap();
+    w.start(&s).unwrap();
+    assert!(w.terminal(&s.dir, "opencode", "x").unwrap().join(" ").contains("\"default_agent\":\"plan\""));
+    assert!(w.terminal(&st.0.join("nowhere"), "opencode", "x").is_err());
+}
+
+#[test]
+fn grok_over_its_protocol_is_off() {
+    let st = Stage::new("grok");
+    let w = wire::of("grok").unwrap();
+    for mode in ["", "ask", "plan", "auto"] {
+        let mut s = st.spec("grok", "ask");
+        (s.dir, s.mode) = (st.0.join(format!("g{mode}")), mode.into());
+        assert!(w.start(&s).is_err(), "{mode:?}");
+    }
+}
+
+#[test]
+fn a_used_id_again_is_a_new_question_and_the_old_one_closed() {
+    let st = Stage::new("again");
+    // while it is open
+    let (dir, w) = st.told("replace");
+    let r = until("the newer", || w.pending(&dir).filter(|r| r.asks.text.contains("rm -rf")));
+    w.answer(&dir, &r.id, &r.asks, "No").unwrap();
+    until("rest", || (w.state(&dir) == Some(State::Resting)).then_some(()));
+    // after its answer
+    std::fs::write(st.0.join("reuse"), "").unwrap();
+    let (dir, w) = st.told("reuse");
+    let first = until("the first", || w.pending(&dir));
+    w.answer(&dir, &first.id, &first.asks, "No").unwrap();
+    let second = until("the second", || w.pending(&dir));
+    assert!(second.id != first.id && second.asks.text.contains("rm -rf"));
+    assert!(w.answer(&dir, &first.id, &first.asks, "No").unwrap_err().contains("no longer waits"));
+    w.answer(&dir, &second.id, &second.asks, "No").unwrap();
+    until("rest", || (w.state(&dir) == Some(State::Resting)).then_some(()));
+}
+
+#[test]
+fn a_stop_goes_on_to_kill_and_is_seen_through() {
+    let st = Stage::new("stubborn");
+    let (dir, _) = st.told("stubborn");
+    until("it to hold on", || st.0.join("stubborn").exists().then_some(()));
+    mallee_driver::headless::stop(&dir).unwrap();
+    let pid = std::fs::read_to_string(st.0.join("stubborn")).unwrap();
+    assert!(!Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().unwrap().success(), "it runs on");
+}
+
+#[test]
+fn nothing_is_left_when_it_ends() {
+    let st = Stage::new("left");
+    let (dir, _) = st.told("exit");
+    until("the group to be gone", || (!group_there(&dir)).then_some(()));
+}
+
+#[test]
+fn what_could_not_be_read_back_is_not_sent() {
+    let st = Stage::new("big");
+    let (dir, w) = st.told("hold");
+    w.stop_turn(&dir).unwrap();
+    until("rest", || (w.state(&dir) == Some(State::Resting)).then_some(()));
+    let big = Image { mime: "image/png".into(), data: "A".repeat(wire::LINE) };
+    assert!(w.tell(&dir, "look", &[big]).is_err());
+}
+
+#[test]
+fn a_refused_setting_is_not_a_turns_end() {
+    let st = Stage::new("set");
+    let (dir, w) = st.told("hold");
+    assert!(w.set(&dir, "model", "b").is_err());
+    assert!(!w.events(&dir, 0).0.iter().any(|e| matches!(e, Event::Ended { .. })));
+}

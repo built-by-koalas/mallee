@@ -27,6 +27,7 @@ impl Wire for Claude {
         if !s.rules.is_empty() { argv.extend(["--append-system-prompt".into(), s.rules.clone()]); }
         argv.extend(headless::FLAGS.map(String::from));
         let pid = super::hold(&s.dir, &argv, &s.cwd, &s.env)?;
+        std::fs::write(s.dir.join("mode"), &s.mode).map_err(|e| e.to_string())?;
         if !s.task.is_empty() { self.tell(&s.dir, &s.task, &s.images)?; }
         Ok(pid)
     }
@@ -54,6 +55,7 @@ impl Wire for Claude {
             once: (!question).then_some(0),
             deny: (!question).then_some(1),
             always: None,
+            whole: None,
             id: p.id,
             asks,
         })
@@ -88,8 +90,8 @@ impl Wire for Claude {
         headless::last_said(dir)
     }
 
-    fn terminal(&self, _: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
-        Ok(vec!["claude".into(), "--resume".into(), id.into()])
+    fn terminal(&self, dir: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
+        super::in_mode(dir, "claude", vec!["claude".into(), "--resume".into(), id.into()])
     }
 }
 
