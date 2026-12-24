@@ -325,6 +325,8 @@ def two_starts(root):
 
 def named_mode(root: Path) -> None:
     home, sub = codex_there(root, "plain")
+    # Exercise terminal reuse with a stand-in that only speaks terminal.
+    (home / "config/mallee/tui.toml").write_text("protocol = []\n")
     sub("start", "codex", "--name", "first", "--mode", "auto", "Count the shelves")
     assert "replied" in sub("wait", "first", "--timeout", "20").stdout
     said = sub("start", "codex", "--mode", "ask", "Paint the sign")

@@ -233,7 +233,10 @@ show(question)
 assert key() == b"2"
 show("What else?\n  1. Basic checks\n❯ 2. Type something.\nEnter to select · ↑/↓ to navigate · Esc to cancel")
 data = b""
-while not data.endswith(b"more tests\r"): data += key()
+while not data.endswith(b"more tests"): data += key()
+assert data == b"12 hours\rmore tests", data
+show("What else?\n  1. Basic checks\n❯ 2. 12 hours\n     more tests\nEnter to select · ↑/↓ to navigate · Esc to cancel")
+data += key()
 assert data == b"12 hours\rmore tests\r", data
 def many(tick):
     show("Ask  Checks   Runner   Submit\nWhich checks? Pick any.\n❯ 1. [✔] Core\n  2. [" + tick + "] Bench\n  3. [ ] Extra\n  Submit\n ↑/↓ to navigate · space to toggle · esc to cancel")
@@ -461,6 +464,7 @@ read(b"\r")
     t.expect("Answer in Terminal")
     t.click("Q2")
     t.expect("Which style?")
+    time.sleep(1)  # Wait out the new-question input guard.
     t.keys("Left")
     t.expect("Which colour?")
     time.sleep(1)
@@ -472,6 +476,7 @@ read(b"\r")
     assert (repo / "received").read_bytes() == b"\033[C\033[D"
     t.click("Send #2 + note")
     t.expect("Which style?")
+    time.sleep(1)  # Wait out the new-question input guard.
     t.keys("Left")
     assert "Orange instead" in t.expect("Attached note")
     time.sleep(1)
