@@ -355,9 +355,11 @@ class Window:
 
     def answer(self, name: str | re.Pattern[str]) -> None:
         self.pick(name)
-        # (and Send counts once the card has stood still)
+        # (and Send counts once the card has stood still: brought into view first, as a click that scrolls to it moves the card)
+        send = self.card.get_by_role("button", name="Send answer")
+        send.scroll_into_view_if_needed()
         self.wait(1)
-        self.card.get_by_role("button", name="Send answer").click()
+        send.click()
 
 
 def loads(page: Page, server: Server, url: str) -> None:
