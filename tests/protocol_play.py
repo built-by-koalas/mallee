@@ -157,6 +157,8 @@ def resumed(t, mallee, own, home: Path) -> None:
     mallee("sub", "resume", "till")
     time.sleep(4)
     assert not own(), "resumed in a terminal of its own"
+    t.click("till")
+    shows("hello shop", "again shop")
     assert len(took_up()) == 2 and len(set(took_up())) == 1, f"not the same session: {took_up()}"
     modes = {p.read_text() for p in (home / ".cache/mallee/streams").glob("w-*/mode")}
     assert len(modes) == 1, f"another mode: {modes}"

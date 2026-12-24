@@ -772,6 +772,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
     let (mut asked, mut closed) = (false, String::new());
     let (mut told, mut reply) = (Vec::new(), String::new());
     let mut model = String::new();
+    let earlier = crate::wired::earlier(std::path::Path::new(&dir));
     while target.lock().unwrap().epoch == t.epoch {
         let news = heard.hear(&t.pane);
         // what it was given and said last, for one whose transcript isn't read: never an empty talk
@@ -793,7 +794,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
             let note = (heard.turn(), call.to_string(), None);
             if !notes.contains(&note) { crate::wired::note_command(at, &note); notes.push(note); }
         }
-        let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply }, asking, &notes, &crate::wired::said(at));
+        let said = crate::wired::talk(&heard, &earlier, mux::tagged(&t.pane, "task"), if working { "" } else { &reply }, asking, &notes, &crate::wired::said(at));
         if said != told {
             tx.send(Msg::Unwritten(t.epoch, said.clone())).map_err(drop)?;
             told = said;

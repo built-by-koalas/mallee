@@ -224,6 +224,9 @@ pub(crate) fn close(pane: &str) {
     let _ = std::fs::rename(dir(pane).join(LABELS), dir(pane).join(CLOSED));
 }
 
+/// A tool call: id, what it did, how it went, and the command it named.
+type Step = (String, String, Status, String);
+
 /// What it says and does, gathered as its stream grows: `from` is where to read on.
 #[derive(Default)]
 pub(crate) struct Heard {
@@ -234,7 +237,9 @@ pub(crate) struct Heard {
     pub doing: String,
     step: String,
     /// the tool calls of the turn: id, what each did, and how it went
-    steps: Vec<(String, String, Status, String)>,
+    steps: Vec<Step>,
+    /// each ended turn's steps and its last words
+    done: Vec<(Vec<Step>, String)>,
     ended: bool,
     /// the turns it has ended: what is noted of a command is of its turn
     turn: usize,
@@ -299,6 +304,8 @@ impl Heard {
             }
             Event::Usage { used, size, .. } => self.full = (size > 0).then_some((used, size)),
             Event::Ended { failed } => {
+                // (a turn of words alone ran nothing: the steps still there are the turn's before)
+                self.done.push((if self.ended { Vec::new() } else { self.steps.clone() }, self.writing.clone()));
                 (self.writing, self.doing, self.failed, self.ended) = (String::new(), String::new(), failed, true);
                 self.turn += 1;
             }
@@ -308,50 +315,94 @@ impl Heard {
 }
 
 impl Heard {
-    /// What a thread with no transcript shows: what it was told, the steps of its turn, and what it said at rest.
+    /// What a thread with no transcript shows: every message it was told, each with its turn's steps and last words.
     /// `asking` is the call it asks a yes for now (the card says that one), `notes` what was asked and answered.
+    // ponytail: an earlier turn's words are its last ones, and no longer than the live ones are kept
     pub(crate) fn turns(&self, task: String, reply: &str, asking: Option<&str>, notes: &[Note], said: &[(usize, String)]) -> Vec<crate::types::Turn> {
-        let turn = |kind: &str, text: String| crate::types::Turn { kind: kind.into(), text, ..Default::default() };
         // the turn whose steps these are
         let turns = self.turn - usize::from(self.ended);
-        // said since the last turn's end, and nothing of it here yet: what that turn did isn't under it
+        // said since the last turn's end, and nothing of it here yet
         let begun = self.ended && said.iter().any(|s| s.0 == self.turn);
-        // ponytail: one said while a turn works heads that turn, as a steer does; a queued one only early
-        let task = said.iter().rev().find(|s| s.0 <= if begun { self.turn } else { turns }).map_or(task, |s| s.1.clone());
-        let mut all: Vec<_> = Some(task).filter(|t| !t.is_empty()).map(|t| turn("asked", t)).into_iter().collect();
-        for (id, title, status, command) in self.steps.iter().filter(|_| !begun) {
-            let noted = || notes.iter().filter(|n| n.0 == turns && n.1 == *id);
-            let (said, status) = (noted().filter_map(|n| n.2).next_back(), *status);
-            let done = status == Status::Done;
-            if command.is_empty() && title.is_empty() || !done && asking == Some(id.as_str()) { continue; }
-            // never done, and refused, or its turn over before anything let it begin: it is not said to have run
-            let (words, how) = if !done && said == Some(false) {
-                ("You refused ", "rejected")
-            } else if command.is_empty() {
-                ("", match status { Status::Done => "ok", Status::Failed => "error", _ if self.ended => "interrupted", _ => "running" })
-            } else if done {
-                ("Ran ", "ok")
-            } else if self.ended && (status == Status::Pending || said.is_none() && noted().next().is_some()) {
-                ("Not run: ", "interrupted")
-            } else if status == Status::Failed {
-                ("Ran ", "error")
-            } else if self.ended {
-                ("Stopped ", "interrupted")
+        let current = if begun { self.turn } else { turns };
+        let mut all = Vec::new();
+        for k in 0..=current {
+            if k == 0 && !task.is_empty() { all.push(turn("asked", task.clone())); }
+            // ponytail: one said while a turn works heads that turn, as a steer does; a queued one only early
+            all.extend(said.iter().filter(|s| s.0 == k).map(|s| turn("asked", s.1.clone())));
+            let (steps, ended, asking, words) = if k < current {
+                let Some((steps, words)) = self.done.get(k) else { continue };
+                (steps, true, None, words.as_str())
+            } else if begun {
+                continue;
             } else {
-                ("Running ", "running")
+                (&self.steps, self.ended, asking, reply)
             };
-            let what = if command.is_empty() { title } else { command };
-            let mut t = match what.split_once('\n') {
-                Some((first, _)) => crate::types::Turn { note: what.clone(), ..turn("tool", format!("{words}{first}")) },
-                None => turn("tool", format!("{words}{what}")),
-            };
-            t.status = how.into();
-            all.push(t);
+            all.extend(steps.iter().filter_map(|step| drawn(step, k, ended, asking, notes)));
+            if !words.is_empty() { all.push(turn("said", words.to_string())); }
         }
-        if !reply.is_empty() && !begun { all.push(turn("said", reply.to_string())); }
         all.iter_mut().zip(0..).for_each(|(t, n)| t.n = n);
         all
     }
+}
+
+fn turn(kind: &str, text: String) -> crate::types::Turn {
+    crate::types::Turn { kind: kind.into(), text, ..Default::default() }
+}
+
+/// A step of turn `turns` as it is drawn, or None where the card or nothing says it.
+fn drawn((id, title, status, command): &Step, turns: usize, ended: bool, asking: Option<&str>, notes: &[Note]) -> Option<crate::types::Turn> {
+    let noted = || notes.iter().filter(|n| n.0 == turns && n.1 == *id);
+    let (said, status) = (noted().filter_map(|n| n.2).next_back(), *status);
+    let done = status == Status::Done;
+    if command.is_empty() && title.is_empty() || !done && asking == Some(id.as_str()) { return None; }
+    // never done, and refused, or its turn over before anything let it begin: it is not said to have run
+    let (words, how) = if !done && said == Some(false) {
+        ("You refused ", "rejected")
+    } else if command.is_empty() {
+        ("", match status { Status::Done => "ok", Status::Failed => "error", _ if ended => "interrupted", _ => "running" })
+    } else if done {
+        ("Ran ", "ok")
+    } else if ended && (status == Status::Pending || said.is_none() && noted().next().is_some()) {
+        ("Not run: ", "interrupted")
+    } else if status == Status::Failed {
+        ("Ran ", "error")
+    } else if ended {
+        ("Stopped ", "interrupted")
+    } else {
+        ("Running ", "running")
+    };
+    let what = if command.is_empty() { title } else { command };
+    let mut t = match what.split_once('\n') {
+        Some((first, _)) => crate::types::Turn { note: what.clone(), ..turn("tool", format!("{words}{first}")) },
+        None => turn("tool", format!("{words}{what}")),
+    };
+    t.status = how.into();
+    Some(t)
+}
+
+/// The talk of the streams a thread had before this one.
+const BEFORE: &str = "before.json";
+
+pub(crate) fn earlier(dir: &std::path::Path) -> Vec<crate::types::Turn> {
+    std::fs::read(dir.join(BEFORE)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// What the thread shows: the talk before (`earlier`), then this stream's. The task began the talk, and stands once.
+pub(crate) fn talk(heard: &Heard, earlier: &[crate::types::Turn], task: String, reply: &str, asking: Option<&str>, notes: &[Note], said: &[(usize, String)]) -> Vec<crate::types::Turn> {
+    let mut all = earlier.to_vec();
+    all.extend(heard.turns(if earlier.is_empty() { task } else { String::new() }, reply, asking, notes, said));
+    all.iter_mut().zip(0..).for_each(|(t, n)| t.n = n);
+    all
+}
+
+/// It goes on in `new`: what `old` showed goes along.
+pub(crate) fn carry(old: &str, new: &std::path::Path, task: String) {
+    let at = dir(old);
+    let mut heard = Heard::default();
+    heard.hear(old);
+    let reply = wire::at(&at).last_said(&at);
+    let all = talk(&heard, &earlier(&at), task, &reply, None, &notes(&at), &said(&at));
+    if let Ok(all) = serde_json::to_vec(&all) { let _ = std::fs::write(new.join(BEFORE), all); }
 }
 
 /// Of a tool call that asked for a yes: its turn, its id, and what was said (None: asked, nothing said).
@@ -597,9 +648,9 @@ mod tests {
         h.take(step("Ran", "make shop", Status::Running));
         h.take(Event::Ended { failed: None });
         assert_eq!(told(&h, None, &[(0, "c".into(), None)]), ["Not run: make shop / interrupted"]);
-        // the next turn's steps stand alone
+        // the next turn's steps stand under the turn before's, which keeps what became of it
         h.take(Event::Step { id: "d".into(), title: "Read x".into(), detail: String::new(), status: Status::Done });
-        assert_eq!(told(&h, None, &[]), ["Read x / ok"]);
+        assert_eq!(told(&h, None, &[(0, "c".into(), None)]), ["Not run: make shop / interrupted", "Read x / ok"]);
         // a no is of its call: the same command run after it, in the same turn or a later one, ran
         let again = |id: &str, status| Event::Step { id: id.into(), title: "Run".into(), detail: r#"{"command":"echo stand-1"}"#.into(), status };
         let mut h = Heard::default();
@@ -608,7 +659,7 @@ mod tests {
         assert_eq!(told(&h, None, &said(false)), ["You refused echo stand-1 / rejected", "Ran echo stand-1 / ok"]);
         h.take(Event::Ended { failed: None });
         h.take(again("c", Status::Running));
-        assert_eq!(told(&h, None, &said(false)), ["Running echo stand-1 / running"]);
+        assert_eq!(told(&h, None, &said(false)), ["You refused echo stand-1 / rejected", "Ran echo stand-1 / ok", "Running echo stand-1 / running"]);
     }
 
     #[test]
@@ -631,18 +682,36 @@ mod tests {
         assert_eq!(unsaid("cwd: /x", Some("/shop"), None), "cwd: /x");
     }
 
+    /// Taken up again it has a new stream: the talk before comes along, the task once.
     #[test]
-    fn a_later_turn_stands_under_its_own_prompt() {
+    fn a_thread_that_goes_on_keeps_the_talk_it_had() {
+        let ((old, was), (_, now)) = (fresh().unwrap(), fresh().unwrap());
+        for dir in [&was, &now] { std::fs::write(dir.join("wire"), "acp").unwrap(); }
+        note_said(&was, "and two?");
+        carry(&old, &now, "one?".into());
+        note_said(&now, "and three?");
+        let told = talk(&Heard::default(), &earlier(&now), "one?".into(), "", None, &[], &said(&now));
+        assert_eq!(told.iter().map(|t| (t.n, t.text.as_str())).collect::<Vec<_>>(), [(0, "one?"), (1, "and two?"), (2, "and three?")]);
+        for dir in [was, now] { std::fs::remove_dir_all(dir).unwrap(); }
+    }
+
+    /// mallee sent them, so every one of the person's messages is there, with what each got, transcript or none.
+    #[test]
+    fn every_turn_stands_under_its_own_prompt() {
         let step = |id: &str| Event::Step { id: id.into(), title: "read".into(), detail: String::new(), status: Status::Done };
         let mut h = Heard::default();
         h.take(step("a"));
+        h.take(Event::Words("One.".into()));
         h.take(Event::Ended { failed: None });
-        let asked = [(1, "Plan how to add a readme".to_string())];
-        let told = |h: &Heard| h.turns("Run: echo hello".into(), "", None, &[], &asked).into_iter().map(|t| t.text).collect::<Vec<_>>();
+        let asked = [(1, "And two?".to_string()), (2, "And three?".to_string())];
+        let told = |h: &Heard, said: &[(usize, String)]| h.turns("One?".into(), "", None, &[], said).into_iter().map(|t| t.text).collect::<Vec<_>>();
         // said, and nothing of it yet: the steps before are not under it
-        assert_eq!(told(&h), ["Plan how to add a readme"]);
-        h.take(step("b"));
-        assert_eq!(told(&h), ["Plan how to add a readme", "read"]);
+        assert_eq!(told(&h, &asked[..1]), ["One?", "read", "One.", "And two?"]);
+        // a turn of words alone, then one at work
+        h.take(Event::Words("Two.".into()));
+        h.take(Event::Ended { failed: None });
+        h.take(step("c"));
+        assert_eq!(told(&h, &asked), ["One?", "read", "One.", "And two?", "Two.", "And three?", "read"]);
     }
 
     #[test]

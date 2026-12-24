@@ -784,6 +784,7 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
             rules: wired_rules(&agent, &crate::memory::facts_here()), env, ..Default::default() };
         let name = Some(of("name")).filter(|n| !n.is_empty() && mux::try_all_panes().is_ok_and(|p| names::available(&p, n).is_ok())).unwrap_or_default();
         let pane = mux::open_wired(&cwd, &of("parent"), &name, start, who)?;
+        crate::wired::carry(old, &crate::wired::dir(&pane), of("task"));
         for k in MOVES { if !of(k).is_empty() { mux::tag(&pane, k, &of(k)); } }
         mux::tag(&pane, "conv", &id);
         Ok(pane)
