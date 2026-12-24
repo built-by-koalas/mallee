@@ -38,6 +38,18 @@ export function glance(rows: readonly Row[]): { waiting: Row[]; more: number; wo
   return { waiting: waiting.slice(0, 3), more: Math.max(0, waiting.length - 3), working, unread: unread.slice(0, 5) };
 }
 
+/** The question that has waited longest of those that can be answered from this page: the start page has its card. */
+export function longest(rows: readonly Row[], host: string | undefined): Row | undefined {
+  const since = (r: Row) => r.since ?? r.active;
+  return rows.filter((r) => r.state === "asks" && opensHere(r, host)).sort((a, b) => since(a) - since(b) || a.thread.localeCompare(b.thread))[0];
+}
+
+/** What waits as the start page shows it, with the one that can be answered never cut off behind ones that can't. */
+export function answerable(shown: readonly Row[], rows: readonly Row[], host: string | undefined): Row[] {
+  const first = longest(rows, host);
+  return !first || shown.some((r) => r.thread === first.thread) ? [...shown] : [first, ...shown.slice(0, -1)];
+}
+
 /** Its question can be answered in the inbox. A helper's is its lead's, and one on another computer has its own page there. */
 export const opensHere = (row: Row, host: string | undefined): boolean => row.state === "asks" && row.parent === undefined && row.machine === host;
 

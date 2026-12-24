@@ -1,10 +1,20 @@
 import type { ComponentChildren } from "preact";
 import { Added } from "./Added.tsx";
 import { memo } from "preact/compat";
-import { createContext } from "preact";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { createContext, Fragment } from "preact";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { gathered } from "./talk/work.ts";
+import { feet } from "./talk/foot.ts";
+import { ToolCard } from "./talk/Tool.tsx";
+import { long } from "./talk/long.ts";
+import { folded } from "./talk/parts.ts";
+import { Ticks } from "./talk/Ticks.tsx";
+import { firstWords } from "./talk/ticks.ts";
+import { Tip } from "./ui/Tip.tsx";
+import { patchRows } from "./pieces/patch.ts";
+import { opensThoughts, opensTools, useRules } from "./talk/Mode.tsx";
 import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
@@ -12,13 +22,14 @@ import type { Desk, Sent } from "./desk.ts";
 import { goesFrom, mayWrite, meantFor } from "./desk.ts";
 import { Answered } from "./cards/Answered.tsx";
 import { Plan } from "./cards/Plan.tsx";
+import { above } from "./cards/plan.ts";
 import { QuestionCard } from "./cards/Question.tsx";
 import { RestPlan } from "./cards/Rest.tsx";
 import type { Link } from "./link.ts";
 import { Go } from "./Go.tsx";
 import { clock } from "./stop/words.ts";
 import type { AgentName, Row, Turn } from "./wire.ts";
-import { blocks, command, fileOf, label, marker, sameBlock, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
+import { blocks, command, fileOf, marker, sameBlock, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
@@ -28,10 +39,20 @@ const MOST = 4 * PAGE;
 
 export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk; /** its agent ended before it was done */ failed: boolean }) {
   const { entries, state } = open;
-  const told = useMemo(() => blocks(entries ?? []), [entries]);
+  const rules = useRules();
+  const told = useMemo(() => gathered(blocks(entries ?? []), rules), [entries, rules?.tools, rules?.thoughts]);
   const { sent, goes } = desk.box(open.thread);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
+  /** The plan that the question's card shows whole. */
+  const [asked, setAsked] = useState<string>();
+  // Canvas: a part is folded at its heading's sign.
+  const [shut, setShut] = useState<ReadonlySet<string>>(new Set<string>());
+  const fold = useCallback((id: string) => setShut((was) => {
+    const now = new Set(was);
+    if (!now.delete(id)) now.add(id);
+    return now;
+  }), []);
   const going = sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
   if (!entries) {
     // Its state without a conversation: nothing was said in it yet. A moment is left for the conversation to come.
@@ -40,16 +61,33 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   }
   const last = all.at(-1);
   const whole = replies(all, state?.busy === true);
+  const twice = above(all, asked);
+  const foot = useMemo(() => feet(entries ?? [], state?.busy === true), [entries, state?.busy]);
+  const footOf = (b: Block) => foot.get(b.turns.find((t) => foot.has(t.n))?.n ?? -1);
+  // (a reply's foot stands in one line with its Copy; only a turn that ends in no reply has a line of its own)
+  // (Canvas says it at the end of the part's heading, where it takes no room)
+  const heads = useMemo(() => {
+    const out = new Map<string, string>();
+    let head: string | undefined;
+    for (const b of all) {
+      if (b.kind === "person") head = b.id;
+      const said = footOf(b);
+      if (head !== undefined && said !== undefined) out.set(head, said);
+    }
+    return out;
+  }, [all, foot]);
+  const lone = (b: Block) => { const said = rules ? undefined : footOf(b); return said !== undefined && !(b.kind === "prose" && whole.has(b.id)) && <p class="turn-foot">{said}</p>; };
   const folder = state?.cwd ?? "";
+  const hidden = rules ? folded(all, shut) : undefined;
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
     <Helpers.Provider value={state?.helpers ?? []}>
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} reply={whole.get(b.id)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => hidden?.has(b.id) ? null : <Fragment key={b.id}><BlockView block={b} inQuestion={b.id === twice} {...(b.kind === "person" && { shut: shut.has(b.id), onFold: fold })} reply={whole.get(b.id)} stats={rules ? heads.get(b.id) : footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {writing !== undefined && <Writing text={writing} />}
-      {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
+      {state && !open.asked && !open.refused && <QuestionCard onPlan={setAsked} thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
       {state?.plan && state.target && !open.asked && !open.refused && !state.asks && !state.busy && !state.starting && !state.stopping && state.pending === undefined && sent.length === 0
         && <RestPlan thread={open.thread} state={state} target={state.target} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
@@ -168,6 +206,30 @@ function Log({ view, all, own, asks, draw, children }: {
   // A conversation told anew can be shorter than it was.
   const from = Math.min(first, Math.max(0, all.length - PAGE));
 
+  // Canvas's marks at the right edge.
+  const canvas = useRules() !== undefined;
+  const marks = useMemo(() => all.flatMap((b, at) => (b.kind === "person" && b.turns[0] ? [{ at, words: firstWords(b.turns[0].text) }] : [])), [all]);
+  const [reading, setReading] = useState(all.length);
+  const sought = useRef<number | undefined>(undefined);
+  /** The message at this place, once it is drawn. */
+  const drawnAt = (at: number): Element | undefined => column.current?.querySelectorAll(":scope > .person")[all.slice(from, at).filter((b) => b.kind === "person").length];
+  const seen = (): void => {
+    if (!box.current) return;
+    const line = box.current.getBoundingClientRect().top + 80;
+    const past = [...(column.current?.querySelectorAll(":scope > .person") ?? [])].filter((e) => e.getBoundingClientRect().top <= line).length;
+    const drawn = marks.filter((m) => m.at >= from);
+    setReading((drawn[Math.max(0, past - 1)] ?? marks.at(-1))?.at ?? 0);
+  };
+
+  // Work folds as a turn becomes an earlier one: whoever reads further up keeps their place, by words, which never fold.
+  const was_told = useRef(all);
+  if (was_told.current !== all && !follows.current && !place.current && box.current) {
+    const top = box.current.getBoundingClientRect().top;
+    const at = [...(column.current?.children ?? [])].find((e) => e.matches(".person, .prose") && e.getBoundingClientRect().bottom > top);
+    place.current = at && { at, top: at.getBoundingClientRect().top };
+  }
+  was_told.current = all;
+
   const to = Math.min(all.length, from + MOST);
 
   const draws = (next: number): void => {
@@ -188,6 +250,15 @@ function Log({ view, all, own, asks, draw, children }: {
     box.current?.scrollTo({ top: box.current.scrollHeight });
   };
 
+  const go = (at: number): void => {
+    sought.current = at;
+    follows.current = false;
+    whole.current = false;
+    up.current = true;
+    setAway(true);
+    setReading(at);
+    if (at < from || at >= to) setFirst(Math.max(0, at - PAGE / 2));
+  };
   const goOn = (): void => {
     if (!box.current || !column.current) return;
     // Somebody scrolled up, and the word of it is still to come: what is drawn in between must not take them back.
@@ -234,6 +305,15 @@ function Log({ view, all, own, asks, draw, children }: {
   });
   useLayoutEffect(() => {
     if (!box.current) return;
+    const goes = sought.current;
+    const there = goes !== undefined && goes >= from && goes < to ? drawnAt(goes) : undefined;
+    if (there) {
+      sought.current = undefined;
+      place.current = undefined;
+      box.current.scrollTop += there.getBoundingClientRect().top - box.current.getBoundingClientRect().top - 16;
+      stands(box.current);
+      return seen();
+    }
     if (place.current) {
       box.current.scrollTop += place.current.at.getBoundingClientRect().top - place.current.top;
       stands(box.current);
@@ -299,6 +379,7 @@ function Log({ view, all, own, asks, draw, children }: {
           was.current = scrollTop;
           stands(e.currentTarget);
           setAway(!follows.current);
+          if (canvas) seen();
           left = { view, first: from, top: scrollTop, follows: follows.current };
           if (down && to < all.length && gap() < clientHeight) draws(from + PAGE);
           else if (!down && scrollTop < clientHeight) earlier();
@@ -310,7 +391,10 @@ function Log({ view, all, own, asks, draw, children }: {
           <div class="rest" hidden={to < all.length}>{children}</div>
         </div>
       </div>
-      {away && <button class="end" onClick={toEnd}>{asks === undefined ? "↓ To the latest" : `◆ ${asks} asks you something`}</button>}
+      {canvas && <Ticks marks={marks} reading={away ? reading : all.length} onGo={go} />}
+      {away && (canvas && asks === undefined
+        ? <Tip words="To the latest" side="left"><button type="button" class="end sign down" onClick={toEnd}><Icon of="send" /></button></Tip>
+        : <button class="end" onClick={toEnd}>{asks === undefined ? "↓ To the latest" : `◆ ${asks} asks you something`}</button>)}
       {/* Its card says so itself, but not while the end isn't drawn. */}
       <p class="hidden" role="status">{asks !== undefined && to < all.length ? `${asks} asks you something, at the end of the conversation.` : ""}</p>
     </div>
@@ -332,24 +416,31 @@ interface BlockProps {
   agent: AgentName;
   /** the whole reply that ends here */
   reply: string | undefined;
+  /** time · model · tokens · steps, in one line with its Copy */
+  stats?: string | undefined;
+  /** of a message of yours: its part is folded, and how to fold it */
+  shut?: boolean;
+  onFold?: (id: string) => void;
+  /** its plan stands whole in the question below */
+  inQuestion?: boolean;
 }
 
 const BlockView = memo(
-  function BlockView({ block, folder, live, agent, reply }: BlockProps) {
+  function BlockView({ block, folder, live, agent, reply, stats, shut, onFold, inQuestion }: BlockProps) {
     const t = block.turns[0];
     if (!t) return null;
-    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} />}<Plan turn={t} agent={agent} /></>;
+    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} stats={stats} />}{!inQuestion && <Plan turn={t} agent={agent} />}</>;
     switch (block.kind) {
       case "person":
-        return <Person text={t.text} files={t.added} />;
+        return <Person text={t.text} files={t.added} stats={stats} {...(onFold && { shut, fold: () => onFold(block.id) })} />;
       case "prose":
-        return <Markdown text={t.text} reply={reply} />;
+        return <Markdown text={t.text} reply={reply} stats={stats} />;
       case "edit":
         return <><Steps block={block} folder={folder} /><Diff turn={t} file={fileOf(t, folder)} /></>;
       case "command":
         return <Terminal turn={t} command={command(t) ?? t.text} running={t.status === "running" || (live && t.status === "")} />;
       case "thought":
-        return <Fold says={summary(block.turns, folder)}><Markdown text={t.text} /></Fold>;
+        return <Fold kind="thought" open={opensThoughts()} says={summary(block.turns, folder)}><Markdown text={t.text} /></Fold>;
       case "news":
         return <News text={t.text} />;
       case "helpers":
@@ -359,11 +450,32 @@ const BlockView = memo(
       case "tools":
         return <Steps block={block} folder={folder} />;
       case "marker":
-        return <p class="marker">{marker(t)}</p>;
+        // (where another agent goes on, its sign stands in Canvas's margin)
+        return <p class="marker">{t.kind === "switch" && <span class="margin-sign" aria-hidden="true"><Logo agent={t.to as AgentName} /></span>}{marker(t)}</p>;
+      case "work":
+        return <Work block={block} folder={folder} live={live} agent={agent} />;
     }
   },
-  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply,
+  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply && a.stats === b.stats && a.shut === b.shut && a.inQuestion === b.inQuestion,
 );
+
+/** The work between two of the agent's words: one line, and what it was when opened. */
+function Work({ block, folder, live, agent }: Omit<BlockProps, "reply">) {
+  return (
+    <Fold mark={block.flat ? "✗ " : ""} says={summary(block.turns, folder)}>
+      {block.of?.map((b, i) => {
+        const t = b.turns[0];
+        // (Canvas: the line opens to the cards themselves)
+        if (block.flat && t) {
+          if (b.kind === "thought") return <div key={b.id} class="thought"><Markdown text={t.text} /></div>;
+          if (b.kind === "tools") return <Fragment key={b.id}>{b.turns.map((t) => <ToolCard key={t.n} turn={t} />)}</Fragment>;
+          if (b.kind === "edit") return patchRows(t).length > 0 ? <Diff key={b.id} turn={t} file={fileOf(t, folder)} /> : <ToolCard key={b.id} turn={t} />;
+        }
+        return <BlockView key={b.id} block={b} folder={folder} live={live && i === block.of!.length - 1} agent={agent} reply={undefined} />;
+      })}
+    </Fold>
+  );
+}
 
 /** Words of this window that no turn has yet, and what became of them. */
 function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; desk: Desk }) {
@@ -392,43 +504,44 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
   );
 }
 
-function Person({ text, files, note, bad = false }: { text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
+function Person({ text, files, note, bad = false, stats, shut = false, fold }: { /** Canvas: what its part took */ stats?: string | undefined; shut?: boolean | undefined; fold?: () => void; text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
+  // (Canvas shows the beginning of a long one only)
+  const folds = long(text);
+  const [whole, setWhole] = useState(false);
+  const canvas = useRules() !== undefined;
   return (
-    <div class="person">
-      <span class="avatar" aria-hidden="true"><Icon of="person" /></span>
+    <div class={folds && !whole ? "person folded" : "person"}>
+      {canvas && fold
+        ? <button type="button" class="avatar" aria-expanded={!shut} aria-label={shut ? "Open this part" : "Fold this part"} onClick={fold}><Icon of="person" /><Icon of="right" /></button>
+        : <span class="avatar" aria-hidden="true"><Icon of="person" /></span>}
       <span class="hidden">You:</span>
       <Added files={files} label="Sent with it" />
       {text !== "" && <Markdown text={text} />}
+      {stats !== undefined && <span class="turn-foot">{stats}</span>}
+      {folds && <button type="button" class="more unfold" aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? "less" : "more"}</button>}
       {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}
     </div>
   );
 }
 
-function Fold({ says, children }: { says: ReturnType<typeof summary>; children: ComponentChildren }) {
-  const [open, setOpen] = useState(false);
+function Fold({ says, children, kind, open: first = false, mark = "" }: { /** before the count of failed ones */ mark?: string; says: ReturnType<typeof summary>; children: ComponentChildren; kind?: "thought"; open?: boolean }) {
+  const [open, setOpen] = useState(first);
   return (
-    <div class="steps">
+    <div class="steps" data-kind={kind}>
       <button aria-expanded={open} onClick={() => setOpen(!open)}>
         <span class="says" title={says.parts.map((p) => p.text).join("")}>{says.parts.map((p, i) => (p.name ? <b key={i}>{p.text}</b> : p.text))}</span>
-        {says.failed > 0 && <span class="failed">· {says.failed} failed</span>}
-        <span class="arrow" aria-hidden="true">{open ? "⌄" : "›"}</span>
+        {says.failed > 0 && <span class="failed">· {mark}{says.failed} failed</span>}
+        <span class="arrow fold-sign" aria-hidden="true"><Icon of="right" /></span>
       </button>
       {open && <div class="inside">{children}</div>}
     </div>
   );
 }
 
-const FAILED = new Set(["error", "rejected", "interrupted"]);
-
 function Steps({ block, folder }: { block: Block; folder: string }) {
   return (
-    <Fold says={summary(block.turns, folder)}>
-      {block.turns.map((t) => (
-        <div key={t.n}>
-          <p class={FAILED.has(t.status) ? "failed" : undefined}>{FAILED.has(t.status) ? `${label(t)} · ${t.status}` : label(t)}</p>
-          {t.output && <pre tabIndex={0}>{t.output}</pre>}
-        </div>
-      ))}
+    <Fold open={opensTools()} says={summary(block.turns, folder)}>
+      {block.turns.map((t) => <ToolCard key={t.n} turn={t} />)}
     </Fold>
   );
 }

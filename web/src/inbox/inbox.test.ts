@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Row } from "../wire.ts";
-import { glance, groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere } from "./inbox.ts";
+import { glance, groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere, answerable } from "./inbox.ts";
 
 const NOW = 1_766_400_000_000;
 const ago = (minutes: number): number => NOW / 1000 - minutes * 60;
@@ -98,4 +98,12 @@ test("the start page shows three that wait and says how many more, everyone at w
 test("what ended early stands with what waits", () => {
   const its = glance([{ thread: "labels", state: "failed", since: 1, active: 1 } as Row]);
   assert.deepEqual(its.waiting.map((r) => r.thread), ["labels"]);
+});
+
+test("the question that can be answered is shown, however many others wait that can't", () => {
+  const row = (thread: string, more: Partial<Row>) => ({ thread, state: "asks", since: 1, active: 1, ...more }) as Row;
+  const far = [1, 2, 3].map((i) => row(`far${i}`, { machine: "fedora" }));
+  const here = row("here", { since: 9, machine: "macbook" });
+  assert.deepEqual(answerable(far, [...far, here], "macbook").map((r) => r.thread), ["here", "far1", "far2"]);
+  assert.deepEqual(answerable([here], [here], "macbook").map((r) => r.thread), ["here"]);
 });

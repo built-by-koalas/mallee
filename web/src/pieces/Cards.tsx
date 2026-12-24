@@ -1,9 +1,15 @@
 import { createContext } from "preact";
 import type { JSX } from "preact";
-import { useCallback, useEffect, useState, useContext } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useContext } from "preact/hooks";
 import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
 import { patchRows, totals, splitLines } from "./patch.ts";
+import { stateOf } from "../talk/state.ts";
+import { State } from "../talk/Tool.tsx";
+import { results } from "../talk/results.ts";
+import { folded } from "../talk/trace.ts";
+import { ansiLines, plain, type Run } from "./ansi.ts";
+import { Copy } from "../Unsaid.tsx";
 import "./cards.css";
 
 const DIFF_PREVIEW = 24;
@@ -76,14 +82,44 @@ export function useScrollable(): { ref: (node: HTMLDivElement | null) => void; s
   return { ref, scrollable };
 }
 
-export function CodeLine(props: { text: string; lang: string }): JSX.Element {
+/** Keeps a box that scrolls at its end as `now` grows, until somebody scrolls up; and again once they are back at the end. */
+function useFollowsEnd(now: string): { ref: { current: HTMLDivElement | null }; onScroll(): void } {
+  const ref = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (box && atEnd.current) box.scrollTop = box.scrollHeight;
+  }, [now]);
+  return {
+    ref,
+    onScroll: () => {
+      const box = ref.current;
+      if (box) atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 4;
+    },
+  };
+}
+
+/** `marks`: places in the line, from and to, to be marked stronger. */
+export function CodeLine(props: { text: string; lang: string; marks?: readonly (readonly [number, number])[] | undefined }): JSX.Element {
+  const marks = props.marks ?? [];
+  let at = 0;
   return (
     <>
-      {tokens(props.text, props.lang).map((part, i) => (
-        <span key={i} class={tokenClass(part.token)}>
-          {part.text}
-        </span>
-      ))}
+      {tokens(props.text, props.lang).flatMap((part, i) => {
+        const from = at;
+        at += part.text.length;
+        const cuts = [from, ...marks.flat().filter((c) => c > from && c < at), at];
+        return cuts.slice(1).map((to, k) => {
+          const start = cuts[k]!;
+          const marked = marks.some(([a, b]) => start >= a && to <= b);
+          const kind = tokenClass(part.token);
+          return (
+            <span key={`${i}.${k}`} class={marked ? `mc-word${kind ? ` ${kind}` : ""}` : kind}>
+              {part.text.slice(start - from, to - from)}
+            </span>
+          );
+        });
+      })}
     </>
   );
 }
@@ -93,6 +129,10 @@ export function DiffLine(props: {
   sign: "" | " " | "-" | "+";
   text: string;
   lang: string;
+  marks?: readonly (readonly [number, number])[] | undefined;
+  /** a name to find the line by, and a class of the caller's for it */
+  at?: string | undefined;
+  mark?: string | undefined;
 }): JSX.Element {
   const addedRow = props.sign === "+";
   const removedRow = props.sign === "-";
@@ -100,7 +140,7 @@ export function DiffLine(props: {
   const rowClass = addedRow ? "mc-row mc-add" : removedRow ? "mc-row mc-del" : "mc-row";
   const signClass = addedRow ? "mc-sign mc-addt" : removedRow ? "mc-sign mc-delt" : "mc-sign";
   return (
-    <div class={rowClass}>
+    <div class={props.mark === undefined ? rowClass : `${rowClass} ${props.mark}`} data-at={props.at}>
       <span class="mc-num" aria-hidden="true">
         {props.n === undefined ? "" : String(props.n)}
       </span>
@@ -110,7 +150,7 @@ export function DiffLine(props: {
       {addedRow && <span class="mc-sr">Added: </span>}
       {removedRow && <span class="mc-sr">Removed: </span>}
       <span class="mc-code">
-        {marker ? <span class="mc-cmt">{props.text}</span> : <CodeLine text={props.text} lang={props.lang} />}
+        {marker ? <span class="mc-cmt">{props.text}</span> : <CodeLine text={props.text} lang={props.lang} marks={props.marks} />}
       </span>
     </div>
   );
@@ -137,6 +177,7 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
 
   const { added, removed } = totals(props.turn);
   const hasPatch = Boolean(props.turn.patch);
+  const failed = stateOf(props.turn.status, false);
   const shown = open ? rows : rows.slice(0, DIFF_PREVIEW);
   let lang = extOf(props.file);
 
@@ -147,6 +188,7 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
         {leads ? <button type="button" class="mc-title mc-leads" title={`Show ${props.file} in the changes`} onClick={() => leads(props.file)}>{props.file}</button>
           : <span class="mc-title" title={props.file}>{props.file}</span>}
         {!hasPatch && <span class="mc-muted">additions only</span>}
+        {failed && <span class="mc-fail">{failed}</span>}
         <span class="mc-counts">
           <span class="mc-addt">+{added}</span>{" "}
           <span class="mc-delt">{"\u2212"}{removed}</span>
@@ -192,18 +234,8 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
   );
 }
 
-function statusOf(turn: Turn, running: boolean): { text: string; failed: boolean } | undefined {
-  switch (turn.status) {
-    case "error":
-      return { text: "failed", failed: true };
-    case "interrupted":
-      return { text: "stopped", failed: true };
-    case "rejected":
-      return { text: "not run", failed: true };
-    default:
-      return running ? { text: "running", failed: false } : undefined;
-  }
-}
+/** A line of output in its colours, or a folded run of lines from other people's code. */
+type Row = Run[] | { theirs: Run[][] };
 
 export function Terminal(props: { turn: Turn; command: string; running: boolean }): JSX.Element {
   const [showCommand, setShowCommand] = useState(false);
@@ -211,25 +243,43 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
   const cmdLines = splitLines(props.command.trimStart());
   const firstLine = cmdLines[0] ?? "";
   const title = firstLine !== "" ? firstLine : props.turn.name || "Terminal";
-  const status = statusOf(props.turn, props.running);
+  const status = stateOf(props.turn.status, props.running);
   const rawOutput = props.turn.kind === "command" ? props.turn.note : props.turn.output;
   const allOutput = splitLines(rawOutput);
-  const shownOutput = allOutput.slice(-TERM_PREVIEW);
+  // (from the first line on, so that a colour left open above still holds)
+  const painted = ansiLines(allOutput);
+  // (what is read by pattern is read without the colours)
+  const bare = painted.map((runs) => runs.map((r) => r.text).join(""));
+  // (a run of foreign frames is one row, so more of what matters is among the last)
+  let at = 0;
+  const shownOutput = folded(bare).flatMap((p): Row[] => { const some = painted.slice(at, (at += p.lines.length)); return p.folded ? [{ theirs: some }] : some; }).slice(-TERM_PREVIEW);
+  const shownRuns = shownOutput.flatMap((row) => ("theirs" in row ? row.theirs : [row]));
+  const follows = useFollowsEnd(rawOutput);
+  const shownLines = shownRuns.length;
   const totalLines = Math.max(props.turn.lines, allOutput.length);
-  const displayedCmd = showCommand ? cmdLines : cmdLines.slice(0, 1);
+  // (a command of one line is said by the head already)
+  const displayedCmd = cmdLines.length < 2 ? [] : showCommand ? cmdLines : cmdLines.slice(0, 1);
+  const bodied = cmdLines.length > 1 || shownRuns.length > 0 || firstLine === "";
+  const tests = props.running ? undefined : results(props.command, bare.join("\n"), totalLines <= allOutput.length);
 
   return (
     <div class="mc-card" role="group" aria-label={`Command ${title}`}>
       <header class="mc-head">
         <TermIcon />
-        <span class="mc-title" title={title}>{title}</span>
-        {status !== undefined && (
-          <span class={status.failed ? "mc-fail" : "mc-muted"}>{status.text}</span>
-        )}
+        <span class="mc-title mc-cmd" title={title}><CodeLine text={title} lang="sh" /></span>
+        {status !== undefined && <State of={status} />}
+        {shownRuns.length > 0 && <Copy text={plain(shownRuns)} says="Copy" look="mc-copy" named="Copy the output" sign />}
       </header>
-      <div
+      {tests && (
+        <div class="tool-tests">
+          <p><b class={tests.failed > 0 ? "mc-fail" : "mc-addt"}>{tests.failed > 0 ? `${tests.failed} failed` : `${tests.passed} passed`}</b>{tests.failed > 0 && <span class="mc-muted">, {tests.passed} passed</span>}</p>
+          {tests.names.length > 0 && <ul>{tests.names.slice(0, 10).map((n) => <li key={n}>{n}</li>)}</ul>}
+        </div>
+      )}
+      {bodied && <div
         class="mc-body mc-term-body"
-        ref={scrollRef}
+        ref={(node) => { follows.ref.current = node; scrollRef(node); }}
+        onScroll={follows.onScroll}
         tabIndex={scrollable ? 0 : undefined}
         role={scrollable ? "group" : undefined}
         aria-label={scrollable ? `Output of ${title}` : undefined}
@@ -247,7 +297,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
               ))}
             </div>
           ) : (
-            shownOutput.length === 0 && (
+            shownOutput.length === 0 && firstLine === "" && (
               <div class="mc-term-line mc-muted">Command text unavailable</div>
             )
           )}
@@ -261,21 +311,31 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
               {showCommand ? "Show less" : "Show the whole command"}
             </button>
           )}
-          {shownOutput.map((line, i) => {
-            const passed = line.endsWith("... ok") || line.startsWith("PASS ");
+          {shownOutput.map((row, i) => {
+            if ("theirs" in row) {
+              return (
+                <details key={i} class="mc-term-line mc-muted">
+                  <summary>{`\u2026 ${row.theirs.length} lines in other code`}</summary>
+                  {row.theirs.map((runs, j) => <div key={j}>{runs.map((r) => r.text).join("")}</div>)}
+                </details>
+              );
+            }
+            const line = row.map((r) => r.text).join("");
+            // (where the command wrote no colour of its own)
+            const passed = !row.some((r) => r.cls) && (line.endsWith("... ok") || line.startsWith("PASS "));
             return (
               <div key={i} class={passed ? "mc-term-line mc-addt" : "mc-term-line"}>
-                {line}
+                {row.map((r, n) => (r.cls ? <span key={n} class={r.cls}>{r.text}</span> : r.text))}
               </div>
             );
           })}
-          {shownOutput.length < totalLines && (
+          {shownLines < totalLines && (
             <div class="mc-term-line mc-muted">
-              {`\u2026 ${shownOutput.length} of ${totalLines}`}
+              {`\u2026 ${shownLines} of ${totalLines}`}
             </div>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

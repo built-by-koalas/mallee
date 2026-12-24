@@ -5,7 +5,7 @@ import { CodeLine } from "./pieces/Cards.tsx";
 import { Copy } from "./Unsaid.tsx";
 
 /** An agent's words, each piece an element and each text a text. */
-export const Markdown = memo(function Markdown({ text, reply }: { text: string; /** the whole reply that ends with these words */ reply?: string | undefined }) {
+export const Markdown = memo(function Markdown({ text, reply, stats }: { text: string; /** the whole reply that ends with these words */ reply?: string | undefined; /** what the turn took, beside its Copy */ stats?: string | undefined }) {
   return (
     <div class="prose">
       {pieces(text).map((p, i) => {
@@ -29,7 +29,7 @@ export const Markdown = memo(function Markdown({ text, reply }: { text: string; 
                 <pre tabIndex={0}>
                   <code>{p.text.split("\n").map((line, k) => <Fragment key={k}><CodeLine text={line} lang={p.lang} />{"\n"}</Fragment>)}</code>
                 </pre>
-                <Copy text={p.text} says="Copy" named="Copy code" look="more" />
+                <Copy text={p.text} says="Copy" named="Copy code" look="mc-copy" sign />
               </div>
             );
           case "table":
@@ -46,7 +46,7 @@ export const Markdown = memo(function Markdown({ text, reply }: { text: string; 
         }
       })}
       {/* (inside: the thread counts what stands in its column) */}
-      {reply !== undefined && <div class="leads"><Copy text={reply} says="Copy reply" look="more" /></div>}
+      {reply !== undefined && <div class="leads turn-end">{stats !== undefined && <span class="turn-foot">{stats}</span>}<Copy text={reply} says="Copy reply" look="more" sign /></div>}
     </div>
   );
 });

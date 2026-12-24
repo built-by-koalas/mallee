@@ -1,19 +1,16 @@
 import type { VNode } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Changes } from "./changes/Changes.tsx";
 import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
-import { Back } from "./back/Back.tsx";
-import { Glance } from "./inbox/Glance.tsx";
 import { sameFile } from "./changes/changes.ts";
 import { FileLeads } from "./pieces/Cards.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
+import { opensHere } from "./inbox/inbox.ts";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
-import { Composer } from "./Composer.tsx";
-import { NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
+import { mayWrite, NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
 import { nameOf, type Came } from "./list.ts";
-import { Live, Logo } from "./Marks.tsx";
+import { Glyph, Icon, Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
 import { Empty } from "./pieces/Empty.tsx";
 import { threadOf, type Route } from "./route.ts";
@@ -21,8 +18,16 @@ import { placeOf, Sidebar } from "./Sidebar.tsx";
 import { FolderDialog } from "./start/FolderDialog.tsx";
 import { Start } from "./start/Start.tsx";
 import { resolveOs, terminalSteps } from "./start/logic.ts";
-import { Thread } from "./Thread.tsx";
 import { Top } from "./Top.tsx";
+import { Answer } from "./answer/Answer.tsx";
+import { Back } from "./back/Back.tsx";
+import { Glance } from "./inbox/Glance.tsx";
+import { Box, Talk } from "./talk/Talk.tsx";
+import { Mode } from "./talk/Mode.tsx";
+import { Work } from "./work/Work.tsx";
+import { CLOSED, stands, toggle, type Side } from "./work/work.ts";
+import { Split } from "./ui/Split.tsx";
+import { Tip } from "./ui/Tip.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
 import { offered } from "./switch/logic.ts";
 import type { Switcher } from "./switch/Panel.tsx";
@@ -54,10 +59,13 @@ export interface Does {
   start(params: Params): void;
   /** Opens the thread again. `take`: also where another window has it. */
   open(thread: ThreadId, take: boolean): void;
+  /** On the start page: opens this one thread for its question alone, not marked read; undefined lets it go. */
+  glance(thread: ThreadId | undefined): void;
 }
 
 export function App({ world, status, route, projects, listed, came, now, does }: Shown & { does: Does }) {
   const [adds, setAdds] = useState(false);
+  const [side, setSide] = useState<Side>(CLOSED);
   const narrow = useMedia("(max-width: 720px)");
   /** room for the thread and its changes side by side */
   const wide = useMedia("(min-width: 1200px)");
@@ -79,17 +87,23 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   }
   const open = world.open;
   const row = open && find(world.threads, open.thread);
-  // (in the inbox only its question is)
-  const here = route.at === "inbox" ? undefined : open;
+  // (in the inbox and on the start page only its question is: a thread looked into there is not the open one)
+  const here = route.at === "inbox" || route.at === "list" ? undefined : open;
+  /** What is said from the changes joins the message being written to that thread. */
+  const onSay = open && mayWrite(open) ? (words: string): void => {
+    const { text } = does.desk.box(open.thread);
+    does.desk.type(open.thread, text === "" ? words : `${text}\n${words}`);
+  } : undefined;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
   const home = route.at === "list" && world.threads !== undefined && world.threads.length > 0 && (
     <>
       {!narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>}
-      <div class="gl-scroll">
+      <div class={narrow ? "gl-scroll" : "gl-scroll scroll"}>
         <New key={`home ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start}
           over={<Back ask={does.ask} up={up} />}
-          under={<Glance threads={world.threads} nowMs={now} host={world.host} />} />
+          // (no card in a narrow window: there the list scrolls this, and a card counts as seen only inside what really scrolls)
+          under={<Glance threads={world.threads} nowMs={now} host={world.host} {...(!narrow && { answer: (row: Row) => <Answer thread={row.thread} world={world} does={does} up={up} now={now} /> })} />} />
       </div>
     </>
   );
@@ -101,11 +115,14 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
         <Sidebar over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
-          {route.at === "thread" || (route.at === "changes" && wide) ? <Beside talk={<Page {...{ world, now, does, up }} thread={route.thread} />} files={route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} /> : undefined} />
-            : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
+          {route.at === "thread" || (route.at === "changes" && wide) ? <Beside
+              talk={wide || route.at === "changes" || !stands(side, route.thread) ? <Page {...{ world, now, does, up }} thread={route.thread} works={{ open: stands(side, route.thread), turn: () => setSide(toggle(side, route.thread)) }} /> : undefined}
+              files={route.at === "changes" || stands(side, route.thread) ? <Work {...(onSay && { onSay })} thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])}
+                {...(route.at === "thread" && { side, onSide: setSide, agents: row ? [row, ...(open?.state?.helpers ?? [])] : [], entries: open?.entries ?? [], live: up && open?.state?.busy === true })} /> : undefined} />
+            : route.at === "changes" ? <Work {...(onSay && { onSay })} thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
-            : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
+            : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
             : route.at === "list" ? !narrow && home : null}
         </main>
@@ -145,7 +162,7 @@ function useMedia(query: string): boolean {
 }
 
 /** The thread at the left, what it changed at the right. A file's name in the thread leads to it. */
-function Beside({ talk, files }: { talk: VNode; files: VNode | undefined }) {
+function Beside({ talk, files }: { /** undefined: a narrow window, where the work stands in its place */ talk: VNode | undefined; files: VNode | undefined }) {
   const right = useRef<HTMLDivElement>(null);
   const to = (said: string): void => {
     const card = [...right.current?.querySelectorAll<HTMLElement>(".ch-card") ?? []].find((c) => sameFile(said, c.getAttribute("aria-label") ?? ""));
@@ -153,17 +170,20 @@ function Beside({ talk, files }: { talk: VNode; files: VNode | undefined }) {
     card?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
   };
   return (
-    <div class={files ? "beside" : "beside alone"}>
-      {/* (a name in the agent's own words is code) */}
-      <div class="beside-talk" onClick={(e) => { const code = files && e.target instanceof Element && e.target.closest("code"); if (code) to(code.textContent ?? ""); }}>
-        <FileLeads.Provider value={files && to}>{talk}</FileLeads.Provider>
-      </div>
-      {files && <div class="beside-files" ref={right}>{files}</div>}
-    </div>
+    <Split
+      left={talk && (
+        // (a name in the agent's own words is code)
+        <div class="beside-in" onClick={(e) => { const code = files && e.target instanceof Element && e.target.closest("code"); if (code) to(code.textContent ?? ""); }}>
+          <FileLeads.Provider value={files && to}>{talk}</FileLeads.Provider>
+        </div>
+      )}
+      right={files && <div class="beside-in" ref={right}>{files}</div>} />
   );
 }
 
-function Page({ world, now, does, thread, up }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean }) {
+function Page({ world, now, does, thread, up, works }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean; works?: { open: boolean; turn(): void } }) {
+  // (a narrow head keeps the title half of it: the changes go into "…", the work is its icon)
+  const narrow = useMedia("(max-width: 720px)");
   const open = world.open ?? unasked(world, thread);
   const row = find(world.threads, thread);
   const state = open.state;
@@ -172,17 +192,22 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
   const agent = state?.agent ?? row?.agent;
   const total = state?.files?.reduce((sum, f) => ({ added: sum.added + (f.added ?? 0), removed: sum.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
   const project = row ? (koala ? undefined : row.project) : (state?.project || undefined);
+  // (as the terminal's head: how many others wait, and a way to one of them)
+  const others = (world.threads ?? []).filter((r) => r.state === "asks" && r.thread !== thread && opensHere(r, world.host));
   return (
     <>
-      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row?.branch && <> · <span title="Branch">{row.branch}</span></>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
-        {state?.review && (total && total.added + total.removed > 0
-          ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
-          : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
-        {row && <Dots row={row} />}
+      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={<>{row && <Glyph state={row.state} />}{agent && <Logo agent={agent} />}</>} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row?.worktree && row.worktree !== row.branch && row.worktree !== row.project && <> · <span title="Worktree">{row.worktree}</span></>}{row?.branch && <> · <span title="Branch">{row.branch}</span></>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
+        {state?.review && !(narrow && row) && (total && total.added + total.removed > 0
+          ? <Tip words={`Changes, ${total.added} lines added, ${total.removed} removed`} keys="g r" side="bottom"><Go class="sign nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><Icon of="changes" /><ins>+{total.added}</ins> <del>−{total.removed}</del></Go></Tip>
+          : <Tip words="Changes" keys="g r" side="bottom"><Go class="sign nums" to={{ at: "changes", thread }} label="Changes"><Icon of="changes" /></Go></Tip>)}
+        {others[0] && <Tip words={`${others.length} waiting`} keys="g n" side="bottom"><Go class="sign link waits" to={{ at: "thread", thread: others[0].thread }} label={`${others.length} waiting`}><span class="glyph asks" aria-hidden="true">◆</span>{others.length}</Go></Tip>}
+        <Mode thread={thread} />
+        {works && <Tip words={works.open ? "Close the work" : "Show the work"} side="bottom"><button type="button" class="tic sign works" aria-expanded={works.open} onClick={works.turn}><Icon of="work" /></button></Tip>}
+        {row && <Dots row={row} changes={narrow && state?.review ? { label: total && total.added + total.removed > 0 ? `Changes +${total.added} −${total.removed}` : "Changes", go: () => does.go({ at: "changes", thread }) } : undefined} />}
       </Top>
-      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Thread key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
+      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
-      {shut(open) === undefined && <Composer key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
+      {shut(open) === undefined && <Box key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
     </>
   );
 }

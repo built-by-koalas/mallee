@@ -1,7 +1,9 @@
+import { Icon } from "./Marks.tsx";
+import { Tip } from "./ui/Tip.tsx";
 import { useState } from "preact/hooks";
 
 /** Puts it on the clipboard, and says so. */
-export function Copy({ text, says, look = "b", named }: { text: string; says: string; look?: string; /** for a screen reader, where `says` alone is one of many */ named?: string }) {
+export function Copy({ text, says, look = "b", named, sign = false }: { text: string; says: string; look?: string; /** for a screen reader, where `says` alone is one of many */ named?: string; /** shown as the copy sign, its words on hover */ sign?: boolean }) {
   const [was, setWas] = useState<"copied" | "failed">();
   const copy = async (): Promise<void> => {
     try {
@@ -14,7 +16,9 @@ export function Copy({ text, says, look = "b", named }: { text: string; says: st
   const told = was === "copied" ? "Copied" : was === "failed" ? "Couldn’t copy: select it instead" : "";
   return (
     <>
-      <button type="button" class={look} aria-label={told ? undefined : named} onClick={() => void copy()}>{told || says}</button>
+      {sign
+        ? <Tip words={told || named || says}><button type="button" class={`${look} sign`} data-told={told ? "" : undefined} onClick={() => void copy()}><Icon of={was === "copied" ? "tick" : "copy"} /></button></Tip>
+        : <button type="button" class={look} aria-label={told ? undefined : named} data-told={told ? "" : undefined} onClick={() => void copy()}>{told || says}</button>}
       <span class="hidden" role="status">{told}</span>
     </>
   );

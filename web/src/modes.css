@@ -1,24 +1,26 @@
 /* The modes, in a menu on the message box: /tmp/mac-design/web-full, "day-mode". */
 .mode-tap { display: flex; flex: none; align-items: center; cursor: pointer; }
 .mode-tap:hover .mode { background: var(--hov); }
-.box:has(> .onbox) { position: relative; border-color: var(--line2); }
-.onbox { position: absolute; z-index: 5; left: -1px; bottom: calc(100% + 8px); max-height: min(440px, calc(100dvh - 200px)); overflow: hidden auto; padding: 6px 0; border: 1px solid var(--line2); border-radius: 12px; background: var(--pop); box-shadow: 0 16px 48px rgb(0 0 0 / .34); font-size: 13.5px; }
+.box:has(> .onbox) { position: relative; border-color: var(--line); }
+.onbox { position: absolute; z-index: 5; left: -1px; bottom: calc(100% + 8px); max-height: min(440px, calc(100dvh - 200px)); overflow: hidden auto; padding: 6px 0; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); font-size: var(--ui); }
 .modes { width: min(480px, calc(100% + 2px)); }
-.modes h3 { margin: 0; padding: 8px 16px 4px; color: var(--t3); font-size: 12px; font-weight: 400; }
+.modes h3 { margin: 0; padding: 8px 16px 4px; color: var(--t3); font-size: var(--small); font-weight: 400; }
 .modes .wait { color: var(--wait); }
-.modes b { font-weight: 500; white-space: nowrap; }
+.modes b { font-weight: 400; white-space: nowrap; }
+/* (what each does is a column of its own) */
+.modes-row > b { flex: none; min-width: 88px; }
 .modes p { margin: 0; padding: 8px 16px; }
-.modes-why { color: var(--t2); }
+.modes-why { color: var(--t3); }
 .modes-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 5px 16px; text-align: left; }
-.modes-row small { min-width: 0; color: var(--t3); font-size: 13px; }
+.modes-row small { min-width: 0; color: var(--t3); font-size: var(--ui); }
 .modes-row .icon { flex: none; margin-left: auto; }
 .modes-row:not([aria-disabled="true"]):hover, .modes-row:focus { background: var(--sel); }
 .modes-row:focus-visible { outline-offset: -2px; }
 .modes-row[aria-disabled="true"], .modes-row[aria-disabled="true"] .wait { color: var(--t3); cursor: default; }
 .modes-ways { display: flex; gap: 8px; padding: 4px 16px 8px; }
 .modes-ways [aria-disabled="true"] { color: var(--t3); cursor: default; }
-.modes-foot { display: flex; gap: 16px; margin-top: 6px; padding: 8px 16px 2px; border-top: 1px solid var(--line); color: var(--t3); font-size: 12px; }
-.modes-foot kbd { margin-right: 5px; color: var(--t2); font: inherit; }
+.modes-foot { display: flex; gap: 16px; margin-top: 6px; padding: 8px 16px 2px; border-top: 1px solid var(--line); color: var(--t3); font-size: var(--small); }
+.modes-foot kbd { margin-right: 4px; color: var(--t3); font: inherit; }
 .modes-keep { margin-left: auto; }
 @media (max-width: 720px) {
   .modes { right: -1px; width: auto; }

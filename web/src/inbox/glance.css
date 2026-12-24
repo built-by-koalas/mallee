@@ -1,27 +1,23 @@
 /* The start page. Its rows are the Inbox's. */
-.gl-more { display: inline-block; padding: 8px 0; }
-.gl-calm { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 16vh; color: var(--t2); text-align: center; }
+.gl-more { display: inline-block; padding: 8px 0; font-size: var(--ui); line-height: var(--ui-l); }
+.gl-calm { padding-top: 32px; color: var(--t3); }
 .gl-scroll { flex: 1; min-height: 0; overflow: hidden auto; }
-.at-home { padding-top: 14vh; }
-.at-home .in-section { margin: 26px 0 0; }
-.at-home .in-section ~ .in-section { margin-top: 18px; }
-.at-home .in-link { min-height: 44px; padding: 6px 4px 6px 0; }
-.at-home .in-headline { font-size: 14px; line-height: 19px; }
-.at-home .gl-calm { padding-top: 26px; }
+:root .column.at-home > .in-section { margin: 32px 0 0; }
+/* (what waits is what calls; the rest is there to be seen, a line each) */
+.gl-quiet .in-headline { color: var(--t2); }
+@media (min-width: 721px) {
+  .gl-quiet .in-text { display: flex; gap: 8px; }
+  .gl-quiet a.in-link .in-headline, .gl-quiet .in-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gl-quiet .in-link .in-headline { flex: 0 1 auto; max-width: 70%; }
+  .gl-quiet .in-meta { flex: 1; min-width: 0; }
+}
 @media (max-width: 720px) {
   .gl-scroll { flex: none; overflow: visible; }
-  .at-home { padding-top: 6px; }
 }
-/* (what waits is what calls; the rest is there to be seen) */
-.gl-quiet .in-headline { color: var(--t2); font-weight: 400; }
 .gl-nav { display: flex; }
 .gl-nav > .row { flex: 1 1 0; justify-content: center; }
 .gl-nav > .row .name { flex: none; }
 .gl-nav > .row kbd { display: none; }
 /* (in the list's own frame its greyed headings are not the start page's) */
-.side .at-home h2 { padding: 0; color: var(--t1); font-size: 22px; line-height: 28px; }
-.side .at-home .in-section h2 { padding-bottom: 6px; color: var(--t3); font-size: 13px; line-height: 18px; }
-@media (max-width: 720px) {
-  .at-home .picks { display: flex; flex-wrap: nowrap; overflow-x: auto; }
-  .at-home .picks > select { flex: none; width: auto; }
-}
+.side .at-home h2 { padding: 0; color: var(--t1); font-size: var(--title); line-height: var(--read-l); }
+.side .at-home .in-section h2 { padding-bottom: 4px; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }

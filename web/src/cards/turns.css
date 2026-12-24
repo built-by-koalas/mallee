@@ -1,13 +1,16 @@
 /* A question that was asked, and a plan, as they stand in the conversation. */
-.t-card { padding: 12px 18px 14px; border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; }
-.t-head { display: flex; gap: 6px; margin-bottom: 6px; color: var(--t2); font-size: 12px; line-height: 18px; }
+.t-card { padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r2); overflow: hidden; }
+.t-head { display: flex; gap: 6px; margin-bottom: 6px; color: var(--t3); font-size: var(--small); line-height: var(--ui-l); }
 .t-ok { color: var(--tint-t); }
 .t-step { margin-left: auto; color: var(--t3); }
-.t-asked { color: var(--t2); font-size: 14px; line-height: 20px; }
+.t-asked { color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
 .t-answer { margin-top: 2px; }
 .t-own { white-space: pre-wrap; }
-.t-how { margin-left: 8px; color: var(--t3); font-size: 12px; }
-.t-choices { margin-top: 6px; color: var(--t2); font-size: 14px; line-height: 22px; }
-.t-plan { font-size: 15px; line-height: 22px; }
+.t-how { margin-left: 8px; color: var(--t3); font-size: var(--small); }
+.t-choices { margin-top: 6px; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
+.t-plan { font-size: var(--read); line-height: var(--read-l); }
 .t-folded { max-height: 320px; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
-.t-more { margin-top: 8px; color: var(--tint-t); font-size: 13px; font-weight: 500; }
+.t-more { margin-top: 8px; color: var(--tint-t); font-size: var(--ui); font-weight: 400; }
+/* Canvas: they stand in the document, on its one edge. */
+:root[data-canvas] .t-card { padding: 0; border: 0; border-radius: 0; }
+:root[data-canvas] .t-head { gap: 8px; margin-bottom: 4px; line-height: var(--small-l); }

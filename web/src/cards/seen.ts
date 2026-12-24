@@ -15,6 +15,8 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
   const [seen, setSeen] = useState(false);
   /** Why the last press did nothing. */
   const [early, setEarly] = useState(false);
+  /** All has stood still: a press that asks no more than that counts. */
+  const [still, setStill] = useState(false);
 
   /** Where all stands now. */
   const look = (): void => {
@@ -22,6 +24,7 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
     if (!b || !box || document.hidden) return;
     // What covers the conversation is a modal dialog. After it all begins again, as after a move.
     if (document.querySelector("dialog:modal")) {
+      // (not drawn pale for it: that and the wait below would undo each other without end; after it, the place counts as new)
       at.current = "";
       return;
     }
@@ -29,7 +32,10 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
     if (s) {
       const r = s.getBoundingClientRect();
       const place = [r.x, r.y, r.width, r.height].map(Math.round).join(" ");
-      if (place !== at.current) steady.moved(time);
+      if (place !== at.current) {
+        steady.moved(time);
+        setStill(false);
+      }
       at.current = place;
     }
     const [r, v] = [b.getBoundingClientRect(), box.getBoundingClientRect()];
@@ -49,7 +55,22 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
     }
     look();
   });
-  useEffect(() => steady.moved(performance.now()), [up]);
+  useEffect(() => {
+    steady.moved(performance.now());
+    setStill(false);
+  }, [up]);
+  useEffect(() => {
+    let timer = 0;
+    const wait = (): void => {
+      // (what an animation moved told nobody: it is found here, and the wait begins anew)
+      looks.current();
+      const left = steady.left(shown, performance.now());
+      setStill(left === 0);
+      if (left > 0) timer = window.setTimeout(wait, left);
+    };
+    if (there) wait();
+    return () => clearTimeout(timer);
+  });
   useEffect(() => {
     const box = body.current?.closest(".scroll");
     const looked = (): void => looks.current();
@@ -57,6 +78,7 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
     const front = (): void => {
       if (document.hidden) return;
       steady.moved(performance.now());
+      setStill(false);
       looks.current();
     };
     const sizes = new ResizeObserver(looked);
@@ -84,10 +106,11 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
   const counts = (repeat: boolean, whole = true): boolean => {
     look();
     const does = whole ? steady.counts(shown, performance.now(), repeat) : steady.still(shown, performance.now(), repeat);
-    if (!does) setEarly(true);
+    // (what waits only for stillness is pale until then, and says nothing)
+    if (!does && whole) setEarly(true);
     return does;
   };
-  return { body, send, seen, early, counts };
+  return { body, send, seen, early, still, counts };
 }
 
 export const MOVED = "Nothing was sent: this had just moved or changed. Look, then press again.";

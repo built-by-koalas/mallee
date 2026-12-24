@@ -1,5 +1,5 @@
 import { createContext, type ComponentChildren } from "preact";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { lettersOn, setLetters as keepLetters } from "../letters.ts";
 import { nameOf } from "../list.ts";
 import { Icon, Logo } from "../Marks.tsx";
@@ -25,7 +25,7 @@ interface Keeping {
   find: () => void;
   keys: () => void;
   tell: () => void;
-  menu: (row: Row, at: Element) => void;
+  menu: (row: Row, at: Element, changes?: Changes) => void;
   rename: (row: Row, name: string) => Promise<string | undefined>;
   renamed: () => void;
 }
@@ -36,7 +36,7 @@ const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
 
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
 export function Day({ ask, rows, stopped = [], host, open, switches, up, go, children }: { ask: FindAsk & StopAsk; rows: readonly Row[] | undefined; /** the stops of all agents that stand */ stopped?: readonly Halt[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
-  const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; asks?: "end" | "delete" }>();
+  const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; asks?: "end" | "delete"; changes?: Changes | undefined }>();
   const [halts, setHalts] = useState<{ step: "stop" | "lift"; place?: string }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
   const [note, setNote] = useState<{ says: string; undo?: () => void }>();
@@ -98,7 +98,8 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
       if (at) setOver({ row, at });
     }
   };
-  useEffect(() => {
+  // (with the draw, as the others: what is there to see hears its key)
+  useLayoutEffect(() => {
     const key = (e: KeyboardEvent): void => latest.current(e);
     // (before the page's own parts: the "n" after a "g" is not the review's)
     addEventListener("keydown", key, true);
@@ -115,7 +116,7 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
     find: () => setOver("find"),
     keys: () => setOver("keys"),
     tell: () => setOver("tell"),
-    menu: (row, at) => setOver({ row, at }),
+    menu: (row, at, changes) => setOver({ row, at, changes }),
     rename: async (row, name) => {
       const told = await ask("rename", { thread: row.thread, name }, crypto.randomUUID());
       return "error" in told ? told.error : undefined;
@@ -153,7 +154,7 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
           onClose={close}
         />
       )}
-      {typeof over === "object" && !over.asks && <Menu key={over.row.thread} items={[...(over.at.closest("header.top") && document.getElementById("add-photo") ? [PHOTO] : []), ...itemsOf(over.row, host)]} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
+      {typeof over === "object" && !over.asks && <Menu key={over.row.thread} items={[...(over.changes ? [{ act: "changes" as const, key: "c", label: over.changes.label }] : []), ...(over.at.closest("header.top") && document.getElementById("add-photo") ? [PHOTO] : []), ...itemsOf(over.row, host)]} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => { if (what !== "changes") return act(what, over.row, over.at); close(); over.changes?.go(); }} onClose={close} />}
       </Halting.Provider>
       {halts && (
         <StopDialog
@@ -197,12 +198,15 @@ export function TellButton() {
   return here ? <button type="button" class="tic" aria-label="Tell me" title="Tell me when an agent asks" aria-haspopup="dialog" onClick={here.tell}><Icon of="bell" /></button> : null;
 }
 
+/** The way to the changes, as the head hands it to its "…". */
+export interface Changes { label: string; go(): void }
+
 /** "…" on a thread's row, and in a narrow window at the head of its page. Nothing where nothing can be done with it. */
-export function Dots({ row }: { row: Row }) {
+export function Dots({ row, changes }: { row: Row; changes?: Changes | undefined }) {
   const here = useContext(Here);
-  if (!here || itemsOf(row, here.host).length === 0) return null;
+  if (!here || (itemsOf(row, here.host).length === 0 && !changes)) return null;
   const says = `What to do with “${nameOf(row)}”`;
-  return <button type="button" class="tic day-dots" data-menu={row.thread} aria-label={says} title="More" aria-haspopup="menu" onClick={(e) => here.menu(row, e.currentTarget)}><Icon of="dots" /></button>;
+  return <button type="button" class="tic day-dots" data-menu={row.thread} aria-label={says} title="More" aria-haspopup="menu" onClick={(e) => here.menu(row, e.currentTarget, changes)}><Icon of="dots" /></button>;
 }
 
 /** The field for a new name where this one's is being written, else what stands there always. */

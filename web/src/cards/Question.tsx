@@ -20,6 +20,8 @@ import "./question.css";
 
 export interface QuestionProps {
   thread: ThreadId;
+  /** which plan's words the card shows whole now: none once it is answered */
+  onPlan?: (shown: string | undefined) => void;
   /** `state.asks` is `question`; `target` and the rest of what an answer needs. */
   state: OpenState;
   /** Missing: nothing is asked. What became of an answer begun before is said here still. */
@@ -135,7 +137,7 @@ function Part({ name, text }: { name: string; text: string }) {
 }
 
 /** `inside`: the keyboard is in the card, or was as what had it was taken away. */
-function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean }; last: { current: Opened | undefined } }) {
+function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside, last }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean }; last: { current: Opened | undefined } }) {
   const q = drawable(question, state.agent);
   const card = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -183,7 +185,7 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
   const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined} ${says}`;
 
-  const { body, send, seen, early, counts } = useSeen(shown, up, d.sent === undefined);
+  const { body, send, seen, early, still, counts } = useSeen(shown, up, d.sent === undefined);
   useLayoutEffect(() => {
     born.current = performance.now();
     // Another question in the place of the one before, or the same after an answer that didn't go through: who was in it begins at its beginning.
@@ -195,6 +197,10 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
     return () => clearTimeout(timer);
   }, [d.sent, thread]);
 
+  useLayoutEffect(() => {
+    onPlan?.(d.sent === undefined ? plan : undefined);
+    return () => onPlan?.(undefined);
+  }, [plan, d.sent === undefined]);
   useOpens(card, last, d, q);
   // An answer folds: from the row that was picked to where "You answered" stands. Both are measured within the card.
   const row = useRef<number | undefined>(undefined);
@@ -346,7 +352,7 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
         </div>
         {none ? <><Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.held ? "held" : q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} />{inbox?.there}</> : says ? (
           <div class="q-send">
-            <button type="button" key="comments" ref={send} class="q-comments" aria-disabled={!up || d.flies !== undefined} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
+            <button type="button" key="comments" ref={send} class="q-comments" aria-disabled={!up || d.flies !== undefined || !still} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
               {d.flies ? "Sending…" : goes.length === 1 ? "Send 1 comment" : `Send ${goes.length} comments`}
             </button>
             <span id="q-hint" role={unsaid || early ? "alert" : undefined}>{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself."

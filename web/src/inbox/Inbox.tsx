@@ -9,6 +9,7 @@ import type { Link } from "../link.ts";
 import { nameOf } from "../list.ts";
 import { Glyph, Icon, Koala, Logo } from "../Marks.tsx";
 import { Empty, Rows } from "../pieces/Empty.tsx";
+import { Tip } from "../ui/Tip.tsx";
 import { Top } from "../Top.tsx";
 import { drawable } from "../question.ts";
 import type { Route } from "../route.ts";
@@ -113,9 +114,6 @@ function Section(props: {
               <Go class="in-link" to={{ at: here ? "inbox" : "thread", thread: row.thread }}>
                 <Text row={row} all={props.all} headline={inboxHeadline(row)} />
                 <When row={row} nowMs={props.nowMs} />
-                {!props.way && <span class={here ? "in-chev in-down" : "in-chev"} aria-hidden="true">
-                  <Icon of="right" />
-                </span>}
               </Go>
               {props.way?.(row)}
             </li>
@@ -203,7 +201,7 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
   return (
     <>
       <Top title="Inbox" who={waitingCount > 0 ? `${waitingCount} waiting` : undefined}>
-        {some && <button type="button" class="plain in-all" data-all-read disabled={!up} onClick={() => void readAll()}>Mark all read{lettersOn() && <kbd class="wide" aria-hidden="true">o</kbd>}</button>}
+        {some && <Tip words="Mark all read" keys={lettersOn() ? "o" : undefined} side="bottom"><button type="button" class="plain in-all" data-all-read disabled={!up} onClick={() => void readAll()}>Mark all read</button></Tip>}
       </Top>
       <div class="scroll" tabIndex={0} role="region" aria-label="Inbox">
         <div class="in-col">

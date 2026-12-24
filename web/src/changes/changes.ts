@@ -13,6 +13,8 @@ export interface FileEntry {
   rows: readonly DiffRow[];
   /** some of its lines, or all, aren't in `rows` */
   cut: boolean;
+  /** open findings on this part; missing: none */
+  open?: number;
   /** it was here as the page was opened, and has no changes any more */
   gone?: true;
 }
@@ -60,6 +62,7 @@ export function fileEntries(changes: Changes): FileEntry[] {
       why: stop.why,
       rows: stop.rows,
       cut: stop.cut,
+      ...(stop.findings?.some((f) => f.state === "open") && { open: stop.findings.filter((f) => f.state === "open").length }),
     });
   }
   return entries;
@@ -89,6 +92,100 @@ export function toldOf(parts: readonly Pick<FileEntry, "added" | "removed" | "ro
   if (parts.every((e) => e.gone)) return "no longer changed";
   // (a review can stop at lines that are as they were)
   return parts.every((e) => e.rows.length > 0 && e.rows.every((r) => r.kind === "same" || r.old !== undefined)) ? "unchanged" : "changed";
+}
+
+/** A file's parts, together and in the order they came: one card a file. */
+export function byFile(entries: readonly FileEntry[]): FileEntry[][] {
+  const files = new Map<string, FileEntry[]>();
+  for (const entry of entries) {
+    const parts = files.get(entry.path);
+    if (parts) parts.push(entry);
+    else files.set(entry.path, [entry]);
+  }
+  return [...files.values()];
+}
+
+/** A line as it was and as it is, side by side; a side that has none is left out. */
+export interface Across { left?: DiffRow; right?: DiffRow }
+
+/** Each removed line beside the added one that took its place, in order; the others as they are. */
+export function across(rows: readonly DiffRow[]): Across[] {
+  const out: Across[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const row = rows[i]!;
+    if (row.kind !== "del" && row.kind !== "add") {
+      out.push({ left: row, right: row });
+      i++;
+      continue;
+    }
+    const gone: DiffRow[] = [];
+    const come: DiffRow[] = [];
+    while (rows[i]?.kind === "del") gone.push(rows[i++]!);
+    while (rows[i]?.kind === "add") come.push(rows[i++]!);
+    for (let k = 0; k < Math.max(gone.length, come.length); k++) {
+      const left = gone[k];
+      const right = come[k];
+      out.push({ ...(left && { left }), ...(right && { right }) });
+    }
+  }
+  return out;
+}
+
+export type Range = readonly [from: number, to: number];
+
+/** What of two lines is not in both, word by word; nothing where they share no word, as all of them is new then. */
+export function changedWords(was: string, is: string): [Range[], Range[]] {
+  const words = (line: string): string[] => line.match(/\w+|\s+|[^\w\s]/g) ?? [];
+  const a = words(was);
+  const b = words(is);
+  // ponytail: a table of every word against every word; a very long line goes unmarked
+  if (a.length * b.length > 40000) return [[], []];
+  const same = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--) same[i]![j] = a[i] === b[j] ? same[i + 1]![j + 1]! + 1 : Math.max(same[i + 1]![j]!, same[i]![j + 1]!);
+  const marks: [Range[], Range[]] = [[], []];
+  const at = [0, 0];
+  const mark = (side: 0 | 1, word: string): void => {
+    const last = marks[side].at(-1);
+    const from = at[side]!;
+    at[side] = from + word.length;
+    if (last && last[1] === from) marks[side][marks[side].length - 1] = [last[0], at[side]!];
+    else marks[side].push([from, at[side]!]);
+  };
+  let i = 0;
+  let j = 0;
+  let shared = false;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      shared ||= a[i]!.trim() !== "";
+      at[0] = at[0]! + a[i++]!.length;
+      at[1] = at[1]! + b[j++]!.length;
+    } else if (j >= b.length || (i < a.length && same[i + 1]![j]! >= same[i]![j + 1]!)) mark(0, a[i++]!);
+    else mark(1, b[j++]!);
+  }
+  return shared ? marks : [[], []];
+}
+
+/** How many lines stand between two parts of a file; nothing, where one of them already says so or they can't be counted. */
+export function between(before: readonly DiffRow[], after: readonly DiffRow[]): number | undefined {
+  if (before.at(-1)?.kind === "skip" || after[0]?.kind === "skip") return undefined;
+  const last = before.findLast((r) => r.kind !== "skip" && r.new !== undefined);
+  const next = after.find((r) => r.kind !== "skip" && r.new !== undefined);
+  if (last === undefined || next === undefined || last.kind === "skip" || next.kind === "skip") return undefined;
+  const lines = next.new! - last.new! - 1;
+  return lines > 0 ? lines : undefined;
+}
+
+/** What was looked at, to know a later change by.
+ *  ponytail: only the lines the page is given; where a file is cut, a change further down is not seen. */
+export function hashOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows">[]): string {
+  let hash = 2166136261;
+  for (const part of parts) {
+    const read = `${part.added} ${part.removed}\n${part.rows.map((r) => `${r.kind} ${r.text}`).join("\n")}`;
+    for (let i = 0; i < read.length; i++) hash = Math.imul(hash ^ read.charCodeAt(i), 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 /** Groups multiple stops on the same file into one sidebar entry pointing to the first stop. */
@@ -158,3 +255,87 @@ export function diffRowSign(row: DiffRow): "" | " " | "-" | "+" {
 
 /** Whether a name in the conversation is this file: it can be the whole path or from the root of the folder. */
 export const sameFile = (said: string, file: string): boolean => said === file || said.endsWith(`/${file}`);
+
+/** The files under their folders, in the order they stand: none moves, so a folder that comes again is named again. */
+export function byFolder<T extends { dir: string }>(files: readonly T[]): [string, T[]][] {
+  const runs: [string, T[]][] = [];
+  for (const file of files) {
+    const last = runs.at(-1);
+    if (last?.[0] === file.dir) last[1].push(file);
+    else runs.push([file.dir, [file]]);
+  }
+  return runs;
+}
+
+/** From this many files on they stand as a tree. */
+export const TREE_FROM = 8;
+
+export type TreeRow<T> = { depth: number } & ({ folder: string; path: string; open: boolean } | { file: T });
+
+interface Folder<T> {
+  folders: Map<string, Folder<T>>;
+  /** its files and folders, in the order each first came */
+  order: ({ name: string } | { file: T })[];
+}
+
+/** The files as a tree, row by row: a folder that only holds a folder is named with it, and nothing under a closed one. */
+export function treeRows<T extends { dir: string }>(files: readonly T[], closed: ReadonlySet<string>): TreeRow<T>[] {
+  const fresh = (): Folder<T> => ({ folders: new Map(), order: [] });
+  const root = fresh();
+  for (const file of files) {
+    let at = root;
+    for (const name of file.dir.split("/").filter(Boolean)) {
+      let next = at.folders.get(name);
+      if (!next) {
+        at.folders.set(name, (next = fresh()));
+        at.order.push({ name });
+      }
+      at = next;
+    }
+    at.order.push({ file });
+  }
+  const rows: TreeRow<T>[] = [];
+  const walk = (at: Folder<T>, under: string, depth: number): void => {
+    for (const its of at.order) {
+      if ("file" in its) {
+        rows.push({ depth, file: its.file });
+        continue;
+      }
+      let names = its.name;
+      let inner = at.folders.get(its.name)!;
+      while (inner.order.length === 1 && "name" in inner.order[0]!) {
+        const next = inner.order[0].name;
+        names += `/${next}`;
+        inner = inner.folders.get(next)!;
+      }
+      const path = under + names;
+      const open = !closed.has(path);
+      rows.push({ depth, folder: names, path, open });
+      if (open) walk(inner, `${path}/`, depth + 1);
+    }
+  };
+  walk(root, "", 0);
+  return rows;
+}
+
+export interface Step {
+  to: "file" | "change" | "finding";
+  way: 1 | -1;
+}
+
+/** The terminal review's keys: J and K a file, n and N a finding, "]" or "[" then h (a change), f (a file) or t (a finding). */
+export function stepOf(before: string, key: string): Step | undefined {
+  if (before === "]" || before === "[") {
+    const to = key === "h" ? "change" : key === "f" ? "file" : key === "t" ? "finding" : undefined;
+    return to && { to, way: before === "]" ? 1 : -1 };
+  }
+  if (key === "J" || key === "K") return { to: "file", way: key === "J" ? 1 : -1 };
+  if (key === "n" || key === "N") return { to: "finding", way: key === "n" ? 1 : -1 };
+  return undefined;
+}
+
+/** Of places down a page, the next one past `from`, or the one before it. */
+export function nextAt(tops: readonly number[], from: number, way: 1 | -1): number | undefined {
+  const i = way === 1 ? tops.findIndex((top) => top > from + 2) : tops.findLastIndex((top) => top < from - 2);
+  return i === -1 ? undefined : i;
+}

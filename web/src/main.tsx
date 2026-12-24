@@ -6,6 +6,7 @@ import { withAdded } from "./places.ts";
 import { comes, list, nothing } from "./list.ts";
 import { Laid, LIES } from "./find/find.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
+import { laid } from "./talk/Mode.tsx";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
 import { apply, ask, close, endedEarly, find, refuse, type World } from "./world.ts";
@@ -79,7 +80,9 @@ class Page implements Does {
   private went = false;
   private looked = "";
   /** The open thread was asked for as one of the inbox, where its question alone is shown. */
-  private glance = false;
+  private glanced = false;
+  /** The thread the start page looks into for its question. */
+  private peeks: ThreadId | undefined;
   /** The inbox was just come to: the first question it can show opens there. */
   private arrives = false;
   /** Where a link was just followed from. */
@@ -145,8 +148,8 @@ class Page implements Does {
   }, () => this.world.host, ADDED);
 
   open = (thread: ThreadId, take: boolean): void => {
-    const glance = this.route.at === "inbox";
-    this.glance = glance;
+    const glance = this.route.at === "inbox" || this.peeks === thread;
+    this.glanced = glance;
     this.world = ask(this.world, thread);
     const { asks } = this.world;
     this.draw();
@@ -162,6 +165,17 @@ class Page implements Does {
       this.world = refuse(this.world, asks, { ...told, ...(take && told.code === "occupied" && { taken: true as const }) });
       this.draw();
     });
+  };
+
+  glance = (thread: ThreadId | undefined): void => {
+    if (this.route.at !== "list" || thread === this.peeks) return;
+    this.peeks = thread;
+    if (thread !== undefined) this.open(thread, false);
+    else if (this.world.open) {
+      this.world = close(this.world);
+      void this.link.ask("home", {});
+      this.draw();
+    }
   };
 
   start = (params: Start): void => {
@@ -192,6 +206,9 @@ class Page implements Does {
 
   private show(to: Route): void {
     this.goesOn = false;
+    // The same list again: its card stands as it was, so the thread it looks into stays open (nothing would ask for it anew).
+    if (to.at === "list" && href(to) === href(this.route)) return this.draw();
+    this.peeks = undefined;
     // Another project only changes the list.
     if (href(to) !== href(this.route) && (to.at !== "list" || this.route.at !== "list")) this.went = true;
     this.route = to;
@@ -204,7 +221,7 @@ class Page implements Does {
     const id = threadOf(to);
     if (id !== undefined) {
       const thread = find(this.world.threads, id)?.thread ?? id;
-      if (this.world.open?.thread !== thread || this.glance !== (to.at === "inbox")) this.open(thread, false);
+      if (this.world.open?.thread !== thread || this.glanced !== (to.at === "inbox")) this.open(thread, false);
     } else if (this.world.open) {
       this.world = close(this.world);
       void this.link.ask("home", {});
@@ -240,6 +257,7 @@ class Page implements Does {
     const was = this.world.open?.thread;
     const had = was !== undefined && find(this.world.threads, was) !== undefined;
     this.world = apply(this.world, line);
+    if (line.event === "hello") laid(line.layout);
     if (line.event === "home") this.tells.hears(this.world.threads ?? [], this.world.host);
     if (this.listed === "waits" && this.world.threads) {
       this.listed = "soon";
@@ -252,7 +270,7 @@ class Page implements Does {
     // One that was just started, or came back: it wasn't there a moment ago, and now it is.
     if (open?.refused?.code === "gone" && !had && find(this.world.threads, open.thread)) this.open(open.thread, false);
     if (open && was !== undefined && open.thread !== was) this.desk.rename(was, open.thread);
-    if (open && line.event === "opened" && !open.asked && !this.glance) {
+    if (open && line.event === "opened" && !open.asked && !this.glanced) {
       const older = find(this.world.threads, open.thread)?.was;
       if (older !== undefined) this.desk.wasCalled(older, open.thread);
       void this.desk.load(open.thread);
@@ -262,7 +280,7 @@ class Page implements Does {
       if (thread !== undefined) this.desk.failed(thread, line.error, line.key, line.typed);
     }
     // (what waits goes out where the person sees the thread)
-    if (open && !this.glance) {
+    if (open && !this.glanced) {
       const row = find(this.world.threads, open.thread);
       this.desk.look(open, endedEarly(open, row));
       if (this.goesOn && !open.asked && open.entries && !open.coming && open.state) void this.goes(open.thread);
@@ -280,7 +298,7 @@ class Page implements Does {
   /** What is on the screen of a window someone looks at was read. */
   private look(): void {
     const open = this.world.open;
-    if (document.hidden || this.glance || !open?.entries || open.asked || open.refused) return;
+    if (document.hidden || this.glanced || !open?.entries || open.asked || open.refused) return;
     const row = find(this.world.threads, open.thread);
     const mark = row && `${row.thread} ${row.active}`;
     if (row?.state !== "unread" || !mark || mark === this.looked) return;

@@ -1,31 +1,27 @@
-.me-empty {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  box-sizing: border-box;
-}
-
-.me-empty-inner {
-  max-width: 44ch;
-  text-align: center;
-}
+/* Nothing here, and why: at the left edge of its place, where the first words would be. */
+.me-empty { box-sizing: border-box; width: 100%; max-width: calc(var(--talk) + 80px); margin: 0 auto; padding: min(12vh, 128px) 40px 24px; }
+.beside-files .me-empty, .wk .me-empty { max-width: none; padding: 24px 20px; }
+@media (max-width: 720px) { .me-empty, .beside-files .me-empty, .wk .me-empty { padding: 24px 16px; } }
+.me-empty-inner { max-width: 60ch; }
+.me-empty button { margin: 12px 0 0; }
+.me-empty .ch-empty-act { margin: 0; }
 
 .me-title {
   margin: 0;
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--read);
+  line-height: var(--read-l);
   font-weight: 600;
   color: var(--t1);
 }
 
+/* (a whole thread that can't be shown says it as large as one that is gone) */
+:root .beside-talk .beside-in > .me-empty .me-title { color: var(--t1); font-size: var(--title); font-weight: 600; }
+
 .me-body {
-  margin-top: 6px;
-  font-size: 14px;
-  line-height: 21px;
-  color: var(--t2);
+  margin-top: 4px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
+  color: var(--t3);
 }
 
 @keyframes me-show {
@@ -51,7 +47,7 @@
 
 .me-row {
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--r1);
   background: var(--hov);
 }
 

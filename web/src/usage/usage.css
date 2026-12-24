@@ -1,76 +1,81 @@
-/* /usage page matching the approved usage2-browser stills. */
-.us-col { width: min(920px, 100% - 72px); margin: 0 auto; padding: 28px 0 40px; }
-.us-seg { display: inline-flex; gap: 2px; flex-wrap: wrap; }
-.us-seg button { padding: 5px 10px; border-radius: 6px; color: var(--t2); background: transparent; border: 0; font: inherit; cursor: pointer; }
-.us-seg button:hover:not(:disabled) { background: var(--hov); color: var(--t1); }
-.us-seg button[aria-pressed="true"] { background: var(--sel); color: var(--t1); font-weight: 500; }
-.us-seg button:disabled { color: var(--t3); opacity: 0.6; cursor: default; }
-.us-hdr { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 30px 0 6px; }
-[aria-labelledby="us-limits"] .us-hdr { margin-top: 0; }
-.us-hdr h2 { font-size: 17px; line-height: 24px; font-weight: 600; margin: 0; color: var(--t1); }
-.us-age { color: var(--t3); margin-left: auto; font-size: 13px; }
-.us-lnk { margin-left: auto; padding: 4px 8px; border-radius: 6px; border: 0; background: transparent; font: inherit; font-size: 13px; font-weight: 500; color: var(--tint-t); cursor: pointer; }
-.us-lnk:hover:not(:disabled) { background: var(--hov); }
-.us-lnk:disabled { color: var(--t3); opacity: 0.6; cursor: default; }
-.us-lim { display: grid; grid-template-columns: 150px 70px minmax(60px, 1fr) 74px minmax(150px, max-content); align-items: center; column-gap: 14px; min-height: 36px; border-top: 1px solid var(--line); }
-.us-lim.us-same { border-top: 0; min-height: 28px; margin-top: -6px; }
-.us-agent { display: flex; gap: 8px; align-items: center; font-weight: 500; min-width: 0; color: var(--t1); }
-.us-an { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
-.us-an small { font-weight: 400; font-size: 12px; color: var(--t2); }
-.us-w, .us-t { color: var(--t2); font-size: 14px; }
+/* The usage page: on the talk's width and edges. Logos and words begin on the left one, numbers end on the right one.
+   Nothing here is pressed but the words that say so, so nothing has the accent; a limit nearly used up has its colour. */
+.us-col { max-width: calc(var(--talk) + 80px); margin: 0 auto; padding: 32px 40px 40px; font-size: var(--ui); line-height: var(--ui-l); }
+.us-hdr { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 28px; margin: 32px 0 4px; }
+[aria-labelledby="us-limits"] .us-hdr { margin-top: -4px; }
+.us-hdr h2 { margin: 0; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); font-weight: 400; }
+.us-age { margin-left: auto; color: var(--t3); font-size: var(--small); line-height: var(--small-l); font-variant-numeric: tabular-nums; }
+/* (what is pressed reaches out over the edge, so that its words stand on it) */
+.us-seg { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.us-api + .us-seg { margin-left: -12px; }
+.us-seg button { min-height: 28px; padding: 0 12px; border: 0; border-radius: var(--r1); background: none; color: var(--t3); font: inherit; cursor: pointer; }
+.us-seg button:hover:enabled { background: var(--hov); color: var(--t1); }
+.us-seg button[aria-pressed="true"] { background: var(--sel); color: var(--t1); }
+.us-seg button:disabled { opacity: .6; cursor: default; }
+.us-lnk { min-height: 28px; margin: 0 -8px 0 auto; padding: 0 8px; border: 0; border-radius: var(--r1); background: none; color: var(--tint-t); font: inherit; cursor: pointer; }
+.us-lnk:hover:enabled { background: var(--hov); }
+.us-lnk:disabled { color: var(--t3); opacity: .6; cursor: default; }
+
+.us-lim { display: grid; grid-template-columns: 152px 56px minmax(60px, 1fr) 56px 136px; align-items: center; column-gap: 16px; min-height: 28px; }
+.us-agent { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--t1); }
+.us-an { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; }
+.us-an small { color: var(--t3); font-size: var(--small); line-height: var(--small-l); }
+.us-w, .us-t { color: var(--t3); }
+.us-t { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.us-lim b { color: var(--t1); font-weight: 400; text-align: right; font-variant-numeric: tabular-nums; }
 .us-lim.us-full b, .us-full .us-t { color: var(--wait); }
-.us-lim b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 14px; color: var(--t1); }
-.us-none { grid-column: 2 / -1; color: var(--t3); font-size: 14px; }
-.us-ask-err { grid-column: 2 / -1; color: var(--wait); font-size: 13px; }
-.us-hint { grid-column: 2 / -1; color: var(--t3); font-size: 13px; }
-.us-t { text-align: right; white-space: nowrap; }
-.us-bar { appearance: none; -webkit-appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; background: var(--sel); overflow: hidden; display: block; }
-.us-bar::-webkit-progress-bar { background: var(--sel); border-radius: 3px; }
-.us-bar::-webkit-progress-value { background: var(--tint); border-radius: 3px; }
-.us-bar::-moz-progress-bar { background: var(--tint); border-radius: 3px; }
+.us-none, .us-ask-err, .us-hint { grid-column: 2 / -1; color: var(--t3); }
+.us-ask-err { color: var(--wait); }
+.us-bar { appearance: none; -webkit-appearance: none; display: block; width: 100%; height: 4px; border: 0; border-radius: 2px; background: var(--sel); overflow: hidden; }
+.us-bar::-webkit-progress-bar { background: var(--sel); }
+.us-bar::-webkit-progress-value { border-radius: 2px; background: var(--t3); }
+.us-bar::-moz-progress-bar { border-radius: 2px; background: var(--t3); }
 .us-full .us-bar::-webkit-progress-value { background: var(--wait); }
 .us-full .us-bar::-moz-progress-bar { background: var(--wait); }
-.us-api { margin: 14px 0 20px; }
-.us-sum { font-size: 28px; line-height: 34px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--t1); }
-.us-sum small { font-size: 15px; font-weight: 500; margin-left: 8px; color: var(--t2); }
-.us-api p { color: var(--t2); margin: 4px 0 0; font-size: 14px; }
-.us-api .us-wo { color: var(--wait); }
-.us-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-top: 4px; }
-.us-table th { font-weight: 400; color: var(--t3); text-align: right; padding: 6px 0 6px 14px; white-space: nowrap; font-size: 13px; }
-.us-table td { text-align: right; border-top: 1px solid var(--line); height: 38px; padding: 0 0 0 14px; vertical-align: middle; white-space: nowrap; font-size: 14px; color: var(--t1); }
+
+.us-api { margin: 8px 0 24px; }
+.us-sum { color: var(--t1); font-size: var(--title); line-height: var(--read-l); font-weight: 600; font-variant-numeric: tabular-nums; }
+.us-sum small { margin-left: 8px; color: var(--t3); font-size: var(--read); font-weight: 400; }
+.us-api p { margin: 4px 0 0; color: var(--t3); }
+
+.us-table { width: 100%; margin-top: 12px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.us-table th, .us-table td { border: 0; }
+.us-table th { height: 32px; padding: 0 0 0 16px; color: var(--t3); font-size: var(--small); line-height: var(--small-l); font-weight: 400; text-align: right; white-space: nowrap; }
+.us-table td { height: 32px; padding: 0 0 0 16px; color: var(--t1); text-align: right; vertical-align: middle; white-space: nowrap; }
 /* a long title wraps: the numbers stay in sight */
 .us-table td:first-child { white-space: normal; overflow-wrap: anywhere; }
-.us-table th:first-child, .us-table td:first-child { text-align: left; padding-left: 0; }
-.us-table tr.us-in td { color: var(--t2); height: 32px; border: 0; }
-.us-table tr.us-in td:first-child { padding-left: 24px; white-space: normal; }
-.us-table tr.us-in small { color: var(--t3); font-size: 13px; }
-.us-table tfoot td { font-weight: 500; border-top: 1px solid var(--line); }
+.us-table th:first-child, .us-table td:first-child { padding-left: 0; text-align: left; }
+/* (under its agent's name: the logo 14, the gap 8) */
+.us-table tr.us-in td { color: var(--t3); }
+.us-table tr.us-in td:first-child { padding-left: 22px; }
+.us-table tr.us-in small { font-size: inherit; }
+.us-table tfoot td { height: 40px; border-top: 1px solid var(--line); }
 .us-no { color: var(--t3); }
 .us-short { display: none; }
-.us-row-btn { display: flex; align-items: center; gap: 8px; min-height: 36px; font: inherit; font-weight: 500; color: inherit; background: transparent; border: 0; padding: 0; cursor: pointer; }
-.us-row-btn .icon { width: 14px; height: 14px; color: var(--t3); transition: transform 0.12s ease; }
+.us-row-btn { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+/* (behind the name, as every fold on the page) */
+.us-row-btn .icon { order: 1; flex: none; width: 12px; height: 12px; stroke: var(--t3); }
+.us-row-btn:hover .icon { stroke: var(--t1); }
 .us-row-btn[aria-expanded="true"] .icon { transform: rotate(90deg); }
-.us-foot { color: var(--t3); margin: 12px 0 0; font-size: 13px; }
-.us-err { color: var(--fail); font-size: 14px; margin: 16px 0; }
+.us-foot { margin: 8px 0 0; color: var(--t3); }
+.us-err { margin: 16px 0; color: var(--fail); }
 .us-err button { margin-left: 8px; }
 @media (max-width: 700px) {
-  .us-col { width: calc(100% - 32px); padding: 16px 0 36px; }
-  .us-lim, .us-lim.us-same { grid-template-columns: 104px 52px minmax(40px, 1fr) 64px; padding: 7px 0; column-gap: 8px; margin-top: 0; }
-  .us-agent { align-items: flex-start; }
-  .us-agent .logo { margin-top: 1px; }
-  .us-t { grid-column: 2 / 5; text-align: left; font-size: 12px; margin-top: 2px; }
+  .us-col { padding: 20px 16px 32px; }
+  .us-lim { grid-template-columns: 104px 52px minmax(40px, 1fr) 56px; column-gap: 8px; padding: 6px 0; }
+  .us-lim .us-agent { align-self: start; }
+  .us-t { grid-column: 2 / 5; font-size: var(--small); line-height: var(--small-l); text-align: left; }
   .us-none { grid-column: 2 / 5; }
-  .us-opt { display: none; }
-  .us-long { display: none; }
+  .us-opt, .us-long { display: none; }
   .us-short { display: inline; }
-  .us-age { margin-left: 0; width: 100%; }
-  .us-table td, .us-table th { padding-left: 8px; font-size: 13px; }
-  .us-table td:first-child, .us-table th:first-child { padding-left: 0; }
-  .us-no { font-size: 12px; }
-  .us-sum { font-size: 24px; line-height: 30px; }
-  .us-seg button { padding: 5px 8px; font-size: 13px; }
-  /* A finger's 44, and nothing moves. (The rows of the table stand 38 apart: 44 would reach into the next one.) */
+  .us-age { width: 100%; margin-left: 0; }
+  .us-table td, .us-table th { padding-left: 8px; }
+  .us-table td { height: 40px; }
+  .us-no { font-size: var(--small); }
+  .us-seg button { padding: 0 8px; }
+  .us-api + .us-seg { margin-left: -8px; }
+  /* A finger's 44, and nothing moves. (The rows of the table stand 40 apart: 44 would reach into the next one.) */
   .us-seg button, .us-lnk { position: relative; }
   .us-seg button::after, .us-lnk::after { content: ""; position: absolute; inset: calc(50% - 22px) 0; }
-  .us-row-btn { min-height: 38px; margin: -1px 0; }
+  .us-row-btn { min-height: 42px; margin: -1px 0; }
 }

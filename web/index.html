@@ -4,8 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
+    <!-- (no nonce: UI SDK then takes constructed style sheets, which style-src 'self' lets through) -->
+    <meta property="csp-nonce" />
     <title>mallee</title>
     <link rel="icon" href="../src/icons/mallee.png" />
+    <!-- (the words' face is there before the first of them: no flash, no shift) -->
+    <link rel="preload" href="./src/fonts/sans-400.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="./src/fonts/sans-600.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="./src/fonts/mono-400.woff2" as="font" type="font/woff2" crossorigin />
     <script type="module" src="/src/main.tsx"></script>
   </head>
   <body>

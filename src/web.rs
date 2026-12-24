@@ -26,7 +26,19 @@ use words::Words;
 const PAGE: &[u8] = include_bytes!("../web/dist/index.html");
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/app.js")),
+    // (loaded by app.js when the right side is first opened)
+    ("/resizable.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/resizable.js")),
+    // (what tooltips are made of, loaded with the first button that has one)
+    ("/tooltip.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/tooltip.js")),
+    ("/define-element.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/define-element.js")),
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../web/dist/app.css")),
+    // (IBM Plex, web/THIRD_PARTY_LICENSES.txt: the page asks no other server for letters)
+    ("/sans-400.woff2", "font/woff2", include_bytes!("../web/dist/sans-400.woff2")),
+    ("/sans-600.woff2", "font/woff2", include_bytes!("../web/dist/sans-600.woff2")),
+    ("/sans-ext-400.woff2", "font/woff2", include_bytes!("../web/dist/sans-ext-400.woff2")),
+    ("/sans-ext-600.woff2", "font/woff2", include_bytes!("../web/dist/sans-ext-600.woff2")),
+    ("/mono-400.woff2", "font/woff2", include_bytes!("../web/dist/mono-400.woff2")),
+    ("/mono-ext-400.woff2", "font/woff2", include_bytes!("../web/dist/mono-ext-400.woff2")),
     ("/agy.png", "image/png", include_bytes!("../web/dist/agy.png")),
     ("/claude.png", "image/png", include_bytes!("../web/dist/claude.png")),
     ("/codex.png", "image/png", include_bytes!("../web/dist/codex.png")),
@@ -37,7 +49,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/opencode.png", "image/png", include_bytes!("../web/dist/opencode.png")),
     ("/pi.png", "image/png", include_bytes!("../web/dist/pi.png")),
 ];
-const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
+const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\n\
 X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
@@ -1350,6 +1362,28 @@ fn with_files(line: &str) -> Option<String> {
     Some(told.to_string())
 }
 
+/// Of tui.toml, only what the page follows too: which layout, and in each what is folded or hidden. Only these words go
+/// out, never what the file says. `write` is the file that held the layout before tui.toml did (the library has no `tui`).
+fn layout_told(source: &str, write: &str) -> Value {
+    let file: toml::Table = source.parse().unwrap_or_default();
+    let mode = match file.get("mode").and_then(|v| v.as_str()) {
+        Some("canvas") => "canvas",
+        Some("chat") => "chat",
+        _ if write.trim() == "chat" => "chat",
+        _ => "canvas",
+    };
+    let look = |layout: &str| {
+        let t = file.get(layout).and_then(|v| v.as_table());
+        let detail = |key: &str| match t.and_then(|t| t.get(key)).and_then(|v| v.as_str()) {
+            Some("expanded") => "expanded",
+            Some("hidden") => "hidden",
+            _ => "folded",
+        };
+        json!({"tools": detail("tools"), "thoughts": detail("thoughts"), "turn_stats": t.and_then(|t| t.get("turn-stats")).and_then(|v| v.as_bool()).unwrap_or(true)})
+    };
+    json!({"mode": mode, "canvas": look("canvas"), "chat": look("chat")})
+}
+
 /// All the child says, until it ends or nobody takes it.
 fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>) {
     let mut out = BufReader::new(out);
@@ -1371,7 +1405,9 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             }
             let host = hello["host"].take();
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
-            let hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
+            let mut hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
+            let file = |name: &str| std::fs::read_to_string(crate::config_file(name)).unwrap_or_default();
+            hello["layout"] = layout_told(&file("tui.toml"), &file("write"));
             // only this computer's threads
             if send.send(hello.to_string()).is_err() || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
             continue;
@@ -2192,5 +2228,24 @@ mod tests {
         assert!(parse_usage_by(Some(&json!(["agent", "thread"]))).is_ok());
         assert!(parse_usage_by(Some(&json!(["bad"]))).is_err());
         assert!(parse_usage_by(None).unwrap() == vec![mallee_threads::usage::By::Agent]);
+    }
+}
+
+#[cfg(test)]
+mod told_tests {
+    use super::layout_told;
+    use serde_json::json;
+
+    #[test]
+    fn the_page_is_told_the_layout_in_fixed_words_and_nothing_else() {
+        let plain = json!({"tools": "folded", "thoughts": "folded", "turn_stats": true});
+        // nobody chose: Canvas, also where what there is can't be read
+        assert_eq!(layout_told("", ""), json!({"mode": "canvas", "canvas": plain, "chat": plain}));
+        assert_eq!(layout_told("not toml [", "?")["mode"], "canvas");
+        // a choice stays, wherever it was written
+        assert_eq!(layout_told("", "chat\n")["mode"], "chat");
+        assert_eq!(layout_told("mode = \"chat\"", "canvas")["mode"], "chat");
+        let told = layout_told("mode = \"canvas\"\nsecret = \"x\"\n[canvas]\ntools = \"<script>\"\nthoughts = \"hidden\"\nturn-stats = false\n", "");
+        assert_eq!(told, json!({"mode": "canvas", "canvas": {"tools": "folded", "thoughts": "hidden", "turn_stats": false}, "chat": plain}));
     }
 }

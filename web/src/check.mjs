@@ -2,10 +2,11 @@
 // PW=<path of playwright-core> [AT=http://127.0.0.1:5173] node src/check.mjs [part of a rule's name]
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { inChat } from "./chat.mjs";
 
 const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
 const AT = process.env.AT ?? "http://127.0.0.1:5173";
-const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
+const browser = inChat(await pw[process.env.BROWSER ?? "chromium"].launch());
 
 async function open(path) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
@@ -18,7 +19,7 @@ async function open(path) {
   return page;
 }
 // (not New thread's field for a branch)
-const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input)"));
+const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input, .gl-scroll .q-own)"));
 const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
@@ -72,19 +73,114 @@ async function working() {
   return p;
 }
 
+// Where the pane is narrower than 900 px but the window isn't a phone's (at 800 here), the files of the changes are behind "Files".
+// At 1199 and 420 they stand open by themselves.
+async function files(p, width) {
+  const fold = p.getByRole("button", { name: "Files", exact: true });
+  assert.equal(await fold.isVisible(), width === 800, `${width}: the button "Files"`);
+  if (width === 800) await fold.click();
+}
 const rules = {
-  async "from 1200 wide the changes stand beside the thread, a file's name there leads to its changes, and the list folds away under 1500"() {
-    for (const width of [1280, 1600]) {
+  async "the start page has one left and one right edge, at any width, with a scrollbar and without"() {
+    // (headless hides the scrollbar, which is what moves an edge: this one keeps it)
+    const bars = inChat(await pw.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] }));
+    for (const width of [390, 1000, 1500, 2300]) {
+      for (const height of [500, 1600]) {
+        const p = await bars.newPage({ viewport: { width, height } });
+        p.setDefaultTimeout(8000);
+        await p.goto(`${AT}/?sample=shop`);
+        await p.locator(".at-home .in-link").first().waitFor();
+        const edges = await p.evaluate(() => {
+          const at = (selector) => [...document.querySelectorAll(selector)].map((e) => {
+            // (of a heading its words: padding would move them and not its box)
+            const what = e.tagName === "H2" ? document.createRange() : undefined;
+            what?.selectNodeContents(e);
+            return (what ?? e).getBoundingClientRect();
+          });
+          return {
+            // (the heading of an open question stands on its row's title, not on the edge)
+            left: [".at-home > h2", ".at-home .in-section > h2", ".at-home .box", ".at-home .in-link > :first-child"].flatMap((s) => at(s).map((r) => [s, r.left])),
+            right: [".at-home .box", ".at-home .in-link", ".at-home .in-link > :last-child"].flatMap((s) => at(s).map((r) => [s, r.right])),
+          };
+        });
+        // (the pickers stand in the field, on its words' edge)
+        const [words, picker] = await Promise.all([".at-home textarea", ".at-home .picks > .pick"].map((q) => p.locator(q).first().evaluate((e) => e.getBoundingClientRect().left)));
+        assert.ok(Math.abs(words - picker) <= 0.5, `${width}x${height}: words at ${words}, pickers at ${picker}`);
+        for (const side of ["left", "right"]) {
+          const [, one] = edges[side][0];
+          const off = edges[side].filter(([, x]) => Math.abs(x - one) > 0.5);
+          assert.deepEqual(off, [], `${side} edge at ${width}x${height}: ${one} is the field's or the heading's`);
+        }
+        await p.close();
+      }
+    }
+    await bars.close();
+  },
+  async "another project on the start page: the question there is asked again, no row stays grey, and its 0.7 s begin anew"() {
+    for (const [way, to] of [["another project", "/p/garden"], ["the same address again", "/"]]) {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+      p.setDefaultTimeout(8000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=shop`);
+      const q = p.locator(".gl-scroll section.q");
+      await q.locator("input").first().waitFor();
+      await p.waitForTimeout(600);
+      await q.locator("input").first().check();
+      await p.waitForTimeout(900);
+      // (what Back and Forward do; no link on this page leads here)
+      await p.evaluate((to) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); }, to);
+      if (to !== "/") {
+        // At once, as the card is back: too early to count.
+        await q.getByRole("button", { name: "Send answer" }).click();
+        await p.waitForTimeout(200);
+        assert.equal(await p.getByText("You answered").count(), 0, `${way}: a press counted before the card had stood`);
+      }
+      await p.waitForTimeout(1500);
+      assert.equal(await p.locator(".gl-scroll").getByText("Reading the question").count(), 0, `${way}: grey rows stay`);
+      assert.equal(await q.count(), 1, `${way}: no question card`);
+      // (what was picked is kept by thread, as in the thread itself: it shows on this card and no other)
+      assert.equal(await q.locator("input:checked").count(), 1, `${way}: the pick`);
+      await q.getByRole("button", { name: "Send answer" }).click();
+      await p.getByText("You answered").waitFor();
+      await p.close();
+    }
+  },
+  async "a question that waits is answered on the start page: nothing chosen, Enter alone never answers, and the thread isn't taken for the open one"() {
+    for (const width of [1280]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      p.setDefaultTimeout(8000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=shop`);
+      const q = p.locator(".gl-scroll section.q");
+      await q.locator("input").first().waitFor();
+      assert.equal(await q.count(), 1, "one question is open, the one that waits longest");
+      assert.equal(await q.locator("input:checked").count(), 0);
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/answer-${width}.png` });
+      await p.keyboard.press("Enter");
+      await p.waitForTimeout(200);
+      assert.equal(await p.getByText("You answered").count(), 0);
+      // (a card just drawn takes no choice)
+      await p.waitForTimeout(400);
+      await q.locator("input").first().check();
+      await p.waitForTimeout(900);
+      await q.getByRole("button", { name: "Send answer" }).click();
+      await p.getByText("You answered").waitFor();
+      assert.equal(new URL(p.url()).pathname, "/");
+      await p.close();
+    }
+  },
+  async "from 1200 wide the changes stand beside the thread, a file's name there leads to its changes, and the list folds away where the pane is narrow"() {
+    for (const width of [1280, 1600, 2300]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });
       p.setDefaultTimeout(6000);
       await p.goto(`${AT}/t/till?sample=changes`);
       await p.locator(".main .nums").first().click();
       await p.locator(".beside .beside-talk textarea").waitFor();
       await p.locator(".beside-files .ch-card").first().waitFor();
-      assert.equal(await p.locator(".ch-files").isVisible(), width >= 1500, `${width}`);
+      assert.equal(await p.locator(".ch-files").isVisible(), width === 2300, `${width}`);
       await p.locator(".beside-talk .mc-leads", { hasText: "src/till.ts" }).first().click();
       assert.equal(await p.evaluate(() => document.activeElement.textContent), "src/till.ts");
-      if (width < 1500) {
+      if (width < 2300) {
         await p.locator(".ch-fold").click();
         assert.equal(await p.locator(".ch-files").isVisible(), true);
       }
@@ -146,6 +242,8 @@ const rules = {
     for (const width of [1199, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changes`);
+      await p.locator(".ch-card").first().waitFor();
+      await files(p, width);
       await p.locator(".ch-file-btn").first().waitFor();
       const rows = () => p.locator(".ch-file-btn").evaluateAll((all) => all.map((e) => [e.querySelector(".ch-file-base").textContent, Math.round(e.getBoundingClientRect().top), e.offsetHeight]));
       const before = await rows();
@@ -160,7 +258,15 @@ const rules = {
       assert.match(await png.innerText(), /no longer changed$/);
       assert.ok(!/\+0/.test(await p.locator(".main").innerText()));
       await p.locator(".ch-close").click();
-      await p.locator(".nums").click();
+      // (in a narrow window the way back to the changes is in the head's "…")
+      await p.locator(".main .nums, .main .day-dots").first().waitFor();
+      if (width > 720) await p.locator(".nums").click();
+      else {
+        await p.getByRole("button", { name: /^What to do with/ }).click();
+        await p.getByRole("menuitem", { name: /^Changes/ }).click();
+      }
+      await p.locator(".ch-card").first().waitFor();
+      await files(p, width);
       await p.locator(".ch-file-btn").first().waitFor();
       assert.deepEqual((await rows()).map(([name]) => name), ["basket.ts", "crate.ts", "shelf.ts", "till.ts", "till.test.ts", "window.ts"]);
       await p.close();
@@ -210,6 +316,7 @@ const rules = {
       const card = p.locator(".ch-card").first();
       const row = p.locator(".ch-file-btn").first();
       await card.waitFor();
+      await files(p, width);
       await row.waitFor();
       assert.equal(await p.locator(".ch-findings").count(), 0);
       const beforeCard = (await card.boundingBox()).y;
@@ -284,10 +391,10 @@ const rules = {
     const line = await failed.boundingBox();
     assert.ok(line.y > 0 && line.y + line.height <= 700, `told out of sight, at ${line.y}`);
     assert.ok(Math.abs((await at()) - before) <= 1, `failed again: from ${before} to ${await at()}`);
-    assert.equal(await p.locator(".ch-card").count(), 6);
+    assert.equal(await p.locator(".ch-card").count(), 5);
     await again.focus();
     await p.keyboard.press("Enter");
-    await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
+    await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 7);
     assert.equal(await has(), "Changed lines", "the keyboard, as the line at the edge went");
     assert.ok(Math.abs((await at()) - before) <= 1, `and as it was read: from ${before} to ${await at()}`);
     assert.equal(await p.getByText("Could not refresh changes.").count(), 0);
@@ -304,8 +411,8 @@ const rules = {
       for (let i = 0; i < 60 && (await at()) > 45; i++) { await p.mouse.wheel(0, 100); await p.waitForTimeout(20); }
       await p.waitForTimeout(200);
       const before = await at();
-      assert.ok(before <= 45 && (await p.locator(".ch-card").count()) === 6, `${width}: ${before}`);
-      await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
+      assert.ok(before <= 45 && (await p.locator(".ch-card").count()) === 5, `${width}: ${before}`);
+      await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 7);
       await p.waitForTimeout(200);
       assert.ok(Math.abs((await at()) - before) <= 1, `${width}: from ${before} to ${await at()}`);
       assert.deepEqual(await p.evaluate(() => [scrollY, document.scrollingElement.scrollHeight - innerHeight]), [0, 0], `${width}`);
@@ -337,6 +444,156 @@ const rules = {
       assert.deepEqual(seen.filter((s) => !(s.contrast >= 4.5)), [], `${at}, ${colorScheme}`);
       await p.close();
     }
+  },
+  async "the work stands in its place and at its width from the first frame, before the split's library is there"() {
+    for (const width of [1509, 1280]) {
+      const p = await browser.newPage({ viewport: { width, height: 860 } });
+      let come;
+      const held = new Promise((go) => { come = go; });
+      await p.route(/resizable/, async (r) => { await held; await r.continue(); });
+      await p.goto(`${AT}/t/till?sample=shop`);
+      await p.getByRole("button", { name: "Show the work" }).click();
+      const tab = p.getByRole("tab", { name: "Changes" });
+      await tab.waitFor();
+      const at = async () => [await tab.boundingBox(), await p.locator(".beside-files").boundingBox()];
+      const before = await at();
+      assert.equal(await p.evaluate(() => customElements.get("ui-resizable")), undefined, "the library was not held back");
+      come();
+      await p.waitForFunction(() => customElements.get("ui-resizable"));
+      await p.waitForTimeout(300);
+      (await at()).forEach((box, i) => {
+        for (const side of ["x", "width"]) assert.ok(Math.abs(box[side] - before[i][side]) <= 0.1, `${width}: ${side} from ${before[i][side]} to ${box[side]}`);
+      });
+      await p.close();
+    }
+  },
+  async "the work's buttons show a sign, and say their words on hover, on focus and to a screen reader"() {
+    for (const width of [1280, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      await p.goto(`${AT}/t/till?sample=shop`);
+      await p.getByRole("button", { name: "Show the work" }).click();
+      const tabs = p.getByRole("tab");
+      const places = () => tabs.evaluateAll((all) => all.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
+      const stood = await places();
+      for (const name of ["Command", "Changes", "Plan", "Agents"]) {
+        await p.getByRole("tab", { name }).click();
+        assert.deepEqual(await places(), stood, `${width}: a sign moved as ${name} was chosen`);
+      }
+      const buttons = p.locator(".wk-head button:visible");
+      await p.waitForFunction(() => customElements.get("ui-tooltip"));
+      for (const button of await buttons.all()) {
+        const name = await button.getAttribute("aria-label");
+        assert.ok(name, "a button without words has no name");
+        assert.equal(await button.getAttribute("title"), null);
+        const at = await button.boundingBox();
+        assert.ok(at.width >= 28 && at.height >= 28 && at.x + at.width <= width, `${width} ${name}: ${JSON.stringify(at)}`);
+        // (away first: what was just pressed says nothing until the pointer has left it)
+        await p.mouse.move(0, 0);
+        await button.hover();
+        const words = p.locator("ui-tooltip-content:visible").filter({ hasText: name });
+        await words.first().waitFor({ timeout: 2000 });
+        assert.deepEqual(await button.boundingBox(), at, `${name}: moved under its words`);
+        await p.keyboard.press("Escape");
+        await words.first().waitFor({ state: "hidden" });
+      }
+      await p.close();
+    }
+  },
+  async "one card a file; looked at, it folds, stays so, and its head stays while its lines pass"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 500 } });
+    await p.goto(`${AT}/t/till/changes?sample=shop`);
+    await p.locator(".ch-card").first().waitFor();
+    assert.deepEqual(await p.locator(".ch-card").evaluateAll((all) => all.map((c) => c.getAttribute("aria-label"))), ["src/till.ts", "src/till.test.ts", "docs/receipt.png"]);
+    const card = p.locator('.ch-card[aria-label="src/till.ts"]');
+    assert.equal(await card.locator(".ch-card-stop").count(), 2);
+    const top = () => card.locator(".ch-card-head").evaluate((e) => e.getBoundingClientRect().top);
+    const before = await top();
+    await p.mouse.move(400, 300);
+    await p.mouse.wheel(0, before + 40);
+    await p.waitForTimeout(300);
+    const held = await top();
+    await p.mouse.wheel(0, 40);
+    await p.waitForTimeout(300);
+    assert.ok(Math.abs((await top()) - held) <= 1, `the head left: from ${held} to ${await top()}`);
+    await card.getByRole("button", { name: "Looked at" }).click();
+    assert.equal(await card.locator(".mc-row").count(), 0);
+    await p.reload();
+    await card.getByRole("button", { name: "Looked at", pressed: true }).waitFor();
+    assert.equal(await card.locator(".mc-row").count(), 0);
+    await card.getByRole("button", { name: "Open" }).click();
+    assert.ok((await card.locator(".mc-row").count()) > 0);
+    await p.close();
+  },
+  async "the file being read is marked, changed words are too, two columns only where there is room, and no line is cut"() {
+    // (in a wide window the changes stand beside the talk, so the window is far wider than the lines)
+    for (const [width, room] of [[2560, true], [800, false]]) {
+      const p = await browser.newPage({ viewport: { width, height: 500 } });
+      await p.goto(`${AT}/t/till/changes?sample=shop`);
+      await p.locator(".ch-card").first().waitFor();
+      assert.equal(await p.locator(".ch-file-btn[aria-current]").count(), 1);
+      await p.getByText("0 of 3 looked at").waitFor();
+      assert.ok((await p.locator(".mc-add .mc-word").count()) > 0);
+      assert.equal(await p.getByRole("button", { name: "Two columns" }).count(), room ? 1 : 0, `${width}`);
+      if (room) {
+        await p.getByRole("button", { name: "Two columns" }).click();
+        const sides = await p.locator(".ch-two").first().evaluate((e) => [...e.children].slice(0, 2).map((c) => c.getBoundingClientRect().x));
+        assert.ok(sides[1] > sides[0]);
+      }
+      await p.getByRole("button", { name: "Wrap long lines" }).click();
+      assert.ok(await p.locator(".ch-scroll").evaluateAll((all) => all.every((e) => e.scrollWidth <= e.clientWidth)), `${width}: a line runs past its card`);
+      await p.close();
+    }
+  },
+  async "with many files only the pane scrolls, a head hides the lines under it, and the list drops from the line at the top"() {
+    for (const [at, width] of [["changesMany", 1280], ["shop", 1544]]) {
+      const p = await browser.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}/t/till?sample=${at}`);
+      await p.getByRole("button", { name: "Show the work" }).click();
+      await p.getByRole("tab", { name: "Changes" }).click();
+      await p.locator(".ch-card").first().waitFor();
+      const where = p.locator(".ch-where");
+      const stood = (await where.boundingBox()).y;
+      // a little into a file, where its head has to stay
+      await p.locator(".ch-split").evaluate((e) => {
+        const cards = e.querySelectorAll(".ch-card");
+        e.scrollTop += (cards[5] ?? cards[0]).getBoundingClientRect().top - e.querySelector(".ch-stays").getBoundingClientRect().bottom + 10;
+      });
+      await p.waitForTimeout(200);
+      assert.deepEqual(await p.evaluate(() => [document.scrollingElement.scrollHeight - innerHeight, document.scrollingElement.scrollWidth - innerWidth]), [0, 0], `${at}: the page scrolls`);
+      assert.ok(Math.abs((await where.boundingBox()).y - stood) <= 4, `${at}: the line left the top`);
+      const through = await p.evaluate(() => {
+        const under = document.querySelector(".ch-stays").getBoundingClientRect().bottom;
+        const head = [...document.querySelectorAll(".ch-card-head")].find((h) => Math.abs(h.getBoundingClientRect().top - under) <= 1);
+        if (!head) return "no head stays";
+        const r = head.getBoundingClientRect();
+        if (!head.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) return "lines lie over the head";
+        return getComputedStyle(head).backgroundColor.startsWith("rgba") ? "the head is see-through" : "";
+      });
+      assert.equal(through, "", at);
+      await where.click();
+      assert.ok(await p.locator(".ch-files").evaluate((e) => e.scrollWidth <= e.clientWidth), `${at}: the list scrolls sideways`);
+      await p.keyboard.press("Escape");
+      await p.locator(".ch-files").waitFor({ state: "detached" });
+      await p.close();
+    }
+  },
+  async "a line pointed at by its number joins the message being written, and nothing is sent"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 700 } });
+    await p.goto(`${AT}/t/till?sample=shop`);
+    await p.getByRole("button", { name: "Show the work" }).click();
+    await p.getByRole("tab", { name: "Changes" }).click();
+    const card = p.locator('.ch-card[aria-label="src/till.ts"]');
+    await card.locator(".mc-num", { hasText: /^12$/ }).first().click();
+    const [line, field] = [await card.locator(".mc-row.ch-about").boundingBox(), await card.locator(".ch-say").boundingBox()];
+    assert.ok(Math.abs(field.y - (line.y + line.height)) <= 1, "the field is not under its line");
+    await card.locator(".ch-say input").fill("keep this");
+    await p.keyboard.press("Enter");
+    const box = p.locator(".dock textarea");
+    assert.equal(await card.locator(".mc-row.ch-said").count(), 1);
+    await p.waitForFunction(() => document.querySelector(".dock textarea")?.value.includes("src/till.ts:12 keep this"));
+    assert.equal(await card.locator(".ch-say").count(), 0);
+    assert.equal(await box.evaluate((e) => e.value.trim()), "src/till.ts:12 keep this");
+    await p.close();
   },
   async "nothing that can be pressed moves as the changes come"() {
     for (const width of [1199, 420]) for (const at of ["till", "shed"]) {
@@ -565,6 +822,7 @@ const rules = {
   },
   async "a new thread isn't offered a model that a rule of the person's forbids"() {
     const p = await open("/new/shop?sample=listed");
+    await p.getByLabel("Agent", { exact: true }).selectOption("claude");
     const fable = p.getByLabel("Model", { exact: true }).locator('option[value="fable"]');
     await p.waitForFunction(() => document.querySelector('option[value="fable"]')?.disabled);
     assert.equal(await fable.textContent(), "fable (your rule: never)");
@@ -985,6 +1243,30 @@ const rules = {
     await stop(p).waitFor({ state: "detached" });
     await p.close();
   },
+  async "Esc twice and Cmd-K pressed in the draw that brings what they act on both count"() {
+    // (watched from before the page loads: the press comes in the same draw, before anything that waits for the paint)
+    const pressed = async (path, there, keys) => {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+      await p.addInitScript(([there, keys]) => {
+        const seen = new MutationObserver(() => {
+          if (!document.querySelector(there)) return;
+          seen.disconnect();
+          for (const key of keys) document.body.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true }));
+        });
+        seen.observe(document, { subtree: true, childList: true });
+      }, [there, keys]);
+      await p.goto(AT + path);
+      return p;
+    };
+    const till = await pressed("/t/till?sample=shop", ".stop", [{ key: "Escape" }, { key: "Escape" }]);
+    await till.locator(".log").waitFor();
+    await stop(till).waitFor({ state: "detached" });
+    await till.close();
+    // (the list's keys: "n" among them, whose box only comes in a later draw than the first)
+    const first = await pressed("/?sample=shop", ".skip", [{ key: "k", ctrlKey: true, metaKey: false }]);
+    await first.getByRole("dialog").waitFor({ timeout: 8000 });
+    await first.close();
+  },
   async "an @ lists files, and taking one only writes its name into the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("read @READ");
@@ -1079,6 +1361,17 @@ const rules = {
     await chips.filter({ hasText: "receipt.png" }).locator("canvas").waitFor();
     assert.equal(await chips.filter({ hasText: "stock.csv" }).locator("canvas").count(), 0);
     await p.close();
+  },
+  async "the agent shown for a new thread holds while other threads go on, on New thread and on the start page"() {
+    for (const path of ["/new?sample=shop", "/?sample=shop"]) {
+      const p = await open(path);
+      const agent = p.getByLabel("Agent", { exact: true });
+      await agent.waitFor();
+      const shown = await agent.inputValue();
+      await p.waitForTimeout(2500); // (the made-up list moves once a second, and another agent's thread becomes the newest)
+      assert.equal(await agent.inputValue(), shown, path);
+      await p.close();
+    }
   },
   async "a picture pasted or dropped while a question stands is answered with a line, and nothing is added"() {
     const p = await open("/t/ask-permission?sample=cards");
@@ -1198,8 +1491,39 @@ const rules = {
     assert.equal(await p.getByRole("button", { name: "Send it again" }).count(), 0);
     await p.close();
   },
+  async "a new thread's files come by paste and drop on a wide window, and by Add a photo at 390"() {
+    for (const width of [1280, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      p.setDefaultTimeout(6000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/new?sample=listed`);
+      // (chosen by itself is the agent started last here, which may take no files)
+      await p.getByLabel("Agent", { exact: true }).selectOption("claude");
+      await p.locator('input[type="file"]').waitFor({ state: "attached" });
+      const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+      const sign = p.locator("label.attach");
+      if (width === 390) {
+        const { width: w, height: h } = await sign.boundingBox();
+        assert.ok(w >= 44 && h >= 44, `${width}: the sign is ${w} by ${h}`);
+        await p.getByLabel("Add a photo").setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from("png") });
+        await chips.first().waitFor();
+      } else {
+        assert.equal(await sign.isVisible(), false, `${width}: a sign to add by`);
+        for (const how of ["paste", "drop"]) {
+          await box(p).evaluate((on, how) => {
+            const data = new DataTransfer();
+            data.items.add(new File(["png"], `${how}.png`, { type: "image/png" }));
+            on.dispatchEvent(how === "paste" ? new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }) : new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+          }, how);
+        }
+        await p.waitForFunction(() => document.querySelectorAll('[aria-label="Added to the message"] li').length === 2);
+      }
+      await p.close();
+    }
+  },
   async "a new thread takes a picture for an agent that takes files, and for no other"() {
     const p = await open("/new?sample=listed");
+    await p.getByLabel("Agent", { exact: true }).selectOption("claude");
     const add = p.locator('input[type="file"]');
     await add.waitFor({ state: "attached" });
     const paste = () => box(p).evaluate((on) => {
@@ -1226,6 +1550,40 @@ const rules = {
     await box(p).fill("/co");
     await p.getByRole("button", { name: /^\/compact/ }).click();
     await p.waitForFunction(() => document.querySelector("textarea").value === "/compact ");
+    await p.close();
+  },
+  async "one who has chosen nothing gets Canvas, and one who chose Chat keeps it"() {
+    const p = await browser.fresh();
+    await p.goto(`${AT}/t/till?sample=talk`);
+    await p.locator(".log .person").first().waitFor();
+    assert.equal(await p.locator(":root[data-canvas]").count(), 1);
+    await p.evaluate(() => localStorage.setItem("mallee-mode", "chat"));
+    await p.reload();
+    await p.locator(".log .person").first().waitFor();
+    assert.equal(await p.locator(":root[data-canvas]").count(), 0);
+    await p.close();
+  },
+  async "in Canvas your words, the agent's and the writing line stand on one left edge"() {
+    // (with a scrollbar that takes room, which a test's browser hides of itself)
+    const bars = await pw.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+    for (const width of [1000, 1500, 2300]) {
+      const p = await bars.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}/t/till?sample=talk`);
+      await p.locator(".log .person").first().waitFor();
+      const edges = await p.evaluate(() => [".column > .person > .prose", ".column > .prose", ".dock textarea"].map((s) => [...document.querySelectorAll(s)].at(-1).getBoundingClientRect().left));
+      assert.ok(Math.max(...edges) - Math.min(...edges) <= 0.5, `${width}: ${edges}`);
+      await p.close();
+    }
+    await bars.close();
+  },
+  async "in Canvas the steps between two of the agent's words are one line, which opens to the cards"() {
+    const p = await browser.fresh();
+    await p.goto(`${AT}/t/till?sample=talk`);
+    const line = p.locator(".column > .steps > button", { hasText: "failed" }).first();
+    await line.waitFor();
+    assert.equal(await p.locator(".column > .steps .mc-card").count(), 0);
+    await line.click();
+    assert.ok(await p.locator(".column > .steps .mc-card").count() > 0);
     await p.close();
   },
   async "a reply that ends with a plan can be copied too"() {
@@ -1679,6 +2037,26 @@ const rules = {
     await line.getByRole("button", { name: "Close" }).click();
     await line.waitFor({ state: "detached" });
   },
+  async "Ctrl+P pressed as soon as a thread is drawn opens Switch"() {
+    const p = await open("/t/till?sample=listed");
+    await p.locator("[data-switch]").waitFor();
+    await p.evaluate(() => { history.pushState(null, "", "/t/window?sample=listed"); dispatchEvent(new PopStateEvent("popstate")); });
+    await p.getByText("Dress the window").first().waitFor();
+    // (from a page without the button, so that the press comes in the draw that brings it)
+    await p.evaluate(() => { history.pushState(null, "", "/new?sample=listed"); dispatchEvent(new PopStateEvent("popstate")); });
+    await p.locator("[data-switch]").waitFor({ state: "detached" });
+    await p.evaluate(() => new Promise((done) => {
+      const seen = new MutationObserver(() => {
+        if (!document.querySelector("[data-switch]")) return;
+        seen.disconnect();
+        dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true }));
+        done();
+      });
+      seen.observe(document.body, { subtree: true, childList: true });
+      history.back();
+    }));
+    await p.getByRole("dialog", { name: "Switch" }).waitFor();
+  },
   async "from a real thread a fork takes the words along, and a new conversation begins where the thread works, once each"() {
     const p = await open("/t/till?sample=listed");
     const panel = p.getByRole("dialog", { name: "Switch" });
@@ -1752,7 +2130,7 @@ const rules = {
     await p.setViewportSize({ width: 390, height: 844 });
     await box(p).fill("Half a message");
     await p.getByRole("button", { name: "Send now" }).waitFor();
-    const at = await p.locator(".under > .b").evaluateAll((all) => all.map((b) => b.getBoundingClientRect()).map((r) => ({ top: r.top, right: r.right })));
+    const at = await p.locator(".under .b").evaluateAll((all) => all.map((b) => b.getBoundingClientRect()).map((r) => ({ top: r.top, right: r.right })));
     assert.deepEqual([at.length, new Set(at.map((r) => r.top)).size], [3, 1], JSON.stringify(at));
     assert.ok(at[2].right > 350, JSON.stringify(at));
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -2133,3 +2511,5 @@ await Promise.all(Array.from({ length: 5 }, async () => {
   }
 }));
 await browser.close();
+// (a rule that failed can have left a browser of its own open, which would hold this for ever)
+process.exit(process.exitCode ?? 0);

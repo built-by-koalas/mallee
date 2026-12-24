@@ -1,0 +1,46 @@
+from playwright.sync_api import sync_playwright
+def shown(p, what): p.wait_for_timeout(250); print(what, p.locator("#log").inner_text().replace("\n", " | ")[-200:])
+with sync_playwright() as play:
+    b = play.chromium.launch()
+    for scheme in ("light", "dark"):
+        p = b.new_page(viewport={"width": 1000, "height": 640}, color_scheme=scheme)
+        errors, urls = [], []
+        p.on("console", lambda m: errors.append(m.type + " " + m.text) if m.type in ("error", "warning") else None)
+        p.on("pageerror", lambda e: errors.append("page " + str(e)))
+        p.on("request", lambda r: urls.append(r.url))
+        p.add_init_script("window.v=[];addEventListener('securitypolicyviolation',e=>v.push(e.violatedDirective+' '+e.blockedURI+' '+e.sample),true)")
+        p.goto("http://127.0.0.1:8765/"); p.wait_for_timeout(600)
+        p.screenshot(path=f"/out/{scheme}.png")
+        if scheme == "light": print("TREE", p.locator("ui-tree").aria_snapshot()[:700])
+        # menu by keys
+        p.get_by_label("Thread menu").focus(); p.keyboard.press("Enter"); p.wait_for_timeout(250)
+        p.screenshot(path=f"/out/{scheme}-menu.png")
+        print("MENU", p.locator("ui-menu-content").aria_snapshot().replace("\n", " "), "| focused", p.evaluate("document.activeElement.tagName+' '+(document.activeElement.textContent||'').slice(0,30)"))
+        p.keyboard.press("Escape"); p.wait_for_timeout(250)
+        print("MENU esc: focus", p.evaluate("document.activeElement.getAttribute('aria-label')")); shown(p, "  log")
+        p.keyboard.press("Escape"); shown(p, "  second esc")
+        p.keyboard.press("Enter"); p.wait_for_timeout(200); p.keyboard.press("ArrowDown"); p.keyboard.press("Enter"); shown(p, "MENU choose")
+        # dialog
+        p.get_by_role("button", name="Delete…").first.click(); p.wait_for_timeout(300)
+        p.screenshot(path=f"/out/{scheme}-dialog.png")
+        print("DIALOG", p.get_by_role("dialog").aria_snapshot().replace("\n", " "), "| focused", p.evaluate("document.activeElement.textContent.slice(0,40)"))
+        for _ in range(4): p.keyboard.press("Tab")
+        print("  focus after 4 tabs stays inside:", p.evaluate("!!document.activeElement.closest('ui-dialog-content')"))
+        p.keyboard.press("Escape"); p.wait_for_timeout(300)
+        print("  esc: focus back", p.evaluate("document.activeElement.textContent.slice(0,20)")); shown(p, "  log")
+        # trigger menu
+        box = p.get_by_role("textbox", name="Message"); box.click(); box.type("/"); p.wait_for_timeout(400)
+        p.screenshot(path=f"/out/{scheme}-slash.png")
+        print("SLASH options", p.get_by_role("option").count(), "| expanded", box.get_attribute("aria-expanded"), "activedesc", bool(box.get_attribute("aria-activedescendant")))
+        p.keyboard.press("ArrowDown"); p.keyboard.press("Enter"); p.wait_for_timeout(250); print("  enter gives", repr(box.input_value()))
+        box.fill(""); box.type("see @ti"); p.wait_for_timeout(400); print("AT options", p.get_by_role("option").all_inner_texts())
+        p.keyboard.press("Escape"); shown(p, "  esc with list open")
+        print("  options after esc", p.get_by_role("option").count(), "text", repr(box.input_value()))
+        p.keyboard.press("Escape"); shown(p, "  second esc")
+        box.press("Enter"); print("  enter with no list: newline", "\n" in box.input_value())
+        # tree and resizable by keys
+        p.get_by_role("treeitem").first.focus(); p.keyboard.press("ArrowDown"); p.keyboard.press("Enter"); shown(p, "TREE keys")
+        h = p.get_by_role("separator", name="Resize the threads"); before = h.get_attribute("aria-valuenow"); h.focus(); p.keyboard.press("ArrowRight")
+        print("RESIZE", before, "->", h.get_attribute("aria-valuenow"))
+        print("POLICY violations", p.evaluate("window.v"), "| console", errors, "| foreign requests", [u for u in urls if not u.startswith("http://127.0.0.1:8765/")])
+    b.close()

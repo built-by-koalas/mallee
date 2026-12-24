@@ -116,6 +116,7 @@ test("a press counts once the question was seen and all stood still", () => {
   send.seen(5000);
   assert.equal(send.counts("one", 5000 + STILL - 1), false);
   assert.equal(send.counts("one", 5000 + STILL), true);
+  assert.deepEqual([send.left("one", 5000 + STILL - 1), send.left("one", 5000 + 2 * STILL), send.left("two", 9999)], [1, 0, STILL], "how long until it stands");
   assert.equal(send.counts("one", 5000 + STILL, true), false, "a key held down");
   send.moved(6000);
   assert.equal(send.counts("one", 6100), false);

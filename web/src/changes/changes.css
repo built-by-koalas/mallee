@@ -1,33 +1,4 @@
-.ch-close {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  color: var(--t2);
-  font-size: 13px;
-}
-
-.ch-close:hover {
-  background: var(--hov);
-  color: var(--t1);
-}
-
-.ch-close:focus-visible {
-  outline: 2px solid var(--tint);
-  outline-offset: -2px;
-}
-
-.ch-close-icon {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-}
+.ch-close { flex: none; }
 
 .ch-split {
   flex: 1;
@@ -42,17 +13,16 @@
 }
 
 .ch-wide {
-  max-width: 900px;
-  margin: 0 auto;
-  padding: 24px 36px 40px;
+  /* (the edge of the head above it) */
+  padding: 8px 20px 32px;
   min-width: 0;
 }
 
 .ch-note {
   margin: 0 0 18px;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--t2);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
+  color: var(--t3);
 }
 
 .ch-findings {
@@ -61,74 +31,130 @@
   padding: 8px 20px;
   border-top: 1px solid var(--line);
   background: var(--pop);
-  color: var(--t2);
-  font-size: 13px;
-  line-height: 19px;
+  color: var(--t3);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
 }
 
 .ch-band {
   padding: 8px 16px;
-  border-top: 1px solid var(--line2);
+  border-top: 1px solid var(--line);
   background: var(--pop);
-  color: var(--t2);
-  font-size: 13px;
-  line-height: 19px;
+  color: var(--t3);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
 }
 
 .ch-card {
-  margin-bottom: 14px;
-  border: 1px solid var(--line2);
-  border-radius: 8px;
+  margin-bottom: 16px;
+  border-radius: var(--r2);
   background: var(--code);
-  overflow: hidden;
+  /* (not hidden: the head stays at the top while the lines pass) */
+  overflow: clip;
   min-width: 0;
 }
 
 .ch-card-head {
-  min-height: 30px;
-  padding: 4px 12px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  /* (the card's ground is see-through: the pane's lies under it, so that no line shines through) */
+  background: linear-gradient(var(--code), var(--code)), var(--bg);
+  min-height: 36px;
+  /* (the fold sign's strokes begin at the card's inner edge, 12) */
+  padding: 4px 6px;
   display: flex;
   align-items: center;
   gap: 8px;
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--t2);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
+  color: var(--t3);
   min-width: 0;
 }
 
 .ch-card-title {
   flex: 1;
+  display: flex;
   margin: 0;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--ui);
+  font-weight: 400;
 }
 
 .ch-card-title:focus-visible {
   outline: 2px solid var(--tint);
   outline-offset: 2px;
-  border-radius: 3px;
+  border-radius: var(--r1);
 }
+
+/* The folder gives way before the name does. */
+.ch-path-dir { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--t3); }
+.ch-path-base { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--t1); }
+.ch-sign { flex: none; border-radius: var(--r1); }
+.ch-card-head .ch-sign[aria-expanded] { margin-right: -6px; }
+/* What one can do with a file shows as it is pointed at; whether it was looked at always does. */
+@media (hover: hover) { .ch-card:not(:hover, :focus-within) .ch-card-head .ch-does { opacity: 0; } }
+.ch-sign:hover { background: var(--hov); }
+.ch-sign[aria-pressed="true"] { background: var(--sel); }
+.ch-sign[aria-pressed="true"] .icon { stroke: var(--tint-t); }
+.ch-sign[aria-expanded="true"] .icon { transform: rotate(90deg); }
+/* A line is pointed at by its number. */
+.ch-says .mc-num:not(:empty) { position: relative; cursor: pointer; }
+.ch-says .mc-row:hover .mc-num:not(:empty)::before { content: "+"; position: absolute; left: 0; color: var(--tint-t); font-weight: 600; }
+.ch-say { display: flex; align-items: end; gap: 8px; padding: 8px 12px; border-block: 1px solid var(--line); background: var(--pop); font-family: var(--sans); line-height: var(--small-l); white-space: normal; }
+/* Under its line: as wide as the card is, however far the lines are scrolled. */
+.ch-under { position: sticky; left: 0; width: 100cqw; }
+.ch-two > .ch-under { grid-column: 1 / -1; border-left: 0; }
+.ch-card .ch-about { background-image: linear-gradient(color-mix(in srgb, var(--tint-t) 18%, transparent), color-mix(in srgb, var(--tint-t) 18%, transparent)); box-shadow: inset 3px 0 0 var(--tint-t); }
+.ch-said .mc-num { position: relative; }
+.ch-said .mc-num::before { content: "✎"; position: absolute; left: 0; color: var(--tint-t); }
+.ch-say label { flex: 1; display: grid; gap: 4px; min-width: 0; font-size: var(--small); color: var(--t3); }
+.ch-say label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-say input { min-width: 0; min-height: 28px; padding: 4px 8px; font: inherit; font-size: var(--ui); color: var(--t1); background: var(--pop); border: 1px solid var(--line); border-radius: var(--r1); }
+/* An empty ring before, a filled one with its tick after. */
+.ch-look[aria-pressed="true"] { background: none; }
+.ch-look[aria-pressed="true"] .icon { border-radius: 50%; background: var(--tint-t); stroke: var(--pop); stroke-width: 2.5; }
+/* What is drawn out of the flow (the words only read out) stays inside what scrolls, so the page never scrolls for it. */
+.ch-split, .ch-split > .scroll, .ch-card, .ch-files { position: relative; }
+.ch-part + .ch-part { margin-top: 16px; }
+.ch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 36px; margin: 0 -6px 4px 0; font-size: var(--ui); color: var(--t3); }
+.ch-bar > span { margin-right: auto; font-variant-numeric: tabular-nums; }
+.ch-file-btn[aria-current] { background: var(--sel); }
+/* The words that changed in a changed line. */
+.mc-add .mc-word { background: color-mix(in srgb, var(--addt) 30%, transparent); }
+.mc-del .mc-word { background: color-mix(in srgb, var(--delt) 30%, transparent); }
+/* Long lines break, or the card scrolls sideways: none is cut. */
+.ch-wrap .ch-rows { min-width: 0; }
+.ch-wrap .mc-row { white-space: pre-wrap; }
+.ch-wrap .mc-code { min-width: 0; overflow-wrap: anywhere; }
+/* Two columns always break their lines: a long one would push what is new out of sight. */
+.ch-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ch-rows:has(.ch-two) { min-width: 0; }
+.ch-two .mc-row { white-space: pre-wrap; }
+.ch-two .mc-code { min-width: 0; overflow-wrap: anywhere; }
+.ch-two > :nth-child(even) { border-left: 1px solid var(--line); }
+.ch-two > .ch-across { grid-column: 1 / -1; border-left: 0; }
+.ch-part .ch-card-why, .ch-part .ch-card-cut { margin: 0; border: 0; font-family: var(--sans); white-space: normal; }
+/* (as wide as what is seen of the card, whatever its lines are) */
+.ch-part .ch-card-why, .ch-part .ch-card-cut { position: sticky; left: 0; width: 100cqw; }
+/* One inner edge in every card, and the code begins at one place. */
+.ch-card .mc-num { min-width: 28px; margin-right: 12px; }
+.mc-gap .mc-skip-text { padding-left: 16px; font-family: var(--sans); }
 
 .ch-card-why {
   margin: 0;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--line);
-  font-size: 12.5px;
-  line-height: 18px;
+  padding: 4px 12px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
   color: var(--t3);
 }
 
 .ch-card-cut {
   margin: 0;
-  padding: 6px 12px;
-  border-top: 1px solid var(--line);
-  font-size: 12.5px;
-  line-height: 18px;
+  padding: 4px 12px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
   color: var(--t3);
 }
 
@@ -139,15 +165,15 @@
 
 .ch-card-empty {
   margin: 0;
-  padding: 10px 12px;
-  font-size: 13px;
-  line-height: 18px;
+  padding: 4px 12px 12px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
   color: var(--t3);
 }
 
 .ch-card-stop {
-  color: var(--t2);
-  font-weight: 500;
+  color: var(--t3);
+  font-weight: 400;
 }
 
 .ch-counts {
@@ -166,12 +192,14 @@
 }
 
 .ch-scroll {
-  padding: 8px 0;
+  /* (the field under a line is measured by it) */
+  container-type: inline-size;
+  padding: 0 0 8px;
   overflow-x: auto;
   min-width: 0;
   font-family: var(--mono);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
   tab-size: 4;
 }
 
@@ -195,10 +223,10 @@
 
 .ch-files-head {
   margin: 0;
-  padding: 4px 14px 10px;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--t2);
+  padding: 4px 12px 8px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
+  color: var(--t3);
 }
 
 .ch-files-list {
@@ -210,13 +238,13 @@
 .ch-file-btn {
   width: 100%;
   min-height: 28px;
-  padding: 4px 14px;
+  padding: 4px 12px;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   text-align: left;
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
   color: var(--t1);
 }
 
@@ -237,10 +265,21 @@
   white-space: nowrap;
 }
 
-.ch-file-dir {
-  margin-left: 5px;
+.ch-dir {
   color: var(--t3);
-  font-size: 12px;
+}
+
+.ch-folder {
+  padding: 12px 12px 4px;
+  font-size: var(--small);
+  line-height: var(--small-l);
+  color: var(--t3);
+  overflow-wrap: anywhere;
+}
+
+.ch-open {
+  flex: none;
+  color: var(--wait);
 }
 
 .ch-more {
@@ -251,7 +290,7 @@
 
 .ch-err-detail {
   margin: 6px 0 0;
-  font-size: 13px;
+  font-size: var(--ui);
   color: var(--t3);
 }
 
@@ -259,7 +298,7 @@
   margin: 12px 0 0;
 }
 
-@media (max-width: 1000px) {
+@media (max-width: 720px) {
   .ch-split {
     display: flex;
     flex-direction: column;
@@ -282,16 +321,6 @@
 }
 
 @media (max-width: 720px) {
-  .ch-close {
-    min-width: 44px;
-    min-height: 44px;
-    justify-content: center;
-  }
-
-  .ch-close-word {
-    display: none;
-  }
-
   .ch-wide {
     padding: 16px 16px 32px;
   }
@@ -299,6 +328,19 @@
   .ch-file-btn {
     min-height: 44px;
     padding: 8px 16px;
+  }
+
+  /* (a sign is 44 wide here: that is gap enough, and the name needs the room) */
+  .ch-card-head {
+    gap: 0;
+  }
+
+  .ch-card-title {
+    margin: 0 4px 0 8px;
+  }
+
+  .ch-folder {
+    padding-inline: 16px;
   }
 
   .ch-files-head {

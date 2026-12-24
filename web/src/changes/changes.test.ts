@@ -2,11 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Changes } from "../wire.ts";
 import {
+  across,
+  between,
+  changedWords,
+  byFile,
+  hashOf,
   diffRowNumber,
   diffRowSign,
   fileEntries,
   fileList,
   findingsNote,
+  byFolder,
+  nextAt,
+  stepOf,
+  treeRows,
   inPlace,
   fileParts,
   openFindings,
@@ -148,4 +157,51 @@ test("a name in the conversation is its file, as a whole path too, and not anoth
   assert.ok(sameFile("src/till.ts", "src/till.ts"));
   assert.ok(sameFile("/home/k/shop/src/till.ts", "src/till.ts"));
   assert.ok(!sameFile("src/untill.ts", "till.ts"));
+});
+
+test("files by folder, and the terminal review's keys", () => {
+  const files = [{ dir: "src", n: 1 }, { dir: "docs", n: 2 }, { dir: "src", n: 3 }];
+  assert.deepEqual(byFolder(files).map(([dir, its]) => [dir, its.map((f) => f.n)]), [["src", [1]], ["docs", [2]], ["src", [3]]]);
+  assert.deepEqual(stepOf("", "n"), { to: "finding", way: 1 });
+  assert.deepEqual(stepOf("[", "h"), { to: "change", way: -1 });
+  assert.deepEqual(stepOf("]", "f"), { to: "file", way: 1 });
+  assert.equal(stepOf("", "h"), undefined);
+  assert.equal(stepOf("]", "n"), undefined);
+  assert.deepEqual([nextAt([0, 100, 200], 100, 1), nextAt([0, 100, 200], 100, -1), nextAt([0], 0, 1)], [2, 0, undefined]);
+});
+
+test("files as a tree, a lone folder named with its folder, nothing under a closed one", () => {
+  const files = ["", "src", "src/a/b", "src/a/b", "docs"].map((dir, n) => ({ dir, n }));
+  const said = (closed: string[]) => treeRows(files, new Set(closed)).map((r) => `${r.depth} ${"file" in r ? r.file.n : `${r.folder}${r.open ? "/" : " closed"}`}`);
+  assert.deepEqual(said([]), ["0 0", "0 src/", "1 1", "1 a/b/", "2 2", "2 3", "0 docs/", "1 4"]);
+  assert.deepEqual(said(["src"]), ["0 0", "0 src closed", "0 docs/", "1 4"]);
+  assert.equal(treeRows(files, new Set(["src/a/b"])).length, 6);
+});
+
+test("a file's parts are one card's, in the order they came", () => {
+  const e = (id: string, path: string) => ({ id, path, base: path, dir: "", added: 1, removed: 0, title: "", why: "", rows: [], cut: false });
+  assert.deepEqual(byFile([e("1", "a"), e("2", "b"), e("3", "a")]).map((parts) => parts.map((p) => p.id)), [["1", "3"], ["2"]]);
+});
+
+test("the lines between two parts are counted, unless a part says them", () => {
+  const line = (n: number) => ({ kind: "same" as const, old: n, new: n, text: "" });
+  assert.equal(between([line(14)], [line(41)]), 26);
+  assert.equal(between([line(14)], [line(15)]), undefined);
+  assert.equal(between([line(14), { kind: "skip", text: "25 lines without a change" }], [line(41)]), undefined);
+});
+
+test("a changed line makes another hash", () => {
+  const part = (text: string) => [{ added: 1, removed: 0, rows: [{ kind: "add" as const, new: 1, text }] }];
+  assert.equal(hashOf(part("a")), hashOf(part("a")));
+  assert.notEqual(hashOf(part("a")), hashOf(part("b")));
+});
+
+test("a removed line stands beside the one that took its place", () => {
+  const rows = ["same", "del", "del", "add", "same"].map((kind, i) => ({ kind: kind as "same" | "add" | "del", text: String(i) }));
+  assert.deepEqual(across(rows).map((a) => [a.left?.text, a.right?.text]), [["0", "0"], ["1", "3"], ["2", undefined], ["4", "4"]]);
+});
+
+test("only the words that changed are marked", () => {
+  assert.deepEqual(changedWords("return round(a);", "return floor(a);"), [[[7, 12]], [[7, 12]]]);
+  assert.deepEqual(changedWords("alpha", "beta"), [[], []]);
 });

@@ -3,7 +3,7 @@ import type { Row } from "../wire.ts";
 import type { Ends, Mark } from "./calls.ts";
 
 export type Act = "rename" | "pin" | "mute" | "hide" | "archive" | "end" | "delete" | "photo";
-export interface Item { act: Act; key: string; label: string; /** why not now: it can be read, not pressed */ why?: string; /** what to know before it is pressed */ says?: string; risk?: true }
+export interface Item { /** "changes": not an act on the thread, the way to its changes from a narrow head */ act: Act | "changes"; key: string; label: string; /** why not now: it can be read, not pressed */ why?: string; /** what to know before it is pressed */ says?: string; risk?: true }
 
 /** Names, pins and hiding are kept on this computer, for the person's own threads. A helper's name stands on its pane. */
 export function itemsOf(row: Row, host: string | undefined): Item[] {
@@ -50,6 +50,9 @@ const AFTER_G: Record<string, Goes> = { i: "inbox", u: "usage", r: "changes", n:
 export function heard({ key, ctrl, meta, alt, no, writes }: Pressed, after: boolean, mac: boolean, letters: boolean): Goes | "g" | undefined {
   if (no || alt) return undefined;
   if (key.toLowerCase() === "k" && (mac ? meta && !ctrl : ctrl && !meta)) return "find";
+  // (as in the terminal: ^L the Inbox, F1 the keys)
+  if (key.toLowerCase() === "l" && ctrl && !meta) return AFTER_G["i"];
+  if (key === "F1" && !ctrl && !meta) return "keys";
   if (!letters || ctrl || meta || writes) return undefined;
   if (after) return AFTER_G[key];
   return key === "g" ? "g" : key === "." ? "menu" : key === "?" ? "keys" : key === "o" ? "read" : key === "n" ? "write" : undefined;

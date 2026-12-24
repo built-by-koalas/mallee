@@ -1,155 +1,58 @@
-.in-col {
-  max-width: 800px;
-  margin: 0 auto;
-  padding: 28px 40px 40px;
-  min-width: 0;
-}
+/* What waits, across all projects; the start page has the same rows. A row begins and ends on the talk's two edges, its
+   hover reaches out; between rows there is room and no line. */
+.in-col { min-width: 0; max-width: calc(var(--talk) + 80px); margin: 0 auto; padding: 32px 40px 40px; }
+.in-section + .hidden + .in-section, .in-section + .in-section { margin-top: 32px; }
+.in-section > h2:not(.hidden) { padding-bottom: 4px; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); font-weight: 400; }
+.in-list { margin: 0; padding: 0; list-style: none; }
+.in-item { position: relative; z-index: 0; }
+.in-link { position: relative; display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 0; border-radius: var(--r1); color: var(--t1); }
+a.in-link:hover::before { content: ""; position: absolute; inset: 0 -12px; z-index: -1; border-radius: var(--r1); background: var(--hov); }
+.in-link:focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+.in-link .koala { animation: none; }
+.in-text { flex: 1; min-width: 0; }
+.in-headline, .in-meta { display: block; font-size: var(--ui); line-height: var(--ui-l); overflow-wrap: anywhere; }
+.in-meta { color: var(--t3); }
+/* (a question of a whole page takes two lines here: opened, all of it is there) */
+a.in-link .in-headline { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.in-time { flex: none; color: var(--t3); font-size: var(--small); line-height: var(--small-l); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-.in-section {
-  margin-bottom: 30px;
-}
-
-.in-section h2:not(.hidden) {
-  padding-bottom: 6px;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--t3);
-}
-
-.in-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.in-item {
-  border-top: 1px solid var(--line);
-}
-
-.in-link {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 60px;
-  padding: 11px 8px 11px 0;
-  color: var(--t1);
-  border-radius: 6px;
-}
-
-.in-link:hover {
-  background: var(--hov);
-}
-
-.in-link:focus-visible {
-  outline: 2px solid var(--tint);
-  outline-offset: -2px;
-}
-
-.in-link .koala {
-  animation: none;
-}
-
-.in-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.in-headline {
-  display: block;
-  font-size: 15px;
-  line-height: 21px;
-  font-weight: 500;
-  color: var(--t1);
-  overflow-wrap: anywhere;
-}
-
-.in-meta {
-  display: block;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--t3);
-  overflow-wrap: anywhere;
-}
-
-.in-time {
-  flex: none;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--t3);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.in-chev {
-  flex: none;
-  display: inline-flex;
-  opacity: 0.7;
-}
-
-.in-chev .icon {
-  width: 14px;
-  height: 14px;
-  stroke: var(--t3);
-}
-
-.in-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding-top: 12vh;
-}
-
-.in-empty .me-empty {
-  height: auto;
-  padding: 12px 24px 24px;
-}
-
-.in-empty-koala {
-  display: flex;
-  justify-content: center;
-}
-
-.in-empty-koala .koala {
-  width: 34px;
-  height: 34px;
-  background-size: auto 68px;
-  animation: none;
-}
-
-[data-theme="light"] .in-empty-koala .koala {
-  background-position-y: -34px;
-}
-
-@media (max-width: 720px) {
-  .in-col {
-    padding: 20px 16px 32px;
-  }
-
-  .in-link {
-    min-height: 64px;
-    padding: 12px 4px 12px 0;
-    gap: 8px;
-  }
-}
-
-/* A question that is answered here: /tmp/mac-design/web-full, "day-inbox". */
-.in-down .icon { transform: rotate(90deg); }
-.in-op .in-link:hover { background: none; }
+/* A question that is answered here, or on the start page, is one card: on its row's title (the logo 14, the sign 13, two
+   gaps of 8), 8 under the row, 16 over the next. (So many classes, to hold over the talk's own.) */
+:root .in-section .in-list .in-item .q { margin: 0; padding: 8px 0 16px 43px; border: 0; }
+:root .in-section .in-item .in-open .q { padding: 0; }
+.in-open { padding: 8px 0 16px 43px; }
+.in-item .q h2 { color: var(--t1); }
+/* (the numbers on that edge: the press area reaches out by its padding 12 and its border 1; at the right it ends on the
+   column's edge, or the whole column would be wider than its place) */
+:root .in-section .in-item .q-option { margin-inline: -13px 0; }
+:root .in-open .q-over { margin-top: 0; }
 .in-op .in-link:focus:not(:focus-visible) { outline: 0; }
-.in-open { padding: 0 0 18px 34px; }
-.in-open .q { margin: 0; padding: 0; border: 0; }
-.in-open .q-over { margin-top: 0; }
-.in-there { flex: none; margin-left: auto; font-weight: 500; }
+.in-there { flex: none; margin-left: auto; font-size: var(--ui); font-weight: 400; }
 .in-open > .in-there { display: inline-block; margin-top: 8px; }
-.in-done { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 0; border-top: 1px solid var(--line); color: var(--t2); }
-.in-done b { color: var(--t1); font-weight: 500; }
+.in-done { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 0; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
+.in-done b { color: var(--t1); font-weight: 400; }
 .in-said { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-.in-all { flex: none; }
-.in-all kbd { margin-left: 8px; }
-.in-unmarked { margin-bottom: 14px; color: var(--wait); }
-.in-way { display: flex; align-items: center; gap: 4px; padding-right: 8px; }
-.in-way .in-link { flex: 1; min-width: 0; }
+.in-unmarked { margin-bottom: 16px; color: var(--wait); }
+/* (its button stands before the time, so that the times are one column) */
+.in-way .in-text { padding-right: 84px; }
+.in-way > .b { position: absolute; right: 60px; top: 50%; translate: 0 -50%; }
+.top .in-all { flex: none; background: none; color: var(--t3); font-weight: 400; }
+.top .in-all:hover:enabled { background: var(--hov); color: var(--t1); }
+
+/* Nothing there: said where the first row would be. */
+.in-empty { padding-top: calc(min(12vh, 128px) - 32px); }
+.in-empty .me-empty { display: block; height: auto; padding: 0; }
+.in-empty .me-empty-inner { max-width: 60ch; text-align: left; }
+.in-empty .me-title { font-size: var(--title); line-height: var(--read-l); }
+.in-empty .me-body { margin-top: 4px; font-size: var(--read); line-height: var(--read-l); }
+.in-empty-koala { display: flex; margin-bottom: 16px; }
+.in-empty-koala .koala { width: 34px; height: 34px; background-size: auto 68px; animation: none; }
+[data-theme="light"] .in-empty-koala .koala { background-position-y: -34px; }
+
 @media (max-width: 720px) {
+  .in-col { padding: 20px 16px 32px; }
+  .in-link, .in-done { min-height: 48px; }
+  .in-empty { padding-top: 4px; }
   .in-open { padding-left: 0; }
   .in-there { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; margin-left: 0; }
   .in-done .in-there { margin-left: auto; }

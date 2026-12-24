@@ -357,6 +357,40 @@ def codex_refused(root: Path) -> None:
     print("PASS  a codex approval sends nothing on a digit, and Escape alone for its no; a plain question takes 2")
 
 
+def codex_pressed_early(root: Path) -> None:
+    """2 and Enter pressed while codex's answered question is still going, or its next one has only just come: nothing of
+    it answers the next one, which takes its 2 once it has stood."""
+    home, repo, _, program = prepare(root, "codex")
+    program.write_text(AGENT)
+    program.chmod(0o700)
+    agent, sent = Agent(home, "thread", codex_approval), b""
+    agent.put("echo first")
+    t = Terminal(home, cwd=repo)
+    t.expect(READY)
+    t.keys("/agent codex", "Enter", "ask me", "Enter")
+    t.expect("Don't run it")
+    for wait in (0, .1, .4, .8):
+        agent.ask_raw(codex_question())
+        t.expect("Which colour?")
+        time.sleep(STANDS)
+        (agent.box / "slow").write_text("0.5")
+        (agent.box / "then").write_text(codex_question().replace("Which colour?", "Which bed comes next?"))
+        agent.asked += 1
+        t.keys("1")
+        time.sleep(wait)
+        t.keys("2", "Enter")
+        sent += b"1"
+        agent.gets(sent)
+        t.expect("Which bed comes next?")
+        time.sleep(STANDS + 1)
+        assert agent.got() == sent, (wait, agent.got(), sent)
+        (agent.box / "slow").unlink()
+        t.keys("2")
+        sent += b"2"
+        agent.gets(sent)
+    print("PASS  keys pressed too early never answer codex's next question")
+
+
 def claude_with_modes(root: Path, foot: str, line: str = "", bypass: bool = False, above: str = "⏺ Done.") -> tuple[Terminal, Agent]:
     home, repo, _, program = prepare(root, "claude")
     program.write_text(MODES)
@@ -639,7 +673,7 @@ if __name__ == "__main__":
     # stopped from outside, it still ends its servers
     for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
     if not run_all(partial(isolated, scene) for scene in (
-            card, codex_refused,
+            card, codex_refused, codex_pressed_early,
             *(partial(from_normal, foot, line, mode) for foot, line in (
                 ("? for shortcuts", ""), ("-- INSERT --", ""), ("⏸ manual mode on", ""), ("", "garden main · opus"), ("", "garden main · 12%\nplan? 2 of 5"),
             ) for mode in ("accept edits", "plan")),

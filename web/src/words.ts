@@ -1,16 +1,21 @@
 // A conversation as the page shows it: turns gathered into blocks, and what a folded block says.
 // The same rules as src/transcript.rs.
 import { pieces, type Inline } from "./markdown.ts";
+import { totals } from "./pieces/patch.ts";
 import type { AgentName, OpenState, Turn, Row } from "./wire.ts";
 import type { Entry } from "./world.ts";
 
-export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker";
+export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker" | "work";
 
 export interface Block {
   /** Its first turn's. */
   id: string;
   kind: Kind;
   turns: readonly Turn[];
+  /** of a block of work: the blocks it gathers (talk/work.ts) */
+  of?: readonly Block[];
+  /** work of Canvas's line: opened, its cards stand in it, not behind a second line */
+  flat?: boolean;
 }
 
 const isTool = (t: Turn): boolean => t.kind === "tool" || t.kind === "did";
@@ -104,7 +109,7 @@ export function blocks(entries: readonly Entry[]): Block[] {
 }
 
 export function sameBlock(a: Block, b: Block): boolean {
-  return a.id === b.id && a.kind === b.kind && a.turns.length === b.turns.length && a.turns.every((t, i) => t === b.turns[i]);
+  return a.id === b.id && a.kind === b.kind && a.flat === b.flat && a.turns.length === b.turns.length && a.turns.every((t, i) => t === b.turns[i]);
 }
 
 /** A folded block's one line, in parts: names stand out. */
@@ -132,6 +137,7 @@ export function fileOf(t: Turn, folder: string): string {
 
 function countKey(t: Turn): string {
   if (t.kind === "image") return "showed";
+  if (t.kind === "thought") return "thought";
   if (SKIPPED.has(t.status)) return t.status;
   const verb = label(t).split(" ")[0] ?? "";
   switch (verb) {
@@ -169,7 +175,7 @@ export function summary(turns: readonly Turn[], folder: string): Summary {
   const say = (text: string, name = false): void => void parts.push({ text, name });
   const first = turns[0];
   if (!first) return { parts, failed: 0 };
-  if (first.kind === "thought") {
+  if (turns.length === 1 && first.kind === "thought") {
     say(first.seconds ? `Thought for ${first.seconds}s` : "Thought");
     return { parts, failed: 0 };
   }
@@ -187,6 +193,7 @@ export function summary(turns: readonly Turn[], folder: string): Summary {
         say(file, true);
       });
     } else if (key === "read" || key === "edited") verb(`${key} ${files.length} files`);
+    else if (key === "thought") verb(`thought${times(n)}`);
     else if (key === "searched") {
       const terms = new Set(of.map((t) => (t.text.startsWith("Searched for ") ? t.text.slice(13) : "")));
       const [term] = terms;
@@ -201,6 +208,11 @@ export function summary(turns: readonly Turn[], folder: string): Summary {
     else if (key === "showed") verb(`showed ${many(n, "picture")}`);
     else if (SKIPPED.has(key)) verb(`${n} ${key}`);
     else verb(n > 1 ? `${key} ×${n}` : key);
+    // (a file only written has no lines changed to speak of)
+    if (key === "edited" && !of.every((t) => t.text.startsWith("Wrote "))) {
+      const lines = of.map(totals).reduce((a, b) => ({ added: a.added + b.added, removed: a.removed + b.removed }));
+      if (lines.added + lines.removed > 0) say(` +${lines.added} −${lines.removed}`);
+    }
     start = false;
   }
   return { parts, failed: turns.filter((t) => t.status === "error").length };
