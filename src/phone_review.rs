@@ -84,7 +84,7 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
         let mut files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &root, &rows)).collect();
         keep_shut(&mut files, &mut []);
         let mut all = told(&files, &[], &[]);
-        says(&mut all, &root, &base_of(&root, &tree), None);
+        says(&mut all, &root, &base_of(&root, tree.main), None);
         return Ok(all);
     };
     let reviews = Reviews::at(&root).on(&state.slug);
@@ -106,9 +106,9 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
 
 /// What a change is measured from where no review says it, as its lines are: the main checkout has its uncommitted edits
 /// only, a branch is measured from where it left its base.
-fn base_of(root: &Path, tree: &crate::places::Worktree) -> String {
-    if tree.main || tree.base.is_empty() { return "HEAD".into(); }
-    git(root, &["merge-base", &tree.base, "HEAD"]).ok().flatten().map_or_else(|| "HEAD".into(), |out| String::from_utf8_lossy(&out).trim().to_string())
+fn base_of(root: &Path, main: bool) -> String {
+    let branch = (!main).then(|| mallee_branches::Repo::open(root).ok()?.here(root).ok()).flatten().filter(|t| !t.base.is_empty());
+    branch.and_then(|t| git(root, &["merge-base", &t.base, "HEAD"]).ok().flatten()).map_or_else(|| "HEAD".into(), |out| String::from_utf8_lossy(&out).trim().to_string())
 }
 
 /// What git says of each file in the list: `change` (new, deleted, renamed with `from`, changed), and of a picture, which
@@ -252,7 +252,7 @@ fn changed(folder: &str, path: &str) -> Result<(PathBuf, String, Option<String>)
     let listed = alone::checkout_changes(&tree)?.iter().chain(&alone::checkout_edits(&root)?).any(|f| is(&f.path))
         || alone::checkout_gone(&tree)?.iter().any(|p| p == path);
     if !listed { return Err(NOT.into()); }
-    let base = base_of(&root, &tree);
+    let base = base_of(&root, tree.main);
     Ok((root, base, None))
 }
 
@@ -447,6 +447,8 @@ mod tests {
         std::fs::write(root.join("new.gif"), "GIF89a").unwrap();
         std::fs::write(root.join(".env"), png(1)).unwrap();
         std::os::unix::fs::symlink("/etc/hosts", root.join("link.png")).unwrap();
+        // (git knows it, so it is one of the change's files)
+        run(&["add", "link.png"]);
         let of = |path: &str, before| picture(folder, path, before);
         let (was, now) = (of("shelf.png", true).unwrap(), of("shelf.png", false).unwrap());
         assert_eq!((&was["width"], &was["type"], &now["width"]), (&json!(1), &json!("image/png"), &json!(3)));
