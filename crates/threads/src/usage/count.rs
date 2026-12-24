@@ -589,6 +589,22 @@ fn each(dir: &Path, files: &Files, start: i64, mut give: impl FnMut(&str, Reply)
 #[derive(Default)]
 struct Sum { files: Files, used: Vec<Used>, own_cost: Vec<Cost>, rates: BTreeMap<String, f64>, own_priced: BTreeSet<String> }
 
+/// Visit counted replies before folding child threads into their parent.
+pub fn visit_replies(days: u32, now: i64, mut visit: impl FnMut(&str, &str, i64, u64)) -> std::io::Result<()> {
+    let dir = kept();
+    if !dir.exists() { return Ok(()); }
+    let files = files_kept(&dir);
+    let threads: HashMap<_, _> = files.values().map(|f| ((f.agent.as_str(), hash(&f.thread)), f.thread.as_str())).collect();
+    let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
+    let start = starts(days.clamp(1, DAYS), now, &offset);
+    each(&dir, &files, start, |agent, r| {
+        if r.at >= start {
+            let thread = threads.get(&(agent, r.thread)).copied().unwrap_or_default();
+            visit(agent, thread, r.at, r.given() + r.output);
+        }
+    })
+}
+
 /// The files, and what was used, by what is kept. Nothing kept yet: none.
 fn sum(dir: &Path, days: u32, by: &[By], prices_own: &Own, now: i64, offset: &impl Fn(i64) -> i64) -> std::io::Result<Sum> {
     if !dir.exists() { return Ok(Default::default()); }

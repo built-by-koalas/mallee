@@ -1,5 +1,7 @@
 //! `mallee usage`: plan limits and token counts at the makers' public API rates, and the formatting shared with the terminal page.
 
+mod tasks;
+
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,7 +11,7 @@ use usage::{Agent, Answer, By, Cost, Limit, NotCounted, PlanTimes, Used};
 /// The order agents appear in the limits list, matching the approved design.
 pub(crate) const LIMIT_ORDER: &[&str] = &["claude", "codex", "agy", "grok", "opencode", "pi"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const HELP: &str = "mallee usage [--days N] [--by agent,project,model,day,thread] [--ask] [--json]";
+const HELP: &str = "mallee usage [--days N] [--by agent,project,model,day,thread | --tasks] [--ask] [--json]";
 pub(crate) const NO_PRICE: &str = "no price known";
 pub(crate) const NEAR_PERCENT: f64 = 80.0;
 
@@ -19,6 +21,7 @@ struct Args {
     by: Vec<By>,
     ask: bool,
     json: bool,
+    tasks: bool,
 }
 
 fn parse_by(raw: &str) -> Result<Vec<By>, String> {
@@ -39,12 +42,13 @@ fn parse_by(raw: &str) -> Result<Vec<By>, String> {
 }
 
 fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
-    let mut args = Args { days: 30, by: vec![By::Agent], ask: false, json: false };
+    let mut args = Args { days: 30, by: vec![By::Agent], ask: false, json: false, tasks: false };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" | "help" => return Ok(None),
             "--json" => args.json = true,
+            "--tasks" => args.tasks = true,
             "--ask" => args.ask = true,
             "--days" => {
                 let value = it.next().ok_or_else(|| format!("mallee usage: --days needs a number\n{HELP}"))?;
@@ -59,6 +63,7 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             _ => return Err(format!("mallee usage: unknown argument {arg}\n{HELP}")),
         }
     }
+    if args.tasks && raw.iter().any(|arg| arg == "--by") { return Err(HELP.into()); }
     Ok(Some(args))
 }
 
@@ -71,6 +76,7 @@ pub fn run(raw: &[String]) -> Result<(), String> {
         usage::ask_all();
     }
     let ans = mallee::used::answer(args.days, &args.by).map_err(|e| format!("mallee usage: {e}"))?;
+    if args.tasks { return tasks::run(&ans, args.json); }
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     if args.json {
         let written = serde_json::to_writer_pretty(&mut out, &ans).map_err(|e| format!("mallee usage: {e}"))
@@ -365,10 +371,10 @@ mod tests {
     #[test]
     fn parses_flags_including_ask() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_args(&s(&[])).unwrap(), Some(Args { days: 30, by: vec![By::Agent], ask: false, json: false }));
+        assert_eq!(parse_args(&s(&[])).unwrap(), Some(Args { days: 30, by: vec![By::Agent], ask: false, json: false, tasks: false }));
         assert_eq!(
             parse_args(&s(&["--days", "7", "--by", "agent,project,model", "--ask", "--json"])).unwrap(),
-            Some(Args { days: 7, by: vec![By::Agent, By::Project, By::Model], ask: true, json: true })
+            Some(Args { days: 7, by: vec![By::Agent, By::Project, By::Model], ask: true, json: true, tasks: false })
         );
         assert_eq!(parse_args(&s(&["--help"])).unwrap(), None);
         assert!(parse_args(&s(&["--days", "0"])).is_err());
