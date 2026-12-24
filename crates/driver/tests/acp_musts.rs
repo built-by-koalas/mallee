@@ -253,6 +253,8 @@ fn the_last_mode_set_wins_before_any_turn_and_no_turn_sends_an_old_one() {
     let st = Stage::new("lastmode");
     let mut s = st.spec("opencode", "ask");
     s.task = String::new();
+    // started held: one started without its asking rules is not switched into ask or plan
+    s.mode = "ask".into();
     let w = wire::of("opencode").unwrap();
     w.start(&s).unwrap();
     let mode = w.settings(&s.dir).into_iter().find(|x| x.kind == wire::Kind::Mode).unwrap();
@@ -294,11 +296,11 @@ fn holds_and_leaves() {
 
 #[test]
 fn two_processes_beside_the_agent_and_it_stays_when_mallee_is_gone() {
-    let dir = std::env::temp_dir().join(format!("mallee-musts-left-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mallee-musts-gone-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let left = std::process::Command::new(std::env::current_exe().unwrap()).args(["holds_and_leaves", "--exact"])
         .env("MALLEE_TEST_HOLD", &dir).output().unwrap();
-    assert!(left.status.success());
+    assert!(left.status.success(), "{left:?}");
     let group = std::fs::read_to_string(dir.join("pid")).unwrap();
     assert!(wire::alive(&dir));
     wire::write(&mut wire::lock(&dir).unwrap(), &serde_json::json!({"said": "after it left"})).unwrap();
