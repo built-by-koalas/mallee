@@ -2722,6 +2722,10 @@ impl App {
         let Some(agent) = agents.get(self.ribbon.0).cloned() else { return };
         let mut model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
         let effort = self.ribbon_effort.take();
+        // (what is being taken up would overwrite it)
+        if self.session.home() && self.session.starting.as_ref().is_some_and(|s| s.conv.is_some()) {
+            return self.session.note = "Its agent is starting: pick once it is up.".into();
+        }
         // (one that ended here still has its conversation: another agent takes that over)
         if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
             if let Some(m) = model.as_deref() {

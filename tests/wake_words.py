@@ -43,6 +43,11 @@ def play(root: Path, agent: str, case: str) -> None:
     home, repo, config, program = prepare(root, agent)
     program.write_text(SLOW)
     program.chmod(0o755)
+    # "across": the thread woken is another agent's than the one on screen
+    other = ("codex" if agent == "claude" else "claude") if case.startswith("across") else agent
+    if other != agent:
+        (home / "bin" / other).write_text(SLOW)
+        (home / "bin" / other).chmod(0o755)
     subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
     (config / "projects").write_text(str(repo) + "\n")
     t = Terminal(home, "first", cwd=repo, args=(agent,))
@@ -67,23 +72,51 @@ def play(root: Path, agent: str, case: str) -> None:
     says(FIRST)
     first = json.loads((home / "begun").read_text().splitlines()[0])[2]
     if case != "start":   # another one after it: mallee wakes the last on its own as it opens, and FIRST is to rest till clicked
-        new_page()
+        if other == agent:
+            new_page()
+        else:
+            end_servers(root)
+            t = Terminal(home, "other", cwd=repo, args=(other,))
+            t.expect(f"What should {other} work on?")
+            time.sleep(1)
         says(OTHER)
     end_servers(root)   # their agents with them: the threads rest
 
     before = [FIRST] if case == "start" else [FIRST, OTHER]
     if case == "start": (home / "slow").touch()
-    t = Terminal(home, "again", cwd=repo, args=(agent,))
+    t = Terminal(home, "again", cwd=repo, args=(other,))
     if case != "start":
         until(lambda: "Done with it." in beside() and OTHER in beside() and "waking" not in t.expect(""), lambda: f"the last one never came up:\n{t.expect('')}")
         time.sleep(3)
         assert resumed() == 1, "the thread to be woken was woken already"
         (home / "slow").touch()
+        if case == "across-fails": (home / "fails").touch()
         if case == "home": new_page()
         t.click(FIRST[:14])
     # its words, the agent still starting
     until(lambda: "Done with it." in beside() and FIRST in beside() and OTHER not in beside(), lambda: f"its words never came:\n{t.expect('')}", 3)
     assert not (home / "up").exists(), "the agent was up before the words showed"
+
+    def named() -> None:
+        """The agent named beside the box is the thread's."""
+        foot = [r for r in t.tmux("capture-pane", "-pt", t.target).splitlines() if r.strip()][-1]
+        assert f" {agent}  ⌄" in foot, f"not named {agent}: {foot.strip()}"
+    if case != "across-fails": named()
+    if case == "across-fails":   # its agent ends as it starts: the thread stays its own agent's, and takes it up again
+        t.expect("that model is not to be had")
+        time.sleep(1)
+        (home / "fails").unlink()
+        before_n = len((home / "begun").read_text().splitlines())
+        t.keys("-l", SECOND)
+        t.expect(SECOND)
+        t.keys("Enter")
+        # (the line that says why it failed stood where the name is until now)
+        until(lambda: "waking" in t.expect(""), lambda: f"not taken up again:\n{t.expect('')}", 3)
+        named()
+        until(lambda: told(home) == [*before, SECOND], lambda: f"told {told(home)!r}\n{t.expect('')}")
+        new = [json.loads(row) for row in (home / "begun").read_text().splitlines()[before_n:]]
+        assert [(row[0], row[2]) for row in new] == [(agent, first)], f"taken up by {new}, not {agent}'s {first}"
+        return
 
     def writes(words: str) -> None:
         t.keys("-l", words)
@@ -124,7 +157,7 @@ def main() -> None:
     agents = sys.argv[2:] or ["claude", "codex", "agy"]
     failed = []
     for agent in agents:
-        for case in ("sent", "typed", "two", "home", "start"):
+        for case in ("sent", "typed", "two", "home", "start", "across", "across-fails"):
             with tempfile.TemporaryDirectory(prefix="ww-", dir="/tmp", ignore_cleanup_errors=True) as tmp:
                 try:
                     play(Path(tmp), agent, case)

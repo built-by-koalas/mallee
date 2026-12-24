@@ -2123,7 +2123,11 @@ impl Session {
     /// The words of a thread being taken up, at once: its agent can take seconds to come up. For a window of mallee's own: what a
     /// browser or a phone streams is told of the thread once its agent is there. (Read again then: turns go by their number.)
     pub fn show_waking(&mut self) {
-        let Some(c) = self.starting.as_ref().and_then(|s| s.conv.clone()) else { return };
+        let Some(s) = &self.starting else { return };
+        let Some(c) = s.conv.clone() else { return };
+        // (of the woken thread from here on: it is named so, and a start that fails leaves it that agent's)
+        (self.agent, self.model, self.effort) = (s.agent.clone(), s.model.clone(), s.effort.clone());
+        self.skills = slash::skills(&self.agent, &self.root);
         self.retarget(String::new());
         self.found(head(c, &[]));
     }
