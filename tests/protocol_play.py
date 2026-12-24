@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import tui_terminal  # noqa: E402  (reads the program from argv)
 
 # What each stand-in asks a permission at.
-TASK = {"grok": "stand:ask", "opencode": "stand:ask", "agy": "stand:ask", "codex": "run the tests"}
+TASK = {"grok": "stand:ask", "opencode": "stand:ask", "agy": "stand:ask", "codex": "run"}
 COLOURS = ["#1d1f21", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
            "#969896", "#ff7b7b", "#d7e07a", "#ffd97a", "#9cc4ea", "#d6b4dc", "#a6e3da", "#ffffff"]
 
@@ -64,7 +64,7 @@ def as_html(screen: str) -> str:
 
 
 # (the agent's own screen as its stand-in draws it: the mode line mallee reads to come back)
-SCREENS = {"grok": "╭────╮\n│ ❯  │\n╰── Grok 4.7 (high) ─╯\nShift+Tab:mode", "opencode": "┃ Build · stand", "agy": "> \n   stand · shop", "codex": "› "}
+SCREENS = {"grok": "╭────╮\n│ ❯  │\n╰── Grok 4.7 (high) ─╯\nShift+Tab:mode", "opencode": "  ┃ \n  ┃\n  ┃  Build · stand\n  ╹▀▀▀▀", "agy": "────────\n> \n────────\n? for shortcuts        stand · shop", "codex": "› "}
 
 
 def stands(home: Path) -> None:

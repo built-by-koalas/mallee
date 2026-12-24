@@ -666,7 +666,7 @@ fn moved(from: &str) -> Vec<(&'static str, String)> {
 
 /// "Open in its own terminal": one driven over its protocol ends there and is taken up by the agent's own program in a
 /// terminal, with its name and its place. Never two that write to one session. Its pane.
-// ponytail: codex could keep both on one socket (`Can::both`); it moves like the others until that is wanted
+// ponytail: one whose terminal joins the same server (codex, `Can::both`) is refused: two panes of one thread need a design
 pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String> {
     if !crate::wired::is(&p.id) { return Err(format!("{} has a terminal of its own already", called(p))); }
     p.current(&mux::all_panes())?;
@@ -694,7 +694,9 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     if mallee_driver::wire::of(&p.agent).is_none() || !p.machine.is_empty() { return Err(format!("mallee drives {} by its screen", called(p))); }
     p.current(&mux::all_panes())?;
     closable(p, None).map_err(|e| e.to_string())?;
-    let id = p.conversation().to_string();
+    let mut id = p.conversation().to_string();
+    // opencode's window says its conversation at its first turn: until then, the one it was opened on
+    if id.is_empty() && p.agent == "opencode" { id = mux::tagged(&p.id, "replaced").split(' ').nth(2).unwrap_or_default().to_string(); }
     if id.is_empty() { return Err(format!("{} has no conversation yet to take up", called(p))); }
     let mode = mode_to_keep(&p.agent, mux::mode_there(&p.id, &p.agent).as_deref(), &mux::tagged(&p.id, "mode"))?;
     let labels = moved(&p.id);
