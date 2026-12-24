@@ -309,6 +309,12 @@ mod tests {
         out(json!({"type": "stream_event", "event": {"type": "content_block_stop"}}));
         out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "user_message_uuids": []}));
         assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // never failed after a stop, whatever it still sends before its result
+        Claude.tell(&dir, "stopped again", &[]).unwrap();
+        out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "mallee-3"}}));
+        out(json!({"type": "assistant", "message": {"content": []}}));
+        out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
         // a turn that failed is not done
         Claude.tell(&dir, "three", &[]).unwrap();
         out(json!({"type": "result", "subtype": "success", "is_error": true, "result": "API Error: overloaded"}));
