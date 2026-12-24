@@ -8830,6 +8830,9 @@ fn run() -> Result<(), String> {
         && go == "go" {
             return alone::go(target);
         }
+    if all.first().is_some_and(|a| a == "storage") {
+        return mallee::storage::run(&all[1..]);
+    }
     if all.first().is_some_and(|a| a == "sub") {
         return sub::run(&all[1..]);
     }

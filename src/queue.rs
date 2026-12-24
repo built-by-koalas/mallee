@@ -81,6 +81,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     }
     fs::rename(&path, path.with_extension("running"))?;
     drop(guard);
+    crate::storage::space(&cwd, false)?;
     // Replace this process so the caller gets the command's exact streams, signals and exit status.
     rustix::io::fcntl_setfd(&ticket, rustix::io::FdFlags::empty())?;
     Err(Command::new(&args[1]).args(&args[2..]).env("MALLEE_QUEUE", dir).exec())
