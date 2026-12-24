@@ -462,6 +462,29 @@ mod tests {
         (pane, Some(tab))
     }
 
+    #[test]
+    fn the_moment_before_a_key_counts_runs_from_the_frame_written_out() {
+        crate::plan_comments::alone("subs::tests::the_moment_before_a_key_counts_runs_from_the_frame_written_out", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            app.session.state.asks = Some(crate::plan_comments::runs("cargo test"));
+            (app.cols, app.reading) = (80, 74);
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 60)).unwrap();
+            // a frame that takes a while to reach the screen
+            let mut slow = |app: &mut App| {
+                app.layout_thread();
+                let began = std::time::Instant::now();
+                t.draw(|f| { view::draw(app, f); std::thread::sleep(std::time::Duration::from_millis(200)); }).unwrap();
+                app.on_screen(began);
+            };
+            slow(&mut app);
+            let up = app.question.up.get().unwrap();
+            assert!(up.elapsed() < std::time::Duration::from_millis(100), "{:?}", up.elapsed());
+            // drawn again where it stands: it has stood since it was first seen
+            slow(&mut app);
+            assert_eq!(app.question.up.get(), Some(up));
+        });
+    }
+
     fn text(l: &Line) -> String { l.spans.iter().map(|s| s.content.as_ref()).collect() }
 
     #[test]

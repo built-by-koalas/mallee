@@ -45,7 +45,7 @@ pub(super) struct Menu {
     pick: usize,
     done: Arc<Mutex<Option<Done>>>,
     /// since when the second question is on screen
-    asked: std::cell::Cell<Option<Instant>>,
+    pub(super) asked: std::cell::Cell<Option<Instant>>,
 }
 
 fn count(n: usize, one: &str, many: &str) -> Option<String> { match n { 0 => None, 1 => Some(format!("1 {one}")), n => Some(format!("{n} {many}")) } }
