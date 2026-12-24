@@ -203,9 +203,8 @@ def play(agent: str, browser) -> list[str]:
     home, repo = root / "home", root / "shop"
     stands(home)
     (home / "config/mallee").mkdir(parents=True)
-    (home / "config/mallee/tui.toml").write_text(f'protocol = ["{agent}"]\n')
     repo.mkdir()
-    env = {**tui_terminal.environment(home), "MALLEE_ACP_TRY": "1", "XDG_CACHE_HOME": str(home / ".cache"),
+    env = {**tui_terminal.environment(home), "XDG_CACHE_HOME": str(home / ".cache"),
            "ACP_STAND_HOME": str(home / "stand")}
     for args in (["init", "-q", "-b", "main"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "shop"]):
         subprocess.run(["git", *args], cwd=repo, env=env, check=True)
@@ -232,7 +231,7 @@ def play(agent: str, browser) -> list[str]:
 
     web = None
     try:
-        mallee("sub", "start", agent, "--name", "till", task)
+        mallee("sub", "start", agent, "--mode", "ask", "--name", "till", task)
         time.sleep(2)
         listed = mallee("sub", "list", "--json")
         assert '"w-' in listed or "sw-" in listed, f"no pane-less thread:\n{listed}"
@@ -240,8 +239,7 @@ def play(agent: str, browser) -> list[str]:
         assert not panes.strip(), f"a tmux pane was made for it:\n{panes}"
 
         # the terminal: the thread, its question, the answer
-        # (its own environment says the try too, as the person's would: a resume starts from the screen)
-        t = tui_terminal.Terminal(home, "look", cwd=repo, binary="env", args=("MALLEE_ACP_TRY=1", f"ACP_STAND_HOME={home / 'stand'}", BIN))
+        t = tui_terminal.Terminal(home, "look", cwd=repo, binary="env", args=(f"ACP_STAND_HOME={home / 'stand'}", BIN))
         def screen() -> str: return t.tmux("capture-pane", "-epNt", "look")
         t.expect(tui_terminal.READY)
         t.click("till")
@@ -256,7 +254,7 @@ def play(agent: str, browser) -> list[str]:
                 assert web.stdout and web.stdout.readline() == "ready\n", "mallee web did not start"
 
             def look():
-                again = tui_terminal.Terminal(home, "look", cwd=repo, binary="env", args=("MALLEE_ACP_TRY=1", f"ACP_STAND_HOME={home / 'stand'}", BIN))
+                again = tui_terminal.Terminal(home, "look", cwd=repo, binary="env", args=(f"ACP_STAND_HOME={home / 'stand'}", BIN))
                 again.expect(tui_terminal.READY)
                 return again
 

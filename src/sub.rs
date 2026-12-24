@@ -15,9 +15,10 @@ use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--fast|--no-fast] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
+const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--fast|--no-fast] [--terminal] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
     Reuse an idle conversation or start one named from the branch or task.
     --fast and --no-fast start a fresh Codex terminal with its own speed setting.
+    --mode ask uses a local protocol where supported. --terminal forces a fresh screen.
     With --mode, reuse only a helper whose screen confirms that mode.
     --new and --name start fresh. Compare starts each agent on the same task,
     e.g. claude,codex --name save gives save-claude and save-codex.
@@ -803,11 +804,6 @@ fn mode_to_keep(agent: &str, said: Option<&str>, started: &str) -> Result<String
     }
 }
 
-/// MALLEE_ACP_TRY, as this mallee has it, for the agent's start: wire::off asks for it.
-fn acp_try() -> Vec<(String, String)> {
-    std::env::var("MALLEE_ACP_TRY").ok().map(|v| ("MALLEE_ACP_TRY".to_string(), v)).into_iter().collect()
-}
-
 /// What goes along as a thread moves between its protocol and a terminal of its own.
 const MOVES: [&str; 14] = ["task", "since", "model", "effort", "mode", "worktree", "base", "ssh", "machine", "branch", "forked", "sent", "boards", "replied"];
 
@@ -866,7 +862,7 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let labels = moved(&p.id);
     let of = |k: &str| labels.iter().find(|l| l.0 == k).map_or_else(String::new, |l| l.1.clone());
     let argv = crate::agents::argv(&p.agent, &of("model"), &of("effort"), &[]);
-    let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, mode, resume: Some(id.clone()), env: acp_try(), ..Default::default() };
+    let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, mode, resume: Some(id.clone()), ..Default::default() };
     let old_pid = mux::pid(&p.id).unwrap_or_default();
     // as above: its protocol takes the session up first, and its terminal closes only then
     let pane = mux::open_wired(root, &p.parent, &p.name, start, who)?;
@@ -905,7 +901,7 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
         let mode = resumed_in(who, wire.mode(&dir)?);
         let (model, effort) = chosen.unwrap_or_else(|| (of("model"), of("effort")));
         let argv = crate::agents::argv(&agent, &model, &effort, &[]);
-        let mut env = if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { acp_try() };
+        let mut env = if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { Vec::new() };
         env.extend(Some(of("koala_project")).filter(|p| !p.is_empty()).map(|p| ("MALLEE_KOALA_PROJECT".to_string(), p)));
         let start = mallee_driver::wire::Start { cwd: cwd.as_str().into(), agent: agent.clone(), model, effort, argv, mode: mode.clone(), resume: Some(id.clone()),
             rules: wired_rules(&agent, &crate::memory::facts_here()), env, ..Default::default() };
@@ -1875,6 +1871,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err(format!("mallee sub: no agent {agent} (one of {})", mux::AGENTS.join(", ")));
     }
     let (mut model, mut effort, mut words, mut new, mut branch, mut machine, mut from) = (String::new(), String::new(), Vec::new(), false, String::new(), String::new(), String::new());
+    let mut terminal = false;
     let mut fast = None;
     let mut mode = String::new();
     let mut headless = false;
@@ -1891,6 +1888,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 fast = Some(a == "--fast");
                 new = true;
             }
+            "--terminal" => { terminal = true; new = true; }
             "--new" => new = true,
             "--name" => {
                 if explicit.is_some() { return Err("mallee sub start: give one --name".into()); }
@@ -1939,12 +1937,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !machine.is_empty() && branch.is_empty() {
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
-    // over its protocol, with no terminal, where tui.toml names it (`protocol`)
-    // (in plan mode claude alone: its request to leave is a request of its stream, which can be refused there)
-    let wired = !headless && machine.is_empty() && (mode != "plan" || agent == "claude") && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent)
-        // (every protocol but claude's stream is behind wire::off until its real try: its screen till then)
-        && (agent == "claude" || !acp_try().is_empty());
-    if wired && fast.is_some() { return Err("mallee sub start: Codex speed selection requires a terminal".into()); }
+    if terminal && headless { return Err("Choose either --terminal or --headless".into()); }
+    // Native forks and speed overrides need the agent's terminal. Never silently lose their argv.
+    let wired = !terminal && !headless && machine.is_empty() && fast.is_none() && from.is_empty()
+        && (agent == "claude" || matches!(mode.as_str(), "" | "ask"))
+        && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent, &mode);
+    if wired && agent != "claude" && mode.is_empty() { mode = "ask".into(); }
     let headless = headless || wired;
     crate::trace("sub args");
     model = held_model(root, &lead_of(&me()), agent, &model)?;
@@ -1974,6 +1972,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let session = tmux::session(root);
     if !new && !compare && mode != "plan" && queue::limit(&session).is_none() {
         for (p, _taken) in free(root, agent, &model)? {
+            if wired != crate::wired::is(&p.id) { continue; }
             let input = if mode.is_empty() { None } else {
                 let Some(input) = mode_input(&p, &mode) else { skipped = true; continue };
                 Some(input)
@@ -2123,10 +2122,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             let start = mallee_driver::wire::Start {
                 cwd: local.into(), agent: agent.into(), model: model.clone(), effort: effort.clone(), mode: mode.clone(), task: if queued { String::new() } else { task.clone() }, argv: argv.clone(),
                 rules: wired_rules(agent, &memory),
-                env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { acp_try() },
+                env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { Vec::new() },
                 ..Default::default()
             };
-            mux::open_wired(root, &parent, &name, start, who)?
+            mux::open_wired(root, &parent, &name, start, who).map_err(|e| {
+                format!("{agent} protocol: {e}. Check the session before retrying. Use mallee sub start {agent} --terminal for its own screen.")
+            })?
         } else {
             mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), "", who)?
         };

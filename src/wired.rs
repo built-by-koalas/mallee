@@ -25,9 +25,9 @@ const SHOWN: usize = 4000;
 pub use mallee_mux::tmux::is_wired as is;
 
 /// Whether tui.toml names this agent to be driven over its protocol (`protocol = ["grok"]`).
-pub(crate) fn on(agent: &str) -> bool {
+pub(crate) fn on(agent: &str, mode: &str) -> bool {
     let table = std::fs::read_to_string(crate::config_file("tui.toml")).ok().and_then(|t| toml::from_str::<toml::Table>(&t).ok());
-    table.and_then(|t| t.get("protocol")?.as_array().map(|all| all.iter().any(|a| a.as_str() == Some(agent)))).unwrap_or(false)
+    table.and_then(|t| t.get("protocol")?.as_array().map(|all| all.iter().any(|a| a.as_str() == Some(agent)))).unwrap_or(mode == "ask" && agent != "claude")
 }
 
 /// Where the stream folders are, mallee's headless claude ones among them.

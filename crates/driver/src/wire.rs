@@ -325,20 +325,12 @@ pub(crate) fn mode_argv(agent: &str, mode: &str, argv: Vec<String>) -> Result<Ve
     })
 }
 
-/// The one gate: no agent is driven over its protocol until a real try of it has shown it asks
-/// before it acts and keeps the mode it is given. `MALLEE_ACP_TRY` in its environment opens it, for
-/// the stand-ins and that try; it loosens nothing the agent is started with. (claude's stream is not
-/// behind it.)
-pub(crate) fn off(agent: &str, env: &[(String, String)]) -> Result<(), String> {
-    if env.iter().any(|(k, _)| k == "MALLEE_ACP_TRY") { return Ok(()); }
-    let why = match agent {
-        "grok" => "nothing has shown yet that grok asks before it acts over its protocol",
-        "opencode" => "nothing has shown yet that opencode keeps its mode over its protocol",
-        "agy" => "agy's protocol command takes none of the settings that hold it, and no real session has shown what it asks",
-        "codex" => "codex has not had its one real try over its app server",
-        _ => "no real try has shown it asks before it acts",
-    };
-    Err(format!("mallee doesn't drive {agent} over its protocol yet ({why}): start it in its own terminal"))
+/// Only launch in modes whose review policy the driver can enforce.
+pub(crate) fn check_mode(s: &Start) -> Result<(), String> {
+    if matches!(s.mode.as_str(), "ask" | "plan") || s.env.iter().any(|(k, _)| k == "MALLEE_ACP_TRY") {
+        return Ok(());
+    }
+    Err(format!("{} cannot keep this mode over its protocol. Use its own terminal.", s.agent))
 }
 
 // The holder, shared by the dialects.

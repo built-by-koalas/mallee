@@ -712,7 +712,7 @@ impl Wire for Acp {
     }
 
     fn start(&self, s: &Start) -> Result<u32, String> {
-        super::off(&s.agent, &s.env)?;
+        super::check_mode(s)?;
         if s.agent == "opencode" && matches!(s.mode.as_str(), "ask" | "plan") {
             crate::commands::opencode_ask_allowed(&s.cwd, &s.env)?;
         }

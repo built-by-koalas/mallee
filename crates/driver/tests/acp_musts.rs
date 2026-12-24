@@ -198,7 +198,7 @@ fn its_own_terminal_is_in_the_same_mode_or_not_at_all() {
 }
 
 #[test]
-fn each_agent_over_its_protocol_is_off_and_says_why() {
+fn unverified_modes_require_the_agents_own_terminal() {
     let st = Stage::new("off");
     for agent in ["grok", "opencode", "agy", "codex"] {
         let mut s = st.spec(agent, "ask");
