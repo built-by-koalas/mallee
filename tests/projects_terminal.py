@@ -1481,7 +1481,10 @@ def review_outdated(root: Path):
     # the finding can be marked before the changed line is drawn
     t.expect("outdated")
     screen = t.expect("quinces")
-    assert "outdated" in screen and "why these" in screen and "1 open" in screen, screen
+    assert "outdated" in screen and "why these" in screen, screen
+    # the review's head counts only where it has room for the counts: read them on a wide window
+    t.tmux("resize-window", "-t", t.target, "-x", "200", "-y", "48")
+    t.expect("1 open")
     for x, y in ((80, 24), (100, 30), (160, 48)):
         t.tmux("resize-window", "-t", t.target, "-x", str(x), "-y", str(y))
         time.sleep(.3)
