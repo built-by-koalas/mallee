@@ -604,7 +604,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
   const list = (
     <nav class="ch-files" aria-label="Changed files">
       <p class="ch-files-head">
-        {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}<Counts added={changes.added} removed={changes.removed} /></>}
+        {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"}`}{changes.added + changes.removed > 0 && <>{" \u00b7 "}<Counts added={changes.added} removed={changes.removed} /></>}</>}
       </p>
       <ul class="ch-files-list">
         {tree && treeRows(files.filter((f) => first.has(f.path)), closed).map((row) => ("file" in row ? fileRow(row.file, row.depth) : (
