@@ -413,6 +413,23 @@ def refused(root: Path) -> None:
     print("PASS  a failed asking says why, and leaves what was known")
 
 
+def tasks(root: Path) -> None:
+    home, shop = lays(root)
+    start = int(NOW - 2 * DAY)
+    def task(n: int, begin: int, end: int) -> dict[str, Any]:
+        return dict(n=n, done=True, came_to="verified", attempts=[dict(agent="claude", thread="pears", started=begin, ended=end)])
+    (shop / ".mallee-board.json").write_text(json.dumps([task(1, start, start + 40), task(2, start + 40, start + 100)]))
+    report = json.loads(mallee(home, "usage", "--tasks", "--json"))
+    measured = json.loads(mallee(home, "usage", "--json"))
+    total = sum(sum(row.get(k, 0) for k in ("input", "cache_read", "cache_write", "output")) for row in measured["used"])
+    a, b = (report["tasks"][f"board/{n}"][0] for n in (1, 2))
+    assert (a["tokens"], b["tokens"]) == (40 * 14500, 60 * 14500), report
+    assert a["checks"] == b["checks"] == []
+    assert total == report["total"] == a["tokens"] + b["tokens"] + report["unattributed"], report
+    assert asked(home) == []
+    print("PASS  one helper on two tasks reconciles with the ordinary usage report")
+
+
 def command(root: Path) -> None:
     """`mallee usage`: the same numbers, plain where it is no terminal; asks with --ask alone, and the page then has the answers."""
     home, shop = lays(root)
@@ -627,7 +644,7 @@ def colours_black(root: Path) -> None: colours(root, "black")
 def colours_solid(root: Path) -> None: colours(root, "solid")
 
 
-SCENES = [opened, held, line, press, click, refused, command, panel, panel_leader, ctrl_p, small, small_asked, colours_black, colours_solid]
+SCENES = [opened, held, line, press, click, refused, command, tasks, panel, panel_leader, ctrl_p, small, small_asked, colours_black, colours_solid]
 
 if __name__ == "__main__":
     ends_cleanly()

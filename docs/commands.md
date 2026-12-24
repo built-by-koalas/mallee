@@ -21,9 +21,16 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee update [--check]` | Look for, or install, a new release |
 | `mallee hooks [status \| on \| off] [--dry-run]` | Mallee's hooks in your agents' settings |
 | `mallee usage [--days <n>] [--by agent,project,model,day,thread] [--ask] [--json]` | Your plans' limits, and the tokens your agents used here in the last 30 days, or in `--days` (1 to 31), with what they would cost at the makers' public API prices. That is no bill. `--ask` first asks agy, grok and opencode for their limits, which uses your sign-in there |
+| `mallee usage --tasks [--days <n>] [--json]` | Break down local usage by factory run and by task on this worktree’s board, with one line per attempt and command checks tied to their commits |
 | `mallee status-line [on \| off]` | Whether mallee reads claude's limits from its status line, before one is reached. Before you say, only where you have a status line of your own, which shows as it did. A line you change while claude runs shows after its next start |
 
 After a restart of your computer or of tmux, `mallee` asks once in your terminal, before it opens: **These were working. Go on?** It lists the agents that were at work or asking something, and their leads. Only **y** starts them again, on their threads, in plan mode if they were in it and else asking for leave, also where they didn’t before. Nothing is sent to them. Anything else starts nothing, and `mallee sub resume` lists them (for one with no name, give the thread’s id at the end of its row). Not offered: an agent that you ended through mallee, one on another machine, a headless one, and agy and grok.
+
+### Task usage
+
+Use `mallee usage --tasks` from the checkout where you delegated a task. Each factory run groups its steps and retries. Board assignments start when a helper takes a task and end when it hands it over or marks it done. A handoff keeps the original task number. A board completion alone records no check. Factory checks show the commit, command name and whether the exit was expected. A regression can be expected to fail on the original commit.
+
+The report matches local replies by provider, conversation and time, at one-second resolution. Only replies with one matching attempt count toward that task. Unattributed usage includes other projects, shared lead turns, overlapping assignments and replies with no known session. Older boards have no attempt history. A zero means no tokens were attributed. Add the attempt counts and unattributed tokens to get the full measured total for the period.
 
 ### Reading usage counters
 

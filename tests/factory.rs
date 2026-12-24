@@ -20,8 +20,11 @@ ident = sys.argv[sys.argv.index("--session-id") + 1] if "--session-id" in sys.ar
 log = os.path.join(folder, ident + ".jsonl")
 def keep(kind, content):
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    message = {"role": kind, "content": content}
+    if kind == "assistant":
+        message.update(id=str(uuid.uuid4()), model="scripted", usage={"input_tokens": 10, "output_tokens": 2})
     with open(log, "a") as f:
-        f.write(json.dumps({"type": kind, "uuid": str(uuid.uuid4()), "sessionId": ident, "cwd": cwd, "timestamp": at, "message": {"role": kind, "content": content}}) + "\n")
+        f.write(json.dumps({"type": kind, "uuid": str(uuid.uuid4()), "sessionId": ident, "cwd": cwd, "timestamp": at, "message": message}, separators=(",", ":")) + "\n")
 def state(value):
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_state", value], check=True)
 def box(words=""):
@@ -449,6 +452,13 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let shown: Vec<_> = tests.iter().map(|e| (e["name"].as_str().unwrap(), e["exit"].as_i64().unwrap(), e["expected"].as_bool().unwrap())).collect();
     assert_eq!(shown, [("regression", 1, true), ("regression", 0, true), ("suite", 0, true)]);
     assert_ne!(tests[0]["commit"], tests[1]["commit"]);
+    let report = lab.json(&["usage", "--tasks"]);
+    let attempts = report["tasks"][format!("factory/{id}")].as_array().unwrap();
+    let checked = attempts.iter().find(|a| a["step"] == "test").unwrap();
+    assert_eq!(checked["checks"][1]["commit"], tests[1]["commit"]);
+    assert_eq!(checked["checks"][1]["exit"], 0);
+    assert_eq!(report["unattributed"], 0, "{report}");
+    assert!(report["total"].as_u64().unwrap() > 0, "{report}");
 
     // the branch moves: that approval, and every check before it, no longer counts
     let wt = PathBuf::from(run["worktree"].as_str().unwrap());
