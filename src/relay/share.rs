@@ -449,6 +449,51 @@ mod tests {
         assert!(!claim(&db, "c1", 5, 1002, Some("yes")).unwrap());
     }
 
+    #[test]
+    fn a_send_is_spent_on_the_first_turn_even_when_held() {
+        enum Step {
+            Send(&'static str),
+            Shrink(i64),
+            Turn(i64, i64, &'static str, bool),
+        }
+        use Step::*;
+        const SEND: Step = Send("yes");
+        const OLD: Step = Turn(5, 900, "old", false);
+        const OWN: Step = Turn(5, 1002, "yes", true);
+        const HELD: Step = Turn(5, 1002, "yes", false);
+        const REPEAT: Step = Turn(7, 1003, "yes", false);
+        let cases: &[(&str, &[Step])] = &[
+            ("reuse after shrink", &[OLD, Shrink(4), SEND, HELD, REPEAT]),
+            ("reuse alone", &[OLD, SEND, HELD, REPEAT]),
+            ("all open sends", &[OLD, Shrink(4), SEND, Send("no"), HELD, REPEAT, Turn(8, 1004, "no", false)]),
+            ("shrink after send", &[SEND, Shrink(3), REPEAT]),
+            ("shrink before send", &[Shrink(3), SEND, OWN, REPEAT]),
+            ("shrink after match", &[SEND, OWN, Shrink(4), HELD, REPEAT]),
+            ("lower number", &[SEND, Turn(3, 1001, "other", false), REPEAT]),
+            ("same words early", &[SEND, Turn(5, 900, "yes", false), REPEAT]),
+            ("same words late", &[SEND, Turn(5, 4600, "yes", false), REPEAT]),
+            ("reread", &[SEND, OWN, OWN, REPEAT]),
+            ("two sends", &[SEND, SEND, OWN, Turn(7, 1003, "yes", true), Turn(9, 1004, "yes", false)]),
+            ("fresh send after reuse", &[OLD, SEND, HELD, REPEAT, SEND, Turn(9, 1004, "yes", true)]),
+        ];
+        for &(name, steps) in cases {
+            let db = Connection::open_in_memory().unwrap();
+            sent(&db, "other", "yes", 4, 1000).unwrap();
+            let mut last = 4;
+            for step in steps {
+                match *step {
+                    Send(words) => sent(&db, "c1", words, last, 1000).unwrap(),
+                    Shrink(keep) => last = keep,
+                    Turn(n, at, words, expected) => {
+                        assert_eq!(claim(&db, "c1", n, at, Some(words)).unwrap(), expected, "{name}, turn {n}");
+                        last = n;
+                    }
+                }
+            }
+            assert!(claim(&db, "other", 5, 1002, Some("yes")).unwrap(), "{name}, another conversation");
+        }
+    }
+
     /// web-reader: a send no message claimed doesn't wait for an agent to say its words.
     #[test]
     fn a_send_that_a_later_message_passed_is_no_longer_open() {
@@ -479,7 +524,7 @@ mod tests {
         assert!(!claim(&db, "c1", 5, 4600, Some("yes")).unwrap());
         sent(&db, "c1", "yes", 8, 5000).unwrap();
         assert!(!claim(&db, "c1", 9, 4000, Some("yes")).unwrap(), "said before it was sent");
-        assert!(claim(&db, "c1", 10, 5030, Some("yes")).unwrap());
+        assert!(!claim(&db, "c1", 10, 5030, Some("yes")).unwrap(), "the first yes used it up");
     }
 
     /// SHARE.md's one safety rule, as far as a test can hold it: this module names nothing that reaches an agent.
