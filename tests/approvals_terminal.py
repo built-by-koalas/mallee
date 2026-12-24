@@ -452,55 +452,6 @@ NOTICE = ("Auto mode can't check actions in this session\nThe check isn't gettin
           "enter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel")
 
 
-def question_move(key: str, root: Path) -> None:
-    """A key sent to the agent, or a tab clicked, waits for this question to stand."""
-    provider = "codex" if key == "terminal" else "claude"
-    home, repo, _, program = prepare(root, provider)
-    program.write_text(AGENT)
-    program.chmod(0o700)
-    agent = Agent(home, "thread", lambda text, _: text)
-    if key == "Escape":
-        prompt, marker, want = NOTICE, "Stay in auto mode", b"\x1b"
-    elif key == "terminal":
-        prompt, marker, want = codex_approval("echo shop", "close"), "Don't run it", b"\x1b"
-    elif key in ("menu", "again"):
-        prompt, marker, want = approval("echo shop", "close"), "1  Yes", b"\x1b"
-    else:
-        back = key in ("Left", "BTab")
-        marker, want = ("Which door?", b"\x1b[D") if back else ("Which wall?", b"\x1b[C")
-        prompt = (f"←  {'☒' if back else '☐'} Wall  ☐ Door  ✔ Submit  →\n{marker}\n❯ 1. Red\n  2. Green\n"
-                  "  3. Type something.\n────────\n  4. Chat about this\nEnter to select · ↑/↓ to navigate · Esc to cancel")
-    agent.put(prompt)
-    t = Terminal(home, cwd=repo, args=(provider, "--say", "ask me"))
-    t.expect(marker)
-
-    def press() -> None:
-        if key == "click": t.click("Door")
-        else: t.keys("Escape" if want == b"\x1b" else key)
-
-    if key == "again":
-        # Escape behind an answer must not follow it into an identical new menu.
-        (agent.box / "then").write_text(prompt)
-        time.sleep(STANDS)
-        t.keys("2", "Escape")
-        until("asked again", lambda: (agent.box / "shown").read_text() == "2")
-        sent = b"2"
-    else:
-        time.sleep(.1)
-        press()
-        sent = b""
-    time.sleep(STANDS)
-    assert agent.got() == sent, f"{key} reached the new question: {agent.got()!r}"
-    if key == "again":
-        # The agent's second menu can precede its card by a second.
-        t.expect(marker)
-        time.sleep(STANDS)
-        assert agent.got() == sent, agent.got()
-    press()
-    agent.gets(sent + want)
-    print(f"PASS  {key} went only after the question stood")
-
-
 def says_why(foot: str, above: str, root: Path) -> None:
     """Words stand in claude's own box, or its notice over a whole empty one: no key, and the terminal says so. (0.4.6 pressed.)"""
     t, agent = claude_with_modes(root, foot, above=above)
@@ -724,7 +675,6 @@ if __name__ == "__main__":
     for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
     if not run_all(partial(isolated, scene) for scene in (
             card, codex_refused, codex_pressed_early,
-            *(partial(question_move, key) for key in ("Escape", "menu", "terminal", "again", "Right", "Left", "Tab", "BTab", "click")),
             *(partial(from_normal, foot, line, mode) for foot, line in (
                 ("? for shortcuts", ""), ("-- INSERT --", ""), ("⏸ manual mode on", ""), ("", "garden main · opus"), ("", "garden main · 12%\nplan? 2 of 5"),
             ) for mode in ("accept edits", "plan")),

@@ -443,23 +443,24 @@ fn a_question_is_answered_only_by_a_choice() {
 }
 
 #[test]
-fn esc_pressed_while_an_answer_is_on_its_way_does_not_follow_it() {
-    alone("esc_pressed_while_an_answer_is_on_its_way_does_not_follow_it", || {
+fn esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up() {
+    alone("esc_pressed_while_an_answer_is_on_its_way_closes_the_menu_that_stays_up", || {
         // (no agent runs here: that it is tried is told by its refusal)
         let anew = Asks { prompt: Some("drawn anew".into()), ..approval() };
         // there Esc is a no, and it may be asked anew
         let notice = Asks { prompt: Some("notice".into()), text: "Auto mode can't check actions in this session".into(),
             options: ["Yes", "No"].map(String::from).into(), keys: ["Enter", "Escape"].map(String::from).into(), ..Default::default() };
         assert!(crate::asks::auto_notice(&notice));
-        for (first, next) in [(approval(), approval()), (approval(), anew), (approval(), runs("npm test")), (notice.clone(), notice)] {
+        for (esc, first, next, tried) in [(true, approval(), approval(), true), (true, approval(), anew, true), (false, approval(), approval(), false),
+            (true, approval(), runs("npm test"), false), (true, notice.clone(), notice, false)] {
             let (mut app, tx) = app();
             drawn(&mut app, first.clone());
             app.question.sending = true;
-            app.key(KeyCode::Esc.into());
+            if esc { app.key(KeyCode::Esc.into()); }
             hear(&mut app, &tx, Msg::Answered(0, Box::new(first), Ok(Some(1))));
             assert!(app.session.state.asks.is_none() && app.question.error.is_none());
             hear(&mut app, &tx, Msg::State(0, WindowState { asks: Some(next), ..Default::default() }));
-            assert!(app.question.error.is_none(), "{:?}", app.question.error);
+            assert_eq!((app.question.error.is_some(), app.question.closes.is_some()), (tried, false), "{esc} {:?}", app.question.error);
         }
     });
 }
@@ -1743,9 +1744,8 @@ fn esc_beside_a_review_is_the_questions_while_one_is_up() {
         app.question.given = true;
         screen(&mut app);
         app.question.type_words("half a no");
-        stood(&app, 100);
         app.key(KeyCode::Esc.into());
-        assert!(app.on_agent && app.question.words.is_none() && app.question.error.is_none());
+        assert!(app.on_agent && app.question.words.is_none());
         app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
         assert!(!app.on_agent);
     });

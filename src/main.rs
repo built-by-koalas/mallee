@@ -726,7 +726,6 @@ const CARD_REFUSED: [&str; 4] = [CLICK_FIRST, CHOOSE, ASKS_ANEW, CARD_MOVED];
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
 /// Enter where nothing was chosen, or a choice made before the question stood there for a moment.
 const CHOOSE_ONE: &str = "Nothing was sent. Choose an answer first.";
-const JUST_SHOWN: &str = "This question just appeared. Nothing was sent. Try again.";
 const CHOOSE_AGAIN: &str = "The question changed. Choose again.";
 const SWITCH_AFTER: &str = "Answer the question first, then switch the agent or model.";
 const EARLY: &str = "That number came too soon and was not taken. Choose again.";
@@ -785,6 +784,10 @@ struct Question {
     up: std::cell::Cell<Option<Instant>>,
     typing: bool,
     sending: bool,
+    /// Esc pressed while an answer was on its way: for this question, if it is still up once that lands
+    closing: Option<KeyCode>,
+    /// that answer landed: the question it was for, closed if the agent's screen still shows it
+    closes: Option<(types::Asks, Instant)>,
     error: Option<String>,
 }
 
@@ -795,15 +798,13 @@ impl Question {
         (if a.ticked.is_empty() { self.pick.is_none() } else { self.ticks.is_none() }) && (self.words.is_none() || asks::takes_note(a))
     }
 
-    fn too_soon(&mut self) -> bool { self.wait_if_new(CHOOSE_ONE) }
-
     /// It hasn't stood here for a moment: a key or a click can be meant for what was here before, an agent's question
     /// or none. Each such one begins the moment anew, so a key held down never counts.
-    fn wait_if_new(&mut self, why: &str) -> bool {
+    fn too_soon(&mut self) -> bool {
         if self.up.get().is_some_and(|t| t.elapsed() >= CLOSED) { return false; }
         self.up.set(Some(Instant::now()));
         (self.pick, self.ticks) = (None, None);
-        self.error = Some(why.into());
+        self.error = Some(CHOOSE_ONE.into());
         true
     }
 
@@ -3160,6 +3161,8 @@ impl App {
                 let old = std::mem::take(&mut self.question);
                 self.question.given = old.given;
                 self.question.pending = old.sending || old.pending;
+                // (an answer that landed takes its question away till the next look at the screen)
+                if old.sent && old.closing.is_some() && self.session.state.asks.is_none() { self.question.closes = asked.clone().map(|a| (a, Instant::now())); }
                 // (another tab of the same questions is where you went yourself)
                 self.question.stale = !old.sent && !old.sending && (old.stale || old.pick.is_some() || old.ticks.is_some() || old.words.is_some() || old.paused.is_some())
                     && self.session.state.asks.as_ref().zip(asked.as_ref()).is_some_and(|(now, was)| now.tab == was.tab);
@@ -3190,6 +3193,16 @@ impl App {
             if let Some(failed) = failed && let Some((_, words)) = self.answer_words.take()
                 && failed && self.question.words.as_ref().is_none_or(|w| w.text != words) {
                 self.keep_words(&words);
+            }
+            // a menu that stays up after a choice: the Esc pressed meanwhile closes it
+            if !self.question.sending && let Some(key) = self.question.closing.take() && self.question.error.is_none() {
+                self.question_key(key);
+            }
+            // (a menu drawn anew has another id; close_menu looks at the screen once more itself. claude's notice of its auto mode
+            // may be asked anew, and there Esc is a no)
+            if let Some(a) = &self.session.state.asks && let Some((was, at)) = self.question.closes.take()
+                && at.elapsed() < Duration::from_secs(1) && !asks::auto_notice(&was) && asks::same_content(a, &was) {
+                self.question.error = self.session.target().close_menu(a).err();
             }
             self.went_down(sent);
             // a handoff's agent runs (its pane is the one followed now): it waves
@@ -4112,7 +4125,7 @@ impl App {
         if self.question.edited_checks(a) {
             return self.question.error = Some("Use Next or Reset before changing questions".into());
         }
-        if !self.question.wait_if_new(JUST_SHOWN) { self.question.error = self.session.question_tab(i).err(); }
+        self.question.error = self.session.question_tab(i).err();
     }
 
     /// Another agent picked. The keys an arrow gave the card before are the message box's again (`box_has_keys`).
@@ -4200,9 +4213,8 @@ impl App {
             }
             return;
         }
-        let action = self.keys.questions.action(key);
-        if action == Some(KeyCode::Esc) && self.question.wait_if_new(JUST_SHOWN) { return; }
         if let Some(no) = self.there() {
+            let action = self.keys.questions.action(key);
             match action.unwrap_or(KeyCode::Null) {
                 KeyCode::Up | KeyCode::Down if self.question.too_soon() => {}
                 KeyCode::Up => self.question.pick = Some(0),
@@ -4220,6 +4232,7 @@ impl App {
         let i = self.question.pick.unwrap_or((a.selected as usize).saturating_sub(1));
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
+        let action = self.keys.questions.action(key);
         // (any key but the next one typed on lets go of them)
         let mut digits = std::mem::take(&mut self.question.digits);
         self.question.follow.set(true);
@@ -7824,6 +7837,9 @@ impl App {
             self.question.error.take_if(|e| e == EARLY);
         }
         if self.session.state.asks.as_ref().is_some_and(|a| !a.options.is_empty()) {
+            if self.question.sending && !ctrl && self.keys.questions.action(key.code) == Some(KeyCode::Esc) {
+                return self.question.closing = Some(key.code);
+            }
             // meant for a sub's card, it would answer the thread's own question
             if self.sub_card.take().is_some_and(|on| on != (String::new(), 1) || key.code == KeyCode::Enter) && !ctrl && (matches!(key.code, KeyCode::Enter | KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code).is_some()) {
                 self.session.dirty = true;
