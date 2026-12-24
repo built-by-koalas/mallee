@@ -6,3 +6,8 @@
 .wk-head .wk-hold { border-color: var(--line2); }
 .wk-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 16px; }
 .wk-none { color: var(--t3); }
+/* In the pane the ✕ above closes it: Changes' own close and back would do nothing here. */
+.wk .ch-close, .wk .back { display: none; }
+/* Where the work has the whole window there is no talk beside it, and no edge to move. */
+.beside-talk:empty, .beside-talk:empty + .beside-edge { display: none; }
+.beside-talk:empty ~ .beside-files { flex: 1 !important; }
