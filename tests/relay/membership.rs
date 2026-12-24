@@ -522,7 +522,7 @@ fn held_drafts_of_a_shared_thread_are_not_resealed_past_its_readers() {
     .unwrap();
     // Shared, and what the owner agreed to is not who reads it from here on (no command makes a share yet).
     cdb.execute_batch(
-        "CREATE TABLE thread_share(log TEXT PRIMARY KEY, conversation TEXT NOT NULL, readers TEXT NOT NULL,
+        "CREATE TABLE IF NOT EXISTS thread_share(log TEXT PRIMARY KEY, conversation TEXT NOT NULL, readers TEXT NOT NULL,
              stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)));
          INSERT INTO thread_share(log, conversation, readers) VALUES ('lab/l', 'c1', '[]');",
     )
