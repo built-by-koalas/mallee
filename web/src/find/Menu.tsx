@@ -1,13 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "../Marks.tsx";
-import type { Act, Item } from "./menu.ts";
+import type { Item } from "./menu.ts";
 import { Over, step } from "./Over.tsx";
 import "./find.css";
 
-const ICONS = { rename: "pencil", pin: "pin", mute: "bell", hide: "unseen", archive: "box", end: "stop", delete: "close" } as const satisfies Record<Act, string>;
+const ICONS = { rename: "pencil", pin: "pin", mute: "bell", hide: "unseen", archive: "box", end: "stop", delete: "close", changes: "sidebar" } as const satisfies Record<Item["act"], string>;
 
 /** `at`: the button it belongs to. In a narrow window it is a sheet from below. */
-export function Menu({ items, name, at, letters, onAct, onClose }: { items: readonly Item[]; name: string; at: DOMRect; /** the letters press them */ letters: boolean; onAct: (act: Act) => void; onClose: () => void }) {
+export function Menu({ items, name, at, letters, onAct, onClose }: { items: readonly Item[]; name: string; at: DOMRect; /** the letters press them */ letters: boolean; onAct: (act: Item["act"]) => void; onClose: () => void }) {
   const here = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const dialog = here.current?.closest("dialog");
