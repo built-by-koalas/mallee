@@ -312,7 +312,8 @@ th { font-weight: 600; }
 .gl-scroll .in-item .q-by { display: none; }
 /* (a sign and a count, apart from what stands before it) */
 .top .waits { margin-left: 10px; }
-.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding-top: 0; }
+/* (on the title's edge: the icon 14, the sign 13, two gaps of 10) */
+.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding: 0 0 14px 47px; }
 
 .added { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
 .added li { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0 0 0 10px; border: 1px solid var(--line2); border-radius: 8px; }
