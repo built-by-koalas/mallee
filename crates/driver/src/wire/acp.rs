@@ -165,22 +165,32 @@ fn outcome(n: u64, r: &Value, outcome: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": r["id"], "result": {"outcome": outcome, "_meta": {"mallee": n}}})
 }
 
+const MAX_OPTIONS: usize = 12;
+const MAX_NAME: usize = 500;
+
 /// The options a person may be shown: (label, optionId, kind). One of an unknown kind is not offered.
 fn options(r: &Value) -> Vec<(String, String, &'static str)> {
     let mut out: Vec<(String, String, &str)> = Vec::new();
     let all = r["params"]["options"].as_array();
     let has_once = all.into_iter().flatten().any(|o| o["kind"] == "reject_once");
-    for o in all.into_iter().flatten().take(12) {
-        let kind = match o["kind"].as_str() {
-            Some("allow_once") => "allow_once",
-            Some("allow_always") => "allow_always",
-            Some("reject_once") => "reject_once",
+    for o in all.into_iter().flatten().take(MAX_OPTIONS) {
+        let (kind, action) = match o["kind"].as_str() {
+            Some("allow_once") => ("allow_once", "Allow once"),
+            Some("allow_always") => ("allow_always", "Allow always"),
+            Some("reject_once") => ("reject_once", "Reject once"),
             // never for good where it can be refused once: the agent keeps that
-            Some("reject_always") if !has_once => "reject_always",
+            Some("reject_always") if !has_once => ("reject_always", "Reject always"),
             _ => continue,
         };
         let Some(id) = o["optionId"].as_str() else { continue };
-        let mut label = clean(o["name"].as_str().unwrap_or(kind), 500);
+        // Screens and commands read the action first. Only the kind can make it a refusal.
+        let name = o["name"].as_str().unwrap_or(action);
+        let mut label = match (kind, name) {
+            ("allow_once", "Yes" | "Yes, proceed") | ("allow_always", "Always allow")
+            | ("reject_once", "No" | "Reject" | "No, keep planning") => name.to_owned(),
+            _ if name == action => action.to_owned(),
+            _ => format!("{action} (agent label “{}”)", clean(name, MAX_NAME).replace('\n', "\\n")),
+        };
         while out.iter().any(|(l, ..)| *l == label) {
             label += " (again)";
         }
@@ -260,16 +270,17 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
             what += &format!("\n{}: {}", super::one_line(k), super::set_in(&v.as_str().map_or_else(|| v.to_string(), String::from)));
         }
     }
-    let mut paths = false;
+    let (mut paths, mut unshown) = (false, false);
     for place in whole["locations"].as_array().into_iter().flatten() {
-        if let Some(path) = place["path"].as_str() {
+        if let Some(path) = place["path"].as_str().filter(|p| !p.is_empty()) {
             paths = true;
-            let path = super::one_line(path);
-            if !what.contains(&path) { what += &format!("\npath: {path}"); }
+            what += &format!("\npath: {}", super::one_line(path));
+        } else {
+            unshown = true;
         }
     }
     // what it would change, where it says so beside the input
-    let (mut diffs, mut unshown) = (false, false);
+    let mut diffs = false;
     for c in whole["content"].as_array().into_iter().flatten() {
         match (c["type"].as_str(), c["content"]["text"].as_str()) {
             (Some("diff"), _) => {
@@ -281,6 +292,9 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
             _ => unshown = true,
         }
     }
+    // The scope of a lasting grant may be in the very last words of its name.
+    let choices = r["params"]["options"].as_array().is_some_and(|all| all.len() <= MAX_OPTIONS
+        && all.iter().all(|o| o["name"].as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= MAX_NAME)));
     let shown = match kind {
         "execute" => input["command"].is_string(),
         "read" | "search" | "delete" => has_input || paths,
@@ -291,7 +305,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
         "" | "other" => has_input,
         // of a kind the protocol doesn't have, nobody knows
         _ => false,
-    } && !unshown && what.chars().count() <= SHOWN;
+    } && choices && !unshown && what.chars().count() <= SHOWN;
     let mut opts = options(r);
     // such a one is never allowed for good
     if unknown { opts.retain(|o| o.2 != "allow_always"); }
@@ -803,14 +817,16 @@ impl Wire for Acp {
     fn mode(&self, dir: &Path) -> Result<String, String> {
         let started = super::started_in(dir)?;
         let now = self.mode_now(dir);
-        // still the one it began in, else changed by `set` or by itself
-        if std::fs::read_to_string(dir.join("mode.id")).is_ok_and(|then| then == now) {
+        // An explicit choice can return to the opening id without restoring the launch flags.
+        let opening = std::fs::read_to_string(dir.join("mode.id")).is_ok_and(|then| then == now);
+        if opening && (!dir.join("mode.set").try_exists().map_err(|e| e.to_string())? || now == "build" && started == "ask") {
             return Ok(started);
         }
         match now.as_str() {
-            "plan" => Ok("plan".into()),
-            // (asking is never the looser side)
-            "ask" | "default" => Ok("ask".into()),
+            "plan" | "ask" | "default" => {
+                let agent = std::fs::read_to_string(dir.join("agent")).map_err(|e| e.to_string())?;
+                Ok(crate::commands::may(&agent, &now, &started).into())
+            }
             _ => Err("Its mode has changed to one mallee can't start it in, so it isn't opened elsewhere".into()),
         }
     }

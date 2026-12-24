@@ -33,6 +33,80 @@ fn until(what: impl Fn() -> bool) {
     }
 }
 
+fn permission(call: Value, options: Value) -> Request {
+    let r = json!({"params": {"toolCall": call, "options": options}});
+    request(1, &r, &HashMap::new(), Path::new("/nowhere"))
+}
+
+#[test]
+fn a_no_never_selects_an_approval() {
+    for call in [
+        json!({"kind":"switch_mode","rawInput":{"plan":"Do it"}}),
+        json!({"kind":"execute","rawInput":{"command":"pwd"}}),
+    ] {
+        let q = permission(call, json!([
+            {"kind":"allow_once","optionId":"default","name":"No"},
+            {"kind":"reject_once","optionId":"r","name":"Reject"}
+        ]));
+        assert_eq!(q.asks.options, ["Allow once (agent label “No”)", "Reject"]);
+        assert_eq!((q.once, q.deny), (Some(0), Some(1)));
+    }
+    let q = permission(json!({"kind":"execute","rawInput":{"command":"pwd"}}), json!([
+        {"kind":"allow_always","optionId":"persist","name":"Reject"},
+        {"kind":"reject_once","optionId":"r","name":"Yes"}
+    ]));
+    assert_eq!(q.asks.options, ["Allow always (agent label “Reject”)", "Reject once (agent label “Yes”)"]);
+    assert_eq!((q.always, q.deny), (Some(0), Some(1)));
+}
+
+#[test]
+fn every_location_is_shown_even_when_one_path_contains_another() {
+    let q = permission(json!({"kind":"delete","title":"Delete",
+        "locations":[{"path":"/work/report.old"},{"path":"/work/report"}]}), json!([
+        {"kind":"allow_once","optionId":"once","name":"Yes"},
+        {"kind":"reject_once","optionId":"r","name":"No"}
+    ]));
+    assert!(q.asks.text.ends_with("\npath: /work/report.old\npath: /work/report"), "{}", q.asks.text);
+    assert_eq!(q.once, Some(0));
+}
+
+#[test]
+fn an_option_cut_short_leaves_only_refusal() {
+    let asked = |name: &str| permission(json!({"kind":"execute","rawInput":{"command":"pwd"}}), json!([
+        {"kind":"allow_once","optionId":"once","name":"Yes"},
+        {"kind":"allow_always","optionId":"persist","name":name},
+        {"kind":"reject_once","optionId":"r","name":"No"}
+    ]));
+    let name = "x".repeat(500);
+    let whole = asked(&name);
+    assert_eq!(whole.always, Some(1));
+    assert!(whole.asks.options[1].contains(&name));
+    let q = asked(&(name + " for every folder forever"));
+    assert_eq!((q.once, q.always, q.deny), (None, None, Some(0)));
+    assert_eq!(q.asks.options, ["No"]);
+    assert!(q.asks.text.contains("can only be refused"));
+}
+
+#[test]
+fn returning_to_ask_does_not_restore_the_auto_flag() {
+    let root = std::env::temp_dir().join(format!("mallee-driver-acp-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let stand = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/acp_stand.py");
+    std::os::unix::fs::symlink(stand, root.join("grok")).unwrap();
+    let path = format!("{}:{}", root.display(), std::env::var("PATH").unwrap());
+    let dir = root.join("stream");
+    Acp.start(&Start { dir: dir.clone(), cwd: root.clone(), agent: "grok".into(), mode: "auto".into(),
+        env: vec![("PATH".into(), path), ("MALLEE_ACP_TRY".into(), "grok".into())], ..Default::default() }).unwrap();
+    assert_eq!(Acp.mode_now(&dir), "ask");
+    Acp.set(&dir, MODES, "plan").unwrap();
+    Acp.set(&dir, MODES, "ask").unwrap();
+    let argv = Acp.terminal(&dir, "grok", "s").unwrap();
+    let _ = crate::headless::stop(&dir);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(argv, ["grok", "--resume", "s", "--permission-mode", "plan"]);
+}
+
 #[test]
 fn a_turn_asked_answered_once_cancelled_and_the_agent_dying() {
     use std::os::unix::fs::PermissionsExt;
