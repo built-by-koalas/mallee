@@ -1407,8 +1407,11 @@ mod tests {
         apart("groks_sidebar_is_cut_from_what_a_pane_shows", || {
             let here = std::env::var("HOME").unwrap();
             let shown = format!("{here}/screen");
-            std::fs::write(&shown, crate::tmux::tests::grok_screen(120, true, &["  Hello from the shop", ""], "", "Shift+Tab:mode")).unwrap();
-            let argv = ["sh", "-c", "cat \"$0\"; exec sleep 30", &shown].map(String::from);
+            // (grok draws every row of its pane: this one fills it, and is printed once the pane has its size)
+            let mut said = vec!["  Hello from the shop"];
+            said.resize(25, "");
+            std::fs::write(&shown, crate::tmux::tests::grok_screen(120, true, &said, "", "Shift+Tab:mode").trim_end_matches('\n')).unwrap();
+            let argv = ["sh", "-c", "sleep 1; cat \"$0\"; exec sleep 30", &shown].map(String::from);
             let pane = super::open(&here, &here, "grok", &argv, Who::now()).unwrap();
             let _ = tmux::run(&["resize-window", "-t", &pane, "-x", "120", "-y", "30"]);
             let began = std::time::Instant::now();
