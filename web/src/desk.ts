@@ -643,12 +643,12 @@ export class Desk {
       return [its.through !== undefined && s.at === "maybe" ? { ...s, at: "sent", through: its.through, late: true } : s];
     });
     // (this window's own start is still in the box: pressed again it is the same one)
-    const news = theirs.filter((s) => !(this.own(s.key) && box.text === s.text) && !box.done.includes(s.key) && !mine.some((m) => m.key === s.key || m.instead === s.key));
+    const news = theirs.filter((s) => !(this.own(s.key) && box.text === s.text && (s.text !== "" || box.files?.length)) && !box.done.includes(s.key) && !mine.some((m) => m.key === s.key || m.instead === s.key));
     for (const s of news) {
       if (s.failed !== undefined) continue;
       setTimeout(() => void this.doubts(thread, s), LATE);
     }
-    return [...news.map(({ key, text, seen, through, failed, from, age, with: to }): Sent => ({ key, text, through: through ?? seen, ...(to && { with: to }), ...(age !== undefined && { left: Date.now() - age }), ...(from !== undefined && { from }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
+    return [...news.map(({ key, text, files, seen, through, failed, from, age, with: to }): Sent => ({ key, text, ...(files && { files }), through: through ?? seen, ...(to && { with: to }), ...(age !== undefined && { left: Date.now() - age }), ...(from !== undefined && { from }), ...(failed === undefined ? { at: "sent" } : { at: "failed", there: true, error: failed }) })), ...mine];
   }
 
   /** One from another window that no turn has yet. That window heard no answer, but mallee may know by now. */

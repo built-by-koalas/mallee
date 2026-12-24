@@ -1441,7 +1441,7 @@ fn added(line: &str) -> Option<&str> {
     line.match_indices("):").find_map(|(at, _)| {
         let (name, id) = line[..at].rsplit_once(" (")?;
         let path = line[at + 2..].trim();
-        (id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()) && (path.is_empty() || path.contains(&format!("web-files/{id}")))).then_some(name)
+        (id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit()) && (path.is_empty() || path.starts_with("[Image") || path.contains(&format!("web-files/{id}")))).then_some(name)
     })
 }
 
@@ -1452,6 +1452,7 @@ fn an_added_file_names_no_thread_by_its_path() {
     assert_eq!(title(file), "beds.csv");
     assert_eq!(title(&format!("Count these\n\n{file}\nb.txt (0123456789ab): /tmp/x/web-files/0123456789ab.txt")), "Count these");
     assert_eq!(title("[Image #1] mug.png (3f0c9a41b27e):"), "mug.png");
+    assert_eq!(title("mug.png (3f0c9a41b27e): [Image #1]"), "mug.png");
     assert_eq!(title("Look at beds (e4ad7c153307): all of it"), "Look at beds (e4ad7c153307): all of it");
 }
 

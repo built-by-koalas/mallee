@@ -27,11 +27,11 @@ PNG = picture(b"\x2e\x9e\x5b")
 CSV = b"bed,watered\n1,yes\n2,no\n"
 
 # A box that takes what is pasted whole, as claude's does: a picture's path pasted by itself becomes [Image #n], and each
-# Enter is one message, one line of <cid>.got. It is at work while the file `busy` is there.
+# Enter is one message, one line of <cid>.got. It is at work while the file `busy` is there, and shows no turn while `held` is.
 BOX = r'''def takes_all():
     tty.setraw(0)
     os.write(1, b"\033[?2004h")
-    typed, pasting, chunk, images, was, n = "", False, "", [], "", 0
+    typed, pasting, chunk, images, was, n, later = "", False, "", [], "", 0, []
     while True:
         n += 1
         now = "busy" if (home / "busy").exists() else "done"
@@ -39,6 +39,9 @@ BOX = r'''def takes_all():
             tag("state", now)
             was = now
         top = f"Worked {n} steps\n✻ Thinking… ({n}s)" if now == "busy" else "Ready"
+        while later and not (home / "held").exists():
+            write("user", [dict(type="text", text=later.pop(0))])
+            write("assistant", [dict(type="text", text="Noted")])
         os.write(1, ("\033[2J\033[H" + f"{top}\n──────────\n❯ " + typed.replace("\n", "\n  ") + "\n──────────\n? for shortcuts").replace("\n", "\r\n").encode())
         if not select.select([0], [], [], .15)[0]: continue
         data = os.read(0, 65536).decode()
@@ -55,8 +58,7 @@ BOX = r'''def takes_all():
                 if pasting: chunk += "\n"
                 elif typed:
                     with (home / (cid + ".got")).open("a") as log: print(json.dumps(dict(text=typed, images=images)), file=log)
-                    write("user", [dict(type="text", text=typed)])
-                    write("assistant", [dict(type="text", text="Noted")])
+                    later.append(typed)
                     typed, images = "", []
             elif pasting: chunk += part
             else: typed += part
@@ -340,6 +342,7 @@ def a_picture_not_taken_sends_nothing(browser: Browser, m: Mallee) -> None:
 def a_new_thread_of_a_file_alone(browser: Browser, m: Mallee) -> None:
     """Started with a file and no words: it arrives once, and the page does not leave a bubble that invites a second send."""
     (m.home / "boxed").touch()
+    (m.home / "held").touch()
     arrived = lambda: [json.loads(line) for f in m.home.glob("*.got") for line in f.read_text().splitlines()]
     with window(browser, m, "/new") as w:
         w.page.get_by_role("combobox", name=re.compile("agent", re.I)).select_option("claude")
@@ -349,6 +352,13 @@ def a_new_thread_of_a_file_alone(browser: Browser, m: Mallee) -> None:
         w.wait(.7)
         w.button("Start").click()
         w.until("nothing arrived", lambda: len(arrived()) >= 1, 40)
+        w.page.wait_for_url(re.compile("/t/"))
+        # loaded again before its first turn: what was sent still stands with its file
+        w.page.reload()
+        expect(w.page.get_by_role("list", name="Sent with it")).to_contain_text("beds.csv")
+        expect(w.conversation).not_to_contain_text("Noted")
+        (m.home / "held").unlink()
+        expect(w.conversation).to_contain_text("Noted", timeout=20_000)
         assert "beds.csv" in arrived()[0]["text"], arrived()
         for when in ("then", "loaded again"):
             if when == "loaded again": w.page.reload()

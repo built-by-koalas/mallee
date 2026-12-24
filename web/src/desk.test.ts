@@ -2768,11 +2768,28 @@ test("files in New thread's box go with its first words, and are the box's again
   assert.deepEqual(mallee.asked.findLast((a) => a.method === "start")?.params["files"], ["f1"]);
   // with no words the turn is theirs by their files
   mallee.keeps.files = [{ id: "f2", name: "beds.csv", size: 9 }];
-  const bare = new Desk(mallee.ask, () => {}, memory());
+  const window = memory();
+  const bare = new Desk(mallee.ask, () => {}, window);
   await bare.load("new");
   mallee.told["start"] = { result: { thread: "t2" } };
   assert.equal(await bare.starts({ ...params, text: "" }), "t2");
   assert.equal(bare.box("t2").sent.length, 1);
+  // the same window loaded again, before that turn: its own key and no words, and still not "in the box"
+  const { key } = bare.box("t2").sent[0]!;
+  mallee.keeps.files = [];
+  mallee.keeps.sent = [{ key, text: "", files: [{ id: "f2", name: "beds.csv", size: 9 }], seen: 0 }];
+  const loaded = new Desk(mallee.ask, () => {}, window);
+  await loaded.load("t2");
+  assert.deepEqual(loaded.box("t2").sent.map((s) => s.files?.[0]?.name), ["beds.csv"]);
+  mallee.keeps.sent = [];
   bare.look({ ...withFiles(open({}, [[1, ""]]), [{ id: "f2", name: "beds.csv" }]), thread: "t2" });
   assert.deepEqual(bare.box("t2").sent, []);
+  // loaded again before that turn: what mallee keeps as sent still has its file, and is seen as arrived by it
+  mallee.keeps.files = [];
+  mallee.keeps.sent = [{ key: "k3", text: "", files: [{ id: "f3", name: "beds.csv", size: 9 }], seen: 0 }];
+  const again = new Desk(mallee.ask, () => {}, memory());
+  await again.load("t3");
+  assert.deepEqual(again.box("t3").sent.map((s) => s.files?.[0]?.name), ["beds.csv"]);
+  again.look({ ...withFiles(open({}, [[1, ""]]), [{ id: "f3", name: "beds.csv" }]), thread: "t3" });
+  assert.deepEqual(again.box("t3").sent, []);
 });
