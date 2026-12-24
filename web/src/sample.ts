@@ -100,7 +100,7 @@ const PLACES: Places = {
   machines: [{
     name: "macbook", state: "ok",
     projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
-    agents: [{ ...agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), adds: true }, agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
+    agents: [agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
 function reviewOf(thread: string | undefined): Changes {
@@ -416,7 +416,7 @@ class Host {
     this.hears.line({ event: "hello", stream: "s", host: "macbook", version: "0", os: "mac" });
     this.hears.status({ at: "up" });
     // `listed`: the agents as models-list tells them, so the panel is there, over what this mallee does
-    if (this.kind === "listed") this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [] })) });
+    if (this.kind === "listed") this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [], ...(a.name === "claude" && { adds: true as const }) })) });
     this.home();
     if (this.kind !== "quiet" && this.rows.length > 0) this.tick(1);
   }
