@@ -1083,7 +1083,7 @@ fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, 
         let unread = |e| (true, e);
         let panes = try_all_panes().map_err(unread)?;
         let p = owner.current(&panes).map_err(|e| (panes.iter().all(|p| p.id != *pane), e))?;
-        let screen = tmux::run(&["capture-pane", "-p", "-J", "-t", pane]).map_err(unread)?;
+        let screen = mallee_mux::one_pane(tmux::run(&["capture-pane", "-p", "-J", "-t", pane]).map_err(unread)?);
         let now = try_asked(pane).map_err(unread)?;
         if !takes_words(Some(p), agent, &screen) || newer(&now, &asked) { return Err((false, no_prompt(agent, &screen))); }
         crate::halt::may(pane, who).map_err(|e| (false, e))
@@ -1399,6 +1399,34 @@ mod tests {
         let out = run.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// What is read of a pane is its conversation alone, however it is read; and one started again takes a long line too.
+    #[test]
+    fn groks_sidebar_is_cut_from_what_a_pane_shows() {
+        apart("groks_sidebar_is_cut_from_what_a_pane_shows", || {
+            let here = std::env::var("HOME").unwrap();
+            let shown = format!("{here}/screen");
+            std::fs::write(&shown, crate::tmux::tests::grok_screen(120, true, &["  Hello from the shop", ""], "", "Shift+Tab:mode")).unwrap();
+            let argv = ["sh", "-c", "cat \"$0\"; exec sleep 30", &shown].map(String::from);
+            let pane = super::open(&here, &here, "grok", &argv, Who::now()).unwrap();
+            let _ = tmux::run(&["resize-window", "-t", &pane, "-x", "120", "-y", "30"]);
+            let began = std::time::Instant::now();
+            while !super::capture(&pane).contains("Hello") && began.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let seen = super::capture(&pane);
+            let box_read = crate::tmux::check_box("grok", &seen, false);
+            let long = ["sh", "-c", "echo \"began ${#1}\"; exec sleep 30", "sh", &"plum ".repeat(8000)].map(String::from);
+            let again = mallee_mux::tmux::restart_pane(&pane, &here, None, &long);
+            while !super::capture(&pane).contains("began 40000") && began.elapsed() < std::time::Duration::from_secs(20) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let after = super::capture(&pane);
+            let _ = tmux::run(&["kill-server"]);
+            assert!(seen.contains("Hello from the shop") && !seen.contains("New Agent") && box_read.is_ok(), "{box_read:?}\n{seen}");
+            assert!(again.is_ok() && after.contains("began 40000"), "{again:?}\n{after}");
+        });
     }
 
     #[test]

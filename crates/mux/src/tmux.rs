@@ -265,7 +265,7 @@ pub fn unlabel(pane: &str, key: &str) {
 
 /// What the pane shows: its screen, as text.
 pub fn capture(pane: &str) -> String {
-    run(&["capture-pane", "-p", "-J", "-t", pane]).unwrap_or_default()
+    crate::one_pane(run(&["capture-pane", "-p", "-J", "-t", pane]).unwrap_or_default())
 }
 
 /// Presses keys by tmux's names: Enter, Escape, C-c, Down.
@@ -695,8 +695,11 @@ pub fn restart_pane(pane: &str, dir: &str, env: Option<&str>, argv: &[String]) -
         args.extend(["-e", e]);
     }
     args.push("--");
-    args.extend(argv.iter().map(String::as_str));
-    run(&args).map(|_| ()).map_err(|e| format!("start {} again: {e}", argv.join(" ")))
+    // a long one (grok's rules) goes as one line of a shell's, run from a file: see `fits`
+    let line = argv.iter().map(|w| crate::quote(w)).collect::<Vec<_>>().join(" ");
+    let short = fits(line.clone())?;
+    if short == line { args.extend(argv.iter().map(String::as_str)); } else { args.push(&short); }
+    run(&args).map(|_| ()).map_err(|e| format!("start {} again: {e}", argv.first().map_or("", String::as_str)))
 }
 
 /// A window closed, if there is one: by name or number.
@@ -1197,7 +1200,7 @@ impl Control {
 
     /// The pane's screen, as `capture` says it; None when the client is gone, or the pane.
     pub fn capture(&mut self, pane: &str) -> Option<String> {
-        self.ask(&format!("capture-pane -p -J -t {pane}"))?.ok()
+        self.ask(&format!("capture-pane -p -J -t {pane}"))?.ok().map(crate::one_pane)
     }
 
     /// A command line asked: what it printed, or what tmux said went wrong; None when the client is gone.
