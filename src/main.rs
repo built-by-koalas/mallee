@@ -1034,6 +1034,8 @@ struct App {
     pub checking_machines: bool,
     refresh_machines: mpsc::SyncSender<()>,
     pub sending_choice: std::collections::HashSet<String>,
+    /// a thread is on its way to its own terminal or back
+    moving: bool,
     /// The question last drawn with choices a digit takes, and the row that asks it.
     pub dash_shown: std::cell::RefCell<Option<(String, types::Asks, Instant)>>,
     /// The row you answered last, till the answer is through: it alone moves you on to the next question.
@@ -1273,6 +1275,7 @@ impl App {
             checking_machines: false,
             refresh_machines,
             sending_choice: Default::default(),
+            moving: false,
             dash_shown: Default::default(),
             inbox_answered: None,
             dash_held: None,
@@ -3288,6 +3291,15 @@ impl App {
                     self.looked();
                 }
                 Msg::Deleted(done) => self.deleted(done),
+                Msg::Moved(done) => {
+                    self.moving = false;
+                    match done {
+                        Ok(Some(pane)) => self.screen_of(&pane),
+                        Ok(None) => self.session.note.clear(),
+                        Err(e) => self.session.note = e,
+                    }
+                    self.session.dirty = true;
+                }
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)
@@ -5123,20 +5135,23 @@ impl App {
 
     /// The way back from that. The screen follows it (switching::follows).
     fn close_terminal(&mut self) {
-        let moved = self.thread_pane().cloned().ok_or_else(|| "no agent runs yet".to_string())
-            .and_then(|p| sub::to_protocol(&self.checkout().to_string_lossy(), &p, mallee::halt::Who::Person(mallee::acts::now())));
-        if let Err(e) = moved { self.session.note = e; }
+        let pane = self.thread_pane().cloned();
+        self.moves("Closing its terminal…", pane, |root, p, who| sub::to_protocol(root, p, who).map(|_| None));
     }
 
     /// One driven over its protocol has no screen: ⌃\ opens it in its own terminal, which it moves to.
     fn open_in_terminal(&mut self, pane: &str) {
-        let moved = self.thread_pane().filter(|p| p.id == pane).cloned()
-            .ok_or_else(|| "The agent is no longer there".to_string())
-            .and_then(|p| sub::to_terminal(&self.checkout().to_string_lossy(), &p, mallee::halt::Who::Person(mallee::acts::now())));
-        match moved {
-            Ok(new) => self.screen_of(&new),
-            Err(e) => self.session.note = e,
-        }
+        let pane = self.thread_pane().filter(|p| p.id == pane).cloned();
+        self.moves("Opening its terminal…", pane, |root, p, who| sub::to_terminal(root, p, who).map(Some));
+    }
+
+    /// A move takes a start of the agent: said at once, and done beside the screen.
+    fn moves(&mut self, says: &str, pane: Option<mux::Pane>, run: fn(&str, &mux::Pane, mallee::halt::Who) -> Result<Option<String>, String>) {
+        let Some(pane) = pane else { return self.session.note = "no agent runs yet".into() };
+        if std::mem::replace(&mut self.moving, true) { return; }
+        self.session.note = says.into();
+        let (tx, root, who) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned(), mallee::halt::Who::Person(mallee::acts::now()));
+        thread::spawn(move || drop(tx.send(Msg::Moved(run(&root, &pane, who)))));
     }
 
     /// ⌃\: the terminal its note offers, else the thread's own. No other way takes the offer: a button in a thread is its agent's.
