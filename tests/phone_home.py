@@ -136,6 +136,21 @@ while words := todo.pop() if todo else sys.stdin.readline():
         with (home / (cid + ".keys")).open("ab", buffering=0) as keys: keys.write(os.read(0, 1))
         termios.tcsetattr(0, termios.TCSANOW, previous)
         write("user", [dict(type="tool_result", tool_use_id="t3", content="User has approved your plan")])
+    if words == "write on":
+        # a reply that is being written, as claude draws it, until a key
+        previous = termios.tcgetattr(0)
+        tty.setraw(0)
+        tag("state", "busy")
+        n = 0
+        while not select.select([0], [], [], .15)[0]:
+            n += 1
+            rule = "─" * 120
+            os.write(1, f"\033[2J\033[H● The plums are counted one by one.\n\n✻ Writing… ({n}s)\n\n{rule}\n❯ \n{rule}\n".replace("\n", "\r\n").encode())
+        os.read(0, 4096)
+        termios.tcsetattr(0, termios.TCSANOW, previous)
+        tag("state", "done")
+        prompt()
+        continue
     if words == "work":
         work()
         prompt()
