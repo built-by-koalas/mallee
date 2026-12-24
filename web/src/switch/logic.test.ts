@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side, leftSays, leftOf } from "./logic.ts";
+import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side, leftSays } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -183,12 +183,8 @@ test("what is left of a plan is said in the terminal's words, and nothing where 
   assert.equal(leftSays(undefined, at), undefined);
 });
 
-test("a model's left is never more than its agent's plan has left", () => {
-  const of = (percent: number, window: string) => ({ percent, window, as_of: "2026-12-24T05:30:00Z" });
-  const [week, own] = [of(20, "week"), of(90, "week")];
-  assert.equal(leftOf(own, week), week);
-  assert.equal(leftOf(week, own), week);
-  assert.equal(leftOf(undefined, week), week);
-  assert.equal(leftOf(own, undefined), own);
-  assert.equal(leftOf(undefined, undefined), undefined);
+test("the panel has the server's word on what is left, a model's and its agent's, and reckons nothing of its own", () => {
+  const of = (percent: number) => ({ percent, window: "week", as_of: "2026-12-24T05:30:00Z" });
+  const [agent] = offered([{ name: "claude", installed: true, switches: "typed", model: "", efforts: [], left: of(20), models: [{ id: "opus", label: "Opus", left: of(90) }] }]);
+  assert.deepEqual([agent?.left, agent?.models[0]?.left], [of(20), of(90)]);
 });

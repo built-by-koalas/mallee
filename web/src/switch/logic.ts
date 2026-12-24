@@ -116,10 +116,6 @@ const over = ({ until }: Usable, now: Date): boolean => until !== undefined && n
 export const leftSays = (left: Left | undefined, today: Date): string | undefined =>
   left && `${left.percent}% of the ${left.window} left, as of ${clock(new Date(left.as_of), today)}`;
 
-/** What holds a model: of its own reading and its agent's, the tighter. */
-export const leftOf = (model: Left | undefined, agent: Left | undefined): Left | undefined =>
-  model && agent ? (agent.percent < model.percent ? agent : model) : (model ?? agent);
-
 /** "limit reached: goes on 01:00" */
 export function whyNot(it: Usable, now: Date): string | undefined {
   return it.usable || over(it, now) ? undefined : (it.why ?? "can’t be used now");
