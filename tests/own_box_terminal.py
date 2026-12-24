@@ -1,6 +1,7 @@
 """Words of the person's half written in the agent's OWN box: what mallee is given to say, in its window or in the browser, at rest or at
 work, is never put behind them. (koala, 23 December: where the box can't be read for sure nothing is typed, for every agent.) And with
-nothing in the box all of it goes, once. Scripted agents: python3 tests/own_box_terminal.py <mallee> --browser=chromium [scene …]"""
+nothing in the box all of it goes, once. Scripted agents: python3 tests/own_box_terminal.py <mallee> --browser=chromium [--side=10] [scene …]. With
+--side the scenes are shared out to that many at once, each scene with its own mallee and home, and all of them are counted."""
 import json
 import re
 import subprocess
