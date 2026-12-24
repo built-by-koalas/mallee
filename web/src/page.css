@@ -362,5 +362,8 @@ th { font-weight: 600; }
 .attach:focus-within { outline: 2px solid var(--tint); }
 /* (a narrow head: the thread's title keeps its room) */
 @media (max-width: 720px) { .top .title { min-width: 50vw; } .top .waits { margin-left: 0; } }
-@media (max-width: 720px) { .top:has(.works) { gap: 4px; padding-right: 4px; } .top:has(.works) .space { display: none; } .top:has(.works) .title { flex: 1; min-width: 0; } }
+@media (max-width: 720px) { .top:has(.works) { gap: 2px; padding-right: 4px; } /* (no room for the state sign beside three signs of 44 px and a title of half the width) */ .top:has(.works) > .glyph { display: none; } .top:has(.works) .space { display: none; } .top:has(.works) .title { flex: 1; min-width: 0; } }
+/* (a picker: its icon, then the value) */
+.picks .pick { display: flex; align-items: center; gap: 4px; max-width: 100%; color: var(--t3); }
+.picks .pick select { min-width: 0; }
 .top .sign.nums, .top .sign.waits { display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-variant-numeric: tabular-nums; }
