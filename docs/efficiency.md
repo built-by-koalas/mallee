@@ -66,3 +66,16 @@ mallee context discoveries rm "$id"
 A `file` record confirms the presence and fingerprint of a readable text source. `entry`, `tests` and `all_entries` are hypotheses about entry points, related tests or an exhaustive list of entry points. A matching fingerprint never proves an interpretation. Inspect the sources before relying on them. Use one to eight checkout-relative paths, each at most 4 MiB. Submit the same claim and recipient set again to renew it. The command prints its identifier.
 
 Records live in the common Git directory under `mallee/discoveries.json`. Each holds the kind, paths, permitted providers, observation time, revision and evidence fingerprint. The file stores no free-form notes, source text or chat. The list rechecks the current worktree. Source edits, lost access, a different revision or seven days of age require verification again. An exhaustive claim also depends on the visible file list, including eligible untracked paths. Remove a record to revoke it for future use.
+
+### Source briefs
+
+Preview with `mallee context brief codex Review main`. Local helpers receive
+up to six current discovery paths matching the task by path or filename stem.
+Only recipients named with `--for` qualify. Local edits are flagged, and the
+helper must check actual behavior. Removing the record revokes subsequent use.
+Set `sharing = false` under `[efficiency]` or start with `--no-brief`.
+Use `mallee sub start claude --independent Review main` for a new conversation
+without a prior investigation. Briefs never include a peer's diagnosis.
+Fresh model handoffs keep the outstanding work and rebuild the source list.
+Explicit conversation transfers still share the conversation you select.
+Remote, plan, fork and image-argument starts omit automatic source briefs.

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 from tui_terminal import BIN, environment
 
@@ -35,11 +36,49 @@ def check(home: Path) -> None:
     claims("add", "all_entries", *permitted)
     assert states() == {"file": "observed", "all_entries": "hypothesis"}
     assert "private message" not in (root / ".git/mallee/discoveries.json").read_text()
+    def brief(agent="codex", task="Review main"):
+        return run(BIN, "context", "brief", agent, task)
+
+    review = brief()
+    assert review.count("main.rs") == 1 and "hypothesis" not in review and "private message" not in review, review
+    assert brief("claude") == review and not brief("grok") and not brief(task="Review sidebar")
+    (home / "bin").mkdir()
+    agent = home / "bin/claude"
+    agent.write_text('#!/bin/sh\nread -r line\nprintf "%s\\n" "$line" > "$HOME/received"\nsleep 60\n')
+    agent.chmod(0o700)
+    received = home / "received"
+    try:
+        for name, flags in [("reviewer", []), ("plain", ["--no-brief"])]:
+            run(BIN, "sub", "start", "claude", "--headless", "--name", name, "--independent", *flags, "Review main")
+            for _ in range(100):
+                if received.exists() and received.stat().st_size:
+                    break
+                time.sleep(.1)
+            message = received.read_text()
+            assert "Review main" in message and ("main.rs" in message) == (name == "reviewer"), message
+            assert "hypothesis" not in message and "private message" not in message
+            received.unlink()
+    finally:
+        subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "kill-server"], env=env)
+    policy = root / ".git/mallee/config.toml"
+    policy.write_text("[efficiency]\nsharing = false\n")
+    assert not brief()
+    policy.unlink()
+    main.chmod(0)
+    try:
+        assert not brief()
+    finally:
+        main.chmod(0o644)
+    assert brief() == review
     (root / "another.rs").write_text("fn main() {}")
     assert states() == {"file": "observed", "all_entries": "needs verification"}
     main.write_text("changed")
     assert states()["file"] == "needs verification"
+    assert not brief()
+    key = claims("add", "file", *permitted)
+    assert "local changes" in brief()
     claims("rm", key)
+    assert not brief()
     assert "file" not in states()
     (root / ".env").write_text("PRIVATE=value")
     claims("add", "file", "--for", "codex", ".env", refused=True)

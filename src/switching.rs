@@ -800,7 +800,8 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
         let context = crate::handoff::brief(&hand.turns).ok_or_else(|| failed("No readable task to hand over. Nothing was sent.".into()))?;
         // Empty turns bypass the transcript file and recap in Session::hand_now.
         hand.turns.clear();
-        brief = format!("{context}{}{text}", crate::handoff::SAID);
+        let sources = crate::context::supplement(&over.folder, &over.agent, &context);
+        brief = format!("{context}{sources}{}{text}", crate::handoff::SAID);
         &brief
     } else { text };
     s.conv = conv;

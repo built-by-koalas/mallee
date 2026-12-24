@@ -15,7 +15,7 @@ use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--fast|--no-fast] [--terminal] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
+const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--fast|--no-fast] [--terminal] [--mode ask|edits|plan|auto] [--new] [--independent] [--no-brief] [--worktree <branch> [--on <machine>]] <task…>
     Reuse an idle conversation or start one named from the branch or task.
     --fast and --no-fast start a fresh Codex terminal with its own speed setting.
     --mode ask uses a local protocol where supported. --terminal forces a fresh screen.
@@ -1311,6 +1311,11 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     } else if !up {
         Err(format!("{} isn't at its prompt yet. Nothing was sent.", p.agent))
     } else {
+        let message;
+        let task = if p.machine.is_empty() && tag(&p.id, "brief") == "1" {
+            message = format!("{task}{}", crate::context::supplement(p.folder(), &p.agent, task));
+            message.as_str()
+        } else { task };
         mux::tag(&p.id, "giving", &began);
         let goes = if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) }
             else if tag(&p.id, "typed").is_empty() { tell(p, task) }
@@ -1329,7 +1334,7 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let unsure = told.as_ref().is_err_and(|e| maybe_sent(e));
     // followed as one that was told, for it may be at work on it
     if unsure { mux::tag(&p.id, "sent", if left.is_empty() { &began } else { &left }); }
-    if unsure || told.is_ok() { for k in ["pending", "typed", "queued"] { mux::untag(&p.id, k); } }
+    if unsure || told.is_ok() { for k in ["pending", "typed", "queued", "brief"] { mux::untag(&p.id, k); } }
     mux::untag(&p.id, "giving");
     told.map_err(|e| if maybe_sent(&e) { e } else { format!("{e} {} is given it once it can be.", p.name) })
 }
@@ -1901,6 +1906,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err(format!("mallee sub: no agent {agent} (one of {})", mux::AGENTS.join(", ")));
     }
     let (mut model, mut effort, mut words, mut new, mut branch, mut machine, mut from) = (String::new(), String::new(), Vec::new(), false, String::new(), String::new(), String::new());
+    let mut share = true;
+    let mut independent = false;
     let mut terminal = false;
     let mut fast = None;
     let mut mode = String::new();
@@ -1919,6 +1926,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 new = true;
             }
             "--terminal" => { terminal = true; new = true; }
+            "--no-brief" => share = false,
+            "--independent" => { independent = true; new = true; }
             "--new" => new = true,
             "--name" => {
                 if explicit.is_some() { return Err("mallee sub start: give one --name".into()); }
@@ -1947,6 +1956,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             _ => words.push(a.as_str()),
         }
     }
+    if independent && !from.is_empty() { return Err("An independent helper cannot inherit a thread".into()); }
+    share &= machine.is_empty() && from.is_empty() && mode != "plan";
     let mut task = words.join(" ");
     let resume = task.trim().is_empty() && !from.is_empty();
     if resume {
@@ -2010,7 +2021,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             // once told, nothing may fail: tried again, it would be told twice
             pin(&p)?;
             let by = crate::halt::asked(&p.id)?;
-            tell_with_input(&p, &task, by, input)?;
+            let mut message = task.clone();
+            if share && p.machine.is_empty() { message.push_str(&crate::context::supplement(p.folder(), agent, &task)); }
+            tell_with_input(&p, &message, by, input)?;
             by.went(&p.id);
             mux::tag(&p.id, "task", &headline(&task));
             let _ = writeln!(out, "{} {} was idle and took the task (its thread goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
@@ -2115,6 +2128,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if queued && given {
             return Err("Helper limit reached. This start takes its task at launch and cannot queue. Nothing was started.".into());
         }
+        if share && headless && !queued { task.push_str(&crate::context::supplement(&cwd, agent, &task)); }
         // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
         // lines of out.jsonl, read by mallee as they are written; its pane only holds it
         let stream = if headless && !wired { Some(stream_dir()?) } else { None };
@@ -2181,6 +2195,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 let rules = wired_rules(agent, &memory);
                 if !rules.is_empty() { task = format!("{rules}\n{task}"); }
             }
+            if share { mux::tag(&pane, "brief", "1"); }
             if let Err(e) = keep(&pane, &task) {
                 // one that ended at once can have taken its pane with it: that is why, then
                 crate::check_started(&pane, agent)?;
