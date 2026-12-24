@@ -233,15 +233,19 @@ impl Heard {
 /// What the Inbox and the dashboard show of one, as read off a screen for the others: its last line, what it does and
 /// what it asks, from its stream.
 pub fn detail(pane: &str) -> Detail {
-    let mut heard = Heard::default();
-    heard.hear(pane);
+    // what was heard of each, so that the next look reads only what is new
+    static HEARD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (Heard, String)>>> = std::sync::LazyLock::new(Default::default);
     let dir = dir(pane);
     let wire = wire::at(&dir);
-    let said = if heard.writing.is_empty() { wire.last_said(&dir) } else { heard.writing };
+    let mut all = HEARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (heard, said) = all.entry(pane.to_string()).or_default();
+    if heard.hear(pane) {
+        *said = if heard.writing.is_empty() { wire.last_said(&dir) } else { heard.writing.clone() };
+    }
     Detail {
         pane: pane.into(),
         said: said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().into(),
-        doing: heard.doing,
+        doing: heard.doing.clone(),
         working: labelled(pane, "mallee_state") == "busy",
         asks: wire.pending(&dir).map(|q| crate::types::Asks { prompt: Some(q.id), ..q.asks }),
         ..Default::default()
@@ -297,6 +301,19 @@ mod tests {
         let d = detail(&id);
         assert_eq!((d.pane.as_str(), d.said.as_str()), (id.as_str(), "Now running it"));
         assert!(d.asks.is_some_and(|a| a.text.contains("Ran ls") && a.prompt.as_deref() == Some("r1")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_inbox_reads_only_what_is_new() {
+        let (id, dir) = fresh().unwrap();
+        let line = serde_json::json!({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Looking."}}}).to_string() + "\n";
+        std::fs::write(dir.join("out.jsonl"), &line).unwrap();
+        open(&id, &[("mallee_agent", "claude")]).unwrap();
+        assert_eq!(detail(&id).said, "Looking.");
+        // what was read is not read again: blanked, it is still known
+        std::fs::write(dir.join("out.jsonl"), " ".repeat(line.len())).unwrap();
+        assert_eq!(detail(&id).said, "Looking.");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
