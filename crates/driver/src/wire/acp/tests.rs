@@ -38,14 +38,35 @@ fn permission(call: Value, options: Value) -> Request {
     request(1, &r, &HashMap::new(), Path::new("/nowhere"))
 }
 
-#[test]
-fn another_sessions_requests_and_updates_stay_out_of_this_one() {
-    let dir = std::env::temp_dir().join(format!("mallee-driver-acp-owner-{}", std::process::id()));
+fn active_stream(name: &str) -> (PathBuf, std::fs::File) {
+    let dir = std::env::temp_dir().join(format!("mallee-driver-acp-{name}-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let held = std::fs::File::create(dir.join("held")).unwrap();
     held.lock().unwrap();
     keep(&dir, "session", "A").unwrap();
     ask(&dir, &mut lock(&dir).unwrap(), "session/prompt", json!({"sessionId":"A"})).unwrap();
+    (dir, held)
+}
+
+#[test]
+fn a_duplicate_option_id_cancels_the_permission_once() {
+    let (dir, _held) = active_stream("options");
+    let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+    let r = json!({"id":17,"method":PERMISSION,"params":{"sessionId":"A",
+        "toolCall":{"toolCallId":"t","kind":"execute","rawInput":{"command":"pwd"}},
+        "options":[{"optionId":"x","kind":"allow_once","name":"Yes"},{"optionId":"x","kind":"reject_once","name":"No"}]}});
+    write(&mut out, &r).unwrap();
+    assert!(Acp.pending(&dir).is_none());
+    assert_eq!(Acp.answer(&dir, "1", &Asks::default(), "No"), Err(wire::Unanswered::Gone));
+    let (sent, _) = read(&dir.join("in.jsonl"), 0);
+    assert_eq!(sent.len(), 2, "only prompt and one cancellation");
+    assert_eq!(sent[1], outcome(1, &r, json!({"outcome":"cancelled"})));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn another_sessions_requests_and_updates_stay_out_of_this_one() {
+    let (dir, _held) = active_stream("owner");
     let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
     let mut r = json!({"id":17,"method":PERMISSION,"params":{"sessionId":"B",
         "toolCall":{"toolCallId":"t","kind":"execute","rawInput":{"command":"pwd"}},

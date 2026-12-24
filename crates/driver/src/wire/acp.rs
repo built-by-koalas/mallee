@@ -9,7 +9,7 @@
 //! (`_meta`), so that an id it uses again is a new question. One is open until it is answered, its
 //! turn ends, the turn is stopped, the id comes again, or the agent is gone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -182,9 +182,12 @@ const MAX_NAME: usize = 500;
 /// The options a person may be shown: (label, optionId, kind). One of an unknown kind is not offered.
 fn options(r: &Value) -> Vec<(String, String, &'static str)> {
     let mut out: Vec<(String, String, &str)> = Vec::new();
-    let all = r["params"]["options"].as_array();
-    let has_once = all.into_iter().flatten().any(|o| o["kind"] == "reject_once");
-    for o in all.into_iter().flatten().take(MAX_OPTIONS) {
+    let Some(all) = r["params"]["options"].as_array() else { return out };
+    // The reply carries only the id, so even an option we won't show must not share it.
+    let mut ids = HashSet::new();
+    if all.iter().filter_map(|o| o["optionId"].as_str()).any(|id| !ids.insert(id)) { return out; }
+    let has_once = all.iter().any(|o| o["kind"] == "reject_once");
+    for o in all.iter().take(MAX_OPTIONS) {
         let (kind, action) = match o["kind"].as_str() {
             Some("allow_once") => ("allow_once", "Allow once"),
             Some("allow_always") => ("allow_always", "Allow always"),
