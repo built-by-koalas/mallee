@@ -168,10 +168,13 @@ fn seen(w: &Worktree, index: &Mark, files: &str, asked: i64) -> (u64, bool) {
 
 /// How many files are changed, added or untracked in a worktree: `git status`, run again only once
 /// something it reads has changed.
-pub fn changed(w: &Worktree) -> u64 {
+pub fn changed(w: &Worktree) -> u64 { try_changed(w).unwrap_or(0) }
+
+/// A failed Git status is distinct from a clean worktree.
+pub fn try_changed(w: &Worktree) -> Option<u64> {
     let status = || crate::git(&w.path, &["--no-optional-locks", "status", "--porcelain"]).map(|s| s.lines().count() as u64);
     if !at::At::now().is_here() || w.git_dir.as_os_str().is_empty() {
-        return status().unwrap_or(0);
+        return status().ok();
     }
     let lock = || TREES.lock().unwrap_or_else(|e| e.into_inner());
     let was = lock().get_or_insert_default().remove(&w.path);
@@ -180,11 +183,11 @@ pub fn changed(w: &Worktree) -> u64 {
         Some(t) if t.index == index => (t.files, Some((t.seen, t.at, t.changed))),
         _ => match crate::git(&w.path, &["ls-files", "-z"]) {
             Ok(files) => (files, None),
-            Err(_) => return status().unwrap_or(0),
+            Err(_) => return status().ok(),
         },
     };
     if files.bytes().filter(|&b| b == 0).count() > MANY {
-        return status().unwrap_or(0);
+        return status().ok();
     }
     // looked at before git is: what changes meanwhile is seen next time
     let (seen, still) = seen(w, &index, &files, asked);
@@ -193,11 +196,11 @@ pub fn changed(w: &Worktree) -> u64 {
         _ => match status() {
             // 0 is no worktree's number, so the next look asks again
             Ok(n) => (n, Instant::now(), if still { seen } else { 0 }),
-            Err(_) => return 0,
+            Err(_) => return None,
         },
     };
     lock().get_or_insert_default().insert(w.path.clone(), Tree { index, files, seen, at, changed });
-    changed
+    Some(changed)
 }
 
 #[cfg(test)]

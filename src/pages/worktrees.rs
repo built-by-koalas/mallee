@@ -551,6 +551,7 @@ impl Page for WorktreesPage {
             }
             drawn_lines.push((Some(i), draw_row(r, cols, w, &self.query, i == selected_idx, now)));
         }
+        let mut visible = Vec::new();
         if filtered.is_empty() {
             let msg = if !self.query.trim().is_empty() { "No matching worktrees." } else { "No worktrees." };
             put(frame, x, y + 1, area.width, Line::styled(format!("  {msg}"), dim()));
@@ -563,6 +564,8 @@ impl Page for WorktreesPage {
                 let ry = y + li as u16;
                 put(frame, x, ry, area.width, line);
                 if let Some(i) = idx {
+                    let key = &filtered[i].entry.key;
+                    if key.machine.is_empty() { visible.push(key.path.clone()); }
                     if first_idx.is_none() { first_idx = Some(i + 1); }
                     last_idx = i + 1;
                     hit(app, x, ry, area.width, 1, Hit::Page(HIT_ROW | i as u32));
@@ -571,6 +574,7 @@ impl Page for WorktreesPage {
             self.range = (first_idx.unwrap_or(0), last_idx, matched);
         }
 
+        app.watch.lock().unwrap().3 = visible;
         if let Some(d) = self.deleting.as_mut() {
             d.draw(app, frame, Rect { y: area.bottom() - detail_h as u16, height: detail_h as u16, ..area });
         } else if detail_h > 0 && let Some(r) = filtered.get(selected_idx) {
@@ -909,6 +913,9 @@ mod tests {
         };
         list(&mut app, &["one", "two", "three"]);
         draw(&mut page, &app);
+        assert!(app.watch.lock().unwrap().3.contains(&two.path));
+        app.sync_watch();
+        assert!(app.watch.lock().unwrap().3.contains(&two.path), "a refresh keeps the visible rows");
         page.key(&mut app, KeyCode::Char('d').into());
         list(&mut app, &["two", "three"]);
         for k in [KeyCode::Up, KeyCode::Down, KeyCode::Char('o'), KeyCode::Char('n'), KeyCode::Enter] { page.key(&mut app, k.into()); }

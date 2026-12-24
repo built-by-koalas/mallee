@@ -936,11 +936,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 Ok(mallee_machines::run::shell_join(&["sh", "-c", &body]))
             };
             let run = |line: String, input: Option<String>| -> Result<String, String> {
-                let mut c = std::process::Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", &ssh, &line])
+                let c = std::process::Command::new("ssh").args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", &ssh, &line])
                     .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-                if let Some(i) = input { std::io::Write::write_all(&mut c.stdin.take().ok_or("no stdin")?, i.as_bytes()).map_err(|e| e.to_string())?; }
-                drop(c.stdin.take());
-                let out = c.wait_with_output().map_err(|e| e.to_string())?;
+                let out = send_and_wait(c, input).map_err(|e| e.to_string())?;
                 if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(format!("{machine}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
             };
             let theirs: Vec<Carried> = serde_json::from_str(&run(on(&["export", "--deleted"])?, None)?).map_err(|e| format!("{machine} said no notes: {e}"))?;
@@ -968,6 +966,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn send_and_wait(mut child: std::process::Child, input: Option<String>) -> io::Result<std::process::Output> {
+    if let Some(input) = input {
+        let wrote = child.stdin.take().ok_or_else(|| io::Error::other("no stdin")).and_then(|mut stdin| stdin.write_all(input.as_bytes()));
+        if let Err(error) = wrote {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    }
+    drop(child.stdin.take());
+    child.wait_with_output()
+}
+
 pub(crate) fn print(v: &impl serde::Serialize) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
@@ -977,6 +988,16 @@ mod tests {
     use super::*;
     use crate::design::Designs;
     use std::fs;
+
+    #[test]
+    fn a_failed_write_reaps_the_import_child() {
+        let child = std::process::Command::new("sh").args(["-c", "exec 0<&-; sleep 2"])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let pid = child.id().to_string();
+        assert!(send_and_wait(child, Some("x".repeat(1024 * 1024))).is_err());
+        let output = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        assert!(String::from_utf8_lossy(&output.stdout).trim().is_empty());
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mallee-notes-{name}-{}", std::process::id()));

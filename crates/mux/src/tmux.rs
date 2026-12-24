@@ -1191,7 +1191,7 @@ fn leaving(client: &Command) -> Command {
 /// One tmux control client kept open (`tmux -C`): panes captured again and again without starting tmux
 /// each time. It attaches to a session of its own (an idle `cat`), sizing nothing (not read-only: tmux takes it for the client of commands that name none, and a read-only one refuses them).
 pub struct Control {
-    child: std::process::Child,
+    child: Option<std::process::Child>,
     /// None once it is let go of
     out: Option<std::io::BufReader<std::process::ChildStdout>>,
 }
@@ -1211,7 +1211,7 @@ impl Control {
         let mut child = run.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
         let out = child.stdout.take().map(std::io::BufReader::new);
         // from here its drop reaps it
-        let mut c = Control { child, out };
+        let mut c = Control { child: Some(child), out };
         // attach answers first, with nothing
         let mut line = String::new();
         while !line.starts_with("%end") && !line.starts_with("%error") {
@@ -1235,7 +1235,7 @@ impl Control {
     pub fn ask(&mut self, line: &str) -> Option<Result<String, String>> {
         use std::io::Write;
         // in one write: a mallee ended between two would leave half a line
-        self.child.stdin.as_mut()?.write_all(format!("{line}\n").as_bytes()).ok()?;
+        self.child.as_mut()?.stdin.as_mut()?.write_all(format!("{line}\n").as_bytes()).ok()?;
         control_answer(self.out.as_mut()?)
     }
 }
@@ -1314,9 +1314,20 @@ fn a_client_let_go_of_with_much_left_to_say_ends_at_once() {
     // its output is full
     std::thread::sleep(std::time::Duration::from_millis(200));
     let id = child.id().to_string();
-    drop(Control { child, out });
+    drop(Control { child: Some(child), out });
     let left = Command::new("ps").args(["-o", "stat=", "-p", &id]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "", "reaped, not left as a zombie");
+}
+
+#[test]
+fn a_slow_client_is_reaped_after_control_is_dropped() {
+    let mut child = Command::new("sh").args(["-c", "sleep 1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let id = child.id().to_string();
+    let out = child.stdout.take().map(std::io::BufReader::new);
+    drop(Control { child: Some(child), out });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let left = Command::new("ps").args(["-o", "stat=", "-p", &id]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&left.stdout).trim(), "", "late child must be reaped");
 }
 
 #[test]
@@ -1333,11 +1344,13 @@ impl Drop for Control {
     fn drop(&mut self) {
         // the end of its input detaches it (DETACHES), now or once a busy server gets to it: waited for a
         // moment, so that it is reaped, and never longer. What it still says has nobody to read it.
-        drop(self.child.stdin.take());
+        let Some(mut child) = self.child.take() else { return };
+        drop(child.stdin.take());
         drop(self.out.take());
         for _ in 0..50 {
-            if !matches!(self.child.try_wait(), Ok(None)) { return; }
+            if !matches!(child.try_wait(), Ok(None)) { return; }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        std::thread::spawn(move || { let _ = child.wait(); });
     }
 }

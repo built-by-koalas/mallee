@@ -157,7 +157,21 @@ struct Counts {
 /// with mallee's agents in it as its windows, whether its work is uncommitted, and the lines its branch
 /// added and deleted since its base.
 pub fn worktrees(root: &str) -> Vec<places::Worktree> {
-    worktrees_for(root, None, true)
+    worktrees_for(root, None, true, None)
+}
+
+/// A dashboard refresh keeps idle checkout status briefly between polls.
+pub fn worktrees_polled(root: &str, visible: &[String]) -> Vec<places::Worktree> {
+    worktrees_for(root, None, true, Some(visible))
+}
+
+fn status_due(visible: bool, working: bool, age: Option<std::time::Duration>, head_changed: bool) -> bool {
+    visible || working || head_changed || age.is_none_or(|age| age >= std::time::Duration::from_secs(120))
+}
+
+fn pane_shows_work(p: &mux::Pane, screen: &str) -> bool {
+    if p.alive == Some(false) { return false; }
+    p.title.trim_start().starts_with(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c)) || crate::detail_of(&p.agent, screen).working
 }
 
 /// The same worktrees by name, label, branch and folder alone, for a picker over many: no status, diff or tmux.
@@ -181,7 +195,7 @@ pub fn checkout_path<'a>(cwd: &str, paths: impl Iterator<Item = &'a std::path::P
 
 /// The same branch totals as the worktree list for just this checkout, without its agent windows.
 pub fn checkout_status(root: &str, cwd: &str) -> Option<places::Worktree> {
-    worktrees_for(root, Some(cwd), false).pop()
+    worktrees_for(root, Some(cwd), false, None).pop()
 }
 
 /// Files larger than this show a notice instead of their lines.
@@ -259,7 +273,7 @@ fn diff_since(root: &std::path::Path, path: &str, uncommitted: bool) -> Result<V
 }
 
 /// `panes` reads mallee's agent windows too, which opens a tmux watcher.
-fn worktrees_for(root: &str, only: Option<&str>, panes: bool) -> Vec<places::Worktree> {
+fn worktrees_for(root: &str, only: Option<&str>, panes: bool, visible: Option<&[String]>) -> Vec<places::Worktree> {
     let Ok((repo, mut all)) = mallee_branches::Repo::open(std::path::Path::new(root)).and_then(|r| { let all = r.worktrees()?; Ok((r, all)) }) else { return vec![] };
     if let Some(cwd) = only {
         let Some(path) = checkout_path(cwd, all.iter().map(|w| w.path.as_path())).map(|p| p.to_owned()) else { return vec![] };
@@ -301,14 +315,35 @@ fn worktrees_for(root: &str, only: Option<&str>, panes: bool) -> Vec<places::Wor
             }
         }
     }
-    let mut stats = vec![(0, Counts::default(), None); all.len()];
+    #[derive(Clone)]
+    struct Status { head: String, at: std::time::Instant, changed: u64, valid: bool }
+    thread_local! { static STATUS: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, Status>> = std::cell::RefCell::default(); }
+    let previous_status = STATUS.take();
+    let panes = if panes { mux::all_panes() } else { Vec::new() };
+    let working_panes: Vec<_> = if visible.is_some() {
+        panes.iter().filter(|p| {
+            if !p.machine.is_empty() || !p.alive.unwrap_or_else(|| mux::alive(&p.id)) { return false; }
+            let state = crate::sub::state(p);
+            state == crate::sub::State::Working || (matches!(state, crate::sub::State::Done | crate::sub::State::Failed) && pane_shows_work(p, &mux::capture(&p.id)))
+        }).collect()
+    } else { Vec::new() };
+    let mut stats = vec![(0, Counts::default(), None, None::<Status>); all.len()];
     let jobs = std::sync::Mutex::new(all.iter().zip(&mut stats));
-    let panes = std::thread::scope(|s| {
-        let panes = panes.then(|| s.spawn(mux::all_panes));
+    std::thread::scope(|s| {
         for _ in 0..all.len().min(8) {
             s.spawn(|| loop {
-                let Some((w, (changed, counts, keep))) = jobs.lock().unwrap().next() else { break };
-                *changed = mallee_branches::changed(w);
+                let Some((w, (changed, counts, keep, status))) = jobs.lock().unwrap().next() else { break };
+                let last_status = previous_status.get(&w.path);
+                let path = w.path.to_string_lossy();
+                let working = working_panes.iter().any(|p| {
+                    if p.worktree.is_empty() { p.session == tmux::session(&path) } else { p.worktree.trim_end_matches('/') == path.trim_end_matches('/') }
+                });
+                let due = visible.is_none_or(|visible| status_due(visible.iter().any(|p| std::path::Path::new(p).starts_with(&w.path)), working, last_status.filter(|s| s.valid).map(|s| s.at.elapsed()), last_status.is_some_and(|s| s.head != w.head)));
+                *status = if due {
+                    mallee_branches::try_changed(w).map(|changed| Status { head: w.head.clone(), at: std::time::Instant::now(), changed, valid: true })
+                        .or_else(|| last_status.cloned().map(|mut old| { old.valid = false; old }))
+                } else { last_status.cloned() };
+                *changed = status.as_ref().map_or(0, |s| s.changed);
                 let Some(branch) = w.branch.as_deref().filter(|_| !w.main) else { continue };
                 let key = comparison(w);
                 if let Some(pair) = &key {
@@ -335,10 +370,10 @@ fn worktrees_for(root: &str, only: Option<&str>, panes: bool) -> Vec<places::Wor
                 *counts = Counts { added, deleted, ahead: ahead.unwrap_or(0) };
             });
         }
-        panes.and_then(|p| p.join().ok()).unwrap_or_default()
     });
-    LAST.set(stats.iter_mut().filter_map(|(_, counts, key)| Some((key.take()?, *counts))).collect());
-    all.into_iter().zip(stats).map(|(w, (changed, Counts { added, deleted, ahead }, _))| {
+    STATUS.set(all.iter().zip(&mut stats).filter_map(|(w, (_, _, _, status))| Some((w.path.clone(), status.take()?))).collect());
+    LAST.set(stats.iter_mut().filter_map(|(_, counts, key, _)| Some((key.take()?, *counts))).collect());
+    all.into_iter().zip(stats).map(|(w, (changed, Counts { added, deleted, ahead }, _, _))| {
         let path = w.path.to_string_lossy().into_owned();
         let windows = windows(&path, &panes);
         places::Worktree { label: label(&w), session: !windows.is_empty(), name: w.name, branch: w.branch.unwrap_or_default(), main: w.main, machine: "local".into(), path, windows, dirty: changed > 0, added, deleted, changed, ahead, ..Default::default() }
@@ -1254,7 +1289,152 @@ pub fn opened(file: &std::path::Path, dir: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stale_done_hook_does_not_hide_a_working_screen() {
+        let pane = crate::mux::Pane { agent: "codex".into(), state: "done".into(), title: "⠇ running".into(), ..Default::default() };
+        assert!(super::pane_shows_work(&pane, ""));
+        let dead = crate::mux::Pane { alive: Some(false), ..pane.clone() };
+        assert!(!super::pane_shows_work(&dead, ""));
+        let pane = crate::mux::Pane { title: String::new(), ..pane };
+        assert!(super::pane_shows_work(&pane, "• Working (12s • esc to interrupt)\n───\n›"));
+        assert!(!super::pane_shows_work(&pane, "›"));
+    }
+
+    #[test]
+    fn status_refresh_respects_visibility_activity_age_and_head() {
+        use std::time::Duration;
+        assert!(super::status_due(false, false, None, false));
+        assert!(super::status_due(true, false, Some(Duration::from_secs(1)), false));
+        assert!(super::status_due(false, true, Some(Duration::from_secs(1)), false));
+        assert!(super::status_due(false, false, Some(Duration::from_secs(1)), true));
+        assert!(!super::status_due(false, false, Some(Duration::from_secs(119)), false));
+        assert!(super::status_due(false, false, Some(Duration::from_secs(120)), false));
+    }
+
     use super::*;
+
+    #[test]
+    fn visible_checkout_refreshes_while_idle_checkout_keeps_its_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+        let path = root.to_string_lossy().into_owned();
+        let hidden = Vec::<String>::new();
+        let first = worktrees_for(&path, None, false, Some(&hidden));
+        assert_eq!(first.len(), 1);
+        assert!(!first[0].dirty);
+        std::fs::create_dir(root.join("inside")).unwrap();
+        std::fs::write(root.join("new"), "new").unwrap();
+        let idle = worktrees_for(&path, None, false, Some(&hidden));
+        assert!(!idle[0].dirty, "an idle checkout keeps its last result");
+        let subdir = root.join("inside").to_string_lossy().into_owned();
+        let shown = worktrees_for(&path, None, false, Some(std::slice::from_ref(&subdir)));
+        assert!(shown[0].dirty, "showing a folder in the checkout refreshes its status");
+        std::fs::remove_file(root.join("new")).unwrap();
+        let forced = worktrees_for(&path, None, false, None);
+        assert!(!forced[0].dirty, "an explicit refresh reads idle status");
+        let after = worktrees_for(&path, None, false, Some(&hidden));
+        assert!(!after[0].dirty, "a later cached poll keeps the refreshed status");
+    }
+
+    #[test]
+    fn a_failed_status_is_retried_for_an_idle_checkout() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(dir) = std::env::var_os("MALLEE_STATUS_FAILURE") {
+            let dir = std::path::PathBuf::from(dir);
+            let root = dir.join("repo");
+            std::fs::create_dir(&root).unwrap();
+            let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).output().unwrap().status.success());
+            git(&["init", "-q", "-b", "main"]);
+            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+            std::fs::write(root.join("new"), "new").unwrap();
+            std::fs::write(dir.join("fail"), "").unwrap();
+            let root = root.to_string_lossy().into_owned();
+            let hidden = Vec::<String>::new();
+            let failed = worktrees_for(&root, None, false, Some(&hidden));
+            assert!(!failed[0].dirty);
+            std::fs::remove_file(dir.join("fail")).unwrap();
+            let retried = worktrees_for(&root, None, false, Some(&hidden));
+            assert!(retried[0].dirty, "a Git failure must not be cached as clean");
+            std::fs::write(dir.join("repo/other"), "other").unwrap();
+            std::fs::write(dir.join("fail"), "").unwrap();
+            let failed_again = worktrees_for(&root, None, false, Some(std::slice::from_ref(&root)));
+            assert!(failed_again[0].dirty, "a failed refresh retains the last known dirty status");
+            std::fs::remove_file(dir.join("fail")).unwrap();
+            std::fs::remove_file(dir.join("repo/new")).unwrap();
+            std::fs::remove_file(dir.join("repo/other")).unwrap();
+            let recovered = worktrees_for(&root, None, false, Some(&hidden));
+            assert!(!recovered[0].dirty, "an idle poll retries after a failed refresh");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let real = std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(&wrapper, format!("#!/bin/sh\nfor arg do [ \"$arg\" = status ] && [ -f \"$MALLEE_STATUS_FAILURE/fail\" ] && exit 1; done\nexec '{}' \"$@\"\n", real)).unwrap();
+        std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env("MALLEE_STATUS_FAILURE", dir.path()).env("HOME", dir.path()).env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())).output().unwrap();
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    #[ignore = "60-second before and after measurement with 150 temporary worktrees"]
+    fn measure_polling_with_150_worktrees() {
+        use std::{os::unix::fs::PermissionsExt, time::{Duration, Instant}};
+        if let Some(dir) = std::env::var_os("MALLEE_POLL_BENCH") {
+            let dir = std::path::PathBuf::from(dir);
+            let root = dir.join("repo");
+            std::fs::create_dir(&root).unwrap();
+            let git = |args: &[&str]| {
+                let status = std::process::Command::new("git").current_dir(&root).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap();
+                assert!(status.success(), "{args:?}");
+            };
+            git(&["init", "-q", "-b", "main"]);
+            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+            for n in 0..149 { git(&["worktree", "add", "-q", "--detach", &dir.join(format!("tree-{n}")).to_string_lossy()]); }
+            let root = root.to_string_lossy().into_owned();
+            let log = dir.join("calls");
+            let visible = vec![root.clone()];
+            for (label, polled) in [("before", false), ("after", true)] {
+                let filter = polled.then_some(visible.as_slice());
+                assert_eq!(worktrees_for(&root, None, false, filter).len(), 150);
+                std::fs::write(&log, "").unwrap();
+                let start = Instant::now();
+                for n in 0..6 {
+                    let due = Duration::from_secs(n * 10);
+                    if let Some(wait) = due.checked_sub(start.elapsed()) { std::thread::sleep(wait); }
+                    assert_eq!(worktrees_for(&root, None, false, filter).len(), 150);
+                }
+                if let Some(wait) = Duration::from_secs(60).checked_sub(start.elapsed()) { std::thread::sleep(wait); }
+                let count = std::fs::read_to_string(&log).unwrap().lines().count();
+                println!("{label}: {count} git calls in {:?}", start.elapsed());
+            }
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let git = std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+        let real = String::from_utf8(git.stdout).unwrap().trim().to_owned();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(&wrapper, format!("#!/bin/sh\nprintf 'x\\n' >> \"$MALLEE_POLL_GIT_LOG\"\nexec '{}' \"$@\"\n", real)).unwrap();
+        std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--ignored", "--nocapture"])
+            .env("MALLEE_POLL_BENCH", dir.path()).env("MALLEE_POLL_GIT_LOG", dir.path().join("calls"))
+            .env("HOME", dir.path()).env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())).output().unwrap();
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
 
     /// claude asks the same question again and again, on a tmux that doesn't count what a pane draws (3.4, 3.7b).
     #[test]
@@ -1737,7 +1917,7 @@ mod tests {
         git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
         // made with a mallee config folder of the test's own; listed (read only) as mallee reads it
         mallee_branches::Repo::at(&root, top.join("mallee")).unwrap().create("fix", None, None).unwrap();
-        let w = worktrees_for(&root.to_string_lossy(), None, false);
+        let w = worktrees_for(&root.to_string_lossy(), None, false, None);
         let said: Vec<_> = w.iter().map(|w| (w.name.as_str(), w.branch.as_str(), w.main, w.machine.as_str())).collect();
         assert_eq!(said, [("shop", "main", true, "local"), ("bondi", "fix", false, "local")]);
         assert_eq!(crate::session::project_checkouts(&root.to_string_lossy()), [(w[0].path.clone(), "main".into()), (w[1].path.clone(), "fix".into())]);
@@ -1746,14 +1926,14 @@ mod tests {
         let fix = top.join("shop.bondi");
         std::fs::write(fix.join("a.txt"), "one\ntwo\n").unwrap();
         let git_in = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&fix).args(args).output().unwrap().status.success());
-        let w = worktrees_for(&root.to_string_lossy(), None, false);
+        let w = worktrees_for(&root.to_string_lossy(), None, false, None);
         assert_eq!((w[1].dirty, w[1].changed, w[1].ahead, w[1].added), (true, 1, 0, 0));
         git_in(&["add", "."]);
         git_in(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "two"]);
         std::fs::write(fix.join("b.txt"), "new\n").unwrap();
         git(&["worktree", "add", "-q", "-b", "next", "../shop.zz", "fix"]);
         git(&["-C", "../shop.zz", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "next"]);
-        let w = worktrees_for(&root.to_string_lossy(), None, false);
+        let w = worktrees_for(&root.to_string_lossy(), None, false, None);
         let next = w.iter().find(|w| w.branch == "next").unwrap();
         assert_eq!((next.ahead, next.added, next.deleted), (2, 2, 0));
         assert_eq!((w[1].dirty, w[1].added, w[1].deleted, w[1].changed, w[1].ahead), (true, 2, 0, 1, 1));
@@ -1774,17 +1954,17 @@ mod tests {
         assert!(checkout_status(&root.to_string_lossy(), &format!("{}-sibling", fix.display())).is_none());
         std::fs::write(fix.join("a.txt"), "one\ntwo\n").unwrap();
         std::fs::write(fix.join("c.txt"), "new\n").unwrap();
-        let w = worktrees_for(&root.to_string_lossy(), None, false);
+        let w = worktrees_for(&root.to_string_lossy(), None, false, None);
         assert_eq!((w[1].changed, w[1].ahead, w[1].added), (2, 1, 2));
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
         git(&["update-ref", "refs/remotes/origin/main", "fix"]);
-        let w = worktrees_for(&root.to_string_lossy(), None, false);
+        let w = worktrees_for(&root.to_string_lossy(), None, false, None);
         assert_eq!((w[1].changed, w[1].ahead, w[1].added), (2, 0, 0));
         git(&["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
         git(&["merge", "--ff-only", "fix"]);
         git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "ahead of fix"]);
-        let w = worktrees_for(&root.to_string_lossy(), None, false);
+        let w = worktrees_for(&root.to_string_lossy(), None, false, None);
         assert_eq!((w[1].dirty, w[1].ahead, w[1].added, w[1].deleted), (true, 0, 0, 0));
         let _ = std::fs::remove_dir_all(&top);
     }

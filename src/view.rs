@@ -4760,6 +4760,8 @@ fn places_menu(app: &App, frame: &mut Frame) {
     let start = (pick + 1 + usize::from(room > 2)).saturating_sub(room).min(count.saturating_sub(room));
     let end = (start + room).min(count);
     let can_open = matches!(drawn.get(pick), Some(PlaceRow::Checkout(_)));
+    let visible: Vec<String> = m.worktrees.iter().filter(|wt| drawn[start..end].contains(&PlaceRow::Checkout(crate::place_target("local", wt)))).map(|wt| wt.path.clone()).collect();
+    app.watch.lock().unwrap().3 = visible;
     for (i, line) in rows.into_iter().enumerate().take(end).skip(start) {
         let y = top + (i - start) as u16;
         if matches!(drawn[i], PlaceRow::Checkout(_)) { hit(app, x, y, w, 1, Hit::Choice(i)); }
@@ -5851,6 +5853,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
     }).max().unwrap_or(8) + 2;
     let tw = rows.iter().map(|r| if r.since.is_empty() { 0 } else { ago(&r.since).chars().count() }).max().unwrap_or(0).max(4);
     let mut y = 5u16;
+    let mut visible = Vec::new();
     for (i, r) in rows.iter().enumerate().skip(at.map_or(0, |i| i + 1).saturating_sub(fit)) {
         let on = at == Some(i) && !card;
         let d = app.details.get(&r.key).filter(|_| r.up);
@@ -5956,6 +5959,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         if y + h > bottom {
             break;
         }
+        if r.machine == "local" { visible.push(r.path.clone()); }
         let at = |y: u16| Rect { x: x.saturating_sub(2), y, width: w + 4, height: 1 };
         let lead = |l: Line<'static>, pad: usize| -> Line<'static> {
             let mut s = vec![Span::from(" ".repeat(pad))];
@@ -5970,6 +5974,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
         }
         y += h + if on && h > 2 { 1 } else { 0 };
     }
+    app.watch.lock().unwrap().3 = visible;
     let quiet = app.dash_every().len().saturating_sub(rows.len());
     if quiet > 0 && y + 1 < bottom {
         put(frame, x, y + 1, w, Line::styled(format!("{quiet} more worktree{} with no agent  ·  a shows them", if quiet == 1 { "" } else { "s" }), dim()));
@@ -6035,6 +6040,9 @@ pub(super) fn paste(frame: &mut Frame, area: Rect, from: &ratatui::buffer::Buffe
 }
 
 pub(super) fn screen(app: &mut App, frame: &mut Frame) {
+    if !app.dash && app.overlay != Overlay::Places && !app.session.home() && !matches!(&app.page, Some((crate::pages::Kind::Worktrees(_), _))) {
+        app.watch.lock().unwrap().3.clear();
+    }
     let over = left_over(app, frame.area().width);
     if app.left_at.is_some() && !left_open(app, frame.area().width) && !over {
         return crate::sidebar::draw(app, frame);
@@ -6805,6 +6813,7 @@ fn needs_you(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, last: u16) ->
     let asks = rows.iter().filter(|(_, r)| r.state == "asks").count();
     let head = if asks > 0 { format!("Needs you · {asks} question{}", if asks == 1 { "" } else { "s" }) } else { "Your agents".into() };
     put(frame, x, y, w, Line::styled(head, Style::new().bold()));
+    app.watch.lock().unwrap().3 = rows.iter().take(room).filter(|(_, r)| r.machine == "local").map(|(_, r)| r.path.clone()).collect();
     for (k, (i, r)) in rows.iter().take(room).enumerate() {
         let (mark, c) = match r.state { "asks" => ("? ", Color::Yellow), "done" => ("● ", Color::Green), _ => ("◌ ", accent()) };
         let place = agent_place(r, if r.machine == "local" { &r.name } else { &r.target }, (w as usize).saturating_sub(18));
