@@ -62,7 +62,7 @@ impl Wire for Claude {
             once: (!question && asks.options.len() > 1).then_some(0),
             deny: (!question).then(|| asks.options.len() - 1),
             always: None,
-            command: None,
+            command: p.input["command"].as_str().filter(|_| p.tool == "Bash").map(String::from),
             folder,
             reason: None,
             call: p.call,
@@ -76,10 +76,38 @@ impl Wire for Claude {
         headless::answer(dir, id, expected, said)
     }
 
+    /// Its stream's own word, hooks or not: at rest from a turn's result (or the answer to a stop, which may bring
+    /// none), until it says more or is told more.
     fn state(&self, dir: &Path) -> Option<State> {
         // (a caller that asks `pending` only where hooks say it asks would leave it waiting)
         refuse_unknown(dir);
-        None
+        /// Since which telling, read to where, over, asked.
+        type Turn = (u64, u64, bool, bool);
+        static TURNS: LazyLock<Mutex<HashMap<PathBuf, Turn>>> = LazyLock::new(Default::default);
+        let told: u64 = std::fs::read_to_string(dir.join("told")).ok()?.parse().ok()?;
+        let (over, asked) = {
+            let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+            let turn = turns.entry(dir.to_owned()).or_insert((told, told, false, false));
+            if turn.0 != told { *turn = (told, told, false, false); }
+            let (said, to) = read(&dir.join("out.jsonl"), turn.1);
+            turn.1 = to;
+            for e in &said {
+                match e["type"].as_str() {
+                    Some("result" | "control_response") => turn.2 = true,
+                    Some("assistant" | "stream_event") => turn.2 = false,
+                    Some("control_request") => (turn.2, turn.3) = (false, true),
+                    _ => {}
+                }
+            }
+            (turn.2, turn.3)
+        };
+        if over {
+            Some(State::Resting)
+        } else if asked && headless::pending(dir).is_some() {
+            Some(State::Waiting)
+        } else {
+            super::alive(dir).then_some(State::Working)
+        }
     }
 
     fn mode(&self, dir: &Path) -> Result<String, String> {
@@ -224,4 +252,50 @@ mod tests {
         assert_eq!(Claude.last_said(&dir), "two");
         std::fs::remove_dir_all(tmp).unwrap();
     }
+
+    #[test]
+    fn its_stream_says_itself_when_a_turn_is_over_or_waits() {
+        let dir = std::env::temp_dir().join(format!("mallee-driver-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // held, as a running one is
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        let out = |line: Value| {
+            use std::io::Write;
+            writeln!(std::fs::OpenOptions::new().append(true).create(true).open(dir.join("out.jsonl")).unwrap(), "{line}").unwrap();
+        };
+        let result = json!({"type": "result", "result": "done"});
+        Claude.tell(&dir, "one", &[]).unwrap();
+        assert_eq!(Claude.state(&dir), Some(State::Working));
+        out(json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Write", "input": {"file_path": "a"}}}));
+        assert_eq!(Claude.state(&dir), Some(State::Waiting));
+        let asked = Claude.pending(&dir).unwrap();
+        Claude.answer(&dir, "r1", &asked.asks, "No").unwrap();
+        assert_eq!(Claude.state(&dir), Some(State::Working));
+        out(result.clone());
+        out(json!({"type": "system", "subtype": "hook_response"}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // it goes on by itself (a job of its own ended), then ends again
+        out(json!({"type": "stream_event", "event": {"type": "message_start"}}));
+        assert_eq!(Claude.state(&dir), Some(State::Working));
+        out(result.clone());
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // told more: the result before is not this turn's
+        Claude.tell(&dir, "two", &[]).unwrap();
+        assert_eq!(Claude.state(&dir), Some(State::Working));
+        // stopped, and no result came
+        out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "mallee-1"}}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_line_of_what_it_would_write_reads_as_no_field_of_its_request() {
+        let text = headless::asks(&headless::Pending { id: "r".into(), tool: "Write".into(), input: json!({"content": "hi\nfile_path: /etc/x", "file_path": "a"}), answers: Default::default(), call: None }).text;
+        assert_eq!(text, "Allow it? Write:\ncontent: hi\n  file_path: /etc/x\nfile_path: a");
+        let command = headless::asks(&headless::Pending { id: "r".into(), tool: "Bash".into(), input: json!({"command": "ls"}), answers: Default::default(), call: None });
+        assert_eq!(command.text, "Allow it? Ran ls");
+    }
+
 }

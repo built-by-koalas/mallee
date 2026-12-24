@@ -159,7 +159,8 @@ pub fn asks(p: &Pending) -> Asks {
 /// A tool it would use and all it gives it, for a yes allows all of that: a command as it stands, then whatever
 /// stands beside it but words about it; of another tool its only value, or each under its name.
 pub(crate) fn tool(name: &str, input: &Value) -> String {
-    let said = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+    // (a value's further lines are set in: none of them reads as another field)
+    let said = |v: &Value| v.as_str().map_or_else(|| v.to_string(), crate::wire::set_in);
     let shell = matches!(name.to_lowercase().as_str(), "bash" | "shell" | "exec_command" | "shell_command");
     let command = input["command"].as_str().filter(|c| shell && !c.trim().is_empty());
     let rest: Vec<_> = input.as_object().into_iter().flatten()

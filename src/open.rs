@@ -136,7 +136,7 @@ impl Opened {
         asks["machine"] = json!(self.t.row.machine);
         asks["cwd"] = json!(tilde(folder));
         // over a protocol of its own, the request says all of it, and which of its choices are once and no
-        if let Some(p) = s.target().opened.filter(|p| !p.stream.is_empty() && mallee_driver::wire::at(Path::new(&p.stream)).name() != "claude") {
+        if let Some(p) = s.target().opened.filter(|p| !p.stream.is_empty()) {
             let now = sub::wire_pending(&p.stream).filter(|q| Some(&q.id) == a.prompt.as_ref());
             let question = now.as_ref().is_some_and(|q| !q.permission);
             asks["kind"] = json!(if question { "question" } else { "permission" });
@@ -170,48 +170,33 @@ impl Opened {
             }
             return;
         }
-        // a stream's request itself, while it is still the one shown
-        let stream = s.target().opened.filter(|p| !p.stream.is_empty())
-            .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
         // no part of which question it is: it goes with the next look
-        if stream.is_none() && asks::held(&s.pane(), &s.agent, a) { asks["held"] = json!(true); }
-        let unread = matches!(stream, Some(None));
+        if asks::held(&s.pane(), &s.agent, a) { asks["held"] = json!(true); }
         let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
-        let once = once.filter(|_| !unread && !asks::unchecked(a));
-        // its Start and comments answer this one. A stream's request is answered as it is
-        let approval = stream.is_none() && crate::plan::approval(&s.agent, a);
+        let once = once.filter(|_| !asks::unchecked(a));
+        // its Start and comments answer this one
+        let approval = crate::plan::approval(&s.agent, a);
         if approval {
             asks["plan"] = json!(true);
             if let Some(version) = plan_asked(s) { asks["plan_version"] = json!(version); }
         }
-        let question = match &stream {
-            // one that cannot be read may be anything: a permission, and not for one tap
-            Some(p) => p.as_ref().is_some_and(|p| p.tool == "AskUserQuestion"),
-            None if asks::unchecked(a) => false,
-            None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval,
-        };
+        let question = !asks::unchecked(a)
+            && ((once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval);
         asks["kind"] = json!(if question { "question" } else { "permission" });
-        asks["no_plan"] = json!(match &stream {
-            Some(p) => p.as_ref().is_some_and(|p| p.tool != "ExitPlanMode"),
-            None => !approval && no_plan_open(&s.agent, s.live.values().map(|t| &**t), question),
-        });
+        asks["no_plan"] = json!(!approval && no_plan_open(&s.agent, s.live.values().map(|t| &**t), question));
         if question { return; }
         // `reply` would refuse a yes, so none is offered (claude's cut box is told by its transcript)
-        let unseen = stream.is_none() && asks::unread(&s.agent, a);
+        let unseen = asks::unread(&s.agent, a);
         let there = unseen && s.agent != "claude";
         if let Some(n) = once.filter(|_| !there) { asks["once"] = json!(n); }
         if let Some(n) = if there { asks::no(&s.agent, a).map(|n| n as usize) } else { deny } { asks["deny"] = json!(n); }
         let turns = || s.live.values().map(|t| &**t);
-        let given = stream.as_ref().and_then(|p| p.as_ref()).is_some_and(|p| asks::leave::said_whole(&a.text, &p.input));
-        let command = match stream {
-            Some(p) => p.and_then(|p| asks::leave::requested(&p.tool, &p.input)),
-            // looked at after `request` was taken, so a newer question's command never goes with an older one's
-            None => Some(mux::capture(&s.pane())).filter(|screen| asks::on_screen(&s.agent, screen).is_some_and(|now| now.options == a.options))
-                .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns())),
-        };
+        // looked at after `request` was taken, so a newer question's command never goes with an older one's
+        let command = Some(mux::capture(&s.pane())).filter(|screen| asks::on_screen(&s.agent, screen).is_some_and(|now| now.options == a.options))
+            .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns()));
         // its call can be written after `request` was looked for: told so once it can be answered as well. Of an edit whose
         // box isn't all on the screen only `change` says what it is
-        asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(|| given || !unseen && asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        asks["whole"] = json!(!there && asks["request"].is_string() && command.as_ref().map_or_else(|| !unseen && asks::leave::file_known(&a.text, turns()), |c| c.whole));
         // shown whole beside its box, that very change can be allowed this once (`phone_answer`). `whole` stays false: who
         // doesn't know of `change` has only the no
         if unseen && !there && command.is_none() && asks["request"].is_string() && asks["once"].is_u64()
@@ -2124,6 +2109,31 @@ mod tests {
         let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {}}});
         std::fs::write(dir.path().join("out.jsonl"), line.to_string()).unwrap();
         assert_eq!(told(&s)["kind"], "question");
+    }
+
+    /// What the terminal's card can say yes to, the browser's can: claude's stream goes by the one rule of every
+    /// protocol, what its request says of itself (`Request::whole`).
+    #[test]
+    fn a_request_of_claudes_stream_that_the_card_shows_whole_can_be_allowed_from_the_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cwd"), "/srv/shop").unwrap();
+        let stream = dir.path().to_string_lossy().into_owned();
+        let mut s = session();
+        s.agent = "claude".into();
+        s.target.lock().unwrap().opened = Some(Arc::new(mux::Pane { stream: stream.clone(), ..Default::default() }));
+        for (tool, input, command) in [("Write", json!({"file_path": "/srv/shop/hello.txt", "content": "hi"}), None),
+            ("Bash", json!({"command": "touch made.txt", "description": "make it"}), Some("touch made.txt"))] {
+            let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}});
+            std::fs::write(dir.path().join("out.jsonl"), line.to_string() + "\n").unwrap();
+            let mut a = sub::wire_pending(&stream).unwrap().asks;
+            a.prompt = Some("r1".into());
+            let mut asks = asks::describe(&a, "claude");
+            asks["request"] = json!("one");
+            s.state.asks = Some(a);
+            Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+            assert_eq!((asks["kind"].as_str(), asks["whole"].as_bool(), asks["once"].as_u64(), asks["deny"].as_u64(), asks["command"].as_str()),
+                (Some("permission"), Some(true), Some(1), Some(2), command), "{asks}");
+        }
     }
 
     #[test]

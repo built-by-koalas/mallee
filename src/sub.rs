@@ -2228,7 +2228,8 @@ pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: 
     let no = match reply {
         asks::Reply::Choices(ns) => !ns.is_empty() && ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o) || o.starts_with("Tell Claude what to change"))),
         // where it takes words of one's own, they are what to change
-        asks::Reply::Words(w) if request.is_some() => !a.options.iter().any(|o| o.eq_ignore_ascii_case(w.trim()) && !says_no(o)),
+        // (a bare yes is one even where no choice says it)
+        asks::Reply::Words(w) if request.is_some() => !w.trim().eq_ignore_ascii_case("yes") && !a.options.iter().any(|o| o.eq_ignore_ascii_case(w.trim()) && !says_no(o)),
         asks::Reply::Words(_) => asks::own_key(a, &p.agent).is_some(),
         asks::Reply::Note(..) => false,
     };
@@ -2946,7 +2947,9 @@ impl Watch {
                 let answered = || answered(root, p, sent.parse().unwrap_or(0));
                 // (one that may not have its task is not done by the clock alone)
                 let unsure = tag(&p.id, "reported") == format!("{sent}:unsure");
-                let done = rest.elapsed() >= Duration::from_secs(3) && (self.worked || told >= 15 && !unsure)
+                // (claude's stream says its turn's end itself, hooks or not: nothing is waited for)
+                let done = p.agent == "claude" && !unsure && crate::wired::rests(&p.id)
+                    || rest.elapsed() >= Duration::from_secs(3) && (self.worked || told >= 15 && !unsure)
                     // (claude's hooks say its turn's end: no moment to wait; one read from its screen can pause between steps)
                     || (p.agent == "claude" || rest.elapsed() >= Duration::from_secs(1)) && answered().is_some_and(|w| {
                         (self.said, self.turn) = w;

@@ -148,6 +148,12 @@ pub(crate) fn pictures(words: &str) -> Vec<Image> {
     }).collect()
 }
 
+/// Whether its protocol itself says its turn is over.
+pub(crate) fn rests(pane: &str) -> bool {
+    let dir = dir(pane);
+    there(pane) && wire::at(&dir).state(&dir) == Some(State::Resting)
+}
+
 /// Why it failed, where it did.
 pub(crate) fn failure(pane: &str) -> Option<String> {
     let dir = dir(pane);
