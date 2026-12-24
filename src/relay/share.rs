@@ -1,0 +1,285 @@
+//! One shared mallee conversation: who reads it, when it stops, what a post is and what of a turn may go (SHARE.md).
+//! Nothing from the relay is input: this module reaches no pane, question, terminal or file of the person's.
+// ponytail: the command line (layer 2) and the sender (layer 3) call the rest; drop this once they do.
+#![allow(dead_code)]
+
+use super::{envelope::MAX_PLAINTEXT, roster::Device};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+const TABLE: &str = "CREATE TABLE IF NOT EXISTS thread_share(
+    log TEXT PRIMARY KEY, conversation TEXT NOT NULL, readers TEXT NOT NULL,
+    stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)))";
+pub(super) const STOPPED: &str = "this thread isn't shared any more: nothing was queued";
+pub(super) const CHANGED: &str = "who reads this thread has changed: nothing was queued. Look at the readers and share again";
+pub(super) const LEFT_OUT: &str = "(something of mallee's own was left out)";
+
+/// A reader is one device with its keys: a changed key is another reader.
+pub(super) fn readers<'a>(members: impl IntoIterator<Item = &'a Device>) -> BTreeSet<String> {
+    members.into_iter().map(|d| format!("{}:{}:{}", d.account, d.signing, d.wrapping)).collect()
+}
+
+fn row(db: &Connection, log: &str) -> Result<Option<(String, BTreeSet<String>, bool)>, String> {
+    db.execute_batch(TABLE).map_err(|e| e.to_string())?;
+    let row: Option<(String, String, bool)> = db
+        .query_row("SELECT conversation, readers, stopped FROM thread_share WHERE log=?1", [log], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    row.map(|(c, readers, stopped)| Ok((c, serde_json::from_str(&readers).map_err(|e| e.to_string())?, stopped)))
+        .transpose()
+}
+
+/// The owner agreed to these readers. A share is a new relay thread: one that was ever shared isn't taken again.
+pub(super) fn start(db: &Connection, log: &str, conversation: &str, agreed: &BTreeSet<String>) -> Result<(), String> {
+    db.execute_batch(TABLE).map_err(|e| e.to_string())?;
+    let agreed = serde_json::to_string(agreed).map_err(|e| e.to_string())?;
+    db.execute("INSERT INTO thread_share(log, conversation, readers) VALUES (?1,?2,?3)", [log, conversation, &agreed])
+        .map(drop)
+        .map_err(|_| "this relay thread was shared before. A new share is a new relay thread".into())
+}
+
+/// The owner looked at the readers as they are now and said yes again.
+pub(super) fn confirm(db: &Connection, log: &str, agreed: &BTreeSet<String>) -> Result<(), String> {
+    let agreed = serde_json::to_string(agreed).map_err(|e| e.to_string())?;
+    match db.execute("UPDATE thread_share SET readers=?2 WHERE log=?1 AND stopped=0", params![log, agreed]) {
+        Ok(1) => Ok(()),
+        Ok(_) => Err(STOPPED.into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The conversation a thread is the share of. The sender stops where the pane holds another.
+pub(super) fn conversation(db: &Connection, log: &str) -> Result<Option<String>, String> {
+    Ok(row(db, log)?.filter(|(_, _, stopped)| !stopped).map(|(conversation, ..)| conversation))
+}
+
+/// Asked before each post is made, inside the transaction that queues it. A thread that is no share passes.
+pub(super) fn gate<'a>(
+    db: &Connection,
+    log: &str,
+    members: impl IntoIterator<Item = &'a Device>,
+    plaintext: &[u8],
+) -> Result<(), String> {
+    let Some((_, agreed, stopped)) = row(db, log)? else { return Ok(()) };
+    if stopped {
+        // The last word, and only the bare word, may follow the stop.
+        let last = serde_json::from_slice::<Post>(plaintext).is_ok_and(|p| p.kind == Kind::Ended && p.text.is_empty());
+        return if last { Ok(()) } else { Err(STOPPED.into()) };
+    }
+    if readers(members) != agreed { Err(CHANGED.into()) } else { Ok(()) }
+}
+
+/// At once, and offline too: the mark and what still waited to be sent, in one transaction.
+pub(super) fn stop(db: &mut Connection, log: &str) -> Result<(), String> {
+    db.execute_batch(TABLE).map_err(|e| e.to_string())?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    tx.execute("UPDATE thread_share SET stopped=1 WHERE log=?1", [log]).map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM thread_outbox WHERE log=?1", [log]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Kind {
+    Said,
+    Answered,
+    Asks,
+    Comment,
+    Ended,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub(super) struct Post {
+    pub v: u8,
+    pub kind: Kind,
+    pub text: String,
+    /// The writer's own claim: shown as such, orders nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+/// A post's bytes, cut to what the relay takes. It says how many lines went.
+pub(super) fn encode(kind: Kind, text: &str, at: Option<i64>) -> Vec<u8> {
+    let make = |text: String| serde_json::to_vec(&Post { v: 1, kind, text, at }).unwrap_or_default();
+    let mut out = make(text.into());
+    let mut keep = text.len().min(MAX_PLAINTEXT);
+    while out.len() > MAX_PLAINTEXT {
+        while !text.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        out = make(format!("{}\n({} more lines were left out)", &text[..keep], text[keep..].lines().count()));
+        keep = keep.saturating_sub(out.len().saturating_sub(MAX_PLAINTEXT).max(1));
+    }
+    out
+}
+
+/// Without what a screen hides or draws elsewhere, so the owner sees what a handoff would give the agent.
+fn clean(text: &str) -> String {
+    let shows = |&c: &char| matches!(c, '\n' | '\t') || crate::asks::visible(c.encode_utf8(&mut [0; 4])).starts_with(c);
+    super::ui::sanitize(text).chars().filter(shows).collect()
+}
+
+/// A post as anyone is shown it. Only the owner's account (who signed the first membership) speaks as the
+/// conversation; anything else, and anything unknown, is that person's comment.
+pub(super) fn shown(plaintext: &[u8], author: &str, owner: &str) -> Post {
+    let post = serde_json::from_slice::<Post>(plaintext).ok().filter(|p| p.v == 1);
+    let mut post = post.unwrap_or_else(|| Post {
+        v: 1,
+        kind: Kind::Comment,
+        text: String::from_utf8_lossy(plaintext).into_owned(),
+        at: None,
+    });
+    if author != owner {
+        post.kind = Kind::Comment;
+    }
+    post.text = clean(&post.text);
+    post
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Typed {
+    Words(String),
+    /// Where the person's words and mallee's can't be told apart: held, and shown to the owner.
+    Held,
+}
+
+/// Of a turn the agent calls the person's, what the person wrote.
+pub(super) fn typed(turn: &str) -> Typed {
+    if turn.starts_with("[mallee] ") || crate::handoff::is_handoff(turn) {
+        return Typed::Words(LEFT_OUT.into());
+    }
+    let words = match crate::plan::said(turn) {
+        Some(crate::plan::Said::Asked(words) | crate::plan::Said::Comment { words, .. }) => format!("{words}\n{LEFT_OUT}"),
+        Some(crate::plan::Said::Start) => LEFT_OUT.into(),
+        None => match crate::web::added::apart(turn) {
+            Some((said, _)) if said.is_empty() => LEFT_OUT.into(),
+            Some((said, _)) => format!("{said}\n{LEFT_OUT}"),
+            None => turn.into(),
+        },
+    };
+    // Marks of what mallee or the agent puts around or before the words.
+    const OURS: [&str; 5] = ["Memory koala keeps:", "<system-reminder>", "<command-name>", "/mallee/", "[Image #"];
+    if OURS.iter().any(|mark| words.contains(mark)) { Typed::Held } else { Typed::Words(words) }
+}
+
+/// What goes out while the agent waits. `own`: a question known to be the agent's own, with its choices.
+/// Anything else (permission, plan, trust, sign-in, unknown) sends only that it waits.
+pub(super) fn waits(agent: &str, own: Option<(&str, &[String])>) -> String {
+    match own {
+        Some((question, choices)) => choices.iter().fold(question.to_owned(), |mut all, choice| {
+            all += "\n- ";
+            all += choice;
+            all
+        }),
+        None => format!("{agent} waits"),
+    }
+}
+
+/// A shared thread is taken without asking only from a device whose code this person compared, with the same
+/// keys, in the same team. A changed key, another device or another team asks again.
+pub(super) fn accepts_itself(compared: &[Device], inviter: &Device, team: &str, known_team: &str) -> bool {
+    team == known_team && compared.contains(inviter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(account: &str, key: &str) -> Device {
+        Device { origin: "o".into(), account: account.into(), signing: key.into(), wrapping: format!("w{key}") }
+    }
+
+    fn store(agreed: &[Device]) -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::client::OUTBOX).unwrap();
+        start(&db, "shop/cart", "c1", &readers(agreed)).unwrap();
+        db
+    }
+
+    #[test]
+    fn a_change_of_readers_stops_all_until_the_owner_says_yes_again() {
+        let (ada, bo) = (device("ada", "1"), device("bo", "2"));
+        let db = store(&[ada.clone(), bo.clone()]);
+        let may = |m: &[Device]| gate(&db, "shop/cart", m, b"hi");
+        assert_eq!(may(&[bo.clone(), ada.clone()]), Ok(()));
+        let mut rekeyed = bo.clone();
+        rekeyed.wrapping = "other".into();
+        for now in [vec![ada.clone(), bo.clone(), device("bo", "3")], vec![ada.clone()], vec![ada.clone(), rekeyed]] {
+            assert_eq!(may(&now), Err(CHANGED.into()));
+        }
+        let now = [ada, bo, device("bo", "3")];
+        confirm(&db, "shop/cart", &readers(&now)).unwrap();
+        assert_eq!(gate(&db, "shop/cart", &now, b"hi"), Ok(()));
+        assert_eq!(gate(&db, "shop/other", &[], b"hi"), Ok(()), "no share: not this rule's thread");
+    }
+
+    #[test]
+    fn a_stop_drops_what_waited_and_lets_only_the_last_word_out() {
+        let ada = device("ada", "1");
+        let mut db = store(std::slice::from_ref(&ada));
+        db.execute("INSERT INTO thread_outbox(log,id,body,epoch) VALUES ('shop/cart','a',x'00',1)", []).unwrap();
+        stop(&mut db, "shop/cart").unwrap();
+        let queued: i64 = db.query_row("SELECT count(*) FROM thread_outbox", [], |r| r.get(0)).unwrap();
+        assert_eq!(queued, 0);
+        assert_eq!(gate(&db, "shop/cart", [&ada], &encode(Kind::Said, "x", None)), Err(STOPPED.into()));
+        assert_eq!(gate(&db, "shop/cart", [&ada], &encode(Kind::Ended, "and x", None)), Err(STOPPED.into()));
+        assert_eq!(gate(&db, "shop/cart", [&ada], &encode(Kind::Ended, "", None)), Ok(()));
+        assert_eq!(conversation(&db, "shop/cart"), Ok(None));
+        assert_eq!(confirm(&db, "shop/cart", &readers([&ada])), Err(STOPPED.into()));
+        assert!(start(&db, "shop/cart", "c1", &readers([&ada])).is_err());
+    }
+
+    #[test]
+    fn only_the_owner_speaks_as_the_conversation_and_nothing_hidden_is_shown() {
+        for kind in [Kind::Said, Kind::Answered, Kind::Asks, Kind::Ended] {
+            let bytes = encode(kind, "yes", None);
+            assert_eq!(shown(&bytes, "ada", "ada").kind, kind);
+            assert_eq!(shown(&bytes, "bo", "ada").kind, Kind::Comment);
+        }
+        for bytes in [&br#"{"v":2,"kind":"said","text":"x"}"#[..], br#"{"v":1,"kind":"run","text":"x"}"#, b"plain"] {
+            assert_eq!(shown(bytes, "ada", "ada").kind, Kind::Comment);
+        }
+        let hidden = "tidy\u{200b}\u{34f}\u{3164} the\u{e0072}\u{2800} \u{202e}shop\u{1b}[2J";
+        assert_eq!(shown(hidden.as_bytes(), "bo", "ada").text, "tidy the shop");
+    }
+
+    #[test]
+    fn a_long_post_is_cut_and_says_so() {
+        let bytes = encode(Kind::Answered, &"é \"line\"\n".repeat(20_000), None);
+        assert!(bytes.len() <= MAX_PLAINTEXT);
+        assert!(shown(&bytes, "a", "a").text.ends_with("more lines were left out)"));
+    }
+
+    #[test]
+    fn what_mallee_added_never_goes() {
+        let words = |t: &str| Typed::Words(t.into());
+        assert_eq!(typed("fix the cart"), words("fix the cart"));
+        assert_eq!(typed("[mallee] helper a is done: secret"), words(LEFT_OUT));
+        assert_eq!(typed("look\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'"), words(&format!("look\n{LEFT_OUT}")));
+        for held in ["Memory koala keeps: a fact\n\nfix it", "see /home/a/.local/share/mallee/web-files/x", "<system-reminder>x"] {
+            assert_eq!(typed(held), Typed::Held, "{held}");
+        }
+        assert_eq!(waits("claude", None), "claude waits");
+        assert_eq!(waits("claude", Some(("Which?", &["a".into(), "b".into()]))), "Which?\n- a\n- b");
+    }
+
+    /// SHARE.md's one safety rule, as far as a test can hold it: this module names nothing that reaches an agent.
+    #[test]
+    fn nothing_here_leads_to_an_agent() {
+        let code = include_str!("share.rs").split("mod tests").next().unwrap();
+        for way in ["mux", "tmux", "delivery", "compose", "sub", "acts", "session", "std::process", "std::fs"] {
+            assert!(!code.contains(&format!("crate::{way}")) && !code.contains(&format!("{way}::")), "{way}");
+        }
+    }
+
+    #[test]
+    fn a_changed_key_or_another_team_asks_again() {
+        let compared = [device("ada", "1")];
+        assert!(accepts_itself(&compared, &compared[0], "shop", "shop"));
+        assert!(!accepts_itself(&compared, &device("ada", "2"), "shop", "shop"));
+        assert!(!accepts_itself(&compared, &compared[0], "other", "shop"));
+    }
+}

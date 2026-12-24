@@ -20,6 +20,7 @@ mod ops;
 mod org;
 mod remote;
 mod roster;
+mod share;
 pub mod ui;
 pub use envelope::SignedCheckpoint;
 pub use membership::Membership;

@@ -434,6 +434,7 @@ impl Session {
                 "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
             ));
         }
+        super::share::gate(&tx, log, history.members.values(), &plaintext)?;
         if review.is_some_and(|code| super::ui::review_code(log, history.head(), &plaintext) != code) {
             return Err("the text or the thread audience changed since the review. Run mallee relay review again".into());
         }
