@@ -195,3 +195,37 @@ Only the person can use `--to AGENT:MODEL --checked ID` to override the model
 and request a short handoff. Unknown or exhausted target capacity keeps work
 on the original helper. An interrupted transfer is never retried automatically.
 Inspect both threads before taking any further action.
+
+### Background learning
+
+`mallee context learn` builds a local path-to-discovery index on demand.
+`mallee context learn ID` is a single low-priority job for a valuable,
+current discovery with multiple source paths approved for Claude. It never
+runs merely because a reset is near. No daemon is installed. Example project
+settings for a verified subscription
+
+```toml
+[efficiency]
+proactive = true
+
+[learning]
+claude_subscription = true
+model = "sonnet"
+reserve = { "5 hours" = 25, week = 40 }
+max_input_bytes = 512
+max_cost_usd = 0.04
+```
+
+Every applicable reported window needs a reserve percentage and a current
+reading. Missing, conflicting or stale readings pause admission. Work queues
+behind another learning job and rechecks policy and foreground activity
+before spending. Disable proactive work to prevent queued calls. An existing
+call may finish. The input cap covers Mallee's prompt. Claude receives a
+one-turn limit and the CLI budget cap. Verify your provider's subscription
+and extra-usage settings before enabling it.
+
+Only the discovery kind and paths go into the request. The summary is a
+suggested first source, stored as a zero-based index on the original record.
+It is withheld when evidence expires. Reverify stale claims before selecting
+them. Background receipts live in the Git common directory under
+`mallee/learning/usage.jsonl`. An unmatched start means usage is unknown.
