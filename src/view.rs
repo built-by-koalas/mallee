@@ -921,6 +921,7 @@ fn inline(l: &str, base: Style) -> Vec<Span<'static>> {
         let style = if bold { base.bold() } else { base };
         match kind {
             Inline::Text => spans.extend(math(part, style)),
+            Inline::Italic => spans.extend(math(part, style.italic())),
             Inline::Link => spans.push(Span::styled(part.to_string(), style.underlined())),
             Inline::Code => {
                 let code = if link(part).is_some() { Style::new().fg(LINK).underlined() } else { Style::new().fg(Color::Magenta) };
