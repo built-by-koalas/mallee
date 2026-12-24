@@ -202,7 +202,7 @@ done
     assert info("#{@mallee_tab}") == "codex · shop.linked"
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
     # beside the tabs the branch has the room there is; the machines are named from a wider window on
-    assert "fix/tabs" in t.expect("New thread").splitlines()[2]
+    assert "fix/tabs" in t.expect("work on?").splitlines()[2]
     resize(100, 24)
     assert "fix/tabs" in t.expect("3 of 3 responding").splitlines()[2]
     t.keys("keep this draft", "C-q", ":", "layout")
