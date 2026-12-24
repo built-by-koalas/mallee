@@ -381,7 +381,7 @@ fn call(dir: &Path, method: &str, params: Value) -> Result<Value, String> {
         // it may have died: looked for twice a second
         if looked.elapsed() > Duration::from_millis(500) {
             looked = Instant::now();
-            if !alive(dir) { return Err(format!("it ended: {}", err_tail(dir)).into()); }
+            if !alive(dir) { return Err(format!("it ended: {}", err_tail(dir))); }
         }
         std::thread::sleep(Duration::from_millis(20));
     }
