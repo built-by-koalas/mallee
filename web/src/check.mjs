@@ -433,7 +433,7 @@ const rules = {
       await p.waitForFunction(() => customElements.get("ui-resizable"));
       await p.waitForTimeout(300);
       (await at()).forEach((box, i) => {
-        for (const side of ["x", "width"]) assert.ok(Math.abs(box[side] - before[i][side]) <= 1, `${width}: ${side} from ${before[i][side]} to ${box[side]}`);
+        for (const side of ["x", "width"]) assert.ok(Math.abs(box[side] - before[i][side]) <= 0.1, `${width}: ${side} from ${before[i][side]} to ${box[side]}`);
       });
       await p.close();
     }
