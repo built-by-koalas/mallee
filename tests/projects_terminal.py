@@ -325,7 +325,8 @@ def menus(root: Path):
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "10")
     t.keys("C-u", "@report", *(["Down"] * 11))
     t.click("report-11-checkout-state.md")
-    t.expect("@report-11-checkout-state.md")
+    # (46 columns, less "Enter Send": the name wraps before its ".md")
+    assert ".md" in t.expect("@report-11-checkout-state")
     print("PASS  model efforts, scrolling, search, remapped commands, layout search, cancel and drafts")
 
 
