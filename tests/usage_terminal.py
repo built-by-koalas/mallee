@@ -287,7 +287,7 @@ def held(root: Path) -> None:
     """While the numbers of a new choice are still being read, those of the one before never stand under its name; nor once that reading fails."""
     home, shop = lays(root)
     t = opens(home, shop)
-    day = next(home.rglob(f"usage-2/claude-{int(NOW - 2 * DAY) // DAY}.jsonl"))
+    day = next(home.rglob(f"usage-3/claude-{int(NOW - 2 * DAY) // DAY}.jsonl"))
     aside = day.with_name("aside")
     # (the sum of the same days is right by whatever it is grouped)
     old = lambda of="": [who for who, numbers in (IN_30 | IN_7 | {"shop": IN_30["all"]}).items() if who != of and says_row(t, who, *numbers)]

@@ -25,6 +25,14 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 
 After a restart of your computer or of tmux, `mallee` asks once in your terminal, before it opens: **These were working. Go on?** It lists the agents that were at work or asking something, and their leads. Only **y** starts them again, on their threads, in plan mode if they were in it and else asking for leave, also where they didn’t before. Nothing is sent to them. Anything else starts nothing, and `mallee sub resume` lists them (for one with no name, give the thread’s id at the end of its row). Not offered: an agent that you ended through mallee, one on another machine, a headless one, and agy and grok.
 
+### Reading usage counters
+
+In `mallee usage --json`, each usage row has a `coverage` object. Compare its `input`, `cache_read`, `cache_write` and `output` counts with `replies` to see how many replies supplied each measurement. A reported zero counts. Missing counters contribute zero to the existing totals and leave coverage incomplete. Coverage currently tracks Claude and Codex only. The first count rebuilds the local usage cache from available logs.
+
+Claude reports fresh input, cache reads and cache creation separately. Codex includes reads in input. For example, with 100 input, 60 reads, 10 writes and 5 output, a total of 105 means 30 fresh input. A total of 115 means 40. When positive writes cannot be reconciled with the total, the fresh input estimate remains in the legacy sum and is excluded from input coverage.
+
+Codex response IDs identify repeated replies across files. For older cumulative records Mallee counts the last turn when the total advances and skips an initial carried balance. Claude message IDs identify repeated records. The largest observed reply counts once, including after resuming a thread.
+
 ### Your own prices, and what your plans cost
 
 `mallee usage` and the usage page work with the makers' public API prices. For a model that has none, or another price for you, write yours into `~/.config/mallee/prices.toml`, in dollars for a million tokens. Without `cached` and `cache_write` those tokens count as `input`. Write what you pay for a plan in a month under `[plans]`, for all your accounts with that agent together, and 30 days are compared with it: "claude about 1.5× its plan". Mallee guesses no plan's price.
