@@ -43,6 +43,8 @@ export interface ChangesProps {
   title: string;
   ask: Link["ask"];
   up: boolean;
+  /** puts words at the end of the message being written to this thread; none: nothing can be written to it */
+  onSay?: ((words: string) => void) | undefined;
   /** in the work pane, which has the head: the list of files drops down from the line that says where one is */
   pane?: true;
   /** It becomes another one whenever its agent changed files: read them again then, and keep the reader's place. */
@@ -133,12 +135,24 @@ const FileCard = memo(function FileCard(props: {
   two: boolean;
   onFold: (path: string, folded: boolean) => void;
   onLook: (path: string, hash: string | undefined) => void;
+  /** words for the message being written; none: nothing can be written to this thread */
+  onSay?: ((words: string) => void) | undefined;
 }): JSX.Element {
   const { parts, looked, folded } = props;
   const entry = parts[0]!;
   const { ref: scrollRef, scrollable } = useScrollable();
   const card = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
+  /** what is being said about: the file, or a line or lines of it */
+  const [about, setAbout] = useState<string>();
+  const [said, setSaid] = useState(false);
+  /** the number the pointer went down on */
+  const from = useRef<number | undefined>(undefined);
+  const lineAt = (at: EventTarget | null): number | undefined => {
+    const n = Number(at instanceof Element ? at.closest(".mc-row")?.querySelector(".mc-num")?.textContent || undefined : undefined);
+    return Number.isInteger(n) ? n : undefined;
+  };
+  const say = (at: string): void => { setAbout(at); setSaid(false); };
   const lang = extOf(entry.path);
   const added = parts.reduce((n, p) => n + p.added, 0);
   const removed = parts.reduce((n, p) => n + p.removed, 0);
@@ -167,6 +181,13 @@ const FileCard = memo(function FileCard(props: {
             <Icon of={looked === "yes" ? "tick" : "ring"} />
           </button>
         </Tip>
+        {props.onSay && (
+          <Tip words="Add to your message">
+            <button type="button" class="sign ch-sign" onClick={() => say(entry.path)}>
+              <Icon of="chat" />
+            </button>
+          </Tip>
+        )}
         <Tip words={copied ? "Copied" : "Copy path"}>
           <button type="button" class="sign ch-sign" onClick={() => void navigator.clipboard.writeText(entry.path).then(() => setCopied(true), () => {})} onBlur={() => setCopied(false)}>
             <Icon of="copy" />
@@ -178,7 +199,14 @@ const FileCard = memo(function FileCard(props: {
         <>
           {!lines && <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : parts.some((p) => p.cut) ? "Its lines aren’t shown here." : "No lines of it changed."}</p>}
           <div
-            class="ch-scroll"
+            onPointerDown={(e) => { from.current = props.onSay && e.target instanceof Element && e.target.closest(".mc-num") ? lineAt(e.target) : undefined; }}
+            onPointerUp={(e) => {
+              const [a, b] = [from.current, lineAt(e.target)];
+              from.current = undefined;
+              if (a === undefined || b === undefined) return;
+              say(`${entry.path}:${a === b ? a : `${Math.min(a, b)}-${Math.max(a, b)}`}`);
+            }}
+            class={props.onSay ? "ch-scroll ch-says" : "ch-scroll"}
             hidden={!lines}
             ref={scrollRef}
             tabIndex={scrollable ? 0 : undefined}
@@ -198,20 +226,40 @@ const FileCard = memo(function FileCard(props: {
                       </p>
                     )}
                     <PartLines rows={part.rows} lang={lang} two={props.two} />
+                    {part.cut && part.rows.length > 0 && <p class="ch-card-cut">Not all of its lines are shown.</p>}
                   </div>
                 );
               })}
             </div>
           </div>
-          {lines && parts.some((p) => p.cut) && <p class="ch-card-cut">Not all of its lines are shown.</p>}
         </>
       )}
+      {about !== undefined && props.onSay && (
+        <form class="ch-say" onSubmit={(e) => {
+          e.preventDefault();
+          const words = new FormData(e.currentTarget).get("words");
+          if (typeof words !== "string" || words.trim() === "") return;
+          props.onSay?.(`${about} ${words.trim()}`);
+          setAbout(undefined);
+          setSaid(true);
+        }} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setAbout(undefined); } }}>
+          <label>
+            <span>{about}</span>
+            <input key={about} name="words" autocomplete="off" ref={(el) => el?.focus({ preventScroll: true })} />
+          </label>
+          <button type="submit" class="plain">Add to your message</button>
+          <Tip words="Close">
+            <button type="button" class="sign ch-sign" onClick={() => setAbout(undefined)}><Icon of="close" /></button>
+          </Tip>
+        </form>
+      )}
+      <p class="hidden" role="status">{said ? "Added to your message." : ""}</p>
     </div>
   );
 });
 
 /** What a thread changed, read only. Refreshes one request at a time when `mark` changes, keeping the reader's place. */
-export const Changes = memo(function Changes({ thread, title, ask, up, mark, pane }: ChangesProps): JSX.Element {
+export const Changes = memo(function Changes({ thread, title, ask, up, mark, pane, onSay }: ChangesProps): JSX.Element {
   const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
   const [limit, setLimit] = useState(FILES_PAGE);
   /** the list of files, where it is folded away */
@@ -364,6 +412,11 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
     local.set(name, on ? "on" : "off");
     keep(on);
   };
+
+  // (one and the same for as long as the page stands, so that no card is drawn again for it)
+  const sayNow = useRef(onSay);
+  sayNow.current = onSay;
+  const said = useCallback((words: string) => sayNow.current?.(words), []);
 
   const [looks, setLooks] = useState(() => ({ thread, of: readLooked(thread) }));
   /** folded or opened by hand; else a file that was looked at is folded */
@@ -558,7 +611,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
               const { path } = parts[0]!;
               const was = looks.of.get(path);
               const looked: Looked = was === undefined ? "no" : was === hashOf(parts) ? "yes" : "since";
-              return <FileCard key={path} parts={parts} looked={looked} folded={folds.get(path) ?? looked === "yes"} two={two && wide} onFold={onFold} onLook={onLook} />;
+              return <FileCard key={path} parts={parts} looked={looked} folded={folds.get(path) ?? looked === "yes"} two={two && wide} onFold={onFold} onLook={onLook} onSay={onSay && said} />;
             })}
             {remaining > 0 && (
               <p class="ch-more">
@@ -571,7 +624,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
                 </button>
               </p>
             )}
-            {changes.cut && (
+            {changes.cut && !entries.some((e) => e.cut) && (
               <p class="ch-note">More lines were left out to keep this page quick.</p>
             )}
           </div>

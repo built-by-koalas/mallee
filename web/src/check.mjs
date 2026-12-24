@@ -524,6 +524,21 @@ const rules = {
       await p.close();
     }
   },
+  async "a line pointed at by its number joins the message being written, and nothing is sent"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 700 } });
+    await p.goto(`${AT}/t/till?sample=shop`);
+    await p.getByRole("button", { name: "Show the work" }).click();
+    await p.getByRole("tab", { name: "Changes" }).click();
+    const card = p.locator('.ch-card[aria-label="src/till.ts"]');
+    await card.locator(".mc-num", { hasText: /^12$/ }).first().click();
+    await card.locator(".ch-say input").fill("keep this");
+    await p.keyboard.press("Enter");
+    const box = p.locator(".dock textarea");
+    await p.waitForFunction(() => document.querySelector(".dock textarea")?.value.includes("src/till.ts:12 keep this"));
+    assert.equal(await card.locator(".ch-say").count(), 0);
+    assert.equal(await box.evaluate((e) => e.value.trim()), "src/till.ts:12 keep this");
+    await p.close();
+  },
   async "nothing that can be pressed moves as the changes come"() {
     for (const width of [1199, 420]) for (const at of ["till", "shed"]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });

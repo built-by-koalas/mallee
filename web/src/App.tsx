@@ -8,7 +8,7 @@ import { Inbox } from "./inbox/Inbox.tsx";
 import { opensHere } from "./inbox/inbox.ts";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
-import { NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
+import { mayWrite, NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
 import { nameOf, type Came } from "./list.ts";
 import { Glyph, Icon, Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
@@ -89,6 +89,11 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   const row = open && find(world.threads, open.thread);
   // (in the inbox and on the start page only its question is: a thread looked into there is not the open one)
   const here = route.at === "inbox" || route.at === "list" ? undefined : open;
+  /** What is said from the changes joins the message being written to that thread. */
+  const onSay = open && mayWrite(open) ? (words: string): void => {
+    const { text } = does.desk.box(open.thread);
+    does.desk.type(open.thread, text === "" ? words : `${text}\n${words}`);
+  } : undefined;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
   const home = route.at === "list" && world.threads !== undefined && world.threads.length > 0 && (
@@ -112,9 +117,9 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         <main class="main" tabIndex={-1}>
           {route.at === "thread" || (route.at === "changes" && wide) ? <Beside
               talk={wide || route.at === "changes" || !stands(side, route.thread) ? <Page {...{ world, now, does, up }} thread={route.thread} works={{ open: stands(side, route.thread), turn: () => setSide(toggle(side, route.thread)) }} /> : undefined}
-              files={route.at === "changes" || stands(side, route.thread) ? <Work thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])}
+              files={route.at === "changes" || stands(side, route.thread) ? <Work {...(onSay && { onSay })} thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])}
                 {...(route.at === "thread" && { side, onSide: setSide, agents: row ? [row, ...(open?.state?.helpers ?? [])] : [], entries: open?.entries ?? [], live: up && open?.state?.busy === true })} /> : undefined} />
-            : route.at === "changes" ? <Work thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
+            : route.at === "changes" ? <Work {...(onSay && { onSay })} thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
