@@ -46,6 +46,9 @@ pub struct WindowState {
     /// whose key moved a question of this pane on last: asks::mark
     #[serde(skip)]
     pub moved_on: String,
+    /// why a question of a thread on its protocol closed with nobody's answer: its agent failed or ended
+    #[serde(skip)]
+    pub closed: String,
 }
 
 #[derive(Deserialize, Default, Debug, Clone)]

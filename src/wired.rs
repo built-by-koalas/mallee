@@ -93,6 +93,15 @@ fn told(pane: &str, key: &str) -> Option<String> {
     }
 }
 
+/// Why it failed, where it did.
+pub(crate) fn failure(pane: &str) -> Option<String> {
+    let dir = dir(pane);
+    match wire::at(&dir).state(&dir) {
+        Some(State::Failed(why)) => Some(why),
+        _ => None,
+    }
+}
+
 pub(crate) fn label(pane: &str, key: &str, value: &str) {
     let _ = change(pane, false, |all| { all.insert(key.into(), value.into()); });
 }

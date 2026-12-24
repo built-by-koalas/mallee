@@ -2561,6 +2561,7 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
         if let Some(q) = stream_question(&stream) {
             return (Phase::Asks(q.asks, q.request), String::new());
         }
+        if let Some(why) = crate::wired::failure(&p.id).filter(|_| crate::wired::is(&p.id)) { return (Phase::Ended(why), String::new()); }
         let busy = State::hook(&tag(&p.id, "state")) == State::Working;
         return (if busy { Phase::Working(String::new()) } else { Phase::Resting }, String::new());
     }
