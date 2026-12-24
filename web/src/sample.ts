@@ -696,6 +696,7 @@ class Host {
         });
         return true;
       case "start": {
+        console.log(`start ${JSON.stringify(ask.params)}`);
         if (this.kind === "lostStart") return undefined;
         const thread = `new${this.rows.length}`;
         this.rows = [row(thread, ask.params.text.slice(0, 60), { agent: ask.params.agent, active: now(), live: true }), ...this.rows];
