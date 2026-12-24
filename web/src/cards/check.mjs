@@ -70,7 +70,83 @@ async function home() {
   return { page, item, turn: () => item.locator("a").first().click() };
 }
 
+/** A thread's card, picked and long still, in a window so low that 20 px less makes the conversation glide. */
+async function picked_low() {
+  const p = await open("Export the orders", { viewport: { width: 1440, height: 520 } });
+  await p.waitForTimeout(STILL);
+  await option(p, "Both").click();
+  await p.waitForTimeout(1500);
+  return p;
+}
+const lower = (p) => p.setViewportSize({ width: 1440, height: 500 });
+
 const rules = {
+  async "while a reply streams under a card each glide is waited for once"() {
+    const p = await picked_low();
+    const got = await p.evaluate(async () => {
+      // (counted: what hangs on the end of each glide)
+      const finished = Object.getOwnPropertyDescriptor(Animation.prototype, "finished").get;
+      const hung = new Map();
+      let most = 0;
+      Object.defineProperty(Animation.prototype, "finished", { get() {
+        const promise = finished.call(this);
+        return { then: (...args) => { const n = (hung.get(this) ?? 0) + 1; hung.set(this, n); most = Math.max(most, n); return promise.then(...args); } };
+      } });
+      const column = document.querySelector(".column");
+      // a line more at each step, as a reply comes in: each one cuts the glide short and begins another
+      for (let step = 0; step < 1000 && most < 4; step++) {
+        const line = column.appendChild(document.createElement("div"));
+        line.style.height = "4px";
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      }
+      return { most, glides: hung.size };
+    });
+    assert.equal(got.most, 1, `${got.most} hang on one glide`);
+    assert.ok(got.glides > 500, `only ${got.glides} glides`);
+  },
+  async "a press while Send still glides never counts"() {
+    const p = await picked_low();
+    // (every glide takes a minute and more, so only the glide itself can hold the press back)
+    await p.evaluate(() => {
+      const animate = Element.prototype.animate;
+      Element.prototype.animate = function (...args) { const a = animate.apply(this, args); if (this.matches(".column")) a.playbackRate = 0.002; return a; };
+    });
+    await lower(p);
+    await p.waitForTimeout(1500);
+    assert.equal(await p.evaluate(() => document.querySelector(".column").getAnimations().length), 1, "it glides");
+    await send(p).dispatchEvent("click");
+    await p.waitForTimeout(100);
+    assert.equal((await pressed(p)).length, 0, "it counted while it glided");
+    // where it stands only now, the wait begins only now
+    await p.evaluate(() => document.querySelector(".column").getAnimations().forEach((a) => a.finish()));
+    await p.waitForTimeout(300);
+    await send(p).dispatchEvent("click");
+    await p.waitForTimeout(100);
+    assert.equal((await pressed(p)).length, 0, "it counted 0.3 s after it stood");
+    await p.waitForTimeout(STILL);
+    await send(p).dispatchEvent("click");
+    await p.locator(".q-sending, .q-sent").first().waitFor();
+    assert.equal((await pressed(p)).length, 1);
+  },
+  async "after a glide Send counts 0.7 s from where it stands, and the wait does not begin a second time"() {
+    const p = await picked_low();
+    // (timed in the page, with no press while it glides: a press is a look of its own)
+    const counted = p.evaluate(async () => {
+      const column = document.querySelector(".column");
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      for (const end = performance.now() + 3000; !column.getAnimations().length;) { if (performance.now() > end) return "no glide"; await frame(); }
+      while (column.getAnimations().length) await frame();
+      const stood = performance.now();
+      const press = async () => { document.querySelector(".q-send button").click(); await wait(60); return (window.answers ?? []).length; };
+      await wait(600 - (performance.now() - stood));
+      const early = await press();
+      await wait(900 - (performance.now() - stood));
+      return `${early} at 0.6 s, ${await press()} at 0.9 s`;
+    });
+    await lower(p);
+    assert.equal(await counted, "0 at 0.6 s, 1 at 0.9 s");
+  },
   async "a press meant for one card does nothing in the card that just took its place: no choice in its first moment, no send in the next"() {
     // Time stands. A new card takes no press at all for 0.3 s (Question.tsx), and no send until its button stood 0.7 s (seen.ts).
     const stands = async (p) => p.clock.pauseAt(await p.evaluate(() => Date.now()) + 1000);

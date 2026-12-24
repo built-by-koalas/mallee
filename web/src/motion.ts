@@ -85,6 +85,12 @@ export function follow(box: HTMLElement, column: HTMLElement, first: boolean, wh
 /** How far it still is from where it belongs, in the middle of a move. */
 export const shiftOf = (el: Element): number => (glides.get(el)?.playState === "running" ? new DOMMatrix(getComputedStyle(el).transform).m42 : 0);
 
+/** The move it is in the middle of, if it is in one. */
+export const gliding = (el: Element): Animation | undefined => {
+  const move = glides.get(el);
+  return move?.playState === "running" ? move : undefined;
+};
+
 /** What of `whole` to show `ms` after `shown`: whole words, and what is waiting is used up in about 400 ms. */
 export function paced(shown: string, whole: string, ms: number): string {
   let same = 0;
