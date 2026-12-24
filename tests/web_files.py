@@ -1,5 +1,5 @@
-"""Run python3 tests/web_files.py target/debug/mallee [--browser=chromium] [part of a scene's name …], with a TEST build
-of mallee: web.rs ADDS = true, TAKES_FILES = &["claude"], web/src/New.tsx FIRST = true, web.rs takes_them letting a "start" through to the agent it names (`"start" => vec![named(p).unwrap_or_default()],`, and only "fork" refused), and web/dist built from the same tree. Pictures and files added to
+"""Run python3 tests/web_files.py target/debug/mallee [--browser=chromium] [part of a scene's name …], with web/dist built
+from the same tree. Pictures and files added to
 a message in the page reach a stand-in claude once, whole and with their bytes, whatever the line and the window do."""
 import base64
 import json

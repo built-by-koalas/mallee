@@ -1186,20 +1186,23 @@ const rules = {
     assert.equal(await p.getByRole("button", { name: "Send it again" }).count(), 0);
     await p.close();
   },
-  async "a new thread takes no picture yet: it says to send it with the next message"() {
+  async "a new thread takes a picture for an agent that takes files, and for no other"() {
     const p = await open("/new?sample=listed");
-    const later = p.getByText("Send a picture or file with your next message", { exact: true });
-    await later.waitFor();
-    assert.equal(await p.locator('input[type="file"]').count(), 0);
-    await box(p).evaluate((on) => {
+    const add = p.locator('input[type="file"]');
+    await add.waitFor({ state: "attached" });
+    const paste = () => box(p).evaluate((on) => {
       const data = new DataTransfer();
       data.items.add(new File(["png"], "shot.png", { type: "image/png" }));
       on.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
     });
-    await p.getByText("Nothing was added. Send the file with your next message.").waitFor();
-    assert.equal(await p.getByRole("list", { name: "Added to the message" }).count(), 0);
+    await paste();
+    const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await chips.first().waitFor();
     await p.getByLabel("Agent", { exact: true }).selectOption("codex");
-    await later.waitFor({ state: "detached" });
+    await add.waitFor({ state: "detached" });
+    await paste();
+    await p.getByText("Files can't be added to a new thread yet.").waitFor();
+    assert.equal(await chips.count(), 1);
     await p.close();
   },
   async "a slash lists commands, and picking one only fills the box"() {
