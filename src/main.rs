@@ -8307,6 +8307,13 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     mallee::init_cli();
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "queue") {
+        if let Err(e) = mallee::queue::run(&std::env::args_os().skip(2).collect::<Vec<_>>()) {
+            eprintln!("mallee queue: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // and hand freed pages back at once, not 10 ms later at its next busy moment: opening a long thread
     // left 20 MB it no longer used held. ponytail: option 15 is mi_option_purge_delay in the mimalloc v2
     // that libmimalloc-sys 0.1.49 builds; look again when it moves

@@ -65,6 +65,7 @@ pub mod plan;
 pub mod mux;
 pub mod offered;
 pub mod patch;
+pub mod queue;
 pub mod recap;
 pub mod relay;
 pub mod review_parts;
