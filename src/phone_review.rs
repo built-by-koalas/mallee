@@ -96,6 +96,98 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
     Ok(told(&files, &path, &state.threads))
 }
 
+/// A side of a changed picture is told up to this many bytes, and no more pixels than this.
+const PICTURE: u64 = 5 << 20;
+const PIXELS: u64 = 40_000_000;
+
+/// One side of a picture that this change has: as it was in the change's base, or as it is now. Of a file of this change
+/// only, none that is kept shut, and only png, jpeg, webp or gif by its first bytes. Nothing of it on that side: `{}`.
+pub(crate) fn picture(folder: &str, path: &str, before: bool) -> Result<Value, String> {
+    let (at, base, head) = changed(folder, path)?;
+    let rev = if before { Some(base) } else { head };
+    let bytes = match rev { Some(rev) => blob(&at, &rev, path)?, None => on_disk(&at, path)? };
+    Ok(match bytes {
+        None => json!({}),
+        Some(Err(size)) => json!({"size": size, "why": format!("Too big to show: at most {} MB.", PICTURE >> 20)}),
+        Some(Ok(bytes)) => shown(&bytes),
+    })
+}
+
+/// Where this file of the change is read, what it is compared with, and where its new side is when that isn't the disk.
+/// An error for any path that isn't one of the change's.
+fn changed(folder: &str, path: &str) -> Result<(PathBuf, String, Option<String>), String> {
+    use std::path::Component;
+    const NOT: &str = "This file isn't part of the change.";
+    if shut(path) || path.is_empty() || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) { return Err(NOT.into()); }
+    let tree = alone::checkout_status(folder, folder).ok_or("This thread's folder is not a git checkout.")?;
+    let root = PathBuf::from(&tree.path);
+    if let Some(state) = Reviews::at(&root).checkout_state().map_err(|e| e.to_string())? {
+        if !state.files.iter().any(|f| f.path == path) { return Err(NOT.into()); }
+        let at = if state.checkout.is_empty() { root } else { PathBuf::from(&state.checkout) };
+        let base = if state.base.is_empty() { "HEAD".into() } else { state.base };
+        return Ok((at, base, Some(state.head).filter(|h| !h.is_empty())));
+    }
+    let is = |p: &Path| p.to_str() == Some(path);
+    let listed = alone::checkout_changes(&tree)?.iter().chain(&alone::checkout_edits(&root)?).any(|f| is(&f.path))
+        || alone::checkout_gone(&tree)?.iter().any(|p| p == path);
+    if !listed { return Err(NOT.into()); }
+    // (as its lines are: the main checkout has its uncommitted edits only, a branch is measured from where it left its base)
+    let base = if tree.main || tree.base.is_empty() { "HEAD".into() } else {
+        git(&root, &["merge-base", &tree.base, "HEAD"]).ok().flatten().map_or_else(|| "HEAD".into(), |out| String::from_utf8_lossy(&out).trim().to_string())
+    };
+    Ok((root, base, None))
+}
+
+/// What git says, and None where it refuses. Never fetching for it.
+fn git(at: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, String> {
+    let out = std::process::Command::new("git").arg("-C").arg(at).args(args).env("GIT_NO_LAZY_FETCH", "1").output().map_err(|e| format!("git: {e}"))?;
+    Ok(out.status.success().then_some(out.stdout))
+}
+
+/// A file's bytes, or only its length where that is over the limit. None: it isn't there.
+type Bytes = Option<Result<Vec<u8>, u64>>;
+
+fn blob(at: &Path, rev: &str, path: &str) -> Result<Bytes, String> {
+    if rev.starts_with('-') { return Ok(None); }
+    let name = format!("{rev}:{path}");
+    let Some(size) = git(at, &["cat-file", "-s", &name])?.and_then(|out| String::from_utf8_lossy(&out).trim().parse::<u64>().ok()) else { return Ok(None) };
+    if size > PICTURE { return Ok(Some(Err(size))); }
+    Ok(git(at, &["cat-file", "blob", &name])?.map(Ok))
+}
+
+/// Only a plain file of the checkout itself: a link, or a folder that leads out, is as if nothing were there.
+fn on_disk(at: &Path, path: &str) -> Result<Bytes, String> {
+    use std::io::Read;
+    let file = at.join(path);
+    let Ok(meta) = file.symlink_metadata() else { return Ok(None) };
+    if !meta.is_file() || !within(at, path) { return Ok(None); }
+    if meta.len() > PICTURE { return Ok(Some(Err(meta.len()))); }
+    let mut bytes = Vec::new();
+    std::fs::File::open(file).and_then(|f| f.take(PICTURE + 1).read_to_end(&mut bytes)).map_err(|e| format!("{path}: {e}"))?;
+    let len = bytes.len() as u64;
+    Ok(Some(if len > PICTURE { Err(len) } else { Ok(bytes) }))
+}
+
+/// The picture as the page draws it, by what its first bytes say it is, whatever its name. Never an svg.
+fn shown(bytes: &[u8]) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    let size = bytes.len();
+    let kind = match image::guess_format(bytes) {
+        Ok(Png) => ("image/png", Png),
+        Ok(Jpeg) => ("image/jpeg", Jpeg),
+        Ok(Gif) => ("image/gif", Gif),
+        Ok(WebP) => ("image/webp", WebP),
+        _ => return json!({"size": size, "why": "Not a picture mallee can show."}),
+    };
+    // (its head alone is read, never the picture)
+    let Ok((width, height)) = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind.1).into_dimensions() else {
+        return json!({"size": size, "why": "This picture can't be read."});
+    };
+    if u64::from(width) * u64::from(height) > PIXELS { return json!({"size": size, "why": format!("Too large to show: {width} × {height}.")}); }
+    json!({"size": size, "type": kind.0, "width": width, "height": height, "data": STANDARD.encode(bytes)})
+}
+
 /// Every changed line is under one stop: a file's stops share its rows, each from its own line to the next one's.
 fn told(files: &[File], path: &[Stop], threads: &[Thread]) -> Value {
     let name = |file: &str| file.rsplit('/').next().unwrap_or(file).to_string();
@@ -216,6 +308,39 @@ mod tests {
     }
     fn stop(file: &str, line: u64) -> Stop { Stop { file: file.into(), line, side: "new".into(), why: "why".into(), ..Default::default() } }
     fn on(id: &str, file: &str, line: u64) -> Thread { Thread { id: id.into(), file: file.into(), line, side: "new".into(), state: "open".into(), ..Default::default() } }
+
+    #[test]
+    fn a_changed_picture_is_told_before_and_after_and_nothing_else_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let run = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&root).args(["-c", "user.name=a", "-c", "user.email=a@b"]).args(args).status().unwrap().success(), "{args:?}");
+        let png = |width: u32| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbImage::new(width, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            bytes.into_inner()
+        };
+        let folder = root.to_str().unwrap();
+        run(&["init", "-q"]);
+        for (name, bytes) in [("shelf.png", png(1)), ("same.png", png(1)), ("note.png", b"words".to_vec())] { std::fs::write(root.join(name), bytes).unwrap(); }
+        run(&["add", "."]);
+        run(&["commit", "-qm", "one"]);
+        std::fs::write(root.join("shelf.png"), png(3)).unwrap();
+        std::fs::write(root.join("note.png"), "<svg/>").unwrap();
+        std::fs::write(root.join("new.gif"), "GIF89a").unwrap();
+        std::fs::write(root.join(".env"), png(1)).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", root.join("link.png")).unwrap();
+        let of = |path: &str, before| picture(folder, path, before);
+        let (was, now) = (of("shelf.png", true).unwrap(), of("shelf.png", false).unwrap());
+        assert_eq!((&was["width"], &was["type"], &now["width"]), (&json!(1), &json!("image/png"), &json!(3)));
+        // by its first bytes, not its name
+        for before in [true, false] { assert_eq!(of("note.png", before).unwrap()["why"], "Not a picture mallee can show."); }
+        assert_eq!(of("new.gif", true).unwrap(), json!({}));
+        assert_eq!(of("link.png", false).unwrap(), json!({}), "a link leads nowhere");
+        // only files of this change, none kept shut, no way out of the checkout
+        for path in ["same.png", ".env", "../shelf.png", "/etc/hosts", "./shelf.png", ""] { assert!(of(path, false).is_err(), "{path}"); }
+        std::fs::remove_file(root.join("shelf.png")).unwrap();
+        assert_eq!((of("shelf.png", false).unwrap(), of("shelf.png", true).unwrap()["width"].clone()), (json!({}), json!(1)));
+    }
 
     #[test]
     fn every_changed_line_and_finding_is_under_one_stop() {

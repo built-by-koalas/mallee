@@ -518,6 +518,9 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   unadd: { params: { thread: ThreadId | "new"; id: string }; result: true };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
+  /** One side of a changed picture, `path` as `review` names the file. `data`: its bytes, base64. Too big, or not a png,
+   *  jpeg, webp or gif: `why`. Nothing of it on that side: neither */
+  picture: { params: { thread: ThreadId; path: string; before: boolean }; result: { size?: number; type?: string; width?: number; height?: number; data?: string; why?: string } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
   /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
