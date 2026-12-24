@@ -57,7 +57,7 @@ addEventListener("keydown", (e) => {
   }
 });
 addEventListener("click", (e) => {
-  if (e.target instanceof Element && e.target.matches(".log .scroll, .log .column") && getSelection()?.isCollapsed) toLine();
+  if (e.target instanceof Element && e.target.matches(".log .scroll, .log .column, .dock, .dock .box") && getSelection()?.isCollapsed) toLine();
 });
 // Words written while reading further up bring you to the line.
 addEventListener("input", (e) => {

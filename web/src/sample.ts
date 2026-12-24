@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked", "talk"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -95,6 +95,24 @@ const worked = (): Turn[] => {
     turn(9, "tool", "Edited plan.md +1 −1", { ...at(128), ...used("c", 150), file: "/home/jo/src/shop/plan.md" }),
     turn(10, "said", "The plan says 11:30.", { ...at(131), ...used("c", 190) }),
   ];
+};
+
+/** A long made-up talk about the shop: many turns, a step that failed, and one still running. */
+const talk = (): Turn[] => {
+  const asked = ["Count what is on the top shelf.", "Why is the bread dearer than the list says?", "Round the till once, at the end.", "Put the jam back to its old price.", "Print the labels for the new prices.", "Now run all the tests."];
+  let n = 0;
+  return asked.flatMap((text, i) => [
+    turn(++n, "asked", text),
+    turn(++n, "thought", "The list is the place to look first, and then what the till does with it.", { seconds: 4 }),
+    turn(++n, "tool", "Read till.ts"),
+    turn(++n, "said", "I’ll look at how the price is worked out before I change anything. The list says one thing and the till another, so one of them is read in the wrong order."),
+    turn(++n, "tool", "Edited till.ts +2 −1", { file: "src/till.ts", patch: PATCH }),
+    turn(++n, "tool", "Ran npm test -- till", i === 1 ? { status: "error", output: "till: a cent off ... FAILED", lines: 1 } : { output: "till: rounds once ... ok", lines: 1 }),
+    turn(++n, "thought", "That settles it.", { seconds: 2 }),
+    ...(i === asked.length - 1
+      ? [turn(++n, "said", "The single tests pass. All of them are running now."), turn(++n, "command", "Ran npm test", { status: "running", note: "> shop@1.4.0 test\n\ntill: rounds once ... ok", lines: 2 })]
+      : [turn(++n, "said", "Done. The till now rounds once, at the end of the receipt.\n\n- `total` adds first and rounds once\n- its test has the right sum\n\nNothing else changed.")]),
+  ]);
 };
 
 const SEEDS: Turn[] = [
@@ -632,7 +650,7 @@ class Host {
   }
 
   private turns(thread: string): Turn[] {
-    const first = this.kind === "worked" && thread === "watering" ? worked() : this.kind === "long" || this.kind === "asksLate" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
+    const first = this.kind === "worked" && thread === "watering" ? worked() : this.kind === "talk" && thread === "till" ? talk() : this.kind === "long" || this.kind === "asksLate" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
     return [...first, ...(this.said.get(thread) ?? [])];
   }
 

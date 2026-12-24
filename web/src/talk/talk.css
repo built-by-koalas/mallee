@@ -25,9 +25,31 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 :root[data-canvas] .log { display: flex; flex-direction: column; flex: 0 1 auto; }
 :root[data-canvas] .log > .scroll { flex: 0 1 auto; height: auto; min-height: 0; }
 :root[data-canvas] .log .column { padding-bottom: 6px; }
-:root[data-canvas] .dock .box { padding-inline: 0; border: 0; background: none; }
-/* Read further up, an empty line isn't stuck to the window; Stop and what runs stay. */
-:root[data-canvas] .log:has(> .end) ~ .dock textarea:placeholder-shown { opacity: 0; }
+/* One writes in the page: the words and the line under them have one width and one padding, so one left edge whatever
+   stands beside them; no box, and your sign in the margin. */
+:root[data-canvas] .log .column, :root[data-canvas] div.dock { max-width: calc(var(--talk, 720px) + 80px); padding-inline: 40px; }
+:root[data-canvas] div.dock { flex: 1 0 auto; display: flex; flex-direction: column; }
+:root[data-canvas] .dock .box { flex: 1; display: flex; flex-direction: column; padding: 4px 0 0; border: 0; background: none; }
+:root[data-canvas] .dock .box::before { content: ""; order: 1; flex: none; width: 16px; height: 16px; margin: 6px 0 -22px -30px; border-radius: 50%; background: #5e6ad2; }
+:root[data-canvas] .dock .box > textarea { order: 2; font-size: 17px; line-height: 27px; caret-color: var(--tint); }
+/* The controls are one thin bar at the foot: + at the left, what runs and Send or Stop at the right. */
+:root[data-canvas] .dock .under { order: 3; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
+:root[data-canvas] .dock .under > * { order: 2; }
+:root[data-canvas] .dock .under > :first-child { order: 0; }
+:root[data-canvas] .dock .under > .hint { order: 1; }
+/* (what opens from the bar opens just above it) */
+:root[data-canvas] .dock .box > :is(.sw, .onbox) { bottom: 46px; }
+@media (max-width: 700px) {
+  :root[data-canvas] .log .column, :root[data-canvas] div.dock { padding-inline: 16px; }
+  :root[data-canvas] .dock .box::before { display: none; }
+}
+/* Reading: the words a little larger and further apart; code and cards stay close. */
+:root[data-canvas] .column > .prose, :root[data-canvas] .column .person > .prose { font-size: 17px; line-height: 27px; }
+:root[data-canvas] .column > .prose > * + * { margin-top: 8px; }
+:root[data-canvas] .column > .prose > .item + .item { margin-top: 3px; }
+:root[data-canvas] .column > .prose .gap { height: 8px; }
+:root[data-canvas] .column .prose pre { font-size: 14px; line-height: 20px; }
+:root[data-canvas] .column > * { margin-bottom: 18px; }
 
 /* The foot of a turn, apart from the reply, as in the terminal. */
 .turn-foot { color: var(--t3); font-size: 12px; white-space: pre-wrap; }
