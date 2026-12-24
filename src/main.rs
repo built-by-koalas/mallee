@@ -1753,7 +1753,8 @@ impl App {
             else { None };
         let mut rows = if works { vec![("Stop", "esc", None)] } else { vec![] };
         if slash::builtins(now).iter().any(|(n, _)| *n == "compact") { rows.push(("Compact", "", not_now.clone().or(works.then(|| format!("when {now} is done"))))); }
-        rows.push(("New thread", "", not_now.or(works.then(|| format!("stop {now} first")))));
+        // (not "New thread": this one is the agent's own /clear or /new, and ends the thread in place)
+        rows.push(("Start over", "", not_now.or(works.then(|| format!("stop {now} first")))));
         rows.push(("Fork to a helper", "ctrl-f", None));
         rows.push(("Review changes", "ctrl-r", None));
         rows.push(("Commands and skills", "/", None));
@@ -10006,7 +10007,7 @@ mod tests {
             let stop = super::Row::Does("Stop");
             for _ in 0..3 { if app.ribbon_row != stop { app.key(KeyCode::Down.into()); } }
             assert_eq!(app.ribbon_row, stop);
-            app.ribbon_row = super::Row::Does("New thread");
+            app.ribbon_row = super::Row::Does("Start over");
             app.key(KeyCode::Enter.into());
             assert!(app.overlay == super::Overlay::Ribbon);
             // the turn ends as Stop is pressed: not what stands in its place now
@@ -10033,12 +10034,16 @@ mod tests {
             app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
             assert_eq!(app.switch_line(), None);
             // another agent starts with the next message: a command would be that message
-            for row in ["Compact", "New thread"] {
+            for row in ["Compact", "Start over"] {
                 assert!(app.ribbon_does().iter().any(|r| r.0 == row && r.2.as_deref() == Some("claude starts with your next message")), "{row}");
                 app.ribbon_row = super::Row::Does(row);
                 app.key(KeyCode::Enter.into());
                 assert!(app.overlay == super::Overlay::Ribbon && app.session.hand_next.is_some() && !app.session.sending(), "{row}");
             }
+            // "new thread" typed finds one row, the sidebar's: nothing that would end this thread comes before it
+            app.input.set("new thread");
+            let named: Vec<_> = app.panel_found().into_iter().filter(|r| matches!(r, super::Go::Do("New thread", _) | super::Go::Does("New thread" | "Start over"))).collect();
+            assert!(matches!(named[..], [super::Go::Do("New thread", _)]), "{}", named.len());
         });
     }
 
