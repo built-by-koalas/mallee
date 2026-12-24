@@ -5,14 +5,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Instant;
 
+#[cfg(test)]
 use super::grouped;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use zeroize::Zeroizing;
 
-use super::{Run, WARN, pinned, relay, remote, wrap};
+use super::{LOOK, Person, Run, WARN, admit, named, pinned, relay, remote, two_rows, wrap};
 use crate::view::{HOME_META, HOME_TEXT, home_key};
 
 type Secret = Zeroizing<String>;
@@ -24,9 +26,16 @@ pub(super) enum Kind {
     Accept,
     Invite,
     LetIn,
+    /// A thread of the team, and who reads it.
+    NewThread,
+    /// One invited to: accept, or fetch it once let in.
+    OpenThread,
+    /// Those who accepted, let in after their codes were seen.
+    LetRead,
 }
 
 const TEAM: &str = "Team name (small letters)";
+const THREAD: &str = "Thread name (small letters)";
 const ACCOUNT: [&str; 4] = [
     "Relay machine, as ssh knows it (empty: this computer)",
     TEAM,
@@ -42,6 +51,9 @@ impl Kind {
             Kind::Accept => "Accept an invitation",
             Kind::Invite => "Invite somebody",
             Kind::LetIn => "Let somebody in",
+            Kind::NewThread => "New thread",
+            Kind::OpenThread => "Open a thread you are invited to",
+            Kind::LetRead => "Let them read",
         }
     }
 
@@ -51,12 +63,18 @@ impl Kind {
             Kind::Accept => &[TEAM],
             Kind::Invite => &[TEAM, "Their name"],
             Kind::LetIn => &[TEAM, "Their name", "Their code, as they sent it"],
+            Kind::NewThread => &[TEAM, THREAD, "Who reads it besides you (their name)"],
+            Kind::LetRead => &[],
+            // (a member isn't told the others' codes by the relay: theirs comes from them)
+            Kind::OpenThread => &[TEAM, THREAD, "Their code, as they sent it"],
         }
     }
 }
 
 enum Msg {
     Kit(Secret),
+    /// What is to be done and to whom, shown before anything changes: the words and the codes in them.
+    Look(Vec<Secret>, String, Vec<String>),
     Done(Result<String, String>),
 }
 
@@ -64,6 +82,8 @@ enum Stage {
     Asking,
     Working,
     Kit { kit: Secret, typed: Secret, wrong: bool },
+    /// Waiting for the second Enter, which does it for exactly these codes.
+    Look { values: Vec<Secret>, said: String, codes: Vec<String>, since: Option<Instant> },
     Done(Result<String, String>),
 }
 
@@ -83,12 +103,49 @@ impl Setup {
         Setup { kind, values: vec![Secret::default()], stage: Stage::Asking, rx, tx, typed: None }
     }
 
+    /// The box for those waiting, all of whom the one Enter lets in: `rotate --admit` takes no fewer.
+    pub(super) fn let_read(log: &str, waiting: &[Person]) -> Self {
+        let mut said = String::new();
+        for p in waiting {
+            let name = named(&p.account, p.name.as_deref());
+            said += &format!("{name} accepted your invitation to {log}.\nCompare with what {name} sees:\n{}\n\n", two_rows(&p.fingerprint));
+        }
+        said += "Enter lets them read what is written from now on.";
+        let codes = waiting.iter().map(|p| p.fingerprint.clone()).collect();
+        let mut form = Setup::new(Kind::LetRead);
+        form.stage = Stage::Look { values: vec![Secret::new(log.into())], said, codes, since: None };
+        form
+    }
+
+    /// What Enter does here, for the foot.
+    pub(super) fn verb(&self) -> &'static str {
+        match &self.stage {
+            Stage::Look { .. } if self.kind == Kind::LetRead => "let them read",
+            Stage::Look { .. } => "make and invite",
+            Stage::Asking if self.values.len() < self.kind.fields().len() => "next",
+            Stage::Asking => match self.kind {
+                Kind::Start => "start",
+                Kind::Join => "join",
+                Kind::Accept => "get my code",
+                Kind::Invite => "invite",
+                Kind::LetIn => "let in",
+                Kind::NewThread => "see their code",
+                Kind::OpenThread => "accept",
+                Kind::LetRead => "let them read",
+            },
+            Stage::Kit { .. } => "confirm",
+            Stage::Working => "wait",
+            Stage::Done(_) => "close",
+        }
+    }
+
     /// Whether to draw again.
     pub(super) fn tick(&mut self) -> bool {
         let mut again = false;
         while let Ok(msg) = self.rx.try_recv() {
             self.stage = match msg {
                 Msg::Kit(kit) => Stage::Kit { kit, typed: Secret::default(), wrong: false },
+                Msg::Look(values, said, codes) => Stage::Look { values, said, codes, since: None },
                 Msg::Done(done) => Stage::Done(done),
             };
             again = true;
@@ -128,6 +185,20 @@ impl Setup {
             KeyCode::Enter => match &mut self.stage {
                 Stage::Done(_) => return false,
                 Stage::Working => {}
+                // (an Enter pressed before the codes could be read was meant for the line before)
+                Stage::Look { since, .. } if since.is_none_or(|at| at.elapsed() < LOOK) => {}
+                Stage::Look { values, codes, .. } => {
+                    let (kind, values, codes, tx) = (self.kind, std::mem::take(values), std::mem::take(codes), self.tx.clone());
+                    self.stage = Stage::Working;
+                    thread::spawn(move || {
+                        let done = match kind {
+                            Kind::LetRead => admit(values.first().map_or("", |v| v.as_str()), &codes, &relay)
+                                .map(|()| "They read what is written from now on.".to_owned()),
+                            _ => make(&values, &codes, &relay),
+                        };
+                        let _ = tx.send(Msg::Done(done));
+                    });
+                }
                 Stage::Kit { kit, typed, wrong } => {
                     if typed.trim() != tail(kit) {
                         (*typed, *wrong) = (Secret::default(), true);
@@ -162,6 +233,15 @@ impl Setup {
         let (kind, values, tx) = (self.kind, std::mem::take(&mut self.values), self.tx.clone());
         let (to, typed) = mpsc::channel();
         self.typed = Some(to);
+        if kind == Kind::NewThread {
+            thread::spawn(move || {
+                let _ = tx.send(match look(&values, &relay) {
+                    Ok((said, codes)) => Msg::Look(values, said, codes),
+                    Err(why) => Msg::Done(Err(why)),
+                });
+            });
+            return;
+        }
         thread::spawn(move || {
             let ask = |kit: Secret| {
                 tx.send(Msg::Kit(kit)).ok()?;
@@ -170,6 +250,18 @@ impl Setup {
             let done = run(kind, &values, ask, &relay);
             let _ = tx.send(Msg::Done(done));
         });
+    }
+
+    pub(super) fn display(&mut self, width: usize, height: usize) -> Vec<Line<'static>> {
+        let lines = self.lines(width);
+        if let Stage::Look { since, .. } = &mut self.stage {
+            if lines.len() > height || lines.iter().any(|line| line.width() > width) {
+                *since = None;
+                return vec![Line::styled("Enlarge the window to compare all codes.", WARN)];
+            }
+            since.get_or_insert_with(Instant::now);
+        }
+        lines
     }
 
     pub(super) fn lines(&self, width: usize) -> Vec<Line<'static>> {
@@ -206,6 +298,7 @@ impl Setup {
                 say("Type its last 6 characters, to show you kept it:", HOME_META);
                 out.push(typing(wrap(typed, inner).pop().unwrap_or_default()));
             }
+            Stage::Look { said, .. } => say(said, HOME_TEXT),
             Stage::Done(done) => {
                 match done {
                     Ok(said) => say(said, HOME_TEXT),
@@ -215,6 +308,45 @@ impl Setup {
         }
         out
     }
+}
+
+/// The codes of the computers the team's owner let in under that name.
+fn codes_of(team: &str, name: &str, relay: Run) -> Result<Vec<String>, String> {
+    let codes: Vec<String> = at(team, &["org", "devices", team], "", relay)?
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|d| d["account"] == name && d["approved"] == true)
+        .filter_map(|d| d["fingerprint"].as_str().map(str::to_owned))
+        .collect();
+    if codes.is_empty() {
+        return Err(format!("Nobody called {name} is in the team {team} yet. Invite them and let them in first."));
+    }
+    Ok(codes)
+}
+
+/// Changes nothing: what the second Enter would do, in words, and the codes it would do it for.
+fn look(values: &[Secret], relay: Run) -> Result<(String, Vec<String>), String> {
+    let [team, thread, name] = [0, 1, 2].map(|i| values.get(i).map_or("", |v| v.trim()));
+    let codes = codes_of(team, name, relay)?;
+    let shown = codes.iter().map(|c| two_rows(c)).collect::<Vec<_>>().join("\n\n");
+    let said = format!("{name} will read {team}/{thread}, and you.\nCompare with what {name} sees:\n{shown}\n\nEnter makes it and invites them.");
+    Ok((said, codes))
+}
+
+fn make(values: &[Secret], codes: &[String], relay: Run) -> Result<String, String> {
+    let [team, thread, name] = [0, 1, 2].map(|i| values.get(i).map_or("", |v| v.trim()));
+    at(team, &["thread", "create", team, thread], "", relay)?;
+    at(team, &["membership", "init", team, thread], "", relay)?;
+    at(team, &["thread", "share", team, thread, "account", name], "", relay)?;
+    for code in codes {
+        at(team, &["membership", "invite", team, thread, name, code], "", relay)?;
+    }
+    let _ = at(team, &["sync", &format!("{team}/{thread}")], "", relay);
+    let mine = at(team, &["roster", "fingerprint"], "", relay)?;
+    Ok(format!(
+        "{team}/{thread} is made. Tell {name} to press o, and send them your code:\n{}\n\nOpen it once they have accepted, to let them read.",
+        two_rows(mine.trim())
+    ))
 }
 
 /// What is typed to show that the kit was kept.
@@ -308,11 +440,22 @@ fn run(kind: Kind, values: &[Secret], ask: impl FnOnce(Secret) -> Option<Secret>
         (Kind::Accept, &[team]) => {
             at(team, &["org", "accept", team], "", relay)?;
             let code = at(team, &["roster", "fingerprint"], "", relay)?;
-            Ok(format!("Send this code to whoever started the team, by a way you both trust:\n{}", grouped(code.trim())))
+            Ok(format!("Send this code to whoever started the team, by a way you both trust:\n{}", two_rows(code.trim())))
         }
         (Kind::Invite, &[team, name]) => {
             at(team, &["org", "invite", team, name], "", relay)?;
             Ok(format!("{name} is invited. They choose Accept an invitation (c), then send you their code."))
+        }
+        (Kind::OpenThread, &[team, thread, code]) => {
+            let log = format!("{team}/{thread}");
+            // (already let in: it only has to be fetched)
+            if at(team, &["sync", &log], "", relay).is_ok() {
+                return Ok(format!("{log} is open to you. It is on the list."));
+            }
+            let code: String = code.split_whitespace().collect();
+            at(team, &["membership", "accept", team, thread, &code], "", relay)
+                .map_err(|why| format!("{why}\nIf you have accepted already, wait to be let in and press o again."))?;
+            Ok(format!("Accepted. When they have let you in, press o again to fetch {log}."))
         }
         (Kind::LetIn, &[team, name, code]) => {
             let listed = at(team, &["org", "devices", team], "", relay)?;
@@ -359,6 +502,45 @@ mod tests {
         form.paste("StUvWx");
         form.key(KeyCode::Enter);
         assert_eq!(sent.try_recv().unwrap().as_str(), "mallee1.abc.QrStUvWx");
+    }
+
+    #[test]
+    fn clipped_codes_cannot_be_confirmed() {
+        let mut form = Setup::new(Kind::NewThread);
+        form.stage = Stage::Look { values: vec![], said: "one\ntwo".into(), codes: vec![], since: Some(Instant::now() - LOOK) };
+        form.display(60, 3);
+        assert!(form.key(KeyCode::Enter));
+        assert!(matches!(form.stage, Stage::Look { since: None, .. }));
+        form.display(60, 4);
+        assert!(matches!(form.stage, Stage::Look { since: Some(_), .. }));
+    }
+
+    #[test]
+    fn a_thread_is_made_only_after_the_readers_codes_were_shown_and_for_exactly_those() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let code = "ab".repeat(32);
+        let relay = |args: &[&str], _: &str| {
+            asked.borrow_mut().push(args.join(" "));
+            Ok(if args[..2] == ["org", "devices"] {
+                format!("{{\"kind\":\"device\",\"account\":\"bo\",\"device\":\"K\",\"approved\":true,\"fingerprint\":\"{code}\"}}\n{{\"kind\":\"device\",\"account\":\"bo\",\"device\":\"L\",\"approved\":false,\"fingerprint\":\"{}\"}}", "cd".repeat(32))
+            } else if args[0] == "sync" {
+                return Err("not yours yet".into());
+            } else {
+                String::new()
+            })
+        };
+        let values: Vec<Secret> = ["shop", "till", "bo"].map(|v| Secret::new(v.into())).into();
+        let (said, codes) = look(&values, &relay).unwrap();
+        assert!(said.contains(&two_rows(&code)) && !said.contains(&two_rows(&"cd".repeat(32))), "{said}");
+        assert!(!asked.borrow().iter().any(|a| a.starts_with("thread ") || a.starts_with("membership ")), "nothing yet");
+        make(&values, &codes, &relay).unwrap();
+        let did: Vec<String> = asked.borrow().iter().filter(|a| a.starts_with("thread ") || a.starts_with("membership ")).cloned().collect();
+        assert_eq!(did, ["thread create shop till", "membership init shop till", "thread share shop till account bo", &format!("membership invite shop till bo {code}")]);
+        // the one invited accepts for the code its inviter sent, typed by hand, and for no other
+        asked.borrow_mut().clear();
+        let typed: Vec<Secret> = ["shop", "till", &grouped(&code)].map(|v| Secret::new(v.into())).into();
+        run(Kind::OpenThread, &typed, |_| None, &relay).unwrap();
+        assert!(asked.borrow().contains(&format!("membership accept shop till {code}")));
     }
 
     /// As `roster init` does: the kit, then a word more once it has the kit back.

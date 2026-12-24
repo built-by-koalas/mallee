@@ -31,17 +31,17 @@ one_rust() {
   printf '%s\n' "$output" | grep -Eq 'test result: ok\. [1-9][0-9]* passed' || { printf '%s\n' "$output"; return 1; }
 }
 drivers() {
-  one_rust mallee-driver --lib asks::tests::no_key_takes_another_choice_than_the_one_picked
-  one_rust mallee-driver --lib agents::tests::an_agent_started_again_keeps_the_mode_its_screen_shows
+  one_rust mallee-driver --lib asks::tests::no_key_takes_another_choice_than_the_one_picked || return 1
+  one_rust mallee-driver --lib agents::tests::an_agent_started_again_keeps_the_mode_its_screen_shows || return 1
 }
 threads() {
-  one_rust mallee-threads --lib claude::tests::questions_asked_together_keep_their_order_their_choices_and_whose_words_an_answer_is
+  one_rust mallee-threads --lib claude::tests::questions_asked_together_keep_their_order_their_choices_and_whose_words_an_answer_is || return 1
 }
 answers() {
-  one_rust mallee --bin=mallee plan_comments::a_question_is_answered_only_by_a_choice
-  one_rust mallee --bin=mallee plan_comments::no_key_or_click_answers_a_question_that_was_not_on_the_screen
-  one_rust mallee --bin=mallee plan_comments::words_typed_at_an_approval_never_answer_it
-  one_rust mallee --bin=mallee sub::tests::only_a_shown_permission_mode_allows_reuse
+  one_rust mallee --bin=mallee plan_comments::a_question_is_answered_only_by_a_choice || return 1
+  one_rust mallee --bin=mallee plan_comments::no_key_or_click_answers_a_question_that_was_not_on_the_screen || return 1
+  one_rust mallee --bin=mallee plan_comments::words_typed_at_an_approval_never_answer_it || return 1
+  one_rust mallee --bin=mallee sub::tests::only_a_shown_permission_mode_allows_reuse || return 1
 }
 permission() {
   PYTHONPATH=tests python3 -c 'from approvals_terminal import confirm; from tui_terminal import isolated; isolated(confirm)' "$bin"

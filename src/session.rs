@@ -385,7 +385,7 @@ impl Target {
         asks::may_ask(&self.agent, &screen) || live::sign_in(&screen)
     }
 
-    pub fn close_menu(&self, expected: &mallee_driver::Asks) -> Result<(), String> {
+    pub fn close_menu(&self, expected: &mallee_driver::Asks, selected: Option<u64>) -> Result<(), String> {
         let _input = mux::input_known(&self.pane)?;
         self.check_input()?;
         let screen = mux::capture(&self.pane);
@@ -393,7 +393,12 @@ impl Target {
         // (to claude's notice Esc is a no)
         let (notice, menu) = (asks::auto_notice(expected), closes_with_esc(&screen));
         if !(notice || menu)
-            || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| asks::same(&a, expected) || menu && !notice && asks::same_content(&a, expected))
+            || !asks::on_pane(&self.pane, &self.agent, &screen).is_some_and(|a| {
+                if let Some(n) = selected {
+                    return menu && !notice && a.selected == n && asks::same_content(&a, expected);
+                }
+                asks::same(&a, expected)
+            })
         {
             return Err("Open the agent's terminal to check this prompt".into());
         }
@@ -2769,7 +2774,7 @@ impl Session {
     /// Answers what an opened thread asks, if it still does: a sub's or a stream's as `mallee sub answer` does.
     /// False, nothing sent: it changed, closed, or was asked again. Once a key may have gone for it, no other goes before
     /// its agent has shown to have taken that (asks::ANSWERED): one that is late would take it for its next question's.
-    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, command: Option<&str>, change: Option<&str>, refuses: bool) -> Result<bool, String> {
+    pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, card: &serde_json::Value, change: Option<&str>, refuses: bool) -> Result<bool, String> {
         let target = self.target();
         target.check_input()?;
         let stream = target.opened.as_ref().is_some_and(|p| !p.stream.is_empty());
@@ -2790,8 +2795,10 @@ impl Session {
         };
         let named = !stream && asks::named(&target.pane, self.runs(), a);
         // the transcript as it is by then, not as this thread last read it
+        let read = || self.conv.as_ref().map(|c| readers::read_end(c, 256 * 1024)).unwrap_or_default();
+        let command = card["command"].as_str().filter(|_| card["whole"] == true);
         let run = || {
-            let turns = self.conv.as_ref().map(|c| readers::read_end(c, 256 * 1024)).unwrap_or_default();
+            let turns = read();
             let now = |screen: &str| asks::leave::on_pane(&target.pane, &self.agent, screen, turns.iter()).filter(|r| r.whole);
             now(&settled(|| mux::capture(&target.pane), |screen| now(screen).is_some_and(|r| Some(r.command.as_str()) == command)))
         };
@@ -2801,7 +2808,15 @@ impl Session {
         let edits = || asks::leave::change(&target.pane, a).is_some_and(|c| c["id"].as_str() == change);
         if change.is_some() && (stream || !edits()) { return Ok(false); }
         // a no to a command that could not be read whole stops nothing but that
-        let asked = (first.is_some() || change.is_some() || refuses && !stream).then_some(|| if change.is_some() { edits() } else { first.as_ref().is_none_or(|first| run() == *first) });
+        let file = !stream && !refuses && card["kind"] == "permission" && card["whole"] == true && command.is_none();
+        let asked = (first.is_some() || change.is_some() || file || refuses && !stream).then_some(|| {
+            if change.is_some() { return edits(); }
+            if file {
+                return self.opened.as_ref().and_then(|o| asks::leave::file_question(&a.text, &o.works_in(), read().iter()))
+                    .is_some_and(|text| card["text"] == text);
+            }
+            first.as_ref().is_none_or(|first| run() == *first)
+        });
         let mine = || Some(mux::tagged(&target.pane, "acted")).filter(|m| m.split(' ').nth(1) == Some(std::process::id().to_string().as_str()));
         let was = mine();
         let said = sub::answer_for(&pane, &shown, a.ticked.clone(), reply, asked.as_ref().map(|f| f as &dyn Fn() -> bool));

@@ -45,7 +45,7 @@ impl Opened {
 
     /// Where a command it asks leave for runs, unless its call names another: a thread's own folder can be one inside
     /// its checkout, which is what the list has.
-    fn works_in(&self) -> String {
+    pub(crate) fn works_in(&self) -> String {
         let conv = &self.t.head.conv;
         if self.elsewhere().is_some() { return self.folder().into(); }
         let now = if conv.agent == "claude" { crate::readers::claude::folder_now(conv) } else { None };
@@ -189,7 +189,11 @@ impl Opened {
             .and_then(|screen| asks::leave::on_pane(&s.pane(), &s.agent, &screen, turns()));
         // its call can be written after `request` was looked for: told so once it can be answered as well. Of an edit whose
         // box isn't all on the screen only `change` says what it is
-        asks["whole"] = json!(!there && asks["request"].is_string() && command.as_ref().map_or_else(|| !unseen && asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        let file = if !unseen && command.is_none() && asks["request"].is_string() {
+            asks::leave::file_question(&a.text, folder, turns())
+        } else { None };
+        asks["whole"] = json!(!there && asks["request"].is_string() && command.as_ref().map_or(file.is_some(), |c| c.whole));
+        if let Some(text) = file { asks["text"] = json!(text); }
         // shown whole beside its box, that very change can be allowed this once (`phone_answer`). `whole` stays false: who
         // doesn't know of `change` has only the no
         if unseen && !there && command.is_none() && asks["request"].is_string() && asks["once"].is_u64()
@@ -2199,6 +2203,26 @@ mod tests {
             Opened { asked: "claude:a".into(), t: at_rest("a", &std::env::temp_dir()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
             assert_eq!((asks["kind"].as_str(), asks.get("once")), (Some("permission"), None), "{asks}");
         }
+    }
+
+    #[test]
+    fn an_edit_card_names_the_file_in_the_threads_folder() {
+        let o = Opened { asked: "claude:a".into(), t: at_rest("a", Path::new("/srv/shop")), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() };
+        let mut s = session();
+        s.agent = "claude".into();
+        s.state.asks = asks::on_screen("claude", "────────\n Edit file\n src/cart.ts\n\n Do you want to make this edit to cart.ts?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel");
+        let mut card = |file: &str| {
+            s.live.insert(1, Box::new(types::Turn { n: 1, kind: "tool".into(), name: "Edit".into(), file: file.into(), ..Default::default() }));
+            let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude");
+            asks["request"] = json!("one");
+            o.tell_leave(&s, &mut asks, "/srv/shop");
+            asks
+        };
+        let other = card("/srv/stall/src/cart.ts");
+        assert_eq!((other["kind"].as_str(), other["whole"].as_bool(), other["deny"].as_u64()), (Some("permission"), Some(false), Some(2)), "{other}");
+        let here = card("/srv/shop/src/cart.ts");
+        assert!(here["whole"] == true && here["text"].as_str().unwrap().contains("/srv/shop/src/cart.ts"), "{here}");
+        assert!(!asks::unchanged(&here, &other));
     }
 
     #[test]

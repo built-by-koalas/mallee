@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType};
 use mallee::relay::ui::{grouped, sanitize};
@@ -72,6 +72,11 @@ struct Post {
     new: bool,
     body: Option<Text>,
     rejected: Option<String>,
+    #[serde(default)]
+    at: Option<i64>,
+    /// Their clock was more than 5 minutes off when the post reached this computer.
+    #[serde(default)]
+    off: bool,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +149,8 @@ struct Seen {
     /// Those of them who did not read what this device wrote last.
     added: Vec<Person>,
     held: Option<Held>,
+    /// Accepted their invitation and not yet let in.
+    waiting: Vec<Person>,
     here: Vec<String>,
     /// Why the relay wasn't reached: what is shown is this computer's copy.
     offline: Option<String>,
@@ -233,7 +240,11 @@ fn read(log: &str, relay: Run) -> Result<Seen, String> {
             .map(|h| h.account)
             .collect(),
     };
-    Ok(Seen { posts, readers, added, held: held(log, relay), here, offline })
+    let (team, thread) = log.split_once('/').unwrap_or_default();
+    let at = remote(team, relay);
+    let args: Vec<&str> = ["membership", "list", team, thread].into_iter().chain(at.iter().map(String::as_str)).collect();
+    let waiting = if offline.is_none() { waiting(&relay(&args, "").unwrap_or_default()) } else { Default::default() };
+    Ok(Seen { posts, readers, added, held: held(log, relay), waiting, here, offline })
 }
 
 /// The same devices, so what the person was shown still holds.
@@ -254,14 +265,17 @@ fn send(log: &str, words: &str, shown: &[Person], relay: Run) -> Msg {
     {
         return Msg::Sent(log.into(), Err(why), None);
     }
-    let review = match relay(&["review", log, "--json"], words).and_then(parsed::<Review>) {
+    // (the time is the writer's own claim, inside what is encrypted)
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let post = serde_json::json!({"v": 1, "kind": "comment", "text": words, "at": now}).to_string();
+    let review = match relay(&["review", log, "--json"], &post).and_then(parsed::<Review>) {
         Ok(review) => review,
         Err(why) => return Msg::Sent(log.into(), Err(why), None),
     };
     if !same(shown, &review.recipients) {
         return Msg::Sent(log.into(), Err("who reads this has changed: look, then Enter again".into()), Some(review.recipients));
     }
-    if let Err(why) = relay(&["post", log, "--review", &review.code], words) {
+    if let Err(why) = relay(&["post", log, "--review", &review.code], &post) {
         return Msg::Sent(log.into(), Err(why), None);
     }
     let later = online("sync", log, relay).err();
@@ -317,8 +331,50 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
+#[cfg(test)]
+impl Seen {
+    /// The codes `rotate --admit` wants: exactly those waiting, each as it stood on the screen.
+    fn admit(&self) -> Vec<String> {
+        self.waiting.iter().map(|p| p.fingerprint.clone()).collect()
+    }
+}
+
+/// Of `membership list`: those who accepted and wait to be let in.
+fn waiting(listed: &str) -> Vec<Person> {
+    listed
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|item| item["kind"] == "invite" && item["accepted"] == true)
+        .map(|item| {
+            let text = |key: &str| item[key].as_str().unwrap_or_default().to_owned();
+            Person { account: text("id"), name: Some(sanitize(&text("account"))), fingerprint: text("fingerprint"), you: false }
+        })
+        .collect()
+}
+
+/// Let in those who accepted: a new key, for exactly the codes that stood on the screen.
+fn admit(log: &str, codes: &[String], relay: Run) -> Result<(), String> {
+    let (team, thread) = log.split_once('/').unwrap_or_default();
+    let at = remote(team, relay);
+    let args: Vec<&str> = ["membership", "rotate", team, thread, "--admit"]
+        .into_iter()
+        .chain(codes.iter().map(String::as_str))
+        .chain(at.iter().map(String::as_str))
+        .collect();
+    relay(&args, "").map(|_| ())
+}
+
+/// A code as two people compare it by eye: two rows of eight groups.
+fn two_rows(code: &str) -> String {
+    let groups = grouped(code);
+    let groups: Vec<&str> = groups.split_whitespace().collect();
+    groups.chunks(8).map(|row| row.join(" ")).collect::<Vec<_>>().join("\n")
+}
+
 struct Open {
     log: String,
+    /// The row of those waiting to be let in is the one Enter opens.
+    picked: bool,
     seen: Option<Seen>,
     words: String,
     /// Lines up from the end: of what is typed first, where that has more than fits, then of the posts.
@@ -453,7 +509,7 @@ impl Team {
             let Some(Ok(threads)) = &self.threads else { return };
             let Some(row) = threads.get(self.selected) else { return };
             let words = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&row.log).cloned().unwrap_or_default();
-            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0, readers_new: None, agreed: Vec::new(), throwing: false });
+            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0, readers_new: None, agreed: Vec::new(), throwing: false, picked: false });
             self.busy = false;
             return self.load();
         };
@@ -549,12 +605,34 @@ impl Team {
 
     fn list_lines(&self, width: usize) -> Vec<Line<'static>> {
         let say = |text: &str| wrap(text, width.saturating_sub(3)).into_iter().map(|l| Line::styled(format!("{IN}{l}"), HOME_META)).collect::<Vec<_>>();
+        // a key to a line, in the foot's colour
+        let steps = |lines: &mut Vec<Line<'static>>, all: &[(&'static str, &'static str)]| {
+            lines.push(Line::default());
+            lines.extend(all.iter().map(|(key, does)| {
+                Line::from(vec![Span::raw(IN), Span::styled(*key, home_key().bold()), Span::styled(format!("  {does}"), HOME_META)])
+            }));
+        };
+        const STEPS: [(&str, &str); 7] = [
+            ("s", "start a team"),
+            ("j", "join a team"),
+            ("c", "accept an invitation"),
+            ("i", "invite somebody"),
+            ("l", "let them in"),
+            ("n", "make a thread"),
+            ("o", "open one you are invited to"),
+        ];
         match &self.threads {
             None => say("Reading…"),
-            Some(Err(why)) => say(&format!("{why}\n\ns starts a team · j joins one")),
-            Some(Ok(threads)) if threads.is_empty() => say(
-                "No team threads on this computer yet.\n\ns starts a team · j joins one\nc accepts an invitation · i invites somebody · l lets them in",
-            ),
+            Some(Err(why)) => {
+                let mut lines = say(why);
+                steps(&mut lines, &STEPS[..2]);
+                lines
+            }
+            Some(Ok(threads)) if threads.is_empty() => {
+                let mut lines = say("No team threads on this computer yet.");
+                steps(&mut lines, &STEPS);
+                lines
+            }
             Some(Ok(threads)) => threads
                 .iter()
                 .enumerate()
@@ -602,6 +680,11 @@ impl Team {
                 }
                 let who = named(&post.author, post.name.as_deref());
                 let mut head = vec![Span::raw(IN), Span::styled(who, home_key().bold())];
+                if let Some(at) = post.at.filter(|at| (1..4_000_000_000).contains(at)) {
+                    let said = mallee::readers::clock(at, mallee::session::now(), mallee::readers::offset);
+                    let whose = if post.off { " by their clock" } else { "" };
+                    head.push(Span::styled(format!("  {said}{whose}"), HOME_META));
+                }
                 if post.new {
                     head.push(Span::styled("  new", HOME_META));
                 }
@@ -642,9 +725,15 @@ impl Team {
             };
             if seen.held.is_some() || !seen.added.is_empty() {
                 for p in new.iter().filter(|p| !p.you) {
-                    let code = format!("{}'s code: {}", named(&p.account, p.name.as_deref()), grouped(&p.fingerprint));
+                    let code = format!("{}'s code:\n{}", named(&p.account, p.name.as_deref()), two_rows(&p.fingerprint));
                     under.extend(wrap(&code, inner).into_iter().map(|l| Line::styled(format!("{IN}{l}"), HOME_META)));
                 }
+            }
+            if !seen.waiting.is_empty() {
+                let names: Vec<String> = seen.waiting.iter().map(|p| named(&p.account, p.name.as_deref())).collect();
+                let mark = if open.picked { "❯  " } else { IN };
+                under.push(Line::default());
+                under.push(Line::styled(format!("{mark}{} accepted", names.join(", ")), WARN));
             }
             if let Some(held) = &seen.held {
                 let names: Vec<String> =
@@ -689,8 +778,10 @@ impl Team {
         let last = typed.len().saturating_sub(1);
         for (i, line) in typed.into_iter().enumerate() {
             let mark = if i == 0 { "❯  " } else { IN };
-            let cursor = if i == last { "▏" } else { "" };
-            let mut spans = vec![Span::styled(mark, home_key().bold()), Span::styled(line, HOME_TEXT), Span::styled(cursor, HOME_META)];
+            // (while the row of those waiting is picked, Enter isn't this line's)
+            let cursor = if i == last && !open.picked { "▏" } else { "" };
+            let marked = if open.picked { HOME_META.add_modifier(Modifier::DIM) } else { home_key().bold() };
+            let mut spans = vec![Span::styled(mark, marked), Span::styled(line, HOME_TEXT), Span::styled(cursor, HOME_META)];
             if open.words.is_empty() {
                 spans.push(Span::styled(cut(&format!("Message {}…", open.log), room_to_type), HOME_META));
             }
@@ -732,10 +823,10 @@ impl Page for Team {
         let (x, w) = (area.x, area.width.saturating_sub(1));
         put(frame, x, area.y, w, self.head());
         let height = area.height.saturating_sub(2) as usize;
-        if let Some(form) = &self.form {
+        if let Some(form) = &mut self.form {
             // a box at the bottom, as Ctrl-P's
-            let lines = form.lines(w.saturating_sub(4) as usize);
-            let tall = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+            let lines = form.display(w.saturating_sub(4) as usize, height.saturating_sub(2));
+            let tall = (lines.len() + 2).min(height) as u16;
             let top = area.y + area.height - tall;
             let ground = Block::bordered().border_type(BorderType::Rounded).border_style(grey()).style(HOME_TEXT.bg(SOLID_BACKGROUND));
             frame.render_widget(ground, Rect::new(x, top, w, tall).intersection(frame.area()));
@@ -770,12 +861,20 @@ impl Page for Team {
     fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
         let all: &[(&str, &str)] = match &self.open {
             _ if self.form.as_ref().is_some_and(setup::Setup::done) => &[("enter", "close")],
-            _ if self.form.is_some() => &[("enter", "next"), ("esc", "close")],
+            _ if self.form.is_some() => {
+                let does = self.form.as_ref().map_or("next", setup::Setup::verb);
+                return (keys(app, &[("enter", does), ("esc", "close")]), Line::default());
+            }
             Some(o) if o.seen.as_ref().is_some_and(|s| s.held.is_some()) => {
                 &[("enter", "send what is held"), ("ctrl-d", "throw away"), ("esc", "threads")]
             }
+            Some(o) if o.seen.as_ref().is_some_and(|s| !s.waiting.is_empty()) => match o.picked {
+                true => &[("enter", "see their code"), ("down", "back to writing"), ("esc", "threads")],
+                false => &[("enter", "send"), ("up", "who accepted"), ("esc", "threads")],
+            },
             Some(_) => &[("enter", "send"), ("pgup", "earlier"), ("esc", "threads")],
-            None => &[("enter", "open"), ("esc", "back")],
+            None if matches!(&self.threads, Some(Ok(t)) if !t.is_empty()) => &[("enter", "open"), ("esc", "back")],
+            None => &[("esc", "back")],
         };
         (keys(app, all), Line::default())
     }
@@ -800,13 +899,34 @@ impl Page for Team {
             }
             return Did::Kept;
         }
+        if let Some(open) = &mut self.open
+            && open.picked && key.code == KeyCode::Enter {
+            open.picked = false;
+            if let Some(seen) = open.seen.as_ref().filter(|s| !s.waiting.is_empty()) {
+                self.form = Some(setup::Setup::let_read(&open.log, &seen.waiting));
+            }
+            return Did::Kept;
+        }
+        if let Some(open) = &mut self.open
+        {
+            match key.code {
+                KeyCode::Up if !held && open.seen.as_ref().is_some_and(|s| !s.waiting.is_empty()) => {
+                    open.picked = true;
+                    return Did::Kept;
+                }
+                // (any other key is writing again)
+                _ => open.picked = false,
+            }
+        }
         match key.code {
-            KeyCode::Char(c @ ('s' | 'j' | 'c' | 'i' | 'l')) if self.open.is_none() => {
+            KeyCode::Char(c @ ('s' | 'j' | 'c' | 'i' | 'l' | 'n' | 'o')) if self.open.is_none() => {
                 self.form = Some(setup::Setup::new(match c {
                     's' => setup::Kind::Start,
                     'j' => setup::Kind::Join,
                     'c' => setup::Kind::Accept,
                     'i' => setup::Kind::Invite,
+                    'n' => setup::Kind::NewThread,
+                    'o' => setup::Kind::OpenThread,
                     _ => setup::Kind::LetIn,
                 }));
             }
@@ -868,8 +988,8 @@ mod tests {
 
     /// A thread open, with somebody new among its readers.
     pub(in crate::pages) fn sample() -> Box<dyn Page> {
-        let seen = Seen { posts: Vec::new(), readers: Ok(vec![person("bo", "b")]), added: Vec::new(), held: None, here: Vec::new(), offline: None };
-        let mut open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
+        let seen = Seen { posts: Vec::new(), readers: Ok(vec![person("bo", "b")]), added: Vec::new(), held: None, waiting: Vec::new(), here: Vec::new(), offline: None };
+        let mut open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false, picked: false };
         open.readers_changed(vec![person("bo", "b"), person("cy", "c")]);
         Box::new(Team { open: Some(open), ..Team::new() })
     }
@@ -930,11 +1050,109 @@ mod tests {
 
     #[test]
     fn a_new_readers_code_stands_on_the_screen_before_enter_counts() {
-        let seen = Seen { posts: Vec::new(), readers: Ok(vec![person("bo", "b")]), added: Vec::new(), held: None, here: Vec::new(), offline: None };
-        let mut open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
+        let seen = Seen { posts: Vec::new(), readers: Ok(vec![person("bo", "b")]), added: Vec::new(), held: None, waiting: Vec::new(), here: Vec::new(), offline: None };
+        let mut open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false, picked: false };
         open.readers_changed(vec![person("bo", "b"), person("cy", "c")]);
         assert!(drawn(&open).iter().any(|l| l.contains("cy's code")), "{:#?}", drawn(&open));
         assert!(open.readers_new.is_some() && open.seen.unwrap().added.iter().any(|p| p.fingerprint == "c"));
+    }
+
+    #[test]
+    fn a_post_goes_with_its_writers_time_and_is_shown_as_their_claim() {
+        let given = std::cell::RefCell::new(Vec::new());
+        let bo = r#"{"account":"bo-account","name":"bo","fingerprint":"b","you":false}"#;
+        let relay = |args: &[&str], input: &str| {
+            given.borrow_mut().push((args[0].to_owned(), input.to_owned()));
+            Ok(match args[0] {
+                "review" => format!(r#"{{"recipients":[{bo}],"since":null,"code":"c"}}"#),
+                _ => String::new(),
+            })
+        };
+        send("shop/till", "Try the till", &[person("bo", "b")], &relay);
+        let given = given.borrow();
+        let of = |what: &str| given.iter().find(|g| g.0 == what).unwrap().1.clone();
+        let post: serde_json::Value = serde_json::from_str(&of("post")).unwrap();
+        assert!(post["text"] == "Try the till" && post["kind"] == "comment" && post["at"].as_i64().unwrap() > 1_700_000_000);
+        assert_eq!(of("review"), of("post"), "what was reviewed is what goes");
+
+        let theirs: Post = serde_json::from_str(r#"{"author":"b","name":"bo","mine":false,"new":false,"body":{"text":"hi"},"rejected":null,"at":1766000000}"#).unwrap();
+        let seen = Seen { posts: vec![theirs], readers: Ok(vec![person("bo", "b")]), added: Vec::new(), held: None, waiting: Vec::new(), here: Vec::new(), offline: None };
+        let open = Open { log: "shop/till".into(), seen: Some(seen), words: String::new(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false, picked: false };
+        let lines: Vec<String> = Team::thread_lines(&open, 60, 20).iter().map(Line::to_string).collect();
+        // the time alone; "by their clock" only where their clock was off
+        let head = lines.iter().find(|l| l.trim_start().starts_with("bo  ")).unwrap();
+        assert!(head.contains(':') && !head.contains("by their clock"), "{lines:#?}");
+        let mut open = open;
+        open.seen.as_mut().unwrap().posts[0].off = true;
+        assert!(Team::thread_lines(&open, 60, 20).iter().any(|l| l.to_string().contains("by their clock")));
+    }
+
+    #[test]
+    fn whoever_accepted_is_shown_with_their_code_and_let_in_for_that_code() {
+        let relay = |args: &[&str], _: &str| {
+            Ok(match args[0] {
+                "membership" => r#"{"kind":"member","account":"me","fingerprint":"a","stays":true}
+{"kind":"invite","account":"bo","id":"bo-id","fingerprint":"b","accepted":true}
+{"kind":"invite","account":"cy","id":null,"fingerprint":"c","accepted":false}"#.into(),
+                "show" => r#"{"posts":[]}"#.into(),
+                "review" => r#"{"recipients":[],"since":null,"code":"c"}"#.into(),
+                _ => String::new(),
+            })
+        };
+        let seen = read("shop/till", &relay).unwrap();
+        assert_eq!(seen.waiting.iter().map(|p| p.fingerprint.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(seen.admit(), ["b"]);
+        let asked = std::cell::RefCell::new(String::new());
+        _ = admit("shop/till", &seen.admit(), &|args: &[&str], _: &str| {
+            *asked.borrow_mut() = args.join(" ");
+            Ok(String::new())
+        });
+        // (one --admit before all of them, as the command takes it)
+        assert_eq!(*asked.borrow(), "membership rotate shop till --admit b");
+        let open = Open { log: "shop/till".into(), seen: Some(seen), words: String::new(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false, picked: false };
+        let lines: Vec<String> = Team::thread_lines(&open, 60, 20).iter().map(Line::to_string).collect();
+        let lines = lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(lines.contains("bo accepted"), "{lines}");
+    }
+
+    #[test]
+    fn a_code_is_two_rows_of_eight_and_a_waiting_reader_is_a_row_of_their_own() {
+        let code = "ab12".repeat(16);
+        let rows = two_rows(&code);
+        assert_eq!(rows.lines().collect::<Vec<_>>(), ["ab12 ".repeat(8).trim_end(); 2]);
+        let bo = person("bo", &code);
+        let seen = Seen { posts: Vec::new(), readers: Ok(Vec::new()), added: Vec::new(), held: None, waiting: vec![bo], here: Vec::new(), offline: None };
+        let open = Open { log: "shop/till".into(), seen: Some(seen), words: String::new(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false, picked: false };
+        let lines: Vec<String> = Team::thread_lines(&open, 74, 20).iter().map(|l| l.to_string().trim().to_owned()).collect();
+        let reads = lines.iter().position(|l| l == "Only you read this").unwrap();
+        assert_eq!(&lines[reads + 1..reads + 3], ["", "bo accepted"], "{lines:#?}");
+        // the box: the code whole, and no Enter for 0.7 s
+        let mut form = setup::Setup::let_read("shop/till", &open.seen.as_ref().unwrap().waiting);
+        let said: Vec<String> = form.lines(74).iter().map(|l| l.to_string().trim().to_owned()).collect();
+        assert!(rows.lines().all(|row| said.iter().any(|l| l == row)), "{said:#?}");
+        assert_eq!(form.verb(), "let them read");
+        assert!(form.key(KeyCode::Enter) && form.verb() == "let them read", "an Enter at once does nothing");
+        assert!(!form.key(KeyCode::Esc));
+    }
+
+    #[test]
+    fn a_picked_row_takes_the_caret_and_the_code_stands_apart() {
+        let bo = person("bo", &"ab12".repeat(16));
+        let seen = Seen { posts: Vec::new(), readers: Ok(Vec::new()), added: Vec::new(), held: None, waiting: vec![bo], here: Vec::new(), offline: None };
+        let mut open = Open { log: "shop/till".into(), seen: Some(seen), words: String::new(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false, picked: false };
+        let caret = |open: &Open| Team::thread_lines(open, 74, 20).iter().any(|l| l.to_string().contains('▏'));
+        assert!(caret(&open));
+        open.picked = true;
+        assert!(!caret(&open), "while the row is picked, the line isn't being written on");
+        let form = setup::Setup::let_read("shop/till", &open.seen.as_ref().unwrap().waiting);
+        let said: Vec<String> = form.lines(74).iter().map(|l| l.to_string().trim().to_owned()).collect();
+        let at = said.iter().position(|l| l == "Compare with what bo sees:").expect("on its own line");
+        assert!(said[at + 1].starts_with("ab12") && said[at + 2].starts_with("ab12") && said[at + 3].is_empty(), "{said:#?}");
+        // no threads: a key to a line, and no Enter for what isn't there
+        let mut team = Team::new();
+        team.threads = Some(Ok(Vec::new()));
+        let none: Vec<String> = team.list_lines(74).iter().map(|l| l.to_string().trim().to_owned()).collect();
+        assert!(none.contains(&"j  join a team".to_owned()) && !none.iter().any(|l| l.contains('·')), "{none:#?}");
     }
 
     #[test]
@@ -949,8 +1167,8 @@ mod tests {
     #[test]
     fn the_readers_stand_above_the_line_written_on_and_others_than_were_shown_stop_the_send() {
         let readers = vec![person("ada", "a"), person("bo", "b")];
-        let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), added: Vec::new(), held: None, here: vec!["bo-account".into()], offline: None };
-        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
+        let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), added: Vec::new(), held: None, waiting: Vec::new(), here: vec!["bo-account".into()], offline: None };
+        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false, picked: false };
         let lines = drawn(&open);
         assert_eq!(lines[4], "   Read by bo and you · here now: bo", "{lines:#?}");
         assert!(lines[6].starts_with('─') && lines[7].starts_with("❯  Try the till▏") && lines[7].ends_with("Enter Send"), "{lines:#?}");

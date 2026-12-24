@@ -900,3 +900,21 @@ fn only_what_codex_gives_its_shells_makes_them_codexs() {
     let codex = kit_pipe_says("CODEX_THREAD_ID");
     assert!(codex.contains("an agent") && codex.contains("CODEX_THREAD_ID") && codex.contains("your own"), "{codex}");
 }
+
+#[test]
+fn an_agent_neither_makes_a_thread_nor_changes_who_reads_it() {
+    let data = tempfile::tempdir().unwrap();
+    let print = "ab".repeat(32);
+    for args in [
+        &["thread", "create", "lab", "l"][..],
+        &["membership", "init", "lab", "l"],
+        &["membership", "invite", "lab", "l", "bo", &print],
+        &["membership", "accept", "lab", "l", &print],
+        &["membership", "rotate", "lab", "l", "--admit", &print],
+        &["membership", "confirm", "lab", "l"],
+    ] {
+        let out = relay(data.path()).args(args).env("CLAUDECODE", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("refused where an agent runs"), "{args:?}: {said}");
+    }
+}

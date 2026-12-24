@@ -130,6 +130,24 @@ impl Text {
     }
 }
 
+/// Whether `at` is more than 5 minutes after the post reached this computer, or before the relay was last
+/// asked and didn't have it. A post nobody noted the arrival of says nothing.
+fn clock_off(db: &Connection, log: &str, id: &str, at: i64) -> bool {
+    let came = db.query_row("SELECT asked, got FROM thread_arrived WHERE log=?1 AND id=?2", [log, id], |r| {
+        Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, i64>(1)?))
+    });
+    came.is_ok_and(|(asked, got)| at > got.saturating_add(300) || asked.is_some_and(|asked| at < asked - 300))
+}
+
+/// A post's words and the time its writer gave. A post in the shared format is read before it is cleaned, so that
+/// nothing escaped inside it gets past the cleaner; anything else is its own words.
+fn words(plaintext: &[u8], chars: usize, lines: usize) -> (Text, Option<i64>) {
+    match serde_json::from_slice::<super::share::Post>(plaintext) {
+        Ok(post) if post.v == 1 => (Text::new(post.text.as_bytes(), chars, lines), post.at),
+        _ => (Text::new(plaintext, chars, lines), None),
+    }
+}
+
 /// 64 hex characters in sixteen groups of four, for comparing aloud. Anything else is shown sanitized.
 pub fn grouped(fingerprint: &str) -> String {
     if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -271,6 +289,10 @@ pub struct Post {
     pub new: bool,
     /// The whole sanitized text. Missing when `locked` or `rejected`.
     pub body: Option<Text>,
+    /// When its writer says they wrote it: their claim, which orders nothing.
+    pub at: Option<i64>,
+    /// That time is more than 5 minutes outside when the post could have been sent, as seen from here.
+    pub off: bool,
     /// Verification failed. No byte of the body is shown.
     pub rejected: Option<String>,
 }
@@ -654,6 +676,8 @@ impl Session {
                 locked: false,
                 new: seq > last_seen,
                 body: None,
+                at: None,
+                off: false,
                 rejected: None,
             };
             match envelope::open(&body, &self.origin, org, thread, &id, &history, &me, wrap) {
@@ -676,7 +700,11 @@ impl Session {
                         .map(roster::Device::fingerprint)
                         .unwrap_or_default();
                     post.locked = opened.plaintext.is_none();
-                    post.body = opened.plaintext.map(|pt| Text::new(&pt, usize::MAX, usize::MAX));
+                    if let Some(pt) = opened.plaintext {
+                        let (body, at) = words(&pt, usize::MAX, usize::MAX);
+                        (post.body, post.at) = (Some(body), at);
+                        post.off = at.is_some_and(|at| clock_off(db, log, &post.id, at));
+                    }
                 }
                 Err(e) => post.rejected = Some(e.into()),
             }
@@ -820,7 +848,7 @@ impl Session {
                     let before = &entry.change.members;
                     draft.added = recipients(current.iter().copied().filter(|d| !before.contains(d)), &me, &names);
                     draft.removed = recipients(before.iter().filter(|d| !current.contains(d)), &me, &names);
-                    draft.text = opened.plaintext.map(|pt| Text::new(&pt, PREVIEW_CHARS, PREVIEW_LINES));
+                    draft.text = opened.plaintext.map(|pt| words(&pt, PREVIEW_CHARS, PREVIEW_LINES).0);
                 }
                 (Ok(_), _) => draft.problem = Some("not this device's own draft at its queued epoch".into()),
                 (Err(e), _) => draft.problem = Some(e.into()),

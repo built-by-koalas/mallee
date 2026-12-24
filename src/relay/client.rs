@@ -20,6 +20,18 @@ pub(super) const OUTBOX: &str = "CREATE TABLE thread_outbox(
 );
 CREATE INDEX outbox_fifo ON thread_outbox(log, ticket);";
 
+/// When each post reached this computer, and when the relay had last been asked before that: a writer's time
+/// outside that window is their clock's doing, not the wait's. This computer's own, kept beside the copy.
+pub(super) const ARRIVED: &str = "CREATE TABLE IF NOT EXISTS thread_heard(log TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS thread_arrived(log TEXT NOT NULL, id TEXT NOT NULL, asked INTEGER, got INTEGER NOT NULL, PRIMARY KEY(log, id))";
+
+fn heard(db: &Connection, log: &str) -> Result<(), String> {
+    db.execute_batch(ARRIVED).map_err(|e| e.to_string())?;
+    db.execute("INSERT OR REPLACE INTO thread_heard(log, at) VALUES (?1, unixepoch())", [log])
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 pub(super) fn database(origin: &str, account: &str, signing: &str) -> String {
     format!("client-{origin}-{account}-{signing}.db")
 }
@@ -905,8 +917,15 @@ fn remember(db: &mut Connection, log: &str, events: &[Event]) -> Result<(), Stri
     if events.is_empty() {
         return Ok(());
     }
+    db.execute_batch(ARRIVED).map_err(|e| e.to_string())?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     for Event { id, seq, body } in events {
+        tx.execute(
+            "INSERT OR IGNORE INTO thread_arrived(log, id, asked, got)
+             VALUES (?1, ?2, (SELECT at FROM thread_heard WHERE log=?1), unixepoch())",
+            [log, id],
+        )
+        .map_err(|e| e.to_string())?;
         if record(&tx, log, id, body).map_err(|e| e.to_string())? != Some(*seq) {
             return Err("inconsistent relay sequence".into());
         }
@@ -1027,6 +1046,9 @@ fn round(
                             || seq == after && (if more { seq > start } else { receipt.is_none_or(|e| e.seq <= seq) })) =>
                 {
                     remember(db, log, &batch)?;
+                    if !need_epoch && !more {
+                        heard(db, log)?;
+                    }
                     Ok(if need_epoch {
                         CatchUp::NeedEpoch(after)
                     } else if more {

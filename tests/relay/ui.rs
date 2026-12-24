@@ -403,3 +403,27 @@ fn a_held_draft_can_be_thrown_away_and_a_waiting_one_cannot() {
     s.ada.session.drop_held(s.ada.root(), "lab/l", "note").unwrap();
     assert!(s.ada.session.drafts(s.ada.root(), "lab/l").unwrap().drafts.is_empty());
 }
+
+#[test]
+fn a_timed_post_is_shown_as_its_words_cleaned_with_the_writers_time() {
+    let s = Server::new();
+    // (the hidden character is escaped, so that only a cleaner that reads the post can take it out)
+    let post = br#"{"v":1,"kind":"comment","text":"Try the\u202e till","at":1766000000}"#;
+    s.ada.session.queue(s.ada.root(), "lab/l", "note", post.as_slice()).unwrap();
+    let draft = &s.ada.session.drafts(s.ada.root(), "lab/l").unwrap().drafts[0];
+    assert_eq!(draft.text.as_ref().unwrap().text, "Try the till");
+    let mut p = Pipe::open(s.path());
+    s.ada.session.sync(s.ada.root(), "lab/l", &mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
+    let posts = s.ada.session.reader(s.ada.root(), "lab/l").unwrap().posts;
+    let shown = serde_json::to_value(posts.last().unwrap()).unwrap();
+    assert!(shown["body"]["text"] == "Try the till" && shown["at"] == 1766000000, "{shown}");
+    // the relay was asked just before it came, so a time long before that is the writer's clock and not the wait
+    assert_eq!(shown["off"], true, "{shown}");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let post = format!(r#"{{"v":1,"kind":"comment","text":"and now","at":{now}}}"#);
+    s.ada.session.queue(s.ada.root(), "lab/l", "now", post.as_bytes()).unwrap();
+    let mut p = Pipe::open(s.path());
+    s.ada.session.sync(s.ada.root(), "lab/l", &mut p.output, p.child.stdin.as_mut().unwrap()).unwrap();
+    let posts = s.ada.session.reader(s.ada.root(), "lab/l").unwrap().posts;
+    assert_eq!(serde_json::to_value(posts.last().unwrap()).unwrap()["off"], false);
+}

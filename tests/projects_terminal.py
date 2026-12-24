@@ -2702,7 +2702,7 @@ while True:
         t.expect("Answer in Terminal")
         t.keys("Escape")
         t.expect(READY)
-        # pressed while "Reconnect extension" may still be on its way: held, then sent
+        # Escape closes the live menu with Reconnect selected.
         for _ in range(60):
             if (repo / "keys").read_bytes().endswith(b"\x1b"): break
             time.sleep(.1)
