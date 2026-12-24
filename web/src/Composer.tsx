@@ -1,7 +1,7 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Added, pasted, useDrop } from "./Added.tsx";
-import { filesGo, mayWrite, type Desk } from "./desk.ts";
+import { ANSWER_FIRST, filesGo, mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
 import { Icon, Logo } from "./Marks.tsx";
@@ -18,7 +18,6 @@ import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
 
 export const NEW_LINE = ["New line", mac ? "⇧↵" : "Shift+↵"] as const;
-const ANSWER_FIRST = "Answer the question first, then add the picture.";
 
 /** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
 export function Field(props: { text: string; label: string; hint: string; rows?: number; still?: boolean; focus?: boolean; onType: (text: string) => void; onEnter: (alt: boolean) => void }) {
@@ -143,19 +142,10 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   }, [box.moved]);
   const typed = box.text.trim() !== "" || (box.files?.length ?? 0) > 0 || box.waits !== undefined;
   const adds = state?.adds;
+  const take = (files: File[]): void => desk.came(open, up, files);
+  // (this box is one thread's: what came too early goes to it and to no other)
   const goes = filesGo(open, up);
-  const take = (files: File[]): void => {
-    if (files.length === 0) return;
-    if (goes === "question") return desk.refuse(thread, ANSWER_FIRST);
-    if (goes === "cannot") return desk.refuse(thread, "Files can't be added to this thread.");
-    if (goes === "hold") return desk.hold(thread, files);
-    if (adds === true) void desk.add(thread, files);
-    else desk.refuse(thread, adds ?? "Files can't be added to this thread.");
-  };
-  // what came too early goes as soon as its thread can take it: this box is one thread's, so never to another
-  useEffect(() => {
-    if (box.waits && (goes === "add" || goes === "cannot")) take(desk.unhold(thread));
-  }, [thread, goes, box.waits]);
+  useEffect(() => desk.freed(open, up), [thread, goes, box.waits]);
   useDrop(take);
   useEffect(() => { if (!state?.asks) desk.unsay(thread, ANSWER_FIRST); }, [thread, state?.asks]);
   const stands = useStands(open, ask, desk);
@@ -246,7 +236,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
           {moding && other === undefined && <ModeButton {...moding} />}
           {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
-          {works && typed && other === undefined && <Tip words="Send when done" keys={mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined} onClick={wait}>Send when done</button></Tip>}
+          {works && typed && other === undefined && <Tip words={box.waits ? "Waiting for a file" : "Send when done"} keys={box.waits ? undefined : mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined || box.waits !== undefined} onClick={wait}>Send when done</button></Tip>}
           {works && typed && other === undefined && <Tip words="Send now" keys="↵" also={NEW_LINE}><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
             <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
