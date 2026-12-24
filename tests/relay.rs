@@ -44,6 +44,10 @@ fn an_agent_neither_posts_nor_shares() {
             let said = String::from_utf8_lossy(&out.stderr);
             assert!(!out.status.success() && said.contains("refused where an agent runs"), "{mark} {args:?}: {said}");
         }
+        // a person's own setting is no agent's mark (the command fails later, for want of a sign-in)
+        let out = relay(data.path()).args(args).env("CODEX_HOME", data.path()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("refused where an agent runs"), "{args:?}: {said}");
     }
 }
 
