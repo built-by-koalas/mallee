@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use crate::App;
 use crate::tabs::Tab;
@@ -115,6 +116,18 @@ pub trait Page {
     /// The checkout the right sidebar shows beside it, where that is not the thread's behind it. From memory: it is
     /// asked while drawing.
     fn checkout(&self, _app: &App) -> Option<PathBuf> { None }
+    /// Its frame has been written out: each moment before a key counts is moved by `seen` (App::on_screen).
+    fn on_screen(&mut self, _seen: &dyn Fn(Instant) -> Instant) {}
+    #[cfg(test)]
+    fn clock(&self) -> Option<Instant> { None }
+}
+
+/// The pages a key answers from, each with something to answer and its clock not yet started.
+#[cfg(test)]
+pub(crate) fn asking() -> [(&'static str, Kind, fn() -> Box<dyn Page>); 4] {
+    // (made after the app they are opened in, as a page and its news are)
+    [("the Inbox page", Kind::Inbox, inbox::sample), ("a factory's question", Kind::Run("0a1b2c3d".into()), || factory::sample(false)),
+        ("its choice", Kind::Run("0a1b2c3d".into()), || factory::sample(true)), ("the team page", Kind::Team, team::sample)]
 }
 
 impl App {

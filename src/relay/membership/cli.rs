@@ -662,6 +662,8 @@ impl Session {
                         return Err("cannot re-seal held draft: unexpected author or epoch".into());
                     }
                     let plaintext = opened.plaintext.ok_or("cannot decrypt held draft for re-sealing")?;
+                    // (made anew for who reads now: a shared thread asks its share first)
+                    crate::relay::share::gate(&tx, &log, history.members.values(), &plaintext)?;
                     let resealed = crate::relay::envelope::seal(
                         &self.origin,
                         org,

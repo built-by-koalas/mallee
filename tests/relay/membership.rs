@@ -508,6 +508,33 @@ fn held_drafts_require_explicit_confirmation_after_audience_change_and_pin_rejec
     assert!(matches!(rollback, SyncError::Other(ref m) if m.contains("rolled back or diverged")), "{rollback:?}");
 }
 
+/// SHARE.md: before EACH post the readers are read. A held draft that is confirmed is made anew, so it asks too.
+#[test]
+fn held_drafts_of_a_shared_thread_are_not_resealed_past_its_readers() {
+    let s = Server::new();
+    queue(&s.ada, "held", b"wait-for-the-owner");
+    let cdb = rusqlite::Connection::open(s.ada.root().join(format!(
+        "relay/client-{}-{}-{}.db",
+        s.ada.credentials()["origin"].as_str().unwrap(),
+        s.ada.credentials()["user"]["account"].as_str().unwrap(),
+        s.ada.session.device().unwrap()
+    )))
+    .unwrap();
+    // Shared, and what the owner agreed to is not who reads it from here on (no command makes a share yet).
+    cdb.execute_batch(
+        "CREATE TABLE IF NOT EXISTS thread_share(log TEXT PRIMARY KEY, conversation TEXT NOT NULL, readers TEXT NOT NULL,
+             stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)));
+         INSERT INTO thread_share(log, conversation, readers) VALUES ('lab/l', 'c1', '[]');",
+    )
+    .unwrap();
+    let _bo = s.register("bo");
+    assert!(try_sync(&s.ada, &s).is_err());
+    let err = s.ada.membership(s.path(), Membership::Confirm { org: "lab", thread: "l", reviewed: None }).unwrap_err();
+    assert!(format!("{err:?}").contains("who reads this thread has changed"), "{err:?}");
+    let epoch: i64 = cdb.query_row("SELECT epoch FROM thread_outbox WHERE id='held'", [], |r| r.get(0)).unwrap();
+    assert_eq!(epoch, 1, "it was made anew for the new readers");
+}
+
 #[test]
 fn schema_5_upgrade_archives_unsigned_thread_data_without_silent_conversion() {
     let s = Server::new();

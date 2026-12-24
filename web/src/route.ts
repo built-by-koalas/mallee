@@ -4,7 +4,7 @@ import type { ThreadId } from "./wire.ts";
 export type Route =
   | { at: "list"; project?: string }
   | { at: "thread"; thread: ThreadId }
-  | { at: "changes"; thread: ThreadId }
+  | { at: "changes"; thread: ThreadId; file?: string }
   | { at: "new"; project?: string }
   /** `thread`: the one whose question is open there */
   | { at: "inbox"; thread?: ThreadId }
@@ -12,11 +12,15 @@ export type Route =
   | { at: "start" };
 
 export function route(path: string): Route {
-  const [, kind, first, second] = path.split("/");
+  const [, kind, first, second, third] = path.split("/");
   const name = first === undefined ? undefined : decoded(first);
   switch (kind) {
-    case "t":
-      return name ? { at: second === "changes" ? "changes" : "thread", thread: name } : { at: "list" };
+    case "t": {
+      if (!name) return { at: "list" };
+      if (second !== "changes") return { at: "thread", thread: name };
+      const file = third === undefined || third === "" ? undefined : decoded(third);
+      return { at: "changes", thread: name, ...(file !== undefined && { file }) };
+    }
     case "p":
       return name === undefined ? { at: "list" } : { at: "list", project: name };
     case "new":
@@ -36,7 +40,7 @@ export function href(to: Route): string {
     case "thread":
       return `/t/${encodeURIComponent(to.thread)}`;
     case "changes":
-      return `/t/${encodeURIComponent(to.thread)}/changes`;
+      return to.file === undefined ? `/t/${encodeURIComponent(to.thread)}/changes` : `/t/${encodeURIComponent(to.thread)}/changes/${encodeURIComponent(to.file)}`;
     case "list":
       return to.project === undefined ? "/" : `/p/${encodeURIComponent(to.project)}`;
     case "inbox":

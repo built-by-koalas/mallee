@@ -30,7 +30,7 @@ const LOOK: Duration = Duration::from_millis(700);
 const WARN: Style = Style::new().fg(Color::Yellow);
 /// Names and words stand this far in from the signs, as a thread's do.
 const IN: &str = "   ";
-const SEND: &str = "Send ↵";
+const SEND: &str = "Enter Send";
 
 /// Words typed and not sent, by thread, so they are there again.
 static KEPT: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -717,7 +717,16 @@ impl Team {
     }
 }
 
+#[cfg(test)]
+pub(super) use tests::sample;
+
 impl Page for Team {
+    fn on_screen(&mut self, seen: &dyn Fn(Instant) -> Instant) {
+        if let Some(open) = &mut self.open { open.readers_new = open.readers_new.map(seen); }
+    }
+    #[cfg(test)]
+    fn clock(&self) -> Option<Instant> { self.open.as_ref()?.readers_new }
+
     fn draw(&mut self, _app: &App, frame: &mut Frame, area: Rect) {
         // (the area has the signs' margin already; words end three from the pane's right edge)
         let (x, w) = (area.x, area.width.saturating_sub(1));
@@ -857,6 +866,14 @@ mod tests {
         Person { account: format!("{name}-account"), name: Some(name.into()), fingerprint: print.into(), you: name == "ada" }
     }
 
+    /// A thread open, with somebody new among its readers.
+    pub(in crate::pages) fn sample() -> Box<dyn Page> {
+        let seen = Seen { posts: Vec::new(), readers: Ok(vec![person("bo", "b")]), added: Vec::new(), held: None, here: Vec::new(), offline: None };
+        let mut open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
+        open.readers_changed(vec![person("bo", "b"), person("cy", "c")]);
+        Box::new(Team { open: Some(open), ..Team::new() })
+    }
+
     fn drawn(open: &Open) -> Vec<String> {
         Team::thread_lines(open, 60, 8).iter().map(Line::to_string).collect()
     }
@@ -936,7 +953,7 @@ mod tests {
         let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
         let lines = drawn(&open);
         assert_eq!(lines[4], "   Read by bo and you · here now: bo", "{lines:#?}");
-        assert!(lines[6].starts_with('─') && lines[7].starts_with("❯  Try the till▏") && lines[7].ends_with("Send ↵"), "{lines:#?}");
+        assert!(lines[6].starts_with('─') && lines[7].starts_with("❯  Try the till▏") && lines[7].ends_with("Enter Send"), "{lines:#?}");
         // a long paste: what is above is said, and can be gone to
         let long: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
         let mut open = Open { words: long.join("\n"), ..open };

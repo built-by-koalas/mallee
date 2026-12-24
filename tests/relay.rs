@@ -1,3 +1,5 @@
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mallee::relay::{Membership, Prompt, Roster, client::DeviceSource};
 use serde_json::{Value, json};
@@ -11,9 +13,18 @@ fn relay(data: &Path) -> Command {
     cmd.arg("relay")
         .current_dir(data)
         .env("XDG_DATA_HOME", data)
+        // (these are a person's commands, whoever runs the tests)
+        .env_remove("CLAUDECODE")
+        .env_remove("MALLEE_AGENT")
+        .env_remove("MALLEE_REVIEW_AGENT")
+        .env_remove("OPENCODE")
+        .env_remove("TMUX_PANE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("CODEX_")) {
+        cmd.env_remove(name);
+    }
     cmd
 }
 
@@ -24,6 +35,42 @@ fn run(data: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
         s.spawn(move || stdin.write_all(input).unwrap());
         child.wait_with_output().unwrap()
     })
+}
+
+/// For the recovery kit and for posting an unknown CODEX_ variable is codex's: only what codex's docs have a
+/// person set is theirs.
+#[test]
+fn an_unknown_codex_variable_is_refused_and_a_persons_own_are_not() {
+    let data = tempfile::tempdir().unwrap();
+    let print = "ab".repeat(32);
+    for args in [&["post", "lab/l"][..], &["roster", "init", &print, "--kit-pipe"]] {
+        let said = |var: &str| {
+            let out = relay(data.path()).args(args).env(var, data.path()).output().unwrap();
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let new = said("CODEX_NEW_NAME");
+        assert!(new.contains("an agent") && new.contains("CODEX_NEW_NAME") && new.contains("your own"), "{args:?}: {new}");
+        for var in ["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_CA_CERTIFICATE", "CODEX_INSTALL_DIR", "CODEX_NON_INTERACTIVE"] {
+            let why = said(var);
+            assert!(!why.contains("an agent"), "{var} {args:?}: {why}");
+        }
+    }
+}
+
+#[test]
+fn an_agent_neither_posts_nor_shares() {
+    let data = tempfile::tempdir().unwrap();
+    for args in [&["post", "lab/l"][..], &["queue", "lab/l", "x"], &["thread", "share", "lab", "l", "account", "bo"]] {
+        for mark in ["CLAUDECODE", "MALLEE_REVIEW_AGENT"] {
+            let out = relay(data.path()).args(args).env(mark, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success() && said.contains("refused where an agent runs"), "{mark} {args:?}: {said}");
+        }
+        // a person's own setting is no agent's mark (the command fails later, for want of a sign-in)
+        let out = relay(data.path()).args(args).env("CODEX_HOME", data.path()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!said.contains("refused where an agent runs"), "{args:?}: {said}");
+    }
 }
 
 const PASSWORD: &str = "disposable account test password";
@@ -789,4 +836,32 @@ fn an_agents_shell_cannot_take_a_kit_through_a_pipe() {
         .unwrap();
     let why = String::from_utf8_lossy(&said.stderr);
     assert!(!said.status.success() && why.contains("an agent"), "{why}");
+}
+
+/// `roster init --kit-pipe` with no agent's mark but `set`: what it says on stderr.
+fn kit_pipe_says(set: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_mallee"));
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy().into_owned();
+        if name.starts_with("CODEX_") || ["CLAUDECODE", "OPENCODE", "MALLEE_AGENT", "MALLEE_REVIEW_AGENT", "TMUX_PANE"].contains(&name.as_str()) {
+            command.env_remove(name);
+        }
+    }
+    let said = command
+        .args(["relay", "roster", "init", &"ab".repeat(32), "--kit-pipe"])
+        .env("XDG_DATA_HOME", dir.path())
+        .env(set, dir.path())
+        .stdin(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&said.stderr).into_owned()
+}
+
+#[test]
+fn only_what_codex_gives_its_shells_makes_them_codexs() {
+    let person = kit_pipe_says("CODEX_HOME");
+    assert!(!person.contains("an agent"), "{person}");
+    let codex = kit_pipe_says("CODEX_THREAD_ID");
+    assert!(codex.contains("an agent") && codex.contains("CODEX_THREAD_ID") && codex.contains("your own"), "{codex}");
 }

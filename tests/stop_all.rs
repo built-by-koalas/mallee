@@ -1,5 +1,7 @@
 //! `mallee stop --work` and `mallee lift` as a person and an agent run them, each in a process of its own: with no agent there,
 //! and nothing of the computer they run on in reach.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use std::path::Path;
 use std::process::Command;
 

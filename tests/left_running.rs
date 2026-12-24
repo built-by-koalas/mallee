@@ -1,5 +1,7 @@
 //! A mallee whose terminal is gone ends itself once nothing can be lost, and one no one looks at starts
 //! next to no programs. Each test has a home, repository and tmux servers of its own.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -417,7 +419,7 @@ fn what_waits_in_a_thread_comes_with_it_and_goes_once() {
     lab.keys(&["hooked and long", "Enter"]);
     until("the turn", || lab.thread().contains("hooked and long").then_some(()));
     lab.keys(&["then the peas", "M-Enter"]);
-    lab.sees("alt ↑");
+    lab.sees("⌥↑");
     lab.close();
     lab.open(TAKE_UP);
     lab.ends(&host);
@@ -988,7 +990,7 @@ fn of_two_mallees_that_ask_at_once_one_has_the_thread_and_the_other_says_so() {
     until("one with it, one refused", || {
         let all = screens();
         LAST.set(all.join("\n"));
-        (all.iter().filter(|s| s.contains("All done here.")).count() == 1 && all.iter().filter(|s| s.contains("↵ closes this")).count() == 1).then_some(())
+        (all.iter().filter(|s| s.contains("All done here.")).count() == 1 && all.iter().filter(|s| s.contains("Enter closes this")).count() == 1).then_some(())
     });
     lab.ends(&host);
     assert_eq!(lab.agents(), agents);
@@ -1015,7 +1017,7 @@ fn of_two_mallees_that_go_on_with_an_ended_thread_one_starts_its_agent() {
     until("one with it, one refused", || {
         let all: Vec<_> = two.iter().map(|t| lab.tmux(t, &["capture-pane", "-p"])).collect();
         LAST.set(all.join("\n"));
-        (all.iter().filter(|s| s.contains("All done here.")).count() == 1 && all.iter().filter(|s| s.contains("↵ closes this")).count() == 1).then_some(())
+        (all.iter().filter(|s| s.contains("All done here.")).count() == 1 && all.iter().filter(|s| s.contains("Enter closes this")).count() == 1).then_some(())
     });
     assert_eq!(lab.agents().len(), 1);
     for t in &two { lab.tmux(t, &["kill-server"]); }

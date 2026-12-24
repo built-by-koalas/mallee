@@ -15,9 +15,17 @@ from tui_terminal import BIN, ends_cleanly, environment, isolated, prepare
 # Its box between two rules, as mallee looks for it. ~/told: what it was sent, one line each. An Enter leaves the words in the box
 # for `slow` seconds, and for as long as ~/shut is there: then it says that it asks, so nothing more can be sent to it. ~/asks: it asks for as long as that file is there. ~/ends: it ends after so many seconds, without a box.
 HELPER = r'''#!/usr/bin/env python3
-import os, select, subprocess, time, tty
+import os, select, subprocess, termios, time, tty
 from pathlib import Path
 home = Path.home()
+def loading(seconds):
+    print("loading", flush=True); (home / "began").touch(); time.sleep(seconds)
+if (home / "stuck").exists():
+    # (its tty as tmux gave it for 5 s, then taken raw with what was typed still there)
+    loading(5); tty.setraw(0, termios.TCSANOW)
+    while True: (home / "got").open("ab").write(os.read(0, 65536))
+if (home / "loads").exists():
+    loading(float((home / "loads").read_text())); (home / "early").write_text(str(bool(select.select([0], [], [], 0)[0])))
 if (home / "ends").exists():
     print("loading", flush=True); (home / "began").touch(); time.sleep(float((home / "ends").read_text())); raise SystemExit(23)
 box, sent, buf, asked = "", [], b"", None
@@ -160,6 +168,35 @@ def given_to_one_that_does_not_come_up(root: Path) -> None:
     print("PASS  a task for a helper that doesn't come up is said to be neither sent nor kept")
 
 
+def given_to_one_that_loads(root: Path) -> None:
+    """Loading, its screen stands still: that is not up. Both tasks wait for its box."""
+    lead = Lead(root)
+    (lead.home / "loads").write_text("5")
+    first = lead.begin("start", "codex", "--name", "trim", FIRST)
+    until(lambda: lead.there("began"), "its start", 20)
+    second = lead.sub("board", "give", "1", "trim")
+    said = (ends(first), second)
+    print("      the lead read:", said, flush=True)
+    lead.once_in_order(FIRST, GATE, said=said)
+    assert (lead.home / "early").read_text() == "False", "something was typed while it was loading"
+    print("PASS  nothing is typed to a helper that is loading, and both tasks come once its box is there")
+
+
+def given_to_one_that_never_draws_its_box(root: Path) -> None:
+    lead = Lead(root)
+    (lead.home / "stuck").touch()
+    first = lead.begin("start", "codex", "--name", "trim", FIRST)
+    until(lambda: lead.there("began"), "its start", 20)
+    second = lead.sub("board", "give", "1", "trim")
+    said = (ends(first), second)
+    print("      the lead read:", said, flush=True)
+    assert all(code == 0 for code, _ in said) and "trim has started but not its task: the task is kept, and goes when trim is ready." in said[0][1] and all(t in lead.kept() for t in (FIRST, GATE)), (said, lead.kept())
+    lead.sub("wait", "trim", "--timeout", "4")
+    got = (lead.home / "got").read_bytes() if lead.there("got") else b""
+    assert not got, f"typed into one that never showed its box: {got[:120]!r}"
+    print("PASS  a helper that never draws its box is typed nothing, and both tasks stay kept")
+
+
 def given_to_one_that_ended(root: Path) -> None:
     """Its pane stands there still, as with tmux's remain-on-exit."""
     lead = Lead(root)
@@ -179,7 +216,7 @@ def neither(lead: Lead, said: tuple[int, str], first: tuple[int, str] | None = N
     assert "Not sent and not kept" in said[1], f"the lead isn't told that it is neither sent nor kept: {said}"
 
 
-SCENES: list[Callable[[Path], None]] = [given_while_the_first_is_typed, given_behind_one_that_waits, asked_twice, given_to_one_that_does_not_come_up, given_to_one_that_ended]
+SCENES: list[Callable[[Path], None]] = [given_while_the_first_is_typed, given_behind_one_that_waits, asked_twice, given_to_one_that_does_not_come_up, given_to_one_that_loads, given_to_one_that_never_draws_its_box, given_to_one_that_ended]
 
 if __name__ == "__main__":
     ends_cleanly()

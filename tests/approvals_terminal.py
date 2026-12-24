@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 from run_all import run_all
-from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare
+from tui_terminal import BIN, READY, Terminal, environment, isolated, prepare, in_both_layouts
 
 # ask-1, ask-2 … are drawn as they are put into its folder, each under a permission of its own as its hook gives one.
 # An answer marks its choice and takes its box away after "slow" seconds, and "then", where it is there, is what it asks next at once.
@@ -670,6 +670,7 @@ def confirm(root: Path) -> None:
 
 
 if __name__ == "__main__":
+    in_both_layouts()
     # stopped from outside, it still ends its servers
     for sig in (signal.SIGHUP, signal.SIGTERM): signal.signal(sig, lambda n, _: sys.exit(128 + n))
     if not run_all(partial(isolated, scene) for scene in (

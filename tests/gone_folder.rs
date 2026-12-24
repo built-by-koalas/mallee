@@ -1,5 +1,7 @@
 //! An agent is started in its folder or not at all: tmux opens a pane for a folder that is gone in the
 //! home folder, without a word. Its own test binary: it sets this process's environment.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use mallee::readers::Conversation;
 use mallee::session::{self, Session, Target};
 use std::path::Path;

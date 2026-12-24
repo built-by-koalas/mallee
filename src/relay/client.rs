@@ -434,6 +434,7 @@ impl Session {
                 "thread {log} is quarantined after a rollback or split view. Preserve the database and inspect before resuming"
             ));
         }
+        super::share::gate(&tx, log, history.members.values(), &plaintext)?;
         if review.is_some_and(|code| super::ui::review_code(log, history.head(), &plaintext) != code) {
             return Err("the text or the thread audience changed since the review. Run mallee relay review again".into());
         }
@@ -1343,8 +1344,12 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
                 return Err("--kit-pipe is for a program that reads the kit through a pipe".into());
             }
             // (an agent's tool shell reads pipes too: the kit is a person's alone)
-            if crate::sub::by_an_agent() || crate::notes::writer() != "you" {
-                return Err("--kit-pipe is refused where an agent runs: a recovery kit is for a person".into());
+            // (what gave it away is said, so that a person wrongly taken for one has a way out)
+            if let Some(why) = super::agent_here() {
+                return Err(format!(
+                    "--kit-pipe is refused where an agent runs ({why}): a recovery kit is for a person. Start mallee from a terminal of your own, outside any agent, or unset it if you set it yourself"
+                )
+                .into());
             }
             Operation::KitPiped(command)
         }

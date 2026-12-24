@@ -3,7 +3,7 @@ members = ["crates/*"]
 
 [package]
 name = "mallee"
-version = "0.6.1"
+version = "0.6.3"
 edition = "2024"
 rust-version = "1.95"
 description = "A terminal workspace for coding agents, Git worktrees and review"
@@ -54,4 +54,5 @@ security-framework = "3.7.0"
 linux-keyutils = "0.2.6"
 
 [dev-dependencies]
+mallee-mux = { path = "crates/mux", features = ["test-guard"] }
 rustix = { version = "1.1.6", features = ["pty", "stdio"] }

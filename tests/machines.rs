@@ -1,4 +1,6 @@
 //! The same command boundary as SSH, with the server side confined to a test folder.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 

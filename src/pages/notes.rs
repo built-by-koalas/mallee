@@ -775,6 +775,7 @@ fn inline_spans(text: &str, base: Style) -> Vec<Span<'static>> {
         let st = if bold { base.bold() } else { base };
         match kind {
             Inline::Text => spans.push(Span::styled(part.to_owned(), st)),
+            Inline::Italic => spans.push(Span::styled(part.to_owned(), st.italic())),
             Inline::Link => spans.push(Span::styled(part.to_owned(), st.underlined())),
             Inline::Code => spans.push(Span::styled(part.to_owned(), st.fg(Color::Magenta))),
         }

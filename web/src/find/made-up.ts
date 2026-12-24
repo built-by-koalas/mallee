@@ -90,12 +90,14 @@ export function finds(lists: Lists, wait = 500): FindAsk {
       const its = all[of];
       return { threads: its.slice(from, from + PAGE), total: its.length, ...(from + PAGE < its.length && { next: `${from + PAGE}` }) };
     }
-    const { words, next } = params as FindCalls["search"]["params"];
+    const { words, next, thread } = params as FindCalls["search"]["params"];
     if (words === "fail") return { error: "The threads can’t be read now." };
     const part = Number(next ?? 0);
     const has = (text: string): boolean => words.toLowerCase().split(" ").every((w) => text.toLowerCase().includes(w));
+    const files = part === 0 && thread !== undefined ? ["src/till.ts", "src/kettle.ts", "src/shelf.ts"].filter(has) : [];
     return {
       threads: part === 0 ? [...all.older, ...all.archived, ...all.hidden].filter((t) => has(t.title)) : [],
+      ...(part === 0 && { files }),
       said: SAID.filter((s, i) => i % 4 === part && has(s.text)), looked: [60, 140, 200, 243][part] ?? 243, of: 243, ...(part < 3 && { next: `${part + 1}` }),
     };
   };

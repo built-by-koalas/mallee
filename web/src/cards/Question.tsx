@@ -37,6 +37,8 @@ export interface QuestionProps {
 if (import.meta.env.DEV && new URLSearchParams(location.search).has("tall")) allows.tall = true;
 /** So long a new question takes no choice: a click meant for what stood there before must not land on an answer. */
 const OPENS = 300;
+/** What answers: a choice, one's own words, a Send. Only this is held so long: what shows or leads somewhere is taken at once. */
+const ANSWERS = ".q-option, .q-send button";
 /** A plan can come after its question: so often it is asked for until it is there. */
 const AGAIN = 2000;
 /** So long the line for a screen reader is empty before the next question comes into it. */
@@ -286,7 +288,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
       {d.note && <Noted note={d.note} agent={who(q)} text={d.text} />}
       <div
         onClickCapture={(e) => {
-          if (performance.now() - born.current >= OPENS) return;
+          if (performance.now() - born.current >= OPENS || !(e.target as Element).closest(ANSWERS)) return;
           e.preventDefault();
           e.stopPropagation();
         }}

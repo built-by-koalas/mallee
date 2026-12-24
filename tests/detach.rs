@@ -1,5 +1,7 @@
 //! However a mallee ends, its tmux control client detaches and the session it watched from goes with the last one.
 //! tmux's server (seen on 3.4 and 3.7b) crashes when a session ends by itself (destroy-unattached) under a client leaving it.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

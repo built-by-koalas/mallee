@@ -1,5 +1,6 @@
 // Whether a press on what is asked counts: only where all of it was in view, and it stood still for a moment.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { gliding } from "../motion.ts";
 import { Steady } from "../question.ts";
 import { Sight } from "./answer.ts";
 
@@ -12,6 +13,8 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
   const [steady] = useState(() => new Steady());
   const sight = useRef(new Sight());
   const at = useRef("");
+  /** The glide whose end is waited for. */
+  const awaited = useRef<Animation | undefined>(undefined);
   const [seen, setSeen] = useState(false);
   /** Why the last press did nothing. */
   const [early, setEarly] = useState(false);
@@ -42,6 +45,20 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
     if (sight.current.sees(Math.max(v.top, 0) - r.top, Math.min(v.bottom, innerHeight) - r.top, r.height)) {
       steady.seen(time);
       setSeen(true);
+    }
+    // A glide of the conversation moves it and tells nobody. Meanwhile nothing stands, and the wait begins where it ends.
+    const column = body.current?.closest(".column");
+    const glide = column ? gliding(column) : undefined;
+    if (glide) {
+      steady.moved(time);
+      setStill(false);
+      // (once for each, however often it is looked at while it goes: a reply that streams cuts one short for the next
+      // without end. One cut short is looked at too, and with it the one that took its place.)
+      if (glide !== awaited.current) {
+        awaited.current = glide;
+        const ended = (): void => { steady.moved(performance.now()); looks.current(); };
+        void glide.finished.then(ended, ended);
+      }
     }
   };
   const looks = useRef(look);

@@ -1,5 +1,7 @@
 //! `mallee sub start --on <machine>` end to end: ssh is a stand-in that runs the line in another home,
 //! and the agent there is a script that writes down where it ran.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 mod lab;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;

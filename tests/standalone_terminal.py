@@ -391,7 +391,7 @@ while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
                                        env=env, text=True).strip()
 
     said = subprocess.run([BIN, "sub", "start", "pi", "--name", "late", "Trim the API"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
-    assert said.returncode == 0 and "does not have its task yet" in said.stdout and "Nothing was sent" in said.stdout, said
+    assert said.returncode == 0 and "late has started but not its task: the task is kept, and goes when late is ready." in said.stdout, said
     assert pending() == "Trim the API" and not typed.exists(), pending()
     watching = [subprocess.Popen([BIN, "sub", "wait", "late", "--timeout", "30"], cwd=repo, env=env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
     time.sleep(3)
@@ -562,7 +562,7 @@ def exercise(root):
         assert len(tmux(host, "list-windows").splitlines()) == 1
         print("PASS  one focus for the tabs of a session, kept on mallee's own host")
         original = info("#{pane_id}")
-        assert "+ New tab ▾  Ctrl+Q then C" in bar() and info("#{@mallee_tab}").endswith("a user's checkout"), (bar(), info("#{@mallee_tab}"))
+        assert "+ New tab ▾  ⌃Q C" in bar() and info("#{@mallee_tab}").endswith("a user's checkout"), (bar(), info("#{@mallee_tab}"))
 
         def surface():
             return tmux(outer, "capture-pane", "-p")
@@ -578,7 +578,7 @@ def exercise(root):
 
         # (a tab is there before the menu that opened it is gone, and until then the menu swallows the next key or click)
         def chooser():
-            return "⏎ open" in surface()
+            return "Enter open" in surface()
 
         # The game is available even with no installed "type" script. Search keeps the draft.
         keys("keep this draft")
@@ -754,7 +754,7 @@ def exercise(root):
         config.write_text("prefix='ctrl-b'\n[terminal]\nctrl-y='ctrl-z'\n[panes]\n"
                           "sidebar='s'\nnew-tab='t'\nprevious-tab='u'\nsplit-right='x'\n[workspace]\nprojects='i'\n")
         wait_for(lambda: "⌃B S hide" in screen() and "⌃Y I projects" in screen(), True)
-        wait_for(lambda: "Ctrl+B then T" in bar(), True)
+        wait_for(lambda: "⌃B T" in bar(), True)
         keys("C-b", "b")
         wait_for(lambda: "⌃B S hide" in screen(), True)
         keys("C-b", "s")

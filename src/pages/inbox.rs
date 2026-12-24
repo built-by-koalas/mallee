@@ -796,7 +796,7 @@ impl Inbox {
         // words of your own that this page can't take are written where it leads
         let elsewhere = self.pick == self.own && self.file.is_none();
         let enter = key(KeyCode::Enter, "");
-        let send = format!("{} {}", if enter == "Enter" { "↵" } else { enter.as_str() }, if elsewhere { "Open it" } else { "Send answer" });
+        let send = format!("{} {}", enter.as_str(), if elsewhere { "Open it" } else { "Send answer" });
         let mut right = if going { Line::styled(format!("Sending to {}…", item.agent), HOME_META) }
             else if ready { Line::from(vec![Span::styled("↑↓ change  ", HOME_META), button(&send)]) }
             else { Line::styled(key(KeyCode::PageDown, "shows the rest first"), AMBER) };
@@ -925,7 +925,14 @@ fn read(panes: Vec<Pane>) -> Read {
     }).collect()
 }
 
+#[cfg(test)]
+pub(super) use tests::sample;
+
 impl Page for Inbox {
+    fn on_screen(&mut self, seen: &dyn Fn(Instant) -> Instant) { self.q.up.set(self.q.up.get().map(seen)); }
+    #[cfg(test)]
+    fn clock(&self) -> Option<Instant> { self.q.up.get() }
+
     fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect) {
         self.clicks.clear();
         self.seen.clear();
@@ -1132,6 +1139,8 @@ mod tests {
             since: None, conversation: "c9".into(), folder: String::new(), at: At::Here(Box::new(pane())) };
         Inbox { items: vec![item], read: seen(q), ..Default::default() }
     }
+
+    pub(in crate::pages) fn sample() -> Box<dyn Page> { Box::new(page(asked("one", "Run it?", &["Yes", "No"]))) }
 
     /// Drawn, and it has stood there for a second.
     fn draw(page: &mut Inbox, app: &mut App, w: u16, h: u16) -> String {

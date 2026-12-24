@@ -45,7 +45,7 @@ pub(super) struct Menu {
     pick: usize,
     done: Arc<Mutex<Option<Done>>>,
     /// since when the second question is on screen
-    asked: std::cell::Cell<Option<Instant>>,
+    pub(super) asked: std::cell::Cell<Option<Instant>>,
 }
 
 fn count(n: usize, one: &str, many: &str) -> Option<String> { match n { 0 => None, 1 => Some(format!("1 {one}")), n => Some(format!("{n} {many}")) } }
@@ -252,6 +252,12 @@ pub(super) fn line(app: &App, working: usize) -> Option<(Line<'static>, &'static
         return Some((Line::from(vec![Span::styled(" ■ ", Style::new().fg(Color::Yellow)), Span::styled(stopped(&halt.place), Style::new().bold())]), "lift"));
     }
     (working > 0).then(|| (Line::from(vec![Span::styled(" ● ", view::grey()), Span::raw(format!("{working} at work"))]), "stop all"))
+}
+
+/// The second question up, not yet drawn.
+#[cfg(test)]
+pub(super) fn closing() -> Menu {
+    Menu { met: vec![Met { place: EVERYWHERE.into(), ..Default::default() }], at: 0, step: Step::Close, pick: 0, done: Default::default(), asked: Default::default() }
 }
 
 pub(super) fn draw(app: &App, frame: &mut Frame, menu: &Menu) {

@@ -130,7 +130,7 @@ class Shot:
         last = self.rows - 1
         self.want(self.first(last, x, w) == x + MARGIN, "the status line not at the margin", last)
         self.want(not self.words(last - 1, x, w).strip(), "no blank row over the status line", last - 1)
-        box = [y for y in range(self.rows) if "Send ↵" in self.words(y, x, w)]
+        box = [y for y in range(self.rows) if "Enter Send" in self.words(y, x, w)]
         self.want(box == [last - 3], f"the message box is on rows {box}", last)
 
     def box(self, l: int, top: int) -> tuple[int, int]:
@@ -187,7 +187,7 @@ class Shot:
         self.want(not self.words(RULE + 1, x, w).strip(), "no blank row under the tab rule", RULE + 1)
         last = self.rows - 1
         for y in range(RULE + 1, last): self.want(not self.words(y, w - MARGIN, w).strip(), "something in the right margin", y)
-        self.want([y for y in range(self.rows) if "Send ↵" in self.words(y, x, w)] == [last - 3], "the message box not three rows over the last", last)
+        self.want([y for y in range(self.rows) if "Enter Send" in self.words(y, x, w)] == [last - 3], "the message box not three rows over the last", last)
         # the sidebar's keys have the whole last row
         self.want(self.first(last) == 1 and "Esc close" in self.words(last), "the last row not the sidebar's keys, from its column 1", last)
 
@@ -232,7 +232,7 @@ def check(shot: Shot) -> None:
     if name.startswith("right-") and cols < 100: shot.right(0)
     elif name.startswith("right-"):
         shot.right(rules[-1]); shot.main(left, rules[-1]); shot.foot(left, rules[-1])
-    elif name == "review" and cols < 96:
+    elif name == "review" and cols < 112:   # beside the thread only where 72 columns are left for it, else the whole width
         shot.want(shot.first(0) == MARGIN and shot.first(RULE) == MARGIN, "the review not at the margin", 0)
         shot.want(not shot.words(0, cols - MARGIN).strip(), "the review runs into the right margin", 0)
     elif name == "review":
@@ -312,7 +312,7 @@ def check(shot: Shot) -> None:
 
 def run(out: Path, size: tuple[int, int], scene: str) -> str:
     """One scene in its own made-up home and tmux; what went wrong taking it."""
-    env = {**os.environ, "MALLEE_SCREENS_TEXT": "1", "MALLEE_SCREENS_LOGOS": "1", "MALLEE_SCREENS_SIZE": "%dx%d" % size,
+    env = {**os.environ, "MALLEE_SCREENS_TEXT": "1", "MALLEE_SCREENS_LOGOS": "1", "MALLEE_SCREENS_CHAT": "1", "MALLEE_SCREENS_SIZE": "%dx%d" % size,
            "MALLEE_SCREENS_OUT": str(out / ("%dx%d" % size))}
     p = subprocess.run([sys.executable, str(ROOT / "design/screens.py"), BIN, scene], env=env, text=True, capture_output=True, timeout=240)
     return "" if p.returncode == 0 else f"{scene} {size}: could not be taken\n{p.stdout}{p.stderr}"

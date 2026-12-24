@@ -17,7 +17,7 @@ import uuid
 
 import web_beside   # (its claude, and mallee as a person has it)
 import words_terminal
-from tui_terminal import Terminal, end_servers, ends_cleanly
+from tui_terminal import Terminal, end_servers, ends_cleanly, in_both_layouts
 from words_terminal import Garden, answers, until
 
 GAPS: dict[str, tuple[float, ...]] = {"late": (.8, 1.2, 2, 3), "enter": (.3, .8, 1.2, 2, 3), "digit": (.1, .3, .5, 1.5, 3), "held": (3,)}
@@ -223,6 +223,7 @@ def scene(name: str, what, *how) -> bool:
 
 
 if __name__ == "__main__":
+    in_both_layouts()
     ends_cleanly()
     side = next((int(a.split("=")[1]) for a in sys.argv[2:] if a.startswith("--side=")), 1)
     parts = [a for a in sys.argv[2:] if not a.startswith("--")]
