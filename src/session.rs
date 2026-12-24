@@ -758,12 +758,49 @@ fn jobs_told(line: &str) -> Option<usize> {
     n.parse().ok()
 }
 
+/// What a thread with no screen says and does, from its protocol's stream, sent as it changes while it is the one shown.
+/// The new lines alone are read at each look, so its words are on the screen within a moment of their coming.
+fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<(), ()> {
+    let dir = crate::wired::dir(&t.pane).to_string_lossy().into_owned();
+    let (mut heard, mut last, mut sent) = (crate::wired::Heard::default(), String::new(), Instant::now());
+    while target.lock().unwrap().epoch == t.epoch {
+        heard.hear(&t.pane);
+        let state = WindowState {
+            working: mux::tagged(&t.pane, "state") == "busy",
+            limit: None,
+            interrupted: false,
+            background: 0,
+            asks: sub::wire_pending(&dir).map(|q| types::Asks { prompt: Some(q.id), ..q.asks }),
+            live: live::Live { writing: heard.writing.clone(), doing: heard.doing.clone(), detail: String::new() },
+            mode: String::new(),
+            sign_in: false,
+            works_on: false,
+            draws_work: false,
+            moved_on: mux::tagged(&t.pane, "moved_on"),
+        };
+        let now = format!("{state:?}");
+        // (once a second too: a question answered elsewhere and asked again alike is told apart by when)
+        if now != last || sent.elapsed() > Duration::from_secs(1) {
+            tx.send(Msg::State(t.epoch, state)).map_err(drop)?;
+            if heard.full.is_some() { tx.send(Msg::Full(t.epoch, heard.full)).map_err(drop)?; }
+            (last, sent) = (now, Instant::now());
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    Ok(())
+}
+
 /// The agent's screen as it changes, streamed by the multiplexer: what it does, writes and asks, sent at
 /// each change (and again each second, for what waits on time), so an answer comes in as it is written.
 fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
     let (mut epoch, mut stream, mut screen, mut stood, mut asked, mut moved_on) = (None, None, None, true, false, String::new());
     loop {
         let t = target.lock().unwrap().clone();
+        if crate::wired::is(&t.pane) {
+            (epoch, stream) = (None, None);
+            if wired_screen(&target, &t, &tx).is_err() { return; }
+            continue;
+        }
         if epoch != Some(t.epoch) {
             epoch = Some(t.epoch);
             stream = (!t.pane.is_empty()).then(|| {

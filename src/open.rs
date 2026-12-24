@@ -135,6 +135,21 @@ impl Opened {
         asks["asked_by"] = json!({"name": self.t.row.name, "agent": s.agent});
         asks["machine"] = json!(self.t.row.machine);
         asks["cwd"] = json!(tilde(folder));
+        // over a protocol of its own, the request says all of it, and which of its choices are once and no
+        if let Some(p) = s.target().opened.filter(|p| !p.stream.is_empty() && mallee_driver::wire::at(Path::new(&p.stream)).name() != "claude") {
+            let now = sub::wire_pending(&p.stream).filter(|q| Some(&q.id) == a.prompt.as_ref());
+            let question = now.as_ref().is_some_and(|q| !q.permission);
+            asks["kind"] = json!(if question { "question" } else { "permission" });
+            asks["no_plan"] = json!(now.as_ref().is_some_and(|q| !q.plan));
+            // cut short, it is not allowed from here: only refused
+            let whole = now.is_some() && !a.text.ends_with('…');
+            asks["whole"] = json!(whole && asks["request"].is_string());
+            if let Some(q) = now.filter(|_| !question) {
+                if let Some(n) = q.once.filter(|_| whole) { asks["once"] = json!(n + 1); }
+                if let Some(n) = q.deny { asks["deny"] = json!(n + 1); }
+            }
+            return;
+        }
         // a stream's request itself, while it is still the one shown
         let stream = s.target().opened.filter(|p| !p.stream.is_empty())
             .map(|p| crate::headless::pending(Path::new(&p.stream)).filter(|p| Some(&p.id) == a.prompt.as_ref()));
