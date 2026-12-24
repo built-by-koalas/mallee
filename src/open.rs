@@ -2335,6 +2335,8 @@ mod tests {
         assert_eq!(ask(&mut home, &mut s, 13, "file", json!({"thread": "claude:a", "path": "src/till.rs"}))[0]["code"], "unsupported");
         home.web = false;
         assert_eq!(search(&mut home, &mut s, json!({"words": "till", "thread": "claude:a"}))["code"], "unsupported");
-        assert!(ask(&mut home, &mut s, 14, "file", json!({"thread": "claude:a", "path": "src/till.rs"}))[0]["error"].is_string());
+        let r = ask(&mut home, &mut s, 14, "file", json!({"thread": "claude:a", "path": "src/till.rs"}));
+        assert_eq!(r[0]["error"], "no koala method file");
+        assert!(!r[0].to_string().contains("till"), "{r:?}");
     }
 }
