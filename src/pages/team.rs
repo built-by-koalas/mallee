@@ -460,9 +460,10 @@ impl Team {
             let off = up.min(typed.len() - shown);
             up -= off;
             let end = typed.len() - off;
-            let note = match off {
-                0 => format!("+{} lines above · pgup", end - shown),
-                _ => format!("+{} lines above · +{off} below · pgup pgdn", end - shown),
+            let note = match (end - shown, off) {
+                (above, 0) => format!("+{above} lines above · pgup"),
+                (0, below) => format!("+{below} lines below · pgdn"),
+                (above, below) => format!("+{above} lines above · +{below} below · pgup pgdn"),
             };
             typed = typed.drain(end - shown..end).collect();
             under.push(Line::styled(note, WARN));
@@ -603,7 +604,7 @@ mod tests {
         let long: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
         let mut open = Open { words: long.join("\n"), ..open };
         let lines = drawn(&open);
-        assert!(lines.iter().any(|l| l.starts_with("+7 lines above")) && lines.iter().any(|l| l.contains("line 12")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.starts_with("+6 lines above")) && lines.iter().any(|l| l.contains("line 12")), "{lines:#?}");
         open.up = 100;
         assert!(drawn(&open).iter().any(|l| l == "> line 1"), "{:#?}", drawn(&open));
         assert!(same(&readers, &[person("bo", "b"), person("ada", "a")]));
