@@ -708,8 +708,7 @@ pub(crate) fn writer() -> String {
     if let Some(a) = std::env::var("MALLEE_AGENT").ok().filter(|a| !a.is_empty()) { return a; }
     let set = |k: &str| std::env::var_os(k).is_some();
     if set("CLAUDECODE") { return "claude".into(); }
-    // (CODEX_HOME is a setting a person exports, not the mark of codex's shell)
-    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CODEX_") && k != "CODEX_HOME") { return "codex".into(); }
+    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CODEX_")) { return "codex".into(); }
     if set("OPENCODE") { return "opencode".into(); }
     "you".into()
 }
