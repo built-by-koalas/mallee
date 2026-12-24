@@ -72,6 +72,20 @@ def check(home: Path) -> None:
             if name == "summary":
                 assert "First goal" in message and "Last request" in message and "private middle turn" not in message, message
             received.unlink()
+        task = "Investigate #42"
+        run(*start, "--name", "owner", task)
+        tmux = ("tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"])
+        panes = run(*tmux, "list-panes", "-a", "-F", "#{pane_id} #{@mallee_name}")
+        owner = next(row.split()[0] for row in panes.splitlines() if row.endswith(" owner"))
+        run(*tmux, "set-option", "-p", "-t", owner, "@mallee_state", "working")
+        policy = root / ".git/mallee/config.toml"
+        policy.write_text("[efficiency]\ncoordination = false\n")
+        run(*start[:-1], "--coordinate", task, refused=True)
+        policy.write_text("[efficiency]\nsharing = false\n")
+        result = run(*start[:-1], "--coordinate", task)
+        assert "already owns" in result, result
+        assert panes == run(*tmux, "list-panes", "-a", "-F", "#{pane_id} #{@mallee_name}")
+        policy.unlink()
     finally:
         subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "kill-server"], env=env)
     policy = root / ".git/mallee/config.toml"

@@ -116,3 +116,18 @@ always start fresh. To direct a follow-up, use `mallee sub ask NAME TASK`.
 Choose `--from THREAD` for a native fork or conversation transfer, or
 `--fresh-from THREAD` for a short handoff. These transfers require an explicit
 thread choice. Automatic selection never opens an arbitrary archived thread.
+
+### Overlap and ownership
+
+An ordinary start can suggest a working sibling on the same issue or exact
+short task. A filename alone never assigns work. `--no-overlap` dismisses
+the hint. Set `overlap = false` under `[efficiency]` to silence hints.
+
+For a shared investigation use `mallee sub start codex --coordinate "Check #42"`.
+If a matching helper is already working, Mallee returns its ID and wait
+command. This requires an identical single-line task shorter than 80 characters,
+revision, provider, model, effort, mode and protocol selection. Otherwise the
+ordinary start proceeds. This checks existing work, without reserving future
+starts. Use `--independent` for reviews or `--new` to force another helper.
+Set `coordination = false` to reject coordinated starts. Discovery recipient
+permissions and `sharing` still apply independently.
