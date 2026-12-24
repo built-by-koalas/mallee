@@ -291,7 +291,7 @@ def menus(root: Path):
     t.click("acme/arc-high")
     t.expect("work on")   # (46 columns cut the question mark)
     t.keys("/lay")
-    assert "F6 then I" in t.expect("/layout")
+    assert "F6 I" in t.expect("/layout")
     t.click("/layout")
     t.expect("F4 Search all settings")
     t.keys("F4", "canvas compact")
