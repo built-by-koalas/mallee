@@ -4283,7 +4283,7 @@ fn sidebar_prefix(app: &App) -> String {
 
 /// The least the thread keeps beside the sidebars: more with a terminal beside it.
 pub(super) fn thread_room(app: &App, width: u16) -> u16 {
-    if app.split_terminal() && width >= SPLIT_MIN { 86 } else if app.split_review() && app.cols >= REVIEW_SPLIT { BESIDE_REVIEW } else { 50 }
+    if app.split_terminal() && width >= SPLIT_MIN { 86 } else if app.split_review() { BESIDE_REVIEW } else { 50 }
 }
 
 /// Whether the left sidebar is open with enough room beside the thread.
