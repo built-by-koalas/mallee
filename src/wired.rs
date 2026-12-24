@@ -318,8 +318,9 @@ impl Heard {
             }
             Event::Usage { used, size, .. } => self.full = (size > 0).then_some((used, size)),
             Event::Ended { failed } => {
-                // (a turn of words alone ran nothing: the steps still there are the turn's before)
-                self.done.push((if self.ended { Vec::new() } else { self.steps.clone() }, self.writing.clone()));
+                // Without a user echo or a tool, the steps still here belong to the previous turn.
+                if self.ended { self.steps.clear(); }
+                self.done.push((self.steps.clone(), self.writing.clone()));
                 (self.writing, self.doing, self.failed, self.ended) = (String::new(), String::new(), failed, true);
                 self.turn += 1;
             }
@@ -726,6 +727,17 @@ mod tests {
         h.take(Event::Ended { failed: None });
         h.take(step("c"));
         assert_eq!(told(&h, &asked), ["One?", "read", "One.", "And two?", "Two.", "And three?", "read"]);
+    }
+
+    #[test]
+    fn fallback_history_keeps_a_refused_command_out_of_the_next_reply() {
+        let mut h = Heard::default();
+        h.take(Event::Step { id: "t".into(), title: "Ran".into(), detail: "pwd".into(), status: Status::Failed });
+        h.take(Event::Ended { failed: None });
+        h.take(Event::Words("Two.".into()));
+        h.take(Event::Ended { failed: None });
+        let told = h.turns("One?".into(), "Two.", None, &[(0, "t".into(), Some(false))], &[(1, "Two?".into())]);
+        assert_eq!(told.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["One?", "You refused pwd", "Two?", "Two."]);
     }
 
     #[test]
