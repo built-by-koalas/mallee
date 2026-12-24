@@ -162,27 +162,131 @@ pub(super) enum Typed {
     Held,
 }
 
-/// Of a turn the agent calls the person's, what the person wrote.
-pub(super) fn typed(turn: &str) -> Typed {
+/// Check every turn, even one with no shareable words, so it cannot claim a send on a later read.
+pub(super) fn typed(turn: &str, sent: impl Fn(Option<&str>) -> bool) -> Typed {
+    let skip = |result| {
+        sent(None);
+        result
+    };
     if turn.starts_with("[mallee] ") || crate::handoff::is_handoff(turn) {
-        return Typed::Words(LEFT_OUT.into());
+        return skip(Typed::Words(LEFT_OUT.into()));
     }
     // (helpers' news queued behind the person's words)
     if turn.lines().any(|line| line.starts_with("[mallee] ")) {
-        return Typed::Held;
+        return skip(Typed::Held);
     }
-    let words = match crate::plan::said(turn) {
-        Some(crate::plan::Said::Asked(words) | crate::plan::Said::Comment { words, .. }) => format!("{words}\n{LEFT_OUT}"),
-        Some(crate::plan::Said::Start) => LEFT_OUT.into(),
+    // the person's words, and whether something of mallee's stood with them
+    let (own, more) = match crate::plan::said(turn) {
+        Some(crate::plan::Said::Asked(words) | crate::plan::Said::Comment { words, .. }) => (words.to_string(), true),
+        Some(crate::plan::Said::Start) => return skip(Typed::Words(LEFT_OUT.into())),
         None => match crate::web::added::apart(turn) {
-            Some((said, _)) if said.is_empty() => LEFT_OUT.into(),
-            Some((said, _)) => format!("{said}\n{LEFT_OUT}"),
-            None => turn.into(),
+            Some((said, _)) if said.is_empty() => return skip(Typed::Words(LEFT_OUT.into())),
+            Some((said, _)) => (said, true),
+            None => (turn.into(), false),
         },
     };
     // Marks of what mallee or the agent puts around or before the words.
     const OURS: [&str; 5] = ["Memory koala keeps:", "<system-reminder>", "<command-name>", "/mallee/", "[Image #"];
-    if OURS.iter().any(|mark| words.contains(mark)) { Typed::Held } else { Typed::Words(words) }
+    if OURS.iter().any(|mark| own.contains(mark)) {
+        return skip(Typed::Held);
+    }
+    if !sent(Some(&own)) {
+        return Typed::Held;
+    }
+    Typed::Words(if more { format!("{own}\n{LEFT_OUT}") } else { own })
+}
+
+/// ponytail: one fixed time; a message the agent takes up later than this is held, never shared.
+const OPEN_SECS: i64 = 60;
+const SENT: &str = "CREATE TABLE IF NOT EXISTS thread_sent(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL, words TEXT NOT NULL, after INTEGER NOT NULL, made INTEGER NOT NULL,
+    turn INTEGER, UNIQUE(conversation, turn));
+CREATE TABLE IF NOT EXISTS thread_claim(
+    conversation TEXT NOT NULL, turn INTEGER NOT NULL, matched_at INTEGER, PRIMARY KEY(conversation, turn))";
+
+/// On a shrink, pass Some(last turn kept) before replacements, even for an empty batch. None closes only open sends.
+/// Discarded numbers remain in thread_claim so they can never take another send.
+pub(super) fn close_sends(db: &Connection, conversation: &str, keep: Option<i64>) -> Result<(), String> {
+    db.execute_batch(SENT).map_err(|e| e.to_string())?;
+    db.execute(
+        "DELETE FROM thread_sent WHERE conversation=?1 AND (turn IS NULL OR turn>?2)",
+        params![conversation, keep],
+    ).map(drop).map_err(|e| e.to_string())
+}
+
+/// Turn positions can repeat when a transcript shrinks.
+fn seen_past(db: &Connection, conversation: &str, last: i64) -> Result<bool, String> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM thread_claim WHERE conversation=?1 AND turn>?2)
+             OR EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn>?2)
+             OR EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn IS NULL AND after>?2)",
+        params![conversation, last],
+        |r| r.get(0),
+    ).map_err(|e| e.to_string())
+}
+
+/// The person sent `words` by mallee at `made` (unix seconds), after the last turn they saw.
+pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64, made: i64) -> Result<(), String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    db.execute_batch(SENT).map_err(e)?;
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(e)?;
+    if seen_past(&tx, conversation, after)? {
+        close_sends(&tx, conversation, Some(after))?;
+    }
+    tx.execute("INSERT INTO thread_sent(conversation, words, after, made) VALUES (?1,?2,?3,?4)", params![conversation, words, after, made])
+        .map_err(e)?;
+    tx.commit().map_err(e)
+}
+
+/// Check every person-role turn in order, with its own time. An error means held.
+pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, at: Option<i64>, words: Option<&str>) -> Result<bool, String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    db.execute_batch(SENT).map_err(e)?;
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(e)?;
+    let before = turn.saturating_sub(1);
+    let matched_at: Option<i64> = if seen_past(&tx, conversation, before)? {
+        // Only a previously matched message can be reread. No open send survives a repeated number.
+        let original = tx.query_row(
+            "SELECT matched_at FROM thread_claim JOIN thread_sent USING(conversation, turn)
+                 WHERE conversation=?1 AND turn=?2 AND matched_at=?3 AND words=?4",
+            params![conversation, turn, at, words],
+            |r| r.get(0),
+        ).optional().map_err(e)?;
+        close_sends(&tx, conversation, original.is_none().then_some(before))?;
+        original
+    } else if let (Some(at), Some(words)) = (at, words) {
+        // Expired sends must never take the place of a live send, even on a miss.
+        tx.execute(
+            "DELETE FROM thread_sent WHERE conversation=?1 AND turn IS NULL AND made+?2<?3",
+            params![conversation, OPEN_SECS, at],
+        ).map_err(e)?;
+        // Spend the oldest match even if the turn is too early. A miss spends the oldest send.
+        let used: Option<(i64, bool, bool)> = tx.query_row(
+            "UPDATE thread_sent SET turn=?2 WHERE id=(SELECT id FROM thread_sent
+                 WHERE conversation=?1 AND turn IS NULL ORDER BY (words=?3) DESC, id LIMIT 1)
+             RETURNING id, words=?3, ?4>=made-5",
+            params![conversation, turn, words, at],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional().map_err(e)?;
+        if let Some((id, true, timely)) = used {
+            tx.execute(
+                "DELETE FROM thread_sent WHERE conversation=?1 AND turn IS NULL AND id<?2",
+                params![conversation, id],
+            ).map_err(e)?;
+            timely.then_some(at)
+        } else {
+            None
+        }
+    } else {
+        close_sends(&tx, conversation, None)?;
+        None
+    };
+    tx.execute(
+        "INSERT INTO thread_claim(conversation, turn, matched_at) VALUES (?1,?2,?3) ON CONFLICT DO NOTHING",
+        params![conversation, turn, matched_at],
+    ).map_err(e)?;
+    tx.commit().map_err(e)?;
+    Ok(matched_at.is_some())
 }
 
 /// What goes out while the agent waits. `own`: a question known to be the agent's own, with its choices.
@@ -285,15 +389,168 @@ mod tests {
 
     #[test]
     fn what_mallee_added_never_goes() {
+        let sent = |_: Option<&str>| true;
         let words = |t: &str| Typed::Words(t.into());
-        assert_eq!(typed("fix the cart"), words("fix the cart"));
-        assert_eq!(typed("[mallee] helper a is done: secret"), words(LEFT_OUT));
-        assert_eq!(typed("look\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'"), words(&format!("look\n{LEFT_OUT}")));
+        assert_eq!(typed("fix the cart", sent), words("fix the cart"));
+        assert_eq!(typed("[mallee] helper a is done: secret", sent), words(LEFT_OUT));
+        assert_eq!(typed("look\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'", sent), words(&format!("look\n{LEFT_OUT}")));
         for held in ["fix it\n[mallee] helper a is done: secret", "Memory koala keeps: a fact\n\nfix it", "see /home/a/.local/share/mallee/web-files/x", "<system-reminder>x"] {
-            assert_eq!(typed(held), Typed::Held, "{held}");
+            assert_eq!(typed(held, sent), Typed::Held, "{held}");
         }
         assert_eq!(waits("claude", None), "claude waits");
         assert_eq!(waits("claude", Some(("Which?", &["a".into(), "b".into()]))), "Which?\n- a\n- b");
+    }
+
+    /// SHARE.md condition 2: words another agent typed into the pane are not the owner's.
+    #[test]
+    fn only_what_the_person_sent_by_mallee_goes_as_their_words() {
+        let sent = |words: Option<&str>| words == Some("fix the cart");
+        assert_eq!(typed("fix the cart", sent), Typed::Words("fix the cart".into()));
+        assert_eq!(typed("delete the shop", sent), Typed::Held);
+        let with_file = "delete the shop\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'";
+        assert_eq!(typed(with_file, sent), Typed::Held);
+    }
+
+    /// koala: a recorded send stands for one message, used up once, never for any same text.
+    #[test]
+    fn an_agent_that_repeats_the_persons_yes_does_not_go_out_as_the_person() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        let is = |conversation: &str, turn: i64, words: &str| claim(&db, conversation, turn, Some(1002), Some(words)).unwrap();
+        assert!(is("c1", 5, "yes"));
+        assert!(!is("c1", 9, "yes"), "repeated by an agent");
+        assert_eq!(typed("yes", |words| claim(&db, "c1", 9, Some(1002), words).unwrap()), Typed::Held);
+        assert!(is("c1", 5, "yes"), "the same message read again");
+        assert!(!is("c1", 3, "yes"), "from before the person pressed");
+        assert!(!is("c2", 5, "yes"), "another conversation");
+        sent(&db, "c1", "yes", 9, 1000).unwrap();
+        assert!(is("c1", 11, "yes") && !is("c1", 12, "yes"), "said again by the person: once more");
+    }
+
+    #[test]
+    fn unknown_time_or_words_cannot_leave_a_send_for_a_later_turn() {
+        for (at, words) in [(None, Some("yes")), (Some(1002), None)] {
+            let db = Connection::open_in_memory().unwrap();
+            sent(&db, "c1", "yes", 4, 1000).unwrap();
+            assert!(!claim(&db, "c1", 5, at, words).unwrap());
+            assert!(!claim(&db, "c1", 7, Some(1003), Some("yes")).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_reused_turn_held_before_comparing_words_stays_held() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        let read = |turn: &str| typed(turn, |words| claim(&db, "c1", 5, Some(1002), words).unwrap());
+        assert_eq!(read("yes\n[mallee] helper finished"), Typed::Held);
+        assert_eq!(read("yes"), Typed::Held);
+    }
+
+    #[test]
+    fn a_reused_turn_without_a_recorded_match_time_stays_held() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        db.execute("UPDATE thread_sent SET turn=5", []).unwrap();
+        assert!(!claim(&db, "c1", 5, Some(1002), Some("yes")).unwrap());
+    }
+
+    #[test]
+    fn a_send_is_spent_on_the_first_turn_even_when_held() {
+        enum Step {
+            Send(&'static str, i64),
+            Shrink(i64),
+            Turn(i64, i64, &'static str, bool),
+        }
+        use Step::*;
+        const SEND: Step = Send("yes", 1000);
+        const OLD: Step = Turn(5, 900, "old", false);
+        const OWN: Step = Turn(5, 1002, "yes", true);
+        const HELD: Step = Turn(5, 1002, "yes", false);
+        const MISS: Step = Turn(5, 1002, "yes\nand a file", false);
+        const LATE: Step = Turn(5, 4600, "yes", false);
+        const REPEAT: Step = Turn(7, 1003, "yes", false);
+        let cases: &[(&str, &[Step])] = &[
+            ("reuse after shrink", &[OLD, Shrink(4), SEND, HELD, REPEAT]),
+            ("reuse alone", &[OLD, SEND, HELD, REPEAT]),
+            ("all open sends", &[OLD, SEND, Send("no", 1000), HELD, REPEAT, Turn(8, 1004, "no", false)]),
+            ("shrink after send", &[SEND, Shrink(3), REPEAT]),
+            ("shrink before send", &[Shrink(3), SEND, OWN, REPEAT]),
+            ("shrink after match", &[SEND, OWN, Shrink(4), HELD, REPEAT]),
+            ("lower number", &[SEND, Turn(3, 1001, "other", false), REPEAT]),
+            ("same words early", &[SEND, Turn(5, 900, "yes", false), REPEAT]),
+            ("same words late", &[SEND, LATE, REPEAT]),
+            ("reread", &[SEND, OWN, OWN, REPEAT]),
+            ("replacement after match", &[SEND, OWN, LATE]),
+            ("replacement inside window", &[SEND, OWN, Turn(5, 1003, "yes", false)]),
+            ("changed words", &[SEND, OWN, Turn(5, 1002, "no", false)]),
+            ("replacement after miss", &[SEND, MISS, LATE]),
+            ("same time after miss", &[SEND, MISS, HELD]),
+            ("backdated replacement", &[SEND, LATE, HELD]),
+            ("reread closes pending", &[SEND, OWN, SEND, OWN, REPEAT]),
+            ("two sends", &[SEND, SEND, OWN, Turn(7, 1003, "yes", true), Turn(9, 1004, "yes", false)]),
+            ("last second", &[SEND, Turn(5, 1060, "yes", true), REPEAT]),
+            ("older send expired", &[Send("yes", 900), SEND, OWN, REPEAT]),
+            ("earlier window closed", &[Send("yes", 941), SEND, OWN, REPEAT]),
+            ("miss after expiry", &[Send("no", 900), SEND, MISS, REPEAT]),
+            ("fresh send after reuse", &[OLD, SEND, HELD, REPEAT, SEND, Turn(9, 1004, "yes", true)]),
+        ];
+        let mut wrong = Vec::new();
+        for &(name, steps) in cases {
+            let db = Connection::open_in_memory().unwrap();
+            sent(&db, "other", "yes", 4, 1000).unwrap();
+            let mut last = 4;
+            for step in steps {
+                match *step {
+                    Send(words, at) => sent(&db, "c1", words, last, at).unwrap(),
+                    Shrink(keep) => {
+                        close_sends(&db, "c1", Some(keep)).unwrap();
+                        last = keep;
+                    }
+                    Turn(n, at, words, expected) => {
+                        let owner = claim(&db, "c1", n, Some(at), Some(words)).unwrap();
+                        if owner != expected {
+                            wrong.push((name, n, owner));
+                        }
+                        last = n;
+                    }
+                }
+            }
+            assert!(claim(&db, "other", 5, Some(1002), Some("yes")).unwrap(), "{name}, another conversation");
+        }
+        assert!(wrong.is_empty(), "unexpected (case, turn, owner) decisions: {wrong:?}");
+    }
+
+    /// web-reader: a send no message claimed doesn't wait for an agent to say its words.
+    #[test]
+    fn a_send_that_a_later_message_passed_is_no_longer_open() {
+        let db = Connection::open_in_memory().unwrap();
+        let is = |turn: i64, words: &str| claim(&db, "c1", turn, Some(1002), Some(words)).unwrap();
+        // the conversation kept other words than were sent
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        assert!(!is(5, "yes\nand a file"));
+        assert!(!is(9, "yes"), "its own message went by");
+        assert!(!is(5, "yes\nand a file"), "read again, the same");
+        // a later send was claimed, so an earlier one never showed
+        sent(&db, "c1", "yes", 10, 1000).unwrap();
+        sent(&db, "c1", "no", 10, 1000).unwrap();
+        assert!(is(12, "no"));
+        assert!(!is(13, "yes"), "passed");
+        // two waiting sends, each with its message, in order
+        sent(&db, "c1", "one", 20, 1000).unwrap();
+        sent(&db, "c1", "two", 20, 1000).unwrap();
+        assert!(is(21, "one") && is(23, "two"));
+    }
+
+    /// koala: a send that matches nothing runs out; an agent's later 'yes' never takes it.
+    #[test]
+    fn a_send_that_became_no_message_runs_out() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        // the very next message, an hour on: the agent's own
+        assert!(!claim(&db, "c1", 5, Some(4600), Some("yes")).unwrap());
+        sent(&db, "c1", "yes", 8, 5000).unwrap();
+        assert!(!claim(&db, "c1", 9, Some(4000), Some("yes")).unwrap(), "said before it was sent");
+        assert!(!claim(&db, "c1", 10, Some(5030), Some("yes")).unwrap(), "the first yes used it up");
     }
 
     /// SHARE.md's one safety rule, as far as a test can hold it: this module names nothing that reaches an agent.

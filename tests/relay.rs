@@ -73,6 +73,41 @@ fn an_agent_neither_posts_nor_shares() {
     }
 }
 
+/// SHARE.md condition 6: who reads a thread is the person's to change. Looking is anyone's.
+#[test]
+fn an_agent_does_not_change_who_reads_a_thread() {
+    let data = tempfile::tempdir().unwrap();
+    let print = "ab".repeat(32);
+    let says = |args: &[&str]| {
+        let out = relay(data.path()).args(args).env("CLAUDECODE", "1").output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for args in [
+        &["membership", "init", "lab", "l"][..],
+        &["membership", "invite", "lab", "l", "bo", &print],
+        &["membership", "accept", "lab", "l", &print],
+        &["membership", "rotate", "lab", "l"],
+        &["membership", "confirm", "lab", "l"],
+        &["org", "create", "lab"],
+        &["org", "invite", "lab", "bo"],
+        &["org", "accept", "lab"],
+        &["org", "approve", "lab", "bo", &print],
+        &["org", "role", "lab", "bo", "admin"],
+        &["org", "remove", "lab", "bo"],
+        &["group", "create", "lab", "g"],
+        &["group", "add", "lab", "g", "bo"],
+        &["thread", "create", "lab", "l"],
+        &["roster", "init", &print],
+        &["roster", "approve", &print],
+        &["recover", "ada"],
+    ] {
+        assert!(says(args).contains("refused where an agent runs"), "{args:?}: {}", says(args));
+    }
+    for args in [&["membership", "list", "lab", "l"][..], &["org", "members", "lab"], &["thread", "list", "lab"], &["roster", "fingerprint"]] {
+        assert!(!says(args).contains("refused where an agent runs"), "{args:?}: {}", says(args));
+    }
+}
+
 const PASSWORD: &str = "disposable account test password";
 
 fn raw(data: &Path, input: &str) -> Vec<Value> {

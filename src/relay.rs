@@ -950,18 +950,22 @@ fn agent_here() -> Option<String> {
 
 const OWN_TERMINAL: &str = "Use a terminal of your own, outside any agent, or unset it if you set it yourself";
 
-/// SHARE.md: an agent neither posts as the person nor shares or unshares, and doesn't read a shared thread. A guard,
-/// not a wall: it runs as the same user and can leave its pane's environment. Other ways of changing who reads are
-/// not held here: the share's own check (`share::gate`) stops its posts at any such change.
+/// SHARE.md: an agent neither posts as the person nor changes who reads a thread, and doesn't read a shared one. A
+/// guard, not a wall: it runs as the same user and can leave its pane's environment. The share's own check
+/// (`share::gate`) stops its posts at any change of readers, whoever made it.
 fn not_for_an_agent(root: &std::path::Path, args: &[&str]) -> Result<(), String> {
     let shared = match args {
-        ["post" | "queue", ..] | ["thread", "share" | "unshare", ..] => None,
+        // (looking at who is there is anyone's)
+        ["membership" | "group" | "thread", "list", ..] | ["org", "list" | "members" | "devices" | "audit", ..] => return Ok(()),
+        ["roster", "list" | "check" | "fingerprint", ..] => return Ok(()),
+        // and every other word of these changes who reads, or may one day: the person's
+        ["post" | "queue" | "membership" | "org" | "group" | "thread" | "roster" | "recover", ..] => None,
         ["read" | "show" | "review" | "handoff" | "watch", log, ..] if org::valid_log(log) => Some(*log),
         _ => return Ok(()),
     };
     let Some(why) = agent_here() else { return Ok(()) };
     match shared {
-        None => Err(format!("relay: refused where an agent runs ({why}): posting and sharing are a person's. {OWN_TERMINAL}")),
+        None => Err(format!("relay: refused where an agent runs ({why}): posting and changing who reads are a person's. {OWN_TERMINAL}")),
         Some(log) if share::exists(&keychain::load_with_device(root)?.client(root, log)?, log)? => {
             Err(format!("relay: this thread is shared, and isn't read where an agent runs ({why}). {OWN_TERMINAL}"))
         }
