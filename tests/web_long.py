@@ -1226,6 +1226,7 @@ def answered_soon(browser: Browser, m: Mallee, agent: str, where: str) -> None:
                 return
             hooked = (m.home / "hooked").exists()
             if not hooked: label_comes(m, agent)   # (before mallee knows whose it is, the page only shows it, and says so)
+            expect(w.card.locator("input:checked, [aria-checked=true]")).to_have_count(0)   # (nothing is chosen at first)
             w.pick(choice_of(agent))
             w.wait(1)
             if hooked: label_comes(m, agent)
