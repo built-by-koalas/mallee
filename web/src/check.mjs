@@ -1121,7 +1121,12 @@ const rules = {
     await drop("shot.png");
     await chips.waitFor();
     await send(p).click();
-    await p.getByRole("list", { name: "Sent with it" }).or(p.getByRole("list", { name: "Goes with it" })).locator("canvas").waitFor();
+    // (the agent's turn takes the bubble's place, with the file beside its words: not sent twice)
+    await p.getByText("Sending…").waitFor({ state: "detached" });
+    await p.waitForTimeout(1500);
+    assert.equal(await p.getByRole("list", { name: "Sent with it" }).count(), 1);
+    assert.equal(await p.getByRole("list", { name: "Sent with it" }).locator("canvas").count(), 1);
+    assert.equal(await p.getByRole("button", { name: "Send it again" }).count(), 0);
     await p.close();
   },
   async "a slash lists commands, and picking one only fills the box"() {
