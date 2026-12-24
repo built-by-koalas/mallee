@@ -626,6 +626,17 @@ mod tests {
         }
     }
 
+    fn stood(app: &mut App) {
+        app.card_rows.get_mut().values_mut().for_each(|at| at.1 = None);
+    }
+
+    // For the tests of what follows a press that build the rows without a terminal.
+    fn press_shown(app: &mut App, key: &str) {
+        app.card_drawn(key, 0);
+        stood(app);
+        app.open_row(key);
+    }
+
     #[test]
     fn a_click_for_the_question_before_answers_nothing() {
         crate::plan_comments::alone("subs::tests::a_click_for_the_question_before_answers_nothing", || {
@@ -637,7 +648,7 @@ mod tests {
             // its state is news already, the row clicked is the one drawn before it
             app.session.tabs = vec![sub::Tab { question: Some(question("Delete the new log?")), ..tab.unwrap() }];
             app.sub_answer.insert(pane.id.clone(), (question("Delete the old log?").key(), 1));
-            app.open_row(&format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
+            press_shown(&mut app, &format!("send|{}|{}|1", pane.id, question("Delete the old log?").key()));
             assert_eq!(app.session.note, CHANGED);
             assert!(app.sending_choice.is_empty());
         });
@@ -663,21 +674,21 @@ mod tests {
             let (rows, keys) = draw(&app);
             assert!(rows.contains(CHANGED) && !keys.iter().any(|k| k.starts_with("send|")), "{rows} {keys:?}");
             // chosen in this one, it goes, and as chosen
-            app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
+            press_shown(&mut app, keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
             let (rows, keys) = draw(&app);
             assert!(!rows.contains(CHANGED) && keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")), "{rows} {keys:?}");
             // only what was chosen goes, never the sub's own mark
             let mark = format!("send|%docs|{}|1", question("its call written").key());
             app.sub_answer.clear();
-            app.open_row(&mark);
+            press_shown(&mut app, &mark);
             assert!(app.sending_choice.is_empty() && app.session.note == crate::CLICK_FIRST, "{}", app.session.note);
-            app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
+            press_shown(&mut app, keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|2")).unwrap());
             // its Send not drawn anew yet, still that of the yes
             app.session.note.clear();
-            app.open_row(&mark);
+            press_shown(&mut app, &mark);
             assert!(app.sending_choice.is_empty() && app.session.note == crate::CLICK_FIRST, "{}", app.session.note);
             // nor does a choice in another sub's card take this one's back
-            app.open_row("pick|%tests|5|1");
+            press_shown(&mut app, "pick|%tests|5|1");
             app.sub_card = Some(("%docs".into(), 0));
             let (rows, keys) = draw(&app);
             assert!(!rows.contains(CHANGED) && keys.iter().any(|k| k.starts_with("send|") && k.ends_with("|2")), "{rows} {keys:?}");
@@ -705,6 +716,15 @@ mod tests {
             };
             assert!(draw(&mut app, "two").contains("Tab or click to answer"));
             assert!(app.folds.iter().filter(|(_, k)| k.starts_with("pick|") && k.ends_with("|2")).count() > 1);
+            // Reading the thread, Enter and o on a fresh choice must wait too.
+            use ratatui::crossterm::event::KeyCode;
+            for key in [KeyCode::Enter, KeyCode::Char('o')] {
+                let at = app.folds.iter().find(|(_, k)| k.starts_with("pick|")).unwrap().0;
+                app.nav = Some(crate::nav::Nav::at_end(at + 1));
+                app.key(key.into());
+                assert!(app.sub_answer.is_empty() && app.session.note == crate::CARD_MOVED, "{key:?}");
+                app.nav = None;
+            }
             // a click right after the card moved was meant for what stood there before
             let row = |app: &App, of: &str| crate::Hit::Row(view::row_id(app.folds.iter().map(|(_, k)| k).find(|k| k.starts_with(of) && k.ends_with("|2")).unwrap()));
             app.card_rows.borrow_mut().values_mut().for_each(|at| *at = (at.0 + 3, None));
@@ -717,7 +737,7 @@ mod tests {
             app.key(ratatui::crossterm::event::KeyCode::Enter.into());
             assert!(app.input.text == "my draft" && app.session.pending.is_none() && app.sending_choice.is_empty(), "{}", app.session.note);
             app.input.clear();
-            app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            stood(&mut app);
             // drawn again where it stands: not moved, however many rows a choice has
             draw(&mut app, "two");
             let hit = row(&app, "pick|");
@@ -726,7 +746,7 @@ mod tests {
             // the thread's own question takes the card's place and goes: back where it stood, with its mark, the card has
             // only just come, and a click at once on Send sends nothing
             draw(&mut app, "two");
-            app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            stood(&mut app);
             app.session.state.asks = Some(crate::plan_comments::runs("ls"));
             app.session.dirty = true;
             draw(&mut app, "two");
@@ -770,6 +790,7 @@ mod tests {
             // the keys given back, the card says again how it gets them
             app.key(KeyCode::Esc.into());
             assert!(draw(&mut app, "one").contains("Tab or click"));
+            stood(&mut app);
             app.key(KeyCode::Tab.into());
             app.key(KeyCode::Char('2').into());
             assert_eq!(app.sub_answer.get("%docs"), Some(&(question("one").key(), 2)));
@@ -790,9 +811,15 @@ mod tests {
             app.key(KeyCode::Enter.into());
             assert!(app.sending_choice.is_empty() && app.sub_answer.get("%docs").is_none_or(|(of, _)| *of != question("two").key()));
             // chosen in this one and drawn: enter sends it, and the card keeps the keys, so a second enter is no draft's
+            stood(&mut app);
             app.key(KeyCode::Down.into());
             draw(&mut app, "two");
             app.input.set("half written");
+            // Send itself is new, even where the choice has stood a while. A remapped submit waits too.
+            app.keys = crate::keys::Keys::from("[questions]\nsubmit=['s', 'enter']").0;
+            app.key(KeyCode::Char('s').into());
+            assert!(app.sending_choice.is_empty() && app.session.note == crate::CARD_MOVED, "{}", app.session.note);
+            stood(&mut app);
             app.key(KeyCode::Enter.into());
             assert!(app.sending_choice.contains("%docs"), "{}", app.session.note);
             app.key(KeyCode::Enter.into());
@@ -838,6 +865,7 @@ mod tests {
             // vim's keys on the draft: Tab gives them to the card all the same
             app.sending_choice.clear();
             draw(&mut app, "three");
+            stood(&mut app);
             app.vim = true;
             app.key(KeyCode::Tab.into());
             assert!(app.sub_card.is_some() && !app.vim);
@@ -847,9 +875,11 @@ mod tests {
             app.sending_choice.clear();
             // and a choice clicked has them, as the card says
             draw(&mut app, "three");
+            stood(&mut app);
             app.vim = true;
             app.open_row(&format!("pick|%docs|{}|2", question("three").key()));
             draw(&mut app, "three");
+            stood(&mut app);
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "n" && app.sending_choice.contains("%docs"), "{}", app.session.note);
             // its thread can't be opened (a message waits here): Enter again is still not the draft's
@@ -884,6 +914,7 @@ mod tests {
             (app.sub_card, app.scroll) = (None, 0);
             app.sub_answer.clear();
             draw(&mut app, "four");
+            stood(&mut app);
             app.key(KeyCode::Tab.into());
             app.key(KeyCode::Char('2').into());
             app.key(KeyCode::Enter.into());
@@ -891,6 +922,7 @@ mod tests {
             app.sending_choice.clear();
             app.open_row(&format!("pick|%docs|{}|2", question("four").key()));
             draw(&mut app, "four");
+            stood(&mut app);
             app.key(KeyCode::Enter.into());
             assert!(app.input.text == "/comp" && app.sending_choice.contains("%docs"), "{}", app.session.note);
             // two clicks at a choice's end, where its send stood before the keys were given back: the first picks, the second sends nothing
@@ -898,12 +930,13 @@ mod tests {
             app.sub_answer.clear();
             app.session.note.clear();
             draw(&mut app, "five");
+            stood(&mut app);
             let key = |of: &str| crate::Hit::Row(view::row_id(&format!("{of}|%docs|{}|1", question("five").key())));
             app.open_row(&format!("pick|%docs|{}|1", question("five").key()));
             draw(&mut app, "five");
             app.key(KeyCode::Esc.into());
             draw(&mut app, "five");
-            app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            stood(&mut app);
             crate::plan_comments::click(&mut app, key("pick"));
             draw(&mut app, "five");
             crate::plan_comments::click(&mut app, key("send"));
@@ -1017,7 +1050,7 @@ while True:
         };
         // (one answer looks at tmux many times, and a machine at work takes its time for each: this only ends one that hangs)
         let send = |app: &mut App, key: &str| {
-            app.open_row(key);
+            press_shown(app, key);
             for _ in 0..1200 {
                 if app.sending_choice.is_empty() { return app.session.note.clone(); }
                 std::thread::sleep(Duration::from_millis(50));
@@ -1027,7 +1060,7 @@ while True:
         };
 
         let (rows, keys) = read(&mut app);
-        app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|4")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));
+        press_shown(&mut app, keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|4")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));
         let mut key = String::new();
         for _ in 0..4 {
             std::thread::sleep(Duration::from_millis(600));
@@ -1056,7 +1089,7 @@ while True:
         mux::untag(id, "tried");
         mux::tag(id, "answered", &[mux::tagged(id, "answered").as_str(); 8].join(" "));
         let (rows, keys) = read(&mut app);
-        app.open_row(keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|1")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));
+        press_shown(&mut app, keys.iter().find(|k| k.starts_with("pick|") && k.ends_with("|1")).unwrap_or_else(|| panic!("no choice to take in\n{rows}")));
         let (rows, keys) = read(&mut app);
         let key = keys.into_iter().find(|k| k.starts_with("send|") && k.ends_with("|1")).unwrap_or_else(|| panic!("the choice fell back in\n{rows}"));
         let said = send(&mut app, &key);
@@ -1157,6 +1190,8 @@ while True:
                     let (send, opens) = (&app.shown[*i], super::opens(&app.shown[*i]));
                     assert!(super::asked(send) && super::asked(&opens) && opens.width() == send.width(), "{send:?} {opens:?}");
                 }
+                // Time as Open must not count towards the wait for Send on this same row.
+                if rows.contains(OPEN) { assert!(!app.card_seen.borrow().iter().any(|k| k.starts_with("send|")), "{h} {rows}"); }
                 // its own line may go into it too: the button is the last
                 let key = app.folds.iter().map(|(_, k)| k).rfind(|k| k.starts_with("send|") || k.starts_with("tab|%docs")).map(|k| app.drawn_key(k)).unwrap_or_default();
                 (rows, key.split('|').next().unwrap_or_default().to_owned())
@@ -1279,6 +1314,16 @@ while True:
                 assert!(app.overlay == crate::Overlay::None && app.input.text == "keep my draft", "{x} {y}");
                 assert!(app.sending_choice.is_empty() && app.sub_answer.get("%docs") == Some(&(question.key(), 1)), "{x} {y}");
             }
+            // Coming back from the panel, Send must stand again even if the row did not move.
+            app.to_card("%docs", question.key());
+            draw(&mut app);
+            stood(&mut app);
+            opens(&mut app);
+            app.key(KeyCode::Esc.into());
+            draw(&mut app);
+            assert!(app.sub_card.is_some() && !app.sub_sends.borrow().is_empty());
+            app.key(KeyCode::Enter.into());
+            assert!(app.sending_choice.is_empty() && app.session.note == crate::CARD_MOVED, "{}", app.session.note);
         });
     }
 
@@ -1353,6 +1398,13 @@ while True:
                 sent[usize::from(goes)] = true;
             }
             assert_eq!(sent, [true; 2]);
+            // The option was on screen in the last frame, but the keys cannot choose it off screen.
+            stood(&mut app);
+            assert!(!draw(&mut app, 6).contains("docs no"));
+            app.key(ratatui::crossterm::event::KeyCode::Char('1').into());
+            assert!(!app.sub_answer.contains_key("%docs") && app.session.note == crate::CARD_MOVED, "{:?}", app.sub_answer);
+            app.session.note.clear();
+            draw(&mut app, 39);
             // Canvas: the keys back with the message box, the draft that enter sends is in view again
             app.layout.mode = crate::tui::Mode::Canvas;
             app.session.dirty = true;
