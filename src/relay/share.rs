@@ -66,7 +66,8 @@ pub(super) fn gate<'a>(
     let Some((_, agreed, stopped)) = row(db, log)? else { return Ok(()) };
     if stopped {
         // The last word, and only the bare word, may follow the stop.
-        let last = serde_json::from_slice::<Post>(plaintext).is_ok_and(|p| p.kind == Kind::Ended && p.text.is_empty());
+        // (byte for byte: a field nobody reads would carry words out all the same)
+        let last = serde_json::from_slice::<Post>(plaintext).is_ok_and(|p| plaintext == encode(Kind::Ended, "", p.at));
         return if last { Ok(()) } else { Err(STOPPED.into()) };
     }
     if readers(members) != agreed { Err(CHANGED.into()) } else { Ok(()) }
@@ -151,6 +152,10 @@ pub(super) fn typed(turn: &str) -> Typed {
     if turn.starts_with("[mallee] ") || crate::handoff::is_handoff(turn) {
         return Typed::Words(LEFT_OUT.into());
     }
+    // (helpers' news queued behind the person's words)
+    if turn.lines().any(|line| line.starts_with("[mallee] ")) {
+        return Typed::Held;
+    }
     let words = match crate::plan::said(turn) {
         Some(crate::plan::Said::Asked(words) | crate::plan::Said::Comment { words, .. }) => format!("{words}\n{LEFT_OUT}"),
         Some(crate::plan::Said::Start) => LEFT_OUT.into(),
@@ -226,6 +231,8 @@ mod tests {
         assert_eq!(queued, 0);
         assert_eq!(gate(&db, "shop/cart", [&ada], &encode(Kind::Said, "x", None)), Err(STOPPED.into()));
         assert_eq!(gate(&db, "shop/cart", [&ada], &encode(Kind::Ended, "and x", None)), Err(STOPPED.into()));
+        let more = br#"{"v":1,"kind":"ended","text":"","x":"and this"}"#;
+        assert_eq!(gate(&db, "shop/cart", [&ada], more), Err(STOPPED.into()));
         assert_eq!(gate(&db, "shop/cart", [&ada], &encode(Kind::Ended, "", None)), Ok(()));
         assert_eq!(conversation(&db, "shop/cart"), Ok(None));
         assert_eq!(confirm(&db, "shop/cart", &readers([&ada])), Err(STOPPED.into()));
@@ -259,7 +266,7 @@ mod tests {
         assert_eq!(typed("fix the cart"), words("fix the cart"));
         assert_eq!(typed("[mallee] helper a is done: secret"), words(LEFT_OUT));
         assert_eq!(typed("look\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'"), words(&format!("look\n{LEFT_OUT}")));
-        for held in ["Memory koala keeps: a fact\n\nfix it", "see /home/a/.local/share/mallee/web-files/x", "<system-reminder>x"] {
+        for held in ["fix it\n[mallee] helper a is done: secret", "Memory koala keeps: a fact\n\nfix it", "see /home/a/.local/share/mallee/web-files/x", "<system-reminder>x"] {
             assert_eq!(typed(held), Typed::Held, "{held}");
         }
         assert_eq!(waits("claude", None), "claude waits");
