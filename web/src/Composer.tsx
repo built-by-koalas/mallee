@@ -5,7 +5,7 @@ import { ANSWER_FIRST, filesGo, mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
 import { Icon, Logo } from "./Marks.tsx";
-import { modeOf } from "./modes.ts";
+import { askHint, modeOf } from "./modes.ts";
 import { ModeButton, ModeMenu, useModes } from "./Modes.tsx";
 import { At, Slash } from "./Slash.tsx";
 import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
@@ -237,9 +237,9 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
             ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>
             : state && <Runs agent={state.agent} model={state.model} />}
           {moding && other === undefined && <ModeButton {...moding} />}
-          {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
+          {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free ?? askHint(state.agent, state.may)}>{mode.name}<span class="hidden">{mode.free ?? askHint(state.agent, state.may)}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
-          {works && typed && other === undefined && <Tip words={box.waits ? "Waiting for a file" : "Send when done"} keys={box.waits ? undefined : mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined || box.waits !== undefined} onClick={wait}>Send when done</button></Tip>}
+          {works && typed && other === undefined && <Tip words={box.waits || box.adding ? "Waiting for a file" : "Send when done"} keys={box.waits || box.adding ? undefined : mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined || box.waits !== undefined || !!box.adding} onClick={wait}>Send when done</button></Tip>}
           {works && typed && other === undefined && <Tip words="Send now" keys="↵" also={NEW_LINE}><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
             <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={fresh} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>

@@ -911,6 +911,13 @@ const rules = {
     await box(p).press("Enter");
     await p.getByText(/may or may not have arrived/).waitFor();
   },
+  async "a new thread's models come when the list does, with no reload"() {
+    const p = await open("/new/shop?sample=late");
+    await p.getByLabel("Agent", { exact: true }).selectOption("claude");
+    await p.getByRole("button", { name: /^Model:/ }).click({ timeout: 5000 });
+    await p.getByRole("dialog", { name: "Models" }).getByRole("button", { name: /^opus/i }).waitFor({ timeout: 1000 });
+    await p.close();
+  },
   async "a new thread isn't offered a model that a rule of the person's forbids"() {
     const p = await open("/new/shop?sample=listed");
     await p.getByLabel("Agent", { exact: true }).selectOption("claude");
