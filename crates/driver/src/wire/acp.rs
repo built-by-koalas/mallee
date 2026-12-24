@@ -54,6 +54,17 @@ struct Seen {
 }
 
 impl Seen {
+    fn update_config(&mut self, options: &Value) {
+        fn mode(options: &Value) -> Option<&str> {
+            options.as_array()?.iter().find(|o| o["category"] == "mode")?["currentValue"].as_str()
+        }
+        // A model or effort change can repeat all the options, including the opening mode.
+        if let Some(now) = mode(options) && self.mode.as_deref().or_else(|| self.config.as_ref().and_then(mode)) != Some(now) {
+            self.mode = Some(now.into());
+        }
+        self.config = Some(options.clone());
+    }
+
     fn for_this_session(&self, line: &Value) -> bool {
         match line["params"].get("sessionId") {
             Some(id) => self.session.as_deref().is_some_and(|s| id == s),
@@ -100,8 +111,8 @@ fn seen(dir: &Path) -> Seen {
                 let u = &l["params"]["update"];
                 match u["sessionUpdate"].as_str() {
                     Some("agent_message_chunk") if s.saying.len() < WORDS => s.saying += u["content"]["text"].as_str().unwrap_or(""),
-                    Some("config_option_update") => s.config = Some(u["configOptions"].clone()),
-                    Some("current_mode_update") => s.mode = u["currentModeId"].as_str().map(String::from),
+                    Some("config_option_update") => s.update_config(&u["configOptions"]),
+                    Some("current_mode_update") => if let Some(mode) = u["currentModeId"].as_str() { s.mode = Some(mode.into()); },
                     Some("tool_call" | "tool_call_update") => {
                         let kept = s.tools.entry(u["toolCallId"].as_str().unwrap_or("").into()).or_insert_with(|| json!({}));
                         merge(kept, u);
@@ -112,7 +123,9 @@ fn seen(dir: &Path) -> Seen {
             (None, Some(id)) => {
                 let Some(i) = s.open.iter().position(|(ours, ..)| Some(*ours) == id.as_u64()) else { continue };
                 let (_, method, mode) = s.open.remove(i);
-                if let Some(o) = l["result"].get("configOptions") { s.config = Some(o.clone()); }
+                if let Some(o) = l["result"].get("configOptions") {
+                    if method == "session/set_config_option" { s.update_config(o); } else { s.config = Some(o.clone()); }
+                }
                 if method == MODES && l.get("error").is_none() { s.mode = mode; }
                 if method == "session/prompt" {
                     s.said = std::mem::take(&mut s.saying);
@@ -606,7 +619,7 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "agent", &s.agent)?;
     keep(dir, "cwd", &cwd.to_string_lossy())?;
     keep(dir, "mode", &s.mode)?;
-    keep(dir, "mode.id", &acp.mode_now(dir))?;
+    keep(dir, "mode.id", &seen(dir).mode_now(dir))?;
     // grok takes these on its line
     if s.agent != "grok" {
         for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort)] {
@@ -644,9 +657,20 @@ fn hold_to(acp: &Acp, s: &Start) -> Result<(), String> {
     }
 }
 
-impl Acp {
+impl Seen {
+    fn settings(self, dir: &Path) -> Vec<Setting> {
+        let mut now = kept(dir, "session.json");
+        if let Some(config) = self.config { now["configOptions"] = config; }
+        let mut settings = settings_of(&now);
+        if let Some(mode) = self.mode && let Some(s) = settings.iter_mut().find(|s| s.kind == Kind::Mode) {
+            s.current = clean(&mode, 500);
+        }
+        settings
+    }
+
     /// The id of the mode the session says it is in, "" where it says none.
-    fn mode_now(&self, dir: &Path) -> String {
+    fn mode_now(self, dir: &Path) -> String {
+        if let Some(mode) = self.mode { return mode; }
         self.settings(dir).into_iter().find(|s| s.kind == Kind::Mode).map(|s| s.current).unwrap_or_default()
     }
 }
@@ -761,11 +785,7 @@ impl Wire for Acp {
     }
 
     fn settings(&self, dir: &Path) -> Vec<Setting> {
-        // what it began with, then what it has said since
-        let (mut now, s) = (kept(dir, "session.json"), seen(dir));
-        if let Some(config) = s.config { now["configOptions"] = config; }
-        if let Some(mode) = s.mode { now["modes"]["currentModeId"] = json!(mode); }
-        settings_of(&now)
+        seen(dir).settings(dir)
     }
 
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
@@ -830,10 +850,12 @@ impl Wire for Acp {
 
     fn mode(&self, dir: &Path) -> Result<String, String> {
         let started = super::started_in(dir)?;
-        let now = self.mode_now(dir);
-        // An explicit choice can return to the opening id without restoring the launch flags.
+        let s = seen(dir);
+        let reported = s.mode.is_some();
+        let now = s.mode_now(dir);
+        // A peer update can return to the opening id without restoring the launch flags.
         let opening = std::fs::read_to_string(dir.join("mode.id")).is_ok_and(|then| then == now);
-        if opening && (!dir.join("mode.set").try_exists().map_err(|e| e.to_string())? || now == "build" && started == "ask") {
+        if opening && (!reported && !dir.join("mode.set").try_exists().map_err(|e| e.to_string())? || now == "build" && started == "ask") {
             return Ok(started);
         }
         match now.as_str() {

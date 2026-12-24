@@ -151,6 +151,36 @@ fn an_option_cut_short_leaves_only_refusal() {
 }
 
 #[test]
+fn peer_reported_modes_do_not_restore_the_auto_flag() {
+    for config in [false, true] {
+        let (dir, _held) = active_stream(if config { "config" } else { "modes" });
+        keep(&dir, "agent", "grok").unwrap();
+        keep(&dir, "mode", "auto").unwrap();
+        keep(&dir, "mode.id", "ask").unwrap();
+        keep(&dir, "session.json", r#"{"modes":{"currentModeId":"ask","availableModes":[]}}"#).unwrap();
+        let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+        let mut report = |session: &str, mode: &str| {
+            let update = if config {
+                json!({"sessionUpdate":"config_option_update","configOptions":[
+                    {"id":"mode","category":"mode","currentValue":mode,"options":[]}]})
+            } else {
+                json!({"sessionUpdate":"current_mode_update","currentModeId":mode})
+            };
+            write(&mut out, &json!({"method":"session/update","params":{"sessionId":session,"update":update}})).unwrap();
+        };
+        report("B", "plan");
+        assert_eq!(Acp.mode(&dir).unwrap(), "auto");
+        report("A", "plan");
+        assert_eq!(seen(&dir).mode_now(&dir), "plan");
+        report("A", "ask");
+        SEEN.lock().unwrap().remove(&dir);
+        assert_eq!(seen(&dir).mode_now(&dir), "ask");
+        assert_eq!(Acp.terminal(&dir, "grok", "A").unwrap(), ["grok", "--resume", "A", "--permission-mode", "plan"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn returning_to_ask_does_not_restore_the_auto_flag() {
     let root = std::env::temp_dir().join(format!("mallee-driver-acp-mode-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -161,7 +191,7 @@ fn returning_to_ask_does_not_restore_the_auto_flag() {
     let dir = root.join("stream");
     Acp.start(&Start { dir: dir.clone(), cwd: root.clone(), agent: "grok".into(), mode: "auto".into(),
         env: vec![("PATH".into(), path), ("MALLEE_ACP_TRY".into(), "grok".into())], ..Default::default() }).unwrap();
-    assert_eq!(Acp.mode_now(&dir), "ask");
+    assert_eq!(seen(&dir).mode_now(&dir), "ask");
     Acp.set(&dir, MODES, "plan").unwrap();
     Acp.set(&dir, MODES, "ask").unwrap();
     let argv = Acp.terminal(&dir, "grok", "s").unwrap();

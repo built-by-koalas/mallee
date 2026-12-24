@@ -108,6 +108,9 @@ fn a_turn_on_each_with_words_plan_usage_and_picture() {
 #[test]
 fn model_effort_and_mode_are_set_where_offered() {
     let stage = Stage::new("set");
+    let (dir, started) = stage.start("opencode", "", |s| s.model = "shop-zero".into());
+    started.unwrap();
+    assert_eq!(wire::of("opencode").unwrap().mode(&dir), Ok(String::new()), "a model change repeats the current mode");
     for play in ["opencode", "agy"] {
         let (dir, started) = stage.start(play, "", |s| (s.model, s.effort, s.mode) = ("shop-zero".into(), "high".into(), "plan".into()));
         started.unwrap();
