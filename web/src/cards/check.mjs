@@ -70,6 +70,49 @@ async function home() {
 }
 
 const rules = {
+  async "a press meant for one card does nothing in the card that just took its place: no choice in its first moment, no send in the next"() {
+    // Time stands. A new card takes no press at all for 0.3 s (Question.tsx), and no send until its button stood 0.7 s (seen.ts).
+    const stands = async (p) => p.clock.pauseAt(await p.evaluate(() => Date.now()) + 1000);
+    // (handed to the element itself: nothing but the card's own guards stands between)
+    const early = async (p, card) => {
+      const send = card.locator(".q-send button");
+      const sent = (await pressed(p)).length;
+      const chosen = () => card.locator(".q-option input").evaluateAll((all) => all.map((i) => Number(i.checked)).join(""));
+      const before = await chosen();
+      await card.locator(".q-option input").nth(before.startsWith("1") ? 1 : 0).dispatchEvent("click");
+      assert.equal(await chosen(), before, "a choice in its first moment");
+      await p.clock.runFor(400);
+      await card.locator(".q-option input").nth(1).dispatchEvent("click");
+      await p.clock.runFor(20);
+      await send.dispatchEvent("click");
+      await p.clock.runFor(100);
+      assert.equal(await card.locator(".q-sending, .q-sent").count(), 0, "a send before the button stood");
+      assert.equal((await pressed(p)).length, sent);
+      // and after it, it sends: in view first, as a press that has to scroll finds the button just moved
+      await send.scrollIntoViewIfNeeded();
+      await p.clock.runFor(STILL);
+      await p.clock.runFor(STILL);
+      await send.dispatchEvent("click");
+      await p.clock.runFor(3000);
+      assert.equal((await pressed(p)).length, sent + 1, "and after it, it sends");
+    };
+    // the thread's card in place of the start page's
+    let { page: p, item, turn } = await home();
+    await stands(p);
+    await turn();
+    await p.clock.runFor(50);
+    await p.locator(".main .q-option input").first().waitFor();
+    await early(p, p.locator(".main .q"));
+    await p.close();
+    // the next card in the same place on the start page, once the first was answered
+    ({ page: p, item } = await home());
+    await item.locator(".q-option input").nth(1).check();
+    await item.locator(".q-send button").click();
+    await stands(p);
+    for (let i = 0; i < 200 && await item.locator(".q-option input:enabled").count() === 0; i++) await p.clock.runFor(50);
+    await early(p, item);
+    await p.close();
+  },
   async "half an answer in the start page's card is there in the thread, and nothing was sent"() {
     for (const write of [false, true]) {
       const { page: p, item, turn } = await home();
