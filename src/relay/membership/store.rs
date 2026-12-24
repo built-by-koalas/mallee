@@ -388,7 +388,7 @@ pub(in crate::relay) fn handle(
             )
             .map_err(sql)?;
             tx.commit().map_err(sql)?;
-            Ok(Reply::Changed)
+            Ok(Reply::Changed { still: Vec::new() })
         }
         Command::LookupInvite { org, thread } => {
             if !auth::name_ok(&org) || !auth::name_ok(&thread) {
@@ -534,7 +534,7 @@ pub(in crate::relay) fn handle(
             )
             .map_err(sql)?;
             tx.commit().map_err(sql)?;
-            Ok(Reply::Changed)
+            Ok(Reply::Changed { still: Vec::new() })
         }
         Command::State { org, thread } => {
             if !auth::name_ok(&org) || !auth::name_ok(&thread) {
@@ -778,7 +778,7 @@ pub(in crate::relay) fn handle(
             tx.execute("UPDATE threads SET frozen=0 WHERE org=?1 AND name=?2", [&org, &thread]).map_err(sql)?;
             org::audit(&tx, &org, &me.account, &me.signing, &audit_action).map_err(sql)?;
             tx.commit().map_err(sql)?;
-            Ok(Reply::Changed)
+            Ok(Reply::Changed { still: Vec::new() })
         }
     }
 }

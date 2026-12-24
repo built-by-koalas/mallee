@@ -417,7 +417,7 @@ fn what_waits_in_a_thread_comes_with_it_and_goes_once() {
     lab.keys(&["hooked and long", "Enter"]);
     until("the turn", || lab.thread().contains("hooked and long").then_some(()));
     lab.keys(&["then the peas", "M-Enter"]);
-    lab.sees("alt ↑");
+    lab.sees("⌥↑");
     lab.close();
     lab.open(TAKE_UP);
     lab.ends(&host);

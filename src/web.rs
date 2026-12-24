@@ -414,7 +414,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 #[serde(rename_all = "snake_case")]
 enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
-    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer }
+    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
@@ -432,7 +432,7 @@ impl Call {
     /// (no `_` here: a new call must say it. In doubt it acts)
     fn does(self) -> Does {
         match self {
-            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Usage
+            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::Usage
             | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook => Does::Reads,
             Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
@@ -455,6 +455,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         // (`glance`: shown in the inbox, where a thread isn't read)
         "open" if p["glance"] == true => json!({"thread": p["thread"], "glance": true}),
         "open" | "read" | "review" | "plan" | "thread_ends" => json!({"thread": p["thread"]}),
+        "picture" => json!({"thread": p["thread"], "path": p["path"], "before": p["before"] == true}),
         "thread_end" | "thread_delete" => json!({"thread": p["thread"], "stamp": p["stamp"]}),
         "home" | "places" => json!({}),
         "older" => json!({"of": p["of"], "next": p["next"]}),
@@ -2174,7 +2175,7 @@ mod tests {
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
         assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
-        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
+        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "picture", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));

@@ -186,7 +186,7 @@ const WORKSPACE: Defaults = &[
     ("focus-tree", "Focus worktree / show all", &[Char('f')]),
     ("jobs", "Jobs and servers", &[Char('j')]),
     ("review", "Review", &[Char('v')]),
-    ("conversations", "Conversations", &[Char('l')]),
+    ("conversations", "Threads", &[Char('l')]),
     ("recover", "Recover draft", &[Char('d')]),
     ("reconnect", "Reconnect", &[Char('r')]),
     ("agent", "Agent or model", &[Char('a'), Char('m')]),

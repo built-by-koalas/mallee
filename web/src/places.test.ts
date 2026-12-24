@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Link } from "./link.ts";
-import { bothIn, inProject, places, repeats, withAdded } from "./places.ts";
+import { bothIn, inProject, places, repeats, lost, withAdded } from "./places.ts";
 import type { Method, Places, Row, Told } from "./wire.ts";
 
 const agent = (name: string, installed = true) => ({ name, installed, model: "", models: [{ id: "big", label: "Big" }], efforts: ["low"] });
@@ -118,4 +118,57 @@ test("what was shown holds in its project, and one that is gone is said and not 
   assert.equal(places(two, "macbook", "shop", rows, {}, { project: "id-garden", agent: "codex" }).agent?.name, "claude", "another project");
   const gone = places(two, "macbook", "shop", rows, {}, { project: "id-shop", agent: "pi" });
   assert.deepEqual([gone.agent, gone.gone], [undefined, "pi"]);
+});
+
+test("models and efforts are those of the list that stays current, and none that it doesn't have", () => {
+  const of = (picked: Partial<{ agent: string; model: string }>, now?: Parameters<typeof places>[6]) => {
+    const at = places(told(["shop"]), "macbook", undefined, [], picked, undefined, now);
+    return [at.model, at.agent?.model, at.agent?.models.map((m) => m.id), at.agent?.efforts];
+  };
+  const list = [{ name: "claude", installed: true, model: "new", models: [{ id: "new", label: "New" }], efforts: ["high"] }];
+  assert.deepEqual(of({ agent: "claude" }, list), ["", "new", ["new"], ["high"]]);
+  assert.deepEqual(of({ agent: "claude", model: "big" }, list)[0], "", "gone from the list: not choosable");
+  assert.deepEqual(of({ agent: "codex" }, list), ["", "", [], []], "not in the list at all");
+  assert.deepEqual(of({ agent: "claude", model: "big" })[0], "big", "a mallee that tells no list");
+});
+
+test("a picked model that can't be chosen any more isn't sent: the agent's own takes its place", () => {
+  const list = (usable: boolean) => [{ name: "claude", installed: true, model: "", models: [{ id: "big", label: "Big", usable, why: "limit reached" }], efforts: [] }];
+  const picked = (usable: boolean) => places(told(["shop"]), "macbook", undefined, [], { agent: "claude", model: "big" }, undefined, list(usable)).model;
+  assert.deepEqual([picked(true), picked(false)], ["big", ""]);
+});
+
+test("a picked model that is let go is said, with why", () => {
+  const list = (models: { id: string; label: string; usable?: boolean; why?: string }[]) => [{ name: "claude", installed: true, model: "", models, efforts: [] }];
+  const says = (models: Parameters<typeof list>[0], picked: string | undefined) => lost(picked, places(told(["shop"]), "macbook", undefined, [], { agent: "claude", ...(picked !== undefined && { model: picked }) }, undefined, list(models)), new Date());
+  assert.equal(says([{ id: "big", label: "Big", usable: false, why: "limit reached" }], "big"), "Big can’t be chosen now: limit reached. It starts with claude’s own model.");
+  assert.equal(says([{ id: "new", label: "New" }], "big"), "big can’t be chosen now: it isn’t offered any more. It starts with claude’s own model.");
+  assert.deepEqual([says([{ id: "big", label: "Big" }], "big"), says([{ id: "big", label: "Big" }], undefined)], [undefined, undefined]);
+});
+
+test("an agy model's efforts are its own, and a full id from before is that model with that effort", () => {
+  const list = [{ name: "agy", installed: true, model: "", efforts: ["low", "medium", "high", "xhigh", "max"], models: [{ id: "neon", label: "Neon", efforts: ["low", "high"], effort: "high" }, { id: "carbon", label: "Carbon", efforts: ["low"] }] }];
+  const here: Places = { machines: [{ name: "macbook", state: "ok", projects: [{ id: "p", name: "shop", worktrees: [] }], agents: [agent("agy")] }] };
+  const of = (model: string, effort = "") => {
+    const at = places(here, "macbook", undefined, [], { agent: "agy", model, effort }, undefined, list);
+    return [at.model, at.effort, at.agent?.efforts.length];
+  };
+  assert.deepEqual([of("neon-low"), of("neon"), of("neon", "low"), of("carbon", "high"), of("")], [["neon", "low", 2], ["neon", "high", 2], ["neon", "low", 2], ["carbon", "low", 1], ["", "", 5]]);
+});
+
+test("beside a thread on gemini-4-neon-high the new one is Neon, high; with no usual effort one is still named", () => {
+  const list = [{ name: "agy", installed: true, model: "", efforts: ["low", "medium", "high"], models: [{ id: "gemini-4-neon", label: "Neon", efforts: ["low", "medium", "high"], effort: "medium" }, { id: "gemini-4-carbon", label: "Carbon", efforts: ["low", "high"] }] }];
+  const here: Places = { machines: [{ name: "macbook", state: "ok", projects: [{ id: "p", name: "shop", worktrees: [] }], agents: [agent("agy")] }] };
+  const of = (model: string, effort = "") => {
+    const at = places(here, "macbook", undefined, [], { agent: "agy", model, effort }, undefined, list);
+    return [at.model, at.effort];
+  };
+  assert.deepEqual([of("gemini-4-neon-high"), of("gemini-4-neon"), of("gemini-4-carbon")], [["gemini-4-neon", "high"], ["gemini-4-neon", "medium"], ["gemini-4-carbon", "low"]]);
+});
+
+test("the effort the person picks wins over the one in a full id", () => {
+  const list = [{ name: "agy", installed: true, model: "", efforts: ["low", "high"], models: [{ id: "neon", label: "Neon", efforts: ["low", "high"] }] }];
+  const here: Places = { machines: [{ name: "macbook", state: "ok", projects: [{ id: "p", name: "shop", worktrees: [] }], agents: [agent("agy")] }] };
+  const at = places(here, "macbook", undefined, [], { agent: "agy", model: "neon-high", effort: "low" }, undefined, list);
+  assert.deepEqual([at.model, at.effort], ["neon", "low"]);
 });

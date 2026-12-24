@@ -501,8 +501,8 @@ def in_page(w: Window, model: str) -> None:
     """By the page's panel: Ctrl-P, the model's name, Enter takes the first row of that name, and its button chooses it."""
     w.box.press("Control+p")
     panel = w.page.get_by_role("dialog", name="Switch")
-    panel.get_by_label("Find a model, command or thread").fill(model)
-    panel.get_by_label("Find a model, command or thread").press("Enter")
+    panel.get_by_label("Find a model, a command or a thread").fill(model)
+    panel.get_by_label("Find a model, a command or a thread").press("Enter")
     panel.get_by_role("button", name=re.compile("^(Switch|Choose)")).click()
 
 

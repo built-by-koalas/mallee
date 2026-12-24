@@ -22,7 +22,7 @@ from web_pages import YES, sign_in, started, types, with_mallee
 
 def named(name: str) -> re.Pattern[str]: return re.compile(name, re.I)   # (a model by its id or by its label: sonnet, Sonnet)
 def panel(w: Window) -> Locator: return w.page.get_by_role("dialog", name="Switch")
-def find(w: Window) -> Locator: return panel(w).get_by_role("textbox", name="Find a model, command or thread")
+def find(w: Window) -> Locator: return panel(w).get_by_role("textbox", name="Find a model, a command or a thread")
 def radio(w: Window, name: str) -> Locator: return w.page.get_by_role("radio", name=named(rf"^{re.escape(name)}\b"))
 def choice(w: Window, name: str) -> Locator: return panel(w).locator(radio(w, name))
 def press(w: Window) -> Locator: return panel(w).get_by_role("button", name=re.compile(r"^(Switch|Choose \w+)$"))
@@ -201,7 +201,7 @@ def waits_before_the_messages(browser: Browser, m: Mallee) -> None:
         w.box.fill("And the bags")
         w.button("Send when done").click()
         chosen(w, "sonnet")
-        expect(panel(w)).to_contain_text("Switches when claude is done.")
+        expect(panel(w)).to_contain_text("claude works to the end of this turn, then goes on with")
         press(w).click()
         expect(waiting(w)).to_contain_text(named("sonnet"))
         expect(runs(w)).to_contain_text(named("opus"))
@@ -247,7 +247,7 @@ def not_while_it_asks(browser: Browser, m: Mallee) -> None:
         w.open("run make water")
         expect(w.card).to_contain_text("make water")
         chosen(w, "sonnet")
-        expect(panel(w)).to_contain_text("Answer the question first.")
+        expect(panel(w)).to_contain_text("Answer the question first, then switch the agent or model.")
         press(w).click(force=True)
         w.page.keyboard.press("Enter")
         w.wait(2)
@@ -347,9 +347,10 @@ def never_is_never(browser: Browser, m: Mallee) -> None:
         w.wait(2)
         assert m.words(pane) == ["Fix the till"], m.words(pane)
         w.page.goto(f"http://{m.host}/new/garden")
-        offered = w.page.get_by_role("combobox", name="Model").locator("option:not([disabled])")
+        w.page.get_by_role("button", name=re.compile("^Model:")).click()
+        offered = w.page.get_by_role("dialog", name="Models").get_by_role("button")
         expect(offered.filter(has_text=named("sonnet"))).not_to_have_count(0)   # (the list is there)
-        expect(offered.filter(has_text=named("haiku"))).to_have_count(0)
+        expect(offered.filter(has_text=named("haiku"))).to_have_attribute("aria-disabled", "true")
 
 
 # ---- started again, and handed over
@@ -363,7 +364,7 @@ def started_again_it_asks_as_before(browser: Browser, m: Mallee) -> None:
         w.open("Fix the till")
         expect(w.conversation).to_contain_text("Done with it.")
         chosen(w, "helium")
-        expect(panel(w)).to_contain_text("Starts agy again on this thread.")
+        expect(panel(w)).to_contain_text("Starts agy again on this thread, with")
         w.wait(2)
         assert len(launched(m)) == 1, launched(m)
         press(w).click()
@@ -502,6 +503,35 @@ def to_one_that_never_asks_takes_a_second_yes(browser: Browser, m: Mallee) -> No
 
 
 # ---- the rows, and both places
+
+def new_thread_gets_models_late(browser: Browser, m: Mallee) -> None:
+    """An agent that lists its models seconds after the page is there: New thread has no model button for it until then,
+    gets it without being loaded again, keeps what was chosen and written, and starts on the model that is then picked."""
+    (m.home / ".cache/mallee/driver/models-opencode.json").unlink()
+    opencode = m.home / "bin/opencode"
+    lists = 'if sys.argv[1:] == ["models"]: time.sleep(5); sys.exit(print("shop/shop-one\\nshop/shop-two"))\n'
+    there = "home, data = Path.home()"
+    assert opencode.read_text().count(there) == 1
+    opencode.write_text(opencode.read_text().replace(there, lists + there))
+    with window(browser, m, "/new/garden") as w:
+        agent = w.page.get_by_role("combobox", name="Agent")
+        agent.select_option("opencode")
+        words = w.page.get_by_role("textbox", name="What should be done")
+        words.fill("Count the bags")
+        model = w.page.get_by_role("button", name=re.compile("^Model:"))
+        expect(model).to_have_count(0)
+        expect(model).to_be_visible(timeout=20_000)
+        expect(agent.locator("option:checked")).to_have_text("opencode")
+        expect(words).to_have_value("Count the bags")
+        model.click()
+        w.page.get_by_role("dialog", name="Models").get_by_role("button").filter(has_text="shop-two").click()
+        expect(model).to_have_accessible_name("Model: shop/shop-two")
+        w.button("Start").click()
+        expect(w.page).to_have_url(re.compile("/t/"))
+        commands = lambda: phone_home.mux(m.home, "list-panes", "-a", "-F", "#{pane_start_command}")
+        w.until("it was not started on the model", lambda: "shop/shop-two" in commands(), 20)
+        assert commands().count("shop/shop-two") == 1, commands()
+
 
 def a_new_conversation_keeps_the_old_one(browser: Browser, m: Mallee) -> None:
     """It opens New thread, on what runs here and where it works, and starts nothing by itself. Start pressed twice in a hurry
@@ -682,7 +712,7 @@ def looks(browser: Browser) -> None:
 SCENES = (opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
           not_over_words_in_its_own_box, waits_on_over_words_in_its_own_box, after_a_stop_it_goes_and_no_message_does, never_is_never, started_again_it_asks_as_before,
           the_old_one_stays_where_the_new_one_fails, handed_over_with_the_message, a_hand_over_that_fails_gives_the_words_back,
-          another_agent_not_while_it_works, to_one_that_never_asks_takes_a_second_yes, a_new_conversation_keeps_the_old_one,
+          another_agent_not_while_it_works, to_one_that_never_asks_takes_a_second_yes, new_thread_gets_models_late, a_new_conversation_keeps_the_old_one,
           a_fork_says_where_it_works, the_terminal_hears_of_it, two_windows_name_the_last_one)
 ALONE = (keys, looks)
 

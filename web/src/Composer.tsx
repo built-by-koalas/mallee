@@ -1,11 +1,11 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Added, pasted, useDrop } from "./Added.tsx";
-import { mayWrite, type Desk } from "./desk.ts";
+import { ANSWER_FIRST, filesGo, mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
 import { Icon, Logo } from "./Marks.tsx";
-import { modeOf } from "./modes.ts";
+import { askHint, modeOf } from "./modes.ts";
 import { ModeButton, ModeMenu, useModes } from "./Modes.tsx";
 import { At, Slash } from "./Slash.tsx";
 import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
@@ -18,7 +18,6 @@ import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
 
 export const NEW_LINE = ["New line", mac ? "⇧↵" : "Shift+↵"] as const;
-const ANSWER_FIRST = "Answer the question first, then add the picture.";
 
 /** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
 export function Field(props: { text: string; label: string; hint: string; rows?: number; still?: boolean; focus?: boolean; onType: (text: string) => void; onEnter: (alt: boolean) => void }) {
@@ -75,7 +74,10 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   const turned = useRef({ works, at: -Infinity });
   if (turned.current.works !== works) turned.current = { works, at: performance.now() };
   // A second click of the one that sent must not stop what it began: Stop looks at that press alone, for it is wanted at once.
+  // Where the work that press began comes late, Stop appears under the pointer long after it: then from when it came.
   const sent = useRef(-Infinity);
+  const began = turned.current.at - sent.current;
+  const fresh = began >= 0 && began < 10_000 ? turned.current.at : sent.current;
   // The button that had the keyboard is gone, or can't be pressed any more: it goes on in the box. A finger's keyboard
   // would only cover the page.
   const dock = useRef<HTMLDivElement>(null);
@@ -141,15 +143,12 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     moved.current = box.moved;
     if (box.moved !== undefined) go({ at: "thread", thread: box.moved });
   }, [box.moved]);
-  const typed = box.text.trim() !== "" || (box.files?.length ?? 0) > 0;
+  const typed = box.text.trim() !== "" || (box.files?.length ?? 0) > 0 || box.waits !== undefined;
   const adds = state?.adds;
-  const take = (files: File[]): void => {
-    if (files.length === 0 || !up) return;
-    if (state?.asks) return desk.refuse(thread, ANSWER_FIRST);
-    if (!mayWrite(open)) return;
-    if (adds === true) void desk.add(thread, files);
-    else desk.refuse(thread, adds ?? "Files can't be added to this thread.");
-  };
+  const take = (files: File[]): void => desk.came(open, up, files);
+  // (this box is one thread's: what came too early goes to it and to no other)
+  const goes = filesGo(open, up);
+  useEffect(() => desk.freed(open, up), [thread, goes, box.waits]);
   useDrop(take);
   useEffect(() => { if (!state?.asks) desk.unsay(thread, ANSWER_FIRST); }, [thread, state?.asks]);
   const stands = useStands(open, ask, desk);
@@ -160,7 +159,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   const back = switcher?.above ? switcher.onBack : stands.onBack;
   // (another agent takes over at rest alone, and what waits is for the one before)
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
-  const may = up && mayWrite(open) && !two && !going && !box.forks && !box.adding && holds === undefined;
+  const may = up && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
   const send = (): void => void (may && desk.send(open));
   const wait = (): void => void (up && works && !two && !box.forks && other === undefined && state.target && desk.wait(open));
   const hint =
@@ -223,6 +222,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={back} />}
       <div class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
         <Added files={box.files} onRemove={(id) => void desk.unadd(thread, id)} />
+        <Added files={box.waits} label="Waiting to be added" onRemove={(id) => void desk.unhold(thread, id)} />
         {switcher && switches && <Panel {...closing({ ...switcher, ...(above && { above }), ...(back && { onBack: back }) }, () => setSwitches(false))} />}
         {moding?.shown && other === undefined && <ModeMenu {...moding} />}
         {box.text.startsWith("/") && state && !moding?.shown && <Slash thread={thread} agent={other ?? state.agent} typed={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
@@ -237,12 +237,12 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
             ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>
             : state && <Runs agent={state.agent} model={state.model} />}
           {moding && other === undefined && <ModeButton {...moding} />}
-          {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
+          {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free ?? askHint(state.agent, state.may)}>{mode.name}<span class="hidden">{mode.free ?? askHint(state.agent, state.may)}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
-          {works && typed && other === undefined && <Tip words="Send when done" keys={mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined} onClick={wait}>Send when done</button></Tip>}
+          {works && typed && other === undefined && <Tip words={box.waits || box.adding ? "Waiting for a file" : "Send when done"} keys={box.waits || box.adding ? undefined : mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined || box.waits !== undefined || !!box.adding} onClick={wait}>Send when done</button></Tip>}
           {works && typed && other === undefined && <Tip words="Send now" keys="↵" also={NEW_LINE}><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
-            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
+            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={fresh} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
           ) : (
             <Tip key="send" words="Send" keys="↵" also={NEW_LINE}><Fresh since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh></Tip>
           )}

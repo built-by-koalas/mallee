@@ -1040,8 +1040,26 @@ fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// For an opencode pane held in ask or plan, re-checks its configuration before sending a message.
+pub(crate) fn check_opencode_mode(pane: &str, agent: &str) -> Result<(), String> {
+    if agent != "opencode" { return Ok(()); }
+    let mode = tagged(pane, "mode");
+    if !matches!(mode.as_str(), "ask" | "plan") { return Ok(()); }
+    if !tagged(pane, "machine").is_empty() {
+        return Err("opencode in ask or plan mode is not supported on another machine".into());
+    }
+    let dir = cwd(pane);
+    if dir.is_empty() {
+        return Err("opencode working folder could not be checked".into());
+    }
+    crate::agents::opencode_ask_allowed(std::path::Path::new(&dir), &[])
+}
+
 pub(crate) fn say_locked(pane: &str, agent: &str, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
-    if under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text, by, who); }
+    if under() != Mux::Tmux {
+        check_opencode_mode(pane, agent)?;
+        return say_elsewhere(pane, agent, None, text, by, who);
+    }
     let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
     say_to_locked(&owner, text, by, who)
@@ -1057,6 +1075,7 @@ pub(crate) fn say_to(owner: &Pane, text: &str, who: Who) -> Result<(), String> {
 pub(crate) fn send_typed(owner: &Pane, words: &str, who: Who) -> Result<bool, String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     let _input = input_lock(pane, agent)?;
+    check_opencode_mode(pane, agent)?;
     crate::switching::may_type(pane, None)?;
     let asked = try_asked(pane)?;
     let screen = tmux::screen(pane, agent);
@@ -1074,6 +1093,7 @@ pub(crate) fn send_typed(owner: &Pane, words: &str, who: Who) -> Result<bool, St
 fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
+    check_opencode_mode(pane, agent)?;
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by, who); }
     crate::switching::may_type(pane, by)?;
     crate::halt::may(pane, who)?;
@@ -1461,6 +1481,28 @@ mod tests {
             let _ = tmux::run(&["kill-server"]);
             assert!(missing.is_empty(), "{missing:?}");
             assert!(grok.len() > 40_000 && (0..40).all(|n| grok.contains(&format!("shop {n}: the person's $HOME, `run` and 'quotes'"))), "{}", grok.len());
+        });
+    }
+
+    #[test]
+    fn worktrees_started_at_once_each_get_a_folder() {
+        apart("worktrees_started_at_once_each_get_a_folder", || {
+            let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+            let places = crate::session::config_file("places.toml");
+            std::fs::create_dir_all(places.parent().unwrap()).unwrap();
+            std::fs::write(places, "names = [\"shop\", \"till\"]\n").unwrap();
+            let root = home.join("work");
+            std::fs::create_dir_all(&root).unwrap();
+            let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).status().unwrap().success());
+            git(&["init", "-q", "-b", "main"]);
+            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
+            let root = root.to_string_lossy().into_owned();
+            let made: Vec<_> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..6).map(|n| { let root = &root; s.spawn(move || crate::sub::new_worktree(root, Some(&format!("b{n}")), "")) }).collect();
+                all.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let paths: std::collections::BTreeSet<_> = made.iter().filter_map(|m| m.as_ref().ok()).collect();
+            assert_eq!(paths.len(), 6, "{made:?}");
         });
     }
 
@@ -3227,7 +3269,7 @@ esac
             std::fs::write(dir.join("claude.py"), r#"
 import os, sys, tty
 tty.setraw(0)
-box, asks, works = b"", False, False
+box, asks, works, stuck = b"", False, False, False
 def draw():
     rule = "─" * 40
     if asks: return os.write(1, ("\x1b[2J\x1b[H%s\r\n Switch model?\r\n\r\n Your next response will be slower.\r\n\r\n ❯ 1. Yes, switch to Haiku 5.5\r\n   2. No, go back\r\n\r\n Enter to confirm · Esc to cancel" % rule).encode())
@@ -3241,13 +3283,13 @@ while True:
         with open("lines", "ab") as f: f.write(b"key " + got + b"\n")
         asks, got = False, b""
     if works and got == b"\x03":
-        works, got = False, b""
+        works, got = stuck, b""
         with open("lines", "ab") as f: f.write(b"esc\n")
     box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
     while b"\r" in box:
         line, box = box.split(b"\r", 1)
         asks = line.startswith(b"/model")
-        works = line == b"work"
+        works, stuck = line in (b"work", b"stuck"), line == b"stuck"
         with open("lines", "ab") as f: f.write(line + b"\n")
     draw()
 "#).unwrap();
@@ -3269,6 +3311,16 @@ while True:
             }
             tag(&pane, "state", "busy");
             let at_once = crate::sub::switch_now(&it(), "claude", "sonnet");
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            // one whose screen still draws work after the key isn't left stopped: it is told to go on, and switches after
+            tmux::run(&["send-keys", "-t", &pane, "-l", "stuck"]).unwrap();
+            tmux::run(&["send-keys", "-t", &pane, "Enter"]).unwrap();
+            for _ in 0..250 {
+                if capture(&pane).contains("esc to interrupt") { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            tag(&pane, "state", "busy");
+            let stood = crate::sub::switch_now(&it(), "claude", "haiku");
             std::thread::sleep(std::time::Duration::from_secs(4));
             // words typed there and not sent: no key, and nothing changes
             tmux::run(&["send-keys", "-t", &pane, "-l", "work"]).unwrap();
@@ -3292,9 +3344,10 @@ while True:
             assert_eq!(other, "not changed: it is claude, and this command keeps the kind of agent");
             assert_eq!(changed, ("changed".to_string(), "haiku".to_string()));
             assert_eq!(at_once, "changed, and was told to go on");
+            assert_eq!(stood, "after this turn, and was told to go on");
             assert!(drafted.starts_with("not changed: ") && kept, "{drafted}");
             assert_eq!(waits, "after this turn");
-            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1", "work", "esc", "/model sonnet", "key 1", "Your turn was cut off to switch your model. Go on with what you were doing.", "work"]);
+            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1", "work", "esc", "/model sonnet", "key 1", "Your turn was cut off to switch your model. Go on with what you were doing.", "stuck", "esc", "Your turn was cut off to switch your model. Go on with what you were doing.", "work"]);
         });
     }
 

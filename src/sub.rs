@@ -480,7 +480,7 @@ fn models(root: &str, rest: &[String]) -> Result<(), String> {
             // an agent changes only its own helpers; a person any that is named
             let lead = panes.iter().any(|q| q.id == me && !q.agent.is_empty());
             who.iter().map(|name| match names::resolve(&panes, name) {
-                Ok(p) if lead && p.parent != me => Err((name.clone(), "not changed: it isn't a helper of yours".into())),
+                Ok(p) if lead && p.parent != me => Err((name.clone(), not_yours(&panes, p))),
                 Ok(p) => Ok(p.clone()),
                 Err(e) => Err((name.clone(), format!("not changed: {e}"))),
             }).collect()
@@ -509,6 +509,9 @@ pub(crate) fn as_json(name: &str, id: &str, said: &str) -> serde_json::Value {
     serde_json::json!({"name": name, "id": id, "result": result, "why": why})
 }
 
+/// Ends what `interrupt` says of one whose screen still draws work.
+const WORKS_ON: &str = "was told to stop and works on: check its screen or try again";
+
 /// Told to one whose turn `--now` cut off.
 const GO_ON: &str = "Your turn was cut off to switch your model. Go on with what you were doing.";
 
@@ -520,7 +523,8 @@ pub(crate) fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
         // (the key that stops it clears its box: words somebody typed and hasn't sent are left, and it works on)
         .and_then(|()| crate::tmux::box_screen(&p.id, &p.agent).and_then(|s| crate::tmux::check_box(&p.agent, &s, true)))
         .and_then(|()| interrupt(p));
-    if let Err(why) = can { return format!("not changed: {why}"); }
+    // (the key has gone: whatever its screen still draws, it is switched or waits for that, and is told to go on)
+    if let Err(why) = can && !why.ends_with(WORKS_ON) { return format!("not changed: {why}"); }
     // (claude, stopped, tells its hooks nothing: at rest once its screen is)
     if p.agent == "claude" { crate::acts::rests_after_stop(p); }
     let mut tries = 0;
@@ -537,6 +541,14 @@ pub(crate) fn switch_now(p: &mux::Pane, agent: &str, model: &str) -> String {
         Ok(()) => format!("{said}, and was told to go on"),
         Err(why) => format!("{said}, and it was stopped but not told to go on: {why}"),
     }
+}
+
+/// Why an agent can't switch this one, and who can: the agent that started it, or the person.
+fn not_yours(panes: &[mux::Pane], p: &mux::Pane) -> String {
+    let lead = panes.iter().find(|q| q.id == p.parent && !q.agent.is_empty());
+    let who = lead.map(|q| if q.name.is_empty() { q.agent.as_str() } else { q.name.as_str() });
+    let ask = who.map_or(String::new(), |who| format!("ask {who}, which started it, or "));
+    format!("not changed: it isn't a helper of yours; {ask}run this command yourself in a terminal")
 }
 
 /// Who holds new helpers: a lead by its conversation, which outlives its pane; "" is the person.
@@ -574,6 +586,27 @@ pub(crate) fn model_now(p: &mux::Pane) -> String {
     p.model.clone()
 }
 
+/// Of one started again for a switch: "changed" only once its screen shows the model.
+fn started_says(agent: &str, model: &str, pane: &str) -> String {
+    let known = crate::agents::known();
+    let others: Vec<String> = known.iter().find(|a| a.name == agent).map_or_else(Vec::new, |a| a.models.iter().map(|m| m.id.clone()).collect());
+    let shows_model = |model: &str, s: &str| shows_model(model, &others, s);
+    let screen = crate::session::settled(|| mux::capture(pane), |s| shows_model(model, s) || crate::session::detail_of(agent, s).sign_in);
+    if crate::session::detail_of(agent, &screen).sign_in { format!("not changed: {agent} needs a sign-in: open its terminal") }
+    else if shows_model(model, &screen) { "changed".into() }
+    else { format!("started again with {model}, which its screen doesn't show yet: look in its terminal") }
+}
+
+/// Whether the foot of a screen names this model: `opencode-go/glm-5.4` is drawn GLM-5.4, `gemini-4-neon-high` Gemini 4 Neon.
+/// Not where it names a longer one of the agent's `others`, as gpt-5.4-mini for gpt-5.4.
+fn shows_model(model: &str, others: &[String], screen: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase();
+    let drawn = |id: &str| { let name = id.rsplit('/').next().unwrap_or(id); plain(crate::agents::split_agy_effort(name).map_or(name, |(base, _)| base)) };
+    let name = drawn(model);
+    let longer: Vec<String> = others.iter().map(|o| drawn(o)).filter(|o| o.len() > name.len() && o.contains(&name)).collect();
+    screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).map(plain).any(|l| l.contains(&name) && !longer.iter().any(|o| l.contains(o)))
+}
+
 /// With the pane that has the helper after it.
 pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, String) {
     use crate::switching::{self, At, Switch};
@@ -592,7 +625,7 @@ pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, 
     };
     match job.run_said() {
         Err(why) => not(why),
-        Ok(Some(new)) => ("changed".into(), new),
+        Ok(Some(new)) => (started_says(agent, model, &new), new),
         Ok(None) if matches!(switching::read(&p.id), Ok(Some(s)) if s.at == At::Waits) => here("after this turn"),
         // typed, and it asks something that isn't claude's one question: that is the person's
         Ok(None) if asks::may_ask(agent, &mux::capture(&p.id)) => not("it asks something now; look in its terminal".into()),
@@ -752,7 +785,7 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
             loop {
                 std::thread::sleep(Duration::from_millis(300));
                 if !crate::acts::draws_work(p) { return Ok(()); }
-                if since.elapsed() >= crate::session::STOP_TIMEOUT { return Err(format!("{} was told to stop and works on: check its screen or try again", p.name)); }
+                if since.elapsed() >= crate::session::STOP_TIMEOUT { return Err(format!("{} {WORKS_ON}", p.name)); }
             }
         }
     }
@@ -1243,11 +1276,17 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let other = later_model(p, || said_there(p, &model_line(p, &session)));
     let (model, effort) = other.as_deref().map_or((p.model.as_str(), p.effort.as_str()), |model| (model, ""));
     let then = [p.agent.clone(), resume.into(), session];
+    let dir = mux::cwd(&p.id);
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
+    if p.agent == "opencode" && matches!(mode, "ask" | "plan") {
+        if !p.ssh.is_empty() {
+            return Err("opencode in ask or plan mode is not supported on another machine".into());
+        }
+        crate::agents::opencode_ask_allowed(std::path::Path::new(&dir), &[])?;
+    }
     let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, model, effort, &then))?;
     let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
-    let dir = mux::cwd(&p.id);
     mux::under().restart_pane(&p.session, &p.id, &dir, None, &argv)?;
     up(p)?;
     if let Some(model) = &other {
@@ -1630,6 +1669,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !memory.is_empty() && (agent == "agy" || (!machine.is_empty() && agent != "grok")) {
         task = format!("{memory}\n{task}");
     }
+    if agent == "opencode" && matches!(mode.as_str(), "ask" | "plan") {
+        if !on.is_empty() {
+            return Err("mallee sub: opencode in ask or plan mode is not supported on another machine".into());
+        }
+        crate::agents::opencode_ask_allowed(std::path::Path::new(&cwd), &[]).map_err(|e| format!("mallee sub: {e}"))?;
+    }
     let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
     // On another machine its hooks don't reach this one: its session is noted there.
     let own = if matches!(agent.as_str(), "claude" | "codex" | "pi") && !machine.is_empty() && !headless { session_id()? } else { String::new() };
@@ -1908,8 +1953,11 @@ pub(crate) fn new_worktree(root: &str, branch: Option<&str>, words: &str) -> Res
 
 /// A worktree of its own for a sub, on a new branch: made, recorded and readied (its setup run). Its path.
 fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String> {
+    // (one at a time from the folder's name to the folder: two at once would take the same)
+    let turn = crate::files::turn(&repo.common.join("mallee/places/turn"))?;
     let place = crate::branch::next_place(repo)?.unwrap_or_else(|| crate::alone::worktree_name(branch));
     let path = repo.create(branch, None, Some(&place)).map(|r| r.path.to_string_lossy().into_owned()).map_err(|e| format!("mallee sub start: no worktree for {branch}: {e}"))?;
+    drop(turn);
     // the repository's setup, run in a pane of the worktree's session
     if !repo.config.setup.is_empty() {
         mux::under().open(&tmux::session(&path), "setup", &path, &[], &repo.config.setup).map_err(|e| format!("mallee sub start: {path} made, but its setup did not start: {e}"))?;
@@ -3355,5 +3403,24 @@ mod tests {
         let after = found(&[&one, &said, &two], &[]);
         assert_eq!((before[0].at, after[0].at), (0, 2));
         assert_eq!(before[0].key, after[0].key);
+    }
+
+    #[test]
+    fn changed_is_said_only_of_a_screen_that_names_the_model() {
+        let foot = "  ┃  Build · Gemini 4 Neon OpenCode\n  ctrl+p commands\n";
+        let others = ["openai/gpt-5.4".to_string(), "openai/gpt-5.4-mini".to_string()];
+        let shows = |model, screen| super::shows_model(model, &others, screen);
+        assert!(shows("google/gemini-4-neon-high", foot));
+        assert!(!shows("opencode-go/glm-5.4", foot));
+        assert!(shows("opencode-go/glm-5.4", "  ┃  Build · GLM-5.4 OpenCode Go\n"));
+        assert!(!shows("openai/gpt-5.4", "  ┃  Build · GPT-5.4 Mini OpenAI\n"));
+        assert!(shows("openai/gpt-5.4", "  ┃  Build · GPT-5.4 OpenAI\n"));
+    }
+
+    #[test]
+    fn a_grandchilds_refusal_says_who_can_switch_it() {
+        let pane = |id: &str, parent: &str, name: &str| crate::mux::Pane { id: id.into(), parent: parent.into(), name: name.into(), agent: "claude".into(), ..Default::default() };
+        let panes = [pane("%1", "", ""), pane("%2", "%1", "till"), pane("%3", "%2", "plum")];
+        assert_eq!(super::not_yours(&panes, &panes[2]), "not changed: it isn't a helper of yours; ask till, which started it, or run this command yourself in a terminal");
     }
 }

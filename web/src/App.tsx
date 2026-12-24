@@ -1,4 +1,5 @@
 import type { VNode } from "preact";
+import { Added } from "./Added.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
@@ -207,6 +208,8 @@ function Page({ world, now, does, thread, up, works }: { world: World; now: numb
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
+      {/* (the box is gone with the thread: what waited for it is still shown, and said) */}
+      {shut(open) !== undefined && <Kept files={does.desk.box(open.thread).waits} gone={shut(open) === "gone"} />}
       {shut(open) === undefined && <Box key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
     </>
   );
@@ -221,13 +224,23 @@ function Lands({ children }: { children: VNode }) {
   return <span class="lands" ref={here}>{children}</span>;
 }
 
+function Kept({ files, gone }: { files: Parameters<typeof Added>[0]["files"]; gone: boolean }) {
+  if (!files) return null;
+  return (
+    <>
+      <Added files={files} label="Waiting to be added" />
+      {gone && <p class="note bad" role="alert">Files can't be added to this thread.</p>}
+    </>
+  );
+}
+
 /** Why there is nothing here to write to. */
 const shut = (open: Open): string | undefined => (open.refused?.code === "gone" || open.refused?.code === "occupied" ? open.refused.code : undefined);
 
 function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?: boolean }) {
   const code = open.refused?.code;
   const [title, why, button] =
-    code === "gone" ? ["This thread isn’t there any more", "Its thread can’t be found on this computer any more.", "Try again"]
+    code === "gone" ? ["This thread can’t be found on this computer any more", undefined, "Try again"]
     : open.refused?.taken ? ["This thread is open on your phone or in another app", "Close it there to go on here.", "Try again"]
     : code === "occupied" ? ["This thread is open in another window", "Only one of them can follow it at a time.", "Use it here"]
     : ["This thread can’t be shown now", open.refused?.error, "Try again"];
@@ -237,7 +250,7 @@ function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?
     return (
       <div class={whole ? "scroll sheet" : "band gone"} role="status">
         <Lands><h2 tabIndex={-1}>{title}</h2></Lands>
-        <p class="lead">{why}</p>
+        {why && <p class="lead">{why}</p>}
         <Unsaid of={does.desk.unsaid(open.thread)} />
         <p>{act} <Go class="b" to={{ at: "new" }}>New thread</Go></p>
       </div>

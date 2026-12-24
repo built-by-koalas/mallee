@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { Desk, goesFrom, type Memory } from "./desk.ts";
+import { Desk, filesGo, NO_FILES, goesFrom, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
 import { read, type Calls, type FromServer, type OpenState, type Target, type Waiting } from "./wire.ts";
@@ -2792,4 +2792,66 @@ test("files in New thread's box go with its first words, and are the box's again
   assert.deepEqual(again.box("t3").sent.map((s) => s.files?.[0]?.name), ["beds.csv"]);
   again.look({ ...withFiles(open({}, [[1, ""]]), [{ id: "f3", name: "beds.csv" }]), thread: "t3" });
   assert.deepEqual(again.box("t3").sent, []);
+});
+
+test("files that come before a thread can take them are held, not lost; where it never can, that is said", () => {
+  const opening: Open = { thread: "a", by: "a", view: 1, asked: true };
+  assert.deepEqual([filesGo(opening, true), filesGo(open({ starting: true }), true), filesGo(open({ stopping: true }), true), filesGo(open(), false)], ["hold", "hold", "hold", "hold"]);
+  assert.deepEqual([filesGo(open(), true), filesGo(open({ sign_in: true }), true), filesGo(open({ folder_gone: true }), true)], ["add", "cannot", "cannot"]);
+  assert.equal(filesGo({ ...opening, refused: { error: "gone", code: "gone" } }, true), "cannot");
+});
+
+test("held files stay with the thread they came to, and nothing is sent without them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const desk = new Desk(() => new Promise<never>(() => {}), () => {}, memory()); // (no answer is needed here)
+  desk.hold("a", [new File(["x"], "shot.png")]);
+  assert.deepEqual([desk.box("a").waits?.map((w) => w.name), desk.box("b").waits], [["shot.png"], undefined]);
+  desk.type("a", "look at this");
+  assert.equal(desk.send(open()), false);
+  desk.rename("a", "a2");
+  assert.deepEqual(desk.unhold("a2").map((f) => f.name), ["shot.png"]);
+  assert.equal(desk.box("a2").waits, undefined);
+});
+
+test("words neither wait in line nor go to a helper while a file for them is held", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const asked: string[] = [];
+  const desk = new Desk(((method: string) => (asked.push(method), new Promise<never>(() => {}))) as Link["ask"], () => {}, memory());
+  desk.type("a", "look at this");
+  desk.hold("a", [new File(["x"], "shot.png")]);
+  void desk.wait({ ...open({ busy: true }), state: { ...open({ busy: true }).state!, target } });
+  void desk.fork({ ...open(), state: { ...open().state!, target } });
+  assert.deepEqual([desk.box("a").text, asked.filter((m) => m === "queue" || m === "fork")], ["look at this", []]);
+});
+
+test("held files are kept while their thread can't take them for now, said, and added once it can", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent: string[] = [];
+  const desk = new Desk(() => new Promise<never>(() => {}), () => {}, memory(), ((_: string, file: File) => (sent.push(file.name), new Promise<never>(() => {}))) as Link["add"]);
+  desk.came({ thread: "a", by: "a", view: 1, asked: true }, true, [new File(["x"], "shot.png")]);
+  desk.freed(open({ sign_in: true }), true);
+  assert.deepEqual([desk.box("a").waits?.map((w) => w.name), desk.box("a").error], [["shot.png"], NO_FILES]);
+  desk.came(open({ folder_gone: true }), true, [new File(["y"], "two.png")]);
+  assert.equal(desk.box("a").waits?.length, 2);
+  desk.freed(open({ adds: true }), true);
+  assert.deepEqual([desk.box("a").waits, desk.box("a").error, sent], [undefined, undefined, ["shot.png"]]);
+});
+
+test("held files move with their thread's new name while another one is looked at, and a later rename keeps them", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const desk = new Desk(() => new Promise<never>(() => {}), () => {}, memory());
+  desk.hold("new-1", [new File(["x"], "shot.png")]);
+  desk.follow([{ thread: "claude:c1", was: "new-1" }, { thread: "b" }]);
+  // (the older id stands for the newer one from here on: one box)
+  assert.deepEqual([desk.box("claude:c1").waits?.map((w) => w.name), desk.box("new-1").waits?.length, desk.box("b").waits], [["shot.png"], 1, undefined]);
+  desk.rename("new-1", "claude:c1");
+  assert.equal(desk.box("claude:c1").waits?.length, 1);
+});
+
+test("a waiting message that is refused as it goes by itself says why at its row", async (t) => {
+  const why = "opencode isn’t set to ask. Nothing was sent.";
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }], said: { error: why, code: "unsupported" } });
+  await desk.next(open({ target }), false); // (nobody pressed)
+  await pass();
+  assert.deepEqual([mallee.of("say").length, desk.box("a").holds, desk.box("a").queue.length], [1, why, 1]);
 });

@@ -13,6 +13,14 @@ export interface FileEntry {
   rows: readonly DiffRow[];
   /** some of its lines, or all, aren't in `rows` */
   cut: boolean;
+  /** what became of the file, in the server's word; missing: it is as it was */
+  change?: Changes["stops"][number]["change"];
+  /** a renamed one's old name */
+  from?: string;
+  /** a picture's: another whenever its bytes are */
+  blob?: string;
+  /** its old side's, in the change's base */
+  was?: string;
   /** open findings on this part; missing: none */
   open?: number;
   /** it was here as the page was opened, and has no changes any more */
@@ -62,6 +70,10 @@ export function fileEntries(changes: Changes): FileEntry[] {
       why: stop.why,
       rows: stop.rows,
       cut: stop.cut,
+      ...(stop.blob !== undefined && { blob: stop.blob }),
+      ...(stop.was !== undefined && { was: stop.was }),
+      ...(stop.change !== undefined && { change: stop.change }),
+      ...(stop.from !== undefined && { from: stop.from }),
       ...(stop.findings?.some((f) => f.state === "open") && { open: stop.findings.filter((f) => f.state === "open").length }),
     });
   }
@@ -86,10 +98,12 @@ export function inPlace(was: readonly FileEntry[], now: readonly FileEntry[]): F
   return [...stay, ...left.values()];
 }
 
-/** What stands in place of "+0": the server doesn't tell whether a file is new. */
-export function toldOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows" | "gone">[]): string {
+/** What stands in place of "+0". */
+export function toldOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows" | "gone" | "change">[]): string {
   if (parts.some((e) => e.added + e.removed > 0)) return "";
   if (parts.every((e) => e.gone)) return "no longer changed";
+  const became = parts[0]?.change;
+  if (became !== undefined && became !== "changed") return became;
   // (a review can stop at lines that are as they were)
   return parts.every((e) => e.rows.length > 0 && e.rows.every((r) => r.kind === "same" || r.old !== undefined)) ? "unchanged" : "changed";
 }
@@ -179,10 +193,10 @@ export function between(before: readonly DiffRow[], after: readonly DiffRow[]): 
 
 /** What was looked at, to know a later change by.
  *  ponytail: only the lines the page is given; where a file is cut, a change further down is not seen. */
-export function hashOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows">[]): string {
+export function hashOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows" | "blob">[]): string {
   let hash = 2166136261;
   for (const part of parts) {
-    const read = `${part.added} ${part.removed}\n${part.rows.map((r) => `${r.kind} ${r.text}`).join("\n")}`;
+    const read = `${part.added} ${part.removed}\n${part.rows.map((r) => `${r.kind} ${r.text}`).join("\n")}${part.blob ?? ""}`;
     for (let i = 0; i < read.length; i++) hash = Math.imul(hash ^ read.charCodeAt(i), 16777619);
   }
   return (hash >>> 0).toString(36);
@@ -339,3 +353,13 @@ export function nextAt(tops: readonly number[], from: number, way: 1 | -1): numb
   const i = way === 1 ? tops.findIndex((top) => top > from + 2) : tops.findLastIndex((top) => top < from - 2);
   return i === -1 ? undefined : i;
 }
+
+/** A file the server can show as a picture: it says by the first bytes whether it is one. Never an svg, which is text. */
+export const isPicture = (path: string): boolean => /\.(png|jpe?g|gif|webp)$/i.test(path);
+
+/** How wide to decode a picture so that neither of its sides is over `MOST`; undefined: as it is. */
+export function fitWidth(width: number, height: number): number | undefined {
+  const over = Math.max(width, height) / MOST_PIXELS;
+  return over > 1 ? Math.max(1, Math.floor(width / over)) : undefined;
+}
+const MOST_PIXELS = 1600;

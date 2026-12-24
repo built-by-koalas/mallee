@@ -117,7 +117,9 @@ test("sortAgents follows approved order", () => {
 test("totals, labels, prices date and footers match approved strings", () => {
   const now = new Date(2026, 11, 23, 12, 0);
   assert.equal(fmtDayLabel("2026-12-23", now), "Today");
-  assert.equal(fmtDayLabel("2026-12-22", now), "Tue 22 Dec");
+  assert.equal(fmtDayLabel("2026-12-22", now), "Yesterday");
+  assert.equal(fmtDayLabel("2026-12-21", now), "Mon 21 Dec");
+  assert.equal(fmtDayLabel("2026-11-30", new Date(2026, 11, 1, 0, 5)), "Yesterday");
   assert.equal(fmtPricesDate("2026-12-23"), "23 Dec");
   assert.equal(ownCostText([{ from: "opencode", usd: 6.62, replies: 4 }, { from: "pi", usd: 2.1, replies: 2 }]), "opencode $6.62, pi $2.10");
   assert.deepEqual(
@@ -164,6 +166,10 @@ test("counted=0 and partial counts stay counting across smaller windows", () => 
 
   assert.equal(usageStatusText(0, asOf, now), "Counting, 0 of 30 days");
   assert.equal(usageStatusText(12, asOf, now), "Counting, 12 of 30 days");
-  assert.equal(usageStatusText(undefined, asOf, now), "Counted at 11:42");
-  assert.equal(asOfText(asOf, now), "Counted at 11:42");
+  const after = (s: number): string => usageStatusText(undefined, asOf, new Date(Date.parse(asOf) + s * 1000));
+  assert.deepEqual([0, 9, 10, 59, 60, 3599, 3600, 172_799, 172_800].map(after), [
+    "updated just now", "updated just now", "updated 10 s ago", "updated 59 s ago", "updated 1 min ago", "updated 59 min ago",
+    "updated 1 h ago", "updated 47 h ago", "updated 2 d ago",
+  ]);
+  assert.equal(asOfText("not a time", now), "");
 });

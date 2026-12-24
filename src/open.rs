@@ -508,6 +508,8 @@ impl Home {
             // (the terminal's own stream has no thread open)
             "mode" if thread.is_some() => return self.change_mode(s, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
+            // (the browser alone draws one)
+            "picture" if self.web => return self.to_open(s, method, p, id),
             "commands" | "names" | "here" if self.web => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
@@ -718,7 +720,7 @@ impl Home {
         }
         let Some(o) = s.opened.as_ref().filter(|o| o.is(thread)) else { return Some(Err(Refusal::Gone)) };
         if method == "plan" { return Some(plan(s)); }
-        if matches!(method, "review" | "fix") && let Some(machine) = o.elsewhere() {
+        if matches!(method, "review" | "fix" | "picture") && let Some(machine) = o.elsewhere() {
             return Some(Err(Refusal::Unsupported(format!("Its changes are on {machine}. Open the thread there."))));
         }
         if matches!(method, "commands" | "names" | "here") {
@@ -755,6 +757,12 @@ impl Home {
         if method == "review" {
             let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
             self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::read(&folder)))); });
+            return None;
+        }
+        if method == "picture" {
+            let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
+            let (path, before) = (p["path"].as_str().unwrap_or("").to_owned(), p["before"] == true);
+            self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::picture(&folder, &path, before)))); });
             return None;
         }
         if o.starting.is_some() { return Some(Err(Refusal::Busy("Its agent is starting. Nothing was sent.".into()))); }

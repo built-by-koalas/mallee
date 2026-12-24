@@ -135,6 +135,8 @@ pub enum Msg {
     Said(String, HashMap<String, Vec<Turn>>),
     /// the models that are at their limit, by agent and id ("" the agent as a whole), each with the words for it and its end
     AtLimit(HashMap<(String, String), (String, i64)>),
+    /// what is left of each agent's plan for a model, where a reading says so
+    Left(HashMap<(String, String), crate::models::Left>),
     /// what was typed in ⌃K, and the threads of every repository here that say it: (what to show, its folder, its id)
     Everywhere(String, Vec<(String, String, String)>),
     /// the notes written by others since you last read them: what is shown, its file
@@ -2467,6 +2469,7 @@ impl Session {
             return Ok(());
         }
         let _input = mux::input(&target.pane).map_err(Busy)?;
+        mux::check_opencode_mode(&target.pane, &target.agent).map_err(Unsupported)?;
         crate::switching::may_type(&target.pane, None).map_err(Busy)?;
         target.check_phone()?;
         let listed = mux::all_panes().into_iter().find(|p| p.id == target.pane).ok_or(crate::serve::Refusal::Gone)?;
@@ -4118,6 +4121,9 @@ impl Session {
             }
             let turn = mux::resuming(&conv, |p| p.id == own || self.is_warm(p)).map_err(Failed)?;
             let (shown, started) = self.mode_of(&self.agent);
+            if self.agent == "opencode" && (shown == "plan" || started == "ask") {
+                agents::opencode_ask_allowed(std::path::Path::new(&conv.cwd), &[]).map_err(Failed)?;
+            }
             let argv = agents::in_shown_mode(&self.agent, &shown, &started, model, agents::argv(&self.agent, model, &effort_now, &readers::resume(&conv)));
             self.mode_next = started;
             // (agy's effort is another model, and that one was chosen)
@@ -4821,6 +4827,15 @@ impl Session {
         let may = if self.home() && !said { "" } else { self.may(&h.from) };
         self.hand_was = Some(h.was.clone());
         let (argv, mode) = agents::held_to(&self.agent, may, &self.model, agents::argv(&self.agent, &self.model, &self.effort, &[]));
+        if self.agent == "opencode" && matches!(mode, "ask" | "plan")
+            && let Err(e) = agents::opencode_ask_allowed(&self.root, &[])
+        {
+            self.pending = None;
+            self.hand_next = Some(h);
+            self.hand_was = None;
+            let _ = self.tx.send(Msg::SendFailed(self.target().epoch, e));
+            return;
+        }
         self.mode_next = mode.into();
         self.launch_next(Starting {
             agent: self.agent.clone(),

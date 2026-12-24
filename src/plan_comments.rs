@@ -2255,6 +2255,10 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         }
         app.ribbon_to("claude", "opus");
         assert!(app.switch_line().is_some_and(|l| l.is_ok()));
+        // what is left of the plan stands by what the model is for
+        let left = mallee::models::Left { percent: 61, window: "week".into(), as_of: mallee::readers::rfc3339(mallee::session::now()) };
+        hear(&mut app, &tx, Msg::Left([(("claude".to_string(), "opus".to_string()), left)].into()));
+        assert!(screen(&mut app).join("\n").contains("61% of the week left, as of "), "{:#?}", screen(&mut app));
         // it ended while the panel was open
         hear(&mut app, &tx, limits(&[("claude", "sonnet")], mallee::session::now()));
         app.ribbon_to("claude", "sonnet");
@@ -2342,7 +2346,7 @@ fn a_limit_is_that_of_the_account_the_thread_is_on() {
 }
 
 /// A switch chosen at work stands with what waits, with what it waits for, until it is taken back; one that failed says why,
-/// until that is put away. alt ↑ takes the message first, which stands nearer.
+/// until that is put away. ⌥↑ takes the message first, which stands nearer.
 #[test]
 fn a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back() {
     alone("a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back", || {
@@ -2350,20 +2354,20 @@ fn a_switch_that_waits_or_failed_is_shown_and_can_be_taken_back() {
         let (mut app, tx) = app();
         let switch = |at, why, put_away| Msg::Switch(0, Some(Switch { id: "s1".into(), pid: 7, conv: "c1".into(), model: "luna".into(), effort: "high".into(), was: Default::default(), at, why, put_away, browser: false, agent: String::new() }), None);
         let says = |app: &mut App, msg| { hear(app, &tx, msg); screen(app).into_iter().find(|r| r.contains("luna") && r.contains('(')).map(|r| r.trim().to_string()).unwrap_or_default() };
-        assert!(says(&mut app, switch(At::Waits, None, false)).contains("switches to luna · high when codex is done  alt ↑ ×"));
+        assert!(says(&mut app, switch(At::Waits, None, false)).contains("switches to luna · high when codex is done  ⌥↑ ×"));
         assert!(app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));
         assert!(says(&mut app, switch(At::Waits, Some(Why::Draft), false)).contains("later: words stand in its own box"));
         assert!(says(&mut app, switch(At::Failed, Some(Why::NotStarted), false)).contains("not switched to luna · high: it couldn't be started with it"));
         // a hand-over names the agent that was to take over, with a model or without
         let over = |at, model: &str| Msg::Switch(0, Some(Switch { id: "h1".into(), pid: 7, conv: "c1".into(), model: model.into(), effort: String::new(), was: Default::default(), at, why: Some(Why::NotStarted), put_away: false, browser: true, agent: "claude".into() }), None);
-        assert!(says(&mut app, over(At::Failed, "luna")).contains("( not handed over to claude · luna  alt ↑ × )"));
+        assert!(says(&mut app, over(At::Failed, "luna")).contains("( not handed over to claude · luna  ⌥↑ × )"));
         assert!(says(&mut app, over(At::Going, "luna")).contains("handing over to claude · luna"));
         hear(&mut app, &tx, over(At::Failed, ""));
-        assert!(screen(&mut app).join("\n").contains("( not handed over to claude  alt ↑ × )"));
+        assert!(screen(&mut app).join("\n").contains("( not handed over to claude  ⌥↑ × )"));
         // on its way it can't be taken back, and no other is chosen
         assert!(says(&mut app, switch(At::Going, None, false)).contains("switching to luna"));
         assert!(!app.hits.borrow().iter().any(|(_, h)| *h == Hit::SwitchBack));
-        // the message that waits stands nearer: alt ↑ takes that, and the switch waits on
+        // the message that waits stands nearer: ⌥↑ takes that, and the switch waits on
         says(&mut app, switch(At::Waits, None, false));
         app.session.queue.push("later".to_string().into());
         app.take_back();

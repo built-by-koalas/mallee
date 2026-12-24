@@ -166,8 +166,8 @@ impl App {
         let s = self.switch_shown()?;
         let name = named(&s.agent, &s.model, &s.effort);
         let runs = self.session.runs();
-        // (alt ↑ takes the message beside it first)
-        let back = if self.session.queue.is_empty() { "  alt ↑ ×" } else { "  ×" };
+        // (⌥↑ takes the message beside it first)
+        let back = if self.session.queue.is_empty() { "  ⌥↑ ×" } else { "  ×" };
         let (words, style, back) = match (s.at, s.why) {
             // (another agent was to take over. The reasons are a switch's)
             (At::Failed, _) if !s.agent.is_empty() => (format!("not handed over to {name}"), Style::new().fg(Color::Yellow), back),

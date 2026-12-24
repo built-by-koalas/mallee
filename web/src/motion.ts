@@ -65,12 +65,16 @@ export function drawn(draw: () => void, went: boolean): void {
   if (went) move(document.querySelector(".main .column, .main .me-empty-inner"), { opacity: 0 }, 140);
 }
 
+/** How far down the end of the conversation is. Not scrollHeight: a column under way reaches further down than it will
+ *  stand. With what stands over the column: Canvas keeps air there. */
+export const endOf = (box: HTMLElement, column: HTMLElement): number =>
+  column.offsetTop + column.clientHeight - box.clientHeight;
+
 /** To the end of the conversation, without a jump. Not further than the beginning of a reply that is being written
  *  (`[data-writing]`): nobody loses the line they read. False when it stopped there. `whole`: the end itself is wanted. */
-export function follow(box: Element, column: Element, first: boolean, whole: boolean): boolean {
+export function follow(box: HTMLElement, column: HTMLElement, first: boolean, whole: boolean): boolean {
   const before = box.scrollTop;
-  // Not scrollHeight: a column under way reaches further down than it will stand.
-  const end = column.clientHeight - box.clientHeight;
+  const end = endOf(box, column);
   const reply = whole ? undefined : column.querySelector("[data-writing]");
   const begins = reply ? before + reply.getBoundingClientRect().top - box.getBoundingClientRect().top - shiftOf(column) - 16 : end;
   const to = Math.max(before, Math.min(end, begins));

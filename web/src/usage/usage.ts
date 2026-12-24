@@ -56,6 +56,7 @@ export function fmtDayLabel(day: string, now: Date): string {
   const date = Number(match[3]);
   if (year === now.getFullYear() && month === now.getMonth() && date === now.getDate()) return "Today";
   const d = new Date(year, month, date);
+  if (d.getTime() === new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()) return "Yesterday";
   return `${DAYS[d.getDay()] ?? ""} ${date} ${MONTHS[month] ?? ""}`.trim();
 }
 
@@ -180,9 +181,16 @@ export function planText(times: readonly UsagePlanTimes[] | undefined): string |
 
 export const USAGE_FULL_DAYS: UsageDays = 30;
 
+/** How old the numbers are, in the words the terminal page says too. */
 export function asOfText(iso: string, now: Date): string {
-  const t = fmtClock(iso, now);
-  return t ? `Counted at ${t}` : "";
+  const at = Date.parse(iso);
+  if (Number.isNaN(at)) return "";
+  const s = Math.floor((now.getTime() - at) / 1000);
+  if (s < 10) return "updated just now";
+  if (s < 60) return `updated ${s} s ago`;
+  if (s < 3600) return `updated ${Math.floor(s / 60)} min ago`;
+  if (s < 48 * 3600) return `updated ${Math.floor(s / 3600)} h ago`;
+  return `updated ${Math.floor(s / 86_400)} d ago`;
 }
 
 /** True when fewer than 30 days are whole (including 0 when nothing was ever counted). */

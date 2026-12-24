@@ -54,11 +54,11 @@ use types::{ConversationHead, Turn};
 use readers::Conversation;
 use slash::Item;
 
-const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's conversations) · Tab: the agents and their models\n\
-⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, conversations and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
+const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's threads) · Tab: the agents and their models\n\
+⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, threads and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
 Enter sends, and steers it while it works · ⌥Enter waits for its turn to end · ⌥↑ takes the queue back · ⇧Enter or ⌃J a new line\n\
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
-⌃L Inbox · ↑↓ and Enter choose an answer · Space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
+⌃L Inbox · ↑↓ and Enter choose an answer · Space toggles checkboxes · ⌃Z L threads · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
 Esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
 ⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P agent and model · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
@@ -273,6 +273,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Recover private draft", "ctrl-z d"),
     ("Inbox · agents needing attention", "ctrl-l"),
     ("Usage", "ctrl-z %"),
+    ("Team threads · experimental", ""),
     ("Links and bookmarked files", "/links"),
     ("Terminal", "/terminal"),
     ("Split right: a pane beside", "/split"),
@@ -637,7 +638,13 @@ fn found_models(q: &str, agents: &[(String, Vec<String>)], recent: &[(String, St
             }
         }
     }
-    found.sort_by_key(|f| f.0);
+    // (the name typed whole, then one that begins so, then one that has every word as typed, then scattered letters)
+    let typed = q.trim().to_lowercase();
+    found.sort_by_cached_key(|(score, a, m)| {
+        let (name, text) = (m.to_lowercase(), format!("{} {m}", agents[*a].0).to_lowercase());
+        let rank = if name == typed { 0 } else if name.starts_with(&typed) { 1 } else if typed.split_whitespace().all(|w| text.contains(w)) { 2 } else { 3 };
+        (rank, *score)
+    });
     found.into_iter().map(|(_, a, m)| (a, m)).collect()
 }
 
@@ -968,6 +975,7 @@ struct App {
     unnamed: Vec<(String, Result<String, String>)>,
     /// what is at its limit, by agent and model ("" the agent as a whole), and when that ends
     at_limit: HashMap<(String, String), (String, i64)>,
+    plan_left: HashMap<(String, String), models::Left>,
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
     mode_pick: usize,
@@ -1237,6 +1245,7 @@ impl App {
             catalog: vec![],
             unnamed: vec![],
             at_limit: HashMap::new(),
+            plan_left: HashMap::new(),
             ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
@@ -1641,7 +1650,9 @@ impl App {
         // (the agent that runs is on the account that has its conversation)
         let (tx, runs, conversation) = (self.session.tx.clone(), self.session.runs().to_string(), self.session.target().conversation);
         thread::spawn(move || {
-            let limit = |a: &str, m: &str| mallee::acts::at_limit(a, if a == runs { &conversation } else { "" }, m);
+            let on = |a: &str| if a == runs { conversation.as_str() } else { "" };
+            let _ = tx.send(Msg::Left(models.iter().filter_map(|(a, m)| Some(((a.clone(), m.clone()), models::left_now(a, on(a), m)?))).collect()));
+            let limit = |a: &str, m: &str| mallee::acts::at_limit(a, on(a), m);
             let _ = tx.send(Msg::AtLimit(models.into_iter().filter_map(|(a, m)| limit(&a, &m).map(|says| ((a, m), says))).collect()));
         });
     }
@@ -1673,6 +1684,11 @@ impl App {
         // (one effort alone can be ruled out)
         let effort = if m.id == model { None } else { agents::split_agy_effort(model).map(|(_, e)| e) };
         effort.filter(|e| m.efforts.as_ref().is_some_and(|es| !es.iter().any(|x| x == e))).map(|e| format!("your rule: never with {e}"))
+    }
+
+    /// What is left of the plan for it, in words.
+    pub fn left_words(&self, agent: &str, model: &str) -> Option<String> {
+        self.plan_left.get(&(agent.to_string(), model.to_string())).map(models::left_says)
     }
 
     /// The line about a model: why it can't be chosen, else the person's rule for it, else what it is for.
@@ -3215,6 +3231,7 @@ impl App {
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
                 Msg::AtLimit(all) => (self.at_limit, self.session.dirty) = (all, true),
+                Msg::Left(all) => (self.plan_left, self.session.dirty) = (all, true),
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Browser(said, address) => self.browser_said(said, address),
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,
@@ -6478,6 +6495,7 @@ impl App {
                 "Notes" => self.left_do(sidebar::Row::new(sidebar::Item::Notes, name)),
                 "Designs" => self.left_do(sidebar::Row::new(sidebar::Item::Designs, name)),
                 "Machines" => self.left_do(sidebar::Row::new(sidebar::Item::Machines, name)),
+                "Team threads · experimental" => { self.open_page(&pages::Kind::Team); }
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
@@ -8065,11 +8083,11 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
-                     the agent here the main one; ⌃L goes between it and the conversation.\n\n\
+                     the agent here the main one; ⌃L goes between it and the thread.\n\n\
                      Mallee opens on the agent that runs the others, with this repository's work under it;\n\
                      --here, an agent's name, --thread or --new open on this folder instead: mallee joins the agent\n\
                      left running in this worktree, else opens on its home:\n\
-                     say something to start the agent, ↑ for the repository's conversations, tab\n\
+                     say something to start the agent, ↑ for the repository's threads, tab\n\
                      for another agent. `mallee <agent>` joins that agent's window when there is one.\n\n\
                      mallee sub: an agent's subagents, of any harness (mallee sub for its commands).\n\
                      mallee go: this terminal on a worktree's session on another machine.\n\
@@ -9736,7 +9754,7 @@ mod tests {
         // one that may have arrived stays, to be looked at, and is taken back in its turn
         app.told(app.queued[1].id, "near".into(), Err(format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT)));
         app.queued.push(q("near", Telling::Waits(std::time::Instant::now())));
-        assert!(app.session.note.ends_with("alt ↑ takes back what waits, the last first."), "{}", app.session.note);
+        assert!(app.session.note.ends_with("⌥↑ takes back what waits, the last first."), "{}", app.session.note);
         app.take_back();
         assert!(app.queued.len() == 2 && app.queued[1].telling == Telling::Look);
     }
@@ -9796,6 +9814,12 @@ mod tests {
         let recent = [("agy".to_string(), "gemini-4-neon-xhigh".to_string())];
         assert_eq!(names(super::found_models("neon", &agents, &recent))[0], "agy gemini-4-neon-xhigh");
         assert!(super::found_models("zzz", &agents, &[]).is_empty());
+        let claude = [("claude".to_string(), vec!["opus[1m]".to_string(), "opus".to_string()])];
+        let used = [("claude".to_string(), "opus[1m]".to_string())];
+        assert_eq!(super::found_models("opus", &claude, &used)[0].1, "opus");
+        let many = [("claude".to_string(), ["my-opus", "opus-mini", "opus"].map(String::from).to_vec())];
+        let order: Vec<_> = super::found_models("opus", &many, &[("claude".into(), "my-opus".into())]).into_iter().map(|f| f.1).collect();
+        assert_eq!(order, ["opus", "opus-mini", "my-opus"]);
         let far = vec![("opencode".to_string(), vec!["opencode/nemotron-3.5-lightning-free".to_string()])];
         assert!(super::found_models("neon", &far, &[]).is_empty());
     }

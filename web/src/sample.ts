@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked", "talk"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "late", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "changesPictures", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked", "talk"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -139,6 +139,28 @@ const PLACES: Places = {
     agents: [agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
+/** A shop's pictures: one changed, one new, one deleted, one too big to show. */
+function picturedChanges(): Changes {
+  const part = (file: string) => ({ title: file.slice(file.lastIndexOf("/") + 1), why: "", file, added: 0, removed: 0, rows: [{ kind: "skip" as const, text: "binary: not shown" }], cut: false, findings: [], ...(!file.endsWith("/sign.png") && { was: "0" }), ...(file.endsWith("old-sign.png") ? { change: "deleted" as const } : { blob: "1", change: file.endsWith("/sign.png") ? "new" as const : "changed" as const }) });
+  return { added: 0, removed: 0, files: 4, cut: false, stops: ["art/shelf.png", "art/sign.png", "art/old-sign.png", "art/window.jpg"].map(part) };
+}
+
+/** `price`: the words on the label drawn, so that before and after differ. */
+function pictured(path: string, before: boolean): Calls["picture"]["result"] {
+  if (path === "art/window.jpg") return { size: 6_400_000, why: "Too big to show: at most 5 MB." };
+  if (before ? path === "art/sign.png" : path === "art/old-sign.png") return {};
+  const [width, height] = [480, 320];
+  const pen = Object.assign(document.createElement("canvas"), { width, height });
+  const to = pen.getContext("2d")!;
+  to.fillStyle = before ? "#8a9a8a" : "#c9a15a";
+  to.fillRect(24, 24, width - 48, height - 48);
+  to.fillStyle = "#1d1d1f";
+  to.font = "48px sans-serif";
+  to.fillText(before ? "Bread 3.20" : "Bread 3.40", 96, 176);
+  const data = pen.toDataURL("image/png").split(",")[1]!;
+  return { size: Math.floor((data.length * 3) / 4), type: "image/png", width, height, data };
+}
+
 function reviewOf(thread: string | undefined): Changes {
   if (thread === "shed") {
     return { added: 0, removed: 0, files: 0, cut: false, stops: [] };
@@ -395,11 +417,14 @@ class Host {
     this.after(this.kind === "slow" ? 2500 : 30, () => this.connected());
     if (this.kind === "ends") this.after(2500, () => this.hears.status({ at: "key", why: "Mallee in the browser was stopped. Your agents go on." }));
     if (this.kind === "asksLate") {
-      this.after(5000, () => {
+      const ask = (): void => {
         this.rows = this.rows.map((r) => (r.thread === "till" ? { ...r, state: "asks", asks: "Which bed comes first?" } : r));
         this.home();
         this.state();
-      });
+      };
+      // (a test that has something to do first says when: a slow computer is past 5 s before it has done it)
+      if (Reflect.get(globalThis, "asksWhenSaid") === true) addEventListener("asks", ask, { once: true });
+      else this.after(5000, ask);
     }
     // A linked machine answers later still.
     if (this.kind === "folders") {
@@ -463,6 +488,7 @@ class Host {
     this.hears.status({ at: "up" });
     // `listed`: the agents as models-list tells them, so the panel is there, over what this mallee does
     if (this.kind === "listed") this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [], ...(a.name === "claude" && { adds: true as const }) })) });
+    if (this.kind === "late") this.after(1000, () => this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [] })) }));
     this.home();
     if (this.kind !== "quiet" && this.rows.length > 0) this.tick(1);
   }
@@ -673,7 +699,8 @@ class Host {
       case "commands":
         return { agent: "claude", commands: [{ name: "/compact", about: "Make the thread shorter", kind: "own", text: "/compact " }, { name: "/review", about: "Read the changes", kind: "skill", text: "/review " }, { name: "/config", about: "Settings", kind: "own" }] };
       case "places":
-        return PLACES;
+        // `late`: asked before any agent has told its models; the list brings them a second later
+        return this.kind !== "late" ? PLACES : { machines: PLACES.machines.map((m) => ({ ...m, agents: m.agents.map((a) => ({ ...a, models: [], model: "", efforts: [] })) })) };
       case "folders":
         return { path: "/home/jo/src", folders: ["shop", "garden", "bakery"].map((name) => ({ id: name, name, git: name !== "bakery", project: name !== "bakery" })) };
       case "add":
@@ -837,7 +864,12 @@ class Host {
         });
       }
     }
+    if (method === "picture") {
+      const { path, before } = params as Calls["picture"]["params"];
+      return { result: pictured(path, before) } as Told<M>;
+    }
     if (method === "review") {
+      if (this.kind === "changesPictures") return { result: picturedChanges() } as Told<M>;
       this.reviews++;
       const fails = this.kind === "changesFail";
       const many = this.kind === "changesMany";
@@ -1031,8 +1063,10 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[], counted =
   const long = kind === "usageLong";
   if (long) claudeThreads.push({ agent: "claude", thread: "t4", title: "Move the orders, the customers and all of their old receipts to the new table without closing the shop for one single minute", project: "shop", input: s(4000), output: s(900), replies: s(2), at_api_rates: usd(0.3) });
   let used: UsageUsed[] = byAgent;
-  if (by.includes("agent") && by.includes("thread")) {
-    used = claudeThreads;
+  if (by.includes("thread") && by.length > 1) {
+    const now = new Date();
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    used = claudeThreads.map((t) => ({ ...t, ...(by.includes("model") && { model: "Opus 5.6" }), ...(by.includes("day") && { day }) }));
   } else if (by[0] === "project") {
     used = [{ project: long ? "shop-with-every-label-receipt-and-order-of-the-last-ten-years" : "shop", input: s(10_950_000), cache_read: s(106_500_000), output: s(2_607_000), replies: s(365), at_api_rates: usd(217.44) }];
   } else if (by[0] === "model") {

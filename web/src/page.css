@@ -74,7 +74,7 @@ summary::-webkit-details-marker { display: none; }
 .earlier { padding-left: 32px; color: var(--t3); }
 .earlier .icon { width: 12px; height: 12px; }
 
-.top { flex: none; display: flex; align-items: center; gap: 6px; height: 39px; padding: 0 20px; border-bottom: 1px solid var(--line); }
+.top { flex: none; display: flex; align-items: center; gap: 6px; height: 39px; padding: 0 10px 0 20px; border-bottom: 1px solid var(--line); }
 .title { display: flex; gap: 4px; min-width: 0; }
 .top h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 [data-at="none"] .top h1 { opacity: 0; }
@@ -225,9 +225,12 @@ th { font-weight: 600; }
 .picks { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 16px; min-width: 0; min-height: 32px; }
 .picks .pick { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; color: var(--t3); }
 .picks .pick:hover { color: var(--t1); }
+/* (a drawn sign's strokes begin 2 in from its box: they stand on the words' line) */
+.picks .pick > svg.icon:first-child { margin: 0 2px 0 -2px; }
 .picks .pick > .icon:last-child { flex: none; width: 12px; height: 12px; margin-left: -16px; stroke: currentColor; pointer-events: none; }
 /* (as wide as what it says, so that the gaps between them are the same) */
 .picks select { appearance: none; field-sizing: content; height: 32px; min-width: 0; max-width: 100%; padding: 0 18px 0 0; border: 0; border-radius: var(--r1); background: none; color: inherit; font: var(--ui)/var(--ui-l) var(--sans); cursor: pointer; }
+.picks .pick > button { height: 32px; min-width: 0; padding: 0 18px 0 0; border-radius: var(--r1); color: inherit; font-size: var(--ui); line-height: var(--ui-l); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picks option, .picks optgroup { background: var(--pop); color: var(--t1); }
 .picks .branch { display: flex; align-items: center; gap: 8px; min-height: 32px; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
 .picks .branch input { field-sizing: content; min-width: 148px; max-width: 100%; height: 24px; padding: 0; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--t1); font: inherit; outline: 0; }
@@ -279,11 +282,12 @@ th { font-weight: 600; }
   .thread:has(small) { height: 56px; }
   .fold { height: 44px; }
   .wide, .top .logo { display: none; }
-  .top { height: 52px; gap: 4px; padding: 0 12px 0 4px; }
+  .top { height: 52px; gap: 4px; padding: 0 6px 0 4px; }
   .title { display: block; }
   .top h1 { font-size: var(--read); line-height: var(--ui-l); font-weight: 600; }
   .top .who { display: block; font-size: var(--small); line-height: var(--small-l); }
-  .back { display: grid; flex: none; place-items: center; width: 44px; height: 44px; }
+  /* (its stroke stands on the page's left line, 16; the title on the second) */
+  .back { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: 0 8px 0 -4px; padding-right: 8px; }
   [data-at="none"] .back { display: none; }
   .nums { display: flex; align-items: center; gap: 6px; min-height: 44px; }
   /* Here there is no empty margin for it: it gets its own line, once it shows. */

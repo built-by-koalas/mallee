@@ -48,7 +48,9 @@ export interface Row {
   muted?: true;
 }
 
-export interface Model { id: string; label: string }
+/** What is left of a plan window, as last read: `percent` left, `window` "week", "5 hours"…, `as_of` RFC 3339. */
+export interface Left { percent: number; window: string; as_of: string }
+export interface Model { id: string; label: string; /** where a reading names this model: it wins over the agent's */ left?: Left }
 export interface Agent {
   name: AgentName;
   installed: boolean;
@@ -58,6 +60,8 @@ export interface Agent {
   missing?: string;
   /** Pictures and files can go with a new thread's first words to it. Words: why not. Missing: not said, so no button */
   adds?: true | string;
+  /** missing: not known, and nothing is said */
+  left?: Left;
   model: string;
   models: Model[];
   efforts: string[];
@@ -340,6 +344,14 @@ export interface Changes {
     rows: DiffRow[];
     /** some of its lines, or all, aren't in `rows` */
     cut: boolean;
+    /** what became of the file, as git says; none where it is as it was */
+    change?: "new" | "deleted" | "renamed" | "changed";
+    /** its old name, where it was renamed: `picture` of the old side is asked by it */
+    from?: string;
+    /** of a picture file: git's id of its new side, another whenever its bytes are */
+    blob?: string;
+    /** of a picture file: git's id of its old side, in the change's base; none for a new one */
+    was?: string;
     findings?: Finding[];
   }[];
 }
@@ -518,6 +530,9 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   unadd: { params: { thread: ThreadId | "new"; id: string }; result: true };
   /** 6. The changes of the open thread's checkout */
   review: { params: { thread: ThreadId }; result: Changes };
+  /** One side of a changed picture, `path` as `review` names the file. `data`: its bytes, base64. Too big, or not a png,
+   *  jpeg, webp or gif: `why`. Nothing of it on that side: neither */
+  picture: { params: { thread: ThreadId; path: string; before: boolean }; result: { size?: number; type?: string; width?: number; height?: number; data?: string; why?: string } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
   /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of

@@ -61,6 +61,12 @@ export function outdated({ to, mode, ends_programs }: Chosen, state: OpenState):
   return undefined;
 }
 
+export const ANSWER_FIRST = "Answer the question first, then add the picture.";
+export const NO_FILES = "Files can't be added to this thread.";
+
+/** A file that waits for its thread to take it. */
+export interface Waits { id: string; name: string; size: number; file: File }
+
 export interface Box {
   text: string;
   chosen?: Chosen | undefined;
@@ -72,6 +78,8 @@ export interface Box {
   queue: readonly Waiting[];
   /** The pictures and files that mallee has in this box. */
   files?: readonly Added[] | undefined;
+  /** Pasted or dropped before the thread could take them: they wait here, in this window alone. */
+  waits?: readonly Waits[] | undefined;
   /** How many are on their way into it: nothing is sent meanwhile, for it would go without them. */
   adding?: number | undefined;
   /** Stop was pressed, and not answered yet. */
@@ -958,7 +966,7 @@ export class Desk {
   /** Sends what is in the box. False where nothing can go now. */
   send(open: Open): boolean {
     const { text, chosen, queue, forks, adding } = this.kept(open.thread);
-    if (!mayWrite(open) || (text.trim() === "" && !this.kept(open.thread).files?.length) || forks || adding) return false;
+    if (!mayWrite(open) || (text.trim() === "" && !this.kept(open.thread).files?.length) || forks || adding || this.kept(open.thread).waits) return false;
     if (chosen && open.state) {
       const why = outdated(chosen, open.state);
       if (why !== undefined) return this.set(open.thread, { chosen: undefined, error: why }), false;
@@ -972,6 +980,49 @@ export class Desk {
 
   private stands(thread: ThreadId, files: readonly Added[] = []): void {
     this.set(thread, { files: files.filter((f) => !this.flying.has(f.id)) });
+  }
+
+  // ponytail: in this window alone, a reload loses them; mallee's box takes a file only of an open thread
+  private waited = 0;
+  hold(thread: ThreadId, files: readonly File[]): void {
+    const more = files.map((file) => ({ id: `waits-${++this.waited}`, name: file.name, size: file.size, file }));
+    this.set(thread, { error: undefined, waits: [...(this.kept(thread).waits ?? []), ...more] });
+  }
+
+  /** Gives back what waits, all of it or the one, and lets go of it. */
+  unhold(thread: ThreadId, id?: string): File[] {
+    const all = this.kept(thread).waits ?? [];
+    const out = all.filter((w) => id === undefined || w.id === id);
+    if (out.length === 0) return [];
+    this.set(thread, { waits: out.length === all.length ? undefined : all.filter((w) => !out.includes(w)) });
+    return out.map((w) => w.file);
+  }
+
+  /** Files were pasted, dropped or chosen in this thread's box. */
+  came(open: Open, up: boolean, files: readonly File[]): void {
+    const { thread } = open;
+    if (files.length === 0) return;
+    const goes = filesGo(open, up);
+    if (goes === "question") return this.refuse(thread, ANSWER_FIRST);
+    if (goes === "cannot" || goes === "hold") this.hold(thread, files);
+    if (goes === "cannot") this.refuse(thread, NO_FILES);
+    if (goes === "cannot" || goes === "hold") return;
+    const adds = open.state?.adds;
+    if (adds === true) void this.add(thread, files);
+    else this.refuse(thread, adds ?? NO_FILES);
+  }
+
+  /** How its thread stands is other than it was: what came too early goes once it can. Until then it is kept. */
+  freed(open: Open, up: boolean): void {
+    const goes = filesGo(open, up);
+    if (!this.kept(open.thread).waits) return;
+    if (goes === "cannot") this.refuse(open.thread, NO_FILES);
+    if (goes === "add") this.came(open, up, this.unhold(open.thread));
+  }
+
+  /** A thread that waits for its files can be named anew while another one is looked at. */
+  follow(rows: readonly { thread: ThreadId; was?: ThreadId }[]): void {
+    for (const { thread, was } of rows) if (was !== undefined && this.kept(was).waits) this.rename(was, thread);
   }
 
   refuse(thread: ThreadId, why: string): void {
@@ -1048,7 +1099,7 @@ export class Desk {
   async fork(open: Open): Promise<void> {
     const { thread, state } = open;
     const { text, forks } = this.kept(thread);
-    if (!state?.target || !mayWrite(open) || state.busy || text.trim() === "" || forks) return;
+    if (!state?.target || !mayWrite(open) || state.busy || text.trim() === "" || forks || this.kept(thread).waits) return;
     const params: Calls["fork"]["params"] = { thread: this.at(thread), target: state.target, text, from: { agent: state.agent, model: state.model, effort: state.effort } };
     const asked = JSON.stringify(params);
     const before = this.forked[params.thread];
@@ -1305,7 +1356,7 @@ export class Desk {
     const { thread } = open;
     const target = open.state?.target;
     const { text, forks, adding } = this.kept(thread);
-    if (!target || (text.trim() === "" && !this.kept(thread).files?.length) || forks || adding) return;
+    if (!target || (text.trim() === "" && !this.kept(thread).files?.length) || forks || adding || this.kept(thread).waits) return;
     await this.waits(thread, target, text, "", text, this.takes(thread));
   }
 
@@ -1390,7 +1441,9 @@ export class Desk {
     this.went.delete(first.id);
     // It is still mallee's: held there with its reason, or waiting as before.
     const later = told.code === "busy" ? BUSY : told.code === "unsure" ? UNSURE : undefined;
-    const holds = told.code === "held" || told.code === "unsure" ? told.error : undefined;
+    // (who pressed is told in the box's own line; what went by itself says at its row why it was refused)
+    const refused = !pressed && later === undefined && told.code !== "changed" && told.code !== "stream" && nothingSent(told.code);
+    const holds = told.code === "held" || told.code === "unsure" || refused ? told.error : undefined;
     // Another window was quicker, or the same call before, whose answer was lost: "Nothing was sent" can be untrue. What is
     // kept says where it is, and that is told only to somebody who pressed. What goes by itself never says that it was refused
     const lost = told.code === "changed" && this.mine.has(this.at(thread));
@@ -1546,4 +1599,12 @@ export const goesFrom = (open: Open): string | undefined => open.entries?.findLa
 export function mayWrite(open: Open): boolean {
   const s = open.state;
   return s !== undefined && !open.asked && !open.refused && !s.asks && !s.sign_in && !s.starting && !s.stopping && s.folder_gone !== true;
+}
+
+/** What becomes of files that are pasted or dropped now. */
+export function filesGo(open: Open, up: boolean): "add" | "hold" | "cannot" | "question" {
+  if (open.refused || open.state?.sign_in || open.state?.folder_gone === true) return "cannot";
+  if (open.state?.asks) return "question";
+  // (opening, starting, stopping, or not connected: it passes)
+  return up && mayWrite(open) ? "add" : "hold";
 }

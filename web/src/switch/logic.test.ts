@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side } from "./logic.ts";
+import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type AgentOf, type Choice, type Cut, type Now, type Side, ranked, leftSays } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -21,8 +21,8 @@ test("a new thread names each effort of an agy model as a model of its own, and 
 
 test("a switch never cuts a turn off, and nothing is switched under a question", () => {
   assert.equal(plan({}, { model: "sonnet" }).does, "now");
-  assert.deepEqual([plan({ at: "works" }, { model: "sonnet" }).does, plan({ at: "works" }, { model: "sonnet" }).says], ["waits", "Switches when claude is done."]);
-  assert.deepEqual(plan({ at: "asks" }, { model: "sonnet" }), { does: "refused", says: "Answer the question first.", also: [] });
+  assert.deepEqual([plan({ at: "works" }, { model: "sonnet" }).does, plan({ at: "works" }, { model: "sonnet" }).says], ["waits", "claude works to the end of this turn, then goes on with Sonnet · high."]);
+  assert.deepEqual(plan({ at: "asks" }, { model: "sonnet" }), { does: "refused", says: "Answer the question first, then switch the agent or model.", also: [] });
   assert.equal(plan({ at: "starting" }, { model: "sonnet" }).does, "refused");
   assert.equal(plan({ at: "works" }, { agent: "agy", model: "helium" }).says, "Stop claude first.");
   assert.equal(plan({ at: "works" }, {}).does, "nothing", "what runs already");
@@ -85,7 +85,7 @@ test("the list is offered as models-list tells it, and not at all by a mallee th
   const listed = { ...today_, switches: "typed" as const, usable: true, more: 2, models: [{ id: "opus", label: "Opus", usable: true, efforts: ["high"] }, { id: "fable", label: "Fable", usable: false, why: "your rule: never" }, { id: "haiku", label: "Haiku", usable: true, efforts: [] }] };
   const [claude] = offered([listed]);
   assert.deepEqual([claude?.usable, claude?.more, claude?.models.map((m) => [m.id, m.usable, m.efforts])], [true, 2, [["opus", true, ["high"]], ["fable", false, ["low", "high"]], ["haiku", true, []]]], "a model's own, else its agent's");
-  assert.deepEqual([offered([{ ...listed, installed: false }]), offered([{ ...listed, signed_in: false }])[0]?.why], [[], "not signed in"]);
+  assert.deepEqual([offered([{ ...listed, installed: false }]), offered([{ ...listed, signed_in: false }])[0]?.why], [[], "needs a sign-in"]);
 });
 
 test("what a restart or another agent may end is said, and goes along as said; pi needs its yes where nobody knows what was allowed", () => {
@@ -117,7 +117,7 @@ test("a rule and a reached limit hold for the model and for its agent", () => {
 
 test("what a restart ends, and what goes to another company, is said before the press", () => {
   const agy: Partial<Now> = { runs: { agent: "agy", model: "carbon", effort: "high" } };
-  assert.deepEqual(plan(agy, { model: "helium" }), { does: "now", says: "Starts agy again on this thread.", also: [] });
+  assert.deepEqual(plan(agy, { model: "helium" }), { does: "now", says: "Starts agy again on this thread, with helium · high.", also: [] });
   assert.deepEqual(plan({ ...agy, background: 1 }, { model: "helium" }).also, ["The program it left running may end."]);
   const over = plan({}, { agent: "agy", model: "helium" });
   assert.deepEqual([over.does, over.says], ["message", "agy takes over with this message."]);
@@ -175,4 +175,39 @@ test("typing finds every word, what can be chosen first, and says how many more 
   assert.equal(find("  ", AGENTS, [], rows, today), undefined);
   assert.equal(find("sold claude", AGENTS, [], rows, today)?.threads.length, 0);
   assert.ok((find("model", AGENTS, [], [], today)?.more.models ?? 0) > 0);
+});
+
+test("of opencode it is said that it asks before commands and edits, not before every change", () => {
+  const opencode: AgentOf = { name: "opencode", usable: true, switches: "restart", more: 0, models: [{ id: "shop/one", label: "One", usable: true, efforts: [] }] };
+  const said = (more: Partial<Now>, to: Choice) => planOf(now(more), to, [...AGENTS, opencode], today);
+  const its: Choice = { agent: "opencode", model: "shop/one", effort: "" };
+  assert.equal(said({ at: "sleeps" }, its).also[0], "It asks you before commands and edits, whatever claude was allowed.");
+  const pi = agent("pi");
+  assert.equal(said({ runs: its, at: "rests" }, { agent: "pi", model: pi.models[0]!.id, effort: "" }).yes, "opencode asks you before commands and edits, pi never does. Go on with pi all the same.");
+});
+
+test("what is left of a plan is said in the terminal's words, and nothing where it isn't known", () => {
+  const at = new Date(2026, 11, 24, 0, 30);
+  assert.equal(leftSays({ percent: 62, window: "week", as_of: at.toISOString() }, at), "62% of the week left, as of 00:30");
+  assert.equal(leftSays(undefined, at), undefined);
+});
+
+test("the panel has the server's word on what is left, a model's and its agent's, and reckons nothing of its own", () => {
+  const of = (percent: number) => ({ percent, window: "week", as_of: "2026-12-24T05:30:00Z" });
+  const [agent] = offered([{ name: "claude", installed: true, switches: "typed", model: "", efforts: [], left: of(20), models: [{ id: "opus", label: "Opus", left: of(90) }] }]);
+  assert.deepEqual([agent?.left, agent?.models[0]?.left], [of(20), of(90)]);
+});
+
+test("what is typed hits a name before a description, and a name that can't be chosen passes Enter to no other", () => {
+  const rows = [{ name: "default", about: "opus 5.6" }, { name: "Opus 5.6 [1m]", about: "" }, { name: "opus", about: "for long work" }, { name: "fable", about: "", off: true }, { name: "haiku", about: "quicker than fable" }, { name: "old opus", about: "" }];
+  const typed = (words: string) => ranked(rows, words, (r) => [r.name], (r) => r.about, (r) => r.off === true).map((r) => r.name);
+  assert.deepEqual(typed("opus"), ["opus", "Opus 5.6 [1m]", "old opus", "default"]);
+  assert.deepEqual(typed("Fable"), ["fable", "haiku"]);
+  assert.deepEqual(typed(""), ["default", "Opus 5.6 [1m]", "opus", "haiku", "old opus", "fable"]);
+  assert.deepEqual(typed("nothing"), []);
+});
+
+test("the whole name, as label or id, then names that begin so, then names that hold it, then descriptions", () => {
+  const rows = [{ names: ["Big opus"], about: "" }, { names: ["Opus 5.6 [1m]", "opus[1m]"], about: "" }, { names: ["Opus 5.6", "opus"], about: "", off: true }, { names: ["default"], about: "opus" }];
+  assert.deepEqual(ranked(rows, "opus", (r) => r.names, (r) => r.about, (r) => r.off === true).map((r) => r.names[0]), ["Opus 5.6", "Opus 5.6 [1m]", "Big opus", "default"]);
 });
