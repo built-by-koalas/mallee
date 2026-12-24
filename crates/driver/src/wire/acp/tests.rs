@@ -221,7 +221,7 @@ fn opencode_modes_against_acp_stand() {
     assert_eq!(got_def, "");
     assert_eq!(def_term, ["opencode", "--session", &sid]);
 
-    // 6. env_for merges existing JSON config and fails closed on bad JSON; semver floor
+    // 6. env_for merges existing JSON config (from Start.env or inherited env) and fails closed on bad JSON; semver floor
     let merged = env_for(&Start {
         agent: "opencode".into(),
         mode: "ask".into(),
@@ -232,9 +232,57 @@ fn opencode_modes_against_acp_stand() {
     let val: Value = serde_json::from_str(&merged.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
     assert_eq!(val["model"], "a/b");
     assert_eq!(val["policies"].as_array().unwrap().len(), 3);
+    // inherited process env OPENCODE_CONFIG_CONTENT is preserved and merged when Start.env omits it
+    let inherited = env_for_with(
+        &Start { agent: "opencode".into(), mode: "ask".into(), ..Default::default() },
+        Some(r#"{"policies":[{"action":"tool.use","resource":"shell:sudo *","effect":"deny"}]}"#),
+    )
+    .unwrap();
+    let ival: Value = serde_json::from_str(&inherited.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
+    assert_eq!(ival["policies"].as_array().unwrap().len(), 3);
     assert!(env_for(&Start { agent: "opencode".into(), mode: "ask".into(), env: vec![("OPENCODE_CONFIG_CONTENT".into(), "{bad".into())], ..Default::default() }).is_err());
     for ok in ["2.4.4", "2.5.1", "v2.5.1-beta.1", "3.0.0"] { assert!(opencode_policy_supported(ok), "{ok}"); }
     for bad in ["2.4.3", "2.3.9", "0.0.1", "", "unknown"] { assert!(!opencode_policy_supported(bad), "{bad}"); }
+
+    // 7. project config setting experimental.tool.auto to allow refuses start in ask/plan before creating dir
+    let cfg_dir = root.join("proj-cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("opencode.json"),
+        r#"{"policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#,
+    )
+    .unwrap();
+    for mode in ["ask", "plan"] {
+        let dir = root.join(format!("cfg-refused-{mode}"));
+        let mut env = base_env.clone();
+        env.push(("HOME".into(), root.to_string_lossy().into()));
+        env.push(("XDG_CONFIG_HOME".into(), String::new()));
+        env.push(("OPENCODE_CONFIG_CONTENT".into(), String::new()));
+        let err = w
+            .start(&Start { dir: dir.clone(), cwd: cfg_dir.clone(), agent: "opencode".into(), mode: mode.into(), task: "hello".into(), env, ..Default::default() })
+            .unwrap_err();
+        assert!(err.contains("opencode.json"), "{err}");
+        assert!(!dir.exists(), "nothing should be created when config check refuses");
+    }
+
+    // 8. config added after startup refuses the next tell() in ask mode
+    let late_proj = root.join("late-proj");
+    std::fs::create_dir_all(&late_proj).unwrap();
+    let late_dir = root.join("late-stream");
+    let mut env = base_env.clone();
+    env.push(("HOME".into(), root.to_string_lossy().into()));
+    env.push(("XDG_CONFIG_HOME".into(), String::new()));
+    env.push(("OPENCODE_CONFIG_CONTENT".into(), String::new()));
+    w.start(&Start { dir: late_dir.clone(), cwd: late_proj.clone(), agent: "opencode".into(), mode: "ask".into(), task: "hello".into(), env, ..Default::default() }).unwrap();
+    until(|| w.state(&late_dir) == Some(State::Resting));
+    std::fs::write(
+        late_proj.join("opencode.json"),
+        r#"{"policies":[{"action":"experimental.tool.auto","resource":"shell:*","effect":"allow"}]}"#,
+    )
+    .unwrap();
+    let err = w.tell(&late_dir, "next", &[]).unwrap_err();
+    assert!(err.contains("opencode.json"), "{err}");
+    let _ = crate::headless::stop(&late_dir);
 
     let _ = std::fs::remove_dir_all(&root);
 }
