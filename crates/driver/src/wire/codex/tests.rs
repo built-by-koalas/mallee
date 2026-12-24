@@ -460,8 +460,14 @@ fn codexs_own_words_never_read_as_a_field_or_as_mallees_in_any_question() {
         let (_run, s) = run(&format!("f{what}"), &format!("forge-{what}"), &[]);
         Codex.start(&s).unwrap();
         let r = asked(&s.dir);
-        let text = &r.asks.text;
+        let mut text = r.asks.text.as_str();
         assert!(text.contains("forged"), "{what}: {text}");
+        // a command that is drawn as one stands as it is, after its words: every screen draws it apart
+        if what == "command" {
+            let command = r.command.as_deref().expect("drawn as one");
+            assert!(command.contains('\n'), "of several lines");
+            text = text.strip_prefix(&format!("Allow it? Ran {command}")).unwrap_or_else(|| panic!("not as drawn:\n{text}"));
+        }
         let forged = |l: &str| ["in: /forged", "why: forged", "## Allow"].iter().any(|f| l.starts_with(f));
         assert!(!text.lines().any(forged), "{what}:\n{text}");
         assert!(r.asks.options.iter().chain(&r.asks.notes).all(|o| !o.contains('\n')), "{what}: {:?}", r.asks.options);

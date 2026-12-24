@@ -689,7 +689,8 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
             } else if net.is_object() {
                 format!("Allow network access to {}://{}?\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
             } else {
-                format!("Allow it? Ran {command}")
+                // as it is: screens find `Request.command` here and draw it apart, and the rules judge these words
+                format!("Allow it? Ran {raw}")
             };
             if p["cwd"].is_string() { t += &format!("\nin: {}", said(&p["cwd"])); }
             (t, kind == "command" && (!command.is_empty() || net.is_object()), true)
