@@ -5,6 +5,7 @@ import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
 import { patchRows, totals, splitLines } from "./patch.ts";
 import { bad, stateOf } from "../talk/state.ts";
+import { results } from "../talk/results.ts";
 import "./cards.css";
 
 const DIFF_PREVIEW = 24;
@@ -207,6 +208,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
   const shownOutput = allOutput.slice(-TERM_PREVIEW);
   const totalLines = Math.max(props.turn.lines, allOutput.length);
   const displayedCmd = showCommand ? cmdLines : cmdLines.slice(0, 1);
+  const tests = props.running ? undefined : results(props.command, rawOutput, totalLines <= allOutput.length);
 
   return (
     <div class="mc-card" role="group" aria-label={`Command ${title}`}>
@@ -215,6 +217,12 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
         <span class="mc-title" title={title}>{title}</span>
         {status !== undefined && <span class={bad(status) ? "mc-fail" : "mc-muted"}>{status}</span>}
       </header>
+      {tests && (
+        <div class="tool-tests">
+          <p><b class={tests.failed > 0 ? "mc-fail" : "mc-addt"}>{tests.failed > 0 ? `${tests.failed} failed` : `${tests.passed} passed`}</b>{tests.failed > 0 && <span class="mc-muted">, {tests.passed} passed</span>}</p>
+          {tests.names.length > 0 && <ul>{tests.names.slice(0, 10).map((n) => <li key={n}>{n}</li>)}</ul>}
+        </div>
+      )}
       <div
         class="mc-body mc-term-body"
         ref={scrollRef}
