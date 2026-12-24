@@ -2847,3 +2847,11 @@ test("held files move with their thread's new name while another one is looked a
   desk.rename("new-1", "claude:c1");
   assert.equal(desk.box("claude:c1").waits?.length, 1);
 });
+
+test("a waiting message that is refused as it goes by itself says why at its row", async (t) => {
+  const why = "opencode isn’t set to ask. Nothing was sent.";
+  const { desk, mallee, pass } = await setup(t, { queue: [{ id: "q1", text: "first" }], said: { error: why, code: "unsupported" } });
+  await desk.next(open({ target }), false); // (nobody pressed)
+  await pass();
+  assert.deepEqual([mallee.of("say").length, desk.box("a").holds, desk.box("a").queue.length], [1, why, 1]);
+});
