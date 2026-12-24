@@ -131,6 +131,8 @@ div.dock { max-width: calc(var(--talk) + 40px); }
 @supports (position-area: top center) {
   :root[data-canvas] .dock .box { flex: none; anchor-name: --writing; }
   :root[data-canvas] .dock .box > :is(.sw, .onbox) { position: fixed; inset: auto; position-anchor: --writing; position-area: top center; position-try: most-height flip-block; justify-self: start; margin-block: 8px; max-height: min(620px, calc(100% - 16px)); }
+  /* (the panel's ground hangs out by its padding here too) */
+  :root[data-canvas] .dock .box > .sw { margin-left: -17px; }
 }
 /* (on a phone it is a sheet from below, as in Chat) */
 @media (max-width: 720px) {
