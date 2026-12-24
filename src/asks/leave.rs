@@ -21,7 +21,7 @@ pub(crate) fn once_and_deny(agent: &str, a: &Asks) -> (Option<usize>, Option<usi
     let (known, once, deny, deny_starts): (bool, &[&str], &[&str], &[&str]) = match agent {
         // its "Yes" is also how it keeps an API key or trusts a server: only under a tool's own question
         "claude" => (asks(&["Do you want to proceed?", "Do you want to make this edit", "Do you want to create ", "Do you want to overwrite ",
-            "Do you want to allow Claude to ", "Allow it? "]) && own_key(a, agent).is_none(), &["Yes"], &["No"], &["No, and tell Claude"]),
+            "Do you want to allow Claude to ", "Allow it? ", mallee_driver::headless::LEAVING]) && own_key(a, agent).is_none(), &["Yes"], &["No"], &["No, and tell Claude"]),
         "codex" => (true, if asks(&["Would you like to "]) { &["Yes, proceed", "Yes, just this once"] } else { &["Yes, just this once"] },
             &["No, continue without running it"], &["No, and tell Codex"]),
         "agy" => (true, if asks(&["Run this command?"]) { &["Yes, run command", "Yes, allow once"] } else { &["Yes, allow once", "Allow once"] },

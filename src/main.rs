@@ -2093,7 +2093,10 @@ impl App {
             .filter(|r| (!r.foreign || !r.pane.is_empty()) && r.up && r.machine == "local")
             .map(|r| Watched { remote: r.machine != "local", pane: r.pane, target: r.key, path: r.path, window: r.window, agent: r.agent }).collect();
         // home lists the agents that need you, as the dashboard does: read while either shows, or words wait for one
-        *self.watch.lock().unwrap() = (self.reads_agents(), self.checkout().to_string_lossy().into_owned(), places);
+        let reads = self.reads_agents();
+        // unread from here on, what was asked there can be answered or stopped: none of it is shown as asked on coming back
+        if !reads { self.details.values_mut().for_each(|d| d.asks = None); }
+        *self.watch.lock().unwrap() = (reads, self.checkout().to_string_lossy().into_owned(), places);
     }
 
     /// Where the row in hand stands among `rows`: the one place it is given a number, for the rows sort

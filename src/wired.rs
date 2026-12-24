@@ -282,7 +282,9 @@ impl Heard {
             let done = status == Status::Done;
             if command.is_empty() && title.is_empty() || !done && asking == Some(id.as_str()) { continue; }
             // never done, and refused, or its turn over before anything let it begin: it is not said to have run
-            let (words, how) = if command.is_empty() {
+            let (words, how) = if command.is_empty() && said == Some(false) && !done {
+                ("You refused ", "rejected")
+            } else if command.is_empty() {
                 ("", match status { Status::Done => "ok", Status::Failed => "error", _ if self.ended => "interrupted", _ => "running" })
             } else if done {
                 ("Ran ", "ok")
@@ -549,6 +551,10 @@ mod tests {
         h.take(Event::Ended { failed: None });
         h.take(again("c", Status::Running));
         assert_eq!(told(&h, None, &said(false)), ["Running echo stand-1 / running"]);
+        // so is one that runs no command
+        let mut h = Heard::default();
+        h.take(Event::Step { id: "c".into(), title: "Write".into(), detail: r#"{"file_path":"hello.txt"}"#.into(), status: Status::Failed });
+        assert_eq!(told(&h, None, &said(false)), ["You refused Write / rejected"]);
     }
 
     #[test]

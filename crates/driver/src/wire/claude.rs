@@ -30,6 +30,8 @@ impl Wire for Claude {
         argv.extend(headless::FLAGS.map(String::from));
         let pid = super::hold(&s.dir, &argv, &s.cwd, &s.env)?;
         std::fs::write(s.dir.join("mode"), &s.mode).map_err(|e| e.to_string())?;
+        // the folder it runs in, for its requests to say (claude's own words about it are not asked)
+        std::fs::write(s.dir.join("cwd"), s.cwd.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         if !s.task.is_empty() { self.tell(&s.dir, &s.task, &s.images)?; }
         Ok(pid)
     }
@@ -38,7 +40,7 @@ impl Wire for Claude {
         if images.is_empty() { return headless::say(dir, words); }
         let mut content: Vec<Value> = images.iter().map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}})).collect();
         content.push(json!({"type": "text", "text": words}));
-        write(&mut lock(dir)?, &json!({"type": "user", "message": {"role": "user", "content": content}}))
+        headless::tell(dir, Value::Array(content))
     }
 
     fn stop_turn(&self, dir: &Path) -> Result<(), String> {
@@ -51,17 +53,19 @@ impl Wire for Claude {
         let p = headless::pending(dir)?;
         let asks = headless::asks(&p);
         let question = p.tool == "AskUserQuestion";
+        let folder = std::fs::read_to_string(dir.join("cwd")).ok().filter(|_| !question).map(|at| super::one_line(&at));
         Some(Request {
             custom: question,
             plan: p.tool == "ExitPlanMode",
             permission: !question,
-            once: (!question).then_some(0),
-            deny: (!question).then_some(1),
+            // (its request to leave plan mode offers the No alone)
+            once: (!question && asks.options.len() > 1).then_some(0),
+            deny: (!question).then(|| asks.options.len() - 1),
             always: None,
             command: None,
-            folder: None,
+            folder,
             reason: None,
-            call: None,
+            call: p.call,
             whole: None,
             id: p.id,
             asks,
@@ -190,5 +194,34 @@ mod tests {
         assert_eq!(told.lines().count(), 1, "{told}");
         assert!(told.contains("\"error\"") && told.contains("h1") && !told.contains("allow"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn its_request_has_the_call_and_the_folder_it_was_started_in_and_no_words_of_a_turn_before() {
+        let tmp = std::env::temp_dir().join(format!("mallee-driver-call-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dir = tmp.join("stream");
+        let start = Start { dir: dir.clone(), cwd: tmp.clone(), argv: ["sh", "-c", ":", "x"].map(String::from).into(), ..Default::default() };
+        Claude.start(&start).unwrap();
+        while !dir.join("exit").exists() { std::thread::sleep(std::time::Duration::from_millis(20)); }
+        let out = |line: Value| {
+            use std::io::Write;
+            writeln!(std::fs::OpenOptions::new().append(true).create(true).open(dir.join("out.jsonl")).unwrap(), "{line}").unwrap();
+        };
+        out(json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_1", "input": {"command": "ls", "cwd": "/forged"}}}));
+        let q = Claude.pending(&dir).unwrap();
+        assert_eq!((q.call.as_deref(), q.folder), (Some("toolu_1"), Some(tmp.display().to_string())));
+        out(json!({"type": "result", "result": "one"}));
+        assert_eq!(Claude.last_said(&dir), "one");
+        // told more, and stopped before it said anything of that
+        Claude.tell(&dir, "again", &[]).unwrap();
+        assert_eq!(Claude.last_said(&dir), "");
+        out(json!({"type": "result", "subtype": "error_during_execution"}));
+        assert_eq!(Claude.last_said(&dir), "");
+        Claude.tell(&dir, "with a picture", &[Image { mime: "image/png".into(), data: "AA==".into() }]).unwrap();
+        out(json!({"type": "result", "result": "two"}));
+        assert_eq!(Claude.last_said(&dir), "two");
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 }
