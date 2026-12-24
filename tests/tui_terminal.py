@@ -33,6 +33,11 @@ class Terminal:
             path = cache / f"models-{provider}.json"
             if not path.exists():
                 path.write_text("[]")
+        # The suites on this were written for Chat: each home is one whose person chose it, unless a part says otherwise.
+        chose = home / "config/mallee/write"
+        if not chose.exists():
+            chose.parent.mkdir(parents=True, exist_ok=True)
+            chose.write_text("chat\n")
         self.home = home
         self.target = target or home.name
         self.clicked = ""

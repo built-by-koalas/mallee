@@ -1050,6 +1050,8 @@ while True:
                 app.sub_answer.insert("%docs".into(), (question.key(), n));
                 app.sub_card = Some(("%docs".into(), question.key()));
                 (app.cols, app.reading) = (80, 74);
+                // (the heights below are Chat's)
+                app.layout.mode = crate::tui::Mode::Chat;
                 app.layout_thread();
                 over(&mut app);
                 let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
@@ -1089,6 +1091,9 @@ while True:
                 assert!(h < 39 || rows.contains("Which first?"), "{rows}");
             }
             assert!(gave_way);
+            // Canvas, the layout where nobody chose: cut, a yes only opens there too
+            let (rows, key) = under(&|a: &mut App| { a.layout.mode = crate::tui::Mode::Canvas; a.layout_thread(); }, &long, 1, 24);
+            assert!(rows.contains(OPEN) && !rows.contains(SEND) && key == "tab", "{key} {rows}");
             // scrolled, a yes goes only with the card's last row in view as well as its first
             let mut seen = [false; 2];
             for scroll in 0..14 {
