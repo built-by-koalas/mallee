@@ -489,7 +489,9 @@ const MODES: &str = "session/set_mode";
 fn choose(dir: &Path, wire: &Acp, kind: Kind, value: &str) -> Result<(), String> {
     let all = wire.settings(dir);
     let found = all.iter().filter(|s| s.kind == kind).find_map(|s| {
-        s.choices.iter().find(|c| c.value == value || c.name.eq_ignore_ascii_case(value)).map(|c| (s.id.clone(), c.value.clone()))
+        // Only the mode id can hold a launch to its permission policy.
+        s.choices.iter().find(|c| c.value == value || (kind != Kind::Mode && c.name.eq_ignore_ascii_case(value)))
+            .map(|c| (s.id.clone(), c.value.clone()))
     });
     match found {
         Some((id, value)) => set_raw(dir, &id, &value),

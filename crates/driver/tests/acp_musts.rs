@@ -162,6 +162,31 @@ fn only_no_where_it_is_not_all_shown() {
 }
 
 #[test]
+fn launch_uses_the_mode_id_even_when_another_mode_has_its_name() {
+    let st = Stage::new("launch-mode");
+    let stand = STAND.replace("availableModes=[", r#"availableModes=[dict(id="auto", name="Plan"), dict(id="other", name="Ask"), "#);
+    assert_ne!(stand, STAND);
+    std::fs::write(st.0.join("grok"), stand).unwrap();
+    for mode in ["plan", "ask"] {
+        let mut s = st.spec("grok", mode);
+        s.mode = mode.into();
+        let started = wire::of("grok").unwrap().start(&s);
+        let sent = wire::read(&s.dir.join("in.jsonl"), 0).0;
+        let modes: Vec<_> = sent.iter().filter(|m| m["method"] == "session/set_mode")
+            .map(|m| m["params"]["modeId"].as_str().unwrap()).collect();
+        let told = sent.iter().any(|m| m["method"] == "session/prompt");
+        if mode == "plan" {
+            started.unwrap();
+            assert_eq!(modes, ["plan"]);
+            assert!(told);
+        } else {
+            assert!(started.unwrap_err().contains("can't be held to ask"));
+            assert!(modes.is_empty() && !told);
+        }
+    }
+}
+
+#[test]
 fn its_own_terminal_is_in_the_same_mode_or_not_at_all() {
     let st = Stage::new("terminal");
     let mut s = st.spec("opencode", "ask");
