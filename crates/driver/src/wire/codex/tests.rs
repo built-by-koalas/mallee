@@ -41,6 +41,73 @@ fn asked(dir: &Path) -> Request {
     until(|| Codex.pending(dir))
 }
 
+/// Append server messages to an active turn. The stand-in won't resolve these requests for us.
+fn stream(name: &str) -> (Run, PathBuf, std::fs::File) {
+    let (guard, s) = run(name, "slow", &[]);
+    Codex.start(&s).unwrap();
+    until(|| Seen::of(&s.dir).turn);
+    let out = std::fs::OpenOptions::new().append(true).open(s.dir.join("out.jsonl")).unwrap();
+    (guard, s.dir, out)
+}
+
+#[test]
+fn only_this_threads_requests_can_be_shown_or_answered() {
+    let (_run, dir, mut out) = stream("foreign");
+    let other = json!({"id":17,"method":COMMAND,"params":{"threadId":"other","turnId":"b1","itemId":"c","command":"pwd","cwd":"/work"}});
+    write(&mut out, &other).unwrap();
+    let unowned = json!({"id":18,"method":COMMAND,"params":{"command":"pwd","cwd":"/work"}});
+    write(&mut out, &unowned).unwrap();
+    assert!(Codex.pending(&dir).is_none());
+    let expected = request(&other, &Seen::default(), &Map::new()).asks;
+    assert!(Codex.answer(&dir, "1", &expected, "Yes").is_err());
+    assert!(!read(&dir.join("in.jsonl"), 0).0.iter().any(|r| r["id"] == 17 || r["id"] == 18));
+}
+
+#[test]
+fn a_foreign_patch_or_resolution_cannot_change_a_local_file_card() {
+    let (_run, dir, mut out) = stream("patch");
+    let changes = |path| json!([{"path":path,"kind":{"type":"add"},"diff":"+line"}]);
+    let item = |thread, path| json!({"method":"item/started","params":{"threadId":thread,
+        "item":{"type":"fileChange","id":"f","changes":changes(path)}}});
+    write(&mut out, &item("th-1", "mine")).unwrap();
+    write(&mut out, &item("other", "wrong")).unwrap();
+    write(&mut out, &json!({"method":"item/fileChange/patchUpdated","params":{"threadId":"other","itemId":"f","changes":changes("theirs")}})).unwrap();
+    write(&mut out, &json!({"id":19,"method":FILES,"params":{"threadId":"th-1","turnId":"tu-1","itemId":"f"}})).unwrap();
+    let here = Codex.pending(&dir).unwrap();
+    assert_eq!(here.asks.text, "Allow it to change files?\nadd mine\n  +line");
+    write(&mut out, &json!({"method":"serverRequest/resolved","params":{"threadId":"other","requestId":19}})).unwrap();
+    assert_eq!(Codex.pending(&dir).unwrap().id, here.id);
+}
+
+#[test]
+fn an_approval_cannot_be_replayed_if_the_answer_log_fails() {
+    let (_run, dir, mut out) = stream("once");
+    write(&mut out, &json!({"id":18,"method":COMMAND,"params":{"threadId":"th-1","turnId":"tu-1","command":"pwd"}})).unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    std::fs::create_dir(dir.join("answered.jsonl")).unwrap();
+    let send = || Codex.answer(&dir, &q.id, &q.asks, "Yes");
+    send().unwrap();
+    SEEN.lock().unwrap().remove(&dir);
+    assert_eq!(send(), Err(super::super::Unanswered::Gone));
+    let told = read(&dir.join("in.jsonl"), 0).0;
+    assert_eq!(told.iter().filter(|r| r["id"] == 18 && r["result"]["decision"] == "accept").count(), 1);
+    assert!(Codex.pending(&dir).is_none());
+}
+
+#[test]
+fn an_unsent_final_answer_keeps_the_previous_fields() {
+    let (_run, s) = run("retry-last", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    let last = asked(&s.dir);
+    assert!(Codex.answer(&s.dir, &last.id, &last.asks, &"x".repeat(super::super::LINE)).is_err());
+    assert_eq!(Codex.pending(&s.dir).unwrap().id, last.id);
+    Codex.answer(&s.dir, &last.id, &last.asks, "again").unwrap();
+    rests(&s.dir);
+    assert!(Codex.last_said(&s.dir).contains("Apple"));
+}
+
 #[test]
 fn a_thread_is_started_told_asked_and_taken_up() {
     let (_run, s) = run("turns", "hello", &[]);

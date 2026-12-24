@@ -136,7 +136,7 @@ impl Wire for Codex {
         let (Some(thread), Some(turn)) = (seen.thread.as_ref(), seen.turn.as_ref()) else { return Ok(()) };
         for r in &seen.open {
             if let Some(result) = refusal(r) {
-                reply(dir, &mut f, r, "result", result)?;
+                reply(&mut f, r, "result", result)?;
             }
         }
         write(&mut f, &json!({"id": id("stop"), "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}}))?;
@@ -195,7 +195,7 @@ impl Wire for Codex {
                 std::fs::write(&tmp, Value::Object(answers).to_string()).and_then(|_| std::fs::rename(tmp, &kept)).map_err(|e| e.to_string())?;
                 return Ok(format!("{said}; it asks one more"));
             }
-            let _ = std::fs::remove_file(kept);
+            // Earlier fields go only when the reply is on disk or the request closes.
             json!({"answers": answers})
         } else {
             let choice = listed.ok_or("codex takes one of the options here, not words of your own.")?;
@@ -207,7 +207,7 @@ impl Wire for Codex {
                 _ => json!({"decision": if yes { "accept" } else if always { "acceptForSession" } else { "decline" }}),
             }
         };
-        reply(dir, &mut f, r, "result", result)?;
+        reply(&mut f, r, "result", result)?;
         Ok(said.to_owned())
     }
 
@@ -506,10 +506,10 @@ struct Seen {
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
     count: u64,
-    /// numbers of requests closed in this look: their half answers go
+    /// closed request numbers, including replies read before their requests
     closed: Vec<u64>,
-    /// file changes by item id
-    changes: HashMap<String, Value>,
+    /// file changes by thread and item id
+    changes: HashMap<(String, String), Value>,
     /// the answers to the session's start and to `model/list`
     opened: Value,
     models: Value,
@@ -529,18 +529,25 @@ impl Seen {
         let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
         let (told, told_to) = read(&dir.join("in.jsonl"), s.told);
         (s.heard, s.told) = (heard_to, told_to);
-        s.asked_turns.extend(told.into_iter().filter(|t| t["method"] == "turn/start").map(|t| t["id"].clone()));
+        for t in told {
+            if t["method"] == "turn/start" { s.asked_turns.push(t["id"].clone()); }
+            if let Some(n) = t["_meta"]["mallee"].as_u64() { s.closed.push(n); }
+        }
         for l in heard {
             s.take(l);
         }
         if !s.open.is_empty() {
+            // Streams opened by an older driver kept their reply numbers separately.
             let (answered, _) = read(&dir.join("answered.jsonl"), 0);
             s.close(|r| answered.contains(&r["n"]));
+            s.open.retain(|r| !r["n"].as_u64().is_some_and(|n| s.closed.contains(&n)));
         }
-        // half a set of answers goes with its request, however that closed
-        for n in s.closed.drain(..) {
+        // Another writer may have seen more of out.jsonl than this look did.
+        s.closed.retain(|&n| {
+            if n > s.count { return true; }
             let _ = std::fs::remove_file(half(dir, &json!(n)));
-        }
+            false
+        });
         s.starting = !s.asked_turns.is_empty();
         s.clone()
     }
@@ -552,12 +559,14 @@ impl Seen {
 
     fn take(&mut self, l: Value) {
         let params = &l["params"];
-        let ours = params["threadId"].as_str().is_none_or(|t| Some(t) == self.thread.as_deref());
+        let ours = self.thread.as_deref().is_some_and(|t| params["threadId"] == t);
         match (l["method"].as_str(), l.get("id")) {
             (Some(_), Some(i)) => {
                 // sent again: what stands now is what is shown, and answered
-                self.open.retain(|r| r["id"] != *i);
+                self.close(|r| r["id"] == *i);
                 self.count += 1;
+                // Keep the numbering across restarts, never act for a different thread.
+                if !ours && (known(&l) || params.get("threadId").is_some()) { return; }
                 let mut r = l.clone();
                 r["n"] = json!(self.count);
                 self.open.push(r);
@@ -597,16 +606,18 @@ impl Seen {
                 self.moved = Some(params["threadSettings"].clone());
                 self.moves += 1;
             }
-            (Some("item/fileChange/patchUpdated"), None) => {
-                self.changes.insert(params["itemId"].as_str().unwrap_or("").into(), params["changes"].clone());
-            }
-            (Some("serverRequest/resolved"), None) => self.close(|r| r["id"] == params["requestId"]),
-            (Some(method @ ("item/started" | "item/completed")), None) => {
-                let item = &params["item"];
-                if item["type"] == "fileChange" {
-                    self.changes.insert(item["id"].as_str().unwrap_or("").into(), item["changes"].clone());
+            (Some("item/fileChange/patchUpdated"), None) if ours => {
+                if let Some(key) = change_key(params, &params["itemId"]) {
+                    self.changes.insert(key, params["changes"].clone());
                 }
-                if ours && item["type"] == "agentMessage" && method == "item/completed" && self.said.len() < WORDS {
+            }
+            (Some("serverRequest/resolved"), None) if ours => self.close(|r| r["id"] == params["requestId"]),
+            (Some(method @ ("item/started" | "item/completed")), None) if ours => {
+                let item = &params["item"];
+                if item["type"] == "fileChange" && let Some(key) = change_key(params, &item["id"]) {
+                    self.changes.insert(key, item["changes"].clone());
+                }
+                if item["type"] == "agentMessage" && method == "item/completed" && self.said.len() < WORDS {
                     if !self.said.is_empty() { self.said.push_str("\n\n"); }
                     self.said.push_str(&clean(item["text"].as_str().unwrap_or(""), WORDS));
                 }
@@ -614,6 +625,10 @@ impl Seen {
             _ => {}
         }
     }
+}
+
+fn change_key(params: &Value, item: &Value) -> Option<(String, String)> {
+    Some((params["threadId"].as_str()?.into(), item.as_str()?.into()))
 }
 
 fn failure(turn: &Value) -> Option<String> {
@@ -627,19 +642,16 @@ fn known(r: &Value) -> bool {
 fn refuse_unknown(dir: &Path) {
     let Ok(mut f) = lock(dir) else { return };
     for r in Seen::of(dir).open.iter().filter(|r| !known(r)) {
-        let _ = reply(dir, &mut f, r, "error", json!({"code": -32601, "message": "mallee does not do this"}));
+        let _ = reply(&mut f, r, "error", json!({"code": -32601, "message": "mallee does not do this"}));
     }
 }
 
-/// The answer to request `r`, under the lock, and mallee's number of it kept as answered: codex's id may
-/// be used again, the number never is.
-fn reply(dir: &Path, f: &mut std::fs::File, r: &Value, key: &str, body: Value) -> Result<(), String> {
-    let mut line = json!({"id": r["id"]});
+/// Keep our number in the same line as the reply. A restart can never see one without the other,
+/// even when codex uses its own id again.
+fn reply(f: &mut std::fs::File, r: &Value, key: &str, body: Value) -> Result<(), String> {
+    let mut line = json!({"id": r["id"], "_meta": {"mallee": r["n"]}});
     line[key] = body;
-    write(f, &line)?;
-    // (after it: a mallee killed between shows it open still, and codex drops a second answer)
-    let done = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("answered.jsonl"));
-    write(&mut done.map_err(|e| e.to_string())?, &r["n"])
+    write(f, &line)
 }
 
 /// The answer that refuses a request, where one is needed to stop its turn.
@@ -737,7 +749,7 @@ fn request(r: &Value, seen: &Seen, answers: &Map<String, Value>) -> Request {
             (t, kind == "command" && (!command.is_empty() || net.is_object()), true)
         }
         FILES => {
-            let changes = seen.changes.get(p["itemId"].as_str().unwrap_or("")).and_then(Value::as_array).cloned().unwrap_or_default();
+            let changes = change_key(p, &p["itemId"]).and_then(|key| seen.changes.get(&key)).and_then(Value::as_array).cloned().unwrap_or_default();
             let mut t = "Allow it to change files?".to_string();
             for c in &changes {
                 t += &format!("\n{} {}", said(&c["kind"]["type"]), said(&c["path"]));
