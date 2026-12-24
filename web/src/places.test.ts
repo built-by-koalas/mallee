@@ -145,3 +145,23 @@ test("a picked model that is let go is said, with why", () => {
   assert.equal(says([{ id: "new", label: "New" }], "big"), "big can’t be chosen now: it isn’t offered any more. It starts with claude’s own model.");
   assert.deepEqual([says([{ id: "big", label: "Big" }], "big"), says([{ id: "big", label: "Big" }], undefined)], [undefined, undefined]);
 });
+
+test("an agy model's efforts are its own, and a full id from before is that model with that effort", () => {
+  const list = [{ name: "agy", installed: true, model: "", efforts: ["low", "medium", "high", "xhigh", "max"], models: [{ id: "neon", label: "Neon", efforts: ["low", "high"], effort: "high" }, { id: "carbon", label: "Carbon", efforts: ["low"] }] }];
+  const here: Places = { machines: [{ name: "macbook", state: "ok", projects: [{ id: "p", name: "shop", worktrees: [] }], agents: [agent("agy")] }] };
+  const of = (model: string, effort = "") => {
+    const at = places(here, "macbook", undefined, [], { agent: "agy", model, effort }, undefined, list);
+    return [at.model, at.effort, at.agent?.efforts.length];
+  };
+  assert.deepEqual([of("neon-low"), of("neon"), of("neon", "low"), of("carbon", "high"), of("")], [["neon", "low", 2], ["neon", "high", 2], ["neon", "low", 2], ["carbon", "low", 1], ["", "", 5]]);
+});
+
+test("beside a thread on gemini-4-neon-high the new one is Neon, high; with no usual effort one is still named", () => {
+  const list = [{ name: "agy", installed: true, model: "", efforts: ["low", "medium", "high"], models: [{ id: "gemini-4-neon", label: "Neon", efforts: ["low", "medium", "high"], effort: "medium" }, { id: "gemini-4-carbon", label: "Carbon", efforts: ["low", "high"] }] }];
+  const here: Places = { machines: [{ name: "macbook", state: "ok", projects: [{ id: "p", name: "shop", worktrees: [] }], agents: [agent("agy")] }] };
+  const of = (model: string, effort = "") => {
+    const at = places(here, "macbook", undefined, [], { agent: "agy", model, effort }, undefined, list);
+    return [at.model, at.effort];
+  };
+  assert.deepEqual([of("gemini-4-neon-high"), of("gemini-4-neon"), of("gemini-4-carbon")], [["gemini-4-neon", "high"], ["gemini-4-neon", "medium"], ["gemini-4-carbon", "low"]]);
+});

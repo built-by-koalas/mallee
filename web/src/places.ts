@@ -2,7 +2,7 @@
 import type { Beside, Memory } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { lastNameOf } from "./start/logic.ts";
-import { whyNot } from "./switch/logic.ts";
+import { splitOf, whyNot } from "./switch/logic.ts";
 import type { Agent, Calls, Method, Places, Row, Told } from "./wire.ts";
 
 /** In place of a project: none, so a koala starts. No folder's id has a colon at its end. */
@@ -83,6 +83,9 @@ export function bothIn(beside: Beside | undefined, { project, where }: Pick<Chos
   return `${row.agent} isn’t done in ${where || project?.name} yet. Both would change the same files.`;
 }
 
+/** A model with what only the live list says of it. */
+type Named = Agent["models"][number] & { efforts?: string[]; effort?: string };
+
 /** `shown`: what stood there last. It holds in that project, whatever other threads do meanwhile. */
 export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>, shown?: { project: string | undefined; agent: string }, now?: readonly Agent[]): Chosen {
   const here = hereOf(told, host);
@@ -100,12 +103,23 @@ export function places(told: Places, host: string | undefined, name: string | un
   // The agent that was started last in this project, by the person: a helper's was somebody else's choice.
   const last = rows.filter((r) => r.project === project?.name && r.parent === undefined && !r.koala).toSorted((a, b) => b.active - a.active)[0];
   const wanted = picked.agent ?? (shown && shown.project === project?.id ? shown.agent : undefined);
-  const agent = wanted ? agents.find((a) => a.name === wanted) : usable.find((a) => a.name === last?.agent) ?? usable.find((a) => a.signed_in) ?? usable[0] ?? agents[0];
+  const found = wanted ? agents.find((a) => a.name === wanted) : usable.find((a) => a.name === last?.agent) ?? usable.find((a) => a.signed_in) ?? usable[0] ?? agents[0];
+  // (the live list names an agy model once, with its efforts: a full id from a thread or from before is split)
+  const models = (found?.models ?? []) as readonly Named[];
+  const named = models.find((m) => m.id === picked.model);
+  const split = named ? undefined : splitOf(found?.name, models, picked.model ?? "");
+  // (an effort it doesn't have is not the model it was)
+  const its = named ?? (split?.model.efforts?.includes(split.effort) ? split.model : undefined);
+  const model = its && whyNot({ usable: true, ...its }, new Date()) === undefined ? its.id : "";
+  const agent = found && { ...found, efforts: (model !== "" && its?.efforts) || found.efforts };
+  const asked = (model !== "" ? split?.effort : undefined) ?? picked.effort ?? "";
+  // (agy wants one named with a model, else the start is refused: the thread's own, else the model's usual)
+  const usual = agent?.name === "agy" && model !== "" ? (its?.effort ?? agent.efforts[0] ?? "") : "";
+  const effort = agent?.efforts.includes(asked) ? asked : usual;
   return {
     machine: here?.name ?? "", projects, agents, missing: (here?.agents ?? []).filter((a) => !a.installed).map((a) => a.name),
     ...(project && { project }), ...(agent && { agent }), ...(wanted && !agent && { gone: wanted }),
-    model: agent?.models.some((m) => m.id === picked.model && whyNot({ usable: true, ...m }, new Date()) === undefined) ? (picked.model ?? "") : "",
-    effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
+    model, effort,
     ...(picked.worktree && project?.worktrees.some((w) => w.name === picked.worktree) ? { where: picked.worktree } : picked.own === false && { where: "" }),
   };
 }
