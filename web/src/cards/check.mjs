@@ -986,7 +986,7 @@ Object.assign(rules, {
         return !e.closest(".cut, .icon, .hidden, .logo") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
       }).map((e) => e.className || e.tagName));
       assert.deepEqual(off, [], `${thread} ${width} ${colorScheme}`);
-      if (width === 390) for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+      if (width === 390) for (const b of await p.locator(".q button:visible").all()) assert.ok(Math.round((await b.boundingBox()).height) >= 44, await b.innerText()); // (44 on a half pixel reads 43.9999)
       if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/planrests-${thread}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
     }
   },
@@ -1006,7 +1006,7 @@ Object.assign(rules, {
       assert.deepEqual(off, [], `${width} ${colorScheme}`);
       if (width === 390) {
         await p.getByRole("button", { name: "Cancel" }).waitFor();
-        for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+        for (const b of await p.locator(".q button:visible").all()) assert.ok(Math.round((await b.boundingBox()).height) >= 44, await b.innerText()); // (44 on a half pixel reads 43.9999)
       }
       if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/plannote-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
     }
@@ -1120,7 +1120,7 @@ Object.assign(rules, {
           return !e.closest(".icon, .hidden, .logo, .koala, .cut, .in-said") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
         }).map((e) => e.className || e.tagName));
         assert.deepEqual(off, [], `${name} ${width} ${colorScheme}`);
-        if (width === 390) for (const b of await p.locator(".in-col :is(a, button):visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+        if (width === 390) for (const b of await p.locator(".in-col :is(a, button):visible").all()) assert.ok(Math.round((await b.boundingBox()).height) >= 44, await b.innerText()); // (44 on a half pixel reads 43.9999)
         if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/${name}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
       };
       const more = { colorScheme, viewport: { width, height: 844 } };
