@@ -647,12 +647,14 @@ fn a_tool_permission_waits_for_the_person() {
     assert!(refused.contains("Only the person") || refused.contains("only the person"), "{refused}");
     // it takes the mark off its own pane: the run's record still has it
     let mark = lab.mux(&["display-message", "-pt", pane, "#{@mallee_factory}"]);
+    lab.kill(&id); // Keep the watcher from treating the missing mark as a closed pane during this check.
     lab.mux(&["set-option", "-pu", "-t", pane, "@mallee_factory"]);
     let read = String::from_utf8(lab.try_mallee(&["sub", "read", &name]).stdout).unwrap();
     let ask = read.split("--ask ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or_else(|| panic!("no id: {read}"));
     assert!(lab.refused(&["sub", "answer", &name, "--ask", ask, "1"]).contains("Only the person"));
     assert!(lab.refused(&["sub", "answer", &name, "--ask", ask, "2"]).contains("Only the person"), "nor its no");
     lab.tag(pane, "@mallee_factory", &mark);
+    lab.json(&["factory", "open", &id]);
     std::thread::sleep(Duration::from_secs(1));
     assert!(!lab.dir.join("permission").exists(), "a command answered for them");
     lab.mux(&["send-keys", "-t", pane, "1"]);
