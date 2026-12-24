@@ -362,6 +362,27 @@ mod tests {
         assert!(is("c1", 11, "yes") && !is("c1", 12, "yes"), "said again by the person: once more");
     }
 
+    /// web-reader: a send no message claimed doesn't wait for an agent to say its words.
+    #[test]
+    fn a_send_that_a_later_message_passed_is_no_longer_open() {
+        let db = Connection::open_in_memory().unwrap();
+        let is = |turn: i64, words: &str| claim(&db, "c1", turn, words).unwrap();
+        // the conversation kept other words than were sent
+        sent(&db, "c1", "yes", 4).unwrap();
+        assert!(!is(5, "yes\nand a file"));
+        assert!(!is(9, "yes"), "its own message went by");
+        assert!(!is(5, "yes"), "read again, the same");
+        // a later send was claimed, so an earlier one never showed
+        sent(&db, "c1", "yes", 10).unwrap();
+        sent(&db, "c1", "no", 10).unwrap();
+        assert!(is(12, "no"));
+        assert!(!is(13, "yes"), "passed");
+        // two waiting sends, each with its message, in order
+        sent(&db, "c1", "one", 20).unwrap();
+        sent(&db, "c1", "two", 20).unwrap();
+        assert!(is(21, "one") && is(23, "two"));
+    }
+
     /// SHARE.md's one safety rule, as far as a test can hold it: this module names nothing that reaches an agent.
     #[test]
     fn nothing_here_leads_to_an_agent() {
