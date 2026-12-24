@@ -1,5 +1,5 @@
 import { createContext, type ComponentChildren } from "preact";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { lettersOn, setLetters as keepLetters } from "../letters.ts";
 import { nameOf } from "../list.ts";
 import { Icon, Logo } from "../Marks.tsx";
@@ -98,7 +98,8 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
       if (at) setOver({ row, at });
     }
   };
-  useEffect(() => {
+  // (with the draw, as the others: what is there to see hears its key)
+  useLayoutEffect(() => {
     const key = (e: KeyboardEvent): void => latest.current(e);
     // (before the page's own parts: the "n" after a "g" is not the review's)
     addEventListener("keydown", key, true);
