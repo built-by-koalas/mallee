@@ -12,6 +12,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+import os
 import sys
 import tempfile
 import threading
@@ -172,6 +173,49 @@ def helper(g: Garden, late: float) -> Place:
     return Place(g.t, ["1", "Enter"], NEXT, lambda: NEXT in pane(g, new), lambda: got(box))
 
 
+def returning_card(g: Garden, key: str) -> str:
+    """Tab away from a marked Yes, then back. A quick choice drops the old mark and a quick Enter sends nothing."""
+    t = g.t
+    first, second = stands(g.home, "docs", approval("cargo test")), stands(g.home, "tests", approval(NEXT))
+    window(g, first, g.repo, parent="%0")
+    t.expect("Tab or click to answer")
+    window(g, second, g.repo, parent="%0")
+    if os.environ["MALLEE_TEST_LAYOUT"] == "canvas":
+        t.expect("1 of 2 · tab next")
+    else:
+        # Chat starts with the bottom card. Leave room for just one so Tab scrolls it out of view.
+        t.expect(NEXT)
+        t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "22")
+        first, second = second, first
+    t.keys("Tab")
+    t.expect("Nothing picked yet")
+    time.sleep(DRAWN["stood"])
+    t.keys("1")
+    t.expect("Enter send")
+    time.sleep(DRAWN["stood"])
+    t.keys("Tab")
+    t.expect("Nothing picked yet", absent="Enter send")
+    start = time.monotonic()
+    t.keys("Tab", "Tab")
+    screen = t.expect("Enter send")
+    t.keys(key)
+    gap = time.monotonic() - start
+    assert gap < SEEN, f"missed the early key at {gap:.3f} s\n{screen}"
+    time.sleep(DRAWN["stood"])
+    if key != "Enter":
+        t.keys("Enter")
+        time.sleep(1)
+    assert not got(first) and not got(second), f"{key} at {gap:.3f} s sent {got(first)!r}, {got(second)!r}\n{screen}"
+    if key != "Enter":
+        t.keys("1")
+        t.expect("Enter send")
+        time.sleep(DRAWN["stood"])
+    t.keys("Enter")
+    until(lambda: got(first) or got(second), lambda: "a deliberate answer\n" + t.expect(""))
+    assert (got(first), got(second)) == (b"1", b""), (got(first), got(second))
+    return f"{key} at {gap:.3f} s refused, one Yes after the wait"
+
+
 def dash(g: Garden) -> None:
     g.t.tmux("set-option", "-s", "exit-empty", "off")
     g.t.tmux("kill-session", "-t", g.t.target)
@@ -226,6 +270,7 @@ PLACES: dict[str, Callable[[Garden, float], Place]] = {
 def play(root: Path, where: str, keys: str, when: str) -> str:
     """`when`: so long after the answer, the next question there at once; or how long after a late one was drawn: "just" (0.1 s), "stood" (1.2 s), "long" (5 s)."""
     g = Garden(root)
+    if where == "returning": return returning_card(g, keys)
     first = where == "first"
     if first:
         # (no question before it: the Enter of who presses it once more after a message)
@@ -247,7 +292,7 @@ def play(root: Path, where: str, keys: str, when: str) -> str:
     if first: g.say("run it 0")
     else:
         for i, key in enumerate(place.answer):
-            if i: time.sleep(.4)
+            if i: time.sleep(DRAWN["stood"] if where == "helper" else .4)
             if i == len(place.answer) - 1: watch.start()
             place.t.keys(key)
         until(lambda: place.got() != before, lambda: "the first answer:\n" + place.t.expect(""))
@@ -262,7 +307,8 @@ def play(root: Path, where: str, keys: str, when: str) -> str:
     # (a helper's card takes its first key for a new question as "seen", and says so; Space in the Inbox needs a row)
     follows = (["Down"] if keys in SENDS and where in ("helper", "inbox-ticks") else []) + FOLLOWS[keys]
     for i, key in enumerate(follows):
-        if i: time.sleep(.05 if keys.startswith("held") else .4 if keys in SENDS else .15)
+        if where == "helper" and keys in SENDS and key == "Enter": time.sleep(DRAWN["stood"])
+        elif i: time.sleep(.05 if keys.startswith("held") else .4 if keys in SENDS else .15)
         pressed.append(time.monotonic())
         place.t.keys(key)
     time.sleep(3.5)
@@ -302,6 +348,7 @@ def rows() -> dict[str, tuple[str, str, str]]:
         # (on the dashboard an arrow goes to another agent, and Enter opens its thread)
         found += [(where, keys, "stood") for keys in (("spaces",) if lists else ("number",) if where == "another" else ("arrow", "number"))]
         if where != "first": found += [(where, keys, gap) for keys in ("enter", "enters", "digit", "digits") for gap in ("0.2", "0.8", "2")]
+    found += [("returning", key, "just") for key in ("Enter", "1", "2", "Up", "Down")]
     return {"_".join(how): how for how in found}
 
 
