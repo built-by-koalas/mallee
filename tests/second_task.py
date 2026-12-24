@@ -190,7 +190,7 @@ def given_to_one_that_never_draws_its_box(root: Path) -> None:
     second = lead.sub("board", "give", "1", "trim")
     said = (ends(first), second)
     print("      the lead read:", said, flush=True)
-    assert all(code == 0 for code, _ in said) and "does not have its task yet" in said[0][1] and all(t in lead.kept() for t in (FIRST, GATE)), (said, lead.kept())
+    assert all(code == 0 for code, _ in said) and "trim has started but not its task: the task is kept, and goes when trim is ready." in said[0][1] and all(t in lead.kept() for t in (FIRST, GATE)), (said, lead.kept())
     lead.sub("wait", "trim", "--timeout", "4")
     got = (lead.home / "got").read_bytes() if lead.there("got") else b""
     assert not got, f"typed into one that never showed its box: {got[:120]!r}"
