@@ -549,7 +549,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         // (not on which machine, nor a sub's name: those are known a moment later, and the button would grow under a click meant for
         // the one beside it. The card's first row says them)
         else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "Enter " }, if app.is_koala() { "koala" } else { app.session.runs() }) };
-    let terminal = if w >= 42 { app.keys.button("Answer in Terminal", "ctrl-\\") } else { "Terminal".into() };
+    let label = if crate::asks::terminal_write_in(a, app.session.runs()) { "Write in Terminal" } else { "Answer in Terminal" };
+    let terminal = if w >= 42 { app.keys.button(label, "ctrl-\\") } else { "Terminal".into() };
     let mut items = vec![(choose.as_str(), Hit::Submit)];
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
     else if !q.sending && notes { items.push((if q.paused.is_some() { "Resume note" } else { "Add note" }, Hit::AddNote)); }
