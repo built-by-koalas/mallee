@@ -1050,6 +1050,23 @@ const rules = {
     await files.nth(1).waitFor({ state: "detached" });
     await p.close();
   },
+  async "a pasted picture and a chosen file are added, and go with Send and not before"() {
+    const p = await open("/t/window?sample=shop");
+    const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await box(p).evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["abc"], "shot.png", { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    await p.locator("input[type=file]").setInputFiles({ name: "stock.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") });
+    await chips.nth(1).waitFor();
+    assert.deepEqual(await chips.allTextContents(), ["shot.png3 B", "stock.csv3 B"]);
+    await box(p).fill("Look at these");
+    await send(p).click();
+    await chips.first().waitFor({ state: "detached" });
+    await said(p, "Look at these").waitFor();
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");

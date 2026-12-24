@@ -1,6 +1,6 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Added } from "./Added.tsx";
+import { Added, Attach } from "./Added.tsx";
 import { mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
@@ -144,7 +144,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   const back = switcher?.above ? switcher.onBack : stands.onBack;
   // (another agent takes over at rest alone, and what waits is for the one before)
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
-  const may = up && mayWrite(open) && !two && !going && !box.forks && holds === undefined;
+  const may = up && mayWrite(open) && !two && !going && !box.forks && !box.adding && holds === undefined;
   const send = (): void => void (may && desk.send(open));
   const wait = (): void => void (up && works && !two && !box.forks && other === undefined && state.target && desk.wait(open));
   const hint =
@@ -204,7 +204,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       {state?.held && <StopBar held={state.held} waits={box.queue.length} />}
       {two && <Two key={two.cut.id} {...two} agents={switcher?.agents ?? []} stopping={box.stops === true} />}
       {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={back} />}
-      <div class="box">
+      <div class="box" onPaste={(e) => { const files = [...(e.clipboardData?.files ?? [])]; if (files.length === 0 || !up || !mayWrite(open)) return; e.preventDefault(); void desk.add(thread, files); }}>
         <Added files={box.files ?? []} onRemove={(id) => void desk.unadd(thread, id)} />
         {switcher && switches && <Panel {...closing({ ...switcher, ...(above && { above }), ...(back && { onBack: back }) }, () => setSwitches(false))} />}
         {moding?.shown && other === undefined && <ModeMenu {...moding} />}
@@ -212,6 +212,8 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
         {box.text.includes("@") && state && !moding?.shown && <At thread={thread} box={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
+          <Attach off={!up || !mayWrite(open)} onAdd={(files) => void desk.add(thread, files)} />
+          {box.adding && <span class="count" role="status">Adding…</span>}
           {switcher
             ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>
             : state && <Runs agent={state.agent} model={state.model} />}

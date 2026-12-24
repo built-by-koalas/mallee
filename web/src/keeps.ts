@@ -107,20 +107,26 @@ export class Keeps {
     this.draft = stays ? without(now, text) : now;
   }
 
-  wait({ text, draft, over, n = 0 }: Calls["queue"]["params"], id: string): { id: string } | Refused {
+  private goes(ids: readonly string[] = []): { files?: Added[] } {
+    const files = this.files.filter((f) => ids.includes(f.id));
+    this.files = this.files.filter((f) => !ids.includes(f.id));
+    return files.length > 0 ? { files } : {};
+  }
+
+  wait({ text, files, draft, over, n = 0 }: Calls["queue"]["params"], id: string): { id: string } | Refused {
     if (this.none.has(id)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(id);
-    this.queue = [...this.queue, { id, text }];
+    this.queue = [...this.queue, { id, text, ...this.goes(files) }];
     this.left.set(id, { words: text, back: false });
     this.leaves(text, draft, n, over);
     return { id };
   }
 
   /** Before anything is typed. */
-  say({ text, draft, over, seen = 0, done = [], goes_on, n = 0 }: Says, key: string): true | Refused {
+  say({ text, files, draft, over, seen = 0, done = [], goes_on, n = 0 }: Says, key: string): true | Refused {
     if (this.none.has(key)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(key);
-    this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen, ...(goes_on !== undefined && { from: goes_on }) }];
+    this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen, ...this.goes(files), ...(goes_on !== undefined && { from: goes_on }) }];
     this.leaves(text, draft ?? (this.draft.trim() === text.trim() ? "" : undefined), n, over);
     return true;
   }

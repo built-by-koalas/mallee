@@ -2667,3 +2667,27 @@ test("the box has the files mallee keeps, and one is gone only once mallee has s
   await desk.unadd("a", "f1");
   assert.deepEqual(desk.box("a").files?.map((f) => f.id), ["f2"]);
 });
+
+test("files go with the words that are sent or wait, leave the box at the press, and compact takes none", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "f1", name: "a.png", size: 3 }];
+  const desk = new Desk(mallee.ask, () => {}, memory(), async (_, file) => ({ result: { id: "f2", name: file.name, size: file.size } }));
+  await desk.load("a");
+  const its = open({ target });
+  desk.compact(its);
+  for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done));
+  assert.equal(mallee.asked.findLast((a) => a.method === "say")?.params["files"], undefined);
+  desk.type("a", "Look");
+  assert.equal(desk.send(its), true);
+  assert.deepEqual(desk.box("a").files, []);
+  for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done));
+  assert.deepEqual(mallee.asked.findLast((a) => a.method === "say")?.params["files"], ["f1"]);
+  assert.deepEqual([desk.box("a").files, mallee.keeps.files], [[], []]);
+  const adding = desk.add("a", [new File(["abc"], "b.csv")]);
+  assert.equal(desk.box("a").adding, 1);
+  desk.type("a", "Too soon");
+  assert.equal(desk.send(its), false);
+  await adding;
+  assert.deepEqual(desk.box("a").files?.map((f) => f.name), ["b.csv"]);
+});

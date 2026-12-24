@@ -1,5 +1,5 @@
 // The connection to `mallee web` on this computer: one stream of lines from it, requests by POST to it.
-import { read, type Ask, type Calls, type FromServer, type Method, type Told } from "./wire.ts";
+import { read, type Ask, type Calls, type FromServer, type Method, type Told, type Uploaded, type ThreadId } from "./wire.ts";
 
 export type Status =
   | { at: "connecting" }
@@ -14,6 +14,8 @@ export type Status =
 
 export interface Link {
   ask<M extends Method>(method: M, params: Calls[M]["params"], key?: string): Promise<Told<M>>;
+  /** Puts a picture or a file into a thread's box: see `Added` in wire.ts. Nothing is sent. */
+  add(thread: ThreadId | "new", file: File): Promise<Uploaded>;
   /** The person wants this window now. `key`: another tab was given one. */
   retry(key?: string): void;
 }
@@ -143,6 +145,15 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     void run();
 
     return {
+      async add(thread, file) {
+        if (stream === undefined) return { error: "Not connected. The file wasn’t added.", code: "stream" };
+        const headers = { "content-type": "application/octet-stream", "x-mallee-key": key, "x-mallee-stream": stream, "x-mallee-thread": encodeURIComponent(thread), "x-mallee-name": encodeURIComponent(file.name) };
+        try {
+          return read<Uploaded>(await (await fetch("/api/file", { method: "POST", headers, body: file })).text());
+        } catch {
+          return { error: "The connection was lost, and nobody knows whether the file was added. It shows here if it was.", code: "maybe" };
+        }
+      },
       retry(given) {
         if (given !== undefined) keys.push(given);
         opens = true;

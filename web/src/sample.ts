@@ -2,7 +2,7 @@
 import { EVERYWHERE, type Halt } from "./stop/calls.ts";
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
-import type { Calls, Changes, Method, ModeOf, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "./wire.ts";
+import type { Calls, Changes, Method, ModeOf, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed, Uploaded, Added } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
@@ -392,6 +392,14 @@ class Host {
       });
       this.after(9000, () => this.connected());
     }
+  }
+
+  async add(thread: string, file: File): Promise<Uploaded> {
+    const kept = this.kept.get(thread) ?? new Keeps();
+    this.kept.set(thread, kept);
+    const added: Added = { id: crypto.randomUUID(), name: file.name, size: file.size };
+    kept.files = [...kept.files, added];
+    return { result: added };
   }
 
   retry(): void {

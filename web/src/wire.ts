@@ -426,7 +426,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
    *  two minutes, with the new `thread` to open; it shows the words as not sent if they weren't. Refused, the old agent is there
    *  as before. `never_asks`: the person said yes to an agent that never asks. `ends_programs`: they were told that some end */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; /** ids of what goes with the words, from the box */ files?: string[]; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number; thread?: ThreadId };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
@@ -450,7 +450,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; anyway?: true; over?: string[]; n?: number }; result: true | { draft: string } };
   /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
    *  Its `key` is its id. `draft`: what is left in the box, in the same write; `over` and `n` as in `say` */
-  queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; over?: string[]; n?: number }; result: { id: string } };
+  queue: { params: { thread: ThreadId; target: Target; text: string; files?: string[]; draft?: string; over?: string[]; n?: number }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. With `cut` in the state also the other one of the two, by its pane, pid and agent */
@@ -578,6 +578,8 @@ export type Code =
   | "stream"
   /** mallee was started again, or this window never had its key: the address it printed has to be opened */
   | "key";
+/** What `POST /api/file` answers. */
+export type Uploaded = { result: Added } | { error: string; code?: Code };
 export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code };
 
 export type UsageBy = "agent" | "project" | "model" | "day" | "thread";

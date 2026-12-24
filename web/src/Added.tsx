@@ -1,9 +1,9 @@
 import { Icon } from "./Marks.tsx";
-import type { Added as File } from "./wire.ts";
+import type { Added as One } from "./wire.ts";
 import { sizeOf } from "./words.ts";
 
 /** The pictures and files that are in the box. How it looks, and no more: the desk has them. */
-export function Added({ files, onRemove }: { files: readonly File[]; onRemove: (id: string) => void }) {
+export function Added({ files, onRemove }: { files: readonly One[]; onRemove: (id: string) => void }) {
   if (files.length === 0) return null;
   return (
     <ul class="added" aria-label="Added to the message">
@@ -15,5 +15,15 @@ export function Added({ files, onRemove }: { files: readonly File[]; onRemove: (
         </li>
       ))}
     </ul>
+  );
+}
+
+/** The button that opens the computer's own chooser. */
+export function Attach({ off, onAdd }: { off: boolean; onAdd: (files: File[]) => void }) {
+  return (
+    <label class="tic attach" title="Add a picture or a file">
+      <span aria-hidden="true">+</span>
+      <input type="file" multiple class="hidden" disabled={off} aria-label="Add a picture or a file" onChange={(e) => { onAdd([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
+    </label>
   );
 }
