@@ -82,18 +82,20 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
     setPlaces(PLACES);
     if (words.length < 2 || !up) return;
     let wanted = true;
-    const timer = setTimeout(() => void look(ask, words, () => wanted, setSought), 150);
+    const timer = setTimeout(() => void look(ask, words, () => wanted, setSought, undefined, open), 150);
     return () => {
       wanted = false;
       clearTimeout(timer);
     };
-  }, [words, up]);
+  }, [words, up, open]);
 
   // As they stood when it was opened or typed: a list that comes anew must not put another one where Enter or a press goes.
   const [late, had] = useMemo(() => [lately(rows), titled(rows, words)], [words, rows.length === 0]);
   const its = sought?.words === words ? sought : undefined;
   const rest = its?.threads.filter((t) => !had.some((h) => h.thread === t.thread)) ?? [];
-  const none = its?.at === "done" && had.length + rest.length + its.said.length === 0;
+  const hasFiles = open !== undefined && its?.files !== undefined;
+  const files = hasFiles ? its.files! : [];
+  const none = its?.at === "done" && had.length + rest.length + files.length + its.said.length === 0;
 
   // Enter in the field is for the first of all.
   useLayoutEffect(() => {
@@ -124,7 +126,7 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
   return (
     <Over
       class="fd"
-      label="Find a thread"
+      label="Find a thread or file"
       onClose={onClose}
       went={went}
       onKey={(e) => {
@@ -137,7 +139,7 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
       }}
     >
       <form onSubmit={(e) => { e.preventDefault(); list.current?.querySelector<HTMLElement>(".fd-row")?.click(); }}>
-        <input class="fd-field" ref={field} type="text" autocomplete="off" spellcheck={false} maxLength={256} enterkeyhint="go" aria-label="Find a thread, or words said in one" placeholder="Find a thread, or words said in one" value={typed} onInput={(e) => { setTyped(e.currentTarget.value); setShelf(undefined); }} />
+        <input class="fd-field" ref={field} type="text" autocomplete="off" spellcheck={false} maxLength={256} enterkeyhint="go" aria-label="Find a thread, a file, or words said in one" placeholder="Find a thread, a file, or words said in one" value={typed} onInput={(e) => { setTyped(e.currentTarget.value); setShelf(undefined); }} />
         <button type="button" class="link fd-close" onClick={onClose}>Close</button>
       </form>
       {/* (a link that was followed inside the page takes this away; one that opens another tab doesn't) */}
@@ -147,6 +149,15 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
           <>
             <StopLines words={words} />
             <Part title="Threads">{had.map(row)}{rest.map(line)}</Part>
+            {hasFiles && (
+              <Part title="Files">
+                {files.map((path) => (
+                  <Go key={`file:${path}`} class="fd-row" to={{ at: "changes", thread: open, file: path }}>
+                    <Icon of="files" /><span class="cut"><Hits of={path} words={words} /></span><span class="says">File</span>
+                  </Go>
+                ))}
+              </Part>
+            )}
             <Part title="Said in">
               {its?.said.slice(0, places).map((s) => (
                 <Line key={s.thread} to={s.thread} agent={s.agent} state={stateOf(s)} says={says(s, s.away)} text={<>{s.who === "person" && "You: "}<Hits of={s.text} words={words} /></>}>{s.title || "New thread"}</Line>
@@ -158,7 +169,7 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
                 : !up ? "Not connected. Only the threads in the list were looked through."
                 : its?.at === "failed" ? `What was said can’t be looked through now. ${its.error}`
                 : its?.at === "enough" ? "Only the first 100 places. Type more words to find it sooner."
-                : none ? <>No thread {others && "on this computer "}is called that, and nobody said it in one.<br /><small>Archived and hidden threads were looked through as well.</small></>
+                : none ? <>No thread {others && "on this computer "}is called that{hasFiles && ", no file matches"}, and nobody said it in one.<br /><small>Archived and hidden threads were looked through as well.</small></>
                 : its?.at === "done" ? ""
                 : "Looking through what was said…"}
               {/* (seen, and not read aloud with each part) */}

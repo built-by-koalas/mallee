@@ -1,5 +1,5 @@
 // Pure helpers for the read-only Changes view.
-import type { Changes, DiffRow } from "../wire.ts";
+import type { Changes, DiffRow, ThreadId } from "../wire.ts";
 
 export interface FileEntry {
   id: string;
@@ -356,6 +356,39 @@ export function nextAt(tops: readonly number[], from: number, way: 1 | -1): numb
 
 /** A file the server can show as a picture: it says by the first bytes whether it is one. Never an svg, which is text. */
 export const isPicture = (path: string): boolean => /\.(png|jpe?g|gif|webp)$/i.test(path);
+
+export interface OpenedFileState<T = unknown, P = unknown> {
+  thread: ThreadId;
+  path: string;
+  result?: T;
+  picture?: P;
+  error?: string;
+}
+
+/** Starts or continues loading an opened file: switching thread or file resets it, while refreshing on `mark` keeps the shown file. */
+export function beginOpenedFile<T, P>(
+  prev: OpenedFileState<T, P> | undefined,
+  thread: ThreadId,
+  path: string,
+): { state: OpenedFileState<T, P>; fresh: boolean } {
+  if (prev?.thread === thread && prev.path === path) return { state: prev, fresh: false };
+  return { state: { thread, path }, fresh: true };
+}
+
+/** Applies a `file` RPC answer: jumps focus only on the initial load, and clears stale content if a refresh fails. */
+export function applyOpenedFile<T, P>(
+  prev: OpenedFileState<T, P> | undefined,
+  thread: ThreadId,
+  path: string,
+  answer: { result: T; picture?: P } | { error: string },
+): { state: OpenedFileState<T, P>; jump: boolean } {
+  if ("error" in answer) return { state: { thread, path, error: answer.error }, jump: false };
+  const initial = prev?.thread !== thread || prev.path !== path || prev.result === undefined;
+  return {
+    state: { thread, path, result: answer.result, ...(answer.picture !== undefined && { picture: answer.picture }) },
+    jump: initial,
+  };
+}
 
 /** How wide to decode a picture so that neither of its sides is over `MOST`; undefined: as it is. */
 export function fitWidth(width: number, height: number): number | undefined {

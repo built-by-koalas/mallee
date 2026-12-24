@@ -533,6 +533,8 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** One side of a changed picture, `path` as `review` names the file. `data`: its bytes, base64. Too big, or not a png,
    *  jpeg, webp or gif: `why`. Nothing of it on that side: neither */
   picture: { params: { thread: ThreadId; path: string; before: boolean }; result: { size?: number; type?: string; width?: number; height?: number; data?: string; why?: string } };
+  /** One file of the open thread's checkout, read only (never kept shut, ignored or outside the checkout). */
+  file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
   /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of

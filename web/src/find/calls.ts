@@ -28,7 +28,7 @@ export interface FindCalls {
   /** Threads the list doesn't have, the latest first. `next` goes back as it came; missing: that was all */
   older: { params: { of: Shelf; next?: string }; result: { threads: Listed[]; total: number; next?: string } };
   /** `words`: 2 to 256 letters. All threads of this computer, a part of them with each answer: asked again with `next` until there is none */
-  search: { params: { words: string; next?: string }; result: { threads: Listed[]; said: Said[]; looked: number; of: number; next?: string } };
+  search: { params: { words: string; next?: string; thread?: ThreadId }; result: { threads: Listed[]; files?: string[]; said: Said[]; looked: number; of: number; next?: string } };
   /** With a key, as `mark`. "": it has its own title again */
   rename: { params: { thread: ThreadId; name: string }; result: true };
   mark: { params: { thread: ThreadId } & Mark; result: true };

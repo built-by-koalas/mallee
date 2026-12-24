@@ -136,15 +136,19 @@ impl Home {
     fn search(&mut self, s: &Session, p: &Value, id: &Value) -> Result<(), Refusal> {
         if Arc::strong_count(&self.phone.searching) > 1 { return Err(Refusal::Busy("Still looking.".into())); }
         let words = words(p);
+        let exact = p["words"].as_str().unwrap_or("").trim().to_owned();
         let mut all: Vec<&Thread> = self.threads.iter().filter(|t| t.row.machine == self.host && !conv(t).is_empty()).collect();
         in_order(&mut all);
         let (from, of) = (after(&all, p)?, all.len());
         let titled: Vec<Value> = if from > 0 || words.is_empty() { vec![] } else { all.iter().filter(|t| contains(&t.row.title, &words)).take(20).map(|t| listed(t)).collect() };
+        let folder = if from == 0 && !words.is_empty() { self.open_folder(s, p) } else { None };
+        let names = self.phone.names.clone();
         let (left, more) = if words.is_empty() { (&[][..], false) } else { (&all[from..(from + A_PIECE).min(of)], from + A_PIECE < of) };
         let rows: Vec<(Value, Value)> = left.iter().map(|t| (listed(t), next(t))).collect();
         let convs: Vec<Conversation> = left.iter().map(|t| t.head.conv.clone()).collect();
         let (tx, id, busy) = (s.tx.clone(), id.clone(), self.phone.searching.clone());
         self.phone.work.go(move || {
+            let files = folder.as_deref().and_then(|f| names.search(f, &words, &exact).ok());
             let (found, looked) = look(&convs, &words, LOOKS);
             // (before it is answered: the next one can be asked at once)
             drop(busy);
@@ -154,6 +158,7 @@ impl Home {
                 row
             }).collect();
             let mut told = json!({"threads": titled, "said": said, "looked": from + looked, "of": of});
+            if from == 0 && let Some(files) = files { told["files"] = json!(files); }
             if looked > 0 && (looked < rows.len() || more) { told["next"] = rows[looked - 1].1.clone(); }
             let _ = tx.send(Msg::Home(News::Answered(json!({"id": id, "result": told}))));
         });

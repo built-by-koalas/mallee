@@ -8,7 +8,7 @@ import { holder, keyOf } from "./held.ts";
 
 type Told = Calls["picture"]["result"];
 /** One side as it is drawn. No `picture`: `why` says what stands there instead. */
-interface Side { size: number | undefined; width: number | undefined; height: number | undefined; why: string | undefined; picture: ImageBitmap | undefined }
+export interface Side { size: number | undefined; width: number | undefined; height: number | undefined; why: string | undefined; picture: ImageBitmap | undefined }
 /** A side is undefined where the change has nothing of the file there. */
 type Sides = { before: Side | undefined; after: Side | undefined } | { error: string };
 
@@ -18,7 +18,7 @@ let asked: Promise<unknown> = Promise.resolve();
 const held = holder(40 << 20);
 
 /** Its bytes are drawn on a canvas: the page's policy lets no picture come from data or blob addresses. */
-async function sideOf(told: Told): Promise<Side | undefined> {
+export async function sideOf(told: Told): Promise<Side | undefined> {
   const { size, width, height, type, data } = told;
   let { why } = told;
   if (size === undefined && why === undefined) return undefined;
@@ -35,7 +35,7 @@ async function sideOf(told: Told): Promise<Side | undefined> {
   return { size, width, height, why, picture };
 }
 
-function One({ of, words, path }: { of: Side; words: string; path: string }): JSX.Element {
+export function One({ of, words, path }: { of: Side; words: string; path: string }): JSX.Element {
   const { picture } = of;
   const canvas = useRef<HTMLCanvasElement>(null);
   // drawn once, and the decoded copy given back at once: the canvas keeps its own
