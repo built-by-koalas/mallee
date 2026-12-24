@@ -2,13 +2,14 @@ import type { ComponentChildren } from "preact";
 import { Added } from "./Added.tsx";
 import { memo } from "preact/compat";
 import { createContext, Fragment } from "preact";
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { gathered } from "./talk/work.ts";
 import { feet } from "./talk/foot.ts";
 import { ToolCard } from "./talk/Tool.tsx";
 import { long } from "./talk/long.ts";
+import { folded } from "./talk/parts.ts";
 import { Ticks } from "./talk/Ticks.tsx";
 import { firstWords } from "./talk/ticks.ts";
 import { Tip } from "./ui/Tip.tsx";
@@ -42,6 +43,13 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   const { sent, goes } = desk.box(open.thread);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
+  // Canvas: a part is folded at its heading's sign.
+  const [shut, setShut] = useState<ReadonlySet<string>>(new Set<string>());
+  const fold = useCallback((id: string) => setShut((was) => {
+    const now = new Set(was);
+    if (!now.delete(id)) now.add(id);
+    return now;
+  }), []);
   const going = sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
   if (!entries) {
     // Its state without a conversation: nothing was said in it yet. A moment is left for the conversation to come.
@@ -55,10 +63,11 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   // (a reply's foot stands in one line with its Copy; only a turn that ends in no reply has a line of its own)
   const lone = (b: Block) => { const said = footOf(b); return said !== undefined && !(b.kind === "prose" && whole.has(b.id)) && <p class="turn-foot">{said}</p>; };
   const folder = state?.cwd ?? "";
+  const hidden = rules ? folded(all, shut) : undefined;
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
     <Helpers.Provider value={state?.helpers ?? []}>
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <Fragment key={b.id}><BlockView block={b} reply={whole.get(b.id)} stats={footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => hidden?.has(b.id) ? null : <Fragment key={b.id}><BlockView block={b} {...(b.kind === "person" && { shut: shut.has(b.id), onFold: fold })} reply={whole.get(b.id)} stats={footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
@@ -394,16 +403,19 @@ interface BlockProps {
   reply: string | undefined;
   /** time · model · tokens · steps, in one line with its Copy */
   stats?: string | undefined;
+  /** of a message of yours: its part is folded, and how to fold it */
+  shut?: boolean;
+  onFold?: (id: string) => void;
 }
 
 const BlockView = memo(
-  function BlockView({ block, folder, live, agent, reply, stats }: BlockProps) {
+  function BlockView({ block, folder, live, agent, reply, stats, shut, onFold }: BlockProps) {
     const t = block.turns[0];
     if (!t) return null;
     if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} stats={stats} />}<Plan turn={t} agent={agent} /></>;
     switch (block.kind) {
       case "person":
-        return <Person text={t.text} files={t.added} />;
+        return <Person text={t.text} files={t.added} {...(onFold && { shut, fold: () => onFold(block.id) })} />;
       case "prose":
         return <Markdown text={t.text} reply={reply} stats={stats} />;
       case "edit":
@@ -427,7 +439,7 @@ const BlockView = memo(
         return <Work block={block} folder={folder} live={live} agent={agent} />;
     }
   },
-  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply && a.stats === b.stats,
+  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply && a.stats === b.stats && a.shut === b.shut,
 );
 
 /** The work between two of the agent's words: one line, and what it was when opened. */
@@ -475,13 +487,16 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
   );
 }
 
-function Person({ text, files, note, bad = false }: { text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
+function Person({ text, files, note, bad = false, shut = false, fold }: { shut?: boolean | undefined; fold?: () => void; text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
   // (Canvas shows the beginning of a long one only)
   const folds = long(text);
   const [whole, setWhole] = useState(false);
+  const canvas = useRules() !== undefined;
   return (
     <div class={folds && !whole ? "person folded" : "person"}>
-      <span class="avatar" aria-hidden="true"><Icon of="person" /></span>
+      {canvas && fold
+        ? <button type="button" class="avatar" aria-expanded={!shut} aria-label={shut ? "Open this part" : "Fold this part"} onClick={fold}><Icon of="person" /><Icon of="right" /></button>
+        : <span class="avatar" aria-hidden="true"><Icon of="person" /></span>}
       <span class="hidden">You:</span>
       <Added files={files} label="Sent with it" />
       {text !== "" && <Markdown text={text} />}

@@ -46,11 +46,11 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 :root[data-canvas] .log .column, :root[data-canvas] div.dock { max-width: calc(var(--talk, 720px) + 80px); padding-inline: 40px; }
 :root[data-canvas] .log > .scroll { scrollbar-gutter: stable; }
 :root[data-canvas] div.dock { flex: 1 0 auto; display: flex; flex-direction: column; width: calc(100% - var(--sb, 0px)); margin-inline: max(0px, calc((100% - var(--sb, 0px) - var(--talk, 720px) - 80px) / 2)) auto; }
-:root[data-canvas] .dock .box { flex: 1; display: flex; flex-direction: column; padding: 4px 0 0; border: 0; background: none; }
+:root[data-canvas] .dock .box { flex: 1; display: flex; flex-direction: column; padding: 8px 0 0; border: 0; background: none; }
 .line-sign { display: none; }
-:root[data-canvas] .dock .box > .line-sign { display: grid; place-items: center; order: 1; flex: none; width: 20px; height: 20px; margin: 4px 0 -24px -32px; border: 1px solid var(--line2); border-radius: 50%; color: var(--t3); }
+:root[data-canvas] .dock .box > .line-sign { display: grid; place-items: center; order: 1; flex: none; width: 20px; height: 20px; margin: 3px 0 -23px -32px; border: 1px solid var(--line2); border-radius: 50%; color: var(--t3); }
 .line-sign .icon { width: 11px; height: 11px; }
-:root[data-canvas] .dock .box > textarea { order: 2; font-size: 17px; line-height: 27px; caret-color: var(--tint); }
+:root[data-canvas] .dock .box > textarea { order: 2; font-size: 17px; line-height: 27px; font-weight: 600; caret-color: var(--tint); }
 /* The controls are one thin bar at the foot: + at the left, what runs and Send or Stop at the right. */
 :root[data-canvas] .dock .under { order: 3; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
 :root[data-canvas] .dock .under > * { order: 2; }
@@ -111,3 +111,14 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 .end.down .icon { rotate: 180deg; }
 /* A state shown as its sign; its word is on hover and is its name. */
 .mc-state { flex: none; color: var(--t3); }
+
+/* Paste is enough (a drop still lands): no + by the line, in either layout. */
+.dock .attach { display: none; }
+/* A heading's sign folds its part: pointed at, it shows which way; folded, it stays shown. */
+:root[data-canvas] .person > button.avatar .icon + .icon, :root[data-canvas] .person > button.avatar:is(:hover, :focus-visible, [aria-expanded="false"]) .icon:first-child { display: none; }
+:root[data-canvas] .person > button.avatar:is(:hover, :focus-visible, [aria-expanded="false"]) .icon + .icon { display: block; }
+:root[data-canvas] .person > button.avatar[aria-expanded="true"] .icon + .icon { rotate: 90deg; }
+@media (pointer: coarse) { :root[data-canvas] .person > button.avatar::after { content: ""; position: absolute; inset: -12px; } }
+/* A question or a plan stands in the document: its words on the one edge. */
+:root[data-canvas] .q-option { margin-inline: -12px; }
+@media (min-width: 701px) { :root[data-canvas] .column .pl { margin-left: -40px; } }

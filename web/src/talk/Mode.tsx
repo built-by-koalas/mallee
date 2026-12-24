@@ -102,8 +102,11 @@ export function Mode(_: { thread: ThreadId }) {
 export function LayoutRow({ onDone }: { onDone: () => void }) {
   // (on a phone nothing hovers: the last reply's Copy is pressed from here, and then shows what it says)
   const last = [...document.querySelectorAll<HTMLButtonElement>(".log .turn-end button")].at(-1);
+  // (there is no + by the line: paste is enough, and a phone picks a photo from here)
+  const photo = document.querySelector<HTMLInputElement>(".dock .attach input:not(:disabled)");
   return (
     <>
+      {photo && <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { photo.click(); onDone(); }}><span class="cut">Add a photo</span></button>}
       {last && <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { last.click(); onDone(); }}><span class="cut">Copy last reply</span></button>}
       {canvas() && <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { onDone(); root.toggleAttribute("data-feet"); }}><span class="cut">{root.hasAttribute("data-feet") ? "Hide" : "Show"} times and tokens</span></button>}
       <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { onDone(); turnTo(!canvas()); }}><span class="cut">Switch to {canvas() ? "Chat" : "Canvas"}</span></button>
