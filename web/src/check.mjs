@@ -73,6 +73,13 @@ async function working() {
   return p;
 }
 
+// Where the pane is narrower than 900 px but the window isn't a phone's (at 800 here), the files of the changes are behind "Files".
+// At 1199 and 420 they stand open by themselves.
+async function files(p, width) {
+  const fold = p.getByRole("button", { name: "Files", exact: true });
+  assert.equal(await fold.isVisible(), width === 800, `${width}: the button "Files"`);
+  if (width === 800) await fold.click();
+}
 const rules = {
   async "the start page has one left and one right edge, at any width, with a scrollbar and without"() {
     // (headless hides the scrollbar, which is what moves an edge: this one keeps it)
@@ -206,6 +213,8 @@ const rules = {
     for (const width of [1199, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changes`);
+      await p.locator(".ch-card").first().waitFor();
+      await files(p, width);
       await p.locator(".ch-file-btn").first().waitFor();
       const rows = () => p.locator(".ch-file-btn").evaluateAll((all) => all.map((e) => [e.querySelector(".ch-file-base").textContent, Math.round(e.getBoundingClientRect().top), e.offsetHeight]));
       const before = await rows();
@@ -227,6 +236,8 @@ const rules = {
         await p.getByRole("button", { name: /^What to do with/ }).click();
         await p.getByRole("menuitem", { name: /^Changes/ }).click();
       }
+      await p.locator(".ch-card").first().waitFor();
+      await files(p, width);
       await p.locator(".ch-file-btn").first().waitFor();
       assert.deepEqual((await rows()).map(([name]) => name), ["basket.ts", "crate.ts", "shelf.ts", "till.ts", "till.test.ts", "window.ts"]);
       await p.close();
@@ -276,6 +287,7 @@ const rules = {
       const card = p.locator(".ch-card").first();
       const row = p.locator(".ch-file-btn").first();
       await card.waitFor();
+      await files(p, width);
       await row.waitFor();
       assert.equal(await p.locator(".ch-findings").count(), 0);
       const beforeCard = (await card.boundingBox()).y;

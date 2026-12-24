@@ -343,7 +343,7 @@ const rules = {
           if (n.data.trim() && !e.closest(".hidden, .mc-sr, [aria-hidden=true]")) for (const box of range.getClientRects()) if (box.width > 1) texts.push({ e, text: n.data.trim().slice(0, 40), box });
         }
         const wide = texts.filter(({ box }) => box.right > innerWidth + 0.5 || box.left < -0.5).map(({ text }) => text);
-        const cut = [...main.querySelectorAll(".us-col *")].filter((e) => !e.closest("svg") && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== "visible").map((e) => e.textContent.trim().slice(0, 40));
+        const cut = [...main.querySelectorAll(".us-col *")].filter((e) => !e.closest("svg, .hidden") && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== "visible").map((e) => e.textContent.trim().slice(0, 40));
         const touch = [];
         for (const row of main.querySelectorAll(".us-lim, .us-table tr, .us-hdr")) {
           // Words of two cells need 4 px between them; within one they only mustn't overlap.
