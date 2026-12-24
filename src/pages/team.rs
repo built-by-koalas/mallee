@@ -275,7 +275,7 @@ fn named(account: &str, name: Option<&str>) -> String {
     name.map_or_else(|| account.chars().take(8).collect(), str::to_owned)
 }
 
-/// Text cut into lines no wider than `width` cells; its own line ends stay.
+/// Text cut into lines no wider than `width` cells, between words where it can be; its own line ends stay.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -284,7 +284,15 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             part.push(c);
             if Span::raw(part.as_str()).width() > width.max(2) {
                 part.pop();
-                out.push(std::mem::take(&mut part));
+                if c == ' ' {
+                    out.push(std::mem::take(&mut part));
+                    continue;
+                }
+                let rest = match part.rfind(' ') {
+                    Some(at) if !part[..at].trim().is_empty() => part.split_off(at + 1),
+                    _ => String::new(),
+                };
+                out.push(std::mem::replace(&mut part, rest));
                 part.push(c);
             }
         }
@@ -547,6 +555,9 @@ impl Team {
                 if post.new {
                     head.push(Span::styled("  new", HOME_META));
                 }
+                if !posts.is_empty() {
+                    posts.push(Line::default());
+                }
                 posts.push(Line::from(head));
                 let (text, style) = match (&post.body, &post.rejected) {
                     (_, Some(why)) => (format!("not shown: {why}"), WARN),
@@ -598,6 +609,7 @@ impl Team {
                     held.readers.iter().filter(|p| !p.you).map(|p| named(&p.account, p.name.as_deref())).collect();
                 let names = if names.is_empty() { "only you".into() } else { names.join(", ") };
                 for text in &held.texts {
+                    posts.push(Line::default());
                     posts.push(Line::styled("held, not sent", WARN));
                     posts.extend(wrap(text, width.saturating_sub(2)).into_iter().map(|l| Line::styled(format!("  {l}"), WARN)));
                 }
@@ -672,6 +684,7 @@ impl Page for Team {
 
     fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
         let all: &[(&str, &str)] = match &self.open {
+            _ if self.form.as_ref().is_some_and(setup::Setup::done) => &[("enter", "close")],
             _ if self.form.is_some() => &[("enter", "next"), ("esc", "close")],
             Some(o) if o.seen.as_ref().is_some_and(|s| s.held.is_some()) => {
                 &[("enter", "send what is held"), ("ctrl-d", "throw away"), ("esc", "threads")]
