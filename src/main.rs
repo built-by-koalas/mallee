@@ -273,6 +273,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Recover private draft", "ctrl-z d"),
     ("Inbox · agents needing attention", "ctrl-l"),
     ("Usage", "ctrl-z %"),
+    ("Team threads · experimental", ""),
     ("Links and bookmarked files", "/links"),
     ("Terminal", "/terminal"),
     ("Split right: a pane beside", "/split"),
@@ -6478,6 +6479,7 @@ impl App {
                 "Notes" => self.left_do(sidebar::Row::new(sidebar::Item::Notes, name)),
                 "Designs" => self.left_do(sidebar::Row::new(sidebar::Item::Designs, name)),
                 "Machines" => self.left_do(sidebar::Row::new(sidebar::Item::Machines, name)),
+                "Team threads · experimental" => { self.open_page(&pages::Kind::Team); }
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),

@@ -1,0 +1,508 @@
+//! The Team page (experimental): the threads on the team's relay. Read them, write under the line that says who
+//! reads it, and see who is here. All of it goes through `mallee relay`, run beside the screen: the page holds no
+//! key and speaks to no relay itself.
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+use serde::Deserialize;
+
+use super::{Did, Page, keys};
+use crate::view::{HOME_META, HOME_SELECTED, HOME_TEXT, cut, home_key, put};
+use crate::App;
+
+const REREAD: Duration = Duration::from_secs(10);
+const WARN: Style = Style::new().fg(Color::Yellow);
+
+/// Words typed and not sent, by thread, so they are there again.
+static KEPT: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+#[derive(Deserialize, Clone)]
+struct Row {
+    log: String,
+    unread: i64,
+    frozen: bool,
+}
+
+#[derive(Deserialize)]
+struct Index {
+    threads: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct Post {
+    author: String,
+    name: Option<String>,
+    mine: bool,
+    new: bool,
+    body: Option<Text>,
+    rejected: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Reader {
+    posts: Vec<Post>,
+}
+
+#[derive(Deserialize, Clone)]
+struct Person {
+    account: String,
+    name: Option<String>,
+    fingerprint: String,
+    you: bool,
+}
+
+#[derive(Deserialize)]
+struct Review {
+    recipients: Vec<Person>,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct Here {
+    account: String,
+}
+
+/// One thread as last read.
+struct Seen {
+    posts: Vec<Post>,
+    /// Who reads what is written now; why nothing can be written where it can't.
+    readers: Result<Vec<Person>, String>,
+    here: Vec<String>,
+    /// Why the relay wasn't reached: what is shown is this computer's copy.
+    offline: Option<String>,
+}
+
+enum Msg {
+    Listed(Result<Vec<Row>, String>),
+    Read(String, Result<Seen, String>),
+    /// Sent, or only queued with why; or not sent because the readers are others than were shown.
+    Sent(String, Result<Option<String>, String>, Option<Vec<Person>>),
+}
+
+/// `mallee relay …`: what it printed, or the last line of why not.
+fn relay(args: &[&str], input: &str) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe)
+        .arg("relay")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // (a command that reads nothing closes it early)
+    let _ = child.stdin.take().map(|mut to| to.write_all(input.as_bytes()));
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    Err(said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("relay failed").to_owned())
+}
+
+fn parsed<T: serde::de::DeserializeOwned>(said: String) -> Result<T, String> {
+    serde_json::from_str(&said).map_err(|e| e.to_string())
+}
+
+/// The first pinned relay, or the one on this computer.
+fn remote() -> Vec<String> {
+    let listed = relay(&["remote", "list"], "").unwrap_or_default();
+    match listed.split_once('\t') {
+        Some((name, _)) => vec!["--remote".into(), name.into()],
+        None => Vec::new(),
+    }
+}
+
+fn online(command: &str, log: &str) -> Result<String, String> {
+    let at = remote();
+    let args: Vec<&str> = [command, log].into_iter().chain(at.iter().map(String::as_str)).collect();
+    relay(&args, "")
+}
+
+fn read(log: &str) -> Result<Seen, String> {
+    let offline = online("sync", log).err();
+    let posts = parsed::<Reader>(relay(&["show", log, "--json"], "")?)?.posts;
+    let readers = relay(&["review", log, "--json"], "").and_then(parsed::<Review>).map(|r| r.recipients);
+    let here = match &offline {
+        Some(_) => Vec::new(),
+        None => online("presence", log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Here>(l).ok())
+            .map(|h| h.account)
+            .collect(),
+    };
+    Ok(Seen { posts, readers, here, offline })
+}
+
+/// The same devices, so what the person was shown still holds.
+fn same(shown: &[Person], now: &[Person]) -> bool {
+    let prints = |of: &[Person]| {
+        let mut all: Vec<&str> = of.iter().map(|p| p.fingerprint.as_str()).collect();
+        all.sort_unstable();
+        all.join(" ")
+    };
+    prints(shown) == prints(now)
+}
+
+/// Sends only to the readers that stood on the screen.
+fn send(log: &str, words: &str, shown: &[Person]) -> Msg {
+    let review = match relay(&["review", log, "--json"], words).and_then(parsed::<Review>) {
+        Ok(review) => review,
+        Err(why) => return Msg::Sent(log.into(), Err(why), None),
+    };
+    if !same(shown, &review.recipients) {
+        return Msg::Sent(log.into(), Err("who reads this has changed: look, then Enter again".into()), Some(review.recipients));
+    }
+    let posted = relay(&["post", log, "--review", &review.code], words);
+    Msg::Sent(log.into(), posted.map(|_| online("sync", log).err()), None)
+}
+
+fn named(account: &str, name: Option<&str>) -> String {
+    name.map_or_else(|| account.chars().take(8).collect(), str::to_owned)
+}
+
+/// Text cut into lines no wider than `width` cells; its own line ends stay.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut part = String::new();
+        for c in line.chars() {
+            part.push(c);
+            if Span::raw(part.as_str()).width() > width.max(2) {
+                part.pop();
+                out.push(std::mem::take(&mut part));
+                part.push(c);
+            }
+        }
+        out.push(part);
+    }
+    out
+}
+
+struct Open {
+    log: String,
+    seen: Option<Seen>,
+    words: String,
+    /// Lines up from the end.
+    up: usize,
+}
+
+struct Team {
+    threads: Option<Result<Vec<Row>, String>>,
+    selected: usize,
+    open: Option<Open>,
+    busy: bool,
+    sending: bool,
+    read_at: Option<Instant>,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+}
+
+pub fn open(_app: &mut App) -> Option<Box<dyn Page>> {
+    let mut page = Team::new();
+    page.load();
+    Some(Box::new(page))
+}
+
+impl Team {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Team { threads: None, selected: 0, open: None, busy: false, sending: false, read_at: None, tx, rx }
+    }
+
+    fn load(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.read_at = Some(Instant::now());
+        let (tx, log) = (self.tx.clone(), self.open.as_ref().map(|o| o.log.clone()));
+        thread::spawn(move || {
+            let _ = tx.send(match log {
+                Some(log) => {
+                    let seen = read(&log);
+                    Msg::Read(log, seen)
+                }
+                None => Msg::Listed(relay(&["threads", "--json"], "").and_then(parsed::<Index>).map(|i| i.threads)),
+            });
+        });
+    }
+
+    fn took(&mut self, app: &mut App, msg: Msg) {
+        match msg {
+            Msg::Listed(threads) => {
+                self.busy = false;
+                self.threads = Some(threads);
+            }
+            Msg::Read(log, seen) => {
+                self.busy = false;
+                match (&mut self.open, seen) {
+                    (Some(open), Ok(seen)) if open.log == log => open.seen = Some(seen),
+                    (Some(open), Err(why)) if open.log == log => app.session.note = why,
+                    // (another was opened meanwhile)
+                    (Some(_), _) => self.read_at = None,
+                    _ => {}
+                }
+            }
+            Msg::Sent(log, sent, readers) => {
+                self.sending = false;
+                let Some(open) = self.open.as_mut().filter(|o| o.log == log) else { return };
+                if let (Some(seen), Some(readers)) = (&mut open.seen, readers) {
+                    seen.readers = Ok(readers);
+                }
+                match sent {
+                    Ok(queued) => {
+                        open.words.clear();
+                        KEPT.lock().unwrap_or_else(|e| e.into_inner()).remove(&log);
+                        app.session.note = queued.map_or_else(|| "Sent".into(), |why| format!("Kept, goes out later · {why}"));
+                        self.read_at = None;
+                    }
+                    Err(why) => app.session.note = why,
+                }
+            }
+        }
+    }
+
+    fn enter(&mut self, app: &mut App) {
+        let Some(open) = &self.open else {
+            let Some(Ok(threads)) = &self.threads else { return };
+            let Some(row) = threads.get(self.selected) else { return };
+            let words = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&row.log).cloned().unwrap_or_default();
+            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0 });
+            self.busy = false;
+            return self.load();
+        };
+        if open.words.trim().is_empty() || self.sending {
+            return;
+        }
+        let Some(Seen { readers: Ok(shown), .. }) = &open.seen else {
+            app.session.note = "Nobody can be shown as reading this, so nothing is sent".into();
+            return;
+        };
+        self.sending = true;
+        let (log, words, shown, tx) = (open.log.clone(), open.words.clone(), shown.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let _ = tx.send(send(&log, &words, &shown));
+        });
+    }
+
+    fn typed(&mut self, change: impl FnOnce(&mut String)) {
+        // (the words on their way stay as they were sent)
+        if let Some(open) = self.open.as_mut().filter(|_| !self.sending) {
+            change(&mut open.words);
+            KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(open.log.clone(), open.words.clone());
+        }
+    }
+
+    fn head(&self) -> Line<'static> {
+        let mut spans = vec![Span::styled("Team", HOME_TEXT.bold())];
+        if let Some(open) = &self.open {
+            spans.push(Span::styled(format!(" · {}", open.log), HOME_TEXT));
+        }
+        spans.push(Span::styled("  experimental", HOME_META));
+        match self.open.as_ref().and_then(|o| o.seen.as_ref()).and_then(|s| s.offline.as_ref()) {
+            Some(why) => spans.push(Span::styled(format!("  offline · {why}"), WARN)),
+            None if self.busy => spans.push(Span::styled("  reading…", HOME_META)),
+            None => {}
+        }
+        Line::from(spans)
+    }
+
+    fn list_lines(&self, width: usize) -> Vec<Line<'static>> {
+        let say = |text: &str| wrap(text, width).into_iter().map(|l| Line::styled(l, HOME_META)).collect::<Vec<_>>();
+        match &self.threads {
+            None => say("Reading…"),
+            Some(Err(why)) => say(&format!("{why}\nTeam threads need a relay sign-in: see mallee relay --help.")),
+            Some(Ok(threads)) if threads.is_empty() => {
+                say("No team threads on this computer yet.\nmallee relay sync <org/thread> brings one here.")
+            }
+            Some(Ok(threads)) => threads
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let note = match (t.frozen, t.unread) {
+                        (true, _) => "you can't write here".to_owned(),
+                        (_, 0) => String::new(),
+                        (_, n) => format!("{n} new"),
+                    };
+                    let name = cut(&t.log, width.saturating_sub(note.len() + 2));
+                    let line = Line::from(vec![Span::styled(name, HOME_TEXT), Span::raw("  "), Span::styled(note, HOME_META)]);
+                    if i == self.selected { line.style(Style::new().bg(HOME_SELECTED)) } else { line }
+                })
+                .collect(),
+        }
+    }
+
+    /// The posts, then who reads and who is here, then the line written on.
+    fn thread_lines(open: &Open, width: usize, height: usize) -> Vec<Line<'static>> {
+        let mut posts = Vec::new();
+        let mut under = Vec::new();
+        if let Some(seen) = &open.seen {
+            for post in &seen.posts {
+                let who = if post.mine { "you".into() } else { named(&post.author, post.name.as_deref()) };
+                let mut head = vec![Span::styled(who, home_key().bold())];
+                if post.new {
+                    head.push(Span::styled("  new", HOME_META));
+                }
+                posts.push(Line::from(head));
+                let (text, style) = match (&post.body, &post.rejected) {
+                    (_, Some(why)) => (format!("not shown: {why}"), WARN),
+                    (Some(body), None) => (body.text.clone(), HOME_TEXT),
+                    (None, None) => ("written before you joined".into(), HOME_META),
+                };
+                posts.extend(wrap(&text, width.saturating_sub(2)).into_iter().map(|l| Line::styled(format!("  {l}"), style)));
+            }
+            let (reads, style) = match &seen.readers {
+                Ok(readers) => {
+                    let others: Vec<String> =
+                        readers.iter().filter(|p| !p.you).map(|p| named(&p.account, p.name.as_deref())).collect();
+                    let mut reads = if others.is_empty() {
+                        "Only you read this".to_owned()
+                    } else {
+                        format!("Read by {} and you", others.join(", "))
+                    };
+                    let here: Vec<String> = readers
+                        .iter()
+                        .filter(|p| !p.you && seen.here.contains(&p.account))
+                        .map(|p| named(&p.account, p.name.as_deref()))
+                        .collect();
+                    if !here.is_empty() {
+                        reads += &format!(" · here now: {}", here.join(", "));
+                    }
+                    (reads, HOME_META)
+                }
+                Err(why) => (why.clone(), WARN),
+            };
+            under.extend(wrap(&reads, width).into_iter().map(|l| Line::styled(l, style)));
+        } else {
+            under.push(Line::styled("Reading…", HOME_META));
+        }
+        // The end of the words shows where they are longer than the line.
+        let typed = wrap(&open.words, width.saturating_sub(3)).pop().unwrap_or_default();
+        under.push(Line::from(vec![Span::styled("> ", home_key()), Span::styled(typed, HOME_TEXT), Span::styled("▏", HOME_META)]));
+        let room = height.saturating_sub(under.len() + 1);
+        let end = posts.len().saturating_sub(open.up.min(posts.len().saturating_sub(room)));
+        let mut out: Vec<Line> = posts.drain(end.saturating_sub(room)..end).collect();
+        out.resize(room, Line::default());
+        out.push(Line::default());
+        out.extend(under);
+        out
+    }
+}
+
+impl Page for Team {
+    fn draw(&mut self, _app: &App, frame: &mut Frame, area: Rect) {
+        let (x, w) = (area.x + 2, area.width.saturating_sub(4));
+        put(frame, x, area.y, w, self.head());
+        let height = area.height.saturating_sub(2) as usize;
+        let lines = match &self.open {
+            Some(open) => Self::thread_lines(open, w as usize, height),
+            None => {
+                let lines = self.list_lines(w as usize);
+                let from = (self.selected + 1).saturating_sub(height);
+                lines.into_iter().skip(from).collect()
+            }
+        };
+        for (i, line) in lines.into_iter().take(height).enumerate() {
+            put(frame, x, area.y + 2 + i as u16, w, line);
+        }
+    }
+
+    fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
+        let all: &[(&str, &str)] = match &self.open {
+            Some(_) => &[("enter", "send"), ("pgup", "earlier"), ("esc", "threads")],
+            None => &[("enter", "open"), ("esc", "back")],
+        };
+        (keys(app, all), Line::default())
+    }
+
+    fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
+        if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+            return Did::Passed;
+        }
+        match key.code {
+            KeyCode::Enter => self.enter(app),
+            KeyCode::Esc if self.open.is_some() => {
+                self.open = None;
+                self.busy = false;
+                self.load();
+            }
+            KeyCode::Up if self.open.is_none() => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Down if self.open.is_none() => {
+                let n = self.threads.as_ref().and_then(|t| t.as_ref().ok()).map_or(0, Vec::len);
+                self.selected = (self.selected + 1).min(n.saturating_sub(1));
+            }
+            KeyCode::PageUp => self.open.iter_mut().for_each(|o| o.up += 5),
+            KeyCode::PageDown => self.open.iter_mut().for_each(|o| o.up = o.up.saturating_sub(5)),
+            KeyCode::Backspace => self.typed(|w| _ = w.pop()),
+            KeyCode::Char(c) if self.open.is_some() => self.typed(|w| w.push(c)),
+            _ => return Did::Passed,
+        }
+        Did::Kept
+    }
+
+    fn scroll(&mut self, _app: &mut App, down: bool) {
+        match &mut self.open {
+            Some(open) => open.up = if down { open.up.saturating_sub(1) } else { open.up + 1 },
+            None => {}
+        }
+    }
+
+    fn paste(&mut self, _app: &mut App, text: &str) {
+        self.typed(|w| w.push_str(&text.replace("\r\n", "\n").replace('\r', "\n")));
+    }
+
+    fn tick(&mut self, app: &mut App) -> (bool, Did) {
+        let mut again = false;
+        while let Ok(msg) = self.rx.try_recv() {
+            self.took(app, msg);
+            again = true;
+        }
+        if self.read_at.is_none_or(|at| at.elapsed() >= REREAD) {
+            self.load();
+            again = true;
+        }
+        (again, Did::Kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(name: &str, print: &str) -> Person {
+        Person { account: format!("{name}-account"), name: Some(name.into()), fingerprint: print.into(), you: name == "ada" }
+    }
+
+    fn drawn(open: &Open) -> Vec<String> {
+        Team::thread_lines(open, 60, 8).iter().map(Line::to_string).collect()
+    }
+
+    #[test]
+    fn the_readers_stand_above_the_line_written_on_and_others_than_were_shown_stop_the_send() {
+        let readers = vec![person("ada", "a"), person("bo", "b")];
+        let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), here: vec!["bo-account".into()], offline: None };
+        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0 };
+        let lines = drawn(&open);
+        assert_eq!(&lines[6..], ["Read by bo and you · here now: bo", "> Try the till▏"], "{lines:#?}");
+        assert!(same(&readers, &[person("bo", "b"), person("ada", "a")]));
+        assert!(!same(&readers, &[person("ada", "a"), person("bo", "b"), person("cy", "c")]));
+        assert!(!same(&readers, &[person("ada", "a"), person("bo", "other key")]));
+    }
+}
