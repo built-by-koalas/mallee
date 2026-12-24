@@ -1,31 +1,19 @@
 /* The start page. Its rows are the Inbox's. */
 .gl-more { display: inline-block; padding: 8px 0; font-size: var(--ui); line-height: var(--ui-l); }
-.gl-calm { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 16vh; color: var(--t3); text-align: center; }
+.gl-calm { padding-top: 32px; color: var(--t3); }
 .gl-scroll { flex: 1; min-height: 0; overflow: hidden auto; }
-/* The question or the name it is about is what is read: no lines between rows, the room does that. */
 :root .column.at-home > .in-section { margin: 32px 0 0; }
-.at-home .in-section > h2 { padding-bottom: 4px; font-weight: 400; }
-.at-home .in-item { border: 0; }
-/* (no padding at the sides: a row begins and ends on the column's edges, as the heading and the line do) */
-.at-home .in-link { position: relative; min-height: 36px; gap: 8px; padding: 4px 0; }
-.at-home .in-link:hover { background: none; }
-.at-home .in-link:hover::before { content: ""; position: absolute; inset: 0 -12px; z-index: -1; border-radius: var(--r1); background: var(--hov); }
-.at-home .in-item { position: relative; z-index: 0; }
-.at-home .in-headline { font-size: var(--ui); line-height: var(--ui-l); }
 :root .column.at-home .in-item .q { margin: 8px 0 0; }
-.at-home .in-item .q h2 { color: var(--t1); }
-.at-home .gl-calm { padding-top: 32px; align-items: flex-start; }
 /* (what waits is what calls; the rest is there to be seen, a line each) */
 .gl-quiet .in-headline { color: var(--t2); }
 @media (min-width: 721px) {
   .gl-quiet .in-text { display: flex; gap: 8px; }
-  .gl-quiet .in-headline, .gl-quiet .in-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .gl-quiet .in-headline { flex: 0 1 auto; max-width: 70%; }
+  .gl-quiet a.in-link .in-headline, .gl-quiet .in-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gl-quiet .in-link .in-headline { flex: 0 1 auto; max-width: 70%; }
   .gl-quiet .in-meta { flex: 1; min-width: 0; }
 }
 @media (max-width: 720px) {
   .gl-scroll { flex: none; overflow: visible; }
-  .at-home .in-link { min-height: 48px; }
 }
 .gl-nav { display: flex; }
 .gl-nav > .row { flex: 1 1 0; justify-content: center; }

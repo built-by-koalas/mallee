@@ -1,7 +1,7 @@
 import type { ComponentChildren, VNode } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Added, Attach, pasted, useDrop } from "./Added.tsx";
-import { Field } from "./Composer.tsx";
+import { Field, NEW_LINE } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import type { Link } from "./link.ts";
@@ -113,7 +113,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
               {adds === true && (FIRST ? <Attach off={!up || starting} onAdd={take} /> : <span class="count">Send the picture with your next message</span>)}
               {box.adding && <span class="count" role="status">Adding…</span>}
               {!up && <span class="hint">Not connected. Your words are kept.</span>}
-              <Tip words="Start" keys="↵"><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>
+              <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>
           {box.error && <p class="note bad" role="alert">{box.error}</p>}

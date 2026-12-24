@@ -8,8 +8,9 @@ const LONG = 500;
 const STAYS = 1500;
 
 /** `words` also become the button's accessible name, so what is shown and what is read out can't differ. No `title` beside
- *  it: two would show. `keys`: the key that does the same, as it is printed. */
-export function Tip({ words, keys, side, children }: { words: string; keys?: string | undefined; side?: "top" | "bottom" | "left" | "right"; children: VNode<{ "aria-label"?: string }> }) {
+ *  it: two would show. `keys`: the key that does the same, as it is printed. `also`: a second, quiet line with its
+ *  own key, for what no button does. */
+export function Tip({ words, keys, also, side, children }: { words: string; keys?: string | undefined; also?: readonly [words: string, keys: string]; side?: "top" | "bottom" | "left" | "right"; children: VNode<{ "aria-label"?: string }> }) {
   const tip = useRef<HTMLElement & { open?: boolean }>(null);
   const held = useRef<number | undefined>(undefined);
   /** a long press showed the words: the click that ends it presses nothing */
@@ -44,5 +45,5 @@ export function Tip({ words, keys, side, children }: { words: string; keys?: str
     onContextMenu: (e: Event) => { if (held.current !== undefined && read.current) e.preventDefault(); },
   },
     h("ui-tooltip-trigger", null, cloneElement(children, { "aria-label": words })),
-    wanted && h("ui-tooltip-content", { side: side ?? "top" }, words, keys && h("kbd", null, keys)));
+    wanted && h("ui-tooltip-content", { side: side ?? "top" }, words, keys && h("kbd", null, keys), also && h("div", { class: "tip-also" }, also[0], h("kbd", null, also[1]))));
 }

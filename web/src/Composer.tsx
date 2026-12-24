@@ -17,6 +17,8 @@ import { useStands } from "./switch/stands.ts";
 import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
 
+export const NEW_LINE = ["New line", mac ? "⇧↵" : "Shift+↵"] as const;
+
 /** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
 export function Field(props: { text: string; label: string; hint: string; rows?: number; still?: boolean; focus?: boolean; onType: (text: string) => void; onEnter: (alt: boolean) => void }) {
   const field = useRef<HTMLTextAreaElement>(null);
@@ -232,11 +234,11 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
           {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
           {works && typed && other === undefined && <Tip words="Send when done" keys={mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined} onClick={wait}>Send when done</button></Tip>}
-          {works && typed && other === undefined && <Tip words="Send now" keys="↵"><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
+          {works && typed && other === undefined && <Tip words="Send now" keys="↵" also={NEW_LINE}><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
             <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
           ) : (
-            <Tip key="send" words="Send" keys="↵"><Fresh since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh></Tip>
+            <Tip key="send" words="Send" keys="↵" also={NEW_LINE}><Fresh since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh></Tip>
           )}
         </div>
       </div>

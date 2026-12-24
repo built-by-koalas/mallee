@@ -220,7 +220,7 @@ th { font-weight: 600; }
 .queue .why { flex: 1; min-width: 0; color: var(--t3); font-size: var(--small); }
 .queue .why.bad { color: var(--delt); }
 .first .koala { display: block; transform: scale(2); transform-origin: 0 0; margin-bottom: 32px; }
-.first h2 { margin: 0; font-size: var(--title); line-height: var(--read-l); font-weight: 600; text-wrap: balance; }
+.first > h2 { margin: 0; font-size: var(--title); line-height: var(--read-l); font-weight: 600; text-wrap: balance; }
 .lead { max-width: 560px; color: var(--t3); font-size: var(--read); line-height: var(--ui-l); }
 /* The bar under the line: where and with what it starts, and Start. A picker is its icon and its value. */
 .picks { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 16px; min-width: 0; min-height: 32px; }
