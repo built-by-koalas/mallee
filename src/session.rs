@@ -781,7 +781,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         let mut notes = crate::wired::notes(at);
         // that it asked is written down once: stopped there, its stream says no more than that it began
         if let Some(call) = asking {
-            let note = (crate::wired::turn_of(at), call.to_string(), None);
+            let note = (heard.turn(), call.to_string(), None);
             if !notes.contains(&note) { crate::wired::note_command(at, &note); notes.push(note); }
         }
         let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply }, asking, &notes);

@@ -219,13 +219,13 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
 const SMALL: char = '\u{2063}';
 
 /// A request's folder and reason as such words; its folder is the one that counts, and another than the thread's is said.
-fn small_fields(text: &str, of: &mallee::wired::Apart, root: &std::path::Path) -> String {
+fn small_fields(text: &str, of: &mallee::wired::Apart) -> String {
     let (folder, why) = (of.folder.as_deref(), of.reason.as_deref());
     let mut text = mallee::wired::unsaid(text, folder, why);
     let mut add = |line: String| text += &format!("\n{SMALL}{line}");
     if let Some(why) = why { add(mallee::wired::one_line_reason(why)); }
     if let Some(folder) = folder {
-        add(format!("in {folder}{}", if std::path::Path::new(folder) == root { "" } else { ", not this thread's folder" }));
+        add(format!("in {folder}{}", if folder == of.own { "" } else { ", not this thread's folder" }));
     }
     text
 }
@@ -419,10 +419,10 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
             let text = match &of.command {
                 Some((command, rest)) => {
                     let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
-                    let rest = small_fields(&mallee::wired::marked(rest), &of, &app.session.root);
+                    let rest = small_fields(&mallee::wired::marked(rest), &of);
                     format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" })
                 }
-                None => small_fields(&mallee::wired::marked(&a.text), &of, &app.session.root),
+                None => small_fields(&mallee::wired::marked(&a.text), &of),
             };
             crate::types::Asks { text, ..a.clone() }
         });
@@ -7021,8 +7021,8 @@ pub(crate) mod tests {
     fn a_requests_folder_and_reason_are_small_words() {
         let q = crate::Question::default();
         q.no_cursor.set(true);
-        let of = mallee::wired::Apart { folder: Some("/w".into()), reason: Some("to build".into()), ..Default::default() };
-        let text = small_fields("Allow it to change files?\nin: /w\nwhy: to build", &of, std::path::Path::new("/shop"));
+        let of = mallee::wired::Apart { folder: Some("/w".into()), reason: Some("to build".into()), own: "/shop".into(), ..Default::default() };
+        let text = small_fields("Allow it to change files?\nin: /w\nwhy: to build", &of);
         let a = crate::types::Asks { text, options: vec!["No".into()], ..Default::default() };
         let rows = question_body(&q, &a, None, 80, crate::tui::Notes::All, 20);
         let said: Vec<String> = rows.iter().take(3).map(|r| r.0.to_string()).collect();
