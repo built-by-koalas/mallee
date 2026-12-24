@@ -1405,8 +1405,9 @@ mod tests {
     fn worktrees_started_at_once_each_get_a_folder() {
         apart("worktrees_started_at_once_each_get_a_folder", || {
             let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
-            std::fs::create_dir_all(home.join(".config/mallee")).unwrap();
-            std::fs::write(home.join(".config/mallee/places.toml"), "names = [\"shop\", \"till\"]\n").unwrap();
+            let places = crate::session::config_file("places.toml");
+            std::fs::create_dir_all(places.parent().unwrap()).unwrap();
+            std::fs::write(places, "names = [\"shop\", \"till\"]\n").unwrap();
             let root = home.join("work");
             std::fs::create_dir_all(&root).unwrap();
             let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).status().unwrap().success());
