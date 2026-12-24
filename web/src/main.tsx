@@ -206,6 +206,8 @@ class Page implements Does {
 
   private show(to: Route): void {
     this.goesOn = false;
+    // The same list again: its card stands as it was, so the thread it looks into stays open (nothing would ask for it anew).
+    if (to.at === "list" && href(to) === href(this.route)) return this.draw();
     this.peeks = undefined;
     // Another project only changes the list.
     if (href(to) !== href(this.route) && (to.at !== "list" || this.route.at !== "list")) this.went = true;

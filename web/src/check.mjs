@@ -116,6 +116,35 @@ const rules = {
     }
     await bars.close();
   },
+  async "another project on the start page: the question there is asked again, no row stays grey, and its 0.7 s begin anew"() {
+    for (const [way, to] of [["another project", "/p/garden"], ["the same address again", "/"]]) {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+      p.setDefaultTimeout(8000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=shop`);
+      const q = p.locator(".gl-scroll section.q");
+      await q.locator("input").first().waitFor();
+      await p.waitForTimeout(600);
+      await q.locator("input").first().check();
+      await p.waitForTimeout(900);
+      // (what Back and Forward do; no link on this page leads here)
+      await p.evaluate((to) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); }, to);
+      if (to !== "/") {
+        // At once, as the card is back: too early to count.
+        await q.getByRole("button", { name: "Send answer" }).click();
+        await p.waitForTimeout(200);
+        assert.equal(await p.getByText("You answered").count(), 0, `${way}: a press counted before the card had stood`);
+      }
+      await p.waitForTimeout(1500);
+      assert.equal(await p.locator(".gl-scroll").getByText("Reading the question").count(), 0, `${way}: grey rows stay`);
+      assert.equal(await q.count(), 1, `${way}: no question card`);
+      // (what was picked is kept by thread, as in the thread itself: it shows on this card and no other)
+      assert.equal(await q.locator("input:checked").count(), 1, `${way}: the pick`);
+      await q.getByRole("button", { name: "Send answer" }).click();
+      await p.getByText("You answered").waitFor();
+      await p.close();
+    }
+  },
   async "a question that waits is answered on the start page: nothing chosen, Enter alone never answers, and the thread isn't taken for the open one"() {
     for (const width of [1280]) {
       const p = await browser.newPage({ viewport: { width, height: 844 } });
