@@ -2583,6 +2583,9 @@ impl Session {
         // the question just answered can still be what was last read: the screen looked at now says whether it is there
         let asks = self.state.asks.is_some() && !self.answered_just_now(&serde_json::Value::Null);
         if (self.busy && !steer && !limited) || self.stopping.is_some() || asks || self.state.sign_in || self.first.is_some() {
+            // (which check said busy, in a failed test's output: both say the same words to the person)
+            #[cfg(test)]
+            eprintln!("busy, before the screen: busy {} limited {limited} stopping {} asks {asks} sign-in {} first {}", self.busy, self.stopping.is_some(), self.state.sign_in, self.first.is_some());
             return Err(Busy(CHECK.into()));
         }
         mux::may_key(&target.pane, &self.agent).map_err(Busy)?;
@@ -2591,7 +2594,11 @@ impl Session {
         let empty = |screen: &str| tmux::check_phone_input(&target.pane, &self.agent, screen).is_ok();
         let mut screen = settled(read, |screen| ready(screen) && empty(screen));
         while ready(&screen) && !empty(&screen) && crate::acts::just_sent(&target.pane) { screen = settled(read, |screen| ready(screen) && empty(screen)); }
-        if !ready(&screen) { return Err(Busy(CHECK.into())); }
+        if !ready(&screen) {
+            #[cfg(test)]
+            eprintln!("busy, the screen isn't ready: hook {:?} limited {limited}\n{screen}", mux::try_tagged(&target.pane, "state"));
+            return Err(Busy(CHECK.into()));
+        }
         tmux::check_phone_input(&target.pane, &self.agent, &screen).map_err(Draft)?;
         let canonical = tmux::line_input(&target.pane).map_err(Busy)?;
         if canonical && words.contains('\n') {
