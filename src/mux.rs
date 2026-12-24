@@ -640,7 +640,7 @@ fn wired_panes(keys: &[&str]) -> Vec<mallee_mux::Pane> {
             cwd: labels.get(&key("cwd")).cloned().unwrap_or_default(),
             alive: Some(wired::alive(&id)),
             title: labels.get(&key("task")).cloned().unwrap_or_default(),
-            labels: keys.iter().map(|k| (k.to_string(), wired::labelled(&id, k))).collect(),
+            labels: keys.iter().map(|k| (k.to_string(), wired::shown(&id, k, &labels))).collect(),
             id,
             ..Default::default()
         })

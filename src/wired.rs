@@ -72,12 +72,16 @@ pub(crate) fn open(pane: &str, labels: &[(&str, &str)]) -> Result<(), String> {
 /// A label of a pane's by mux's key (mallee_x). Its state is its protocol's where that can tell (claude's hooks do),
 /// and its conversation too.
 pub(crate) fn labelled(pane: &str, key: &str) -> String {
-    let Some(mut all) = labels(pane) else { return String::new() };
-    if let Some(said) = told(pane, key) { return said; }
-    all.remove(key).unwrap_or_default()
+    labels(pane).map_or_else(String::new, |all| shown(pane, key, &all))
+}
+
+/// The same, of labels already read: a listing asks for every one of them, of every thread.
+pub(crate) fn shown(pane: &str, key: &str, all: &BTreeMap<String, String>) -> String {
+    told(pane, key).unwrap_or_else(|| all.get(key).cloned().unwrap_or_default())
 }
 
 fn told(pane: &str, key: &str) -> Option<String> {
+    if !matches!(key, "mallee_state" | "mallee_session") { return None; }
     let dir = dir(pane);
     let wire = wire::at(&dir);
     match key {
