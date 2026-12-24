@@ -27,6 +27,7 @@ import { Mode } from "./talk/Mode.tsx";
 import { Work } from "./work/Work.tsx";
 import { CLOSED, stands, toggle, type Side } from "./work/work.ts";
 import { Split } from "./ui/Split.tsx";
+import { Tip } from "./ui/Tip.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
 import { offered } from "./switch/logic.ts";
 import type { Switcher } from "./switch/Panel.tsx";
@@ -192,11 +193,11 @@ function Page({ world, now, does, thread, up, works }: { world: World; now: numb
     <>
       <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={<>{row && <Glyph state={row.state} />}{agent && <Logo agent={agent} />}</>} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row?.worktree && row.worktree !== row.branch && row.worktree !== row.project && <> · <span title="Worktree">{row.worktree}</span></>}{row?.branch && <> · <span title="Branch">{row.branch}</span></>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
         {state?.review && !(narrow && row) && (total && total.added + total.removed > 0
-          ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
-          : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
-        {others[0] && <Go class="link waits" to={{ at: "thread", thread: others[0].thread }} label={`${others.length} waiting`}><span class="glyph asks" aria-hidden="true">◆</span> {others.length}<span class="wide"> waiting</span></Go>}
+          ? <Tip words={`Changes, ${total.added} lines added, ${total.removed} removed`} keys="g r" side="bottom"><Go class="sign nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><Icon of="changes" /><ins>+{total.added}</ins> <del>−{total.removed}</del></Go></Tip>
+          : <Tip words="Changes" keys="g r" side="bottom"><Go class="sign nums" to={{ at: "changes", thread }} label="Changes"><Icon of="changes" /></Go></Tip>)}
+        {others[0] && <Tip words={`${others.length} waiting`} keys="g n" side="bottom"><Go class="sign link waits" to={{ at: "thread", thread: others[0].thread }} label={`${others.length} waiting`}><span class="glyph asks" aria-hidden="true">◆</span>{others.length}</Go></Tip>}
         <Mode thread={thread} />
-        {works && <button type="button" class={narrow ? "tic works" : "plain works"} aria-expanded={works.open} aria-label={works.open ? "Close the work" : "Show the work"} onClick={works.turn}>{narrow ? <Icon of="sidebar" /> : works.open ? "Close the work" : "Show the work"}</button>}
+        {works && <Tip words={works.open ? "Close the work" : "Show the work"} side="bottom"><button type="button" class="tic sign works" aria-expanded={works.open} onClick={works.turn}><Icon of="work" /></button></Tip>}
         {row && <Dots row={row} changes={narrow && state?.review ? { label: total && total.added + total.removed > 0 ? `Changes +${total.added} −${total.removed}` : "Changes", go: () => does.go({ at: "changes", thread }) } : undefined} />}
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
