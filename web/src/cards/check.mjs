@@ -1244,6 +1244,31 @@ Object.assign(rules, {
     await cards.nth(3).locator("a").last().focus();
     assert.equal(await plan.getAttribute("aria-expanded"), "true");
   },
+  async "in Canvas a question that comes stands in view down to its Send, with words and a picture waiting"() {
+    await Promise.all([[1280, 600], [1280, 720], [390, 720], [390, 600]].map(async ([width, height]) => {
+      const p = await browser.fresh();
+      mine.getStore()?.push(p);
+      p.setDefaultTimeout(9000);
+      await p.setViewportSize({ width, height });
+      await p.goto(`${AT}/t/till?sample=asksLate`);
+      const box = p.locator(".dock textarea");
+      await box.fill("Water the far bed");
+      await box.evaluate((on) => {
+        const data = new DataTransfer();
+        data.items.add(new File(["png"], "shot.png", { type: "image/png" }));
+        on.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+      });
+      await p.locator(".dock .added li").waitFor();
+      await p.locator(".q .q-send button").waitFor();
+      await p.waitForTimeout(400);
+      const at = await p.evaluate(() => {
+        const of = (q) => document.querySelector(q).getBoundingClientRect(), log = document.querySelector(".log > .scroll");
+        const [view, card, send] = [".log > .scroll", ".q", ".q-send button"].map(of);
+        return { canvas: document.documentElement.hasAttribute("data-canvas"), under: send.bottom - view.bottom, over: card.height <= view.height ? view.top - card.top : 0, short: log.scrollHeight - log.scrollTop - log.clientHeight };
+      });
+      assert.ok(at.canvas && at.under <= 0.5 && at.over <= 0.5 && at.short <= 1, `${width}x${height}: ${JSON.stringify(at)}`);
+    }));
+  },
 });
 
 const only = process.argv[2] ?? "";

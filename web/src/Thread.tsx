@@ -15,7 +15,7 @@ import { firstWords } from "./talk/ticks.ts";
 import { Tip } from "./ui/Tip.tsx";
 import { patchRows } from "./pieces/patch.ts";
 import { opensThoughts, opensTools, useRules } from "./talk/Mode.tsx";
-import { follow, shiftOf, usePaced } from "./motion.ts";
+import { endOf, follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
 import type { Desk, Sent } from "./desk.ts";
@@ -270,7 +270,7 @@ function Log({ view, all, own, asks, draw, children }: {
     follows.current = false;
     setAway(true);
   };
-  const gap = (): number => (box.current && column.current ? column.current.clientHeight - box.current.scrollTop - box.current.clientHeight : 0);
+  const gap = (): number => (box.current && column.current ? endOf(box.current, column.current) - box.current.scrollTop : 0);
   /** Something was pressed: it stays where it is, and what it opens is below it. */
   const pressed = (e: MouseEvent): void => {
     if (!(e.target instanceof Element) || !e.target.closest("button")) return;
