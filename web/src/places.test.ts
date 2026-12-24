@@ -165,3 +165,10 @@ test("beside a thread on gemini-4-neon-high the new one is Neon, high; with no u
   };
   assert.deepEqual([of("gemini-4-neon-high"), of("gemini-4-neon"), of("gemini-4-carbon")], [["gemini-4-neon", "high"], ["gemini-4-neon", "medium"], ["gemini-4-carbon", "low"]]);
 });
+
+test("the effort the person picks wins over the one in a full id", () => {
+  const list = [{ name: "agy", installed: true, model: "", efforts: ["low", "high"], models: [{ id: "neon", label: "Neon", efforts: ["low", "high"] }] }];
+  const here: Places = { machines: [{ name: "macbook", state: "ok", projects: [{ id: "p", name: "shop", worktrees: [] }], agents: [agent("agy")] }] };
+  const at = places(here, "macbook", undefined, [], { agent: "agy", model: "neon-high", effort: "low" }, undefined, list);
+  assert.deepEqual([at.model, at.effort], ["neon", "low"]);
+});

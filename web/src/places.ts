@@ -112,7 +112,7 @@ export function places(told: Places, host: string | undefined, name: string | un
   const its = named ?? (split?.model.efforts?.includes(split.effort) ? split.model : undefined);
   const model = its && whyNot({ usable: true, ...its }, new Date()) === undefined ? its.id : "";
   const agent = found && { ...found, efforts: (model !== "" && its?.efforts) || found.efforts };
-  const asked = (model !== "" ? split?.effort : undefined) ?? picked.effort ?? "";
+  const asked = picked.effort || (model !== "" ? split?.effort : "") || "";
   // (agy wants one named with a model, else the start is refused: the thread's own, else the model's usual)
   const usual = agent?.name === "agy" && model !== "" ? (its?.effort ?? agent.efforts[0] ?? "") : "";
   const effort = agent?.efforts.includes(asked) ? asked : usual;
