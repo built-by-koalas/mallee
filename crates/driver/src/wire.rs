@@ -250,11 +250,6 @@ pub(crate) fn mode_argv(agent: &str, mode: &str, argv: Vec<String>) -> Result<Ve
     })
 }
 
-/// `mode_argv` of the folder's `mode`.
-pub(crate) fn in_mode(dir: &Path, agent: &str, argv: Vec<String>) -> Result<Vec<String>, String> {
-    mode_argv(agent, &started_in(dir)?, argv)
-}
-
 /// The one gate: no agent is driven over its protocol until a real try of it has shown it asks
 /// before it acts and keeps the mode it is given. `MALLEE_ACP_TRY` in its environment opens it, for
 /// the stand-ins and that try; it loosens nothing the agent is started with. (claude's stream is not

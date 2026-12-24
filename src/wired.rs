@@ -126,11 +126,18 @@ pub(crate) fn set_mode(pane: &str, mode: &str) -> Result<(), String> {
     wire.set(&dir, &setting.id, &choice.value)
 }
 
+/// Whether `pane` is a live protocol thread whose agent accepts image attachments.
+pub(crate) fn takes_images(pane: &str) -> bool {
+    there(pane) && {
+        let dir = dir(pane);
+        wire::at(&dir).can(&dir).images
+    }
+}
+
 /// The pictures the words name by path, as a protocol takes them. Their paths stay in the words.
 pub(crate) fn pictures(words: &str) -> Vec<Image> {
     use base64::Engine;
-    const MOST: u64 = 10 << 20;
-    words.split_whitespace().filter(|w| w.starts_with('/')).filter_map(|w| {
+    mallee_mux::tmux::image_paths(words).into_iter().filter_map(|w| {
         let mime = match w.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
@@ -138,8 +145,8 @@ pub(crate) fn pictures(words: &str) -> Vec<Image> {
             "webp" => "image/webp",
             _ => return None,
         };
-        std::fs::metadata(w).ok().filter(|m| m.is_file() && m.len() <= MOST)?;
-        Some(Image { mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(w).ok()?) })
+        std::fs::metadata(&w).ok().filter(|m| m.is_file() && m.len() <= crate::web::FILE_LIMIT)?;
+        Some(Image { mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(&w).ok()?) })
     }).collect()
 }
 
@@ -330,5 +337,28 @@ mod tests {
         h.take(step("a", "", Status::Done));
         h.take(Event::Ended { failed: Some("limit".into()) });
         assert_eq!((h.writing.as_str(), h.doing.as_str(), h.failed.as_deref()), ("", "", Some("limit")));
+    }
+
+    #[test]
+    fn pictures_handles_quoted_paths_spaces_and_20mb_limit() {
+        let top = tempfile::tempdir().unwrap();
+        let dir = top.path().join("my shots");
+        std::fs::create_dir(&dir).unwrap();
+        let (a, b, c, d, big, too_big) = (
+            dir.join("a.png"), dir.join("b.jpg"), top.path().join("c.png"), dir.join("d.webp"),
+            top.path().join("11mb.png"), top.path().join("21mb.png"),
+        );
+        for p in [&a, &b, &c, &d] { std::fs::write(p, "img").unwrap(); }
+        std::fs::write(&big, vec![0u8; 11 << 20]).unwrap();
+        std::fs::write(&too_big, vec![0u8; 21 << 20]).unwrap();
+        let esc = d.to_string_lossy().replace(' ', "\\ ");
+        let words = format!("'{}' look '{}' \"{}\" {} {} {}", c.display(), a.display(), b.display(), esc, big.display(), too_big.display());
+        let got = pictures(&words);
+        assert_eq!(got.len(), 5, "should include all 4 quoted/escaped paths + 11MB, excluding 21MB");
+        assert_eq!(got[0].mime, "image/png");
+        assert_eq!(got[1].mime, "image/png");
+        assert_eq!(got[2].mime, "image/jpeg");
+        assert_eq!(got[3].mime, "image/webp");
+        assert_eq!(got[4].mime, "image/png");
     }
 }

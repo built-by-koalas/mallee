@@ -203,7 +203,7 @@ fn two_open_at_once_are_answered_one_after_the_other() {
     Codex.answer(&s.dir, &first.id, &first.asks, "No").unwrap();
     // the stand-in ends the turn at an answer, so the second is closed with it
     rests(&s.dir);
-    assert_eq!(Codex.answer(&s.dir, "2", &first.asks, "Yes").unwrap_err(), "It no longer waits");
+    assert_eq!(Codex.answer(&s.dir, "2", &first.asks, "Yes").unwrap_err(), super::super::Unanswered::Gone);
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn a_permission_cancelled_while_the_person_presses_takes_no_answer() {
     Codex.start(&s).unwrap();
     let r = asked(&s.dir);
     Codex.stop_turn(&s.dir).unwrap();
-    assert_eq!(Codex.answer(&s.dir, &r.id, &r.asks, "Yes").unwrap_err(), "It no longer waits");
+    assert_eq!(Codex.answer(&s.dir, &r.id, &r.asks, "Yes").unwrap_err(), super::super::Unanswered::Gone);
     assert!(std::fs::read_to_string(s.dir.join("in.jsonl")).unwrap().contains(r#""decision":"cancel""#));
 }
 
@@ -271,7 +271,7 @@ fn killed_in_a_turn_and_in_an_answer_and_taken_up_again() {
     let next = asked(&s.dir);
     headless::stop(&s.dir).unwrap();
     assert!(Codex.pending(&s.dir).is_none() && matches!(Codex.state(&s.dir), Some(State::Failed(_))));
-    assert_eq!(Codex.answer(&s.dir, &next.id, &next.asks, "x").unwrap_err(), "It no longer waits");
+    assert_eq!(Codex.answer(&s.dir, &next.id, &next.asks, "x").unwrap_err(), super::super::Unanswered::Gone);
     assert!(!Codex.can(&s.dir).both);
     // (what a restart of the computer leaves: the folder, no process)
     let id = Codex.session(&s.dir).unwrap();

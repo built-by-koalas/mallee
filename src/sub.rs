@@ -1548,6 +1548,15 @@ fn check_sub_model(
 }
 
 /// Starts a sub (or several, side by side), and says how it went: its lines, for the caller to print.
+fn wired_rules(agent: &str, memory: &str) -> String {
+    if crate::hooks::has_memory_hook(agent) { String::new() } else { memory.to_string() }
+}
+
+#[cfg(test)]
+fn wired_rules_in(agent: &str, memory: &str, home: &std::path::Path) -> String {
+    if crate::hooks::has_memory_hook_in_home(agent, home) { String::new() } else { memory.to_string() }
+}
+
 pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
@@ -1875,8 +1884,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let pane = if wired {
             let start = mallee_driver::wire::Start {
                 cwd: local.into(), agent: agent.into(), model: model.clone(), effort: effort.clone(), mode: mode.clone(), task: task.clone(), argv: argv.clone(),
-                // (claude and codex take memory in through mallee's hook)
-                rules: if matches!(agent.as_str(), "claude" | "codex") { String::new() } else { memory.clone() },
+                rules: wired_rules(agent, &memory),
                 env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { acp_try() },
                 ..Default::default()
             };
@@ -3628,5 +3636,21 @@ mod tests {
         let pane = |id: &str, parent: &str, name: &str| crate::mux::Pane { id: id.into(), parent: parent.into(), name: name.into(), agent: "claude".into(), ..Default::default() };
         let panes = [pane("%1", "", ""), pane("%2", "%1", "till"), pane("%3", "%2", "plum")];
         assert_eq!(super::not_yours(&panes, &panes[2]), "not changed: it isn't a helper of yours; ask till, which started it, or run this command yourself in a terminal");
+    }
+
+    #[test]
+    fn wired_start_keeps_memory_for_codex_and_hookless_agents() {
+        let mem = "Memory koala keeps:\n- keep rules";
+        let tmp = tempfile::tempdir().unwrap();
+        for agent in ["codex", "claude", "grok", "opencode", "agy"] {
+            assert_eq!(wired_rules_in(agent, mem, tmp.path()), mem, "{agent} without hooks");
+        }
+        // With claude hook installed, claude takes memory via SessionStart hook instead of duplicating --append-system-prompt,
+        // while codex still gets developerInstructions via Start.rules.
+        let claude_dir = tmp.path().join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(claude_dir.join("settings.json"), r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"mallee memory context #mallee"}]}]}}"#).unwrap();
+        assert_eq!(wired_rules_in("claude", mem, tmp.path()), "");
+        assert_eq!(wired_rules_in("codex", mem, tmp.path()), mem);
     }
 }
