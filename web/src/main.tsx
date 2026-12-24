@@ -1,4 +1,5 @@
 import { render } from "preact";
+import { pictureOf } from "./Added.tsx";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { withAdded } from "./places.ts";
@@ -59,7 +60,11 @@ class Page implements Does {
   private readonly link: Link;
   /** "Go on" was pressed for it in the inbox: it goes as the thread is open and what was asked last is known. */
   private goesOn = false;
-  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
+  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT, async (thread, file) => {
+    const told = await this.link.add(thread, file);
+    if ("result" in told) await pictureOf(told.result.id, file);
+    return told;
+  });
   /** ponytail: only the made-up mallee has one, until the server's `switch` is there (P2). Then it is made here. */
   switcher?: NonNullable<Does["switcher"]>;
   private readonly root: Element;

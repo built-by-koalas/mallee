@@ -183,6 +183,8 @@ export interface ModeOf { id: string; does: string; free: boolean }
 /** The open thread, besides its turns. Whole each time. */
 export interface OpenState {
   event: "state";
+  /** Pictures and files can go with words to this thread's agent. Words: why not. Missing: not said, so no button. */
+  adds?: true | string;
   /** missing while none is open */
   thread?: ThreadId;
   was?: ThreadId;
@@ -426,7 +428,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
    *  two minutes, with the new `thread` to open; it shows the words as not sent if they weren't. Refused, the old agent is there
    *  as before. `never_asks`: the person said yes to an agent that never asks. `ends_programs`: they were told that some end */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: { thread: ThreadId; target?: Target; text: string; /** ids of what goes with the words, from the box */ files?: string[]; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number; thread?: ThreadId };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
@@ -435,7 +437,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
    *  as the file with them could not be read, and whose words mallee doesn't have: the page shows its own as "may have been sent".
    *  `lost`: a mark, another one each time the thread's file could not be read and was begun anew. Is it another than this window
    *  was told before (none counts too), what it had saved is gone from mallee: it keeps its box and saves it */
-  kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; never?: string[]; doubt?: string[]; lost?: string } };
+  kept: { params: { thread: ThreadId | "new"; mine?: string[] }; result: { draft: string; queue: Waiting[]; sent: Sent[]; files?: Added[]; never?: string[]; doubt?: string[]; lost?: string } };
   /** 3. In place of the draft before; "" for none. A moment after the last key is soon enough. In the same write `done` leave
    *  `sent` and `unqueue` leave the queue. Refused as `changed`, with nothing written: overtaken by a later one (`n`), another
    *  window has the thread, or one to unqueue is gone, or `maybe` and not `anyway`. With `over` one that is gone or
@@ -447,10 +449,10 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
    *  answer yet, in their order. Those that didn't arrive are put before `text`, and so are
    *  those another window put back into the box since. The first never go: a later `kept` has their keys as `never`, and their words in `draft`. One to `unqueue` with no answer is named by its id: it still waits, or was
    *  taken back and its words are in `sent`, as doubtful. Not a `say` with `queued`, whose words still wait, nor one whose `done` names the same words */
-  draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; anyway?: true; over?: string[]; n?: number }; result: true | { draft: string } };
+  draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; /** to stay in the box, or come back into it, from words that `done` lets go of */ files?: string[]; anyway?: true; over?: string[]; n?: number }; result: true | { draft: string } };
   /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
    *  Its `key` is its id. `draft`: what is left in the box, in the same write; `over` and `n` as in `say` */
-  queue: { params: { thread: ThreadId; target: Target; text: string; draft?: string; over?: string[]; n?: number }; result: { id: string } };
+  queue: { params: { thread: ThreadId; target: Target; text: string; files?: string[]; draft?: string; over?: string[]; n?: number }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };
   /** 3. With `cut` in the state also the other one of the two, by its pane, pid and agent */
@@ -578,6 +580,8 @@ export type Code =
   | "stream"
   /** mallee was started again, or this window never had its key: the address it printed has to be opened */
   | "key";
+/** What `POST /api/file` answers. */
+export type Uploaded = { result: Added } | { error: string; code?: Code };
 export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code };
 
 export type UsageBy = "agent" | "project" | "model" | "day" | "thread";

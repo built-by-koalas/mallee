@@ -38,7 +38,9 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const undecided = desk.undecided && whereOf(desk.undecided);
   const again = typeof told === "object" && undecided !== undefined && (undecided.project === KOALA || repeats(told, host, props.project, undecided.project));
   /** With these words the next press is the same start. */
-  const same = (text: string): boolean => again && desk.undecided?.text === text && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
+  // The start page has no field for a branch, and what isn't seen is never sent: a start that had one is another one there.
+  const held = home ? "" : branch;
+  const same = (text: string): boolean => again && !(home && desk.undecided?.branch) && desk.undecided?.text === text && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
   const at = typeof told === "object" ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }) : undefined;
   const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
   const ready = up && !starting && box.text.trim() !== "" && (koala || at?.project !== undefined) && at?.agent !== undefined;
@@ -46,7 +48,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
     // (what stands there now: Enter can come before the last key was drawn)
     const { text } = desk.box(NEW);
     if (!up || desk.begin.at === "starting" || text.trim() === "" || !(koala || at?.project) || !at?.agent) return;
-    const params: Start = { machine: at.machine, ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), ...(at.where === undefined && branch.trim() !== "" && { branch: branch.trim() }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
+    const params: Start = { machine: at.machine, ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), ...(at.where === undefined && held.trim() !== "" && { branch: held.trim() }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
     // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
     const { undecided: was } = desk;
     if (was && same(text) && (was.branch ?? "") === (params.branch ?? "")) return props.onStart(was);

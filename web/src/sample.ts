@@ -2,12 +2,12 @@
 import { EVERYWHERE, type Halt } from "./stop/calls.ts";
 import type { Connect, Hears } from "./link.ts";
 import { CARDS, said } from "./cards/made-up.ts";
-import type { Calls, Changes, Method, ModeOf, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed } from "./wire.ts";
+import type { Calls, Changes, Method, ModeOf, OpenState, Places, Question, Row, Told, Turn, UsageAgent, UsageAnswer, UsageBy, UsageUsed, Uploaded, Added } from "./wire.ts";
 import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -394,6 +394,14 @@ class Host {
     }
   }
 
+  async add(thread: string, file: File): Promise<Uploaded> {
+    const kept = this.kept.get(thread) ?? new Keeps();
+    this.kept.set(thread, kept);
+    const added: Added = { id: crypto.randomUUID(), name: file.name, size: file.size };
+    kept.files = [...kept.files, added];
+    return { result: added };
+  }
+
   retry(): void {
     if (!this.up && this.kind !== "off") this.connected();
   }
@@ -478,7 +486,7 @@ class Host {
     const card = this.kind === "cards" ? CARDS.find((c) => c.thread === r.thread) : undefined;
     const modes = MODES[r.agent];
     const state: OpenState = {
-      event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
+      event: "state", adds: true, thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
       agent: r.agent, helpers: this.rows.filter((h) => h.parent === r.thread), model: r.model, effort: r.effort, mode: this.kind === "modes" ? this.modes.get(r.thread) ?? "" : this.kind === "planRests" && r.thread === "window" ? "plan" : r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
@@ -610,6 +618,8 @@ class Host {
   private does(ask: { [M in Method]: { method: M; params: Calls[M]["params"] } }[Method], key: string): unknown {
     const id = "thread" in ask.params ? ask.params.thread : "";
     const kept = this.kept.get(id) ?? new Keeps();
+    // (as if two files had been added here)
+    if (this.kind === "added" && !this.kept.has(id) && id === "window") kept.files = [{ id: "f1", name: "receipt.png", size: 48_200, type: "image/png" }, { id: "f2", name: "stock.csv", size: 612 }];
     this.kept.set(id, kept);
     switch (ask.method) {
       case "names":
@@ -628,6 +638,9 @@ class Host {
         return kept.save(ask.params);
       case "queue":
         return kept.wait(ask.params, key);
+      case "unadd":
+        kept.files = kept.files.filter((f) => f.id !== ask.params.id);
+        return true;
       case "unqueue": {
         const { id: one } = ask.params;
         kept.queue = kept.queue.filter((w) => w.id !== one);
@@ -764,7 +777,7 @@ class Host {
           this.away = 4;
           this.hears.line({ event: "home", host: "macbook", threads: [], changes: true, gone: ["window"], machines: [{ name: "macbook", more: 71, away: this.away }] });
           this.hears.line({
-            event: "state", thread: "window", title: "Dress the window", machine: "macbook", project: "shop", worktree: "", cwd: "~/src/shop",
+            event: "state", adds: true, thread: "window", title: "Dress the window", machine: "macbook", project: "shop", worktree: "", cwd: "~/src/shop",
             agent: "opencode", model: "", effort: "", mode: "", busy: false, stopping: false, interrupted: false, starting: false,
             sign_in: false, background: 0, writing: "", doing: "", unconfirmed: false,
             target: { pane: "%1", pid: 1, agent: "opencode", conv: "window" },

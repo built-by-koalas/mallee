@@ -89,6 +89,9 @@ export function atOf(box: string): { from: number; typed: string } | undefined {
   return found ? { from: box.length - (found[1]?.length ?? 0) - 1, typed: found[1] ?? "" } : undefined;
 }
 
+/** A file's size as it is said: whole bytes and kB, a tenth of a MB. */
+export const sizeOf = (bytes: number): string => (bytes < 1000 ? `${bytes} B` : bytes < 999_500 ? `${Math.round(bytes / 1000)} kB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
+
 export function blocks(entries: readonly Entry[]): Block[] {
   const all: { id: string; kind: Kind; turns: Turn[] }[] = [];
   for (const { id, turn } of entries) {
@@ -296,4 +299,12 @@ export function writingOf(state: OpenState, entries: readonly Entry[], extraSent
   const head = lettersAndDigits(plainWords(text)).slice(0, 60);
   if (head !== "" && entries.filter((e) => e.turn.kind === "said").slice(-3).some((e) => saidMatches(e.turn.text, head))) return undefined;
   return text;
+}
+
+/** A turn's words as mallee typed them, apart from the files it named at their end (added.rs). */
+export function sentWith(typed: string): { text: string; files: { id: string; name: string }[] } {
+  const lines = typed.split("\n");
+  const files: { id: string; name: string }[] = [];
+  for (let file; (file = /^(.+) \(([0-9a-f]{12})\): .*web-files.*$/.exec(lines.at(-1) ?? "")); lines.pop()) files.unshift({ name: file[1] ?? "", id: file[2] ?? "" });
+  return { text: files.length > 0 ? lines.join("\n").trimEnd() : typed, files };
 }

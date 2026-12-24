@@ -1065,6 +1065,65 @@ const rules = {
     await stop(p).waitFor({ state: "detached" });
     await p.close();
   },
+  async "what was added to the box is said with its name and size, and can be taken out"() {
+    const p = await open("/t/window?sample=added");
+    const files = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await files.nth(1).waitFor();
+    assert.deepEqual(await files.allTextContents(), ["receipt.png48 kB", "stock.csv612 B"]);
+    await p.getByRole("button", { name: "Remove receipt.png" }).click();
+    await files.nth(1).waitFor({ state: "detached" });
+    await p.close();
+  },
+  async "a pasted picture and a chosen file are added, and go with Send and not before"() {
+    const p = await open("/t/window?sample=shop");
+    const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await box(p).evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["abc"], "shot.png", { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    await p.locator("input[type=file]").setInputFiles({ name: "stock.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") });
+    await chips.nth(1).waitFor();
+    // (words copied out of a document come with a picture of themselves: they are the words)
+    assert.equal(await box(p).evaluate((el) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "three kettles");
+      data.items.add(new File(["x"], "image.png", { type: "image/png" }));
+      return el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    }), true);
+    assert.deepEqual(await chips.allTextContents(), ["shot.png3 B", "stock.csv3 B"]);
+    await box(p).fill("Look at these");
+    await send(p).click();
+    await chips.first().waitFor({ state: "detached" });
+    await said(p, "Look at these").waitFor();
+    await p.close();
+  },
+  async "a dropped picture is drawn small, goes without words and is named in the queue; one too big is said"() {
+    const p = await open("/t/window?sample=shop");
+    const drop = (name, size) => p.evaluate(async ([name, size]) => {
+      const c = new OffscreenCanvas(200, 100);
+      c.getContext("2d").fillRect(0, 0, 200, 100);
+      const data = new DataTransfer();
+      data.items.add(new File([size ? new Uint8Array(size) : await c.convertToBlob()], name, { type: "image/png" }));
+      document.body.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, [name, size]);
+    await box(p).waitFor();
+    await drop("big.png", (20 << 20) + 1);
+    await p.getByText("big.png is too big: at most 20 MB. It wasn’t added.").waitFor();
+    await drop("shot.png");
+    const chips = p.getByRole("list", { name: "Added to the message" });
+    await chips.locator("canvas").waitFor();
+    assert.equal(await chips.locator("canvas").evaluate((c) => c.height), 96);
+    await chips.getByRole("button", { name: "Remove shot.png" }).focus();
+    await p.keyboard.press("Enter");
+    await chips.waitFor({ state: "detached" });
+    assert.equal(await p.evaluate(() => document.activeElement.tagName), "TEXTAREA");
+    await drop("shot.png");
+    await chips.waitFor();
+    await send(p).click();
+    await p.getByRole("list", { name: "Sent with it" }).or(p.getByRole("list", { name: "Goes with it" })).locator("canvas").waitFor();
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");

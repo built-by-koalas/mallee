@@ -312,3 +312,14 @@ th { font-weight: 600; }
 /* (a sign and a count, apart from what stands before it) */
 .top .waits { margin-left: 10px; }
 .gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding-top: 0; }
+
+.added { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
+.added li { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0 0 0 10px; border: 1px solid var(--line2); border-radius: 8px; }
+.added .cut { min-width: 0; }
+.added canvas { height: 32px; width: auto; max-width: 64px; object-fit: cover; margin-left: -6px; border-radius: 4px; }
+.added li:not(:has(button)) { padding: 4px 10px; }
+.queue .added { margin: 0; }
+.person .added { margin-bottom: 4px; }
+.added .count { flex: none; color: var(--t3); font-size: 12px; }
+.attach { cursor: pointer; color: var(--t3); font-size: 18px; }
+.attach:focus-within { outline: 2px solid var(--tint); }
