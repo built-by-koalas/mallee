@@ -711,6 +711,23 @@ const CODEX_GIVES: [&str; 14] = [
     "CODEX_MANAGED_BY_BUN", "CODEX_MANAGED_BY_PNPM", "CODEX_MANAGED_BY_VITE_PLUS", "CODEX_MANAGED_PACKAGE_ROOT",
 ];
 
+/// What codex's docs (environment variables) have a person set in their own shell.
+const CODEX_PERSONS: [&str; 7] = [
+    "CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_CA_CERTIFICATE", "CODEX_INSTALL_DIR",
+    "CODEX_NON_INTERACTIVE",
+];
+
+/// For the recovery kit and for posting, which fail closed: the mark in this environment, any CODEX_ variable that
+/// is not a person's own among them, so that a new name of codex's opens nothing.
+pub(crate) fn guard_mark() -> Option<String> {
+    let named = std::env::var("MALLEE_AGENT").is_ok_and(|a| !a.is_empty()).then(|| "MALLEE_AGENT".to_owned());
+    named.or_else(|| agent_mark(|k| std::env::var_os(k).is_some()).map(|m| m.0.to_owned())).or_else(|| {
+        std::env::vars_os()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .find(|k| k.starts_with("CODEX_") && !CODEX_PERSONS.contains(&k.as_str()))
+    })
+}
+
 /// The variable that says an agent's shell this is, and whose.
 pub(crate) fn agent_mark(set: impl Fn(&str) -> bool) -> Option<(&'static str, &'static str)> {
     let codex = CODEX_GIVES.iter().map(|var| (*var, "codex"));

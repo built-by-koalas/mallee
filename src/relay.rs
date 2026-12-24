@@ -936,6 +936,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Why an agent is taken to run this, if it is: said in the refusal, so that a person wrongly taken for one has a way out.
+fn agent_here() -> Option<String> {
+    if crate::sub::by_an_agent() {
+        Some("this pane is an agent's".into())
+    } else if let Some(var) = crate::notes::guard_mark() {
+        Some(format!("{var} is set here"))
+    } else {
+        // (`halt`'s knows mallee's reviewers, which have no pane of their own)
+        crate::halt::by_agent().then(|| "a mallee reviewer runs here".into())
+    }
+}
+
+const OWN_TERMINAL: &str = "Use a terminal of your own, outside any agent";
+
 /// SHARE.md: an agent neither posts as the person nor shares or unshares, and doesn't read a shared thread. A guard,
 /// not a wall: it runs as the same user and can leave its pane's environment. Other ways of changing who reads are
 /// not held here: the share's own check (`share::gate`) stops its posts at any such change.
@@ -945,14 +959,11 @@ fn not_for_an_agent(root: &std::path::Path, args: &[&str]) -> Result<(), String>
         ["read" | "show" | "review" | "handoff" | "watch", log, ..] if org::valid_log(log) => Some(*log),
         _ => return Ok(()),
     };
-    // (`halt`'s knows mallee's reviewers, which have no pane of their own)
-    if crate::notes::writer() == "you" && !crate::halt::by_agent() && !crate::sub::by_an_agent() {
-        return Ok(());
-    }
+    let Some(why) = agent_here() else { return Ok(()) };
     match shared {
-        None => Err("relay: refused where an agent runs: posting and sharing are a person's".into()),
+        None => Err(format!("relay: refused where an agent runs ({why}): posting and sharing are a person's. {OWN_TERMINAL}")),
         Some(log) if share::exists(&keychain::load_with_device(root)?.client(root, log)?, log)? => {
-            Err("relay: this thread is shared, and isn't read where an agent runs".into())
+            Err(format!("relay: this thread is shared, and isn't read where an agent runs ({why}). {OWN_TERMINAL}"))
         }
         Some(_) => Ok(()),
     }
