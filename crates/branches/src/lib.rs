@@ -15,7 +15,7 @@ mod prepare;
 pub mod records;
 pub mod stack;
 
-pub use kept::{changed, looked};
+pub use kept::{changed, looked, try_changed};
 pub use records::Record;
 
 use names::Names;

@@ -568,13 +568,13 @@ fn inbox_key(machine: &str, path: &str, pane: &str) -> String {
 
 /// Reads what the dashboard shows of each worktree here, while it is open: every second and a half
 /// its agent's screen, every nine its newest conversation.
-fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg>) {
+fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>, Vec<String>)>>, tx: Sender<Msg>) {
     thread::spawn(move || {
         let mut round = 0u32;
         let mut history = Vec::new();
         let mut reading: Option<thread::JoinHandle<Vec<Conversation>>> = None;
         loop {
-            let (on, _, places) = watch.lock().unwrap().clone();
+            let (on, _, places, _) = watch.lock().unwrap().clone();
             if on {
                 let mut out = HashMap::new();
                 let panes = mux::all_panes();
@@ -1077,7 +1077,7 @@ struct App {
     dash_lost: bool,
     inbox_pick: Option<(String, types::Asks, u64)>,
     pub details: HashMap<String, Detail>,
-    watch: Arc<Mutex<(bool, String, Vec<Watched>)>>,
+    watch: Arc<Mutex<(bool, String, Vec<Watched>, Vec<String>)>>,
     /// agents seen at work when last read, and those that have stopped since and not been looked at
     was_working: std::collections::HashSet<String>,
     finished: std::collections::HashSet<String>,
@@ -1223,7 +1223,7 @@ struct App {
 
 impl App {
     fn new(
-        session: mallee::Session, layout: tui::Layout, files: Arc<Mutex<Vec<String>>>, watch: Arc<Mutex<(bool, String, Vec<Watched>)>>,
+        session: mallee::Session, layout: tui::Layout, files: Arc<Mutex<Vec<String>>>, watch: Arc<Mutex<(bool, String, Vec<Watched>, Vec<String>)>>,
         refresh_machines: mpsc::SyncSender<()>, refresh_projects: Sender<()>,
     ) -> App {
         App {
@@ -2123,7 +2123,9 @@ impl App {
         let reads = self.reads_agents();
         // unread from here on, what was asked there can be answered or stopped: none of it is shown as asked on coming back
         if !reads { self.details.values_mut().for_each(|d| d.asks = None); }
-        *self.watch.lock().unwrap() = (reads, self.checkout().to_string_lossy().into_owned(), places);
+        let mut watch = self.watch.lock().unwrap();
+        let visible = std::mem::take(&mut watch.3);
+        *watch = (reads, self.checkout().to_string_lossy().into_owned(), places, visible);
     }
 
     /// Where the row in hand stands among `rows`: the one place it is given a number, for the rows sort
@@ -8989,7 +8991,7 @@ fn run() -> Result<(), String> {
     });
     let (refresh_projects, refresh) = mpsc::channel();
     let (refresh_machines, refresh_ssh) = mpsc::sync_channel(1);
-    let watch = Arc::new(Mutex::new((args.dash || opened.home(), String::new(), Vec::new())));
+    let watch = Arc::new(Mutex::new((args.dash || opened.home(), String::new(), Vec::new(), Vec::new())));
     // the repository's worktrees and mallee's agents in them, as mallee finds them every few seconds
     let project = opened_in.as_ref().map_or(root.clone(), |p| p.to_string_lossy().into_owned());
     let (wtx, wroot, local_watch) = (tx.clone(), project.clone(), watch.clone());
@@ -9004,10 +9006,12 @@ fn run() -> Result<(), String> {
             if local_watch.lock().unwrap().0 {
                 let _ = wtx.send(Msg::Place("inbox".into(), serde_json::json!(alone::inbox(&others))));
             }
-            // its agents each time; what git counts, less often while no one looks
-            let every = mallee::attention::every(Duration::from_secs(10), Duration::from_secs(60));
+            // Active agents keep their status current even when this window is not in front.
+            let every = Duration::from_secs(10);
             if asked || listed.is_none_or(|t| t.elapsed() >= every) {
-                (list, listed) = (alone::worktrees(&wroot), Some(Instant::now()));
+                let (_, current, _, mut visible) = local_watch.lock().unwrap().clone();
+                visible.push(std::fs::canonicalize(&current).unwrap_or_else(|_| current.into()).to_string_lossy().into_owned());
+                (list, listed) = (if asked { alone::worktrees(&wroot) } else { alone::worktrees_polled(&wroot, &visible) }, Some(Instant::now()));
             } else {
                 alone::refresh_windows(&mut list);
             }
