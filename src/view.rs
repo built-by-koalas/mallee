@@ -281,6 +281,16 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         }
     }
     rows.push((Line::default(), None));
+    // the details stand beside their options only where every one fits there, else each under its own: one column for all,
+    // never some at the right of the card and one at its left
+    let together = a.options.iter().zip(&a.notes).enumerate().all(|(i, (option, note))| {
+        let mark = if q.bare.get() { 2 } else { format!("  {}  ", i + 1).len() };
+        let indent = mark + if ticks.get(i).is_some() || written == Some(i as u64 + 1) { 4 } else { 0 };
+        let (option, advised) = mallee::transcript::recommended(option);
+        let parts = question_lines(&crate::sub::drawn(option), (w as usize).saturating_sub(indent));
+        let said = parts.last().map_or(0, |p| shown(p)) + if advised { RECOMMENDED.len() } else { 0 };
+        note.is_empty() || parts.len() <= 1 && !note.contains('\n') && indent + said + 3 + shown(note) <= w as usize
+    });
     for (i, option) in a.options.iter().enumerate() {
         let n = i as u64 + 1;
         let on = i == pick && (q.words.is_none() || crate::asks::takes_note(a));
@@ -294,9 +304,8 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         let (option, advised) = mallee::transcript::recommended(option);
         let mut parts = question_lines(&crate::sub::drawn(option), (w as usize).saturating_sub(indent));
         let said = parts.last().map_or(0, |p| shown(p)) + if advised { RECOMMENDED.len() } else { 0 };
-        // its detail at the right of it where both fit on the row, else under it
-        let beside = a.notes.get(i).filter(|note| notes == crate::tui::Notes::All && parts.len() == 1 && !note.is_empty() && !note.contains('\n')
-            && indent + said + 3 + shown(note) <= w as usize);
+        // its detail at the right of it where all of them fit so, else under it
+        let beside = a.notes.get(i).filter(|note| notes == crate::tui::Notes::All && together && !note.is_empty());
         if parts.is_empty() { parts.push(String::new()); }
         let last = parts.len() - 1;
         for (j, part) in parts.into_iter().enumerate() {
@@ -6965,6 +6974,17 @@ pub(crate) mod tests {
         assert!(first.last().unwrap().0.to_string().contains("worktree"));
         let short = super::question_body(&q, &a, None, 24, crate::tui::Notes::Focused, 5);
         assert_eq!(short.last().unwrap().1, Some(Hit::Answer(2)));
+    }
+
+    #[test]
+    fn a_questions_details_stand_in_one_column_for_all_its_options() {
+        let a = crate::types::Asks { text: "Which currency?".into(), options: vec!["Local".into(), "Euros".into()],
+            notes: vec!["What the customer pays in.".into(), "The shop's own books are kept in euros, so both can be shown.".into()], ..Default::default() };
+        let rows = |w| super::question_body(&crate::Question::default(), &a, None, w, crate::tui::Notes::All, 40).into_iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>();
+        let beside = |rows: &[String]| [("Local", "What the"), ("Euros", "The shop")].map(|(o, d)| rows.iter().any(|r| r.contains(o) && r.contains(d)));
+        assert_eq!(beside(&rows(100)), [true, true]);
+        // the second one's doesn't fit beside it here: then neither stands there
+        assert_eq!(beside(&rows(60)), [false, false], "{:#?}", rows(60));
     }
 
     #[test]
