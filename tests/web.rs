@@ -564,6 +564,8 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     let yes = answer(&asks, "yes-first");
     assert_eq!(yes, json!({"result": true}));
     assert_eq!(answer(&asks, "yes-first"), yes, "the same press again");
+    let no = web.press(&stream, "answer", json!({"thread": "claude:c1", "target": target, "question": asks, "n": [3]}), Some("yes-first"));
+    assert_eq!(no["code"], "changed", "{no}");
     window.until(|v| v["turn"]["text"] == "Done: run npm test");
     assert_eq!(answer(&asks, "yes-later")["code"], "changed");
     assert_eq!(keys(), "1");
