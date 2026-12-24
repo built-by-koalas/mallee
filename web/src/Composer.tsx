@@ -1,6 +1,6 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Added, Attach } from "./Added.tsx";
+import { Added, Attach, pasted } from "./Added.tsx";
 import { mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
@@ -204,7 +204,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       {state?.held && <StopBar held={state.held} waits={box.queue.length} />}
       {two && <Two key={two.cut.id} {...two} agents={switcher?.agents ?? []} stopping={box.stops === true} />}
       {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={back} />}
-      <div class="box" onPaste={(e) => { const files = [...(e.clipboardData?.files ?? [])]; if (files.length === 0 || !up || !mayWrite(open)) return; e.preventDefault(); void desk.add(thread, files); }}>
+      <div class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0 || !up || !mayWrite(open)) return; e.preventDefault(); void desk.add(thread, files); }}>
         <Added files={box.files ?? []} onRemove={(id) => void desk.unadd(thread, id)} />
         {switcher && switches && <Panel {...closing({ ...switcher, ...(above && { above }), ...(back && { onBack: back }) }, () => setSwitches(false))} />}
         {moding?.shown && other === undefined && <ModeMenu {...moding} />}

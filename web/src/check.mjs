@@ -1060,6 +1060,13 @@ const rules = {
     });
     await p.locator("input[type=file]").setInputFiles({ name: "stock.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") });
     await chips.nth(1).waitFor();
+    // (words copied out of a document come with a picture of themselves: they are the words)
+    assert.equal(await box(p).evaluate((el) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "three kettles");
+      data.items.add(new File(["x"], "image.png", { type: "image/png" }));
+      return el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    }), true);
     assert.deepEqual(await chips.allTextContents(), ["shot.png3 B", "stock.csv3 B"]);
     await box(p).fill("Look at these");
     await send(p).click();

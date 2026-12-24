@@ -2708,6 +2708,9 @@ test("files come back with words that did not go, and with one taken back, and o
   await idle();
   const failed = desk.box("a").sent[0];
   // (at once, with the draft that lets mallee forget the words)
+  // (mallee isn't asked what is in the box before it has that draft: it would answer without them)
+  const since = mallee.asked.slice(mallee.asked.findLastIndex((x) => x.method === "say")).map((x) => x.method);
+  assert.ok(!since.slice(0, since.indexOf("draft")).includes("kept"), since.join());
   assert.deepEqual([failed?.at, ids(), mallee.keeps.files.map((f) => f.id).sort()], ["failed", ["f1", "f2"], ["f1", "f2"]]);
   desk.back("a", failed?.key ?? "");
   await idle();

@@ -18,6 +18,14 @@ export function Added({ files, onRemove }: { files: readonly One[]; onRemove: (i
   );
 }
 
+/** The files a paste brings, or none: where words come with them (copied out of a document, they carry a picture of
+ *  themselves) the paste is the words'. A copied file's words are its name. */
+export function pasted(data: DataTransfer | null): File[] {
+  const files = [...(data?.files ?? [])];
+  const text = data?.getData("text/plain").trim();
+  return text && !files.some((f) => text.includes(f.name)) ? [] : files;
+}
+
 /** The button that opens the computer's own chooser. */
 export function Attach({ off, onAdd }: { off: boolean; onAdd: (files: File[]) => void }) {
   return (

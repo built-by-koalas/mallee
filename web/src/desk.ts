@@ -1007,8 +1007,8 @@ export class Desk {
   /** After its words were answered, or weren't: mallee says what is in the box. */
   private async unflies(thread: ThreadId, files: readonly Added[]): Promise<void> {
     if (files.length === 0) return;
-    for (const f of files) this.flying.delete(f.id);
-    await this.counts(thread);
+    // (those that came back are shown already, and mallee has them there only once the draft that names them is taken)
+    if (files.filter((f) => this.flying.delete(f.id)).length > 0) await this.counts(thread);
   }
 
   /** Mallee says what is in the box. */
