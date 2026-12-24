@@ -22,6 +22,8 @@ import { Front } from "./tree/Front.tsx";
 import { Tree } from "./tree/Tree.tsx";
 import { Box, Talk } from "./talk/Talk.tsx";
 import { Work } from "./work/Work.tsx";
+import { CLOSED, stands, toggle, type Side } from "./work/work.ts";
+import { Split } from "./ui/Split.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
 import { offered } from "./switch/logic.ts";
 import type { Switcher } from "./switch/Panel.tsx";
@@ -59,6 +61,7 @@ export interface Does {
 
 export function App({ world, status, route, projects, listed, came, now, does }: Shown & { does: Does }) {
   const [adds, setAdds] = useState(false);
+  const [side, setSide] = useState<Side>(CLOSED);
   const narrow = useMedia("(max-width: 720px)");
   /** room for the thread and its changes side by side */
   const wide = useMedia("(min-width: 1200px)");
@@ -80,8 +83,8 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   }
   const open = world.open;
   const row = open && find(world.threads, open.thread);
-  // (in the inbox only its question is)
-  const here = route.at === "inbox" ? undefined : open;
+  // (in the inbox and on the start page only its question is: a thread looked into there is not the open one)
+  const here = route.at === "inbox" || route.at === "list" ? undefined : open;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
   const home = route.at === "list" && world.threads !== undefined && world.threads.length > 0 && (
@@ -100,7 +103,10 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
         <Tree over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
-          {route.at === "thread" || (route.at === "changes" && wide) ? <Beside talk={<Page {...{ world, now, does, up }} thread={route.thread} />} files={route.at === "changes" ? <Work thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} /> : undefined} />
+          {route.at === "thread" || (route.at === "changes" && wide) ? <Beside
+              talk={wide || route.at === "changes" || !stands(side, route.thread) ? <Page {...{ world, now, does, up }} thread={route.thread} works={{ open: stands(side, route.thread), turn: () => setSide(toggle(side, route.thread)) }} /> : undefined}
+              files={route.at === "changes" || stands(side, route.thread) ? <Work thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])}
+                {...(route.at === "thread" && { side, onSide: setSide, entries: open?.entries ?? [], live: up && open?.state?.busy === true })} /> : undefined} />
             : route.at === "changes" ? <Work thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
@@ -144,7 +150,7 @@ function useMedia(query: string): boolean {
 }
 
 /** The thread at the left, what it changed at the right. A file's name in the thread leads to it. */
-function Beside({ talk, files }: { talk: VNode; files: VNode | undefined }) {
+function Beside({ talk, files }: { /** undefined: a narrow window, where the work stands in its place */ talk: VNode | undefined; files: VNode | undefined }) {
   const right = useRef<HTMLDivElement>(null);
   const to = (said: string): void => {
     const card = [...right.current?.querySelectorAll<HTMLElement>(".ch-card") ?? []].find((c) => sameFile(said, c.getAttribute("aria-label") ?? ""));
@@ -152,17 +158,18 @@ function Beside({ talk, files }: { talk: VNode; files: VNode | undefined }) {
     card?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
   };
   return (
-    <div class={files ? "beside" : "beside alone"}>
-      {/* (a name in the agent's own words is code) */}
-      <div class="beside-talk" onClick={(e) => { const code = files && e.target instanceof Element && e.target.closest("code"); if (code) to(code.textContent ?? ""); }}>
-        <FileLeads.Provider value={files && to}>{talk}</FileLeads.Provider>
-      </div>
-      {files && <div class="beside-files" ref={right}>{files}</div>}
-    </div>
+    <Split
+      left={talk && (
+        // (a name in the agent's own words is code)
+        <div class="beside-in" onClick={(e) => { const code = files && e.target instanceof Element && e.target.closest("code"); if (code) to(code.textContent ?? ""); }}>
+          <FileLeads.Provider value={files && to}>{talk}</FileLeads.Provider>
+        </div>
+      )}
+      right={files && <div class="beside-in" ref={right}>{files}</div>} />
   );
 }
 
-function Page({ world, now, does, thread, up }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean }) {
+function Page({ world, now, does, thread, up, works }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean; works?: { open: boolean; turn(): void } }) {
   const open = world.open ?? unasked(world, thread);
   const row = find(world.threads, thread);
   const state = open.state;
@@ -177,6 +184,7 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
         {state?.review && (total && total.added + total.removed > 0
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
+        {works && <button type="button" class="plain works" aria-expanded={works.open} onClick={works.turn}>{works.open ? "Close the work" : "Show the work"}</button>}
         {row && <Dots row={row} />}
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
