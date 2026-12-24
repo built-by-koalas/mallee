@@ -4,10 +4,11 @@
 .wk-head button { font: inherit; color: var(--t2); background: none; border: 1px solid transparent; border-radius: 8px; padding: 4px 10px; cursor: pointer; }
 .wk-head button[aria-selected="true"], .wk-head button[aria-pressed="true"] { background: var(--sel); color: var(--t1); font-weight: 600; }
 .wk-head .wk-hold { border-color: var(--line2); }
-.wk-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 16px; }
+.wk-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 4px 12px 12px; }
 .wk-none { color: var(--t3); }
-/* In the pane the ✕ above closes it: Changes' own close and back would do nothing here. */
-.wk .ch-close, .wk .back { display: none; }
+/* The diffs have the pane's whole width. */
+.wk .ch-wide { max-width: none; padding: 4px 0 24px; }
+@media (min-width: 1500px) { .wk-files { display: none; } }
 /* Where the work has the whole window there is no talk beside it, and no edge to move. */
 .beside-talk:empty, .beside-talk:empty + .beside-edge { display: none; }
 .beside-talk:empty ~ .beside-files { flex: 1 !important; }
@@ -17,3 +18,14 @@
 .wk-agent:hover { background: var(--hov); }
 .wk-agent small { color: var(--t3); }
 .wk-task { flex-basis: 100%; color: var(--t2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* The pane is narrow: the list of files stands over the diffs, and both scroll as one. */
+.wk .ch-split { display: flex; flex-direction: column; overflow-y: auto; overflow-anchor: none; }
+.wk .ch-split > .scroll { flex: none; height: auto; overflow: visible; }
+.wk .ch-files { flex: none; max-height: 240px; border-left: 0; border-bottom: 1px solid var(--line); background: none; }
+/* (a phone has no thread beside to hold it by) */
+@media (max-width: 720px) {
+  .wk-head { padding: 8px 6px; gap: 0; }
+  .wk-tabs { gap: 0; }
+  .wk-head button { padding: 4px 7px; }
+  .wk-hold { display: none; }
+}

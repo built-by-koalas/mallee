@@ -7,6 +7,9 @@ import {
   fileEntries,
   fileList,
   findingsNote,
+  byFolder,
+  nextAt,
+  stepOf,
   inPlace,
   fileParts,
   openFindings,
@@ -148,4 +151,15 @@ test("a name in the conversation is its file, as a whole path too, and not anoth
   assert.ok(sameFile("src/till.ts", "src/till.ts"));
   assert.ok(sameFile("/home/k/shop/src/till.ts", "src/till.ts"));
   assert.ok(!sameFile("src/untill.ts", "till.ts"));
+});
+
+test("files by folder, and the terminal review's keys", () => {
+  const files = [{ dir: "src", n: 1 }, { dir: "docs", n: 2 }, { dir: "src", n: 3 }];
+  assert.deepEqual(byFolder(files).map(([dir, its]) => [dir, its.map((f) => f.n)]), [["src", [1, 3]], ["docs", [2]]]);
+  assert.deepEqual(stepOf("", "n"), { to: "finding", way: 1 });
+  assert.deepEqual(stepOf("[", "h"), { to: "change", way: -1 });
+  assert.deepEqual(stepOf("]", "f"), { to: "file", way: 1 });
+  assert.equal(stepOf("", "h"), undefined);
+  assert.equal(stepOf("]", "n"), undefined);
+  assert.deepEqual([nextAt([0, 100, 200], 100, 1), nextAt([0, 100, 200], 100, -1), nextAt([0], 0, 1)], [2, 0, undefined]);
 });

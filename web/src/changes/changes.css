@@ -237,6 +237,19 @@
   white-space: nowrap;
 }
 
+.ch-folder {
+  padding: 8px 14px 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t3);
+  overflow-wrap: anywhere;
+}
+
+.ch-open {
+  flex: none;
+  color: var(--wait);
+}
+
 .ch-file-dir {
   margin-left: 5px;
   color: var(--t3);
