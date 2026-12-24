@@ -78,7 +78,7 @@ fn a_turn_asked_answered_once_cancelled_and_the_agent_dying() {
     std::fs::copy(root.join("grok"), root.join("opencode")).unwrap();
     for (i, mode) in ["ask", "plan", "auto"].into_iter().enumerate() {
         let dir = root.join(format!("held{i}"));
-        let s = Start { dir: dir.clone(), cwd: root.clone(), agent: "opencode".into(), mode: mode.into(), task: "go".into(), env: vec![("PATH".into(), path.clone())], ..Default::default() };
+        let s = Start { dir: dir.clone(), cwd: root.clone(), agent: "opencode".into(), mode: mode.into(), task: "go".into(), env: vec![("PATH".into(), path.clone()), ("MALLEE_ACP_TRY".into(), "1".into())], ..Default::default() };
         assert!(wire::of("opencode").unwrap().start(&s).is_err(), "{mode}");
         assert!(!std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("session/prompt"));
     }

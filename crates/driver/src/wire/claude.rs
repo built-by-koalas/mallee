@@ -45,6 +45,7 @@ impl Wire for Claude {
     }
 
     fn pending(&self, dir: &Path) -> Option<Request> {
+        refuse_unknown(dir);
         let p = headless::pending(dir)?;
         let asks = headless::asks(&p);
         let question = p.tool == "AskUserQuestion";
@@ -65,8 +66,23 @@ impl Wire for Claude {
         headless::answer(dir, id, expected, said)
     }
 
-    fn state(&self, _: &Path) -> Option<State> {
+    fn state(&self, dir: &Path) -> Option<State> {
+        // (a caller that asks `pending` only where hooks say it asks would leave it waiting)
+        refuse_unknown(dir);
         None
+    }
+
+    fn mode(&self, dir: &Path) -> Result<String, String> {
+        // what its stream said last of it (it leaves plan by itself), else what it was started in
+        let said = read(&dir.join("out.jsonl"), 0).0.iter().rev().find_map(|e| e["permissionMode"].as_str().map(String::from));
+        match said.as_deref() {
+            None => super::started_in(dir),
+            Some("plan") => Ok("plan".into()),
+            Some("acceptEdits") => Ok("edits".into()),
+            Some("auto") => Ok("auto".into()),
+            Some("default" | "manual") => Ok("ask".into()),
+            Some(_) => Err("Its mode has changed to one mallee can't start it in, so it isn't opened elsewhere".into()),
+        }
     }
 
     fn session(&self, dir: &Path) -> Option<String> {
@@ -91,7 +107,20 @@ impl Wire for Claude {
     }
 
     fn terminal(&self, dir: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
-        super::in_mode(dir, "claude", vec!["claude".into(), "--resume".into(), id.into()])
+        super::mode_argv("claude", &self.mode(dir)?, vec!["claude".into(), "--resume".into(), id.into()])
+    }
+}
+
+/// A request of a kind that is not a question or a leave to use a tool: refused, once.
+fn refuse_unknown(dir: &Path) {
+    let asked = read(&dir.join("out.jsonl"), 0).0;
+    let unknown = |e: &&Value| e["type"] == "control_request" && e["request"]["subtype"] != "can_use_tool";
+    if !asked.iter().any(|e| unknown(&e)) { return; }
+    let Ok(mut f) = lock(dir) else { return };
+    let told = read(&dir.join("in.jsonl"), 0).0;
+    for e in asked.iter().filter(unknown) {
+        if told.iter().any(|t| t["type"] == "control_response" && t["response"]["request_id"] == e["request_id"]) { continue; }
+        let _ = write(&mut f, &json!({"type": "control_response", "response": {"subtype": "error", "request_id": e["request_id"], "error": "mallee does not do this"}}));
     }
 }
 
@@ -124,5 +153,26 @@ fn events(e: &Value) -> Vec<Event> {
         }).collect(),
         "result" => vec![Event::Ended { failed: (e["is_error"] == true).then(|| text(&e["result"])) }],
         _ => vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_it_asks_unknown_is_refused_and_its_terminal_has_the_mode_it_is_in() {
+        let dir = std::env::temp_dir().join(format!("mallee-driver-claude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mode"), "").unwrap();
+        std::fs::write(dir.join("in.jsonl"), "").unwrap();
+        std::fs::write(dir.join("out.jsonl"), "{\"type\":\"system\",\"permissionMode\":\"plan\"}\n{\"type\":\"control_request\",\"request_id\":\"h1\",\"request\":{\"subtype\":\"hook_callback\"}}\n").unwrap();
+        assert!(Claude.terminal(&dir, "claude", "x").unwrap().join(" ").contains("--permission-mode plan"));
+        assert_eq!((Claude.state(&dir), Claude.state(&dir)), (None, None));
+        let told = std::fs::read_to_string(dir.join("in.jsonl")).unwrap();
+        assert_eq!(told.lines().count(), 1, "{told}");
+        assert!(told.contains("\"error\"") && told.contains("h1") && !told.contains("allow"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

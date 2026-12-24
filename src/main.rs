@@ -8132,6 +8132,13 @@ fn main() {
         if let Err(e) = mallee::status_line::run(&args) { eprintln!("{e}"); std::process::exit(1) }
         return;
     }
+    // codex's app server, its socket turned into the lines a stream folder holds (mallee_driver::wire::codex)
+    if let [_, cmd, run] = &std::env::args().collect::<Vec<_>>()[..] && cmd == "wire-codex" {
+        let stdin = std::io::BufReader::new(std::io::stdin());
+        if let Err(e) = mallee_driver::wire::codex::bridge(Path::new(run), stdin, std::io::stdout()) { eprintln!("{e}"); std::process::exit(1) }
+        return;
+    }
+    if let Ok(mallee) = std::env::current_exe() { mallee_driver::wire::codex::bridge_with(mallee) }
     trace("began");
     if let Err(e) = run() {
         eprintln!("{e}");
