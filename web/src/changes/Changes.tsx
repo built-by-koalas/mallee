@@ -61,14 +61,6 @@ interface ScrollAnchor {
   offset: number;
 }
 
-function CloseIcon(): JSX.Element {
-  return (
-    <svg class="ch-close-icon" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M6 6l12 12M18 6L6 18" />
-    </svg>
-  );
-}
-
 function Counts(props: { added: number; removed: number; told?: string }): JSX.Element {
   if (props.added + props.removed === 0) return <span class="ch-told">{props.told}</span>;
   return (
@@ -229,22 +221,22 @@ const FileCard = memo(function FileCard(props: {
           <span class="ch-path-base">{entry.base}</span>
         </h2>
         {open > 0 && <span class="ch-open">{open} finding{open === 1 ? "" : "s"}</span>}
-        <Counts added={added} removed={removed} told={toldOf(parts)} />
-        <Tip words="Looked at">
-          <button type="button" class="sign ch-sign ch-look" aria-pressed={looked === "yes"} onClick={() => { props.onLook(entry.path, looked === "yes" ? undefined : hashOf(parts)); stay(); }}>
-            <Icon of={looked === "yes" ? "tick" : "ring"} />
-          </button>
-        </Tip>
         {props.onSay && (
           <Tip words="Add to your message">
-            <button type="button" class="sign ch-sign ch-says-file" onClick={() => say({ at: entry.path })}>
+            <button type="button" class="sign ch-sign ch-does ch-says-file" onClick={() => say({ at: entry.path })}>
               <Icon of="chat" />
             </button>
           </Tip>
         )}
         <Tip words={copied ? "Copied" : "Copy path"}>
-          <button type="button" class="sign ch-sign" onClick={() => void navigator.clipboard.writeText(entry.path).then(() => setCopied(true), () => {})} onBlur={() => setCopied(false)}>
+          <button type="button" class="sign ch-sign ch-does" onClick={() => void navigator.clipboard.writeText(entry.path).then(() => setCopied(true), () => {})} onBlur={() => setCopied(false)}>
             <Icon of="copy" />
+          </button>
+        </Tip>
+        <Counts added={added} removed={removed} told={toldOf(parts)} />
+        <Tip words="Looked at">
+          <button type="button" class="sign ch-sign ch-look" aria-pressed={looked === "yes"} onClick={() => { props.onLook(entry.path, looked === "yes" ? undefined : hashOf(parts)); stay(); }}>
+            <Icon of={looked === "yes" ? "tick" : "ring"} />
           </button>
         </Tip>
       </header>
@@ -525,6 +517,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
         aria-current={file.path === marked ? "true" : undefined}
         onClick={() => {
           setDown(false);
+          setListed(false);
           const idx = cards.findIndex((parts) => parts[0]!.id === file.id);
           if (idx >= limit) setLimit(idx + 1);
           requestAnimationFrame(() => jumpTo(file.id));
@@ -543,11 +536,9 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
   const head = !pane && (
     <Top title="Changes" who={title !== "" ? title : undefined} back={{ at: "thread", thread }}>
       <button type="button" class="b ch-fold" aria-pressed={listed} onClick={() => setListed(!listed)}>Files</button>
-      <Go class="ch-close" to={{ at: "thread", thread }}>
-        <CloseIcon />
-        <span class="ch-close-word">Close</span>
-        <span class="hidden"> the changes, back to the thread</span>
-      </Go>
+      <Tip words="Close" side="bottom">
+        <Go class="sign ch-close" to={{ at: "thread", thread }} label="Close the changes, back to the thread"><Icon of="close" /></Go>
+      </Tip>
     </Top>
   );
 

@@ -1,21 +1,24 @@
-.wk { display: flex; flex-direction: column; min-width: 0; height: 100%; background: var(--pop); border-left: 1px solid var(--line); }
-.wk-head { display: flex; align-items: center; gap: 4px; padding: 8px 12px; }
+.wk { display: flex; flex-direction: column; min-width: 0; height: 100%; background: var(--bg); border-left: 1px solid var(--line); }
+/* (its head is the page's head going on: one height, one line under both) */
+.wk-head { flex: none; display: flex; align-items: center; gap: 4px; height: 39px; padding: 0 14px; border-bottom: 1px solid var(--line); }
 .wk-tabs { display: flex; gap: 4px; }
+/* The heads' signs are pale, the chosen one lit. */
+.wk-head .sign:is([aria-selected="true"], [aria-pressed="true"], :hover) .icon { stroke: var(--t1); }
 .wk-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding-left: 4px; color: var(--t1); font-weight: 600; }
-.wk-head button { font: inherit; color: var(--t3); background: none; border: 1px solid transparent; border-radius: var(--r2); padding: 4px 10px; cursor: pointer; }
+.wk-head button { font: inherit; color: var(--t3); background: none; border: 0; border-radius: var(--r1); cursor: pointer; }
 .wk-head button[aria-selected="true"], .wk-head button[aria-pressed="true"] { background: var(--sel); color: var(--t1); font-weight: 600; }
-.wk-head .sign { padding-inline: 6px; }
-.wk-head .icon { width: 16px; height: 16px; stroke: var(--t1); }
-.wk-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 4px 12px 12px; }
+.wk-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 16px 20px; }
+/* (the changes scroll by themselves, to the pane's edges) */
+.wk-body:has(> .ch-split) { padding: 0; }
 .wk-none { color: var(--t3); }
 /* The diffs have the pane's whole width. */
-.wk .ch-wide { max-width: none; padding: 4px 0 24px; }
+.wk .ch-wide { padding: 0 20px 24px; }
 /* One column: the line that says where one is, the cards and the lines at the foot begin and end where the pane's signs do. */
-.wk .ch-findings, .wk .ch-band, .wk .ch-note { padding-inline: 0; }
+.wk .ch-findings, .wk .ch-band { padding-inline: 20px; }
 /* It stays at the top, the files' heads under it, and the list drops down from it. */
-.wk .ch-stays { position: sticky; top: 0; z-index: 2; height: 36px; background: var(--pop); }
+.wk .ch-stays { position: sticky; top: 0; z-index: 2; height: 40px; margin-bottom: 0; background: var(--bg); }
 .wk .ch-card { scroll-margin-top: 40px; }
-.wk .ch-card-head { top: 36px; }
+.wk .ch-card-head { top: 40px; }
 .ch-where { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; margin-right: auto; padding: 0; font: inherit; color: var(--t3); background: none; border: 0; cursor: pointer; }
 .ch-where span { flex: none; font-variant-numeric: tabular-nums; }
 .ch-where strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t1); }
@@ -24,20 +27,21 @@
 .beside-talk:empty, .beside-talk:empty + .beside-edge { display: none; }
 .beside-talk:empty ~ .beside-files { flex: 1 !important; }
 .wk-agents { list-style: none; margin: 0; padding: 0; }
-.wk-agents li + li { margin-left: 18px; }
-.wk-agent { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-radius: var(--r2); color: var(--t1); text-decoration: none; }
+.wk-agents li + li { margin-left: 20px; }
+.wk-agent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-inline: -8px; padding: 8px; border-radius: var(--r2); color: var(--t1); text-decoration: none; }
 .wk-agent:hover { background: var(--hov); }
 .wk-agent small { color: var(--t3); }
-.wk-task { flex-basis: 100%; color: var(--t3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* (under the name) */
+.wk-task { flex-basis: 100%; padding-left: 43px; color: var(--t3); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* The pane is narrow: the list of files stands over the diffs, and both scroll as one. */
 .wk .ch-split { display: flex; flex-direction: column; overflow-y: auto; overflow-anchor: none; }
 .wk .ch-split > .scroll { flex: none; height: auto; overflow: visible; }
-.wk .ch-stays .ch-files { position: absolute; top: 100%; left: 0; right: 0; max-height: 60vh; overflow-x: hidden; overflow-y: auto; padding: 8px 0; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
-.wk .ch-stays .ch-files-head { padding-inline: 8px; }
-.wk .ch-stays .ch-file-btn { padding-inline: 8px; }
+.wk .ch-stays .ch-files { position: absolute; top: 100%; left: 0; right: 6px; max-height: 60vh; overflow-x: hidden; overflow-y: auto; padding: 8px 0; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
 /* (a phone has no thread beside to hold it by) */
 @media (max-width: 720px) {
-  .wk-head { padding: 8px 6px; gap: 0; }
+  .wk-head { height: 52px; padding: 0 6px; gap: 0; }
+  .wk-body, .wk .ch-wide { padding-inline: 16px; }
+  .wk-body:has(> .ch-split) { padding: 0; }
   .wk-tabs { gap: 0; }
   .wk-hold { display: none; }
 }

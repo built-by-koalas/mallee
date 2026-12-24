@@ -129,18 +129,18 @@ const rules = {
       await p.close();
     }
   },
-  async "from 1200 wide the changes stand beside the thread, a file's name there leads to its changes, and the list folds away under 1500"() {
-    for (const width of [1280, 1600]) {
+  async "from 1200 wide the changes stand beside the thread, a file's name there leads to its changes, and the list folds away where the pane is narrow"() {
+    for (const width of [1280, 1600, 2300]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });
       p.setDefaultTimeout(6000);
       await p.goto(`${AT}/t/till?sample=changes`);
       await p.locator(".main .nums").first().click();
       await p.locator(".beside .beside-talk textarea").waitFor();
       await p.locator(".beside-files .ch-card").first().waitFor();
-      assert.equal(await p.locator(".ch-files").isVisible(), width >= 1500, `${width}`);
+      assert.equal(await p.locator(".ch-files").isVisible(), width === 2300, `${width}`);
       await p.locator(".beside-talk .mc-leads", { hasText: "src/till.ts" }).first().click();
       assert.equal(await p.evaluate(() => document.activeElement.textContent), "src/till.ts");
-      if (width < 1500) {
+      if (width < 2300) {
         await p.locator(".ch-fold").click();
         assert.equal(await p.locator(".ch-files").isVisible(), true);
       }
@@ -1936,7 +1936,7 @@ const rules = {
     await p.setViewportSize({ width: 390, height: 844 });
     await box(p).fill("Half a message");
     await p.getByRole("button", { name: "Send now" }).waitFor();
-    const at = await p.locator(".under > .b").evaluateAll((all) => all.map((b) => b.getBoundingClientRect()).map((r) => ({ top: r.top, right: r.right })));
+    const at = await p.locator(".under .b").evaluateAll((all) => all.map((b) => b.getBoundingClientRect()).map((r) => ({ top: r.top, right: r.right })));
     assert.deepEqual([at.length, new Set(at.map((r) => r.top)).size], [3, 1], JSON.stringify(at));
     assert.ok(at[2].right > 350, JSON.stringify(at));
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

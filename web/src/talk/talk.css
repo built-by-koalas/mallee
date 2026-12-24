@@ -128,7 +128,7 @@ div.dock { max-width: calc(var(--talk) + 40px); }
   :root[data-canvas] .dock .box > :is(.sw, .onbox) { position: fixed; inset: auto; position-anchor: --writing; position-area: top center; position-try: most-height flip-block; justify-self: start; margin-block: 8px; max-height: min(620px, calc(100% - 16px)); }
 }
 /* Nothing said yet: the page begins where its first words will stand. */
-:root[data-canvas] .log:has(.me-empty) + .dock .box { padding-top: 16px; }
+:root[data-canvas] .scroll:has(> .me-empty):has(+ .dock) { flex: 0 1 auto; height: auto; min-height: 0; scrollbar-gutter: stable; }
 :root[data-canvas] .scroll > .me-empty { display: block; height: auto; max-width: calc(var(--talk) + 80px); margin: 0 auto; padding: min(12vh, 128px) 40px 0; }
 :root[data-canvas] .scroll > .me-empty .me-empty-inner { max-width: none; text-align: left; }
 :root[data-canvas] .scroll > .me-empty .me-title { color: var(--t3); font-size: var(--read); line-height: var(--read-l); font-weight: 400; }
