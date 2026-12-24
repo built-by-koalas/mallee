@@ -23,6 +23,7 @@ import { Answer } from "./answer/Answer.tsx";
 import { Back } from "./back/Back.tsx";
 import { Glance } from "./inbox/Glance.tsx";
 import { Box, Talk } from "./talk/Talk.tsx";
+import { Mode } from "./talk/Mode.tsx";
 import { Work } from "./work/Work.tsx";
 import { CLOSED, stands, toggle, type Side } from "./work/work.ts";
 import { Split } from "./ui/Split.tsx";
@@ -192,6 +193,7 @@ function Page({ world, now, does, thread, up, works }: { world: World; now: numb
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
         {others[0] && <Go class="link waits" to={{ at: "thread", thread: others[0].thread }}><span class="glyph asks" aria-hidden="true">◆</span> {others.length} waiting</Go>}
+        <Mode thread={thread} />
         {works && <button type="button" class="plain works" aria-expanded={works.open} onClick={works.turn}>{works.open ? "Close the work" : "Show the work"}</button>}
         {row && <Dots row={row} />}
       </Top>
