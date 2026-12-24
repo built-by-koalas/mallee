@@ -393,7 +393,7 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
         // ponytail: wrapped again at each frame, so cut at 200k characters
         let plan = app.session.state.whole.as_ref().map(|all| crate::types::Asks { text: format!("{}\n\n{}", mallee_driver::wire::clean(all, 200_000), a.text), ..a.clone() }).or(plan);
         // a command of a thread with no terminal, drawn as one; only drawn
-        let command = plan.is_none().then(|| mallee::wired::drawn_command(&app.session.pane(), &a.text)).flatten().map(|(command, rest)| {
+        let command = plan.is_none().then(|| mallee::wired::drawn_command(&app.session.pane(), a)).flatten().map(|(command, rest)| {
             let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
             crate::types::Asks { text: format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" }), ..a.clone() }
         });
