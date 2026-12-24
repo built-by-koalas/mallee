@@ -161,6 +161,9 @@ pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
         let _turn = mux::resuming(&conv, |_| false).map_err(not)?;
         let lead = panes.iter().find(|l| !c.lead.is_empty() && l.alive != Some(false) && crate::koala::Target::of(l).conv == c.lead);
         let mode = if c.plan { "plan" } else { "ask" };
+        if conv.agent == "opencode" {
+            agents::opencode_ask_allowed(std::path::Path::new(&c.cwd), &[]).map_err(not)?;
+        }
         let argv = agents::argv(conv.agent, &c.model, &c.effort, &readers::resume(&conv));
         let argv = agents::in_shown_mode(conv.agent, mode, "ask", &c.model, argv);
         let mut argv = super::interactive_argv(argv, None, "", &c.cwd, "");

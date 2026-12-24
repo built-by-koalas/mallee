@@ -642,7 +642,7 @@ pub fn opencode_as(argv: Vec<String>, model: &str, agent: &str) -> Vec<String> {
     out
 }
 
-pub use crate::commands::{asks, held_to, helper_mode, in_shown_mode, may, mode_flags, with_mode};
+pub use crate::commands::{asks, held_to, helper_mode, in_shown_mode, may, mode_flags, opencode_ask_allowed, with_mode};
 
 /// The command line that starts an agent on a model and an effort; `then`
 /// is what it goes on with (a conversation taken up), put before them.
