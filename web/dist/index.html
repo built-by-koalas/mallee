@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
+    <!-- (no nonce: UI SDK then takes constructed style sheets, which style-src 'self' lets through) -->
+    <meta property="csp-nonce" />
     <title>mallee</title>
     <link rel="icon" href="/mallee.png" />
     <script type="module" crossorigin src="/app.js"></script>

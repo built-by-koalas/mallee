@@ -73,8 +73,8 @@ async function working() {
 }
 
 const rules = {
-  async "a question is answered in its branch of the tree: nothing chosen, Enter alone never answers, and the thread isn't taken for the open one"() {
-    for (const width of [1280, 390]) {
+  async "a question that waits is answered on the start page: nothing chosen, Enter alone never answers, and the thread isn't taken for the open one"() {
+    for (const width of [1280]) {
       const p = await browser.newPage({ viewport: { width, height: 844 } });
       p.setDefaultTimeout(8000);
       p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
@@ -1025,6 +1025,28 @@ const rules = {
     await box(p).fill("Mind the shop");
     await p.getByRole("button", { name: "Start", exact: true }).click();
     await p.waitForURL(/\/t\/new/);
+    await p.close();
+  },
+  async "the start page sends no branch: one kept from a start nobody knows of is not seen there"() {
+    const p = await open("/new?sample=lostStart");
+    const sent = [];
+    p.on("console", (m) => m.text().startsWith("start ") && sent.push(JSON.parse(m.text().slice(6))));
+    await p.getByLabel("New branch").fill("tidy-up");
+    await box(p).fill("Weed it");
+    await p.getByRole("button", { name: "Start", exact: true }).click();
+    await p.getByText(/Nobody knows yet/).waitFor();
+    await p.evaluate(() => { history.pushState(undefined, "", "/"); dispatchEvent(new PopStateEvent("popstate")); });
+    await p.getByText(/Start now begins another one/).waitFor();
+    for (const words of ["Weed it", "Water it"]) {
+      await box(p).fill(words);
+      const before = sent.length;
+      await p.getByRole("button", { name: "Start", exact: true }).click();
+      // (a start whose answer is lost says so only after a while: the next one is pressed once it has)
+      for (let i = 0; i < 200 && sent.length === before; i++) await p.waitForTimeout(100);
+      assert.equal(sent.length, before + 1, words);
+      await p.getByText("Starting…").waitFor({ state: "detached", timeout: 30000 });
+    }
+    assert.deepEqual(sent.map((s) => s.branch), ["tidy-up", undefined, undefined]);
     await p.close();
   },
   async "a new thread can work in a copy that is there already"() {

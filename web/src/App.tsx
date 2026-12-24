@@ -14,13 +14,14 @@ import { Glyph, Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
 import { Empty } from "./pieces/Empty.tsx";
 import { threadOf, type Route } from "./route.ts";
-import { placeOf } from "./Sidebar.tsx";
+import { placeOf, Sidebar } from "./Sidebar.tsx";
 import { FolderDialog } from "./start/FolderDialog.tsx";
 import { Start } from "./start/Start.tsx";
 import { resolveOs, terminalSteps } from "./start/logic.ts";
 import { Top } from "./Top.tsx";
-import { Front } from "./tree/Front.tsx";
-import { Tree } from "./tree/Tree.tsx";
+import { Answer } from "./answer/Answer.tsx";
+import { Back } from "./back/Back.tsx";
+import { Glance } from "./inbox/Glance.tsx";
 import { Box, Talk } from "./talk/Talk.tsx";
 import { Work } from "./work/Work.tsx";
 import { CLOSED, stands, toggle, type Side } from "./work/work.ts";
@@ -92,7 +93,10 @@ export function App({ world, status, route, projects, listed, came, now, does }:
     <>
       {!narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>}
       <div class={narrow ? "gl-scroll" : "gl-scroll scroll"}>
-        <Front world={world} rows={world.threads} project={route.project} now={now} does={does} up={up} />
+        <New key={`home ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start}
+          over={<Back ask={does.ask} up={up} />}
+          // (no card in a narrow window: there the list scrolls this, and a card counts as seen only inside what really scrolls)
+          under={<Glance threads={world.threads} nowMs={now} host={world.host} {...(!narrow && { answer: (row: Row) => <Answer thread={row.thread} world={world} does={does} up={up} now={now} /> })} />} />
       </div>
     </>
   );
@@ -102,7 +106,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       <Day ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Tree over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
+        <Sidebar over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
           {route.at === "thread" || (route.at === "changes" && wide) ? <Beside
               talk={wide || route.at === "changes" || !stands(side, route.thread) ? <Page {...{ world, now, does, up }} thread={route.thread} works={{ open: stands(side, route.thread), turn: () => setSide(toggle(side, route.thread)) }} /> : undefined}
