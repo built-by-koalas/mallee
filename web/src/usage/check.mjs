@@ -137,6 +137,18 @@ const rules = {
       assert.equal(await calls(p, "usage_ask"), times, "and after they have told");
     }));
   },
+  async "a row opens into its threads under Agent, Project, Model and Day, as in the terminal; another grouping closes it"() {
+    const p = await open();
+    for (const [by, row] of [["Agent", "claude"], ["Project", "shop"], ["Model", "Opus 5.6"], ["Day", "Today"]]) {
+      await button(p, by).click();
+      const name = p.locator(".us-row-btn", { hasText: row });
+      assert.equal(await name.getAttribute("aria-expanded"), "false", by);
+      await name.click();
+      await p.locator(".us-in", { hasText: "Checkout in one step · shop · with 3 helpers" }).waitFor();
+    }
+    await button(p, "Thread").click();
+    assert.equal(await p.locator(".us-row-btn").count(), 0);
+  },
   async "while it is seen it reads anew by itself and its age goes on; not seen, it costs nothing; the open row stays"() {
     const p = await open("usage", { clock: true });
     await p.locator(".us-row-btn", { hasText: "claude" }).click();
@@ -195,9 +207,9 @@ const rules = {
     await no.getByRole("alert").waitFor({ state: "detached" });
     assert.equal(await calls(no, "usage_ask"), 1, "Try again reads, and asks nobody");
   },
-  async "near its limit an agent is marked, and at it the page says Reached and when it goes on"() {
+  async "near its limit an agent is marked, and at it the page says reached and when it goes on"() {
     const color = (p, name) => p.locator(".us-lim", { hasText: name }).locator("b").first().evaluate((e) => getComputedStyle(e).color);
-    for (const [kind, says, time] of [["usageNear", "92%", /^resets /], ["usageReached", "Reached", /^goes on /]]) {
+    for (const [kind, says, time] of [["usageNear", "92%", /^resets /], ["usageReached", "reached", /^goes on /]]) {
       const p = await open(kind);
       const codex = (await limits(p)).find(([first]) => first === "codex Plus");
       assert.equal(codex?.[2], says);
