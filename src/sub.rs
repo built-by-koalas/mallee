@@ -578,6 +578,22 @@ pub(crate) fn model_now(p: &mux::Pane) -> String {
     p.model.clone()
 }
 
+/// Of one started again for a switch: "changed" only once its screen shows the model.
+fn started_says(agent: &str, model: &str, pane: &str) -> String {
+    let screen = crate::session::settled(|| mux::capture(pane), |s| shows_model(model, s) || crate::session::detail_of(agent, s).sign_in);
+    if crate::session::detail_of(agent, &screen).sign_in { format!("not changed: {agent} needs a sign-in: open its terminal") }
+    else if shows_model(model, &screen) { "changed".into() }
+    else { format!("started again with {model}, which its screen doesn't show yet: look in its terminal") }
+}
+
+/// Whether the foot of a screen names this model: `opencode-go/glm-5.4` is drawn GLM-5.4, `gemini-4-neon-high` Gemini 4 Neon.
+fn shows_model(model: &str, screen: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase();
+    let name = model.rsplit('/').next().unwrap_or(model);
+    let name = plain(crate::agents::split_agy_effort(name).map_or(name, |(base, _)| base));
+    screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).any(|l| plain(l).contains(&name))
+}
+
 /// With the pane that has the helper after it.
 pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, String) {
     use crate::switching::{self, At, Switch};
@@ -596,7 +612,7 @@ pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, 
     };
     match job.run_said() {
         Err(why) => not(why),
-        Ok(Some(new)) => ("changed".into(), new),
+        Ok(Some(new)) => (started_says(agent, model, &new), new),
         Ok(None) if matches!(switching::read(&p.id), Ok(Some(s)) if s.at == At::Waits) => here("after this turn"),
         // typed, and it asks something that isn't claude's one question: that is the person's
         Ok(None) if asks::may_ask(agent, &mux::capture(&p.id)) => not("it asks something now; look in its terminal".into()),
@@ -3359,5 +3375,13 @@ mod tests {
         let after = found(&[&one, &said, &two], &[]);
         assert_eq!((before[0].at, after[0].at), (0, 2));
         assert_eq!(before[0].key, after[0].key);
+    }
+
+    #[test]
+    fn changed_is_said_only_of_a_screen_that_names_the_model() {
+        let foot = "  ┃  Build · Gemini 4 Neon OpenCode\n  ctrl+p commands\n";
+        assert!(super::shows_model("google/gemini-4-neon-high", foot));
+        assert!(!super::shows_model("opencode-go/glm-5.4", foot));
+        assert!(super::shows_model("opencode-go/glm-5.4", "  ┃  Build · GLM-5.4 OpenCode Go\n"));
     }
 }
