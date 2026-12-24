@@ -3667,7 +3667,7 @@ fn timeline(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
     let heads = app.timeline();
     if heads.is_empty() {
         wipe(frame, bottom, bottom + 1);
-        put(frame, x, bottom, w, Line::styled(if !app.heads_read { "finding threads…" } else if app.show_archived { "nothing archived: ⌥H shows the rest" } else if app.session.heads.iter().all(|h| app.archived.contains(&h.id)) && !app.session.heads.is_empty() { "every thread here is archived: ⌥H shows them" } else if app.session.heads.is_empty() { "no threads here yet" } else { "nothing matches" }, dim()));
+        put(frame, x, bottom, w, Line::styled(if !app.heads_read { "finding threads…" } else if app.show_archived { "nothing archived: ⌥H shows the rest" } else if app.session.heads.iter().all(|h| app.archived.contains(&h.id)) && !app.session.heads.is_empty() { "every thread here is archived: ⌥H shows them" } else if app.session.heads.is_empty() { "no threads here yet" } else { "Nothing matches" }, dim()));
         return bottom;
     }
     let pick = app.pick.min(heads.len() - 1);
@@ -3853,7 +3853,7 @@ fn palette_lines(app: &App, w: u16, rows: &[Go], pick: Option<usize>, refused: b
     let popups = !app.popup_choices.is_empty();
     if popups { lines.push(Line::styled("Popups", HOME_TEXT.bold())); }
     if rows.is_empty() {
-        lines.push(Line::styled("nothing matches", HOME_META));
+        lines.push(Line::styled("Nothing matches", HOME_META));
     }
     for (k, row) in rows.iter().enumerate() {
         let on = pick == Some(k);
