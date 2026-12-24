@@ -55,6 +55,8 @@ static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::de
 fn seen(dir: &Path) -> Seen {
     let mut all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let s = all.entry(dir.to_owned()).or_default();
+    // out.jsonl is read first: what it answers was asked before, and so is in the look at in.jsonl
+    let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
     let (told, at) = read(&dir.join("in.jsonl"), s.told);
     s.told = at;
     for l in told {
@@ -71,8 +73,7 @@ fn seen(dir: &Path) -> Seen {
             _ => {}
         }
     }
-    let (heard, at) = read(&dir.join("out.jsonl"), s.heard);
-    s.heard = at;
+    s.heard = heard_to;
     for l in heard {
         match (l["method"].as_str(), l.get("id")) {
             // an id used again closes what had it
@@ -220,6 +221,8 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
     let shown = match kind {
         "execute" => input["command"].is_string(),
         "read" | "search" | "delete" => has_input || paths,
+        // a change is seen in its diff, or in an input that says more than where
+        "edit" => diffs || input.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "path" | "file_path" | "filePath" | "filepath"))),
         _ => has_input || diffs,
     } && !unshown && what.chars().count() <= SHOWN;
     let mut opts = options(r);
@@ -408,6 +411,7 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "session.json", &result.to_string())?;
     hold_to(acp, s)?;
     keep(dir, "mode", &s.mode)?;
+    keep(dir, "mode.id", &acp.mode_now(dir))?;
     // grok takes these on its line
     if s.agent != "grok" {
         for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort)] {
@@ -442,6 +446,13 @@ fn hold_to(acp: &Acp, s: &Start) -> Result<(), String> {
     }
 }
 
+impl Acp {
+    /// The id of the mode the session says it is in, "" where it says none.
+    fn mode_now(&self, dir: &Path) -> String {
+        self.settings(dir).into_iter().find(|s| s.kind == Kind::Mode).map(|s| s.current).unwrap_or_default()
+    }
+}
+
 impl Wire for Acp {
     fn name(&self) -> &'static str {
         "acp"
@@ -460,10 +471,7 @@ impl Wire for Acp {
     }
 
     fn start(&self, s: &Start) -> Result<u32, String> {
-        // until the stand-in and one real try show that it asks before it acts
-        if s.agent == "grok" && !s.env.iter().any(|(k, _)| k == "MALLEE_ACP_TRY") {
-            return Err("mallee doesn't drive grok over its protocol yet: start it in its own terminal".into());
-        }
+        super::off(&s.agent, &s.env)?;
         std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
         if s.dir.join("in.jsonl").exists() {
             return Err("this stream folder has had its process".into());
@@ -597,7 +605,22 @@ impl Wire for Acp {
             "agy" => "--conversation",
             other => return Err(format!("{other} has no session to open")),
         };
-        super::in_mode(dir, agent, vec![agent.into(), flag.into(), id.into()])
+        super::mode_argv(agent, &self.mode(dir)?, vec![agent.into(), flag.into(), id.into()])
+    }
+
+    fn mode(&self, dir: &Path) -> Result<String, String> {
+        let started = super::started_in(dir)?;
+        let now = self.mode_now(dir);
+        // still the one it began in, else changed by `set` or by itself
+        if std::fs::read_to_string(dir.join("mode.id")).is_ok_and(|then| then == now) {
+            return Ok(started);
+        }
+        match now.as_str() {
+            "plan" => Ok("plan".into()),
+            // (asking is never the looser side)
+            "ask" | "default" => Ok("ask".into()),
+            _ => Err("Its mode has changed to one mallee can't start it in, so it isn't opened elsewhere".into()),
+        }
     }
 }
 
