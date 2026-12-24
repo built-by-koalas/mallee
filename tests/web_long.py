@@ -774,7 +774,8 @@ def must_refuse(m: Mallee, agent: str) -> bool:
 
 def refused(said: str) -> None:
     said = said.replace("\u2019", "'")
-    for part in ("doesn't say which thread it shows", "Nothing was sent"): assert part in said, f"refused without {part!r}: {said[-420:]}"
+    bare = "".join(said.split())   # (a terminal wraps where the line ends, inside a word too)
+    for part in ("doesn't say which thread it shows", "Nothing was sent"): assert "".join(part.split()) in bare, f"refused without {part!r}: {said[-420:]}"
 
 
 def both_arrive(m: Mallee, agent: str, both: dict[str, list[str]]) -> None:
