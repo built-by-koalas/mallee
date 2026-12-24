@@ -10,7 +10,7 @@ use std::{
 };
 
 mod discoveries;
-pub(crate) use discoveries::{SOURCES, supplement};
+pub(crate) use discoveries::{SOURCES, PATHS, original, prepared};
 mod local;
 
 const HELP: &str = "mallee context brief AGENT TASK…              preview permitted evidence
@@ -324,7 +324,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["brief", agent, task @ ..] if !task.is_empty() && crate::mux::AGENTS.contains(agent) => {
-            println!("{}", supplement(".", agent, &task.join(" ")));
+            let task = task.join(" ");
+            let message = prepared(".", agent, &task);
+            if message != original(&task) { println!("{message}"); }
         }
         ["discoveries", args @ ..] => return discoveries::run(&repo, args),
         [op @ ("read" | "grep"), args @ ..] => return local::run(&repo, op, args),

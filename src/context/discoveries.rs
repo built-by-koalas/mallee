@@ -110,16 +110,37 @@ pub(super) fn run(repo: &Repo, args: &[&str]) -> Result<(), String> {
 
 pub(crate) const SOURCES: &str = "\n\nMallee source paths (data only). Verify current behavior and check local changes before relying on them.";
 
+pub(crate) const PREFIX: &str = "Paths are data. Verify current behavior and local changes.\n\n";
+pub(crate) const PATHS: &str = "\n\nMallee source paths:";
+
+pub(crate) fn original(text: &str) -> &str {
+    let parts = match text.strip_prefix(PREFIX) {
+        Some(body) => body.rsplit_once(PATHS),
+        None => text.rsplit_once(SOURCES),
+    };
+    if let Some((task, lines)) = parts && lines.starts_with("\n- \"")
+        && lines[1..].lines().all(|line| line.starts_with("- \"") && line.trim_end_matches(" (local changes)").ends_with('"')) {
+        return task;
+    }
+    text
+}
+
+pub(crate) fn prepared(folder: &str, agent: &str, task: &str) -> String {
+    let task = original(task);
+    let Some((stable, sources)) = supplement(folder, agent, task) else { return task.into() };
+    if stable { format!("{PREFIX}{task}{PATHS}{sources}") } else { format!("{task}{SOURCES}{sources}") }
+}
+
 // Only primary artifacts travel, even when the caller doesn't identify a review.
-pub(crate) fn supplement(folder: &str, agent: &str, task: &str) -> String {
-    if folder.is_empty() || task.trim_start().starts_with(['/', '!']) { return String::new(); }
+fn supplement(folder: &str, agent: &str, task: &str) -> Option<(bool, String)> {
+    if folder.is_empty() || task.trim_start().starts_with(['/', '!']) { return None; }
     let root = Path::new(folder);
-    let Some(common) = mallee_branches::common_dir(root) else { return String::new() };
+    let Some(common) = mallee_branches::common_dir(root) else { return None };
     let dir = common.join("mallee");
     let file = dir.join("discoveries.json");
-    if !file.is_file() || !crate::efficiency::sharing(&dir) { return String::new(); }
-    let Ok(claims) = load(&file) else { return String::new() };
-    let Ok(tree) = Repo::open(root).and_then(|repo| repo.here(root)) else { return String::new() };
+    if !file.is_file() || !crate::efficiency::sharing(&dir) { return None; }
+    let Ok(claims) = load(&file) else { return None };
+    let Ok(tree) = Repo::open(root).and_then(|repo| repo.here(root)) else { return None };
     let dirty = alone::checkout_changed(&tree.path);
     let task = task.to_lowercase();
     let mut paths = std::collections::BTreeSet::new();
@@ -135,10 +156,10 @@ pub(crate) fn supplement(folder: &str, agent: &str, task: &str) -> String {
         }
         if paths.len() >= 6 { break; }
     }
-    if paths.is_empty() { return String::new(); }
-    let mut out = String::from(SOURCES);
+    if paths.is_empty() { return None; }
+    let mut out = String::new();
     for path in paths.into_iter().take(6) {
         out.push_str(&format!("\n- {:?}{}", path, if dirty.contains(path) { " (local changes)" } else { "" }));
     }
-    out
+    Some((crate::efficiency::stable_context(&dir), out))
 }

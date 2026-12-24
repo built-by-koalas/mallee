@@ -1313,7 +1313,7 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     } else {
         let message;
         let task = if p.machine.is_empty() && tag(&p.id, "brief") == "1" {
-            message = format!("{task}{}", crate::context::supplement(p.folder(), &p.agent, task));
+            message = crate::context::prepared(p.folder(), &p.agent, task);
             message.as_str()
         } else { task };
         mux::tag(&p.id, "giving", &began);
@@ -2022,7 +2022,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             pin(&p)?;
             let by = crate::halt::asked(&p.id)?;
             let mut message = task.clone();
-            if share && p.machine.is_empty() { message.push_str(&crate::context::supplement(p.folder(), agent, &task)); }
+            if share && p.machine.is_empty() { message = crate::context::prepared(p.folder(), agent, &task); }
             tell_with_input(&p, &message, by, input)?;
             by.went(&p.id);
             mux::tag(&p.id, "task", &headline(&task));
@@ -2128,7 +2128,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if queued && given {
             return Err("Helper limit reached. This start takes its task at launch and cannot queue. Nothing was started.".into());
         }
-        if share && headless && !queued { task.push_str(&crate::context::supplement(&cwd, agent, &task)); }
+        if share && headless && !queued { task = crate::context::prepared(&cwd, agent, &task); }
         // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
         // lines of out.jsonl, read by mallee as they are written; its pane only holds it
         let stream = if headless && !wired { Some(stream_dir()?) } else { None };
