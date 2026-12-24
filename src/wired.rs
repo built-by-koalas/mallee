@@ -147,15 +147,12 @@ pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), Str
     Ok(())
 }
 
-/// Another mode, by its protocol's own name for it.
+/// Only the exact id that was shown. A different mode can have that id as its label.
 pub(crate) fn set_mode(pane: &str, mode: &str) -> Result<(), String> {
     let dir = dir(pane);
-    let wire = wire::at(&dir);
-    let offered = wire.settings(&dir);
-    let setting = offered.iter().find(|s| s.kind == Kind::Mode).ok_or("Its mode can't be changed while it runs")?;
-    let choice = setting.choices.iter().find(|c| c.value.eq_ignore_ascii_case(mode) || c.name.eq_ignore_ascii_case(mode))
-        .ok_or_else(|| format!("It offers no mode {mode}"))?;
-    wire.set(&dir, &setting.id, &choice.value)
+    let setting = wire::modes(&dir).ok_or("Its mode can't be changed while it runs")?;
+    if !setting.choices.iter().any(|c| c.value == mode) { return Err(format!("It offers no mode {mode}")); }
+    wire::at(&dir).set(&dir, &setting.id, mode)
 }
 
 /// Whether `pane` is a live protocol thread whose agent accepts image attachments.

@@ -648,17 +648,17 @@ fn mode_chip(app: &App) -> Vec<Span<'static>> {
 /// shift+tab: the agent's modes as the ribbon has its models, each with what it
 /// lets the agent do, grown up from `bottom`; its top row.
 fn modes_menu(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
-    let modes = crate::live::modes(&app.session.agent);
-    let top = (bottom + 1).saturating_sub(modes.len() as u16 + 1);
+    let modes = &app.modes.rows;
+    let top = (bottom as usize).saturating_sub(modes.len()) as u16;
     wipe(frame, top.saturating_sub(1), bottom + 1);
     let what = if app.session.agent == "pi" { "  its thinking" } else { "  its modes" };
     let mut head = logo(&app.session.agent);
     head.extend([Span::styled(app.session.agent.clone(), Style::new().fg(color(&app.session.agent)).bold()), Span::styled(what, HOME_META)]);
     put(frame, x, top, w, Line::from(head));
     let width = modes.iter().map(|(m, _)| m.len()).max().unwrap_or(0) + 3;
-    let first = (app.mode_pick + 1).saturating_sub(bottom as usize);
+    let first = (app.modes.pick + 1).saturating_sub(bottom as usize);
     for (i, (m, does)) in modes.iter().enumerate().skip(first).take(bottom as usize) {
-        let on = i == app.mode_pick;
+        let on = i == app.modes.pick;
         let y = top + 1 + (i - first) as u16;
         let mut line = vec![
             Span::styled(if i + 1 == modes.len() { "└─ " } else { "├─ " }, branch()),
@@ -666,7 +666,7 @@ fn modes_menu(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 
             Span::styled(format!("{m:<width$}"), if on { Style::new().fg(mode_color(m)).bold() } else { Style::new().fg(mode_color(m)) }),
             Span::styled(does.to_string(), HOME_META),
         ];
-        if *m == app.session.mode {
+        if *m == app.modes.current {
             line.push(Span::styled("  now", Style::new().fg(Color::Green)));
         }
         hit(app, x, y, w, 1, Hit::ModeRow(i));
@@ -681,11 +681,11 @@ const TURN_ROWS: u16 = 7;
 
 /// On short screens the choices share one row beside the draft.
 fn modes_row(app: &App, frame: &mut Frame, row: Rect) {
-    let choices = crate::live::modes(&app.session.agent).iter().enumerate().map(|(i, (mode, _))| {
-        if i == app.mode_pick { Line::styled(format!("› {mode} "), HOME_TEXT.bold().bg(HOME_SELECTED)) }
+    let choices = app.modes.rows.iter().enumerate().map(|(i, (mode, _))| {
+        if i == app.modes.pick { Line::styled(format!("› {mode} "), HOME_TEXT.bold().bg(HOME_SELECTED)) }
         else { Line::styled(format!("  {mode} "), HOME_META) }
     }).collect();
-    choice_row(app, frame, row, choices, app.mode_pick, Hit::ModeRow);
+    choice_row(app, frame, row, choices, app.modes.pick, Hit::ModeRow);
 }
 
 /// ⌃⌥| or ⌃⌥-: what the new pane holds, each with what it is.
@@ -6177,8 +6177,8 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     if modes && opened.is_empty() && bottom.saturating_sub(below + notice) < turn + 6 { below = below.min(grid::RULE + 1); }
     let room = bottom.saturating_sub(below + notice + chips);
     // A short window trades picker descriptions for a row of choices, never the latest reply.
-    let panel = crate::live::modes(&app.session.agent).len() as u16 + 3;
-    let options = if !modes { 0 } else if room as usize >= panel as usize + rows + turn as usize + 3 { panel } else { 1 };
+    let panel = app.modes.rows.len() + 3;
+    let options = if !modes { 0 } else if room as usize >= panel + rows + turn as usize + 3 { panel as u16 } else { 1 };
     let limit = if modes { room.saturating_sub(turn + options + 1).max(2) } else { room.max(1) };
     let limit = if inline { limit } else { limit.saturating_sub(1).clamp(2, COMPOSER_ROWS) } as usize;
     let skip = field.as_ref().map_or(0, |d| (d.cursor.0 + 1).saturating_sub(limit));

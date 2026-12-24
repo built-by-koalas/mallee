@@ -868,6 +868,14 @@ struct Selection {
 /// How many of a thread's last turns are laid out at first: a long one's earlier turns when it is read up to.
 const DEPTH: usize = 600;
 
+#[derive(Default)]
+struct ModeMenu {
+    pane: String,
+    current: String,
+    rows: Vec<(String, String)>,
+    pick: usize,
+}
+
 struct App {
     /// when mallee opened: the loading screen shows a while, till there is something to show
     opened: Instant,
@@ -993,7 +1001,7 @@ struct App {
     plan_left: HashMap<(String, String), models::Left>,
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
-    mode_pick: usize,
+    modes: ModeMenu,
     question: Question,
     /// the recap opened under the title line
     pub recap_open: bool,
@@ -1270,7 +1278,7 @@ impl App {
             at_limit: HashMap::new(),
             plan_left: HashMap::new(),
             ribbon_effort: None,
-            mode_pick: 0,
+            modes: ModeMenu::default(),
             question: Question::default(),
             recap_open: false,
             shown: Vec::new(),
@@ -2652,11 +2660,20 @@ impl App {
 
     /// shift+tab: the agent's modes, on the one it is in.
     fn open_modes(&mut self) {
-        let modes = live::modes(&self.session.agent);
-        if modes.is_empty() || self.session.pane().is_empty() {
+        let pane = self.session.pane();
+        // Keep the rows as drawn. An update before Enter must never move a different mode under the cursor.
+        let (current, rows): (_, Vec<_>) = if mallee::wired::is(&pane) {
+            mallee_driver::wire::modes(&mallee::wired::dir(&pane)).map(|s| {
+                (s.current, s.choices.into_iter().map(|c| (c.value, c.about.replace(['\n', '\t'], " "))).collect())
+            }).unwrap_or_default()
+        } else {
+            (self.session.mode.clone(), live::modes(&self.session.agent).iter().map(|&(m, d)| (m.to_string(), d.to_string())).collect())
+        };
+        if rows.is_empty() || pane.is_empty() {
             return self.session.note = format!("{} has no modes mallee knows, or is not running yet", self.session.agent);
         }
-        self.mode_pick = modes.iter().position(|(m, _)| *m == self.session.mode).unwrap_or(0);
+        let pick = rows.iter().position(|(m, _)| *m == current).unwrap_or(0);
+        self.modes = ModeMenu { pane, current, rows, pick };
         self.overlay = Overlay::Modes;
     }
 
@@ -2982,13 +2999,22 @@ impl App {
                 if let Some(rows) = slash::places(&self.input.text, &places) {
                     return rows;
                 }
-                let mut rows = slash::complete(&self.input.text, &self.session.agent, &self.session.model, &self.session.agents, &self.session.skills);
-                if !self.input.text.contains(' ') {
-                    rows.extend(slash::mallee_first(&self.input.text[1..]));
-                }
-                return rows;
             }
-            slash::complete(&self.input.text, &self.session.agent, &self.session.model, &self.session.agents, &self.session.skills)
+            let mut rows = slash::complete(&self.input.text, &self.session.agent, &self.session.model, &self.session.agents, &self.session.skills);
+            if mallee::wired::is(&self.session.pane()) {
+                rows.retain_mut(|row| {
+                    if !matches!(row.insert.as_str(), "/native plan" | "/plan") { return true; }
+                    if self.input.text.starts_with("/native ") || self.session.plan_command() != slash::Plan::Mode { return false; }
+                    row.insert = "/plan".into();
+                    row.group = format!("{}'s own", self.session.agent);
+                    row.hint = "switch to plan mode".into();
+                    true
+                });
+            }
+            if self.world.is_some() && !self.input.text.contains(' ') {
+                rows.extend(slash::mallee_first(&self.input.text[1..]));
+            }
+            rows
         } else {
             if slash::naming(&self.input.text).is_some_and(|(_, q)| !q.contains(char::is_whitespace)) { self.read_files(); }
             slash::files(&self.input.text, &self.files.lock().unwrap())
@@ -3690,7 +3716,7 @@ impl App {
                 _ => {}
             }
             // (not a command of mallee's: where the agent has its own, that one goes to it)
-            if cmd.trim() == "plan" && slash::plan(&self.session.agent, &self.session.skills) == slash::Plan::Mode { return self.session.take_mode("plan"); }
+            if cmd.trim() == "plan" && self.session.plan_command() == slash::Plan::Mode { return self.session.take_mode("plan"); }
             // Anything else is the agent's own command.
         }
         let commented = if command { None } else { self.plan_commented(text) };
@@ -6981,14 +7007,16 @@ impl App {
                 if let Some(row) = rows.get(next) { self.place_pick = row.clone(); }
             }
             (Overlay::Modes, KeyCode::Char('n')) if key.modifiers == KeyModifiers::CONTROL => self.toggle_canvas(),
-            (Overlay::Modes, KeyCode::Up) => self.mode_pick = self.mode_pick.saturating_sub(1),
+            (Overlay::Modes, KeyCode::Up) => self.modes.pick = self.modes.pick.saturating_sub(1),
             (Overlay::Modes, KeyCode::Down | KeyCode::BackTab | KeyCode::Tab) => {
-                let n = live::modes(&self.session.agent).len().max(1);
-                self.mode_pick = if key.code == KeyCode::Down { (self.mode_pick + 1).min(n - 1) } else { (self.mode_pick + 1) % n };
+                let n = self.modes.rows.len().max(1);
+                self.modes.pick = if key.code == KeyCode::Down { (self.modes.pick + 1).min(n - 1) } else { (self.modes.pick + 1) % n };
             }
             (Overlay::Modes, KeyCode::Enter) => {
                 self.overlay = Overlay::None;
-                if let Some((m, _)) = live::modes(&self.session.agent).get(self.mode_pick) {
+                if self.session.pane() != self.modes.pane {
+                    self.session.note = "The thread changed. Open its modes again".into();
+                } else if let Some((m, _)) = self.modes.rows.get(self.modes.pick) {
                     self.session.take_mode(m);
                 }
             }
@@ -7429,7 +7457,7 @@ impl App {
             Some(Hit::Subs) => self.open_subs(),
             Some(Hit::Dock(i)) => self.dock_to(i),
             Some(Hit::ModeRow(i)) => {
-                self.mode_pick = i;
+                self.modes.pick = i;
                 self.overlay_key(enter);
             }
             Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| self.drawn_key(k)) {
@@ -8130,7 +8158,7 @@ impl App {
                             return;
                         }
                     }
-                if self.input.text.trim() == "/plan" && slash::plan(&self.session.agent, &self.session.skills) == slash::Plan::None {
+                if self.input.text.trim() == "/plan" && self.session.plan_command() == slash::Plan::None {
                     return self.session.note = format!("{} has no plan mode", self.session.agent);
                 }
                 self.submit();

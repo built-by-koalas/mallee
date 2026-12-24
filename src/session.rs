@@ -2452,11 +2452,29 @@ impl Session {
         asked.unwrap_or(text)
     }
 
+    pub fn plan_command(&self) -> crate::slash::Plan {
+        let pane = self.pane();
+        if !crate::wired::is(&pane) || self.skills.iter().any(|s| s.name == "plan") {
+            return crate::slash::plan(&self.agent, &self.skills);
+        }
+        if mallee_driver::wire::modes(&crate::wired::dir(&pane)).is_some_and(|s| s.choices.iter().any(|c| c.value == "plan")) {
+            crate::slash::Plan::Mode
+        } else {
+            crate::slash::Plan::None
+        }
+    }
+
     /// Says `text` to the agent: a number while it asks answers that (never with leave: `ON_CARD`), words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
         // (the browser's words come here without the card's commands)
-        if text.trim() == "/plan" && crate::slash::plan(&self.agent, &self.skills) == crate::slash::Plan::Mode { return self.take_mode("plan"); }
+        if text.trim() == "/plan" {
+            match self.plan_command() {
+                crate::slash::Plan::Mode => return self.take_mode("plan"),
+                crate::slash::Plan::None if crate::wired::is(&self.pane()) => return self.note = format!("{} has no plan mode", self.agent),
+                _ => {}
+            }
+        }
         // (sent after any Stop there was)
         self.hand_began = None;
         self.send_held(text, None);

@@ -289,6 +289,16 @@ pub fn at(dir: &Path) -> &'static dyn Wire {
     }
 }
 
+/// The protocol's mode ids that can be offered as single lines and selected on this thread.
+pub fn modes(dir: &Path) -> Option<Setting> {
+    let wire = at(dir);
+    let mut mode = wire.settings(dir).into_iter().find(|s| s.kind == Kind::Mode)?;
+    mode.choices.retain(|c| !c.value.is_empty() && c.value.trim() == c.value
+        && !c.value.contains(['\n', '\t']) && clean(&c.value, 500) == c.value
+        && (wire.name() != "acp" || acp::can_switch(dir, &c.value)));
+    Some(mode)
+}
+
 /// The folder's `mode`: what it was started in.
 fn started_in(dir: &Path) -> Result<String, String> {
     std::fs::read_to_string(dir.join("mode")).map_err(|_| "The mode it works in isn't known, so it isn't opened elsewhere".to_string())
