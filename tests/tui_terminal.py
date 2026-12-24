@@ -148,10 +148,13 @@ time.sleep(60)
     t.expect("Sample B")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "16")
     t.expect("Which sample?")
+    # (a question takes no key and no click in its first 0.7 s)
+    time.sleep(1)
     t.click("Sample B")
     if sys.argv[2] == "preview":
         t.expect("❯ 2")
         assert not (repo / "selected").exists()
+        time.sleep(1)
         t.click("Send to")
     for _ in range(100):
         if (repo / "confirmed").exists(): break

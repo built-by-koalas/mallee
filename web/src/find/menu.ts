@@ -32,7 +32,7 @@ export function nextWaits(rows: readonly Row[], open: string | undefined): strin
   return next?.thread === open ? undefined : next?.thread;
 }
 
-export type Goes = "find" | "keys" | "menu" | "inbox" | "usage" | "changes" | "waits" | "read";
+export type Goes = "find" | "keys" | "menu" | "inbox" | "usage" | "changes" | "waits" | "read" | "write";
 export interface Pressed {
   key: string; ctrl: boolean; meta: boolean; alt: boolean;
   /** held down, or a part of a word that is put together from several keys */
@@ -52,7 +52,7 @@ export function heard({ key, ctrl, meta, alt, no, writes }: Pressed, after: bool
   if (key === "F1" && !ctrl && !meta) return "keys";
   if (!letters || ctrl || meta || writes) return undefined;
   if (after) return AFTER_G[key];
-  return key === "g" ? "g" : key === "." ? "menu" : key === "?" ? "keys" : key === "o" ? "read" : undefined;
+  return key === "g" ? "g" : key === "." ? "menu" : key === "?" ? "keys" : key === "o" ? "read" : key === "n" ? "write" : undefined;
 }
 
 /** What nobody would hear any more once the thread is deleted. */

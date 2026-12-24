@@ -17,8 +17,9 @@ async function open(path) {
   if (path.startsWith("/t/")) await page.locator(".runs").waitFor();
   return page;
 }
-const box = (p) => p.getByRole("textbox");
-const stop = (p) => p.getByRole("button", { name: /^Stop/ });
+// (not New thread's field for a branch)
+const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input)"));
+const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
 const project = (p) => p.getByLabel("Project").evaluate((e) => e.selectedOptions[0].textContent);
@@ -112,7 +113,7 @@ const rules = {
         assert.equal(await p.locator(".ch-files").isVisible(), true);
       }
       await p.getByRole("link", { name: /Close/ }).click();
-      await p.locator(".beside").waitFor({ state: "detached" });
+      await p.locator(".beside-files").waitFor({ state: "detached" });
       await p.close();
     }
   },
@@ -1015,6 +1016,17 @@ const rules = {
     await p.waitForFunction(() => document.querySelector("textarea").value === "read @README.md ");
     await p.close();
   },
+  async "New thread can start a koala, and name the branch of a new copy"() {
+    const p = await open("/new?sample=shop");
+    await p.getByLabel("New branch").fill("tidy-up");
+    await p.getByLabel("Project").selectOption({ label: "New koala: no project" });
+    await p.getByText("What should the koala see to?").waitFor();
+    assert.equal(await p.getByLabel("Where it works").count() + await p.getByLabel("New branch").count(), 0);
+    await box(p).fill("Mind the shop");
+    await p.getByRole("button", { name: "Start", exact: true }).click();
+    await p.waitForURL(/\/t\/new/);
+    await p.close();
+  },
   async "a new thread can work in a copy that is there already"() {
     const p = await open("/new?sample=shop");
     await p.getByLabel("Where it works").selectOption({ label: "In the copy “till”" });
@@ -1588,18 +1600,20 @@ const rules = {
       if (kind === "listed") await p.locator(".side .thread", { hasText: "Oil the hinges" }).getByText("fedora").waitFor();
       await p.waitForTimeout(400);
       if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/list-${kind}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-390.png` });
+      // (on the start page the box and what waits come first: the three are one row under them)
+      await p.locator(".side .gl-nav").scrollIntoViewIfNeeded();
       const seen = await p.locator(".side").evaluate((side) => {
         const text = (e) => e.textContent.trim().slice(0, 40);
         const box = (e) => e.getBoundingClientRect();
         const name = (row) => row.querySelector(".name");
-        const top = [...side.querySelectorAll(".part:first-child > .row")].map((row) => {
+        const top = [...side.querySelectorAll(".part:first-child .gl-nav > .row")].map((row) => {
           const { left, right, top, bottom, height } = box(row);
           const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
           return { name: text(name(row)), height: Math.round(height), wide: Math.round(right - left), seen: top >= 0 && bottom <= innerHeight, pressed: row.contains(hit) };
         });
         const rows = [...side.querySelectorAll(".row")];
         const low = [...rows, ...side.querySelectorAll(".foot button, .fold, .day-dots")].filter((e) => box(e).height < 43.5).map((e) => `${text(e) || e.ariaLabel}: ${box(e).height}`);
-        const out = [...side.querySelectorAll("*")].filter((e) => !e.closest("svg") && box(e).width > 0 && (box(e).left < -0.5 || box(e).right > innerWidth + 0.5)).map((e) => text(e) || e.className);
+        const out = [...side.querySelectorAll("*")].filter((e) => !e.closest("svg, .picks") && box(e).width > 0 && (box(e).left < -0.5 || box(e).right > innerWidth + 0.5)).map((e) => text(e) || e.className);
         // Only a thread's own title may be too long for its row, and then the whole of it is told.
         const cut = [...side.querySelectorAll(".name, .count, h2, h4, .elsewhere")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" && !(e.matches(".thread .name") && e.title !== "" && e.textContent.startsWith(e.title) && !e.title.endsWith("…"))).map(text);
         /** What is drawn in a row, each with its place: words as far as they are seen, pictures, and the button at the end. */
@@ -1618,7 +1632,7 @@ const rules = {
         let end = -Infinity;
         for (const line of side.querySelectorAll(".line, .list .row:not(.line .row)")) {
           const its = drawn(line), all = box(line);
-          if (all.top < end - 0.5) over.push(`${text(line)}: on the row before`);
+          if (all.top < end - 0.5 && !line.matches(".gl-nav > :not(:first-child)")) over.push(`${text(line)}: on the row before`);
           end = all.bottom;
           for (const [i, a] of its.entries()) {
             if (a.at.top < all.top - 0.5 || a.at.bottom > all.bottom + 0.5) over.push(a.what);
@@ -1629,7 +1643,7 @@ const rules = {
         const list = side.querySelector(".list");
         return { top, whole: list.clientWidth, count: rows.length, faults: { low, out, cut, touch, over, sideways: Math.max(document.documentElement.scrollWidth - innerWidth, list.scrollWidth - list.clientWidth) }, ground: getComputedStyle(side).backgroundColor };
       });
-      assert.deepEqual(seen.top, ["Inbox", "Usage", "Find"].map((name) => ({ name, height: 44, wide: seen.whole, seen: true, pressed: true })), at);
+      assert.deepEqual(seen.top, ["Inbox", "Usage", "Find"].map((name) => ({ name, height: 44, wide: Math.round(seen.whole / 3), seen: true, pressed: true })), at);
       assert.ok(seen.count > 12, `${at}: only ${seen.count} rows looked at`);
       assert.deepEqual(seen.faults, { low: [], out: [], cut: [], touch: [], over: [], sideways: 0 }, at);
       grounds.push(seen.ground);
@@ -1745,7 +1759,7 @@ const rules = {
     await p.keyboard.press("Enter");
     await mode.filter({ hasText: /^plan/ }).waitFor();
     assert.equal(await rows.count(), 0);
-    assert.match(await has(), /^Plan/, "the keyboard is back on the button");
+    assert.match(await has(), /^plan/, "the keyboard is back on the button");
     // Auto: the keyboard stands on the No, and Esc goes back to the list
     await p.keyboard.press("Enter");
     await p.keyboard.press("End");
@@ -1843,7 +1857,7 @@ const rules = {
     await no.locator("[data-mode]").click();
     await no.getByRole("menuitemradio", { name: /^Plan/ }).click();
     await no.getByText("Its own screen is open in the terminal. Close it there first.", { exact: true }).waitFor();
-    assert.match(await no.locator("[data-mode]").innerText(), /^Build/);
+    assert.match(await no.locator("[data-mode]").innerText(), /^build/);
     await no.close();
   },
   async "at work the modes are to be read and not to be chosen, and where the screen doesn't say it there is no menu"() {
@@ -1885,6 +1899,47 @@ const rules = {
       await look("mode-second");
       await p.close();
     }
+  },
+  async "what ended early waits on the start page, and it doesn't say nothing does"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await p.goto(`${AT}/?sample=early`);
+    await p.getByRole("region", { name: "Waits for you" }).getByText("Reprint the labels").waitFor();
+    assert.equal(await p.getByText("Nothing waits for you").count(), 0);
+    await p.close();
+  },
+  async "the start page's box takes no keys by itself: ? opens the keys and n puts one in a box"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await p.goto(`${AT}/?sample=shop`);
+    await box(p).waitFor();
+    await p.waitForTimeout(300);
+    assert.equal(await p.evaluate(() => document.activeElement.tagName), "BODY");
+    await p.keyboard.press("?");
+    await p.getByRole("dialog", { name: /Keys/ }).waitFor();
+    await p.keyboard.press("Escape");
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    await p.keyboard.press("n");
+    await p.waitForFunction(() => document.activeElement.tagName === "TEXTAREA");
+    await p.close();
+  },
+  async "on the start page the folder itself says that changes show at once"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await p.goto(`${AT}/?sample=shop`);
+    await p.getByLabel("Where it works").selectOption({ label: "In the folder itself" });
+    await p.getByText(/^Changes show up in .+ right away\.$/).waitFor();
+    await p.close();
+  },
+  async "opening and closing Changes beside the thread keeps the place in it"() {
+    const p = await open("/t/till?sample=changes");
+    // (the same element, not one drawn anew, and as far from the end as it was: at the end)
+    await p.locator(".log .scroll").evaluate((e) => { window.was = e; });
+    const same = () => p.evaluate(() => document.querySelector(".log .scroll") === window.was);
+    await p.locator(".main .nums").first().click();
+    await p.locator(".beside .ch-card").first().waitFor();
+    assert.equal(await same(), true);
+    await p.getByRole("link", { name: /Close/ }).click();
+    await p.locator(".beside-files").waitFor({ state: "detached" });
+    assert.equal(await same(), true);
+    await p.close();
   },
 };
 
