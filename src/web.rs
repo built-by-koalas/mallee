@@ -61,7 +61,7 @@ const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = true;
 /// The agents that were seen to take a file in mallee, each by itself. To any other none goes, whatever the page asks.
-const TAKES_FILES: &[&str] = &["claude", "codex"];
+const TAKES_FILES: &[&str] = &["claude"];
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
 const OFF: &[&str] = &[];
 /// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
@@ -2102,14 +2102,18 @@ mod tests {
     }
 
     #[test]
-    fn default_server_takes_files_for_codex_and_image_capable_wired_threads() {
+    fn default_server_keeps_pane_codex_off_and_allows_image_capable_wired_threads() {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
-        assert!(server.takes.contains(&"claude") && server.takes.contains(&"codex"), "takes={:?}", server.takes);
+        assert_eq!(server.takes, &["claude"]);
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let out = child.stdout.take().unwrap();
         let stream = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: server.takes_now(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
         server.streams.lock().unwrap().insert("one".into(), stream.clone());
+
+        let (wid_codex, dir_codex) = crate::wired::fresh().unwrap();
+        std::fs::write(dir_codex.join("wire"), "codex").unwrap();
+        crate::wired::open(&wid_codex, &[("mallee_agent", "codex"), ("mallee_stream", &dir_codex.to_string_lossy())]).unwrap();
 
         let (wid_yes, dir_yes) = crate::wired::fresh().unwrap();
         std::fs::write(dir_yes.join("wire"), "acp").unwrap();
@@ -2121,28 +2125,30 @@ mod tests {
         std::fs::write(dir_no.join("hello"), r#"{"agentCapabilities":{"promptCapabilities":{"image":false}}}"#).unwrap();
         crate::wired::open(&wid_no, &[("mallee_agent", "grok"), ("mallee_stream", &dir_no.to_string_lossy())]).unwrap();
 
-        let state = |agent: &str, pane: Option<&str>| {
+        let state = |thread: &str, agent: &str, pane: Option<&str>| {
             let (send, told) = mpsc::sync_channel(8);
-            let mut ev = json!({"event": "state", "thread": "grok:g1", "agent": agent});
+            let mut ev = json!({"event": "state", "thread": thread, "agent": agent});
             if let Some(p) = pane { ev["pane"] = json!(p); }
             hear(&stream, format!("{}\n{ev}\n", json!({"host": "here"})).as_bytes(), "one", &server.words, send);
             told.iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).find(|l| l["event"] == "state").unwrap()["adds"].clone()
         };
-        let takes = |pane: &str| server.takes_them("say", &json!({
-            "thread": "grok:g1", "text": "Look", "files": ["0123456789ab"], "target": {"agent": "grok", "pane": pane},
+        let takes = |thread: &str, agent: &str, pane: &str| server.takes_them("say", &json!({
+            "thread": thread, "text": "Look", "files": ["0123456789ab"], "target": {"agent": agent, "pane": pane},
         }), "one");
 
-        assert_eq!(state("codex", None), true);
-        assert_eq!(state("pi", None), "pi wasn't seen to take files in mallee yet.");
-        assert_eq!(state("grok", Some(&wid_yes)), true);
-        assert!(takes(&wid_yes).is_ok(), "{:?}", takes(&wid_yes));
-        assert_eq!(state("grok", Some(&wid_no)), "grok wasn't seen to take files in mallee yet.");
-        assert_eq!(takes(&wid_no).unwrap_err()["code"], "unsupported");
+        assert_eq!(state("claude:c1", "claude", Some("%1")), true);
+        assert_eq!(state("codex:x1", "codex", None), "codex wasn't seen to take files in mallee yet.");
+        assert_eq!(state("codex:x1", "codex", Some("%12")), "codex wasn't seen to take files in mallee yet.");
+        assert_eq!(takes("codex:x1", "codex", "%12").unwrap_err()["code"], "unsupported");
+        assert_eq!(state("codex:x1", "codex", Some(&wid_codex)), true);
+        assert!(takes("codex:x1", "codex", &wid_codex).is_ok(), "{:?}", takes("codex:x1", "codex", &wid_codex));
+        assert_eq!(state("grok:g1", "grok", Some(&wid_yes)), true);
+        assert!(takes("grok:g1", "grok", &wid_yes).is_ok(), "{:?}", takes("grok:g1", "grok", &wid_yes));
+        assert_eq!(state("grok:g1", "grok", Some(&wid_no)), "grok wasn't seen to take files in mallee yet.");
+        assert_eq!(takes("grok:g1", "grok", &wid_no).unwrap_err()["code"], "unsupported");
 
-        crate::wired::close(&wid_yes);
-        crate::wired::close(&wid_no);
-        let _ = std::fs::remove_dir_all(dir_yes);
-        let _ = std::fs::remove_dir_all(dir_no);
+        for id in [&wid_codex, &wid_yes, &wid_no] { crate::wired::close(id); }
+        for d in [dir_codex, dir_yes, dir_no] { let _ = std::fs::remove_dir_all(d); }
         drop(out);
         let _ = child.kill();
         let _ = child.wait();
