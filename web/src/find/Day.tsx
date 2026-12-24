@@ -78,9 +78,13 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
     // (Shift alone, on the way to a "?", is no key)
     if (e.key !== "Shift") g.current = goes === "g" ? e.timeStamp : -Infinity;
     if (goes === undefined || goes === "g") return;
+    // (the start page's box takes no keys by itself: elsewhere an "n" stays what it was)
+    const home = goes === "write" ? document.querySelector<HTMLElement>(".at-home textarea") : undefined;
+    if (goes === "write" && !home) return;
     e.preventDefault();
     const row = rows?.find((r) => r.thread === open);
-    if (goes === "find" || goes === "keys") setOver(goes);
+    if (home) home.focus();
+    else if (goes === "find" || goes === "keys") setOver(goes);
     else if (goes === "read") document.querySelector<HTMLElement>("[data-all-read]")?.click(); // (the inbox has it, while there is something)
     else if (goes === "inbox" || goes === "usage") go({ at: goes });
     else if (goes === "waits") {
