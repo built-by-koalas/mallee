@@ -81,6 +81,29 @@ async function picked_low() {
 const lower = (p) => p.setViewportSize({ width: 1440, height: 500 });
 
 const rules = {
+  async "while a reply streams under a card each glide is waited for once"() {
+    const p = await picked_low();
+    const got = await p.evaluate(async () => {
+      // (counted: what hangs on the end of each glide)
+      const finished = Object.getOwnPropertyDescriptor(Animation.prototype, "finished").get;
+      const hung = new Map();
+      let most = 0;
+      Object.defineProperty(Animation.prototype, "finished", { get() {
+        const promise = finished.call(this);
+        return { then: (...args) => { const n = (hung.get(this) ?? 0) + 1; hung.set(this, n); most = Math.max(most, n); return promise.then(...args); } };
+      } });
+      const column = document.querySelector(".column");
+      // a line more at each step, as a reply comes in: each one cuts the glide short and begins another
+      for (let step = 0; step < 1000 && most < 4; step++) {
+        const line = column.appendChild(document.createElement("div"));
+        line.style.height = "4px";
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      }
+      return { most, glides: hung.size };
+    });
+    assert.equal(got.most, 1, `${got.most} hang on one glide`);
+    assert.ok(got.glides > 500, `only ${got.glides} glides`);
+  },
   async "a press while Send still glides never counts"() {
     const p = await picked_low();
     // (every glide takes a minute and more, so only the glide itself can hold the press back)
