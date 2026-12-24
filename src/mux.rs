@@ -1131,7 +1131,8 @@ pub(crate) fn stamp(pane: &str, pid: Option<u32>) -> Option<String> {
 /// The one that took the place of a thread gone to another terminal or back (`sub::to_terminal`), said on it before
 /// the old one closed: words that waited for the move are for it.
 fn moved_to(pane: &str, was: Option<&str>) -> Option<Pane> {
-    if there(pane) { return None; }
+    // (not `there`: a closed thread with no terminal has its labels a moment after its process is gone)
+    if alive(pane) { return None; }
     let new = by_label("took").ok()?.into_iter().find(|(new, said)| took(said, pane, was) && alive(new))?.0;
     all_panes().into_iter().find(|p| p.id == new)
 }
@@ -4887,6 +4888,9 @@ mod moved {
         let owner = Pane { id: old.clone(), agent: "claude".into(), name: "till".into(), ..Default::default() };
         say_to(&owner, "count the apples", Who::Person(crate::acts::now())).unwrap();
         assert!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("count the apples"));
+        // closing it ends its process first, and takes its labels a moment later: already the other has its place
+        wired::open(&old, &[("mallee_agent", "claude")]).unwrap();
+        assert_eq!(successor(&old, Some("w")).as_deref(), Some(new.as_str()));
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(gone).unwrap();
     }
