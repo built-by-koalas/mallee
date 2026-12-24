@@ -39,8 +39,9 @@ test("lately: who waits stands first, and neither koala nor a helper stands ther
 
 test("the search asks on until all was looked through, and what stands there keeps its place", async () => {
   const told: Sought[] = [];
-  await look(finds(LISTS, 0), "kettle", () => true, (s) => told.push(s));
+  await look(finds(LISTS, 0), "kettle", () => true, (s) => told.push(s), 0, "kettles");
   assert.deepEqual(told.map((s) => [s.at, s.looked]), [["looks", 0], ["looks", 60], ["looks", 140], ["looks", 200], ["done", 243]]);
+  assert.deepEqual(told.at(-1)?.files, ["src/kettle.ts"]);
   const last = told.at(-1)?.said.map((s) => s.thread) ?? [];
   assert.equal(new Set(last).size, 12);
   for (const s of told) assert.deepEqual(s.said.map((x) => x.thread), last.slice(0, s.said.length));

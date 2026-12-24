@@ -2201,4 +2201,79 @@ mod tests {
             assert_eq!(s.dirty, told, "{ago} {kept}");
         }
     }
+
+    #[test]
+    fn search_and_file_follow_terminal_order_and_keep_shut_files_hidden() {
+        let top = tempfile::tempdir().unwrap();
+        let shop = top.path().join("shop");
+        let outside = top.path().join("secret.txt");
+        std::fs::write(&outside, "outside secret\n").unwrap();
+        std::fs::create_dir_all(shop.join("src/sub")).unwrap();
+        std::fs::create_dir_all(shop.join(".ssh")).unwrap();
+        for (rel, body) in [
+            ("src/till_extra.rs", "extra\n"),
+            ("src/till.rs", "fn till() {}\n"),
+            ("src/sub/cart.rs", "cart\n"),
+            (".env", "API_KEY=secret\n"),
+            ("secrets.yaml", "token: 123\n"),
+            (".ssh/id_rsa", "PRIVATE\n"),
+            ("ignored.log", "ignored\n"),
+            (".gitignore", "ignored.log\n"),
+        ] {
+            std::fs::write(shop.join(rel), body).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, shop.join("link_out.txt")).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&shop)
+            .args(["-c", "user.name=A", "-c", "user.email=a@example.com"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.host, home.watched, home.read, home.web) = ("MacBook".into(), true, true, true);
+        home.threads = vec![at_rest("a", &shop)];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+
+        let search = |home: &mut Home, s: &mut Session, params: Value| -> Value {
+            let sync = ask(home, s, 10, "search", params);
+            if !sync.is_empty() { return sync[0].clone(); }
+            loop { if let Msg::Home(News::Answered(line)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() { return line; } }
+        };
+
+        // Matches terminal order + exact-first, multi-word case-insensitive, names only, no shut files
+        let r = search(&mut home, &mut s, json!({"words": "src/till.rs", "thread": "claude:a"}));
+        assert_eq!(r["result"]["files"], json!(["src/till.rs"]));
+        let r = search(&mut home, &mut s, json!({"words": "till", "thread": "claude:a"}));
+        assert_eq!(r["result"]["files"], json!(["src/till.rs", "src/till_extra.rs"]));
+        let r = search(&mut home, &mut s, json!({"words": "CART SRC", "thread": "claude:a"}));
+        assert_eq!(r["result"]["files"], json!(["src/sub/cart.rs"]));
+        for shut_q in [".env", "secrets", "id_rsa"] {
+            let r = search(&mut home, &mut s, json!({"words": shut_q, "thread": "claude:a"}));
+            assert_eq!(r["result"]["files"], json!([]), "{shut_q} must never be named");
+        }
+        // Without matching open thread or on remote thread: no files named
+        let r = search(&mut home, &mut s, json!({"words": "till"}));
+        assert_eq!(r["result"]["files"].as_array().map_or(0, Vec::len), 0);
+        let r = search(&mut home, &mut s, json!({"words": "till", "thread": "claude:b"}));
+        assert_eq!(r["result"]["files"].as_array().map_or(0, Vec::len), 0);
+
+        // Opening an open file works; opening shut/ignored/escaped files is refused
+        assert!(ask(&mut home, &mut s, 11, "file", json!({"thread": "claude:a", "path": "src/till.rs"})).is_empty());
+        let opened = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 11 { break res.unwrap(); } };
+        assert_eq!(opened["file"], "src/till.rs");
+        assert_eq!(opened["rows"][0]["text"], "fn till() {}");
+        for bad in [".env", "secrets.yaml", ".ssh/id_rsa", "ignored.log", "../secret.txt", "link_out.txt", ""] {
+            assert!(ask(&mut home, &mut s, 12, "file", json!({"thread": "claude:a", "path": bad})).is_empty());
+            let res = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 12 { break res; } };
+            assert!(res.is_err(), "{bad} must be refused");
+        }
+
+        // Phone (!self.web) and remote threads are refused
+        home.sample_elsewhere(&mut s);
+        assert_eq!(search(&mut home, &mut s, json!({"words": "till", "thread": "claude:a"}))["result"]["files"].as_array().map_or(0, Vec::len), 0);
+        assert_eq!(ask(&mut home, &mut s, 13, "file", json!({"thread": "claude:a", "path": "src/till.rs"}))[0]["code"], "unsupported");
+        home.web = false;
+        assert_eq!(search(&mut home, &mut s, json!({"words": "till", "thread": "claude:a"}))["code"], "unsupported");
+        assert_eq!(ask(&mut home, &mut s, 14, "file", json!({"thread": "claude:a", "path": "src/till.rs"}))[0]["code"], "unsupported");
+    }
 }
