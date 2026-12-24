@@ -73,7 +73,9 @@ class Page implements Does {
   private went = false;
   private looked = "";
   /** The open thread was asked for as one of the inbox, where its question alone is shown. */
-  private glance = false;
+  private glanced = false;
+  /** The thread the start page looks into for its question. */
+  private peeks: ThreadId | undefined;
   /** The inbox was just come to: the first question it can show opens there. */
   private arrives = false;
   /** Where a link was just followed from. */
@@ -138,8 +140,8 @@ class Page implements Does {
   }, () => this.world.host, ADDED);
 
   open = (thread: ThreadId, take: boolean): void => {
-    const glance = this.route.at === "inbox";
-    this.glance = glance;
+    const glance = this.route.at === "inbox" || this.peeks === thread;
+    this.glanced = glance;
     this.world = ask(this.world, thread);
     const { asks } = this.world;
     this.draw();
@@ -155,6 +157,17 @@ class Page implements Does {
       this.world = refuse(this.world, asks, { ...told, ...(take && told.code === "occupied" && { taken: true as const }) });
       this.draw();
     });
+  };
+
+  glance = (thread: ThreadId | undefined): void => {
+    if (this.route.at !== "list" || thread === this.peeks) return;
+    this.peeks = thread;
+    if (thread !== undefined) this.open(thread, false);
+    else if (this.world.open) {
+      this.world = close(this.world);
+      void this.link.ask("home", {});
+      this.draw();
+    }
   };
 
   start = (params: Start): void => {
@@ -185,6 +198,7 @@ class Page implements Does {
 
   private show(to: Route): void {
     this.goesOn = false;
+    this.peeks = undefined;
     // Another project only changes the list.
     if (href(to) !== href(this.route) && (to.at !== "list" || this.route.at !== "list")) this.went = true;
     this.route = to;
@@ -197,7 +211,7 @@ class Page implements Does {
     const id = threadOf(to);
     if (id !== undefined) {
       const thread = find(this.world.threads, id)?.thread ?? id;
-      if (this.world.open?.thread !== thread || this.glance !== (to.at === "inbox")) this.open(thread, false);
+      if (this.world.open?.thread !== thread || this.glanced !== (to.at === "inbox")) this.open(thread, false);
     } else if (this.world.open) {
       this.world = close(this.world);
       void this.link.ask("home", {});
@@ -273,7 +287,7 @@ class Page implements Does {
   /** What is on the screen of a window someone looks at was read. */
   private look(): void {
     const open = this.world.open;
-    if (document.hidden || this.glance || !open?.entries || open.asked || open.refused) return;
+    if (document.hidden || this.glanced || !open?.entries || open.asked || open.refused) return;
     const row = find(this.world.threads, open.thread);
     const mark = row && `${row.thread} ${row.active}`;
     if (row?.state !== "unread" || !mark || mark === this.looked) return;
