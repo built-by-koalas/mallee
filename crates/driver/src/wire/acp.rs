@@ -310,6 +310,55 @@ fn choose(dir: &Path, wire: &Acp, kind: Kind, value: &str) -> Result<(), String>
     }
 }
 
+/// `experimental.tool.auto` was added in opencode 2.4.4; older versions silently ignore it.
+fn opencode_policy_supported(version: &str) -> bool {
+    let core = version.trim().trim_start_matches('v').split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.');
+    let (Some(maj), Some(min), Some(pat)) = (
+        parts.next().and_then(|p| p.parse::<u64>().ok()),
+        parts.next().and_then(|p| p.parse::<u64>().ok()),
+        parts.next().and_then(|p| p.parse::<u64>().ok()),
+    ) else {
+        return false;
+    };
+    (maj, min, pat) >= (2, 4, 4)
+}
+
+/// Child environment for `hold`. For opencode in `ask` or `plan`, injects `experimental.tool.auto`
+/// denies for `shell:*` and `edit:*` via `OPENCODE_CONFIG_CONTENT` for this process only (`opencode
+/// acp` always spawns a private standalone server that reads this env var and writes no user config).
+fn env_for(s: &Start) -> Result<Vec<(String, String)>, String> {
+    let mut env = s.env.clone();
+    if s.agent != "opencode" || !matches!(s.mode.as_str(), "ask" | "plan") {
+        return Ok(env);
+    }
+    const KEY: &str = "OPENCODE_CONFIG_CONTENT";
+    let mut existing: Option<String> = None;
+    env.retain(|(k, v)| {
+        if k == KEY {
+            existing = Some(v.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let mut config = match existing.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        None => serde_json::Map::new(),
+        Some(raw) => serde_json::from_str::<Value>(raw)
+            .map_err(|_| "OPENCODE_CONFIG_CONTENT is not valid JSON".to_string())?
+            .as_object()
+            .cloned()
+            .ok_or_else(|| "OPENCODE_CONFIG_CONTENT must be a JSON object".to_string())?,
+    };
+    let policies = config.entry("policies").or_insert_with(|| json!([]));
+    let list = policies.as_array_mut().ok_or_else(|| "OPENCODE_CONFIG_CONTENT policies must be an array".to_string())?;
+    for what in ["shell:*", "edit:*"] {
+        list.push(json!({"action": "experimental.tool.auto", "resource": what, "effect": "deny"}));
+    }
+    env.push((KEY.into(), Value::Object(config).to_string()));
+    Ok(env)
+}
+
 fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     let dir = &s.dir;
     let hello = call(dir, "initialize", json!({
@@ -319,6 +368,16 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     }))?;
     if hello["protocolVersion"] != 1 {
         return Err("it speaks a version of the protocol this mallee doesn't".into());
+    }
+    if s.agent == "opencode" && matches!(s.mode.as_str(), "ask" | "plan") {
+        let ver = hello["agentInfo"]["version"].as_str().unwrap_or("");
+        if !opencode_policy_supported(ver) {
+            return Err(format!(
+                "opencode {} is too old to hold {} over its protocol (needs 2.4.4 or newer)",
+                if ver.is_empty() { "unknown" } else { ver },
+                s.mode
+            ));
+        }
     }
     keep(dir, "hello", &hello.to_string())?;
     let caps = &hello["agentCapabilities"];
@@ -361,12 +420,14 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
         for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort)] {
             if !value.is_empty() { choose(dir, acp, kind, value)?; }
         }
-        // their `acp` takes none of what holds them to a mode on their command line, and a session's
-        // mode of the same name is shown to hold only for plan: the rest is refused, never loosened
-        match s.mode.as_str() {
-            "" => {}
-            "plan" => choose(dir, acp, Kind::Mode, "plan")?,
-            mode => return Err(format!("{} can't be held to {mode} over its protocol yet: start it in its own terminal", s.agent)),
+        // opencode `ask` and `plan` are held by `OPENCODE_CONFIG_CONTENT` (`experimental.tool.auto`
+        // denies shell and edit, version >= 2.4.4 checked above); `plan` also switches the session's
+        // mode to `plan`. `auto` and agy's other modes can't be shown to hold and stay refused.
+        match (s.agent.as_str(), s.mode.as_str()) {
+            (_, "") => {}
+            ("opencode", "ask") => {}
+            (_, "plan") => choose(dir, acp, Kind::Mode, "plan")?,
+            (agent, mode) => return Err(format!("{agent} can't be held to {mode} over its protocol yet: start it in its own terminal")),
         }
     }
     if !s.task.is_empty() {
@@ -400,7 +461,11 @@ impl Wire for Acp {
             return Err("this stream folder has had its process".into());
         }
         keep(&s.dir, "wire", "acp")?;
-        let pid = hold(&s.dir, &argv(s)?, &s.cwd, &s.env)?;
+        if !s.mode.is_empty() {
+            keep(&s.dir, "mode", &s.mode)?;
+        }
+        let env = env_for(s)?;
+        let pid = hold(&s.dir, &argv(s)?, &s.cwd, &env)?;
         begin(self, s).inspect_err(|_| {
             let _ = crate::headless::stop(&s.dir);
         })?;
@@ -517,10 +582,19 @@ impl Wire for Acp {
         clean(if s.saying.is_empty() { &s.said } else { &s.saying }, WORDS)
     }
 
-    fn terminal(&self, _: &Path, agent: &str, id: &str) -> Result<Vec<String>, String> {
+    fn terminal(&self, dir: &Path, agent: &str, id: &str) -> Result<Vec<String>, String> {
+        if agent == "opencode" {
+            let base = vec!["opencode".into(), "--session".into(), id.into()];
+            let mode = std::fs::read_to_string(dir.join("mode")).unwrap_or_default();
+            return match mode.trim() {
+                "" => Ok(base),
+                "ask" => crate::commands::with_mode("opencode", "ask", base),
+                "plan" => Ok(crate::commands::in_shown_mode("opencode", "plan", "ask", "", base)),
+                other => Err(format!("opencode can't be held to {other} in its own terminal")),
+            };
+        }
         let flag = match agent {
             "grok" => "--resume",
-            "opencode" => "--session",
             "agy" => "--conversation",
             other => return Err(format!("{other} has no session to open")),
         };
