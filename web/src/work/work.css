@@ -11,3 +11,9 @@
 /* Where the work has the whole window there is no talk beside it, and no edge to move. */
 .beside-talk:empty, .beside-talk:empty + .beside-edge { display: none; }
 .beside-talk:empty ~ .beside-files { flex: 1 !important; }
+.wk-agents { list-style: none; margin: 0; padding: 0; }
+.wk-agents li + li { margin-left: 18px; }
+.wk-agent { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-radius: 8px; color: var(--t1); text-decoration: none; }
+.wk-agent:hover { background: var(--hov); }
+.wk-agent small { color: var(--t3); }
+.wk-task { flex-basis: 100%; color: var(--t2); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -3,7 +3,7 @@ import { command } from "../words.ts";
 import type { ThreadId, Turn } from "../wire.ts";
 import type { Entry } from "../world.ts";
 
-export const PANES = ["command", "changes", "plan"] as const;
+export const PANES = ["agents", "command", "changes", "plan"] as const;
 export type Pane = (typeof PANES)[number];
 
 /** The last command of the conversation. */
@@ -28,13 +28,13 @@ export interface Side {
   pane: Pane;
 }
 
-export const CLOSED: Side = { of: undefined, held: false, pane: "command" };
+export const CLOSED: Side = { of: undefined, held: false, pane: "agents" };
 
 export const stands = (side: Side, thread: ThreadId): boolean => side.held || side.of === thread;
 
-/** "Show the work" and "Close the work". Unless held, it opens at the command again. */
+/** "Show the work" and "Close the work". Unless held, it opens at the agents again, as the terminal's right panel. */
 export function toggle(side: Side, thread: ThreadId): Side {
-  return stands(side, thread) ? { ...CLOSED, pane: side.pane } : { of: thread, held: false, pane: "command" };
+  return stands(side, thread) ? { ...CLOSED, pane: side.pane } : { of: thread, held: false, pane: "agents" };
 }
 
 /** "Hold", and letting go: let go, it stays with the thread it stands beside. */
