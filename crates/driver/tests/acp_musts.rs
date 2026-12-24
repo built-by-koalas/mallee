@@ -237,3 +237,21 @@ fn after_a_change_of_mode_its_terminal_has_the_new_one_or_is_refused() {
     set(&s.dir, "build");
     assert!(plan(&s.dir).is_err());
 }
+
+#[test]
+fn the_last_mode_set_wins_before_any_turn_and_no_turn_sends_an_old_one() {
+    let st = Stage::new("lastmode");
+    let mut s = st.spec("opencode", "ask");
+    s.task = String::new();
+    let w = wire::of("opencode").unwrap();
+    w.start(&s).unwrap();
+    let mode = w.settings(&s.dir).into_iter().find(|x| x.kind == wire::Kind::Mode).unwrap();
+    let plan = || w.terminal(&s.dir, "opencode", "x").map(|a| a.join(" ").contains("\"default_agent\":\"plan\""));
+    w.set(&s.dir, &mode.id, "plan").unwrap();
+    assert_eq!((plan(), w.mode(&s.dir)), (Ok(true), Ok("plan".into())));
+    let told = || std::fs::read_to_string(s.dir.join("in.jsonl")).unwrap();
+    let before = told().len();
+    w.tell(&s.dir, "hold", &[]).unwrap();
+    assert!(!told()[before..].contains("mode"), "{}", &told()[before..]);
+    assert_eq!(w.mode(&s.dir), Ok("plan".into()));
+}
