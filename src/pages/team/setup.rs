@@ -218,7 +218,9 @@ fn enroll(exe: &Path, print: &str, at: Vec<String>, ask: impl FnOnce(Secret) -> 
         .spawn()
         .map_err(|e| e.to_string())?;
     let mut kit = Secret::default();
-    let read = child.stdout.take().map(|out| BufReader::new(out).read_line(&mut kit));
+    // Held open until the child has ended: it says a word more after the kit is saved, and dies on a closed pipe.
+    let mut said = child.stdout.take().map(BufReader::new);
+    let read = said.as_mut().map(|out| out.read_line(&mut kit));
     if let (Some(Ok(n)), Some(mut to)) = (read, child.stdin.take())
         && n > 0
     {
@@ -226,6 +228,9 @@ fn enroll(exe: &Path, print: &str, at: Vec<String>, ask: impl FnOnce(Secret) -> 
             Some(typed) => _ = writeln!(to, "{}", typed.trim()),
             None => _ = child.kill(),
         }
+    }
+    if let Some(out) = &mut said {
+        let _ = std::io::copy(out, &mut std::io::sink());
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() {

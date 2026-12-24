@@ -266,8 +266,8 @@ fn confirm(log: &str, epoch: u32, head: &str, relay: Run) -> Msg {
     let epoch = epoch.to_string();
     let args: Vec<&str> =
         ["membership", "confirm", team, thread, &epoch, head].into_iter().chain(at.iter().map(String::as_str)).collect();
-    let sent = relay(&args, "").and_then(|_| online("sync", log, relay));
-    Msg::Sent(log.into(), sent.map(|_| None), None)
+    let sent = relay(&args, "");
+    Msg::Sent(log.into(), sent.map(|_| online("sync", log, relay).err()), None)
 }
 
 fn named(account: &str, name: Option<&str>) -> String {
@@ -326,6 +326,8 @@ struct Team {
     selected: usize,
     open: Option<Open>,
     form: Option<setup::Setup>,
+    /// The window is too low to show who reads and all that would be sent.
+    low: bool,
     busy: bool,
     sending: bool,
     read_at: Option<Instant>,
@@ -342,7 +344,7 @@ pub fn open(_app: &mut App) -> Option<Box<dyn Page>> {
 impl Team {
     fn new() -> Self {
         let (tx, rx) = mpsc::channel();
-        Team { threads: None, selected: 0, open: None, form: None, busy: false, sending: false, read_at: None, tx, rx }
+        Team { threads: None, selected: 0, open: None, form: None, low: false, busy: false, sending: false, read_at: None, tx, rx }
     }
 
     fn load(&mut self) {
@@ -418,7 +420,7 @@ impl Team {
             self.busy = false;
             return self.load();
         };
-        if self.sending || open.readers_new.is_some_and(|at| at.elapsed() < LOOK) {
+        if self.low || self.sending || open.readers_new.is_some_and(|at| at.elapsed() < LOOK) {
             return;
         }
         if let Some(held) = open.seen.as_ref().and_then(|s| s.held.as_ref()) {
@@ -630,6 +632,10 @@ impl Team {
             let cursor = if i == last { "▏" } else { "" };
             under.push(Line::from(vec![Span::styled(mark, home_key()), Span::styled(line, HOME_TEXT), Span::styled(cursor, HOME_META)]));
         }
+        if under.len() >= height {
+            // (longer than the window where it can't all be seen: `draw` says so, and Enter sends nothing)
+            return under;
+        }
         let room = height.saturating_sub(under.len() + 1);
         let end = posts.len().saturating_sub(up.min(posts.len().saturating_sub(room)));
         let mut out: Vec<Line> = posts.drain(end.saturating_sub(room)..end).collect();
@@ -645,7 +651,7 @@ impl Page for Team {
         let (x, w) = (area.x + 2, area.width.saturating_sub(4));
         put(frame, x, area.y, w, self.head());
         let height = area.height.saturating_sub(2) as usize;
-        let lines = match &self.open {
+        let mut lines = match &self.open {
             _ if self.form.is_some() => self.form.as_ref().map_or_else(Vec::new, |f| f.lines(w as usize)),
             Some(open) => Self::thread_lines(open, w as usize, height),
             None => {
@@ -654,6 +660,10 @@ impl Page for Team {
                 lines.into_iter().skip(from).collect()
             }
         };
+        self.low = self.open.is_some() && self.form.is_none() && lines.len() > height;
+        if self.low {
+            lines = vec![Line::styled("Make the window taller: who reads and what you'd send don't fit", WARN)];
+        }
         for (i, line) in lines.into_iter().take(height).enumerate() {
             put(frame, x, area.y + 2 + i as u16, w, line);
         }
@@ -770,7 +780,7 @@ mod tests {
             Ok(match args[0] {
                 "review" => format!(r#"{{"recipients":[{bo}],"since":null,"code":"c"}}"#),
                 "drafts" => format!(
-                    r#"{{"epoch":3,"head":"h","recipients":[{bo}],"drafts":[{{"held":{held},"text":{{"text":"Try the till"}}}}]}}"#
+                    r#"{{"epoch":3,"head":"h","recipients":[{bo}],"drafts":[{{"id":"d","held":{held},"text":{{"text":"Try the till"}}}}]}}"#
                 ),
                 "show" => r#"{"posts":[]}"#.into(),
                 "sync" if !sync.is_empty() => return Err(sync.into()),
