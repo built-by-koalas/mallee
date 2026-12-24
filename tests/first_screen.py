@@ -25,13 +25,13 @@ while True:
     if select.select([0], [], [], .1)[0]:
         with (home / "got").open("ab") as f: f.write(os.read(0, 65536))
 '''
-SAID = "It shows something Mallee doesn't know. Answer it there; your words are kept"
+SAID = "codex shows something Mallee doesn't know"
 
 
 def got(home: Path) -> bytes: return (home / "got").read_bytes() if (home / "got").exists() else b""
 
 
-def a_person_is_shown_its_terminal_and_keeps_the_words(root: Path) -> None:
+def a_person_s_enter_never_reaches_the_screen_nobody_saw(root: Path) -> None:
     lead = Lead(root)
     (lead.home / "bin/codex").write_text(FIRST_SCREEN)
     t = Terminal(lead.home, cwd=lead.repo)
@@ -43,22 +43,32 @@ def a_person_is_shown_its_terminal_and_keeps_the_words(root: Path) -> None:
     t.expect("What should codex work on?")
     t.keys("-l", FIRST)
     t.expect(FIRST)
-    began = time.monotonic()
     t.keys("Enter")
     screen = lambda: t.tmux("capture-pane", "-pt", t.target)
-    until(lambda: "A new version is out." in screen(), lambda: f"its terminal is not opened:\n{screen()}", 20)
-    assert time.monotonic() - began < 20, "said only after the whole 30 s"
-    assert not got(lead.home), f"typed into its first screen: {got(lead.home)!r}"
+    began = time.monotonic()
+    # an Enter at every moment of it: while it loads, as it is found out, and on the line that says so
+    while time.monotonic() - began < 15:
+        t.keys("Enter")
+        time.sleep(.2)
+        assert "A new version is out." not in screen(), f"its terminal opened by itself:\n{screen()}"
+        assert not got(lead.home), f"an Enter reached the screen nobody saw: {got(lead.home)!r}"
+    assert SAID in screen() and FIRST in screen(), f"the line or the words are missing:\n{screen()}"
+    t.keys("C-\\")
+    t.expect("A new version is out.")
+    t.keys("C-\\")
+    until(lambda: FIRST in screen(), lambda: f"not back with the words:\n{screen()}")
+    t.keys("Enter")
+    until(lambda: SAID in screen(), lambda: f"Enter doesn't say the line again:\n{screen()}")
+    t.click(SAID)
+    t.expect("A new version is out.")
+    t.keys("C-\\")
     (lead.home / "answered").touch()
     time.sleep(3)
-    t.keys("C-\\")
-    until(lambda: SAID[:60] in screen() and FIRST in screen(), lambda: f"the words or why they stayed are missing:\n{screen()}")
-    time.sleep(6)
     assert not got(lead.home), f"sent with no Enter of the person's once its box came: {got(lead.home)!r}"
     t.keys("Enter")
     until(lambda: FIRST.encode() in got(lead.home), lambda: f"not sent by the person's Enter:\n{screen()}")
     assert got(lead.home).count(FIRST.encode()) == 1, got(lead.home)
-    print("PASS  an unknown first screen: its terminal is opened, the words are kept, and go by the person's Enter alone")
+    print("PASS  no Enter reaches an unseen screen; its terminal opens by key or click, the words are kept and go by Enter")
 
 
 def a_lead_s_task_is_kept_and_given_once_when_the_box_is_there(root: Path) -> None:
@@ -89,7 +99,7 @@ def a_lead_hears_it_was_not_given_where_the_helper_is_stopped(root: Path) -> Non
     print("PASS  stopped before its box was there, the lead is told that its task was not given")
 
 
-SCENES = [a_person_is_shown_its_terminal_and_keeps_the_words, a_lead_s_task_is_kept_and_given_once_when_the_box_is_there, a_lead_hears_it_was_not_given_where_the_helper_is_stopped]
+SCENES = [a_person_s_enter_never_reaches_the_screen_nobody_saw, a_lead_s_task_is_kept_and_given_once_when_the_box_is_there, a_lead_hears_it_was_not_given_where_the_helper_is_stopped]
 
 if __name__ == "__main__":
     ends_cleanly()

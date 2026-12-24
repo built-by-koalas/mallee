@@ -180,7 +180,9 @@ pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
     };
     let up = crate::ready(&pane, conv.agent);
     mux::untag(&pane, "starting");
-    up.map_err(not)?;
+    // (it runs, at a screen of its own that a person answers: resumed all the same)
+    let waits = matches!(&up, Err(e) if e == crate::session::UNKNOWN);
+    if !waits { up.map_err(not)?; }
     let _ = std::fs::remove_file(file(&c.conv));
     let under = match lead {
         Some(l) => format!(", under {l} again"),
@@ -188,5 +190,6 @@ pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
         None => ", its lead isn't running, so it is nobody's helper now".into(),
     };
     let unsent = if c.pending.is_empty() { String::new() } else { format!(" It had a task it was not told yet, and it was not sent: {}", super::back::plain(&c.pending)) };
-    Ok(format!("{called} resumed{under}. Nothing was sent to it.{unsent}"))
+    let is = if waits { format!("{}: answer it in its terminal", crate::session::UNKNOWN.trim_start_matches("it ")) } else { "resumed".into() };
+    Ok(format!("{called} {is}{under}. Nothing was sent to it.{unsent}"))
 }

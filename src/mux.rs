@@ -1629,6 +1629,13 @@ mod tests {
             assert!(crate::sub::back::answer(&offer.stamp, true, crate::halt::Who::now()).is_err());
             assert_eq!(of(conv).parent, of(lead_conv).id, "{said:?}");
             assert_eq!(std::fs::read_to_string(dir.join("typed")).unwrap(), "", "nothing is sent");
+            // one that comes back at a screen of its own (an update, a sign-in) waits there: it is not "not resumed"
+            tag(&of(conv).id, "state", "done");
+            drawn(&of(conv).id);
+            crate::sub::close::close(&here, &of(conv)).unwrap();
+            std::fs::write(bin.join("claude"), format!("#!/bin/sh\necho 'A new version is out.'\nexec cat > '{}/typed'\n", dir.display())).unwrap();
+            let said = crate::sub::close::resume(Some("painter"), Some(lead_conv), false).unwrap();
+            assert!(said.starts_with("painter waits at its first screen: ") && listed().iter().any(|p| p.conv == conv), "{said}");
             let _ = tmux::run(&["kill-server"]);
         });
     }

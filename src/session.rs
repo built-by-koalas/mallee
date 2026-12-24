@@ -1515,8 +1515,8 @@ const UP_WITHIN: Duration = Duration::from_secs(30);
 pub(crate) const NOT_UP: &str = "It didn't come up.";
 /// What it draws is no box of its, and holds still: a screen of its own that a person answers (an update, a first run).
 pub(crate) const UNKNOWN: &str = "it waits at its first screen";
-/// What the person reads then, their words back in the box.
-pub const FIRST_SCREEN: &str = "It shows something Mallee doesn't know. Answer it there; your words are kept";
+/// What the person reads then, after the agent's name, their words back in the box.
+pub const SHOWS_UNKNOWN: &str = " shows something Mallee doesn't know";
 /// How many looks, 100 ms apart, such a screen holds still before it is taken for one. A loading screen holds less long.
 const UNKNOWN_AFTER: u32 = 80;
 
@@ -4533,6 +4533,12 @@ impl Session {
     /// An agent mallee started is ready (or not): it is the one in hand now.
     pub fn started(&mut self, result: Result<String, String>) { self.started_as(result, false); }
 
+    /// Whether the thread's agent has shown no box yet: what would be typed to it would land in a screen nobody here has seen.
+    pub fn unseen_screen(&self) -> bool {
+        let (pane, agent) = (self.pane(), self.runs());
+        !pane.is_empty() && !mux::tagged(&pane, mux::BOXLESS).is_empty() && !box_there(agent, &tmux::screen(&pane, agent))
+    }
+
     /// The end of what `hand_on` or `starts_again` began. `here`: in the thread that is still in hand.
     fn handed_on(&mut self, here: bool, result: Result<Option<(String, String)>, String>) {
         self.passing = false;
@@ -4654,8 +4660,8 @@ impl Session {
         let unknown = !mux::tagged(&pane, mux::BOXLESS).is_empty() && !box_there(&self.agent, &tmux::screen(&pane, &self.agent));
         if unknown {
             (self.pending, self.hand_started) = (None, None);
-            self.note = FIRST_SCREEN.into();
-            if s.words.is_some() && !told { let _ = self.tx.send(Msg::SendFailed(self.target().epoch, FIRST_SCREEN.into())); }
+            self.note = format!("{}{SHOWS_UNKNOWN}", self.agent);
+            if s.words.is_some() && !told { let _ = self.tx.send(Msg::SendFailed(self.target().epoch, self.note.clone())); }
         }
         if let Some(words) = s.words.filter(|_| !told && !unknown) {
             if words != self.handed {
