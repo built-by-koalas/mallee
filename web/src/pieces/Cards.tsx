@@ -99,14 +99,27 @@ function useFollowsEnd(now: string): { ref: { current: HTMLDivElement | null }; 
   };
 }
 
-export function CodeLine(props: { text: string; lang: string }): JSX.Element {
+/** `marks`: places in the line, from and to, to be marked stronger. */
+export function CodeLine(props: { text: string; lang: string; marks?: readonly (readonly [number, number])[] | undefined }): JSX.Element {
+  const marks = props.marks ?? [];
+  let at = 0;
   return (
     <>
-      {tokens(props.text, props.lang).map((part, i) => (
-        <span key={i} class={tokenClass(part.token)}>
-          {part.text}
-        </span>
-      ))}
+      {tokens(props.text, props.lang).flatMap((part, i) => {
+        const from = at;
+        at += part.text.length;
+        const cuts = [from, ...marks.flat().filter((c) => c > from && c < at), at];
+        return cuts.slice(1).map((to, k) => {
+          const start = cuts[k]!;
+          const marked = marks.some(([a, b]) => start >= a && to <= b);
+          const kind = tokenClass(part.token);
+          return (
+            <span key={`${i}.${k}`} class={marked ? `mc-word${kind ? ` ${kind}` : ""}` : kind}>
+              {part.text.slice(start - from, to - from)}
+            </span>
+          );
+        });
+      })}
     </>
   );
 }
@@ -116,6 +129,7 @@ export function DiffLine(props: {
   sign: "" | " " | "-" | "+";
   text: string;
   lang: string;
+  marks?: readonly (readonly [number, number])[] | undefined;
 }): JSX.Element {
   const addedRow = props.sign === "+";
   const removedRow = props.sign === "-";
@@ -133,7 +147,7 @@ export function DiffLine(props: {
       {addedRow && <span class="mc-sr">Added: </span>}
       {removedRow && <span class="mc-sr">Removed: </span>}
       <span class="mc-code">
-        {marker ? <span class="mc-cmt">{props.text}</span> : <CodeLine text={props.text} lang={props.lang} />}
+        {marker ? <span class="mc-cmt">{props.text}</span> : <CodeLine text={props.text} lang={props.lang} marks={props.marks} />}
       </span>
     </div>
   );
