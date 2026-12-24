@@ -1754,7 +1754,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     // over its protocol, with no terminal, where tui.toml names it (`protocol`)
-    let wired = !headless && machine.is_empty() && mode != "plan" && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent)
+    // (in plan mode claude alone: its request to leave is a request of its stream, which can be refused there)
+    let wired = !headless && machine.is_empty() && (mode != "plan" || agent == "claude") && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent)
         // (every protocol but claude's stream is behind wire::off until its real try: its screen till then)
         && (agent == "claude" || !acp_try().is_empty());
     let headless = headless || wired;
@@ -2259,7 +2260,8 @@ pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: 
     let no = match reply {
         asks::Reply::Choices(ns) => !ns.is_empty() && ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o) || o.starts_with("Tell Claude what to change"))),
         // where it takes words of one's own, they are what to change
-        asks::Reply::Words(w) if request.is_some() => !a.options.iter().any(|o| o.eq_ignore_ascii_case(w.trim()) && !says_no(o)),
+        // (a bare yes is one even where no choice says it)
+        asks::Reply::Words(w) if request.is_some() => !w.trim().eq_ignore_ascii_case("yes") && !a.options.iter().any(|o| o.eq_ignore_ascii_case(w.trim()) && !says_no(o)),
         asks::Reply::Words(_) => asks::own_key(a, &p.agent).is_some(),
         asks::Reply::Note(..) => false,
     };
@@ -2427,7 +2429,8 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
-    let who = if asks_for_plan(p, a, request) { "a plan: only the person can say yes, in mallee's Inbox. You can send it back" } else if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
+    let who = if request.is_some() && asks_for_plan(p, a, request) && a.options.len() == 1 { "a plan: no yes can be said from mallee. You can send it back" }
+        else if asks_for_plan(p, a, request) { "a plan: only the person can say yes, in mallee's Inbox. You can send it back" } else if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
     let to = asks::shown_id(&p.id, &p.agent, a, request).map_or_else(|| "in its own terminal, for another in the same words can't be told from it".into(),
         |id| format!("mallee sub answer {target} --ask {id} {how}"));
     format!("{}\n{}\nanswer it ({who}): {to}", a.text, opts.join("\n"))
@@ -2732,7 +2735,10 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
     if !mux::alive(&p.id) {
         if mux::person_ended(p) { return (Phase::Ended("the person stopped it. Don't start it again unless they ask for it".into()), String::new()); }
         let screen = mux::capture(&p.id);
-        return (Phase::Ended(mux::last_said(&p.id)), screen);
+        let said = mux::last_said(&p.id);
+        // (one over its protocol, stopped before it said anything of this turn: not the turn before's words)
+        let why = if said.trim().is_empty() && crate::wired::is(&p.id) { "it stopped before it replied".into() } else { said };
+        return (Phase::Ended(why), screen);
     }
     // headless: what it asks is a request in its stream, not on a screen
     let stream = tag(&p.id, "stream");
@@ -2975,7 +2981,9 @@ impl Watch {
                 let answered = || answered(root, p, sent.parse().unwrap_or(0));
                 // (one that may not have its task is not done by the clock alone)
                 let unsure = tag(&p.id, "reported") == format!("{sent}:unsure");
-                let done = rest.elapsed() >= Duration::from_secs(3) && (self.worked || told >= 15 && !unsure)
+                // (claude's stream says its turn's end itself, hooks or not: nothing is waited for)
+                let done = p.agent == "claude" && !unsure && crate::wired::rests(&p.id)
+                    || rest.elapsed() >= Duration::from_secs(3) && (self.worked || told >= 15 && !unsure)
                     // (claude's hooks say its turn's end: no moment to wait; one read from its screen can pause between steps)
                     || (p.agent == "claude" || rest.elapsed() >= Duration::from_secs(1)) && answered().is_some_and(|w| {
                         (self.said, self.turn) = w;
@@ -3546,8 +3554,14 @@ mod tests {
         let p = mux::Pane { stream: tmp.path().to_string_lossy().into_owned(), ..pane("claude") };
         let goes = |reply: asks::Reply| by_command(&p, &crate::headless::asks(&crate::headless::pending(tmp.path()).unwrap()), Some("r1"), &reply).is_ok();
         request("ExitPlanMode");
-        assert!(!goes(Choices(vec![1])) && !goes(Words("Yes".into())) && !goes(Words(" yes ".into())));
-        assert!(goes(Choices(vec![2])) && goes(Words("smaller steps".into())));
+        // there is no yes at all: its one choice is the No
+        assert!(!goes(Words("Yes".into())) && !goes(Words(" yes ".into())) && !goes(Choices(vec![2])));
+        assert!(goes(Choices(vec![1])) && goes(Words("smaller steps".into())));
+        // no yes is offered anywhere, so none is sent anywhere for one (its pending request is read from its folder)
+        std::fs::write(tmp.path().join("in.jsonl"), "").unwrap();
+        std::fs::write(tmp.path().join("wire"), "claude").unwrap();
+        let leave = crate::headless::asks(&crate::headless::pending(tmp.path()).unwrap());
+        assert!(said_asks("tests", &p, &leave, Some("r1")).contains("no yes can be said from mallee"));
         request("Bash");
         assert!(goes(Choices(vec![1])), "a lead still answers for its helper's command");
     }

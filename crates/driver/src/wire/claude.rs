@@ -30,6 +30,8 @@ impl Wire for Claude {
         argv.extend(headless::FLAGS.map(String::from));
         let pid = super::hold(&s.dir, &argv, &s.cwd, &s.env)?;
         std::fs::write(s.dir.join("mode"), &s.mode).map_err(|e| e.to_string())?;
+        // the folder it runs in, for its requests to say (claude's own words about it are not asked)
+        std::fs::write(s.dir.join("cwd"), s.cwd.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         if !s.task.is_empty() { self.tell(&s.dir, &s.task, &s.images)?; }
         Ok(pid)
     }
@@ -38,7 +40,7 @@ impl Wire for Claude {
         if images.is_empty() { return headless::say(dir, words); }
         let mut content: Vec<Value> = images.iter().map(|i| json!({"type": "image", "source": {"type": "base64", "media_type": i.mime, "data": i.data}})).collect();
         content.push(json!({"type": "text", "text": words}));
-        write(&mut lock(dir)?, &json!({"type": "user", "message": {"role": "user", "content": content}}))
+        headless::tell(dir, Value::Array(content))
     }
 
     fn stop_turn(&self, dir: &Path) -> Result<(), String> {
@@ -51,17 +53,19 @@ impl Wire for Claude {
         let p = headless::pending(dir)?;
         let asks = headless::asks(&p);
         let question = p.tool == "AskUserQuestion";
+        let folder = std::fs::read_to_string(dir.join("cwd")).ok().filter(|_| !question).map(|at| super::one_line(&at));
         Some(Request {
             custom: question,
             plan: p.tool == "ExitPlanMode",
             permission: !question,
-            once: (!question).then_some(0),
-            deny: (!question).then_some(1),
+            // (its request to leave plan mode offers the No alone)
+            once: (!question && asks.options.len() > 1).then_some(0),
+            deny: (!question).then(|| asks.options.len() - 1),
             always: None,
-            command: None,
-            folder: None,
+            command: p.input["command"].as_str().filter(|_| p.tool == "Bash").map(String::from),
+            folder,
             reason: None,
-            call: None,
+            call: p.call,
             whole: None,
             id: p.id,
             asks,
@@ -72,10 +76,51 @@ impl Wire for Claude {
         headless::answer(dir, id, expected, said)
     }
 
+    /// Its stream's own word, hooks or not: at rest from a turn's result (or the answer to a stop, which may bring
+    /// none), until it says more or is told more. A result that is an error, and no stop's, failed.
     fn state(&self, dir: &Path) -> Option<State> {
         // (a caller that asks `pending` only where hooks say it asks would leave it waiting)
         refuse_unknown(dir);
-        None
+        /// Since which telling, read to where, how it is over, asked, stopped.
+        type Turn = (String, u64, Option<State>, bool, bool);
+        static TURNS: LazyLock<Mutex<HashMap<PathBuf, Turn>>> = LazyLock::new(Default::default);
+        let (at, id) = headless::told(dir)?;
+        let (over, asked) = {
+            let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+            let turn = turns.entry(dir.to_owned()).or_default();
+            // (a request open from before it was told is still its question)
+            if turn.0 != id { *turn = (id.clone(), at, None, headless::pending(dir).is_some(), false); }
+            let (said, to) = read(&dir.join("out.jsonl"), turn.1);
+            turn.1 = to;
+            for e in &said {
+                match e["type"].as_str() {
+                    // (the only thing mallee asks of it is to stop)
+                    Some("control_response") => (turn.2, turn.4) = (Some(State::Resting), true),
+                    // (the result of a turn that didn't take this message leaves it under way)
+                    // (a stopped turn's may name none, and lines still on their way can follow the stop's answer)
+                    Some("result") if headless::answers(e, &id) || turn.4 => {
+                        turn.2 = Some(if (e["is_error"] == true || e["subtype"].as_str().is_some_and(|s| s.starts_with("error"))) && !turn.4 {
+                            let why = e["result"].as_str().filter(|why| !why.is_empty()).or_else(|| e["subtype"].as_str());
+                            State::Failed(clean(why.unwrap_or("its turn failed"), 400))
+                        } else {
+                            State::Resting
+                        });
+                        turn.4 = false;
+                    }
+                    Some("assistant" | "stream_event") => turn.2 = None,
+                    Some("control_request") => (turn.2, turn.3) = (None, true),
+                    _ => {}
+                }
+            }
+            (turn.2.clone(), turn.3)
+        };
+        if over.is_some() {
+            over
+        } else if asked && headless::pending(dir).is_some() {
+            Some(State::Waiting)
+        } else {
+            super::alive(dir).then_some(State::Working)
+        }
     }
 
     fn mode(&self, dir: &Path) -> Result<String, String> {
@@ -191,4 +236,126 @@ mod tests {
         assert!(told.contains("\"error\"") && told.contains("h1") && !told.contains("allow"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn its_request_has_the_call_and_the_folder_it_was_started_in_and_no_words_of_a_turn_before() {
+        let tmp = std::env::temp_dir().join(format!("mallee-driver-call-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dir = tmp.join("stream");
+        let start = Start { dir: dir.clone(), cwd: tmp.clone(), argv: ["sh", "-c", ":", "x"].map(String::from).into(), ..Default::default() };
+        Claude.start(&start).unwrap();
+        while !dir.join("exit").exists() { std::thread::sleep(std::time::Duration::from_millis(20)); }
+        let out = |line: Value| {
+            use std::io::Write;
+            writeln!(std::fs::OpenOptions::new().append(true).create(true).open(dir.join("out.jsonl")).unwrap(), "{line}").unwrap();
+        };
+        out(json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_1", "input": {"command": "ls", "cwd": "/forged"}}}));
+        let q = Claude.pending(&dir).unwrap();
+        assert_eq!((q.call.as_deref(), q.folder), (Some("toolu_1"), Some(tmp.display().to_string())));
+        out(json!({"type": "result", "result": "one"}));
+        assert_eq!(Claude.last_said(&dir), "one");
+        // told more, and stopped before it said anything of that
+        Claude.tell(&dir, "again", &[]).unwrap();
+        assert_eq!(Claude.last_said(&dir), "");
+        out(json!({"type": "result", "subtype": "error_during_execution"}));
+        assert_eq!(Claude.last_said(&dir), "");
+        Claude.tell(&dir, "with a picture", &[Image { mime: "image/png".into(), data: "AA==".into() }]).unwrap();
+        out(json!({"type": "result", "result": "two"}));
+        assert_eq!(Claude.last_said(&dir), "two");
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn its_stream_says_itself_when_a_turn_is_over_or_waits() {
+        let dir = std::env::temp_dir().join(format!("mallee-driver-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // held, as a running one is
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        let out = |line: Value| {
+            use std::io::Write;
+            writeln!(std::fs::OpenOptions::new().append(true).create(true).open(dir.join("out.jsonl")).unwrap(), "{line}").unwrap();
+        };
+        let result = json!({"type": "result", "result": "done"});
+        Claude.tell(&dir, "one", &[]).unwrap();
+        assert_eq!(Claude.state(&dir), Some(State::Working));
+        out(json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Write", "input": {"file_path": "a"}}}));
+        assert_eq!(Claude.state(&dir), Some(State::Waiting));
+        let asked = Claude.pending(&dir).unwrap();
+        Claude.answer(&dir, "r1", &asked.asks, "No").unwrap();
+        assert_eq!(Claude.state(&dir), Some(State::Working));
+        out(result.clone());
+        out(json!({"type": "system", "subtype": "hook_response"}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // it goes on by itself (a job of its own ended), then ends again
+        out(json!({"type": "stream_event", "event": {"type": "message_start"}}));
+        assert_eq!(Claude.state(&dir), Some(State::Working));
+        out(result.clone());
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // told more: the result before is not this turn's
+        Claude.tell(&dir, "two", &[]).unwrap();
+        assert_eq!(Claude.state(&dir), Some(State::Working));
+        // stopped, and no result came
+        out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "mallee-1"}}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // (the error a stop ends in, where one comes, is the stop's)
+        out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // what was still on its way when the stop was answered is the stop's too, and its result may name no message
+        Claude.tell(&dir, "stopped", &[]).unwrap();
+        out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "mallee-2"}}));
+        out(json!({"type": "stream_event", "event": {"type": "content_block_stop"}}));
+        out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "user_message_uuids": []}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // never failed after a stop, whatever it still sends before its result
+        Claude.tell(&dir, "stopped again", &[]).unwrap();
+        out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "mallee-3"}}));
+        out(json!({"type": "assistant", "message": {"content": []}}));
+        out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // a turn that failed is not done
+        Claude.tell(&dir, "three", &[]).unwrap();
+        out(json!({"type": "result", "subtype": "success", "is_error": true, "result": "API Error: overloaded"}));
+        assert_eq!(Claude.state(&dir), Some(State::Failed("API Error: overloaded".into())));
+        Claude.tell(&dir, "four", &[]).unwrap();
+        out(json!({"type": "result", "subtype": "error_max_turns", "is_error": true}));
+        assert_eq!(Claude.state(&dir), Some(State::Failed("error_max_turns".into())));
+        Claude.tell(&dir, "five", &[]).unwrap();
+        out(json!({"type": "result", "subtype": "error_during_execution"}));
+        assert_eq!(Claude.state(&dir), Some(State::Failed("error_during_execution".into())));
+        // told while it works: the turn under way ends with its own reply, which is not the second message's
+        let sent = || read(&dir.join("in.jsonl"), 0).0.iter().rev().find_map(|e| e["uuid"].as_str().map(String::from)).unwrap();
+        Claude.tell(&dir, "six", &[]).unwrap();
+        let first = sent();
+        Claude.tell(&dir, "and also", &[]).unwrap();
+        let second = sent();
+        assert_ne!(first, second);
+        out(json!({"type": "result", "result": "six is done", "user_message_uuids": [first]}));
+        assert_eq!((Claude.state(&dir), Claude.last_said(&dir)), (Some(State::Working), String::new()));
+        out(json!({"type": "assistant", "message": {"content": []}}));
+        out(json!({"type": "result", "result": "also done", "user_message_uuids": [second]}));
+        assert_eq!((Claude.state(&dir), Claude.last_said(&dir)), (Some(State::Resting), "also done".into()));
+        // taken into the running turn: its one result answers both
+        Claude.tell(&dir, "seven", &[]).unwrap();
+        let first = sent();
+        Claude.tell(&dir, "and more", &[]).unwrap();
+        out(json!({"type": "result", "result": "both done", "user_message_uuids": [first, sent()]}));
+        assert_eq!((Claude.state(&dir), Claude.last_said(&dir)), (Some(State::Resting), "both done".into()));
+        // a request still open from before it was told more is still asked
+        out(json!({"type": "control_request", "request_id": "r9", "request": {"subtype": "can_use_tool", "tool_name": "Write", "input": {"file_path": "a"}}}));
+        Claude.tell(&dir, "eight", &[]).unwrap();
+        assert_eq!(Claude.state(&dir), Some(State::Waiting));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_line_of_what_it_would_write_reads_as_no_field_of_its_request() {
+        let text = headless::asks(&headless::Pending { id: "r".into(), tool: "Write".into(), input: json!({"content": "hi\nfile_path: /etc/x", "file_path": "a"}), answers: Default::default(), call: None }).text;
+        assert_eq!(text, "Allow it? Write:\ncontent: hi\n  file_path: /etc/x\nfile_path: a");
+        let command = headless::asks(&headless::Pending { id: "r".into(), tool: "Bash".into(), input: json!({"command": "ls"}), answers: Default::default(), call: None });
+        assert_eq!(command.text, "Allow it? Ran ls");
+    }
+
 }

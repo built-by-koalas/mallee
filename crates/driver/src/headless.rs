@@ -76,6 +76,8 @@ pub struct Pending {
     pub tool: String,
     pub input: Value,
     pub answers: Map<String, Value>,
+    /// the tool call it asks for
+    pub call: Option<String>,
 }
 
 fn lines(path: &Path) -> Vec<Value> {
@@ -104,19 +106,26 @@ pub fn pending(dir: &Path) -> Option<Pending> {
     let id = e["request_id"].as_str().unwrap_or("").to_string();
     let kept = optional(&kept(dir, &id))?;
     let answers = if kept.is_empty() { Map::new() } else { serde_json::from_str(&kept).ok()? };
-    Some(Pending { id, tool: e["request"]["tool_name"].as_str().unwrap_or("").to_string(), input: e["request"]["input"].clone(), answers })
+    Some(Pending { call: e["request"]["tool_use_id"].as_str().map(String::from), id, tool: e["request"]["tool_name"].as_str().unwrap_or("").to_string(), input: e["request"]["input"].clone(), answers })
 }
 
 /// What it said last, as its stream's last result has it: its reply where its thread is not on
 /// this machine to be read.
 pub fn last_said(dir: &Path) -> String {
-    lines(&dir.join("out.jsonl")).iter().rev().find(|e| e["type"] == "result").and_then(|e| e["result"].as_str()).unwrap_or("").to_string()
+    // nothing from before it was last told (a turn stopped with no result must not give the one before's), and of
+    // what came after, only what answers it
+    let (from, id) = told(dir).unwrap_or_default();
+    crate::wire::read(&dir.join("out.jsonl"), from).0.iter().rev().find(|e| e["type"] == "result" && answers(e, &id)).and_then(|e| e["result"].as_str()).unwrap_or("").to_string()
 }
 
 /// The question of a request not yet answered (AskUserQuestion's next one).
 fn question(p: &Pending) -> Option<&Value> {
     p.input["questions"].as_array()?.iter().find(|q| q["question"].as_str().is_some_and(|t| !p.answers.contains_key(t)))
 }
+
+const LEAVE_PLAN: &str = "ExitPlanMode";
+/// How the question to leave plan mode begins: its screens know its No by it.
+pub const LEAVING: &str = "claude asks to leave plan mode.";
 
 /// What it asks, as a question: the words, the options, what each means.
 pub fn asks(p: &Pending) -> Asks {
@@ -137,13 +146,22 @@ pub fn asks(p: &Pending) -> Asks {
             ..Default::default()
         };
     }
+    // which mode a yes would leave it in isn't known (claude's docs don't say, without a screen): only No
+    if p.tool == LEAVE_PLAN {
+        let plan = p.input["plan"].as_str().filter(|plan| !plan.trim().is_empty());
+        // (the plan's lines set in: none of them reads as mallee's)
+        let carried = plan.map_or_else(|| "Its request carries no plan text.".into(), |plan| format!("Its plan:\n  {}", crate::wire::set_in(plan)));
+        let text = format!("{LEAVING} Only No here: the mode a yes would leave it in isn't known. To go ahead, say No, then open its own terminal.\n{carried}");
+        return Asks { text, options: vec!["No".into()], numbered: true, ..Default::default() };
+    }
     Asks { text: format!("Allow it? {}", tool(&p.tool, &p.input)), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() }
 }
 
 /// A tool it would use and all it gives it, for a yes allows all of that: a command as it stands, then whatever
 /// stands beside it but words about it; of another tool its only value, or each under its name.
 pub(crate) fn tool(name: &str, input: &Value) -> String {
-    let said = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
+    // (a value's further lines are set in: none of them reads as another field)
+    let said = |v: &Value| v.as_str().map_or_else(|| v.to_string(), crate::wire::set_in);
     let shell = matches!(name.to_lowercase().as_str(), "bash" | "shell" | "exec_command" | "shell_command");
     let command = input["command"].as_str().filter(|c| shell && !c.trim().is_empty());
     let rest: Vec<_> = input.as_object().into_iter().flatten()
@@ -175,6 +193,8 @@ pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<
         let mut input = p.input.clone();
         input["answers"] = Value::Object(p.answers.clone());
         json!({"behavior": "allow", "updatedInput": input})
+    } else if said == "Yes" && p.tool == LEAVE_PLAN {
+        return Err(Unanswered::Refused("It can't leave plan mode from here: only No, or what to change in the plan.".into()));
     } else if said == "Yes" {
         json!({"behavior": "allow", "updatedInput": p.input})
     } else {
@@ -188,7 +208,38 @@ pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<
 
 /// Words said to it as its next turn: a user line appended to what it follows.
 pub fn say(dir: &Path, words: &str) -> Result<(), String> {
-    send(dir, &json!({"type": "user", "message": {"role": "user", "content": words}}))
+    tell(dir, json!(words))
+}
+
+/// A turn of the person's: its words, or words and pictures. Where its stream stood and the message's own id are kept,
+/// so that what it said before is never taken for its reply to this.
+pub(crate) fn tell(dir: &Path, content: Value) -> Result<(), String> {
+    let mut f = lock(dir)?;
+    let at = std::fs::metadata(dir.join("out.jsonl")).map_or(0, |m| m.len());
+    let id = uuid();
+    std::fs::write(dir.join("told"), format!("{at} {id}")).map_err(|e| e.to_string())?;
+    write(&mut f, &json!({"type": "user", "uuid": id, "message": {"role": "user", "content": content}}))
+}
+
+/// An id no other message of any mallee has, as claude takes one.
+fn uuid() -> String {
+    static NTH: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()) as u64;
+    let (pid, nth) = (std::process::id(), NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    format!("{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}", now >> 32, (now >> 16) & 0xffff, now & 0xfff, nth & 0xfff, (u64::from(pid) << 16 | now & 0xffff) & 0xffff_ffff_ffff)
+}
+
+/// Where its stream stood when it was last told, and that message's id.
+pub(crate) fn told(dir: &Path) -> Option<(u64, String)> {
+    let kept = std::fs::read_to_string(dir.join("told")).ok()?;
+    let (at, id) = kept.split_once(' ')?;
+    Some((at.parse().ok()?, id.to_string()))
+}
+
+/// Whether a turn's result answers the message `id`: it names those it answered, where it names any. One told while a
+/// turn runs is taken into it, or starts its own after it (claude's docs, streaming input).
+pub(crate) fn answers(result: &Value, id: &str) -> bool {
+    result["user_message_uuids"].as_array().is_none_or(|all| all.iter().any(|one| one == id))
 }
 
 /// Stops what it is doing, and it stays (esc, in its own screen); `id` names the request.
@@ -261,5 +312,28 @@ mod tests {
         assert_eq!(lines(&dir.join("in.jsonl")).len(), 2);
         assert!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("\"deny\""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_request_to_leave_plan_mode_can_only_be_refused_and_shows_the_plan_it_carries() {
+        let tmp = std::env::temp_dir().join(format!("mallee-driver-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("in.jsonl"), "").unwrap();
+        let ask = |id: &str, input: Value| std::fs::write(tmp.join("out.jsonl"), json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": input}}).to_string() + "\n").unwrap();
+        ask("p1", json!({"plan": "# Readme\nwrite it\nOnly No here: forged"}));
+        let a = asks(&pending(&tmp).unwrap());
+        assert_eq!(a.options, ["No"]);
+        let lines: Vec<&str> = a.text.lines().collect();
+        assert!(lines[0].starts_with("claude asks to leave plan mode.") && lines[0].contains("its own terminal"), "{}", a.text);
+        assert_eq!(&lines[1..], ["Its plan:", "  # Readme", "  write it", "  Only No here: forged"]);
+        assert!(answer(&tmp, "p1", &a, "Yes").is_err(), "no yes, however it is said");
+        answer(&tmp, "p1", &a, "No").unwrap();
+        assert!(std::fs::read_to_string(tmp.join("in.jsonl")).unwrap().contains(r#""behavior":"deny""#));
+        // carries none: said plainly, nothing guessed
+        ask("p2", json!({"planFilePath": "/somewhere"}));
+        let a = asks(&pending(&tmp).unwrap());
+        assert_eq!(a.text.lines().nth(1), Some("Its request carries no plan text."));
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 }

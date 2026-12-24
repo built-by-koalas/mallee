@@ -1438,6 +1438,24 @@ fn agent_in(folder: &str, conversation: &str) -> String {
 }
 
 #[test]
+fn a_question_read_while_home_showed_is_not_shown_as_asked_once_nobody_looked() {
+    alone("killed::a_question_read_while_home_showed_is_not_shown_as_asked_once_nobody_looked", || {
+        git(&["init", "-q", "shop"]);
+        git(&["-C", "shop", "commit", "-q", "--allow-empty", "-m", "one"]);
+        let mut app = beside("t0");
+        app.dash = true;
+        let asks = mallee::types::Asks { text: "Allow it? Ran make".into(), options: vec!["Yes".into(), "No".into()], ..Default::default() };
+        app.details.insert("local:shop#%9".into(), Detail { pane: "%9".into(), asks: Some(asks), ..Default::default() });
+        app.sync_watch();
+        assert!(app.details.values().any(|d| d.asks.is_some()), "read now: shown");
+        // into a thread, where it is answered or its thread stopped: nothing here is read
+        app.dash = false;
+        app.sync_watch();
+        assert!(app.details.values().all(|d| d.asks.is_none()));
+    });
+}
+
+#[test]
 fn words_are_for_the_conversation_there_when_they_were_written() {
     alone("killed::words_are_for_the_conversation_there_when_they_were_written", || {
         git(&["init", "-q", "shop"]);

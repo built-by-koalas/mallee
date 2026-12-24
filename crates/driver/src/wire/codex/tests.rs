@@ -100,8 +100,13 @@ fn a_thread_is_started_told_asked_and_taken_up() {
     until(|| (Codex.state(&dir) == Some(State::Working)).then_some(()));
     Codex.tell(&dir, "faster", &[]).unwrap();
     until(|| Codex.last_said(&dir).contains("steered: faster").then_some(()));
-    Codex.stop_turn(&dir).unwrap();
+    // words it won't take are not said to have gone
+    let refused = Codex.tell(&dir, "refused", &[]).unwrap_err();
+    assert!(refused.contains("no active turn to steer") && refused.ends_with("Nothing was sent."), "{refused}");
+    // words that lose the race with the turn's end start the next one
+    Codex.tell(&dir, "lost", &[]).unwrap();
     rests(&dir);
+    assert_eq!(Codex.last_said(&dir), "done: lost");
 
     Codex.set(&dir, "effort", "high").unwrap();
     assert!(Codex.set(&dir, "effort", "none").is_err());
