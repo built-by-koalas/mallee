@@ -150,7 +150,7 @@ fn open_requests(dir: &Path, f: &mut std::fs::File) -> Vec<(u64, Value)> {
     for (n, r) in s.asked.iter().filter(|(n, _)| !s.answered.contains(n)) {
         let reply = if r["method"] != PERMISSION {
             json!({"jsonrpc": "2.0", "id": r["id"], "error": {"code": -32601, "message": "mallee does not do this", "data": {"mallee": n}}})
-        } else if s.cancelled || !busy(&s) || request(*n, r, &s.tools, floor(dir)).asks.options.is_empty() {
+        } else if s.cancelled || !busy(&s) || request(*n, r, &s.tools, dir).asks.options.is_empty() {
             outcome(*n, r, json!({"outcome": "cancelled"}))
         } else {
             open.push((*n, r.clone()));
@@ -227,7 +227,7 @@ fn keeps_asking(option: &str, input: &Value, floor: u8) -> bool {
 
 /// A permission as a question. The command and paths come from the request itself, not its title. A
 /// yes is offered only where all it would allow is shown.
-fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Request {
+fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Request {
     let call = &r["params"]["toolCall"];
     let mut whole = call["toolCallId"].as_str().and_then(|id| tools.get(id)).cloned().unwrap_or_else(|| json!({}));
     merge(&mut whole, call);
@@ -299,7 +299,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Requ
     let mut looser = false;
     if kind == "switch_mode" {
         let had = opts.iter().any(|o| o.2.starts_with("allow"));
-        opts.retain(|o| o.2.starts_with("reject") || o.2 == "allow_once" && keeps_asking(&o.1, input, floor));
+        opts.retain(|o| o.2.starts_with("reject") || o.2 == "allow_once" && keeps_asking(&o.1, input, floor(dir)));
         looser = had && !opts.iter().any(|o| o.2.starts_with("allow"));
     }
     let mut rest = None;
@@ -324,6 +324,10 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Requ
         custom: false,
         // its own input's, never the title: a title says what a call does
         command: command.map(crate::asks::visible),
+        // the session's folder, or the one the command itself names; ACP's request has no reason
+        folder: input["cwd"].as_str().or_else(|| input["workdir"].as_str()).filter(|c| kind == "execute" && !c.is_empty()).map(str::to_owned)
+            .or_else(|| std::fs::read_to_string(dir.join("cwd")).ok()).map(|f| super::one_line(&f)),
+        reason: None,
         plan: kind == "switch_mode",
     }
 }
@@ -691,7 +695,7 @@ impl Wire for Acp {
         let mut f = lock(dir).ok()?;
         let open = open_requests(dir, &mut f);
         // nothing is asked by one that has ended
-        open.first().filter(|_| alive(dir)).map(|(n, r)| request(*n, r, &seen(dir).tools, floor(dir)))
+        open.first().filter(|_| alive(dir)).map(|(n, r)| request(*n, r, &seen(dir).tools, dir))
     }
 
     fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
@@ -699,7 +703,7 @@ impl Wire for Acp {
         let open = open_requests(dir, &mut f);
         let at = open.iter().position(|(n, _)| n.to_string() == id).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
         let (n, r) = &open[at];
-        let now = request(*n, r, &seen(dir).tools, floor(dir));
+        let now = request(*n, r, &seen(dir).tools, dir);
         if at != 0 || now.asks != *expected {
             return Err(super::Unanswered::Changed);
         }
