@@ -340,8 +340,7 @@ const rules = {
     await p.close();
     const gone = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     await gone.goto(`${AT}/t/nope?sample=gone`);
-    await gone.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
-    await gone.getByText("Its thread can’t be found on this computer any more.").waitFor();
+    await gone.getByRole("heading", { name: "This thread can’t be found on this computer any more" }).waitFor();
     await gone.getByRole("button", { name: "Try again" }).waitFor();
     await gone.close();
   },
@@ -480,7 +479,6 @@ const rules = {
         assert.deepEqual(await places(), stood, `${width}: a sign moved as ${name} was chosen`);
       }
       const buttons = p.locator(".wk-head button:visible");
-      await p.waitForFunction(() => customElements.get("ui-tooltip"));
       for (const button of await buttons.all()) {
         const name = await button.getAttribute("aria-label");
         assert.ok(name, "a button without words has no name");
@@ -498,6 +496,41 @@ const rules = {
       }
       await p.close();
     }
+  },
+  async "one tooltip for the whole page, none before a button is asked about, and a row's … is one element"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+    await p.goto(`${AT}/t/till?sample=shop`);
+    await p.locator(".column .prose").first().waitFor();
+    const count = () => p.evaluate(() => [document.querySelectorAll("tip-at").length, document.querySelectorAll("ui-tooltip, ui-tooltip-trigger, ui-tooltip-content").length, document.querySelectorAll(".day-dots *").length]);
+    const [buttons, ...before] = await count();
+    assert.ok(buttons > 1 && (await p.locator(".day-dots").count()) > 1, "nothing to count");
+    assert.deepEqual(before, [0, 0]);
+    for (const button of (await p.locator("tip-at > :visible").all()).slice(0, 3)) {
+      await button.hover();
+      await p.locator("ui-tooltip-content:visible").waitFor({ timeout: 2000 });
+      assert.ok((await p.locator("ui-tooltip-content:visible").innerText()).startsWith(await button.getAttribute("aria-label")));
+      assert.equal((await count())[1], 2);
+      const [of, words] = [await button.boundingBox(), await p.locator("ui-tooltip-content:visible").boundingBox()];
+      assert.ok(Math.abs(words.y - of.y) < 60 && words.x < of.x + of.width + 30 && words.x + words.width > of.x - 30, `the words are not at their button: ${JSON.stringify({ of, words })}`);
+      await p.mouse.move(0, 0);
+      await p.locator("ui-tooltip-content:visible").waitFor({ state: "hidden" });
+    }
+    await p.close();
+  },
+  async "the one tooltip leaves the button it was at: only the button it names now points at its words"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+    await p.goto(`${AT}/t/till?sample=shop`);
+    await p.locator(".column .prose").first().waitFor();
+    const [first, second] = [p.getByRole("button", { name: "Show the work" }), p.locator(".main header tip-at > :not([aria-label='Show the work']):visible").first()];
+    await p.keyboard.press("Tab"); // (focus() alone shows it only where the keyboard was used last)
+    await first.focus();
+    await p.locator("ui-tooltip-content:visible").waitFor({ timeout: 2000 });
+    await second.hover();
+    const name = await second.getAttribute("aria-label");
+    await p.locator("ui-tooltip-content:visible").filter({ hasText: name }).waitFor({ timeout: 2000 });
+    const described = await p.locator("[aria-describedby='tip-words']").evaluateAll((all) => all.map((e) => e.getAttribute("aria-label")));
+    assert.deepEqual(described, [name]);
+    await p.close();
   },
   async "one card a file; looked at, it folds, stays so, and its head stays while its lines pass"() {
     const p = await browser.newPage({ viewport: { width: 1280, height: 500 } });
@@ -707,6 +740,24 @@ const rules = {
     await p.getByText("Done: Go").waitFor();
     assert.equal(await p.getByText("You stopped").count(), 0);
   },
+  async "nor does it where Stop comes late: a second click as it appears, long after the first"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("Go");
+    await p.evaluate(() => {
+      // (the page is busy for a while after the press, as on a slow machine: Stop comes long after it)
+      addEventListener("click", (e) => e.isTrusted && setTimeout(() => { const from = performance.now(); while (performance.now() - from < 900); }), { capture: true, once: true });
+      const watch = new MutationObserver(() => {
+        const stop = document.querySelector(".stop");
+        if (!stop) return;
+        watch.disconnect();
+        stop.click();
+      });
+      watch.observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
+    await send(p).click();
+    await p.getByText("Done: Go").waitFor();
+    assert.equal(await p.getByText("You stopped").count(), 0);
+  },
   async "the keyboard goes on in the message box when its button is gone"() {
     const p = await open("/t/window?sample=shop");
     const at = () => p.evaluate(() => document.activeElement.tagName);
@@ -859,6 +910,13 @@ const rules = {
     await box(p).press("Enter");
     await p.getByText(/may or may not have arrived/).waitFor();
   },
+  async "a new thread's models come when the list does, with no reload"() {
+    const p = await open("/new/shop?sample=late");
+    await p.getByLabel("Agent", { exact: true }).selectOption("claude");
+    await p.getByRole("button", { name: /^Model:/ }).click({ timeout: 5000 });
+    await p.getByRole("dialog", { name: "Models" }).getByRole("button", { name: /^opus/i }).waitFor({ timeout: 1000 });
+    await p.close();
+  },
   async "a new thread isn't offered a model that a rule of the person's forbids"() {
     const p = await open("/new/shop?sample=listed");
     await p.getByLabel("Agent", { exact: true }).selectOption("claude");
@@ -959,7 +1017,7 @@ const rules = {
     assert.equal(await ground(), dark, "the computer's own again, so it goes along with it");
   },
   async "where a thread is gone, or this page's key, the words written there come back"() {
-    for (const [kind, title, way] of [["goes", "This thread isn’t there any more", "New thread"], ["ends", "Go on in the new page", "Copy"]]) {
+    for (const [kind, title, way] of [["goes", "This thread can’t be found on this computer any more", "New thread"], ["ends", "Go on in the new page", "Copy"]]) {
       const p = await open(`/t/window?sample=${kind}`);
       await box(p).fill("And put it at the top right.");
       await p.getByRole("heading", { name: title }).waitFor();
@@ -988,7 +1046,7 @@ const rules = {
     await p.waitForTimeout(200);
     assert.equal(await p.getByText(/^Connection lost at/).count(), 0);
     const q = await open("/t/window?sample=goes");
-    await q.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
+    await q.getByRole("heading", { name: "This thread can’t be found on this computer any more" }).waitFor();
     assert.equal(await q.locator(".lost").count(), 0);
   },
   async "every project shows its threads, and the earlier ones come some at a time"() {

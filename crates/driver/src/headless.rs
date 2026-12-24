@@ -23,10 +23,15 @@ pub const FLAGS: [&str; 11] = ["-p", "--input-format", "stream-json", "--output-
 /// folder: in.jsonl followed from its first line, out.jsonl and err.log written.
 pub fn pipe(dir: &Path, run: &str) -> String {
     let q = |f: &str| quote(&dir.join(f).to_string_lossy());
+    format!("{} | {run} > {} 2> {}", follow(dir), q("out.jsonl"), q("err.log"))
+}
+
+/// The shell words that follow in.jsonl from its first line.
+pub(crate) fn follow(dir: &Path) -> String {
     // GNU tail looks once a second where it can't watch a file (a container's overlay, a network home): every
     // line to the agent would wait that long. BSD's watches, and has no -s.
     let often = "$(tail --version 2>/dev/null | grep -q GNU && echo -s.1)";
-    format!("tail {often} -n +1 -f {} | {run} > {} 2> {}", q("in.jsonl"), q("out.jsonl"), q("err.log"))
+    format!("tail {often} -n +1 -f {}", quote(&dir.join("in.jsonl").to_string_lossy()))
 }
 
 /// Starts claude's line (`argv`, as agents::argv made it) headless on a stream folder, in `cwd`, in a
@@ -126,6 +131,8 @@ pub fn asks(p: &Pending) -> Asks {
             options: opts.iter().map(label).collect(),
             notes: opts.iter().map(|o| o["description"].as_str().unwrap_or("").to_string()).collect(),
             ticked: if multi { vec![false; opts.len()] } else { Vec::new() },
+            // a question of its own takes words of your own too (asks::own_key)
+            own: "words".into(),
             numbered: true,
             ..Default::default()
         };
@@ -229,6 +236,7 @@ mod tests {
         std::fs::write(dir.join("out.jsonl"), format!("{req}\n")).unwrap();
         let a = asks(&pending(&dir).unwrap());
         assert_eq!((a.text.as_str(), a.options.len(), a.notes[0].as_str()), ("Drink?", 2, "hot"));
+        assert!(crate::asks::own_key(&a, "claude").is_some());
         assert_eq!(answer(&dir, "r1", &a, "Coffee").unwrap(), "Coffee; it asks one more");
         assert_eq!(asks(&pending(&dir).unwrap()).text, "Later?");
         assert!(answer(&dir, "r1", &a, "Tea").is_err());

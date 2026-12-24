@@ -37,14 +37,33 @@ const drawn = () => {
     if (seen && r > 0 && Math.min(box.width, box.height) > 14 && !c.borderTopLeftRadius.includes("%") && r < Math.min(box.width, box.height) / 2) found.radius[c.borderTopLeftRadius] ??= name(e);
   }
   // one left edge and one right edge: words, cards, the writing line and its foot
-  const edges = ["[data-canvas] .column > .prose", "[data-canvas] .column > .mc-card", "[data-canvas] .dock textarea"]
+  const edges = ["[data-canvas] .column > .prose", "[data-canvas] .column > .mc-card .mc-head", "[data-canvas] .dock textarea"]
     .flatMap((q) => [...document.querySelectorAll(q)].slice(-1)).map((e) => {
       const b = e.getBoundingClientRect(), c = getComputedStyle(e);
       return [b.x + parseFloat(c.paddingLeft), b.right - parseFloat(c.paddingRight)].join(" to ");
     });
+  // Changes: the words stand on two lines down the left, A (the head, a card's reasons, its pictures) and B (paths and
+  // code), and one down the right, each measured at its ink
+  const ink = (e) => {
+    if (e.tagName === "svg") return [...e.querySelectorAll("path, rect, circle, line, polyline")].map((s) => s.getBoundingClientRect())
+      .reduce((a, b) => ({ left: Math.min(a.left, b.left), right: Math.max(a.right, b.right) }), { left: Infinity, right: -Infinity });
+    if (e.matches("canvas, .mc-code")) return e.getBoundingClientRect();
+    const words = document.createRange();
+    words.selectNodeContents(e);
+    return words.getBoundingClientRect();
+  };
+  const lines = {};
+  if (document.querySelector(".ch-wide .ch-card")) {
+    const on = (side, q) => [...document.querySelectorAll(q)].map((e) => [Math.round(ink(e)[side]), e.className.baseVal ?? e.className]);
+    lines.A = on("left", ".ch-bar > span, .ch-card-head [aria-expanded] .icon, .ch-card-why, .ch-card-cut, .ch-pic:first-child figcaption, .ch-pic:first-child canvas");
+    lines.B = on("left", ".ch-card-title, .ch-card .mc-code, .ch-card .mc-skip-text");
+    lines.right = on("right", ".ch-bar .sign:last-child .icon, .ch-look .icon, .ch-pics canvas:only-child, .ch-pic:last-child:not(:only-child) canvas, .wk-close .icon");
+    // (one of a pair, one over the other or side by side, and a picture alone end where they may)
+    lines.right = lines.right.filter(([x, who]) => who !== "" || x === Math.max(...lines.right.map(([x]) => x)));
+  }
   // (what nobody sees is no reason to scroll: by a pixel or two nothing real is ever too tall)
   const tall = [...document.querySelectorAll(".scroll")].map((e) => e.scrollHeight - e.clientHeight).filter((by) => by > 0 && by < 3);
-  return { found, edges: [...new Set(edges)], wide: document.documentElement.scrollWidth - innerWidth, tall };
+  return { found, lines, edges: [...new Set(edges)], wide: document.documentElement.scrollWidth - innerWidth, tall };
 };
 
 const browser = await pw.chromium.launch({ channel: process.env.CHANNEL });
@@ -58,8 +77,12 @@ try {
       await page.locator(".frame, .sheet, main").first().waitFor();
       await page.evaluate(() => document.fonts.ready);
       await page.waitForTimeout(500);
-      const { found, edges, wide, tall } = await page.evaluate(drawn);
+      const { found, lines, edges, wide, tall } = await page.evaluate(drawn);
       for (const [what, values] of Object.entries(found)) for (const [value, who] of Object.entries(values)) all[what][value] ??= `${who}  ${path} at ${width}`;
+      for (const [line, ends] of Object.entries(lines)) {
+        const at = ends.map(([x]) => x);
+        if (Math.max(...at) - Math.min(...at) > 1) wrong.push(`${path} at ${width}: line ${line} is not one: ${[...new Set(ends.map(([x, who]) => `${x} ${who}`))].join(", ")}`);
+      }
       if (edges.length > 1) wrong.push(`${path} at ${width}: edges ${edges.join(", ")}`);
       if (tall.length > 0) wrong.push(`${path} at ${width}: ${tall} px too tall, and so a scrollbar`);
       if (wide > 0) wrong.push(`${path} at ${width}: ${wide} px wider than the window`);

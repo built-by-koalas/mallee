@@ -1,5 +1,5 @@
-/* Before the library is there its tags are unknown ones: they take no room, and the words are not drawn. */
-ui-tooltip, ui-tooltip-trigger { display: contents; }
+/* The button's own holder takes no room, nor does the one tooltip before the library is there. */
+tip-at, ui-tooltip { display: contents; }
 ui-tooltip-content:not(:defined) { display: none; }
 ui-tooltip-content {
   /* (never takes a click) */

@@ -206,7 +206,7 @@ export function Dots({ row, changes }: { row: Row; changes?: Changes | undefined
   const here = useContext(Here);
   if (!here || (itemsOf(row, here.host).length === 0 && !changes)) return null;
   const says = `What to do with “${nameOf(row)}”`;
-  return <button type="button" class="tic day-dots" data-menu={row.thread} aria-label={says} title="More" aria-haspopup="menu" onClick={(e) => here.menu(row, e.currentTarget, changes)}><Icon of="dots" /></button>;
+  return <button type="button" class="tic day-dots" data-menu={row.thread} aria-label={says} title="More" aria-haspopup="menu" onClick={(e) => here.menu(row, e.currentTarget, changes)} />;
 }
 
 /** The field for a new name where this one's is being written, else what stands there always. */

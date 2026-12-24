@@ -5,6 +5,7 @@ mod ask;
 mod asked;
 mod count;
 mod line;
+mod told;
 mod prices;
 mod printed;
 pub use ask::{ASKED, ask_all, ask_all_aside, asking};
@@ -13,6 +14,7 @@ pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, PlanTimes, 
 pub use prices::{Own, OwnPrice};
 pub use printed::{menu_stands, on_screen, printed};
 pub use line::{holds, keep_line};
+pub use told::keep_told;
 
 use crate::{Value, homes, rfc3339, seconds};
 use serde::{Deserialize, Serialize, Serializer};
@@ -184,7 +186,7 @@ fn limits_in(agent: &str, homes: &[(String, PathBuf)], now: i64) -> Vec<Limit> {
     let Some(folder) = folder(agent) else { return vec![] };
     homes.iter().flat_map(|(account, home)| {
         let files = files(&home.join(folder), now);
-        let mut all = if agent == "codex" { codex(&files, now) } else { refusals(agent, &files, now) };
+        let mut all = if agent == "codex" { codex(&files, now, told::windows(home)) } else { refusals(agent, &files, now) };
         all.retain(|l| l.resets_at.is_none_or(|at| now < at + SAME));
         if agent == "claude" { line::beside(&mut all, account, now); }
         for l in &mut all { l.account.clone_from(account); }
@@ -393,7 +395,7 @@ fn fullest(windows: &[(i64, Window)], at: i64) -> Window {
         .map_or(Window { minutes: 0, used: None, resets_at: None }, |w| w.1.clone())
 }
 
-fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
+fn codex(files: &[(PathBuf, i64)], now: i64, told: Vec<(i64, Window)>) -> Vec<Limit> {
     let mut all = Seen::default();
     for (path, written) in files {
         // the limits are the account's: once a file says them, an older one has nothing newer
@@ -403,6 +405,8 @@ fn codex(files: &[(PathBuf, i64)], now: i64) -> Vec<Limit> {
         all.refused.extend(seen.refused.iter().cloned());
         all.replied.extend(seen.replied.iter().cloned());
     }
+    // what its app server said over the protocol, beside what its files say: the newest stands
+    all.windows.extend(told);
     let replied = all.replied.iter().map(|r| r.1).max().unwrap_or(0);
     let refused = all.refused.into_iter().max_by_key(|r| r.at).map(|mut r| {
         // by what every thread was told: a new one is refused before it is told of any window, one left alone for a day
@@ -570,7 +574,7 @@ mod tests {
             (path, lines.iter().filter_map(|l| seconds(l["timestamp"].as_str()?)).max().unwrap())
         }).collect();
         paths.sort_by_key(|f| std::cmp::Reverse(f.1));
-        let mut l = if agent == "codex" { codex(&paths, now) } else { refusals(agent, &paths, now) };
+        let mut l = if agent == "codex" { codex(&paths, now, vec![]) } else { refusals(agent, &paths, now) };
         l.retain(|l| l.resets_at.is_none_or(|at| now < at));
         std::fs::remove_dir_all(dir).unwrap();
         l

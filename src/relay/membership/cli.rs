@@ -353,7 +353,7 @@ impl Session {
                 verify_my_envelope(&entry, &me, wrap)?;
                 if !matches!(
                     ask(Command::Commit { org: org.into(), thread: thread.into(), entry }, input, out)?,
-                    Reply::Changed
+                    Reply::Changed { .. }
                 ) {
                     return Err(DENIED.into());
                 }
@@ -458,7 +458,7 @@ impl Session {
                         input,
                         out,
                     )?,
-                    Reply::Changed
+                    Reply::Changed { .. }
                 ) {
                     return Err(DENIED.into());
                 }
@@ -504,7 +504,7 @@ impl Session {
                         input,
                         out,
                     )?,
-                    Reply::Changed
+                    Reply::Changed { .. }
                 ) {
                     return Err(DENIED.into());
                 }
@@ -593,7 +593,7 @@ impl Session {
                 verify_my_envelope(&entry, &me, wrap)?;
                 if !matches!(
                     ask(Command::Commit { org: org.into(), thread: thread.into(), entry }, input, out)?,
-                    Reply::Changed
+                    Reply::Changed { .. }
                 ) {
                     return Err(DENIED.into());
                 }

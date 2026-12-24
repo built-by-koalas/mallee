@@ -32,7 +32,13 @@ impl Stage {
         let dir = self.root.join(format!("stream{}", self.n.get()));
         let path = format!("{}:{}", self.root.display(), std::env::var("PATH").unwrap());
         let home = self.root.join("home").to_string_lossy().into_owned();
-        let env = [("PATH", path), ("ACP_STAND_FAULT", fault.into()), ("ACP_STAND_HOME", home), ("MALLEE_ACP_TRY", "grok".into())];
+        let env = [
+            ("PATH", path),
+            ("ACP_STAND_FAULT", fault.into()),
+            ("ACP_STAND_HOME", home),
+            ("OPENCODE_CONFIG_CONTENT", String::new()),
+            ("MALLEE_ACP_TRY", "grok".into()),
+        ];
         let mut s = Start { dir: dir.clone(), cwd: self.root.clone(), agent: play.into(), env: env.map(|(k, v)| (k.to_string(), v)).into(), ..Default::default() };
         more(&mut s);
         let w = wire::of(play).unwrap();
@@ -120,11 +126,16 @@ fn a_permission_is_answered_once_and_a_stopped_turn_cancels_it() {
     for play in PLAYS {
         let (dir, w) = stage.told(play, "stand:ask");
         let r = until("the question", || w.pending(&dir));
-        assert_eq!(r.asks.text, "Allow it? Ran echo stand-1");
+        assert!(r.asks.text.starts_with("Allow it? Ran echo stand-1"), "{play}: {}", r.asks.text);
         // never for good where it can be refused once
-        assert_eq!(r.asks.options, ["Allow once", "Allow always", "Reject once"]);
+        let (expected, reject): (&[&str], &str) = if play == "opencode" {
+            (&["Allow once", "Always allow", "Reject"], "Reject")
+        } else {
+            (&["Allow once", "Allow always", "Reject once"], "Reject once")
+        };
+        assert_eq!(r.asks.options, expected, "{play}");
         assert_eq!(w.state(&dir), Some(State::Waiting));
-        w.answer(&dir, &r.id, &r.asks, "Reject once").unwrap();
+        w.answer(&dir, &r.id, &r.asks, reject).unwrap();
         assert!(w.answer(&dir, &r.id, &r.asks, "Allow once").is_err());
         rests(w, &dir);
         assert_eq!(answers(&dir).len(), 1);
@@ -146,9 +157,10 @@ fn two_permissions_and_one_sent_twice() {
         let first = until("the first", || w.pending(&dir));
         w.answer(&dir, &first.id, &first.asks, "Allow once").unwrap();
         let second = until("the second", || w.pending(&dir).filter(|p| p.id != first.id));
-        assert!(second.asks.text.ends_with("echo stand-2"));
+        assert!(second.asks.text.contains("echo stand-2"), "{play}: {}", second.asks.text);
         assert!(w.answer(&dir, &first.id, &first.asks, "Allow once").is_err());
-        w.answer(&dir, &second.id, &second.asks, "Reject once").unwrap();
+        let reject = if play == "opencode" { "Reject" } else { "Reject once" };
+        w.answer(&dir, &second.id, &second.asks, reject).unwrap();
         rests(w, &dir);
         let (dir, w) = stage.told(play, "stand:same-id-twice");
         let r = until("the question", || w.pending(&dir));

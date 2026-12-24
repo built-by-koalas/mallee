@@ -2,6 +2,7 @@
 import type { Beside, Memory } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { lastNameOf } from "./start/logic.ts";
+import { splitOf, whyNot } from "./switch/logic.ts";
 import type { Agent, Calls, Method, Places, Row, Told } from "./wire.ts";
 
 /** In place of a project: none, so a koala starts. No folder's id has a colon at its end. */
@@ -82,11 +83,19 @@ export function bothIn(beside: Beside | undefined, { project, where }: Pick<Chos
   return `${row.agent} isn’t done in ${where || project?.name} yet. Both would change the same files.`;
 }
 
+/** A model with what only the live list says of it. */
+type Named = Agent["models"][number] & { efforts?: string[]; effort?: string };
+
 /** `shown`: what stood there last. It holds in that project, whatever other threads do meanwhile. */
-export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>, shown?: { project: string | undefined; agent: string }): Chosen {
+export function places(told: Places, host: string | undefined, name: string | undefined, rows: readonly Row[], picked: Partial<Where>, shown?: { project: string | undefined; agent: string }, now?: readonly Agent[]): Chosen {
   const here = hereOf(told, host);
   const projects = here?.projects ?? [];
-  const agents = (here?.agents ?? []).filter((a) => a.installed);
+  // (`places` is asked once; `now` is the list the panel has, which comes late and changes: where there is one, it alone says the models)
+  const agents = (here?.agents ?? []).filter((a) => a.installed).map((a): Agent => {
+    if (!now) return a;
+    const its = now.find((n) => n.name === a.name);
+    return { ...a, model: its?.model ?? "", models: its?.models ?? [], efforts: its?.efforts ?? [] };
+  });
   // (where it isn't known whether somebody is signed in, it can be tried: after one that surely is, before one that surely isn't)
   const usable = agents.filter((a) => a.signed_in !== false);
   const project = picked.project === KOALA ? undefined : projects.find((p) => p.id === picked.project) ?? called(projects, name) ?? (name === undefined ? projects[0] : undefined);
@@ -94,12 +103,31 @@ export function places(told: Places, host: string | undefined, name: string | un
   // The agent that was started last in this project, by the person: a helper's was somebody else's choice.
   const last = rows.filter((r) => r.project === project?.name && r.parent === undefined && !r.koala).toSorted((a, b) => b.active - a.active)[0];
   const wanted = picked.agent ?? (shown && shown.project === project?.id ? shown.agent : undefined);
-  const agent = wanted ? agents.find((a) => a.name === wanted) : usable.find((a) => a.name === last?.agent) ?? usable.find((a) => a.signed_in) ?? usable[0] ?? agents[0];
+  const found = wanted ? agents.find((a) => a.name === wanted) : usable.find((a) => a.name === last?.agent) ?? usable.find((a) => a.signed_in) ?? usable[0] ?? agents[0];
+  // (the live list names an agy model once, with its efforts: a full id from a thread or from before is split)
+  const models = (found?.models ?? []) as readonly Named[];
+  const named = models.find((m) => m.id === picked.model);
+  const split = named ? undefined : splitOf(found?.name, models, picked.model ?? "");
+  // (an effort it doesn't have is not the model it was)
+  const its = named ?? (split?.model.efforts?.includes(split.effort) ? split.model : undefined);
+  const model = its && whyNot({ usable: true, ...its }, new Date()) === undefined ? its.id : "";
+  const agent = found && { ...found, efforts: (model !== "" && its?.efforts) || found.efforts };
+  const asked = picked.effort || (model !== "" ? split?.effort : "") || "";
+  // (agy wants one named with a model, else the start is refused: the thread's own, else the model's usual)
+  const usual = agent?.name === "agy" && model !== "" ? (its?.effort ?? agent.efforts[0] ?? "") : "";
+  const effort = agent?.efforts.includes(asked) ? asked : usual;
   return {
     machine: here?.name ?? "", projects, agents, missing: (here?.agents ?? []).filter((a) => !a.installed).map((a) => a.name),
     ...(project && { project }), ...(agent && { agent }), ...(wanted && !agent && { gone: wanted }),
-    model: agent?.models.some((m) => m.id === picked.model) ? (picked.model ?? "") : "",
-    effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
+    model, effort,
     ...(picked.worktree && project?.worktrees.some((w) => w.name === picked.worktree) ? { where: picked.worktree } : picked.own === false && { where: "" }),
   };
+}
+
+/** What is said of a picked model that was let go. */
+export function lost(picked: string | undefined, { agent, model }: Chosen, now: Date): string | undefined {
+  if (!picked || !agent || model === picked) return undefined;
+  const its = agent.models.find((m) => m.id === picked);
+  const why = (its && whyNot({ usable: true, ...its }, now)) ?? "it isn’t offered any more";
+  return `${its?.label || picked} can’t be chosen now: ${why}. It starts with ${agent.name}’s own model.`;
 }

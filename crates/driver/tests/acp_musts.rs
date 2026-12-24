@@ -18,7 +18,7 @@ prompt = None
 for line in sys.stdin:
     m = json.loads(line)
     k = m.get("method")
-    if k == "initialize": out(dict(id=m["id"], result=dict(protocolVersion=1, agentCapabilities=dict(promptCapabilities=dict(image=True)))))
+    if k == "initialize": out(dict(id=m["id"], result=dict(protocolVersion=1, agentInfo=dict(name="OpenCode", version="2.5.1"), agentCapabilities=dict(promptCapabilities=dict(image=True)))))
     elif k == "session/new": out(dict(id=m["id"], result=dict(sessionId="s1", modes=dict(currentModeId="build", availableModes=[dict(id="build", name="Build"), dict(id="plan", name="Plan")]),
         configOptions=[dict(id="model", category="model", name="Model", currentValue="a", options=[dict(value="a", name="A"), dict(value="b", name="B")])])))
     elif k == "session/set_mode": out(dict(id=m["id"], result={}))
@@ -226,10 +226,20 @@ fn after_a_change_of_mode_its_terminal_has_the_new_one_or_is_refused() {
     };
     let (dir, _) = st.told("hold");
     assert_eq!(plan(&dir), Ok(false));
-    set(&dir, "plan");
-    assert_eq!(plan(&dir), Ok(true));
-    set(&dir, "build");
-    assert_eq!(plan(&dir), Ok(false));
+    // started without asking policies: switching to plan mid-session is refused
+    let mode_setting = wire::of("opencode").unwrap().settings(&dir).into_iter().find(|s| s.kind == wire::Kind::Mode).unwrap();
+    assert!(wire::of("opencode").unwrap().set(&dir, &mode_setting.id, "plan").is_err());
+    // started in ask (with asking policies): switching to plan and back works and keeps asking in terminal()
+    let mut s_ask = st.spec("opencode", "hold");
+    s_ask.dir = st.0.join("s-ask-switch");
+    s_ask.mode = "ask".into();
+    wire::of("opencode").unwrap().start(&s_ask).unwrap();
+    assert_eq!(plan(&s_ask.dir), Ok(false));
+    set(&s_ask.dir, "plan");
+    assert_eq!(plan(&s_ask.dir), Ok(true));
+    assert!(wire::of("opencode").unwrap().terminal(&s_ask.dir, "opencode", "x").unwrap().join(" ").contains("\"resource\":\"shell:*\""));
+    set(&s_ask.dir, "build");
+    assert_eq!(plan(&s_ask.dir), Ok(false));
     // started in plan, taken out of it: "build" is no mode of mallee's to open it in
     let mut s = st.spec("opencode", "ask");
     s.mode = "plan".into();
@@ -243,6 +253,8 @@ fn the_last_mode_set_wins_before_any_turn_and_no_turn_sends_an_old_one() {
     let st = Stage::new("lastmode");
     let mut s = st.spec("opencode", "ask");
     s.task = String::new();
+    // started held: one started without its asking rules is not switched into ask or plan
+    s.mode = "ask".into();
     let w = wire::of("opencode").unwrap();
     w.start(&s).unwrap();
     let mode = w.settings(&s.dir).into_iter().find(|x| x.kind == wire::Kind::Mode).unwrap();
@@ -273,4 +285,56 @@ fn one_whose_holder_was_killed_is_lost_whatever_has_its_id_now() {
     std::fs::write(dir.join("pid"), String::from_utf8_lossy(&group.stdout).trim()).unwrap();
     assert!(!wire::alive(&dir));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Run in a process of its own by the test below: it holds a `cat` and is gone.
+#[test]
+fn holds_and_leaves() {
+    let Ok(dir) = std::env::var("MALLEE_TEST_HOLD") else { return };
+    wire::hold(Path::new(&dir), &["cat".into()], Path::new("/"), &[]).unwrap();
+}
+
+#[test]
+fn two_processes_beside_the_agent_and_it_stays_when_mallee_is_gone() {
+    let dir = std::env::temp_dir().join(format!("mallee-musts-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let left = std::process::Command::new(std::env::current_exe().unwrap()).args(["holds_and_leaves", "--exact"])
+        .env("MALLEE_TEST_HOLD", &dir).output().unwrap();
+    assert!(left.status.success(), "{left:?}");
+    let group = std::fs::read_to_string(dir.join("pid")).unwrap();
+    assert!(wire::alive(&dir));
+    wire::write(&mut wire::lock(&dir).unwrap(), &serde_json::json!({"said": "after it left"})).unwrap();
+    let heard = || std::fs::read_to_string(dir.join("out.jsonl")).unwrap_or_default().contains("after it left");
+    for _ in 0..300 {
+        if heard() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(heard());
+    let ps = std::process::Command::new("ps").args(["-axo", "pgid=,command="]).output().unwrap();
+    let ours: Vec<String> = String::from_utf8_lossy(&ps.stdout).lines().filter(|l| l.split_whitespace().next() == Some(group.trim())).map(String::from).collect();
+    assert_eq!(ours.len(), 3, "{ours:#?}");
+    std::process::Command::new("kill").args(["--", &format!("-{}", group.trim())]).status().unwrap();
+    for _ in 0..300 {
+        if !wire::alive(&dir) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!wire::alive(&dir));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_command_is_carried_beside_the_words_whole_and_only_a_command() {
+    let st = Stage::new("command");
+    let asked = |task: &str| {
+        let (dir, w) = st.told(task);
+        until("the question", || w.pending(&dir))
+    };
+    let r = asked("ask");
+    assert_eq!(r.command.as_deref(), Some("ls"));
+    assert!(r.asks.text.contains("ls"));
+    // too long to be said whole in the question, and still carried whole
+    assert!(asked("long").command.is_some_and(|c| c.ends_with("; rm -rf ~")));
+    // no command: a title says what it does and is no command
+    assert_eq!(asked("nameless").command, None);
+    assert_eq!(asked("edit").command, None);
 }

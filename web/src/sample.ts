@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "changesPictures", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked", "talk"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "late", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "changesPictures", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked", "talk"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -417,11 +417,14 @@ class Host {
     this.after(this.kind === "slow" ? 2500 : 30, () => this.connected());
     if (this.kind === "ends") this.after(2500, () => this.hears.status({ at: "key", why: "Mallee in the browser was stopped. Your agents go on." }));
     if (this.kind === "asksLate") {
-      this.after(5000, () => {
+      const ask = (): void => {
         this.rows = this.rows.map((r) => (r.thread === "till" ? { ...r, state: "asks", asks: "Which bed comes first?" } : r));
         this.home();
         this.state();
-      });
+      };
+      // (a test that has something to do first says when: a slow computer is past 5 s before it has done it)
+      if (Reflect.get(globalThis, "asksWhenSaid") === true) addEventListener("asks", ask, { once: true });
+      else this.after(5000, ask);
     }
     // A linked machine answers later still.
     if (this.kind === "folders") {
@@ -485,6 +488,7 @@ class Host {
     this.hears.status({ at: "up" });
     // `listed`: the agents as models-list tells them, so the panel is there, over what this mallee does
     if (this.kind === "listed") this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [], ...(a.name === "claude" && { adds: true as const }) })) });
+    if (this.kind === "late") this.after(1000, () => this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [] })) }));
     this.home();
     if (this.kind !== "quiet" && this.rows.length > 0) this.tick(1);
   }
@@ -695,7 +699,8 @@ class Host {
       case "commands":
         return { agent: "claude", commands: [{ name: "/compact", about: "Make the thread shorter", kind: "own", text: "/compact " }, { name: "/review", about: "Read the changes", kind: "skill", text: "/review " }, { name: "/config", about: "Settings", kind: "own" }] };
       case "places":
-        return PLACES;
+        // `late`: asked before any agent has told its models; the list brings them a second later
+        return this.kind !== "late" ? PLACES : { machines: PLACES.machines.map((m) => ({ ...m, agents: m.agents.map((a) => ({ ...a, models: [], model: "", efforts: [] })) })) };
       case "folders":
         return { path: "/home/jo/src", folders: ["shop", "garden", "bakery"].map((name) => ({ id: name, name, git: name !== "bakery", project: name !== "bakery" })) };
       case "add":

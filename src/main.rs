@@ -54,11 +54,11 @@ use types::{ConversationHead, Turn};
 use readers::Conversation;
 use slash::Item;
 
-const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's conversations) · tab: the agents and their models\n\
-⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, conversations and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
+const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's threads) · tab: the agents and their models\n\
+⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, threads and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
 enter sends, and steers it while it works · alt enter waits for its turn to end · alt ↑ takes the queue back · ⇧↩ or ⌃J a new line\n\
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
-⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
+⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L threads · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
 esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
 ⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P agent and model · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
@@ -273,6 +273,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Recover private draft", "ctrl-z d"),
     ("Inbox · agents needing attention", "ctrl-l"),
     ("Usage", "ctrl-z %"),
+    ("Team threads · experimental", ""),
     ("Links and bookmarked files", "/links"),
     ("Terminal", "/terminal"),
     ("Split right: a pane beside", "/split"),
@@ -642,7 +643,13 @@ fn found_models(q: &str, agents: &[(String, Vec<String>)], recent: &[(String, St
             }
         }
     }
-    found.sort_by_key(|f| f.0);
+    // (the name typed whole, then one that begins so, then one that has every word as typed, then scattered letters)
+    let typed = q.trim().to_lowercase();
+    found.sort_by_cached_key(|(score, a, m)| {
+        let (name, text) = (m.to_lowercase(), format!("{} {m}", agents[*a].0).to_lowercase());
+        let rank = if name == typed { 0 } else if name.starts_with(&typed) { 1 } else if typed.split_whitespace().all(|w| text.contains(w)) { 2 } else { 3 };
+        (rank, *score)
+    });
     found.into_iter().map(|(_, a, m)| (a, m)).collect()
 }
 
@@ -6549,6 +6556,7 @@ impl App {
                 "Notes" => self.left_do(sidebar::Row::new(sidebar::Item::Notes, name)),
                 "Designs" => self.left_do(sidebar::Row::new(sidebar::Item::Designs, name)),
                 "Machines" => self.left_do(sidebar::Row::new(sidebar::Item::Machines, name)),
+                "Team threads · experimental" => { self.open_page(&pages::Kind::Team); }
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
@@ -8137,11 +8145,11 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
-                     the agent here the main one; ⌃L goes between it and the conversation.\n\n\
+                     the agent here the main one; ⌃L goes between it and the thread.\n\n\
                      Mallee opens on the agent that runs the others, with this repository's work under it;\n\
                      --here, an agent's name, --thread or --new open on this folder instead: mallee joins the agent\n\
                      left running in this worktree, else opens on its home:\n\
-                     say something to start the agent, ↑ for the repository's conversations, tab\n\
+                     say something to start the agent, ↑ for the repository's threads, tab\n\
                      for another agent. `mallee <agent>` joins that agent's window when there is one.\n\n\
                      mallee sub: an agent's subagents, of any harness (mallee sub for its commands).\n\
                      mallee go: this terminal on a worktree's session on another machine.\n\
@@ -8211,7 +8219,19 @@ fn main() {
     // codex's app server, its socket turned into the lines a stream folder holds (mallee_driver::wire::codex)
     if let [_, cmd, run] = &std::env::args().collect::<Vec<_>>()[..] && cmd == "wire-codex" {
         let stdin = std::io::BufReader::new(std::io::stdin());
-        if let Err(e) = mallee_driver::wire::codex::bridge(Path::new(run), stdin, std::io::stdout()) { eprintln!("{e}"); std::process::exit(1) }
+        // the plan's limits it says on the way are kept for `mallee usage`
+        struct Limits(std::io::Stdout, PathBuf);
+        impl std::io::Write for Limits {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.write(buf) }
+            fn flush(&mut self) -> std::io::Result<()> { self.0.flush() }
+            // (the bridge writes one message whole)
+            fn write_all(&mut self, line: &[u8]) -> std::io::Result<()> {
+                if line.windows(10).any(|w| w == b"rateLimits") { let _ = mallee_threads::usage::keep_told(&self.1, line); }
+                self.0.write_all(line)
+            }
+        }
+        let home = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex"));
+        if let Err(e) = mallee_driver::wire::codex::bridge(Path::new(run), stdin, Limits(std::io::stdout(), home)) { eprintln!("{e}"); std::process::exit(1) }
         return;
     }
     if let Ok(mallee) = std::env::current_exe() { mallee_driver::wire::codex::bridge_with(mallee) }
@@ -9875,6 +9895,12 @@ mod tests {
         let recent = [("agy".to_string(), "gemini-4-neon-xhigh".to_string())];
         assert_eq!(names(super::found_models("neon", &agents, &recent))[0], "agy gemini-4-neon-xhigh");
         assert!(super::found_models("zzz", &agents, &[]).is_empty());
+        let claude = [("claude".to_string(), vec!["opus[1m]".to_string(), "opus".to_string()])];
+        let used = [("claude".to_string(), "opus[1m]".to_string())];
+        assert_eq!(super::found_models("opus", &claude, &used)[0].1, "opus");
+        let many = [("claude".to_string(), ["my-opus", "opus-mini", "opus"].map(String::from).to_vec())];
+        let order: Vec<_> = super::found_models("opus", &many, &[("claude".into(), "my-opus".into())]).into_iter().map(|f| f.1).collect();
+        assert_eq!(order, ["opus", "opus-mini", "my-opus"]);
         let far = vec![("opencode".to_string(), vec!["opencode/nemotron-3.5-lightning-free".to_string()])];
         assert!(super::found_models("neon", &far, &[]).is_empty());
     }

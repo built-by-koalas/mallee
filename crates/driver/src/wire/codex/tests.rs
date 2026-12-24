@@ -193,3 +193,224 @@ fn a_request_does_not_outlive_its_turn_or_its_agent() {
     assert!(Codex.pending(&s.dir).is_none());
     assert_eq!(Codex.answer(&s.dir, "13", &Asks::default(), "Yes").unwrap_err(), crate::wire::Unanswered::Gone);
 }
+
+#[test]
+fn two_open_at_once_are_answered_one_after_the_other() {
+    let (_run, s) = run("two", "two", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    assert!(first.asks.text.contains("first"));
+    Codex.answer(&s.dir, &first.id, &first.asks, "No").unwrap();
+    // the stand-in ends the turn at an answer, so the second is closed with it
+    rests(&s.dir);
+    assert_eq!(Codex.answer(&s.dir, "2", &first.asks, "Yes").unwrap_err(), super::super::Unanswered::Gone);
+}
+
+#[test]
+fn a_permission_cancelled_while_the_person_presses_takes_no_answer() {
+    let (_run, s) = run("withdrawn", "run", &[]);
+    Codex.start(&s).unwrap();
+    let r = asked(&s.dir);
+    Codex.stop_turn(&s.dir).unwrap();
+    assert_eq!(Codex.answer(&s.dir, &r.id, &r.asks, "Yes").unwrap_err(), super::super::Unanswered::Gone);
+    assert!(std::fs::read_to_string(s.dir.join("in.jsonl")).unwrap().contains(r#""decision":"cancel""#));
+}
+
+#[test]
+fn a_turn_stopped_as_it_starts_has_stopped_when_it_says_so() {
+    let (_run, s) = run("early", "late", &[]);
+    Codex.start(&s).unwrap();
+    Codex.stop_turn(&s.dir).unwrap();
+    assert_eq!(Codex.state(&s.dir), Some(State::Resting));
+    assert!(read(&s.dir.join("out.jsonl"), 0).0.iter().any(|l| l["params"]["turn"]["status"] == "interrupted"));
+}
+
+#[test]
+fn an_unknown_request_is_answered_with_an_error_and_shown() {
+    let (_run, s) = run("unknown", "odd", &[]);
+    Codex.start(&s).unwrap();
+    // nobody asks `pending`: looking at it or at what it says is enough
+    let told = "codex asked for something mallee does not do, and was refused: item/tool/call";
+    until(|| Codex.events(&s.dir, 0).0.contains(&Event::Notice(told.into())).then_some(()));
+    rests(&s.dir);
+    assert!(Codex.last_said(&s.dir).contains("-32601"));
+}
+
+#[test]
+fn a_socket_is_used_only_in_a_folder_nobody_else_can_enter() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_run, s) = run("socket", "", &[]);
+    Codex.start(&s).unwrap();
+    let there = s.cwd.join("cx");
+    std::fs::create_dir(&there).unwrap();
+    std::fs::write(there.join("s"), "").unwrap();
+    std::fs::write(s.dir.join("sock"), there.to_str().unwrap()).unwrap();
+    let mode = |m| std::fs::set_permissions(&there, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o700);
+    assert!(Codex.can(&s.dir).both);
+    mode(0o750);
+    assert!(!Codex.can(&s.dir).both);
+    assert_eq!(Codex.terminal(&s.dir, "codex", "th-1").unwrap(), ["codex", "resume", "th-1"]);
+}
+
+#[test]
+fn bad_endless_and_halved_lines_are_passed_over_and_control_characters_shown() {
+    let (_run, s) = run("garbage", "garbage", &[]);
+    Codex.start(&s).unwrap();
+    rests(&s.dir);
+    assert_eq!(Codex.last_said(&s.dir), "after");
+    assert!(Codex.events(&s.dir, 0).0.contains(&Event::Words("a\\u{1b}[2J\\u{202e}b".into())));
+}
+
+#[test]
+fn killed_in_a_turn_and_in_an_answer_and_taken_up_again() {
+    let (_a, s) = run("killed", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let r = asked(&s.dir);
+    Codex.answer(&s.dir, &r.id, &r.asks, "Apple").unwrap();
+    let next = asked(&s.dir);
+    headless::stop(&s.dir).unwrap();
+    assert!(Codex.pending(&s.dir).is_none() && matches!(Codex.state(&s.dir), Some(State::Failed(_))));
+    assert_eq!(Codex.answer(&s.dir, &next.id, &next.asks, "x").unwrap_err(), super::super::Unanswered::Gone);
+    assert!(!Codex.can(&s.dir).both);
+    // (what a restart of the computer leaves: the folder, no process)
+    let id = Codex.session(&s.dir).unwrap();
+    let (_b, mut again) = run("again", "", &[]);
+    again.resume = Some(id);
+    Codex.start(&again).unwrap();
+    assert_eq!(Codex.session(&again.dir).as_deref(), Some("th-1"));
+    assert!(std::fs::read_to_string(again.dir.join("in.jsonl")).unwrap().contains(r#""method":"thread/resume""#));
+}
+
+#[test]
+fn dying_at_its_start_a_model_gone_and_no_eyes_for_pictures_are_said() {
+    let (_a, s) = run("dies", "", &[("STAND_IN", "dies")]);
+    assert_eq!(Codex.start(&s).unwrap_err(), "codex ended as it started: stand-in: no such command: app-server");
+    let (_b, mut s) = run("gone", "", &[]);
+    s.model = "gone".into();
+    assert_eq!(Codex.start(&s).unwrap_err(), "codex: model not found: gone");
+    let (_c, mut s) = run("blind", "look", &[("STAND_IN", "blind")]);
+    s.images = vec![Image { mime: "image/png".into(), data: "AA==".into() }];
+    assert_eq!(Codex.start(&s).unwrap_err(), "this codex model takes no pictures");
+}
+
+#[test]
+fn the_mode_now_is_what_its_own_terminal_made_it_or_nothing() {
+    let (_run, mut s) = run("moved", "", &[]);
+    s.mode = "ask".into();
+    Codex.start(&s).unwrap();
+    assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("ask"));
+    Codex.tell(&s.dir, "tui-auto", &[]).unwrap();
+    until(|| (Codex.mode(&s.dir).as_deref() == Ok("auto")).then_some(()));
+    // set here since: that stands, also before a turn has told codex
+    Codex.set(&s.dir, "mode", "ask").unwrap();
+    assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("ask"));
+    assert!(!Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
+    // the next turn goes in the last mode set, wherever it was set
+    let sent = || read(&s.dir.join("in.jsonl"), 0).0.into_iter().rev().find(|l| l["method"] == "turn/start").unwrap();
+    // and moved there again after that, it is its terminal's again
+    Codex.tell(&s.dir, "tui-auto", &[]).unwrap();
+    until(|| (Codex.mode(&s.dir).as_deref() == Ok("auto")).then_some(()));
+    assert!(Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
+    assert_eq!(Codex.settings(&s.dir)[2].current, "auto");
+    rests(&s.dir);
+    Codex.tell(&s.dir, "hello", &[]).unwrap();
+    assert_eq!(sent()["params"]["approvalsReviewer"], "auto_review");
+    rests(&s.dir);
+    Codex.tell(&s.dir, "tui-open", &[]).unwrap();
+    until(|| Codex.mode(&s.dir).is_err().then_some(()));
+    assert!(Codex.terminal(&s.dir, "codex", "th-1").is_err());
+    // one mallee has no word for is left as the person set it, not overridden
+    rests(&s.dir);
+    Codex.tell(&s.dir, "hello", &[]).unwrap();
+    assert!(sent()["params"].get("approvalPolicy").is_none());
+}
+
+#[test]
+fn a_long_stream_is_read_once() {
+    let (_run, s) = run("long", "", &[]);
+    Codex.start(&s).unwrap();
+    // everything it was asked at its start is answered: nothing more is written while this appends
+    until(|| (Codex.settings(&s.dir).len() == 3 && Codex.events(&s.dir, 0).0.iter().any(|e| matches!(e, Event::Limit { .. }))).then_some(()));
+    let delta = json!({"method": "item/agentMessage/delta", "params": {"threadId": "th-1", "delta": "x".repeat(400)}});
+    let mut out = std::fs::OpenOptions::new().append(true).open(s.dir.join("out.jsonl")).unwrap();
+    use std::io::Write;
+    out.write_all(format!("{delta}\n").repeat(20_000).as_bytes()).unwrap();
+    Codex.state(&s.dir);
+    let began = Instant::now();
+    for _ in 0..20 {
+        assert_eq!(Codex.state(&s.dir), Some(State::Resting));
+        assert_eq!(Codex.settings(&s.dir).len(), 3);
+    }
+    // 9 MB read anew each of these 40 times takes seconds
+    assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
+}
+
+#[test]
+fn an_id_used_again_after_its_answer_is_a_new_request_also_to_a_mallee_started_since() {
+    let (_run, s) = run("reused", "run", &[]);
+    Codex.start(&s).unwrap();
+    let r = asked(&s.dir);
+    Codex.answer(&s.dir, &r.id, &r.asks, "No").unwrap();
+    rests(&s.dir);
+    Codex.tell(&s.dir, "run", &[]).unwrap();
+    until(|| Codex.pending(&s.dir));
+    // as a mallee that has read nothing yet sees it
+    SEEN.lock().unwrap().remove(&s.dir);
+    let again = Codex.pending(&s.dir).expect("the new one is open");
+    assert_ne!(again.id, r.id);
+    Codex.answer(&s.dir, &again.id, &again.asks, "No").unwrap();
+    SEEN.lock().unwrap().remove(&s.dir);
+    assert!(Codex.pending(&s.dir).is_none());
+}
+
+#[test]
+fn a_question_that_takes_your_own_words_says_so_to_every_screen() {
+    let (_run, s) = run("own", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    assert!(crate::asks::own_key(&first.asks, "codex").is_none(), "only its options");
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    // no options at all: a row to write in, or the browser shows no question
+    let next = asked(&s.dir);
+    assert_eq!((next.asks.options.len(), crate::asks::own_key(&next.asks, "codex").as_deref()), (1, Some("1")));
+    assert!(Codex.answer(&s.dir, &next.id, &next.asks, &next.asks.options[0]).is_err());
+    Codex.answer(&s.dir, &next.id, &next.asks, "no pears").unwrap();
+    rests(&s.dir);
+    let (_b, s) = run("other", "other", &[]);
+    Codex.start(&s).unwrap();
+    let q = asked(&s.dir);
+    assert!(q.custom && q.asks.options == ["Apple"] && crate::asks::own_key(&q.asks, "codex").is_some());
+}
+
+#[test]
+fn a_half_answered_set_stays_with_its_own_request_when_codex_uses_the_id_again() {
+    let (_run, s) = run("half", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    let halves = || std::fs::read_dir(&s.dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("answers-")).count();
+    assert_eq!(halves(), 1);
+    Codex.stop_turn(&s.dir).unwrap();
+    rests(&s.dir);
+    assert_eq!(halves(), 0, "thrown away with the turn");
+    Codex.tell(&s.dir, "ask", &[]).unwrap();
+    let again = asked(&s.dir);
+    assert_eq!(again.asks.text, "Which fruit?", "from its first question, with no answer of the old one");
+    Codex.answer(&s.dir, &again.id, &again.asks, "Apple").unwrap();
+    let next = asked(&s.dir);
+    Codex.answer(&s.dir, &next.id, &next.asks, "no figs").unwrap();
+    rests(&s.dir);
+}
+
+#[test]
+fn half_answers_go_also_when_the_request_is_seen_closed_before_its_turn_ends() {
+    let (_run, s) = run("closed", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    // what `stop_turn` records for it, read before codex has said the turn ended
+    std::fs::write(s.dir.join("answered.jsonl"), format!("{}\n", first.id)).unwrap();
+    assert!(Codex.pending(&s.dir).is_none() && Codex.state(&s.dir) == Some(State::Working));
+    assert!(!s.dir.join(format!("answers-{}.json", first.id)).exists());
+}

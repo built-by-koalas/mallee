@@ -84,3 +84,207 @@ fn a_turn_asked_answered_once_cancelled_and_the_agent_dying() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn opencode_modes_against_acp_stand() {
+    use std::os::unix::fs::PermissionsExt;
+    let stand = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/acp_stand.py");
+    assert!(stand.is_file(), "missing {}", stand.display());
+    let root = std::env::temp_dir().join(format!("mallee-driver-oc-acp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let shim = root.join("opencode");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\n[ -n \"$OC_CFG_LOG\" ] && printf '%s' \"${{OPENCODE_CONFIG_CONTENT-}}\" > \"$OC_CFG_LOG\"\nexec python3 '{}' --play opencode \"$@\"\n",
+            stand.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", root.display(), std::env::var("PATH").unwrap());
+    let base_env = vec![("PATH".into(), path.clone()), ("MALLEE_ACP_TRY".into(), "1".into())];
+    let w = wire::of("opencode").unwrap();
+
+    // 1. ask mode: injects OPENCODE_CONFIG_CONTENT with experimental.tool.auto denies, asks and rejects cleanly
+    let ask_dir = root.join("ask");
+    let ask_cfg = root.join("ask.cfg");
+    let mut env = base_env.clone();
+    env.push(("OC_CFG_LOG".into(), ask_cfg.to_string_lossy().into()));
+    w.start(&Start {
+        dir: ask_dir.clone(),
+        cwd: root.clone(),
+        agent: "opencode".into(),
+        mode: "ask".into(),
+        task: "stand:ask".into(),
+        env,
+        ..Default::default()
+    })
+    .unwrap();
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&ask_cfg).unwrap()).unwrap();
+    let policies = cfg["policies"].as_array().unwrap();
+    assert!(policies.contains(&json!({"action": "experimental.tool.auto", "resource": "shell:*", "effect": "deny"})));
+    assert!(policies.contains(&json!({"action": "experimental.tool.auto", "resource": "edit:*", "effect": "deny"})));
+    until(|| w.pending(&ask_dir).is_some());
+    let r = w.pending(&ask_dir).unwrap();
+    assert!(r.asks.text.starts_with("Allow it? Ran echo stand-1"), "{}", r.asks.text);
+    assert_eq!(r.asks.options, ["Allow once", "Reject"]);
+    assert_eq!(w.state(&ask_dir), Some(State::Waiting));
+    assert_eq!(w.answer(&ask_dir, &r.id, &r.asks, "Reject").unwrap(), "Reject");
+    until(|| w.state(&ask_dir) == Some(State::Resting));
+    assert!(w.events(&ask_dir, 0).0.iter().any(|e| matches!(e, Event::Usage { used: 12, size: 128000, .. })));
+    let sid = w.session(&ask_dir).unwrap();
+    let term = w.terminal(&ask_dir, "opencode", &sid).unwrap().join(" ");
+    assert!(term.contains(r#""resource":"shell:*""#) && term.contains("--standalone"), "{term}");
+    let _ = crate::headless::stop(&ask_dir);
+
+    // 2. plan mode: injects the same policy AND switches session mode to plan before the prompt
+    let plan_dir = root.join("plan");
+    let plan_cfg = root.join("plan.cfg");
+    let mut env = base_env.clone();
+    env.push(("OC_CFG_LOG".into(), plan_cfg.to_string_lossy().into()));
+    w.start(&Start {
+        dir: plan_dir.clone(),
+        cwd: root.clone(),
+        agent: "opencode".into(),
+        mode: "plan".into(),
+        task: "hello".into(),
+        env,
+        ..Default::default()
+    })
+    .unwrap();
+    let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&plan_cfg).unwrap()).unwrap();
+    assert_eq!(cfg["policies"].as_array().unwrap().len(), 2);
+    until(|| w.state(&plan_dir) == Some(State::Resting));
+    let mode = w.settings(&plan_dir).into_iter().find(|s| s.kind == Kind::Mode).unwrap();
+    assert_eq!(mode.current, "plan");
+    let term = w.terminal(&plan_dir, "opencode", &w.session(&plan_dir).unwrap()).unwrap().join(" ");
+    assert!(term.contains(r#""default_agent":"plan""#) && term.contains(r#""resource":"shell:*""#), "{term}");
+    let _ = crate::headless::stop(&plan_dir);
+
+    // 3. auto and edits stay refused before any prompt is sent
+    for mode in ["auto", "edits"] {
+        let dir = root.join(format!("refused-{mode}"));
+        let err = w
+            .start(&Start {
+                dir: dir.clone(),
+                cwd: root.clone(),
+                agent: "opencode".into(),
+                mode: mode.into(),
+                task: "hello".into(),
+                env: base_env.clone(),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.contains(mode), "{err}");
+        assert!(!std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("session/prompt"));
+    }
+
+    // 4. opencode older than 2.4.4 is refused for ask/plan before session/new or session/prompt
+    let old_dir = root.join("too-old");
+    let mut env = base_env.clone();
+    env.push(("ACP_STAND_FAULT".into(), "too-old".into()));
+    let err = w
+        .start(&Start {
+            dir: old_dir.clone(),
+            cwd: root.clone(),
+            agent: "opencode".into(),
+            mode: "ask".into(),
+            task: "hello".into(),
+            env,
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(err.contains("2.4.4"), "{err}");
+    let told = std::fs::read_to_string(old_dir.join("in.jsonl")).unwrap();
+    assert!(!told.contains("session/new") && !told.contains("session/prompt"), "{told}");
+
+    // 5. default mode ("") does not inject OPENCODE_CONFIG_CONTENT
+    let def_dir = root.join("default");
+    let def_cfg = root.join("default.cfg");
+    let mut env = base_env.clone();
+    env.push(("OPENCODE_CONFIG_CONTENT".into(), String::new()));
+    env.push(("OC_CFG_LOG".into(), def_cfg.to_string_lossy().into()));
+    w.start(&Start {
+        dir: def_dir.clone(),
+        cwd: root.clone(),
+        agent: "opencode".into(),
+        task: "hello".into(),
+        env,
+        ..Default::default()
+    })
+    .unwrap();
+    let got_def = std::fs::read_to_string(&def_cfg).unwrap();
+    until(|| w.state(&def_dir) == Some(State::Resting));
+    let sid = w.session(&def_dir).unwrap();
+    let def_term = w.terminal(&def_dir, "opencode", &sid).unwrap();
+    let _ = crate::headless::stop(&def_dir);
+    assert_eq!(got_def, "");
+    assert_eq!(def_term, ["opencode", "--session", &sid]);
+
+    // 6. env_for merges existing JSON config (from Start.env or inherited env) and fails closed on bad JSON; semver floor
+    let merged = env_for(&Start {
+        agent: "opencode".into(),
+        mode: "ask".into(),
+        env: vec![("OPENCODE_CONFIG_CONTENT".into(), r#"{"model":"a/b","policies":[{"action":"tool.use","resource":"shell:rm *","effect":"deny"}]}"#.into())],
+        ..Default::default()
+    })
+    .unwrap();
+    let val: Value = serde_json::from_str(&merged.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
+    assert_eq!(val["model"], "a/b");
+    assert_eq!(val["policies"].as_array().unwrap().len(), 3);
+    // inherited process env OPENCODE_CONFIG_CONTENT is preserved and merged when Start.env omits it
+    let inherited = env_for_with(
+        &Start { agent: "opencode".into(), mode: "ask".into(), ..Default::default() },
+        Some(r#"{"policies":[{"action":"tool.use","resource":"shell:sudo *","effect":"deny"}]}"#),
+    )
+    .unwrap();
+    let ival: Value = serde_json::from_str(&inherited.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
+    assert_eq!(ival["policies"].as_array().unwrap().len(), 3);
+    assert!(env_for(&Start { agent: "opencode".into(), mode: "ask".into(), env: vec![("OPENCODE_CONFIG_CONTENT".into(), "{bad".into())], ..Default::default() }).is_err());
+    for ok in ["2.4.4", "2.5.1", "v2.5.1-beta.1", "3.0.0"] { assert!(opencode_policy_supported(ok), "{ok}"); }
+    for bad in ["2.4.3", "2.3.9", "0.0.1", "", "unknown"] { assert!(!opencode_policy_supported(bad), "{bad}"); }
+
+    // 7. project config setting experimental.tool.auto to allow refuses start in ask/plan before creating dir
+    let cfg_dir = root.join("proj-cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("opencode.json"),
+        r#"{"policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#,
+    )
+    .unwrap();
+    for mode in ["ask", "plan"] {
+        let dir = root.join(format!("cfg-refused-{mode}"));
+        let mut env = base_env.clone();
+        env.push(("HOME".into(), root.to_string_lossy().into()));
+        env.push(("XDG_CONFIG_HOME".into(), String::new()));
+        env.push(("OPENCODE_CONFIG_CONTENT".into(), String::new()));
+        let err = w
+            .start(&Start { dir: dir.clone(), cwd: cfg_dir.clone(), agent: "opencode".into(), mode: mode.into(), task: "hello".into(), env, ..Default::default() })
+            .unwrap_err();
+        assert!(err.contains("opencode.json"), "{err}");
+        assert!(!dir.exists(), "nothing should be created when config check refuses");
+    }
+
+    // 8. config added after startup refuses the next tell() in ask mode
+    let late_proj = root.join("late-proj");
+    std::fs::create_dir_all(&late_proj).unwrap();
+    let late_dir = root.join("late-stream");
+    let mut env = base_env.clone();
+    env.push(("HOME".into(), root.to_string_lossy().into()));
+    env.push(("XDG_CONFIG_HOME".into(), String::new()));
+    env.push(("OPENCODE_CONFIG_CONTENT".into(), String::new()));
+    w.start(&Start { dir: late_dir.clone(), cwd: late_proj.clone(), agent: "opencode".into(), mode: "ask".into(), task: "hello".into(), env, ..Default::default() }).unwrap();
+    until(|| w.state(&late_dir) == Some(State::Resting));
+    std::fs::write(
+        late_proj.join("opencode.json"),
+        r#"{"policies":[{"action":"experimental.tool.auto","resource":"shell:*","effect":"allow"}]}"#,
+    )
+    .unwrap();
+    let err = w.tell(&late_dir, "next", &[]).unwrap_err();
+    assert!(err.contains("opencode.json"), "{err}");
+    let _ = crate::headless::stop(&late_dir);
+
+    let _ = std::fs::remove_dir_all(&root);
+}

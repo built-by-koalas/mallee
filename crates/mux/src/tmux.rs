@@ -32,20 +32,31 @@ fn tmux() -> Command {
     c
 }
 
-fn no_pane(id: &str) -> bool {
-    id.strip_prefix("w-").is_some_and(|x| x.len() == 6 && x.bytes().all(|b| b.is_ascii_alphanumeric()))
+/// Whether `id` is a protocol thread's: the one place that says so.
+pub fn is_wired(id: &str) -> bool {
+    // six of tempfile's, no more: a session of the person's may well be called `w-checkout`
+    id.strip_prefix("w-").is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+fn has_wired_target(args: &[&str]) -> bool {
+    let head = args.split(|a| *a == "--").next().unwrap_or(args);
+    head.windows(2).any(|w| matches!(w[0], "-t" | "-s") && is_wired(w[1]))
+        || head.iter().any(|a| a.split("#{pane_id},").skip(1).any(|r| r.split('}').next().is_some_and(is_wired)))
+}
+
+fn reject_wired(args: &[&str]) -> Result<(), String> {
+    if has_wired_target(args) {
+        debug_assert!(false, "tmux called with wired id: {args:?}");
+        return Err(format!("tmux cannot target wired id: {args:?}"));
+    }
+    Ok(())
 }
 
 /// Runs tmux; its output, or what it said went wrong. Asked through one control client kept for the
 /// whole process where it can be (here, a server running, no line break in what is asked): a program
 /// started each ask is what most of a mallee's time in tmux was, a few a second at rest.
 pub fn run(args: &[&str]) -> Result<String, String> {
-    // A thread with no terminal (`w-` and six of tempfile's) is no pane of tmux's: whoever asks tmux about one is wrong,
-    // and is told so here, loudly in a test.
-    if let Some(w) = args.windows(2).find(|w| matches!(w[0], "-t" | "-s") && no_pane(w[1])) {
-        debug_assert!(false, "tmux asked about a thread with no terminal: {args:?}");
-        return Err(format!("{} has no terminal", w[1]));
-    }
+    reject_wired(args)?;
     if let Some(said) = through_control(args) {
         return said;
     }
@@ -221,6 +232,7 @@ pub fn label(pane: &str, key: &str, value: &str) {
 /// at after, for tmux says nothing of one it didn't take.
 pub fn label_words(pane: &str, key: &str, words: &str) -> Result<(), String> {
     use std::io::Write;
+    reject_wired(&["-t", pane])?;
     let line = format!("set-option -p -t {pane} @{key} \"{}\"\n", in_quotes(words));
     let mut set = crate::at::command(tmux().args(["source-file", "-"])).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("tmux: {e}"))?;
     let wrote = set.stdin.take().map(|mut i| i.write_all(line.as_bytes())).transpose();
@@ -356,12 +368,61 @@ fn image_path(w: &str) -> bool {
     w.starts_with('/') && KINDS.iter().any(|k| w.to_lowercase().ends_with(k))
 }
 
+fn image_spans(line: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let boundary = i == 0 || line[..i].chars().next_back().is_some_and(char::is_whitespace);
+        if boundary && matches!(bytes[i], b'\'' | b'"') && bytes.get(i + 1) == Some(&b'/') {
+            let quote = bytes[i] as char;
+            if let Some(rel) = line[i + 1..].find(quote) {
+                let end = i + 1 + rel + 1;
+                let path = line[i + 1..i + 1 + rel].to_string();
+                if image_path(&path) {
+                    out.push((i, end, path));
+                }
+                i = end;
+                continue;
+            }
+        } else if boundary && bytes[i] == b'/' {
+            let mut j = i;
+            let mut path = String::new();
+            while j < bytes.len() {
+                if bytes[j] == b'\\' && bytes.get(j + 1) == Some(&b' ') {
+                    path.push(' ');
+                    j += 2;
+                    continue;
+                }
+                let ch = line[j..].chars().next().unwrap();
+                if ch.is_whitespace() {
+                    break;
+                }
+                path.push(ch);
+                j += ch.len_utf8();
+            }
+            if image_path(&path) {
+                out.push((i, j, path));
+            }
+            i = j;
+            continue;
+        }
+        i += line[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    out
+}
+
+/// Every image path named in `text`, unquoted and unescaped (supporting quoted/escaped paths with spaces).
+pub fn image_paths(text: &str) -> Vec<String> {
+    text.lines().flat_map(image_spans).map(|(_, _, p)| p).collect()
+}
+
 fn is_image(w: &str) -> bool { image_path(w) && std::path::Path::new(w).is_file() }
 
 /// Whether words name an image `images` would take out of them; for an agent that isn't `here`, whose files can't be
 /// seen, whether they name any.
 pub fn names_image(text: &str, here: bool) -> bool {
-    text.split_whitespace().any(if here { is_image } else { image_path })
+    image_paths(text).into_iter().any(|p| if here { is_image(&p) } else { image_path(&p) })
 }
 
 /// The images in what you wrote (a path to an image file, as ⌃V or a drop puts
@@ -369,13 +430,36 @@ pub fn names_image(text: &str, here: bool) -> bool {
 fn images(text: &str) -> (Vec<String>, String) { images_of(text, |_| true) }
 
 fn images_of(text: &str, takes: impl Fn(&str) -> bool) -> (Vec<String>, String) {
-    let is_image = |w: &str| is_image(w) && takes(w);
-    let images: Vec<String> = text.split_whitespace().filter(|w| is_image(w)).map(String::from).collect();
-    if images.is_empty() {
-        return (images, text.to_string());
+    let mut found = Vec::new();
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let keep: Vec<_> = image_spans(line).into_iter().filter(|(_, _, p)| is_image(p) && takes(p)).collect();
+        if keep.is_empty() {
+            lines.push(line.to_string());
+            continue;
+        }
+        let mut out = String::new();
+        let mut cursor = 0;
+        for (start, end, path) in keep {
+            found.push(path);
+            if start > cursor {
+                out.push_str(&line[cursor..start]);
+            }
+            if (out.is_empty() || out.ends_with(' ')) && line[end..].starts_with(' ') {
+                cursor = end + 1;
+            } else {
+                cursor = end;
+            }
+        }
+        if cursor < line.len() {
+            out.push_str(&line[cursor..]);
+        }
+        lines.push(out.trim_end().to_string());
     }
-    let words = text.lines().map(|l| l.split(' ').filter(|w| !is_image(w)).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n");
-    (images, words.trim().to_string())
+    if found.is_empty() {
+        return (found, text.to_string());
+    }
+    (found, lines.join("\n").trim().to_string())
 }
 
 /// Ends the pane and its program.
@@ -841,6 +925,7 @@ pub fn press(pane: &str, text: &str) -> Result<(), String> {
 /// buffer loaded from stdin, as tmux refuses a long command line.
 pub fn paste(pane: &str, text: &str) -> Result<(), String> {
     use std::io::Write;
+    reject_wired(&["-t", pane])?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let buffer = format!("mallee-send-{}-{stamp}", std::process::id());
     let mut load = crate::at::command(tmux().args(["load-buffer", "-b", &buffer, "-"])).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("tmux: {e}"))?;
@@ -1062,6 +1147,53 @@ mod tests {
         assert!(names_image(&format!("see {p}"), true) && !names_image("see /no/such.png", true));
         std::fs::remove_file(&img).unwrap();
         assert!(names_image("see /no/such.png", false) && !names_image("see such.png", false));
+    }
+
+    #[test]
+    #[should_panic(expected = "wired")]
+    fn wired_id_is_rejected_at_the_door() {
+        let _ = run(&["display", "-p", "-t", "w-3fAc9x", "#{pane_id}"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "wired")]
+    fn wired_id_is_rejected_in_label_words() {
+        let _ = label_words("w-3fAc9x", "mallee_test", "hello");
+    }
+
+    #[test]
+    #[should_panic(expected = "wired")]
+    fn wired_id_is_rejected_in_paste() {
+        let _ = paste("w-3fAc9x", "hello");
+    }
+
+    #[test]
+    fn literal_text_and_label_values_containing_wired_ids_are_not_rejected() {
+        assert!(!has_wired_target(&["send-keys", "-t", "%1", "-l", "--", "w-3fAc9x"]));
+        assert!(!has_wired_target(&["set-option", "-p", "-t", "%1", "@mallee_x", "w-3fAc9x"]));
+        assert!(has_wired_target(&["list-panes", "-a", "-f", "#{==:#{pane_id},w-3fAc9x}"]));
+    }
+
+    #[test]
+    fn images_with_spaces_and_quotes_are_extracted() {
+        let top = std::env::temp_dir().join(format!("mallee-mux-spaces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dir = top.join("my shots");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, c, d) = (dir.join("a.png"), dir.join("b.jpg"), top.join("c.png"), dir.join("d.webp"));
+        for p in [&a, &b, &c, &d] { std::fs::write(p, "x").unwrap(); }
+        let (sa, sb, sc, sd) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned(), c.to_string_lossy().into_owned(), d.to_string_lossy().into_owned());
+        let esc = sd.replace(' ', "\\ ");
+        let msg = format!("'{sc}' look at '{sa}' and \"{sb}\" and {esc}\nit's '{sa}'");
+        let (got, rest) = images(&msg);
+        assert_eq!(got, [sc.clone(), sa.clone(), sb.clone(), sd.clone(), sa.clone()]);
+        assert_eq!(rest, "look at and and\nit's");
+        assert!(names_image(&format!("'{sa}'"), true));
+        assert!(names_image("'/no/such dir/shot.png'", false));
+        let pasted = std::cell::RefCell::new(Vec::new());
+        let (left, count) = paste_images(&format!("file (0123456789ab): '{sa}'"), |p| p == sa, |p, _| { pasted.borrow_mut().push(p.to_owned()); Ok(()) }, || Ok(())).unwrap();
+        assert_eq!((left, count, pasted.into_inner()), ("file (0123456789ab):".into(), 1, vec![sa]));
+        let _ = std::fs::remove_dir_all(&top);
     }
 }
 
@@ -1330,9 +1462,9 @@ mod door {
 
     // (a debug build stops right there; no tmux is run either way)
     #[test]
-    #[cfg_attr(debug_assertions, should_panic(expected = "no terminal"))]
+    #[cfg_attr(debug_assertions, should_panic(expected = "wired id"))]
     fn a_thread_with_no_terminal_never_reaches_tmux() {
-        assert!(!no_pane("%12") && !no_pane("w-") && !no_pane("w-checkout"));
+        assert!(!is_wired("%12") && !is_wired("w-") && !is_wired("w-checkout"));
         assert!(run(&["send-keys", "-t", "w-3fAc9x", "Enter"]).is_err());
     }
 }

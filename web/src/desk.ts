@@ -1441,7 +1441,9 @@ export class Desk {
     this.went.delete(first.id);
     // It is still mallee's: held there with its reason, or waiting as before.
     const later = told.code === "busy" ? BUSY : told.code === "unsure" ? UNSURE : undefined;
-    const holds = told.code === "held" || told.code === "unsure" ? told.error : undefined;
+    // (who pressed is told in the box's own line; what went by itself says at its row why it was refused)
+    const refused = !pressed && later === undefined && told.code !== "changed" && told.code !== "stream" && nothingSent(told.code);
+    const holds = told.code === "held" || told.code === "unsure" || refused ? told.error : undefined;
     // Another window was quicker, or the same call before, whose answer was lost: "Nothing was sent" can be untrue. What is
     // kept says where it is, and that is told only to somebody who pressed. What goes by itself never says that it was refused
     const lost = told.code === "changed" && this.mine.has(this.at(thread));

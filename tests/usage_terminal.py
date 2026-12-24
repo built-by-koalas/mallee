@@ -245,7 +245,7 @@ def opened(root: Path) -> None:
     t.keys("Tab")
     shows(t, "grok-4.7", *IN_30["grok"])
     t.keys("Tab")
-    shows(t, datetime.fromtimestamp(NOW - 10 * DAY).strftime("%Y-%m-%d"), *("100k", "1.3M", "50k", "$3.40"))
+    shows(t, datetime.fromtimestamp(NOW - 10 * DAY).strftime("%a %d %b"), *("100k", "1.3M", "50k", "$3.40"))
     t.keys("Tab")
     shows(t, "Count the pears", *IN_30["claude"])
     t.keys("Tab")
@@ -428,7 +428,7 @@ def command(root: Path) -> None:
     assert asked(home) == [], f"asked without --ask: {asked(home)}"
     text = mallee(home, "usage", "--ask")
     assert asked(home) == ONE_ASKING, asked(home)
-    for words in (r"agy +week \(gemini\) 23%, resets " + clock(WEEK) + r", as of \d\d:\d\d · 5 hours \(gemini\) reached, goes on " + clock(SOON), r"week \(claude, gpt\) not known", r"grok +week 40%, as of", r"opencode +week \(OpenCode Go\) 18%, as of"):
+    for words in (r"agy +week \(gemini\) 23%, resets " + clock(WEEK) + r", as of \d\d:\d\d · 5 hours \(gemini\) reached, goes on " + clock(SOON), r"week \(claude, gpt\) not known", r"grok +week 40%, resets [^,]+, as of", r"opencode +week \(OpenCode Go\) 18%, resets [^,]+, as of"):
         assert re.search(words, text), (words, text)
     t = opens(home, shop)
     answers(t)
