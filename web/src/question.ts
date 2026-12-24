@@ -136,6 +136,10 @@ export class Steady {
     this.#seen = true;
     this.#since = now;
   }
+  /** How long until `still` holds; 0: it does. */
+  left(question: string, now: number): number {
+    return question !== this.#question || this.#since === undefined ? STILL : Math.max(0, STILL - (now - this.#since));
+  }
   /** `repeat`: a key that is held down. */
   counts(question: string, now: number, repeat = false): boolean {
     return this.#seen && this.still(question, now, repeat);
