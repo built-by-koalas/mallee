@@ -1,11 +1,13 @@
 import type { ComponentChildren } from "preact";
 import { Added } from "./Added.tsx";
 import { memo } from "preact/compat";
-import { createContext } from "preact";
+import { createContext, Fragment } from "preact";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { gathered } from "./talk/work.ts";
+import { feet } from "./talk/foot.ts";
+import { opensThoughts, opensTools } from "./talk/Mode.tsx";
 import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
@@ -41,11 +43,13 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   }
   const last = all.at(-1);
   const whole = replies(all, state?.busy === true);
+  const foot = useMemo(() => feet(entries ?? [], state?.busy === true), [entries, state?.busy]);
+  const footOf = (b: Block) => { const at = b.turns.find((t) => foot.has(t.n)); return at && <p class="foot">{foot.get(at.n)}</p>; };
   const folder = state?.cwd ?? "";
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
     <Helpers.Provider value={state?.helpers ?? []}>
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} reply={whole.get(b.id)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <Fragment key={b.id}><BlockView block={b} reply={whole.get(b.id)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{footOf(b)}</Fragment>}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
@@ -359,7 +363,7 @@ const BlockView = memo(
       case "command":
         return <Terminal turn={t} command={command(t) ?? t.text} running={t.status === "running" || (live && t.status === "")} />;
       case "thought":
-        return <Fold says={summary(block.turns, folder)}><Markdown text={t.text} /></Fold>;
+        return <Fold kind="thought" open={opensThoughts()} says={summary(block.turns, folder)}><Markdown text={t.text} /></Fold>;
       case "news":
         return <News text={t.text} />;
       case "helpers":
@@ -425,10 +429,10 @@ function Person({ text, files, note, bad = false }: { text: string; files?: read
   );
 }
 
-function Fold({ says, children }: { says: ReturnType<typeof summary>; children: ComponentChildren }) {
-  const [open, setOpen] = useState(false);
+function Fold({ says, children, kind, open: first = false }: { says: ReturnType<typeof summary>; children: ComponentChildren; kind?: "thought"; open?: boolean }) {
+  const [open, setOpen] = useState(first);
   return (
-    <div class="steps">
+    <div class="steps" data-kind={kind}>
       <button aria-expanded={open} onClick={() => setOpen(!open)}>
         <span class="says" title={says.parts.map((p) => p.text).join("")}>{says.parts.map((p, i) => (p.name ? <b key={i}>{p.text}</b> : p.text))}</span>
         {says.failed > 0 && <span class="failed">· {says.failed} failed</span>}
@@ -443,7 +447,7 @@ const FAILED = new Set(["error", "rejected", "interrupted"]);
 
 function Steps({ block, folder }: { block: Block; folder: string }) {
   return (
-    <Fold says={summary(block.turns, folder)}>
+    <Fold open={opensTools()} says={summary(block.turns, folder)}>
       {block.turns.map((t) => (
         <div key={t.n}>
           <p class={FAILED.has(t.status) ? "failed" : undefined}>{FAILED.has(t.status) ? `${label(t)} · ${t.status}` : label(t)}</p>

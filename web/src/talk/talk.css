@@ -11,13 +11,11 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 .layouts { display: inline-flex; flex: none; gap: 2px; font-size: 13px; }
 .layouts button { padding: 3px 8px; border-radius: 6px; color: var(--t3); }
 .layouts button[aria-pressed="true"] { background: var(--sel); color: var(--t1); }
-/* a narrow head has room for one: the other layout */
+/* on a phone the head is full: the switch is in the thread's … menu */
+.mn .layout-row { display: none; }
 @media (max-width: 700px) {
-  .layouts button[aria-pressed="true"] { display: none; }
-  .layouts button { min-height: 36px; padding-inline: 4px; font-size: 12px; }
-  /* room for it: what waits is its sign alone here, the words still read aloud */
-  .top .waits { font-size: 0; }
-  .top .waits .glyph { font-size: 14px; }
+  .layouts { display: none; }
+  .mn .layout-row { display: flex; }
 }
 
 /* Canvas reads like a page: your words a quiet band at the right, no round signs, the next line under the last reply. */
@@ -30,3 +28,8 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 :root[data-canvas] .dock .box { padding-inline: 0; border: 0; background: none; }
 /* Read further up, an empty line isn't stuck to the window; Stop and what runs stay. */
 :root[data-canvas] .log:has(> .end) ~ .dock textarea:placeholder-shown { opacity: 0; }
+
+/* The foot of a turn, apart from the reply, as in the terminal. */
+.foot { color: var(--t3); font-size: 12px; white-space: pre-wrap; }
+/* What tui.toml hides for this layout. */
+:root[data-no-thoughts] .steps[data-kind="thought"], :root[data-no-tools] .column .steps:not([data-kind]), :root[data-no-tools] .column .mc-card, :root[data-no-stats] .foot { display: none; }
