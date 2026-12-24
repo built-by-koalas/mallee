@@ -33,3 +33,9 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 .turn-foot { color: var(--t3); font-size: 12px; white-space: pre-wrap; }
 /* What tui.toml hides for this layout. */
 :root[data-no-thoughts] .steps[data-kind="thought"], :root[data-no-tools] .column .steps:not([data-kind]), :root[data-no-tools] .column .mc-card, :root[data-no-stats] .turn-foot { display: none; }
+
+/* A step's card: its head is the button where there is something to open. */
+.tool .mc-head { width: 100%; text-align: left; border-bottom: 0; }
+.tool .mc-head[aria-expanded="true"] { border-bottom: 1px solid var(--line); }
+.tool .mc-body pre { margin: 0; padding: 0 12px; max-height: 320px; overflow: auto; }
+.steps .inside .tool { margin-bottom: 0; }

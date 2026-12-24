@@ -7,6 +7,7 @@ import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { gathered } from "./talk/work.ts";
 import { feet } from "./talk/foot.ts";
+import { ToolCard } from "./talk/Tool.tsx";
 import { opensThoughts, opensTools } from "./talk/Mode.tsx";
 import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
@@ -21,7 +22,7 @@ import type { Link } from "./link.ts";
 import { Go } from "./Go.tsx";
 import { clock } from "./stop/words.ts";
 import type { AgentName, Row, Turn } from "./wire.ts";
-import { blocks, command, fileOf, label, marker, sameBlock, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
+import { blocks, command, fileOf, marker, sameBlock, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
@@ -443,17 +444,10 @@ function Fold({ says, children, kind, open: first = false }: { says: ReturnType<
   );
 }
 
-const FAILED = new Set(["error", "rejected", "interrupted"]);
-
 function Steps({ block, folder }: { block: Block; folder: string }) {
   return (
     <Fold open={opensTools()} says={summary(block.turns, folder)}>
-      {block.turns.map((t) => (
-        <div key={t.n}>
-          <p class={FAILED.has(t.status) ? "failed" : undefined}>{FAILED.has(t.status) ? `${label(t)} · ${t.status}` : label(t)}</p>
-          {t.output && <pre tabIndex={0}>{t.output}</pre>}
-        </div>
-      ))}
+      {block.turns.map((t) => <ToolCard key={t.n} turn={t} />)}
     </Fold>
   );
 }

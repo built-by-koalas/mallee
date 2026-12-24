@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, useContext } from "preact/hooks";
 import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
 import { patchRows, totals, splitLines } from "./patch.ts";
+import { bad, stateOf } from "../talk/state.ts";
 import "./cards.css";
 
 const DIFF_PREVIEW = 24;
@@ -137,6 +138,7 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
 
   const { added, removed } = totals(props.turn);
   const hasPatch = Boolean(props.turn.patch);
+  const failed = stateOf(props.turn.status, false);
   const shown = open ? rows : rows.slice(0, DIFF_PREVIEW);
   let lang = extOf(props.file);
 
@@ -147,6 +149,7 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
         {leads ? <button type="button" class="mc-title mc-leads" title={`Show ${props.file} in the changes`} onClick={() => leads(props.file)}>{props.file}</button>
           : <span class="mc-title" title={props.file}>{props.file}</span>}
         {!hasPatch && <span class="mc-muted">additions only</span>}
+        {failed && <span class="mc-fail">{failed}</span>}
         <span class="mc-counts">
           <span class="mc-addt">+{added}</span>{" "}
           <span class="mc-delt">{"\u2212"}{removed}</span>
@@ -192,26 +195,13 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
   );
 }
 
-function statusOf(turn: Turn, running: boolean): { text: string; failed: boolean } | undefined {
-  switch (turn.status) {
-    case "error":
-      return { text: "failed", failed: true };
-    case "interrupted":
-      return { text: "stopped", failed: true };
-    case "rejected":
-      return { text: "not run", failed: true };
-    default:
-      return running ? { text: "running", failed: false } : undefined;
-  }
-}
-
 export function Terminal(props: { turn: Turn; command: string; running: boolean }): JSX.Element {
   const [showCommand, setShowCommand] = useState(false);
   const { ref: scrollRef, scrollable } = useScrollable();
   const cmdLines = splitLines(props.command.trimStart());
   const firstLine = cmdLines[0] ?? "";
   const title = firstLine !== "" ? firstLine : props.turn.name || "Terminal";
-  const status = statusOf(props.turn, props.running);
+  const status = stateOf(props.turn.status, props.running);
   const rawOutput = props.turn.kind === "command" ? props.turn.note : props.turn.output;
   const allOutput = splitLines(rawOutput);
   const shownOutput = allOutput.slice(-TERM_PREVIEW);
@@ -223,9 +213,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
       <header class="mc-head">
         <TermIcon />
         <span class="mc-title" title={title}>{title}</span>
-        {status !== undefined && (
-          <span class={status.failed ? "mc-fail" : "mc-muted"}>{status.text}</span>
-        )}
+        {status !== undefined && <span class={bad(status) ? "mc-fail" : "mc-muted"}>{status}</span>}
       </header>
       <div
         class="mc-body mc-term-body"
