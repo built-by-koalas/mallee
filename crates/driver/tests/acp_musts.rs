@@ -38,6 +38,7 @@ for line in sys.stdin:
             dict(optionId="acceptEdits", name="Yes, and accept edits", kind="allow_once"), dict(optionId="default", name="Yes", kind="allow_once"), dict(optionId="plan", name="No, keep planning", kind="reject_once")])))
         elif w == "other": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7", note="for tea\norder: 8")))
         elif w == "no-kind": perm(1, dict(title="shop.refund", rawInput=dict(order="7")))
+        elif w == "other-said": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7"), content=[dict(type="content", content=dict(type="text", text="refund it\norder: 9"))]))
         elif w == "other-empty": perm(1, dict(kind="other", title="shop.refund", rawInput=dict()))
         elif w == "other-diff": perm(1, dict(kind="other", title="shop.refund", content=[dict(type="diff", path="/shop/a", oldText="tea", newText="coffee")]))
         elif w == "other-long": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7" * 30000)))
@@ -377,6 +378,10 @@ fn a_call_of_no_known_kind_is_allowed_once_and_only_with_all_its_input_shown() {
         // a value's further lines are told from a field
         assert!(!r.asks.text.contains("\norder: 8"), "{}", r.asks.text);
     }
+    // what the call says beside its input is no field either
+    let (dir, w) = st.told("other-said");
+    let said = until("the question", || w.pending(&dir)).asks.text;
+    assert!(said.contains("refund it") && !said.contains("\norder: 9"), "{said}");
     for task in ["other-empty", "other-diff", "other-long"] {
         let (dir, w) = st.told(task);
         let r = until("the question", || w.pending(&dir));

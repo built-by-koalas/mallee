@@ -255,6 +255,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Requ
             what += &format!("\n{}: {}", line(k), line(&v.as_str().map_or_else(|| v.to_string(), String::from)));
         }
     }
+    let fields = what.len();
     let mut paths = false;
     for place in whole["locations"].as_array().into_iter().flatten() {
         if let Some(path) = place["path"].as_str() {
@@ -274,6 +275,11 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Requ
             (Some("content"), Some(text)) => what += &format!("\n{}", crate::asks::visible(text)),
             _ => unshown = true,
         }
+    }
+    // of such a one, all that follows its fields is set in, so that none of it reads as one more
+    if unknown {
+        let beside = what.split_off(fields);
+        what += &beside.replace('\n', "\n  ");
     }
     let shown = match kind {
         "execute" => input["command"].is_string(),
