@@ -268,6 +268,12 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
     let call = &r["params"]["toolCall"];
     let mut whole = call["toolCallId"].as_str().and_then(|id| tools.get(id)).cloned().unwrap_or_else(|| json!({}));
     merge(&mut whole, call);
+    // agy spells the command CommandLine. A conflicting pair cannot be approved.
+    if whole["kind"] == "execute" && let Some(args) = whole.get_mut("rawInput").and_then(Value::as_object_mut)
+        && !args.contains_key("command") && let Some(line) = args.remove("CommandLine")
+    {
+        args.insert("command".into(), line);
+    }
     let input = &whole["rawInput"];
     let title = &super::one_line(whole["title"].as_str().unwrap_or("this"));
     let kind = whole["kind"].as_str().unwrap_or("");
@@ -326,7 +332,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
     let choices = r["params"]["options"].as_array().is_some_and(|all| all.len() <= MAX_OPTIONS
         && all.iter().all(|o| o["name"].as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= MAX_NAME)));
     let shown = match kind {
-        "execute" => input["command"].is_string(),
+        "execute" => input["command"].as_str().is_some_and(|s| !s.trim().is_empty()) && input.get("CommandLine").is_none(),
         "read" | "search" | "delete" => has_input || paths,
         // a change is seen in its diff, or in an input that says more than where
         "edit" => diffs || input.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "path" | "file_path" | "filePath" | "filepath"))),

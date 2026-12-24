@@ -49,6 +49,17 @@ fn active_stream(name: &str) -> (PathBuf, std::fs::File) {
 }
 
 #[test]
+fn agy_command_uses_the_actual_input_and_keeps_extra_fields() {
+    let opts = json!([{"optionId":"allow","kind":"allow_once","name":"Allow"},{"optionId":"deny","kind":"reject_once","name":"Deny"}]);
+    let mut call = json!({"kind":"execute","title":"other","rawInput":{"CommandLine":"touch proof","WaitMsBeforeAsync":5000,"toolSummary":"create file"}});
+    let r = permission(call.clone(), opts.clone());
+    assert!(r.once.is_some() && r.asks.text.contains("touch proof") && r.asks.text.contains("WaitMsBeforeAsync: 5000"));
+    call["rawInput"]["command"] = json!("pwd");
+    let r = permission(call, opts);
+    assert!(r.once.is_none() && r.deny.is_some());
+}
+
+#[test]
 fn grok_default_cannot_stand_in_for_ask() {
     let (dir, _held) = active_stream("grok-default");
     keep(&dir, "session.json", &json!({"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Agent"}]}}).to_string()).unwrap();
