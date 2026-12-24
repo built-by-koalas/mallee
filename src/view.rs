@@ -4839,13 +4839,17 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
     let labels = app.labels();
     let mut room = app.tab_action_space(w, &labels);
     let branch = app.canvas_on() && !app.session.branch.is_empty();
+    let wt = app.world.as_ref().and_then(|m| m.here(&app.session.root.to_string_lossy()));
+    let on = wt.filter(|wt| !wt.machine.is_empty() && wt.machine != "local").map_or_else(String::new, |wt| format!("@{}", wt.machine));
+    // a canvas says the name the person gave the worktree, and its branch where they gave none
+    let canvas_name = format!("{}{on}", wt.and_then(|wt| wt.label.as_deref()).unwrap_or(&app.session.branch));
     let show_subs = !side_open(app, frame.area().width);
     // the sidebar says it where it is open
     let focus = if left_open(app, frame.area().width) { None } else { app.in_focus() };
     let mut item = |text: String, style: Style, action: Hit| {
         if room < 6 { return; }
         let text = if matches!(action, Hit::Machines) && branch {
-            let space = (room as usize).saturating_sub((shown(&app.session.branch) + 7).min(21));
+            let space = (room as usize).saturating_sub((shown(&canvas_name) + 7).min(21));
             let summary = text.split_once(" · ").map_or(&*text, |(_, state)| state);
             if shown(&text) <= space { text }
             else if shown(summary) <= space { summary.to_owned() }
@@ -4880,10 +4884,9 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
         item(status, HOME_META, Hit::Machines);
     }
     if branch {
-        item(format!("⑂ {} ▾", app.session.branch), home_key(), Hit::Leader('w'));
-    } else if let Some(wt) = app.world.as_ref().and_then(|m| m.here(&app.session.root.to_string_lossy())) {
+        item(format!("⑂ {canvas_name} ▾"), home_key(), Hit::Leader('w'));
+    } else if let Some(wt) = wt {
         let name = wt.label.as_deref().unwrap_or(&wt.name);
-        let on = if !wt.machine.is_empty() && wt.machine != "local" { format!("@{}", wt.machine) } else { String::new() };
         item(format!("{name}{on} ▾"), grey(), Hit::Leader('w'));
     } else if !app.session.branch.is_empty() {
         item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));

@@ -17,7 +17,7 @@ CANVAS = os.environ.get("MALLEE_TEST_LAYOUT") == "canvas"
 
 
 def head(name: str, branch: str) -> str:
-    """The end of the tab line: a worktree by its name in Chat, by its branch on a canvas."""
+    """The end of the tab line: a worktree by its name in Chat; on a canvas by the name it was given, else its branch."""
     return f"⑂ {branch} ▾" if CANVAS else f"{name} ▾"
 
 
@@ -187,7 +187,7 @@ def palette(root: Path):
     t.expect("unsent words")
     t.keys("C-u", "C-k", "team/cart")
     t.click("Worktree · Checkout UI")
-    screen = t.expect(head("Checkout UI", "team/cart"))
+    screen = t.expect(head("Checkout UI", "Checkout UI"))
     assert "unsent words" not in screen, screen
     print("PASS  commands, split directions, worktrees by label or branch, remapped prefix and drafts")
 
