@@ -986,7 +986,7 @@ Object.assign(rules, {
         return !e.closest(".cut, .icon, .hidden, .logo") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
       }).map((e) => e.className || e.tagName));
       assert.deepEqual(off, [], `${thread} ${width} ${colorScheme}`);
-      if (width === 390) for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+      if (width === 390) for (const b of await p.locator(".q button:visible").all()) assert.ok(Math.round((await b.boundingBox()).height) >= 44, await b.innerText()); // (44 on a half pixel reads 43.9999)
       if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/planrests-${thread}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
     }
   },
@@ -1006,7 +1006,7 @@ Object.assign(rules, {
       assert.deepEqual(off, [], `${width} ${colorScheme}`);
       if (width === 390) {
         await p.getByRole("button", { name: "Cancel" }).waitFor();
-        for (const b of await p.locator(".q button:visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+        for (const b of await p.locator(".q button:visible").all()) assert.ok(Math.round((await b.boundingBox()).height) >= 44, await b.innerText()); // (44 on a half pixel reads 43.9999)
       }
       if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/plannote-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
     }
@@ -1120,7 +1120,7 @@ Object.assign(rules, {
           return !e.closest(".icon, .hidden, .logo, .koala, .cut, .in-said") && r.width > 0 && (r.left < 0 || r.right > innerWidth || (e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1));
         }).map((e) => e.className || e.tagName));
         assert.deepEqual(off, [], `${name} ${width} ${colorScheme}`);
-        if (width === 390) for (const b of await p.locator(".in-col :is(a, button):visible").all()) assert.ok((await b.boundingBox()).height >= 44, await b.innerText());
+        if (width === 390) for (const b of await p.locator(".in-col :is(a, button):visible").all()) assert.ok(Math.round((await b.boundingBox()).height) >= 44, await b.innerText()); // (44 on a half pixel reads 43.9999)
         if (process.env.LOOKS) await p.screenshot({ path: `${process.env.LOOKS}/${name}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-${width}.png` });
       };
       const more = { colorScheme, viewport: { width, height: 844 } };
@@ -1243,6 +1243,35 @@ Object.assign(rules, {
     assert.equal(await plan.getAttribute("aria-expanded"), "false");
     await cards.nth(3).locator("a").last().focus();
     assert.equal(await plan.getAttribute("aria-expanded"), "true");
+  },
+  async "in Canvas a question that comes stands in view down to its Send, with words and a picture waiting"() {
+    await Promise.all([[1280, 600], [1280, 720], [390, 720], [390, 600]].map(async ([width, height]) => {
+      const p = await browser.fresh();
+      mine.getStore()?.push(p);
+      p.setDefaultTimeout(9000);
+      await p.setViewportSize({ width, height });
+      await p.addInitScript(() => { window.asksWhenSaid = true; });
+      await p.goto(`${AT}/t/till?sample=asksLate`);
+      const box = p.locator(".dock textarea");
+      // (the box takes words before the thread is open, a picture only after)
+      await p.locator(".runs").waitFor();
+      await box.fill("Water the far bed");
+      await box.evaluate((on) => {
+        const data = new DataTransfer();
+        data.items.add(new File(["png"], "shot.png", { type: "image/png" }));
+        on.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+      });
+      await p.locator(".dock .added li").waitFor();
+      await p.evaluate(() => dispatchEvent(new Event("asks")));
+      await p.locator(".q .q-send button").waitFor();
+      await p.waitForTimeout(400);
+      const at = await p.evaluate(() => {
+        const of = (q) => document.querySelector(q).getBoundingClientRect(), log = document.querySelector(".log > .scroll");
+        const [view, card, send] = [".log > .scroll", ".q", ".q-send button"].map(of);
+        return { canvas: document.documentElement.hasAttribute("data-canvas"), under: send.bottom - view.bottom, over: card.height <= view.height ? view.top - card.top : 0, short: log.scrollHeight - log.scrollTop - log.clientHeight };
+      });
+      assert.ok(at.canvas && at.under <= 0.5 && at.over <= 0.5 && at.short <= 1, `${width}x${height}: ${JSON.stringify(at)}`);
+    }));
   },
 });
 

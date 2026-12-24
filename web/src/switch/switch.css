@@ -1,9 +1,10 @@
 /* The panel stands on the message box; in a narrow window it is a sheet from below. */
 .dock .box:has(> .sw) { position: relative; border-color: var(--line); }
-.sw { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: -1px; width: min(560px, calc(100% + 2px)); max-height: min(620px, calc(100dvh - 220px)); overflow: hidden auto; padding-bottom: 6px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); outline: 0; }
+/* (the panel's ground hangs out by its padding: its words stand on the line of the words under it) */
+.sw { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: -17px; width: min(560px, calc(100% + 34px)); max-height: min(620px, calc(100dvh - 220px)); overflow: hidden auto; padding-bottom: 6px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); outline: 0; }
 .sw .sw-find { caret-color: var(--tint); display: block; position: sticky; z-index: 1; top: 0; width: 100%; height: 44px; margin-bottom: 8px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); outline: 0; background: var(--pop); color: inherit; font: var(--read)/var(--read-l) var(--sans); }
 /* New thread's list stands under its box, in the flow. */
-.sw.sw-below { position: static; width: auto; margin-top: 8px; max-height: 360px; }
+.sw.sw-below { position: static; width: auto; margin: 8px -17px 0; max-height: 360px; font-size: var(--ui); line-height: var(--ui-l); }
 .sw-row[aria-current] { background: var(--tint-s); }
 .sw-find::placeholder { color: var(--t3); opacity: 1; }
 .sw fieldset { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; margin: 0; padding: 2px 16px 2px 72px; border: 0; position: relative; }
@@ -57,6 +58,7 @@
   .under:has(> [data-switch]) > .hint + .b { margin-left: auto; }
   .under:has(> [data-switch]) > .b ~ .b:last-child { margin-left: 0; }
   .sw { position: fixed; inset: auto 0 0; width: auto; max-height: calc(100dvh - 60px); padding-bottom: calc(14px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: var(--r2) var(--r2) 0 0; }
+  .sw.sw-below { margin-inline: -16px; border-width: 1px 0; border-radius: 0; }
   .sw-pick { min-height: 44px; }
   .sw legend { height: 44px; }
   .sw-row { min-height: 44px; }

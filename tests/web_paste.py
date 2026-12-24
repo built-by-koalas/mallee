@@ -1,12 +1,14 @@
 """Run python3 tests/web_paste.py <test build with files on> [--browser=chromium] [part of a scene's name …]. A picture
 pasted into a running thread with a stand-in claude (tests/web_files.py's): it arrives once, as a picture, with its words."""
 import base64
+import json
 import re
 from pathlib import Path
 
 from playwright.sync_api import Browser, Route, expect
 
 import phone_home
+from web_find import saved
 from web_files import PNG, got, nothing_left, once, thread, picture, told_once, with_mallee
 from web_harness import Mallee, Window, main, pictures, window
 
@@ -25,6 +27,10 @@ ASKS = r'''                    typed += f"[Image #{len(images)}] "
 '''
 assert phone_home.AGENT.count('                    typed += f"[Image #{len(images)}] "\n') == 1
 phone_home.AGENT = phone_home.AGENT.replace('                    typed += f"[Image #{len(images)}] "\n', ASKS)
+# One that wakes slowly, where the file `slow` is there: it shows nothing, and says nothing of itself, for so long.
+TAGS = 'tag("session", cid)\ntag("state", "done")\nprompt()\n'
+assert phone_home.AGENT.count(TAGS) == 1
+phone_home.AGENT = phone_home.AGENT.replace(TAGS, 'if (home / "slow").exists(): time.sleep(8)\n' + TAGS)
 
 
 def paste(w: Window, name: str, body: bytes) -> None:
@@ -231,6 +237,45 @@ def no_enter_at_a_question(browser: Browser, m: Mallee) -> None:
         assert "Water the far bed" in said or w.box.input_value() == "Water the far bed", "the words are gone"
 
 
-REAL = [pasted_arrives_once, a_picture_without_words, two_pictures, the_cross_takes_it_out, loaded_again_before_send, line_lost_as_it_goes_up, the_agent_is_busy, the_picture_waits_with_its_words, no_enter_at_a_question]
+def pasted_while_it_wakes(browser: Browser, m: Mallee) -> None:
+    """A thread that sleeps is woken by words, and a picture is pasted before it takes files: it waits, shown as waiting,
+    and not at another thread; then it stands with what is added, and goes once, with the words, to the woken thread only."""
+    other = m.agent("Fix the till")
+    phone_home.mux(m.home, "send-keys", "-t", other, "box", "Enter")
+    saved(m, 0)
+    (m.home / "boxed").touch()
+    (m.home / "slow").touch()
+    woken = m.home / "00000000-0000-4000-8000-000000000000.got"
+    arrived = lambda: [json.loads(line) for line in woken.read_text().splitlines()] if woken.exists() else []
+    pictured = lambda: [one for one in arrived() if one["images"]]
+    with window(browser, m) as w:
+        w.open("Bed number 0")
+        w.box.fill("Wake up")
+        w.wait(.7)
+        w.box.press("Enter")
+        w.until("it was not woken", lambda: '"--resume"' in (m.home / "started").read_text(), 20)
+        expect(w.box).to_have_value("")
+        paste(w, "mug.png", PNG)
+        waits = w.page.get_by_role("list", name="Waiting to be added")
+        expect(waits).to_contain_text("mug.png")
+        w.page.screenshot(path=pictures() / "waits-while-it-wakes.png")
+        w.open("Fix the till")
+        expect(waits).to_have_count(0)
+        expect(w.page.get_by_role("list", name="Added to the message")).to_have_count(0)
+        w.open("Bed number 0")
+        small(w, "mug.png")
+        expect(waits).to_have_count(0)
+        assert pictured() == [], arrived()
+        send(w, "Water the far bed")
+        w.until("the picture never arrived", lambda: len(pictured()) >= 1, 30)
+        w.wait(3)
+        one, = pictured()
+        assert "Water the far bed" in str(one["text"]) and sent(one) == [PNG], arrived()
+        assert sum("Water the far bed" in str(a["text"]) for a in arrived()) == 1, arrived()
+        assert got(m, other) == [], got(m, other)
+        nothing_left(w)
+
+
+REAL = [pasted_arrives_once, a_picture_without_words, two_pictures, the_cross_takes_it_out, loaded_again_before_send, line_lost_as_it_goes_up, the_agent_is_busy, the_picture_waits_with_its_words, no_enter_at_a_question, pasted_while_it_wakes]
 
 if __name__ == "__main__": main({s.__name__: with_mallee(s) for s in REAL})

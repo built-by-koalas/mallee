@@ -318,11 +318,14 @@ fn access_is_the_union_of_grants_and_rejoining_restores_none_of_them() {
     };
     s.ada.changed(s.path(), "lab", json!({"action":"group_create","group":"design"}));
     s.ada.changed(s.path(), "lab", json!({"action":"group_add","group":"design","account":"bo"}));
+    let kept = |kind, target| {
+        s.ada.kept(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":kind,"target":target}))
+    };
     grant("thread_share", "group", "design");
-    grant("thread_unshare", "account", "bo");
+    kept("account", "bo");
     assert_eq!(b.request(READ)["op"], "end");
     grant("thread_share", "account", "bo");
-    grant("thread_unshare", "group", "design");
+    kept("group", "design");
     assert_eq!(b.request(READ)["op"], "end");
     grant("thread_share", "group", "design");
     s.ada.changed(s.path(), "lab", json!({"action":"remove","account":"bo"}));
@@ -503,4 +506,18 @@ fn coowner_revocations_allow_time_to_recover() {
     denied(s.pipe().manage("lab", revoke.clone()));
     s.db().execute("UPDATE revocations SET at=unixepoch()-900", []).unwrap();
     s.ada.changed(s.path(), "lab", revoke);
+}
+
+#[test]
+fn unsharing_one_grant_says_who_still_reads_by_another() {
+    let s = Server::new();
+    let _bo = s.register("bo");
+    let mut owner = s.ada.pipe(s.path());
+    let mut say = |action: Value| owner.manage("lab", action);
+    say(json!({"action":"group_create","group":"backend"}));
+    say(json!({"action":"group_add","group":"backend","account":"bo"}));
+    say(json!({"action":"thread_share","thread":"l","kind":"group","target":"backend"}));
+    let unshare = |kind: &str, target: &str| json!({"action":"thread_unshare","thread":"l","kind":kind,"target":target});
+    assert_eq!(say(unshare("account", "bo")), json!({"op":"changed","still":["bo can still read lab/l"]}));
+    assert_eq!(say(unshare("group", "backend")), json!({"op":"changed"}));
 }

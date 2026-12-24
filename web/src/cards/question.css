@@ -15,7 +15,7 @@
 .q-sign { margin: 0 1px; padding: 0 3px; border: 1px solid var(--fail); border-radius: var(--r1); color: var(--fail); font: var(--small)/var(--small-l) var(--mono); }
 
 .q bdo { unicode-bidi: bidi-override; }
-.q-command { margin-bottom: 12px; border-radius: var(--r2); background: var(--code); overflow: hidden; }
+.q-command { margin: 0 -12px 12px; border-radius: var(--r2); background: var(--code); overflow: hidden; }
 .q-command pre { padding: 8px 12px; font-size: var(--ui); line-height: var(--ui-l); white-space: pre-wrap; overflow-wrap: anywhere; }
 .q-folded pre { max-height: 148px; overflow: hidden; mask-image: linear-gradient(#000 60%, transparent); }
 .q-command button { display: block; width: 100%; padding: 7px; border-top: 1px solid var(--line); color: var(--tint-t); font-size: var(--ui); font-weight: 400; }

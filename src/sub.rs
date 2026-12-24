@@ -1411,11 +1411,17 @@ pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), Strin
     let other = later_model(p, || said_there(p, &model_line(p, &session)));
     let (model, effort) = other.as_deref().map_or((p.model.as_str(), p.effort.as_str()), |model| (model, ""));
     let then = [p.agent.clone(), resume.into(), session];
+    let dir = mux::cwd(&p.id);
     let mode = mode_again(&tag(&p.id, "mode"), &mux::capture(&p.id));
+    if p.agent == "opencode" && matches!(mode, "ask" | "plan") {
+        if !p.ssh.is_empty() {
+            return Err("opencode in ask or plan mode is not supported on another machine".into());
+        }
+        crate::agents::opencode_ask_allowed(std::path::Path::new(&dir), &[])?;
+    }
     let argv = crate::agents::with_mode(&p.agent, mode, crate::agents::argv(&p.agent, model, effort, &then))?;
     let mut argv = interactive_argv(argv, None, &p.ssh, &p.worktree, &p.own);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
-    let dir = mux::cwd(&p.id);
     mux::under().restart_pane(&p.session, &p.id, &dir, None, &argv)?;
     up(p)?;
     if let Some(model) = &other {
@@ -1802,6 +1808,12 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let memory = crate::memory::facts_here();
     if !wired && !memory.is_empty() && (agent == "agy" || (!machine.is_empty() && agent != "grok")) {
         task = format!("{memory}\n{task}");
+    }
+    if agent == "opencode" && matches!(mode.as_str(), "ask" | "plan") {
+        if !on.is_empty() {
+            return Err("mallee sub: opencode in ask or plan mode is not supported on another machine".into());
+        }
+        crate::agents::opencode_ask_allowed(std::path::Path::new(&cwd), &[]).map_err(|e| format!("mallee sub: {e}"))?;
     }
     let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
     // On another machine its hooks don't reach this one: its session is noted there.
