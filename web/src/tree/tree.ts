@@ -39,3 +39,19 @@ const stamp = (row: Row): number => row.since ?? row.active;
 export function longest(rows: readonly Row[], host: string | undefined): Row | undefined {
   return rows.filter((r) => opensHere(r, host)).sort((a, b) => stamp(a) - stamp(b) || (a.thread < b.thread ? -1 : 1))[0];
 }
+
+export interface Worktree {
+  name: string;
+  /** Where it differs from the name. */
+  branch: string;
+  nodes: Node[];
+}
+
+/** A project's threads by where they work, as in the terminal. The order of the threads is kept, so what asks stands first. */
+export function byWorktree(nodes: readonly Node[]): Worktree[] {
+  return [...Map.groupBy(nodes, (n) => n.row.worktree)].map(([worktree, its]) => {
+    const branch = its.find((n) => n.row.branch !== "")?.row.branch ?? "";
+    const name = worktree || branch || "this folder";
+    return { name, branch: branch === name ? "" : branch, nodes: its };
+  });
+}

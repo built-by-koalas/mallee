@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { list, type Node } from "../list.ts";
 import type { Row } from "../wire.ts";
-import { grow, longest } from "./tree.ts";
+import { byWorktree, grow, longest } from "./tree.ts";
 
 const NOW = new Date(2026, 11, 23, 12);
 const hours = (n: number): number => NOW.getTime() / 1000 - n * 3600;
@@ -30,4 +30,10 @@ test("the open thread is never folded, nor a parent whose helper wants something
 test("the question that has waited longest, of those that can be answered here", () => {
   const rows = [row("new", { state: "asks", since: hours(1) }), row("long", { state: "asks", since: hours(3) }), row("helper", { state: "asks", since: hours(9), parent: "new" }), row("far", { state: "asks", since: hours(9), machine: "fedora" })];
   assert.equal(longest(rows, "macbook")?.thread, "long");
+});
+
+test("threads stand under their worktree, what asks first, the folder itself by its branch", () => {
+  const rows = [row("a", { state: "working", branch: "main" }), row("b", { state: "working", worktree: "till", branch: "till-fix" }), row("c", { state: "asks", worktree: "seeds", branch: "seeds" })];
+  const [trunk] = grow(list(rows, NOW).projects, undefined);
+  assert.deepEqual(byWorktree(trunk?.branches ?? []).map((w) => [w.name, w.branch, ids(w.nodes)]), [["seeds", "", ["c"]], ["main", "", ["a"]], ["till", "till-fix", ["b"]]]);
 });

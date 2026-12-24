@@ -21,9 +21,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
   const older = all && olderOn(props.machines, host);
   const look = { open, host };
   const koalas = (of: Node[]) => of.map((n) => <Branch key={n.row.thread} node={n} look={look} koala />);
-  const its = (of: Parameters<typeof grow>[0]) => grow(of, open).map((t) => <Project key={t.name} trunk={t} look={look} />);
-  // (New thread once: in the project of the open thread, else where New thread stands already)
-  const here = threads?.find((t) => t.thread === open)?.project ?? (route.at === "new" ? route.project : undefined);
+  const its = (of: Parameters<typeof grow>[0]) => grow(of, open).map((t) => <Project key={t.name} trunk={t} look={look} anew={route.at === "new" && route.project === t.name} />);
   return (
     <nav class="side" aria-label="Threads">
       <div class="head">
@@ -37,6 +35,8 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             {/* (a narrow window: the start page's box first, then what waits, and these in one row) */}
             {props.over}
             <div class={props.over ? "gl-nav" : undefined}>
+            {/* (the terminal's order: search first, then the inbox) */}
+            {some && <FindRow />}
             {some && <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
@@ -45,11 +45,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             <Go class="row" to={{ at: "usage" }} current={route.at === "usage" && "page"}>
               <Icon of="usage" /><span class="name">Usage</span>
             </Go>
-            {some && <FindRow />}
             </div>
-            <Go class="row" to={{ at: "new", ...(here !== undefined && here !== "" && { project: here }) }} current={route.at === "new" && "page"}>
-              <Icon of="plus" /><span class="name">New thread</span>
-            </Go>
             {some && <StopRow />}
             {first && koalas(first.koalas)}
           </div>

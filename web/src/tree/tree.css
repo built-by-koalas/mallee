@@ -1,7 +1,8 @@
-/* What the tree changes in the list: the sign leads the row, and a project says what folded into it. */
-.thread { padding-left: 20px; gap: 8px; }
-.thread .glyph { width: 12px; text-align: center; flex: none; }
-.thread .logo { opacity: .75; flex: none; }
+/* What the list has beyond 0.5.0's: a project says what folded into it, and New thread stands on its row. */
 .tr-done { flex: none; color: var(--t3); font-size: 12px; min-height: 24px; }
+.tr-new { flex: none; color: var(--t3); }
 /* (a narrow window: the start page stands in the list, and the list is what scrolls) */
 .side .list.scroll { height: auto; }
+.tr-wt { cursor: default; min-height: 24px; color: var(--t2); font-size: 13px; padding-left: 32px; }
+.tr-wt:hover { background: none; }
+.tr-tree .thread { padding-left: 44px; }
