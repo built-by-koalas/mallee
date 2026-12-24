@@ -202,7 +202,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
   // Only a retry of this same Send may count without moving away first.
   const thisSend = useMemo(() => Symbol(), [thread, d.asked, says]);
   const [blocked, setBlocked] = useState<symbol>();
-  const moveAway = blocked === thisSend && up && !d.flies ? "Send was here. Tap another part of the button or choice." : undefined;
+  const moveAway = sentAt && blocked === thisSend && up && !d.flies ? "Send was here. Tap another part of the button or choice." : undefined;
 
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
   const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined} ${says}`;
@@ -313,7 +313,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
           const control = (e.target as Element).closest(ANSWERS);
           if (!control) return;
           const repeat = sentAt && e.detail > 0 && (sentAt.send !== thisSend || control.matches(".q-option"));
-          setBlocked(repeat ? thisSend : undefined);
+          if (repeat) setBlocked(thisSend);
           if (!repeat && performance.now() - born.current >= OPENS) return;
           e.preventDefault();
           e.stopPropagation();
