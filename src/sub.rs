@@ -91,7 +91,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let [from, to, note @ ..] = rest else { return Err(HELP.into()) };
             let panes = mux::try_all_panes()?;
             let (a, b) = (names::resolve(&panes, from)?, names::resolve(&panes, to)?);
-            let (said, _) = reply(&root, a, &mux::capture(&a.id));
+            let (said, _, _) = reply(&root, a, &mux::capture(&a.id));
             let note = note.join(" ");
             let lead = if note.is_empty() { "Here is what another agent came to; carry on from it.".to_string() } else { note };
             let kept = tell_unless_stopped(b, &format!("{lead}\n\nFrom {} ({}), its task \"{}\":\n{said}", a.name, a.agent, a.task))?;
@@ -2962,16 +2962,25 @@ fn phase(p: &mux::Pane) -> (Phase, String) {
 
 /// What was said since the last thing asked, and which turn that is: its conversation, and where its
 /// last words are in it. None while nothing is said.
-fn last_said(c: &readers::Conversation, turns: &[readers::Turn]) -> Option<(String, String)> {
+fn last_said(c: &readers::Conversation, turns: &[readers::Turn]) -> Option<(String, String, Vec<String>)> {
     let from = turns.iter().rposition(|t| t.kind == "asked").map_or(0, |i| i + 1);
     let said: Vec<(usize, &str)> = turns.iter().enumerate().skip(from).filter(|(_, t)| t.kind == "said").map(|(i, t)| (i, t.text.trim())).filter(|(_, t)| !t.is_empty()).collect();
     let (last, _) = said.last()?;
-    Some((said.iter().map(|(_, t)| *t).collect::<Vec<_>>().join("\n\n"), format!("{}@{last}", c.id)))
+    // Use only git commit results in this task. Other helpers may share its checkout.
+    let mut commits = Vec::new();
+    if from > 0 {
+        for t in &turns[from..] {
+            if t.kind == "commit" && !t.hash.is_empty() && !commits.contains(&t.hash) {
+                commits.push(t.hash.clone());
+            }
+        }
+    }
+    Some((said.iter().map(|(_, t)| *t).collect::<Vec<_>>().join("\n\n"), format!("{}@{last}", c.id), commits))
 }
 
 /// What a sub said in its last turn, from its transcript, and which turn; else the last its screen
 /// shows, of no turn.
-fn reply(root: &str, p: &mux::Pane, screen: &str) -> (String, String) {
+fn reply(root: &str, p: &mux::Pane, screen: &str) -> (String, String, Vec<String>) {
     let since = tag(&p.id, "since").parse().unwrap_or(0);
     let t = crate::Target { epoch: 0, pane: p.id.clone(), conversation: p.conv.clone(), agent: p.agent.clone(), since, ..Default::default() };
     if let Some(c) = crate::find(&t, root) {
@@ -2987,9 +2996,9 @@ fn reply(root: &str, p: &mux::Pane, screen: &str) -> (String, String) {
     let dir = std::path::Path::new(&stream);
     let said = if stream.is_empty() { String::new() } else { mallee_driver::wire::at(dir).last_said(dir) };
     if !said.trim().is_empty() {
-        return (said, String::new());
+        return (said, String::new(), Vec::new());
     }
-    (crate::detail_of(&p.agent, screen).said, String::new())
+    (crate::detail_of(&p.agent, screen).said, String::new(), Vec::new())
 }
 
 /// The last thing it said, without what it said on the way there. None when its conversation is not found.
@@ -3000,7 +3009,7 @@ pub(crate) fn final_words(root: &str, p: &mux::Pane) -> Option<String> {
 
 /// Its reply to what it was told at `since` (seconds), from its conversation: None while what it was
 /// told is not in it yet, or nothing is said after it.
-fn answered(root: &str, p: &mux::Pane, since: i64) -> Option<(String, String)> {
+fn answered(root: &str, p: &mux::Pane, since: i64) -> Option<(String, String, Vec<String>)> {
     let t = crate::Target { epoch: 0, pane: p.id.clone(), conversation: p.conv.clone(), agent: p.agent.clone(), since: tag(&p.id, "since").parse().unwrap_or(0), ..Default::default() };
     let c = crate::find(&t, root)?;
     let turns = readers::read(&c);
@@ -3107,6 +3116,7 @@ pub struct Watch {
     pub said: String,
     /// the turn those words are of (its conversation, and where in it), "" off its screen
     turn: String,
+    commits: Vec<String>,
     question: Option<Question>,
     /// its file said at the look before that it is at its limit
     limited: bool,
@@ -3176,16 +3186,16 @@ impl Watch {
                     || rest.elapsed() >= Duration::from_secs(3) && (self.worked || told >= 15 && !unsure)
                     // (claude's hooks say its turn's end: no moment to wait; one read from its screen can pause between steps)
                     || (p.agent == "claude" || rest.elapsed() >= Duration::from_secs(1)) && answered().is_some_and(|w| {
-                        (self.said, self.turn) = w;
+                        (self.said, self.turn, self.commits) = w;
                         true
                     });
                 // its reply read once it is done, and again while none is found (its transcript can come after its screen settles)
                 if done && (self.state != "done" || self.said.trim().is_empty()) {
-                    (self.said, self.turn) = reply(root, p, &screen);
+                    (self.said, self.turn, self.commits) = reply(root, p, &screen);
                 }
                 // the turn told already, before it was told more: looked for again, not told as new
                 let old = done && told_before(&tag(&p.id, "reported"), &sent, &self.turn);
-                if old { self.said.clear(); }
+                if old { self.said.clear(); self.commits.clear(); }
                 self.state = if done { "done" } else if self.state == "working" { "working" } else { "resting" };
                 if done && self.said.trim().is_empty() && rest.elapsed() < Duration::from_secs(15) {
                     return None;
@@ -3361,6 +3371,18 @@ fn carried_on(thread: &str, task: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_commits_in_the_latest_helper_task_are_reported() {
+        use crate::readers::{Conversation, Turn};
+        let c = Conversation::default();
+        let ask = Turn { kind: "asked".into(), ..Default::default() };
+        let commit = |hash: &str| Turn { kind: "commit".into(), hash: hash.into(), ..Default::default() };
+        let said = Turn { kind: "said".into(), text: "Saw unrelated abc1234 in git log".into(), ..Default::default() };
+        let turns = [ask.clone(), commit("1111111"), ask, commit("2222222"), commit("2222222"), said];
+        assert_eq!(super::last_said(&c, &turns).unwrap().2, ["2222222"]);
+        assert!(super::last_said(&c, &turns[3..]).unwrap().2.is_empty());
+    }
+
     #[test]
     fn helper_week_begins_at_local_monday_even_when_clocks_change() {
         let utc = |s| crate::readers::seconds(s).unwrap();
