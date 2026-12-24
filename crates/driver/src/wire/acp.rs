@@ -630,6 +630,12 @@ fn hold_to(acp: &Acp, s: &Start) -> Result<(), String> {
     }
 }
 
+pub(super) fn can_switch(dir: &Path, value: &str) -> bool {
+    !matches!(value.to_ascii_lowercase().as_str(), "plan" | "ask")
+        || !std::fs::read_to_string(dir.join("agent")).is_ok_and(|a| a.trim() == "opencode")
+        || super::started_in(dir).is_ok_and(|m| matches!(m.trim(), "ask" | "plan"))
+}
+
 impl Acp {
     /// The id of the mode the session says it is in, "" where it says none.
     fn mode_now(&self, dir: &Path) -> String {
@@ -760,12 +766,8 @@ impl Wire for Acp {
         if !s.choices.iter().any(|c| c.value == value) {
             return Err(format!("{} has no such choice", s.name));
         }
-        let is_opencode = std::fs::read_to_string(dir.join("agent")).is_ok_and(|a| a.trim() == "opencode");
-        if is_opencode && s.kind == Kind::Mode && matches!(value.to_ascii_lowercase().as_str(), "plan" | "ask") {
-            let started = super::started_in(dir).unwrap_or_default();
-            if !matches!(started.trim(), "ask" | "plan") {
-                return Err(format!("opencode was started without asking policies and cannot be switched to {value}; start it in {value} mode"));
-            }
+        if s.kind == Kind::Mode && !can_switch(dir, value) {
+            return Err(format!("opencode was started without asking policies and cannot be switched to {value}; start it in {value} mode"));
         }
         set_raw(dir, setting, value)?;
         if s.kind == Kind::Mode { keep(dir, "mode.set", value)?; }

@@ -101,7 +101,7 @@ fn show(app: &mut App, view: &str) {
         "palette" => app.overlay = Overlay::Palette,
         "timeline" => app.overlay = Overlay::Timeline,
         "ribbon" => app.overlay = Overlay::Ribbon,
-        "modes" => app.overlay = Overlay::Modes,
+        "modes" => app.open_modes(),
         "places" => app.overlay = Overlay::Places,
         "subs" => app.overlay = Overlay::Subs,
         "memory" => app.overlay = Overlay::Memory,
@@ -191,6 +191,78 @@ fn drawn(app: &mut App, w: u16, h: u16) -> ratatui::buffer::Buffer {
 
 fn what(app: &App, x: u16, y: u16) -> Option<super::Hit> {
     app.hits.borrow().iter().rev().find(|(r, _)| r.contains((x, y).into())).map(|(_, h)| *h)
+}
+
+#[test]
+fn protocol_modes_are_the_ones_this_thread_can_take() {
+    super::plan_comments::alone("sizes::protocol_modes_are_the_ones_this_thread_can_take", || {
+        let mut app = app("thread");
+        let menu = |app: &mut App, height| drawn(app, 112, height).content.iter().map(|c| c.symbol()).collect::<String>();
+        app.open_modes();
+        assert!(menu(&mut app, 32).contains("› plan"));
+        let pane = "w-shop01";
+        let dir = mallee::wired::dir(pane);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wire"), "codex").unwrap();
+        std::fs::write(dir.join("mode"), "ask").unwrap();
+        std::fs::write(dir.join("out.jsonl"), "{\"id\":\"models-1\",\"result\":{\"data\":[]}}\n").unwrap();
+        app.session.target.lock().unwrap().pane = pane.into();
+        app.open_modes();
+        for h in [32, 10] {
+            let shown = menu(&mut app, h);
+            assert!(shown.contains("› ask") && shown.contains("auto") && !shown.contains("reads and plans"), "{shown}");
+        }
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.overlay_key(key(KeyCode::Down));
+        app.overlay_key(key(KeyCode::Enter));
+        assert_eq!(std::fs::read_to_string(dir.join("mode")).unwrap(), "auto");
+        app.open_modes();
+        assert!(menu(&mut app, 32).contains("› auto"));
+        app.overlay_key(key(KeyCode::Esc));
+        app.input.set("/plan");
+        assert!(!app.menu().iter().any(|row| row.label == "/plan"));
+        app.key(key(KeyCode::Enter));
+        assert!(app.session.note.contains("no plan mode"), "{}", app.session.note);
+        app.session.note.clear();
+        app.session.send("/plan");
+        assert!(app.session.note.contains("no plan mode"));
+        assert_eq!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap(), "");
+    });
+}
+
+#[test]
+fn protocol_modes_never_take_a_label_in_place_of_a_withdrawn_id() {
+    super::plan_comments::alone("sizes::protocol_modes_never_take_a_label_in_place_of_a_withdrawn_id", || {
+        let mut app = app("thread");
+        app.session.agent = "grok".into();
+        let pane = "w-shop02";
+        app.session.target.lock().unwrap().pane = pane.into();
+        let dir = mallee::wired::dir(pane);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("wire"), "acp").unwrap();
+        std::fs::write(dir.join("session"), "shop").unwrap();
+        let offer = |ids: &[&str]| {
+            let modes: Vec<_> = ids.iter().map(|id| serde_json::json!({"id": id, "name": "plan"})).collect();
+            let state = serde_json::json!({"modes": {"currentModeId": "plan", "availableModes": modes}});
+            std::fs::write(dir.join("session.json"), state.to_string()).unwrap();
+        };
+        offer(&["auto", "plan"]);
+        app.input.set("/plan");
+        assert!(app.menu().iter().any(|row| row.insert == "/plan"));
+        app.open_modes();
+        offer(&["auto", "auto\nplan"]);
+        app.overlay_key(KeyCode::Enter.into());
+        assert!(app.session.note.contains("no mode plan"), "{}", app.session.note);
+        assert!(!dir.join("in.jsonl").exists());
+        assert!(!app.menu().iter().any(|row| row.label == "/plan"));
+        app.open_modes();
+        assert_eq!(app.modes.rows, [("auto".to_string(), String::new())]);
+        app.session.target.lock().unwrap().pane = "w-shop03".into();
+        app.overlay_key(KeyCode::Enter.into());
+        assert!(app.session.note.contains("thread changed"));
+        app.open_modes();
+        assert_eq!(app.overlay, Overlay::None);
+    });
 }
 
 #[test]

@@ -253,12 +253,14 @@ fn after_a_change_of_mode_its_terminal_has_the_new_one_or_is_refused() {
     // started without asking policies: switching to plan mid-session is refused
     let mode_setting = wire::of("opencode").unwrap().settings(&dir).into_iter().find(|s| s.kind == wire::Kind::Mode).unwrap();
     assert!(wire::of("opencode").unwrap().set(&dir, &mode_setting.id, "plan").is_err());
+    assert!(!wire::modes(&dir).unwrap().choices.iter().any(|c| c.value == "plan"));
     // started in ask (with asking policies): switching to plan and back works and keeps asking in terminal()
     let mut s_ask = st.spec("opencode", "hold");
     s_ask.dir = st.0.join("s-ask-switch");
     s_ask.mode = "ask".into();
     wire::of("opencode").unwrap().start(&s_ask).unwrap();
     assert_eq!(plan(&s_ask.dir), Ok(false));
+    assert!(wire::modes(&s_ask.dir).unwrap().choices.iter().any(|c| c.value == "plan"));
     set(&s_ask.dir, "plan");
     assert_eq!(plan(&s_ask.dir), Ok(true));
     assert!(wire::of("opencode").unwrap().terminal(&s_ask.dir, "opencode", "x").unwrap().join(" ").contains("\"resource\":\"shell:*\""));
