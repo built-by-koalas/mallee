@@ -238,5 +238,7 @@
 .mc-title.mc-cmd { font: var(--ui)/var(--ui-l) var(--mono); min-width: 0; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mc-head:has(> .mc-cmd) { height: auto; min-height: 32px; align-items: flex-start; }
 .mc-head > .mc-cmd { padding-block: 6px; }
-/* (its signs stay on the first line: each a line of the head's height) */
-.mc-head:has(> .mc-cmd) > :not(.mc-cmd) { height: 32px; min-height: 0; display: inline-flex; align-items: center; }
+/* (its signs stay on the first line: each a line of the head's height. Named one by one: as a box, the tooltip around Copy
+   made the browser go over the whole page for a screen reader at each new line) */
+.mc-head:has(> .mc-cmd) :is(.mc-icon, .mc-state, .mc-copy) { height: 32px; min-height: 0; }
+.mc-head:has(> .mc-cmd) .mc-state { display: inline-flex; align-items: center; }
