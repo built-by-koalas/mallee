@@ -178,6 +178,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const [by, setBy] = useState<UsageBy>("agent");
   const [data, setData] = useState<UsageAnswer>();
   const [counted30, setCounted30] = useState<number>();
+  const [decisions, setDecisions] = useState<string[]>();
   const [askPressed, setAskPressed] = useState(false);
   const [error, setError] = useState<string>();
   /** the open row, by what it is grouped by: an agent, a project, a model or a day */
@@ -507,6 +508,14 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                   <p key={item.machine} class="us-foot">Not counted: {item.machine}, {item.why}.</p>
                 ))}
               </section>
+              <details class="us-foot" onToggle={(e) => {
+                if (e.currentTarget.open) void ask("usage_decisions", {}).then((reply) => {
+                  setDecisions("error" in reply ? [reply.error] : reply.result);
+                });
+              }}>
+                <summary>Efficiency decisions</summary>
+                {(decisions ?? ["Reading decisions…"]).map((line, i) => <p key={i}>{line}</p>)}
+              </details>
             </>
           )}
         </div>

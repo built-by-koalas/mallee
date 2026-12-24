@@ -41,6 +41,7 @@ const HIT_ROW_BASE: u32 = 100;
 use usage::{Agent, Answer, By, Limit, Used};
 
 enum Msg {
+    Decisions(Vec<String>),
     Loaded { seq: u64, days: u32, by: By, checked_count: bool, started_count: bool, answer: Result<Answer, String> },
     Children { seq: u64, days: u32, by: By, answer: Result<Answer, String> },
     Counted(Result<(), String>),
@@ -94,6 +95,7 @@ fn row_id(row: &DisplayRow) -> Option<(bool, String)> {
 }
 
 struct UsagePage {
+    decisions: Option<(Vec<String>, usize)>,
     days: u32,
     by: By,
     picked_days: bool,
@@ -126,6 +128,7 @@ pub fn open(_app: &mut App) -> Option<Box<dyn Page>> {
     let (tx, rx) = mpsc::channel();
     let now = now_secs();
     let mut page = UsagePage {
+        decisions: None,
         days: 30,
         by: By::Agent,
         picked_days: false,
@@ -881,12 +884,21 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
 
 impl Page for UsagePage {
     fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect) {
+        if let Some((lines, top)) = &mut self.decisions {
+            let rows: Vec<_> = lines.iter().flat_map(|l| crate::view::wrap(l, usize::from(area.width.max(1)))).collect();
+            *top = (*top).min(rows.len().saturating_sub(usize::from(area.height)));
+            for (y, line) in (area.y..area.bottom()).zip(rows.into_iter().skip(*top)) {
+                put(frame, area.x, y, area.width, Line::styled(line, HOME_TEXT));
+            }
+            return;
+        }
         self.now = now_secs();
         render(self, app, frame, area, &offset);
     }
 
     fn hints(&self, _app: &App) -> (Line<'static>, Line<'static>) {
         let mut line = Line::default();
+        if self.decisions.is_some() { return (Line::from("↑ ↓  scroll    Esc  back to Usage"), Line::default()); }
         let by_hint = format!("by {}", by_next_hint(self.by));
         let pairs = [
             ("Enter", "open"),
@@ -894,6 +906,7 @@ impl Page for UsagePage {
             ("↔", "days"),
             ("a", "ask all"),
             ("r", "count again"),
+            ("e", "decisions"),
             ("Esc", "back"),
         ];
         for (i, (k, does)) in pairs.iter().enumerate() {
@@ -908,7 +921,19 @@ impl Page for UsagePage {
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl { return Did::Passed; }
+        if self.decisions.is_some() {
+            if matches!(key.code, KeyCode::Up | KeyCode::Down) { self.scroll(app, key.code == KeyCode::Down); }
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('e' | 'q')) { self.decisions = None; }
+            return Did::Kept;
+        }
         match key.code {
+            KeyCode::Char('e') => {
+                let root = app.session.root.clone();
+                let tx = self.tx.clone();
+                self.decisions = Some((vec!["Reading decisions…".into()], 0));
+                thread::spawn(move || { let _ = tx.send(Msg::Decisions(mallee::factory::decisions(Some(&root)))); });
+                Did::Kept
+            }
             KeyCode::Esc | KeyCode::Char('q') => Did::Closed,
             KeyCode::Tab => {
                 let i = BY_ALL.iter().position(|b| *b == self.by).unwrap_or(0);
@@ -1002,6 +1027,10 @@ impl Page for UsagePage {
     }
 
     fn scroll(&mut self, _app: &mut App, down: bool) {
+        if let Some((_, top)) = &mut self.decisions {
+            *top = if down { top.saturating_add(1) } else { top.saturating_sub(1) };
+            return;
+        }
         if down {
             self.selected = self.selected.saturating_add(1);
         } else {
@@ -1014,6 +1043,10 @@ impl Page for UsagePage {
         let mut dirty = false;
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Msg::Decisions(lines) if self.decisions.is_some() => {
+                    self.decisions = Some((lines, 0));
+                    dirty = true;
+                }
                 Msg::Loaded { seq, days, by, checked_count, started_count, answer } if seq == self.seq && days == self.days && by == self.by => {
                     if checked_count && !started_count {
                         self.count_running = usage::counting().is_some();
@@ -1181,6 +1214,7 @@ mod tests {
     fn blank_page(ans: Answer) -> UsagePage {
         let (tx, rx) = mpsc::channel();
         UsagePage {
+            decisions: None,
             days: ans.days,
             by: By::Agent,
             picked_days: true,

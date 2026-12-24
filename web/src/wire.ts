@@ -546,6 +546,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** One file of the open thread's checkout, read only (never kept shut, ignored or outside the checkout). */
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
+  usage_decisions: { params: Record<string, never>; result: string[] };
   usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
   /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
    *  the button, never as the page opens or on a timer. Answered at once: `usage` says `asking` until they have told, half a

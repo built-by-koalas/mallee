@@ -74,6 +74,8 @@ def a_day_as_the_command_says_it(browser: Browser, m: Mallee) -> None:
         for row, name, percent, resets in zip(codex.all(), ("5 hours", "week"), ("12%", "85%"), told.groups()):
             for words in (name, percent, resets): expect(row).to_contain_text(words)
         expect(codex.first).to_contain_text("Plus")
+        w.page.get_by_text("Efficiency decisions", exact=True).click()
+        expect(w.page.get_by_text("Global · on (default)", exact=True)).to_be_visible()
         w.picture("usage-as-the-command")
 
 

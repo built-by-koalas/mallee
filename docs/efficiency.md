@@ -31,3 +31,17 @@ Use `mallee factory report <run>` to read the last recorded check in workflow or
 For a completed Rust test suite the short form drops ordinary passing test names when that saves space. Failure details and warnings remain in place. Unrecognized and interrupted output stays whole. The source is the private redacted log already captured by the factory, subject to terminal scrollback limits. The command never reruns a check or changes live output.
 
 The run folder under the repository’s common Git directory contains `mallee/factory/<run>/reports.jsonl`. Each successful delivery appends a receipt with the job, time, exit, mode, omitted lines, source bytes and delivered bytes. For a comparison, add every delivery including expansions. These are bytes sent to the caller. Whether a model consumed them and how many tokens it used remain unknown.
+
+## Controls and decisions
+
+Use the `[efficiency]` section of your existing Mallee configuration. User defaults live in `$XDG_CONFIG_HOME/mallee/config.toml` (normally `~/.config/mallee/config.toml`). Project settings live in the common Git directory under `mallee/config.toml`. Linked worktrees share these settings.
+
+```toml
+[efficiency]
+enabled = true
+compact_reports = false
+```
+
+A false `enabled` at either scope switches off automatic reductions. Otherwise a project setting for `compact_reports` overrides the user default. Both switches default to true. An unreadable setting falls back to full reports. `--raw` and `MALLEE_COMPACT_REPORTS=0` take precedence for a single report or process. Changes apply on the next request. This optimization schedules no background jobs and cannot recall output already delivered.
+
+Press **e** in terminal Usage or expand **Efficiency decisions** in browser Usage. The views read receipts for saved local projects on demand. The terminal and `mallee factory decisions` include the current checkout as well. The ten newest entries show the job, action, delivered bytes and reason. Use the job’s first eight characters as the run ID to retrieve the full report. A receipt never approves a request. Questions remain in Inbox, and the factory keeps its explicit model choice across restarts.
