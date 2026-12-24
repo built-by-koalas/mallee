@@ -938,7 +938,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// SHARE.md: an agent neither posts as the person nor changes who reads, and doesn't read a shared thread. A guard,
 /// not a wall: it runs as the same user and can leave its pane's environment.
-fn not_for_an_agent(root: &Path, args: &[&str]) -> Result<(), String> {
+fn not_for_an_agent(root: &std::path::Path, args: &[&str]) -> Result<(), String> {
     let shared = match args {
         ["post" | "queue", ..] | ["thread", "share" | "unshare", ..] => None,
         ["read" | "show" | "review" | "handoff" | "watch", log, ..] if org::valid_log(log) => Some(*log),
