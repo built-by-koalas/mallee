@@ -564,7 +564,8 @@ const rules = {
         if (beside) assert.equal(await p.locator(".ch-file-btn", { hasText: new RegExp(`^${name.replace(".", "\\.")}`) }).locator(".ch-told").textContent(), told);
       }
       await card("window.jpg").getByText("Too big to show: at most 5 MB.").first().waitFor();
-      assert.equal(await p.locator(".mc-row").count(), 0);
+      // (the talk beside the changes has lines of its own)
+      assert.equal(await p.locator(".ch-card .mc-row").count(), 0);
       assert.ok(await p.locator(".ch-pic canvas").evaluateAll((all) => all.every((e) => e.getBoundingClientRect().right <= e.closest(".ch-card").getBoundingClientRect().right)), `${width}: a picture runs past its card`);
       await p.close();
     }
@@ -1289,7 +1290,9 @@ const rules = {
         const seen = new MutationObserver(() => {
           if (!document.querySelector(there)) return;
           seen.disconnect();
-          for (const key of keys) document.body.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true }));
+          // (`mod`: the computer's own, as the page takes it: Command on a Mac, Control elsewhere)
+          const mac = /Mac|iPhone|iPad/i.test(navigator.userAgent);
+          for (const { mod, ...key } of keys) document.body.dispatchEvent(new KeyboardEvent("keydown", { ...key, ...(mod && { metaKey: mac, ctrlKey: !mac }), bubbles: true }));
         });
         seen.observe(document, { subtree: true, childList: true });
       }, [there, keys]);
@@ -1301,7 +1304,7 @@ const rules = {
     await stop(till).waitFor({ state: "detached" });
     await till.close();
     // (the list's keys: "n" among them, whose box only comes in a later draw than the first)
-    const first = await pressed("/?sample=shop", ".skip", [{ key: "k", ctrlKey: true, metaKey: false }]);
+    const first = await pressed("/?sample=shop", ".skip", [{ key: "k", mod: true }]);
     await first.getByRole("dialog").waitFor({ timeout: 8000 });
     await first.close();
   },
