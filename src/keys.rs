@@ -296,7 +296,7 @@ pub struct Chords {
 
 fn suffix(k: KeyCode) -> String {
     match k {
-        Char(' ') => "space".into(),
+        Char(' ') => "Space".into(),
         Char(c) => c.to_string(),
         _ => label((k, KeyModifiers::NONE)),
     }
