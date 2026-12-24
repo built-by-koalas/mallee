@@ -35,6 +35,26 @@ fn run(data: &Path, args: &[&str], input: &[u8]) -> std::process::Output {
     })
 }
 
+/// For the recovery kit and for posting an unknown CODEX_ variable is codex's: only what codex's docs have a
+/// person set is theirs.
+#[test]
+fn an_unknown_codex_variable_is_refused_and_a_persons_own_are_not() {
+    let data = tempfile::tempdir().unwrap();
+    let print = "ab".repeat(32);
+    for args in [&["post", "lab/l"][..], &["roster", "init", &print, "--kit-pipe"]] {
+        let said = |var: &str| {
+            let out = relay(data.path()).args(args).env(var, data.path()).output().unwrap();
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        let new = said("CODEX_NEW_NAME");
+        assert!(new.contains("an agent") && new.contains("CODEX_NEW_NAME") && new.contains("your own"), "{args:?}: {new}");
+        for var in ["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_CA_CERTIFICATE", "CODEX_INSTALL_DIR", "CODEX_NON_INTERACTIVE"] {
+            let why = said(var);
+            assert!(!why.contains("an agent"), "{var} {args:?}: {why}");
+        }
+    }
+}
+
 #[test]
 fn an_agent_neither_posts_nor_shares() {
     let data = tempfile::tempdir().unwrap();
