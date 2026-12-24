@@ -4,7 +4,7 @@ import { createContext } from "preact";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { gathered, line } from "./talk/work.ts";
+import { gathered } from "./talk/work.ts";
 import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
@@ -379,7 +379,7 @@ const BlockView = memo(
 /** The work between two of the agent's words: one line, and what it was when opened. */
 function Work({ block, folder, live, agent }: Omit<BlockProps, "reply">) {
   return (
-    <Fold says={line(block, folder)}>
+    <Fold says={summary(block.turns, folder)}>
       {block.of?.map((b, i) => <BlockView key={b.id} block={b} folder={folder} live={live && i === block.of!.length - 1} agent={agent} reply={undefined} />)}
     </Fold>
   );

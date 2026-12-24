@@ -1,6 +1,6 @@
 // In earlier turns all the agent did between two of its words is one line that opens. The turn at work and the one before
 // it stay as they are (BUILD-D2.md).
-import { fileOf, summary, type Block, type Summary } from "../words.ts";
+import type { Block } from "../words.ts";
 
 const WORK = new Set(["tools", "edit", "command", "thought"]);
 
@@ -22,17 +22,4 @@ export function gathered(all: readonly Block[]): Block[] {
     for (const turn of block.turns) run.turns.push(turn);
   }
   return out;
-}
-
-/** "Worked 4 min · 2 files". Minutes only where the turns carry times; never that tests passed: mallee doesn't know it. */
-export function line(block: Block, folder: string): Summary {
-  const { turns } = block;
-  const said = summary(turns, folder);
-  const changed = new Set(block.of?.filter((b) => b.kind === "edit").flatMap((b) => b.turns.map((t) => fileOf(t, folder))));
-  const first = Date.parse(turns[0]?.at ?? ""), last = turns.at(-1);
-  const minutes = Math.floor((Date.parse(last?.at ?? "") + (last?.took ?? 0) - first) / 60_000);
-  // Only looked and ran: what it was says more than how much.
-  if (changed.size === 0) return said;
-  const text = [minutes > 0 ? `Worked ${minutes} min` : "Worked", `${changed.size} ${changed.size === 1 ? "file" : "files"}`].join(" · ");
-  return { parts: [{ text, name: false }], failed: said.failed };
 }
