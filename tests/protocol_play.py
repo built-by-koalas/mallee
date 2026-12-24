@@ -18,7 +18,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN, OUT = str(Path(sys.argv[1]).resolve()), Path(sys.argv[2]).resolve()
-AGENTS = sys.argv[3:] or ["grok", "opencode", "agy", "codex"]
+# (codex:<kind> plays a request of that kind, which can only be refused)
+AGENTS = sys.argv[3:] or ["grok", "opencode", "agy", "codex", "codex:writeStdin", "codex:later"]
 sys.argv = [sys.argv[0], BIN]
 sys.path.insert(0, str(ROOT / "tests"))
 import tui_terminal  # noqa: E402  (reads the program from argv)
@@ -84,7 +85,41 @@ exec sleep 600
         (bin_ / name).chmod(0o700)
 
 
+def refused(t, page_of, mallee, home: Path, out: Path, name: str) -> None:
+    """A card that can only be refused: no key, click or command says yes to it."""
+    def waits() -> None:
+        time.sleep(1)
+        assert "asks" in mallee("sub", "list"), "it was answered"
+    shown = t.tmux("capture-pane", "-pt", "look")
+    assert "Not a new command" in shown and "Yes" not in shown and "❯ 1" not in shown and "Send to " not in shown, shown
+    for key in ("Enter", "y", "2", "Enter"):
+        t.keys(key)
+    waits()
+    mallee("sub", "answer", "till", "2", may_fail=True)
+    mallee("sub", "answer", "till", "yes", may_fail=True)
+    waits()
+    page = page_of()
+    card = page.locator("section.q")
+    assert not card.get_by_role("button", name=re.compile("^(Allow|Yes|Approve|Once|Always|Start)")).count(), card.inner_text()
+    assert "open this thread in mallee in the terminal" not in card.inner_text(), "sent to the terminal for a yes it has not"
+    for key in ("Enter", "y", "2", "Enter"):
+        page.keyboard.press(key)
+    waits()
+    page.screenshot(path=out / f"{name}-browser-asks.png")
+    card.get_by_text("No", exact=True).first.click()
+    time.sleep(1)
+    send = card.get_by_role("button", name=re.compile("^Send"))
+    if send.count(): send.first.click()
+    card.wait_for(state="detached", timeout=15000)
+    page.close()
+    told = "".join(f.read_text() for f in (home / ".cache/mallee/streams").glob("w-*/in.jsonl"))
+    assert '"decision":"decline"' in told and '"decision":"accept' not in told, told
+
+
 def play(agent: str, browser) -> list[str]:
+    agent, _, kind = agent.partition(":")
+    name = f"{agent}-{kind}" if kind else agent
+    task = f"kind-{kind}" if kind else TASK[agent]
     said: list[str] = []
     root = Path(tempfile.mkdtemp(prefix="pp-", dir="/tmp"))
     home, repo = root / "home", root / "shop"
@@ -106,15 +141,15 @@ def play(agent: str, browser) -> list[str]:
     def tmux(*args: str) -> str:
         return subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], *args], env=env, text=True, capture_output=True, timeout=10).stdout
 
-    def picture(name: str, screen: str) -> None:
+    def picture(what: str, screen: str) -> None:
         page = browser.new_page(viewport={"width": 1100, "height": 700})
         page.set_content(as_html(screen))
-        page.locator("pre").screenshot(path=OUT / f"{agent}-{name}.png")
+        page.locator("pre").screenshot(path=OUT / f"{name}-{what}.png")
         page.close()
 
     web = None
     try:
-        mallee("sub", "start", agent, "--name", "till", TASK[agent])
+        mallee("sub", "start", agent, "--name", "till", task)
         time.sleep(2)
         listed = mallee("sub", "list", "--json")
         assert '"w-' in listed or "sw-" in listed, f"no pane-less thread:\n{listed}"
@@ -128,6 +163,20 @@ def play(agent: str, browser) -> list[str]:
         t.click("till")
         time.sleep(3)
         picture("terminal-asks", screen())
+        if kind:
+            def page_of():
+                nonlocal web
+                web = subprocess.Popen([BIN, "web", "--serve"], cwd=repo, env=env, stdout=subprocess.PIPE, text=True, start_new_session=True)
+                assert web.stdout and web.stdout.readline() == "ready\n", "mallee web did not start"
+                page = browser.new_page(viewport={"width": 1200, "height": 800})
+                page.goto(re.search(r"http://\S+", mallee("web", "--no-open"))[0])
+                page.get_by_role("navigation", name="Threads").get_by_text(task).first.click()
+                page.locator("section.q").wait_for(timeout=15000)
+                time.sleep(1.5)
+                return page
+            refused(t, page_of, mallee, home, OUT, name)
+            picture("terminal-answered", screen())
+            return said
         # a command is drawn as one: its heading, and it as a block (codex's stand-in asks with fields of its own)
         # (codex carries no command beside its words yet: its text is drawn)
         assert agent == "codex" or "Run this command?" in t.tmux("capture-pane", "-pt", "look"), "the command is not drawn as one"
@@ -145,10 +194,10 @@ def play(agent: str, browser) -> list[str]:
         assert url, "no address"
         page = browser.new_page(viewport={"width": 1200, "height": 800})
         page.goto(url[0])
-        page.get_by_role("navigation", name="Threads").get_by_text(TASK[agent]).first.click()
+        page.get_by_role("navigation", name="Threads").get_by_text(task).first.click()
         page.locator("section.q").wait_for(timeout=15000)
         time.sleep(1.5)
-        page.screenshot(path=OUT / f"{agent}-browser-asks.png")
+        page.screenshot(path=OUT / f"{name}-browser-asks.png")
         # what was told it is there, transcript or none; and a command is drawn as claude's are
         assert not page.get_by_text("Nothing said yet").count(), "an empty talk after sending"
         assert agent == "codex" or "wants to run a command" in page.locator("section.q").inner_text(), "the command is not drawn as one"
@@ -159,7 +208,7 @@ def play(agent: str, browser) -> list[str]:
         if send.count(): send.first.click()
         page.locator("section.q").wait_for(state="detached", timeout=15000)
         time.sleep(3)
-        page.screenshot(path=OUT / f"{agent}-browser-answered.png")
+        page.screenshot(path=OUT / f"{name}-browser-answered.png")
         page.close()
         time.sleep(2)
         picture("terminal-answered", screen())
@@ -175,7 +224,7 @@ def play(agent: str, browser) -> list[str]:
         mallee("sub", "list", may_fail=True)
         mallee("sub", "stop", "till", may_fail=True)
     finally:
-        (OUT / f"{agent}.txt").write_text("\n".join(said))
+        (OUT / f"{name}.txt").write_text("\n".join(said))
         if web:
             subprocess.run([BIN, "web", "stop"], cwd=repo, env=env, timeout=60, capture_output=True)
             web.kill(); web.wait()
