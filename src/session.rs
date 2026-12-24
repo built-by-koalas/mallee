@@ -135,6 +135,8 @@ pub enum Msg {
     Said(String, HashMap<String, Vec<Turn>>),
     /// the models that are at their limit, by agent and id ("" the agent as a whole), each with the words for it and its end
     AtLimit(HashMap<(String, String), (String, i64)>),
+    /// what is left of each agent's plan for a model, where a reading says so
+    Left(HashMap<(String, String), crate::models::Left>),
     /// what was typed in ⌃K, and the threads of every repository here that say it: (what to show, its folder, its id)
     Everywhere(String, Vec<(String, String, String)>),
     /// the notes written by others since you last read them: what is shown, its file

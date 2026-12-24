@@ -2255,6 +2255,10 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         }
         app.ribbon_to("claude", "opus");
         assert!(app.switch_line().is_some_and(|l| l.is_ok()));
+        // what is left of the plan stands by what the model is for
+        let left = mallee::models::Left { percent: 61, window: "week".into(), as_of: mallee::readers::rfc3339(mallee::session::now()) };
+        hear(&mut app, &tx, Msg::Left([(("claude".to_string(), "opus".to_string()), left)].into()));
+        assert!(screen(&mut app).join("\n").contains("61% of the week left, as of "), "{:#?}", screen(&mut app));
         // it ended while the panel was open
         hear(&mut app, &tx, limits(&[("claude", "sonnet")], mallee::session::now()));
         app.ribbon_to("claude", "sonnet");

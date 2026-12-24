@@ -968,6 +968,7 @@ struct App {
     unnamed: Vec<(String, Result<String, String>)>,
     /// what is at its limit, by agent and model ("" the agent as a whole), and when that ends
     at_limit: HashMap<(String, String), (String, i64)>,
+    left: HashMap<(String, String), models::Left>,
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
     mode_pick: usize,
@@ -1237,6 +1238,7 @@ impl App {
             catalog: vec![],
             unnamed: vec![],
             at_limit: HashMap::new(),
+            left: HashMap::new(),
             ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
@@ -1641,7 +1643,9 @@ impl App {
         // (the agent that runs is on the account that has its conversation)
         let (tx, runs, conversation) = (self.session.tx.clone(), self.session.runs().to_string(), self.session.target().conversation);
         thread::spawn(move || {
-            let limit = |a: &str, m: &str| mallee::acts::at_limit(a, if a == runs { &conversation } else { "" }, m);
+            let on = |a: &str| if a == runs { conversation.as_str() } else { "" };
+            let _ = tx.send(Msg::Left(models.iter().filter_map(|(a, m)| Some(((a.clone(), m.clone()), models::left_now(a, on(a), m)?))).collect()));
+            let limit = |a: &str, m: &str| mallee::acts::at_limit(a, on(a), m);
             let _ = tx.send(Msg::AtLimit(models.into_iter().filter_map(|(a, m)| limit(&a, &m).map(|says| ((a, m), says))).collect()));
         });
     }
@@ -1673,6 +1677,11 @@ impl App {
         // (one effort alone can be ruled out)
         let effort = if m.id == model { None } else { agents::split_agy_effort(model).map(|(_, e)| e) };
         effort.filter(|e| m.efforts.as_ref().is_some_and(|es| !es.iter().any(|x| x == e))).map(|e| format!("your rule: never with {e}"))
+    }
+
+    /// What is left of the plan for it, in words.
+    pub fn left_words(&self, agent: &str, model: &str) -> Option<String> {
+        self.left.get(&(agent.to_string(), model.to_string())).map(models::left_says)
     }
 
     /// The line about a model: why it can't be chosen, else the person's rule for it, else what it is for.
@@ -3215,6 +3224,7 @@ impl App {
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
                 Msg::AtLimit(all) => (self.at_limit, self.session.dirty) = (all, true),
+                Msg::Left(all) => (self.left, self.session.dirty) = (all, true),
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Browser(said, address) => self.browser_said(said, address),
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,

@@ -3596,7 +3596,15 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, about: bool, ref
         at += 1;
     }
     if about && let Some((a, m)) = app.ribbon_chosen().filter(|(a, m)| !refused || app.model_why(a, m).is_none()) {
-        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(cut(&app.model_says(&a, &m), w.saturating_sub(11) as usize), HOME_META));
+        // (what is left stands whole: what the model is for is cut for it)
+        let (room, mut says) = (w.saturating_sub(11) as usize, app.model_says(&a, &m));
+        let left = app.left_words(&a, &m);
+        says = match left {
+            Some(left) if says.is_empty() => left,
+            Some(left) => format!("{} · {left}", cut(&says, room.saturating_sub(shown(&left) + 3))),
+            None => says,
+        };
+        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(cut(&says, room), HOME_META));
     }
 }
 
