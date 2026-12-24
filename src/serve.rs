@@ -684,7 +684,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     }
     match method {
         "open" | "attach" if s.koala_project.is_some() => {
-            return Err("Use reconnect with the saved koala conversation and pane.".into());
+            return Err("Use reconnect with the saved koala thread and pane.".into());
         }
         "attach" => {
             let group = p["group"].as_u64().and_then(|g| u32::try_from(g).ok()).ok_or("attach needs a foreground process")?;
@@ -706,7 +706,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         }
         "say" => s.say(text("text").ok_or("say: no text")?),
         "shared_say" => {
-            let id = text("conv").ok_or("missing conversation")?;
+            let id = text("conv").ok_or("missing thread")?;
             let agent = text("agent").ok_or("missing agent")?;
             let words = text("text").ok_or("empty shared prompt")?;
             let target = s.starting.as_ref().map_or(s.conv.as_ref(), |st| st.conv.as_ref());
@@ -715,7 +715,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                 || s.busy || s.state.asks.is_some() || s.state.sign_in || s.hand_next.is_some()
                 || s.pending.is_some() || words.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
             {
-                return Err("Check the original agent, conversation and pending permissions before sending".into());
+                return Err("Check the original agent, thread and pending permissions before sending".into());
             }
             s.say(words);
         }

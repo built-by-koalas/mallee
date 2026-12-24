@@ -401,8 +401,8 @@ impl Target {
     pub(crate) fn check_phone(&self) -> Result<(), crate::serve::Refusal> {
         self.check_unattached()?;
         self.check_input().map_err(|_| match crate::koala::there_unsaid(self) {
-            Some(true) => crate::serve::Refusal::Busy(format!("{0} is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or in {0}'s own terminal.", self.agent)),
-            Some(false) => crate::serve::Refusal::Unsupported(format!("{0} is there, but Mallee can't tell whether it still shows this conversation. Nothing was sent. Send it in {0}'s own terminal.", self.agent)),
+            Some(true) => crate::serve::Refusal::Busy(format!("{0} is working, and Mallee can't tell until it is done which thread it shows. Nothing was sent. Send it again then, or in {0}'s own terminal.", self.agent)),
+            Some(false) => crate::serve::Refusal::Unsupported(format!("{0} is there, but Mallee can't tell whether it still shows this thread. Nothing was sent. Send it in {0}'s own terminal.", self.agent)),
             None => crate::serve::Refusal::Gone,
         })
     }
@@ -435,7 +435,7 @@ impl Target {
             && self.terminal.as_ref().is_some_and(|old| old.title != sh.title) {
             let threads = readers::list(&self.agent, std::slice::from_ref(&sh.wt));
             if sh.thread(threads.iter()).is_none_or(|c| c.id != self.conversation) {
-                return Err("The conversation in this terminal changed. Open it in Chat again.".into());
+                return Err("The thread in this terminal changed. Open it in Chat again.".into());
             }
         }
         Ok(())
@@ -1144,7 +1144,7 @@ pub(crate) fn look(t: &Target, root: &str, model: &mut (String, i64), tx: &Sende
             }
             if ((t.terminal.is_some() || t.observing.is_some()) && !t.conversation.is_empty())
                 || t.observing.as_ref().is_some_and(|(_, id)| !id.is_empty() && *id != c.id) {
-                let _ = tx.send(Msg::Ended(t.epoch, "The conversation changed. Open the new one from its terminal.".into()));
+                let _ = tx.send(Msg::Ended(t.epoch, "The thread changed. Open the new one from its terminal.".into()));
                 return;
             }
             *model = (c.model.clone(), c.model_at);
@@ -3017,7 +3017,7 @@ impl Session {
                 self.live.extend(turns.into_iter().map(|t| (t.n, Box::new(t))));
                 self.dirty = true;
                 if let Some(words) = self.seek.take() && !self.search_earlier(&words) {
-                    self.note = format!("{words} is not in the conversation");
+                    self.note = format!("{words} is not in the thread");
                 }
             }
             Msg::Identified(e, id) => {
@@ -3438,7 +3438,7 @@ impl Session {
     /// carries it on; the thread stays as it was. As `mallee thread fork`, from the main agent's pane.
     pub fn fork_thread(&mut self) {
         if self.home() {
-            return self.note = "no conversation here to fork yet".into();
+            return self.note = "no thread here to fork yet".into();
         }
         let main = self.tabs.first().map_or(self.pane(), |t| t.pane.clone());
         let session = mux::tagged(&main, "session");
@@ -3481,7 +3481,7 @@ impl Session {
         let (agent, model) = (self.runs().to_string(), self.runs_on().0.clone());
         self.used(&agent, &model);
         if had {
-            self.band(self.agent.clone(), "a new conversation");
+            self.band(self.agent.clone(), "a new thread");
         }
         log(format!("found {} {} in {}", self.agent, head.id, self.pane()));
         self.unfollow();
@@ -5042,7 +5042,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut s = Session::new("/x".into(), "claude".into(), Default::default(), tx, rx);
         let e = s.target().epoch;
-        s.take(Msg::Named(e + 1, "an old conversation".into()));
+        s.take(Msg::Named(e + 1, "an old thread".into()));
         assert_eq!(s.named, "");
         s.take(Msg::Named(e, "Mallee issue #11".into()));
         assert_eq!(s.named, "Mallee issue #11");
@@ -5057,7 +5057,7 @@ mod tests {
         // refused before anyone looked: its first look at the file says so, its pane only then that it is busy
         let refused = |at| Some((at, "limit reached: goes on 16:59".to_string()));
         s.take(Msg::Refused(e + 1, refused(7)));
-        assert!(read(&mut s) && read(&mut s), "another conversation's");
+        assert!(read(&mut s) && read(&mut s), "another thread's");
         s.take(Msg::Refused(e, refused(7)));
         assert!(read(&mut s), "a turn just begun, its file not written yet");
         s.take(Msg::Refused(e, None));

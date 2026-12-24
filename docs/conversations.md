@@ -1,13 +1,13 @@
-# Conversations
+# Threads
 
 ## Start one
 
 - **Talk to koala:** run `mallee` and type. koala runs other agents for you, across projects.
-- **One agent, here:** run `mallee --here`, `mallee claude` or `mallee codex`, or open **New conversation** and pick the agent with **←** **→**. `mallee claude --new` always starts a fresh Claude session.
+- **One agent, here:** run `mallee --here`, `mallee claude` or `mallee codex`, or open **New thread** and pick the agent with **←** **→**. `mallee claude --new` always starts a fresh Claude session.
 
-![New conversation: pick the agent, then say what it should do](screens/new-conversation.png)
+![New thread: pick the agent, then say what it should do](screens/new-conversation.png)
 
-With an empty prompt, **Tab** opens the panel with agent, model and effort. **↑** **↓** go from row to row, **←** **→** choose, and typing searches the models of every agent, the commands, the conversations and the files. **Enter** applies it; **Esc** goes back to your draft.
+With an empty prompt, **Tab** opens the panel with agent, model and effort. **↑** **↓** go from row to row, **←** **→** choose, and typing searches the models of every agent, the commands, the threads and the files. **Enter** applies it; **Esc** goes back to your draft.
 
 A line under the choices says what a model is for. To have your own word there, write it in `~/.config/mallee/models.toml`; a model marked `never` is not started or switched to:
 
@@ -34,11 +34,11 @@ A model at its limit can't be chosen in the panel until the limit is over.
 
 **Ctrl+N** switches between two layouts without touching your draft: **Canvas** reads like a page, with your next line under the last reply; **Chat** labels each message with who said it and keeps the composer at the bottom.
 
-![The same conversation in Chat](screens/chat.png)
+![The same thread in Chat](screens/chat.png)
 
 ## Answer questions
 
-When an agent asks something, the question appears in the conversation with its choices.
+When an agent asks something, the question appears in the thread with its choices.
 
 - A new question comes with nothing chosen, and **Enter** alone doesn't answer it. **↑** **↓** choose, then **Enter** sends. A click answers at once, and so does a number, but only when the question has stood there for a moment. Where you can also type your own answer, the number marks the choice and **Enter** sends it; type on ("10 minutes") and it is your answer.
 - On a checklist, **Space** ticks options, then **Enter** continues. At least one has to be ticked. **Backspace** resets them.
@@ -78,21 +78,21 @@ Some questions have to be answered in the thread or in the agent's own terminal,
 
 ![Claude Code's own screen](screens/agent-terminal.png)
 
-**Ctrl+O** shows or hides tool calls and **Ctrl+T** the agent's thinking. **Ctrl+G** reads the conversation: **v** to select, **y** to copy, **c** to comment, **m** to remember.
+**Ctrl+O** shows or hides tool calls and **Ctrl+T** the agent's thinking. **Ctrl+G** reads the thread: **v** to select, **y** to copy, **c** to comment, **m** to remember.
 
-## Find an old conversation
+## Find an old thread
 
-- **Ctrl+Z** then **L** lists this project's conversations, across worktrees and agents.
+- **Ctrl+Z** then **L** lists this project's threads, across worktrees and agents.
 
-  ![This project's conversations](screens/conversations.png)
+  ![This project's threads](screens/conversations.png)
 
-- **Ctrl+K** on an empty prompt searches commands and conversations together.
+- **Ctrl+K** on an empty prompt searches commands and threads together.
 - **↑** on an empty home prompt walks back through recent ones.
 - From a shell: `mallee thread search <words>`, then `mallee thread show <id>`.
 
-To archive one, focus the sidebar (**Ctrl+Z** then **E**), select it and press **a**. Archived conversations fold into **Archived**; **Restore** brings one back. Archiving never stops an agent.
+To archive one, focus the sidebar (**Ctrl+Z** then **E**), select it and press **a**. Archived threads fold into **Archived**; **Restore** brings one back. Archiving never stops an agent.
 
-**Delete…** in the menu of a conversation (**.**) moves its file to `~/.local/share/mallee/deleted`, and search forgets it. mallee refuses while an agent has the conversation open, or may have it open, and when something was written to it after you were asked. An agent that runs outside tmux isn't seen: mallee notices it only by what it writes, so close it before you delete.
+**Delete…** in the menu of a thread (**.**) moves its file to `~/.local/share/mallee/deleted`, and search forgets it. mallee refuses while an agent has the thread open, or may have it open, and when something was written to it after you were asked. An agent that runs outside tmux isn't seen: mallee notices it only by what it writes, so close it before you delete.
 
 ## Subagents
 
@@ -100,11 +100,11 @@ koala, or any agent with a shell, can start other agents as its **subs** with `m
 
 ## Memory
 
-Facts that should outlast a conversation, such as a convention or a decision, can be kept with `mallee memory add "<one sentence>"`. Every agent mallee starts here is given them. Never keep secrets there.
+Facts that should outlast a thread, such as a convention or a decision, can be kept with `mallee memory add "<one sentence>"`. Every agent mallee starts here is given them. Never keep secrets there.
 
 ## Recover
 
 - **Ctrl+Z** then **R** reconnects to an agent that exited.
-- What you typed and didn't send is in the prompt again when you open the thread. Queued messages wait there too. If the agent has ended, your next message starts it again in the same conversation.
+- What you typed and didn't send is in the prompt again when you open the thread. Queued messages wait there too. If the agent has ended, your next message starts it again in the same thread.
 - **Ctrl+Z** then **D** brings back a draft, for example after a crash. It never sends anything. A queued message that may have gone out just as mallee ended is there too, for you to check and send. Drafts are kept in a private file under `~/.config/mallee/terminal-drafts` until they're sent or cleared.
 - **Delivery unconfirmed** means mallee couldn't tell whether a message arrived. Check the agent's own screen before sending again. **Enter** sends what you typed since, never the earlier message again.

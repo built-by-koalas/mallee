@@ -153,7 +153,7 @@ test("counts only open findings across all stops, including The whole change", (
   assert.equal(findingsNote(openFindings(settled)), "");
 });
 
-test("a name in the conversation is its file, as a whole path too, and not another that ends alike", () => {
+test("a name in the thread is its file, as a whole path too, and not another that ends alike", () => {
   assert.ok(sameFile("src/till.ts", "src/till.ts"));
   assert.ok(sameFile("/home/k/shop/src/till.ts", "src/till.ts"));
   assert.ok(!sameFile("src/untill.ts", "till.ts"));

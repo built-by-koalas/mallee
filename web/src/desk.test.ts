@@ -1409,7 +1409,7 @@ test("taken back, and gone meanwhile: what was typed beside it is saved all the 
   assert.equal(mallee.draft, "And this");
 });
 
-test("sent, and no answer yet as the thread is taken: where its conversation isn't shown it may have been sent, not 'Not sent'", async (t) => {
+test("sent, and no answer yet as the thread is taken: where its thread isn't shown it may have been sent, not 'Not sent'", async (t) => {
   const { desk, mallee, pass } = await setup(t);
   await desk.load("a");
   mallee.said = later().answer;

@@ -341,7 +341,7 @@ const rules = {
     const gone = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     await gone.goto(`${AT}/t/nope?sample=gone`);
     await gone.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
-    await gone.getByText("Its conversation can’t be found on this computer any more.").waitFor();
+    await gone.getByText("Its thread can’t be found on this computer any more.").waitFor();
     await gone.getByRole("button", { name: "Try again" }).waitFor();
     await gone.close();
   },
@@ -704,7 +704,7 @@ const rules = {
     await said(p, "Later").click();
     await p.getByText("Done: Later").waitFor();
     await p.waitForTimeout(100);
-    assert.notEqual(await at(), "TEXTAREA", "a click in the conversation is a wish to be there");
+    assert.notEqual(await at(), "TEXTAREA", "a click in the thread is a wish to be there");
   },
   async "its changes looked at, a thread stands where it was left"() {
     const p = await open("/t/till?sample=shop");
@@ -1949,7 +1949,7 @@ const rules = {
     const p = await open("/t/paths?sample=cutOff");
     const heard = [];
     p.on("console", (m) => m.text().startsWith("keep") && heard.push(m.text()));
-    const card = p.getByRole("region", { name: "Two agents have this conversation" });
+    const card = p.getByRole("region", { name: "Two agents have this thread" });
     const one = (name) => card.getByRole("listitem", { name });
     const keep = one("carbon").getByRole("button", { name: "Keep this one" });
     await box(p).fill("Water them");
@@ -1981,7 +1981,7 @@ const rules = {
     p.on("console", (m) => m.text().startsWith("with") && heard.push(m.text()));
     await p.keyboard.press("Control+p");
     await panel.waitFor();
-    assert.deepEqual((await panel.locator(".sw-row").allTextContents()).map((t) => /^(Stop|Compact|New conversation|Fork to a helper|Review changes)/.exec(t)?.[0]), ["Stop", "Compact", "New conversation", "Fork to a helper", "Review changes"], "only what this mallee can do");
+    assert.deepEqual((await panel.locator(".sw-row").allTextContents()).map((t) => /^(Stop|Compact|New thread|Fork to a helper|Review changes)/.exec(t)?.[0]), ["Stop", "Compact", "New thread", "Fork to a helper", "Review changes"], "only what this mallee can do");
     // Refused by a rule of the person's that the list didn't have yet: said in its words, and closed again.
     await panel.getByRole("radio", { name: "Haiku" }).check();
     await panel.getByRole("button", { name: "Switch" }).click();
@@ -2011,13 +2011,13 @@ const rules = {
     await p.getByRole("textbox", { name: "Message to claude" }).waitFor();
     assert.deepEqual([await box(p).inputValue(), await p.locator(".person", { hasText: "Sweep them" }).count()], ["", 0]);
   },
-  async "of two agents the one that was told nothing yet is named as that, and nothing says that both have the conversation"() {
+  async "of two agents the one that was told nothing yet is named as that, and nothing says that both have the thread"() {
     const p = await open("/t/watering?sample=cutOff");
     const card = p.getByRole("region", { name: "The hand-over was cut off. Which agent stays?" });
-    await card.getByRole("listitem", { name: "grok" }).getByText("It doesn’t know this conversation yet.").waitFor();
-    assert.equal(await card.getByRole("listitem", { name: "agy" }).getByText("doesn’t know this conversation").count(), 0);
-    await card.getByText("Keeping the new one closes the other, which knows the conversation.").waitFor();
-    assert.equal(await p.getByText("Two agents have this conversation").count(), 0);
+    await card.getByRole("listitem", { name: "grok" }).getByText("It doesn’t know this thread yet.").waitFor();
+    assert.equal(await card.getByRole("listitem", { name: "agy" }).getByText("doesn’t know this thread").count(), 0);
+    await card.getByText("Keeping the new one closes the other, which knows the thread.").waitFor();
+    assert.equal(await p.getByText("Two agents have this thread").count(), 0);
   },
   async "a switch that waits or failed, chosen in any window, stands over the message box and can be put away"() {
     const p = await open("/t/till?sample=switching");
@@ -2057,7 +2057,7 @@ const rules = {
     }));
     await p.getByRole("dialog", { name: "Switch" }).waitFor();
   },
-  async "from a real thread a fork takes the words along, and a new conversation begins where the thread works, once each"() {
+  async "from a real thread a fork takes the words along, and a new thread begins where the thread works, once each"() {
     const p = await open("/t/till?sample=listed");
     const panel = p.getByRole("dialog", { name: "Switch" });
     const row = (name) => panel.getByRole("button", { name: new RegExp(`^${name}`) });
@@ -2077,7 +2077,7 @@ const rules = {
     await p.locator("[data-switch]").waitFor();
     assert.equal(await box(p).inputValue(), "", "the helper has them");
     await p.keyboard.press("Control+p");
-    await row("New conversation").click();
+    await row("New thread").click();
     await p.waitForURL(/\/new\/shop/);
     await p.getByText("The old thread stays in the list, with claude in it. The new one knows nothing of it.").waitFor();
     assert.deepEqual([await p.getByLabel("Agent", { exact: true }).inputValue(), await p.getByLabel("Where it works").inputValue()], ["claude", "copy"]);
@@ -2085,13 +2085,13 @@ const rules = {
     await p.getByLabel("Project", { exact: true }).selectOption({ label: "garden" });
     assert.equal(await p.getByLabel("Where it works").inputValue(), "own");
   },
-  async "a new conversation stops nobody at work, and from a thread of another computer none begins on this one"() {
+  async "a new thread stops nobody at work, and from a thread of another computer none begins on this one"() {
     const p = await open("/t/hinges?sample=listed");
     const row = (name) => p.locator(".sw-row", { hasText: new RegExp(`^${name}`) });
     await p.locator(".top", { hasText: "on fedora" }).waitFor();
     await box(p).fill("Count the bags");
     await p.locator("[data-switch]").click();
-    for (const name of ["New conversation", "Fork to a helper"]) {
+    for (const name of ["New thread", "Fork to a helper"]) {
       await row(name).getByText("only on fedora, where this thread is").waitFor();
       await row(name).click({ force: true });
     }
@@ -2099,8 +2099,8 @@ const rules = {
     await p.goto(`${AT}/t/till?sample=listed`);
     await stop(p).waitFor();
     await p.locator("[data-switch]").click();
-    await row("New conversation").getByText("a new thread beside this one").waitFor();
-    await row("New conversation").click();
+    await row("New thread").getByText("a new thread beside this one").waitFor();
+    await row("New thread").click();
     await p.waitForURL(/\/new\/shop/);
     const both = p.getByText("claude isn’t done in till yet. Both would change the same files.");
     await both.waitFor();

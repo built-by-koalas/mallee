@@ -12,7 +12,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use super::{Did, Page};
-use crate::readers::{clock, offset, usage};
+use crate::readers::{offset, usage};
 use crate::usage_cmd::{
     NO_PRICE, by_account, days_label, fmt_tokens, fmt_usd, limit_is_amber, limit_time, limit_value,
     not_counted_lines, ordered_agents, own_cost_line, plan_line, plan_of, rates_note, totals, used_label,
@@ -28,6 +28,8 @@ const AMBER: Style = Style::new().fg(Color::Yellow);
 const TABLE_ROWS: usize = 3;
 const BAR_EMPTY: Style = Style::new().fg(Color::Indexed(238));
 const REFRESH_WHILE_COUNTING: Duration = Duration::from_secs(2);
+/// While the page is seen, what is new is read this often.
+const READ_AGAIN: Duration = Duration::from_secs(15);
 
 const HIT_DAY_1: u32 = 1;
 const HIT_DAY_7: u32 = 2;
@@ -83,6 +85,14 @@ enum DisplayRow<'a> {
     Loading,
 }
 
+fn row_id(row: &DisplayRow) -> Option<(bool, String)> {
+    match row {
+        DisplayRow::Parent { key, .. } => Some((false, key.clone())),
+        DisplayRow::Child { thread } => Some((true, thread.thread.clone().unwrap_or_default())),
+        DisplayRow::Loading => None,
+    }
+}
+
 struct UsagePage {
     days: u32,
     by: By,
@@ -100,6 +110,12 @@ struct UsagePage {
     claude_hint: Option<&'static str>,
     progress: Option<(u32, u32)>,
     last_poll: Instant,
+    /// When what is new was last read; None: not since the page was opened.
+    last_read: Option<Instant>,
+    /// A reading of its own runs: nothing on the page says so.
+    quiet: bool,
+    /// The words of how old the numbers are, as last drawn.
+    age: String,
     error: Option<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -126,6 +142,9 @@ pub fn open(_app: &mut App) -> Option<Box<dyn Page>> {
         claude_hint: mallee::status_line::hint(),
         progress: usage::counting(),
         last_poll: Instant::now(),
+        last_read: None,
+        quiet: false,
+        age: String::new(),
         error: None,
         tx,
         rx,
@@ -139,7 +158,49 @@ fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// How old the numbers are, in the browser page's words.
+fn updated(as_of: i64, now: i64) -> String {
+    match (now - as_of).max(0) {
+        s if s < 10 => "updated just now".into(),
+        s if s < 60 => format!("updated {s} s ago"),
+        s if s < 3600 => format!("updated {} min ago", s / 60),
+        s if s < 48 * 3600 => format!("updated {} h ago", s / 3600),
+        s => format!("updated {} d ago", s / 86400),
+    }
+}
+
 impl UsagePage {
+    /// The row under the mark, by what it is of and not by where it stands: a helper's thread, or a group.
+    fn marked(&self) -> Option<(bool, String)> {
+        self.visible_rows().get(self.selected).and_then(row_id)
+    }
+
+    /// New numbers may sort the rows anew: the mark stays on its row, and that row where it was on the screen.
+    fn keeping_mark(&mut self, change: impl FnOnce(&mut Self)) {
+        let was = self.marked();
+        change(self);
+        let now_at = was.and_then(|was| self.visible_rows().iter().position(|r| row_id(r).as_ref() == Some(&was)));
+        if let Some(at) = now_at {
+            self.scroll = (self.scroll + at).saturating_sub(self.selected);
+            self.selected = at;
+        }
+        self.clamp_selected();
+    }
+
+    fn read_again(&mut self) {
+        self.quiet = true;
+        self.last_read = Some(Instant::now());
+        self.count_aside();
+    }
+
+    fn count_aside(&self) {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let done = usage::answer(30, &[By::Agent], &usage::Own::default()).map(|_| ()).map_err(|e| e.to_string());
+            let _ = tx.send(Msg::Counted(done));
+        });
+    }
+
     fn load(&mut self, check_start_count: bool) {
         self.seq += 1;
         let (seq, days, by, tx) = (self.seq, self.days, self.by, self.tx.clone());
@@ -180,16 +241,14 @@ impl UsagePage {
     }
 
     fn count_again(&mut self) {
-        if self.count_running || usage::counting().is_some() {
+        // (one that reads quietly is shown from now on: its end clears the words)
+        if self.quiet || self.count_running || usage::counting().is_some() {
+            self.quiet = false;
             self.count_running = true;
             return;
         }
         self.count_running = true;
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let done = usage::answer(30, &[By::Agent], &usage::Own::default()).map(|_| ()).map_err(|e| e.to_string());
-            let _ = tx.send(Msg::Counted(done));
-        });
+        self.count_aside();
     }
 
     /// What of the answer may stand under the choice as it is now: its sum is of its own days, its rows of its own days and grouping.
@@ -200,6 +259,8 @@ impl UsagePage {
 
     fn set_days(&mut self, days: u32) {
         if self.days == days && self.picked_days { return; }
+        // (30 days that are not all counted can't be picked, as in the browser)
+        if days == 30 && self.thirty_incomplete() { return; }
         self.error = None;
         self.days = days;
         self.picked_days = true;
@@ -208,6 +269,8 @@ impl UsagePage {
         self.children = None;
         self.load(false);
         self.load_children();
+        // (after midnight today is not counted yet: the next tick reads, not one 15 s on)
+        self.last_read = None;
     }
 
     fn set_by(&mut self, by: By) {
@@ -504,38 +567,23 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     let mut y = area.y;
     let narrow = w < 92;
 
-    // Header row: Usage  today  7 days  [30 days]              counted at 21:05
-    let mut hx = x;
+    // Header row: Usage                                        updated 3 min ago
     let title = Span::styled("Usage", HOME_TEXT.bold());
-    put(frame, hx, y, w, Line::from(title));
-    hx += 5 + 2;
-    let incomplete_30 = page.thirty_incomplete();
-    for (idx, &d) in DAY_CHOICES.iter().enumerate() {
-        let label = format!(" {} ", days_label(d));
-        let lw = label.len() as u16;
-        if hx + lw > x + w { break; }
-        let style = if page.days == d {
-            HOME_TEXT.bold().bg(HOME_SELECTED)
-        } else if d == 30 && incomplete_30 {
-            dim()
-        } else {
-            HOME_META
-        };
-        put(frame, hx, y, lw, Line::styled(label, style));
-        let hit_id = match idx { 0 => HIT_DAY_1, 1 => HIT_DAY_7, _ => HIT_DAY_30 };
-        hit(app, hx, y, lw, 1, Hit::Page(hit_id));
-        hx += lw + 1;
-    }
+    put(frame, x, y, w, Line::from(title));
     let status = if let Some((done, of)) = page.progress {
-        Line::styled(format!("counting, {done} of {of} days"), home_key())
+        Line::styled(format!("Counting, {done} of {of} days"), home_key())
     } else if page.count_running {
         Line::styled("counting…", home_key())
     } else if let Some(ans) = &page.answer {
-        Line::styled(format!("counted at {}", clock(ans.as_of, page.now, offset_fn)), HOME_META)
+        // (not all of its days are counted: no age alone, which would pass the zeros off as read)
+        match ans.counted {
+            Some(n) => Line::styled(format!("Counting, {n} of 30 days"), home_key()),
+            None => Line::styled(updated(ans.as_of, page.now), HOME_META),
+        }
     } else {
         Line::styled("counting…", home_key())
     };
-    if hx + 2 + (status.width() as u16) <= x + w {
+    if 7 + (status.width() as u16) <= w {
         right(frame, x, y, w, status);
     }
     y += 1;
@@ -545,7 +593,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         if let Some(err) = &page.error {
             put(frame, x, y, w, Line::styled(cut(err, w as usize), AMBER));
         } else {
-            put(frame, x, y, w, Line::styled("Counting usage…", HOME_META));
+            put(frame, x, y, w, Line::styled(cut("Counting the last 30 days. Numbers appear as each day is ready.", w as usize), HOME_META));
         }
         return;
     };
@@ -564,7 +612,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     let mut gaps = [area.height >= 16, true, true, area.height > 22 && (own_cost.is_some() || !not_counted.is_empty())];
     let mut limits_h = limits.len();
     loop {
-        // (the title, the sum, the table's head, and "all")
+        // (the title, "Used" with the sum, the table's head, and "all")
         let taken = 4 + under.len() + limits_h + rows + gaps.iter().filter(|g| **g).count() + usize::from(own_cost.is_some()) + not_counted.len();
         if taken <= area.height as usize { break; }
         if let Some(gap) = gaps.iter_mut().rev().find(|g| **g) { *gap = false; }
@@ -572,7 +620,10 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         else if limits_h > 1 { limits_h -= 1; }
         else { break; }
     }
-    if gaps[0] { y += 1; }
+    if gaps[0] {
+        put(frame, x, y, w, Line::styled("Limits", HOME_TEXT.bold()));
+        y += 1;
+    }
     let shown = if limits_h < limits.len() { limits_h - 1 } else { limits_h };
     let more = limits.len() - shown;
     for (line, ask) in limits.into_iter().take(shown) {
@@ -588,26 +639,57 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     }
     if gaps[1] { y += 1; }
 
-    // Total at API rates
+    // Used  Today  7 days  [30 days]   $217.44 at API rates ...   (one row for both: limits above lose none)
+    if y >= bottom { return; }
+    put(frame, x, y, w, Line::styled("Used", HOME_TEXT.bold()));
+    let mut hx = x + 4 + 2;
+    let incomplete_30 = page.thirty_incomplete();
+    for (idx, &d) in DAY_CHOICES.iter().enumerate() {
+        let label = if d == 1 { " Today ".to_string() } else { format!(" {} ", days_label(d)) };
+        let lw = label.len() as u16;
+        if hx + lw > x + w { break; }
+        let style = if page.days == d {
+            HOME_TEXT.bold().bg(HOME_SELECTED)
+        } else if d == 30 && incomplete_30 {
+            dim()
+        } else {
+            HOME_META
+        };
+        put(frame, hx, y, lw, Line::styled(label, style));
+        let hit_id = match idx { 0 => HIT_DAY_1, 1 => HIT_DAY_7, _ => HIT_DAY_30 };
+        hit(app, hx, y, lw, 1, Hit::Page(hit_id));
+        hx += lw + 1;
+    }
+
+    // Total at API rates, after the days
+    let sx = (hx + 1).min(x + w);
+    let room = x + w - sx;
+    // (where the whole note has no room it says the part that matters)
+    let note = |sum: usize| {
+        let whole = rates_note(ans.prices_of.as_deref(), false);
+        Span::styled(if sum + whole.chars().count() <= room as usize { whole } else { "not a bill".into() }, HOME_META)
+    };
     let total_line = if !sum_fits {
         vec![Span::styled(if page.error.is_some() { "" } else { "counting…" }, HOME_META)]
     } else if let Some(usd) = ans.at_api_rates {
+        let sum = fmt_usd(usd);
+        let after = note(sum.len() + " at API rates   ".len());
         vec![
-            Span::styled(fmt_usd(usd), HOME_TEXT.bold()),
+            Span::styled(sum, HOME_TEXT.bold()),
             Span::styled(" at API rates   ", HOME_TEXT),
-            Span::styled(rates_note(ans.prices_of.as_deref(), false), HOME_META),
+            after,
         ]
     } else if ans.used.is_empty() && page.count_running {
         vec![Span::styled("counting…", HOME_META)]
     } else {
         vec![
-            Span::styled(NO_PRICE, HOME_TEXT.bold()),
+            Span::styled("No price known", HOME_TEXT.bold()),
             Span::styled("   ", HOME_META),
-            Span::styled(rates_note(ans.prices_of.as_deref(), false), HOME_META),
+            note("No price known   ".len()),
         ]
     };
     if y < bottom {
-        put(frame, x, y, w, Line::from(total_line));
+        put(frame, sx, y, room, Line::from(total_line));
         y += 1;
     }
     for (says, style) in &under {
@@ -623,7 +705,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
 
     // Table header: Agent Project Model Day Thread     [tokens ]in  cached  out  at API rates
     if y >= bottom { return; }
-    let in_hdr = if narrow { "in" } else { "tokens in" };
+    let in_hdr = if narrow { "In" } else { "Tokens in" };
     let in_w: u16 = if narrow { 6 } else { 9 };
     let cache_w: u16 = 7;
     let out_w: u16 = 6;
@@ -644,7 +726,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     if cols_w <= w {
         let hdr = format!(
             "{:>in_w$}  {:>cache_w$}  {:>out_w$}  {:>rate_w$}",
-            in_hdr, "cached", "out", "at API rates",
+            in_hdr, "Cached", "Out", "At API rates",
             in_w = in_w as usize,
             cache_w = cache_w as usize,
             out_w = out_w as usize,
@@ -759,7 +841,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
             (above, below) => (format!(" · {above} more above, {below} below"), format!(" ↑{above} ↓{below}")),
         };
         let says = [long, short].into_iter().find(|s| 7 + s.chars().count() <= label_w as usize).unwrap_or_default();
-        put(frame, x, y, w, Line::styled(format!("    all{says}"), HOME_META));
+        put(frame, x, y, w, Line::styled(format!("    All{says}"), HOME_META));
         if cols_w <= w {
             let all_spans = vec![
                 Span::styled(format!("{:>in_w$}", fmt_tokens(tin), in_w = in_w as usize), HOME_TEXT.bold()),
@@ -927,30 +1009,29 @@ impl Page for UsagePage {
                     }
                     match answer {
                         Ok(ans) => {
-                            // Default to 7 days on initial open while 30 days is still counting.
-                            if !self.picked_days && ans.days == 30 && ans.counted.is_some() {
+                            // Default to 7 days on initial open while 30 days is still counting. Only then: later the page stays put.
+                            let seven = self.answer.is_none() && !self.picked_days && ans.days == 30 && ans.counted.is_some();
+                            self.keeping_mark(|page| page.answer = Some(ans));
+                            if seven {
                                 self.days = 7;
-                                self.answer = Some(ans);
                                 self.load(false);
-                            } else {
-                                self.answer = Some(ans);
                             }
                             self.error = None;
                         }
                         Err(e) => self.error = Some(e),
                     }
-                    self.clamp_selected();
                     dirty = true;
                 }
                 Msg::Children { seq, days, by, answer } if seq == self.child_seq && days == self.days && by == self.by => {
                     match answer {
-                        Ok(ans) => self.children = Some((days, by, ans.used)),
+                        Ok(ans) => self.keeping_mark(|page| page.children = Some((days, by, ans.used))),
                         Err(e) => self.error = Some(e),
                     }
-                    self.clamp_selected();
                     dirty = true;
                 }
                 Msg::Counted(res) => {
+                    self.quiet = false;
+                    self.last_read = Some(Instant::now());
                     self.count_running = false;
                     self.progress = None;
                     if let Err(e) = res { self.error = Some(e); }
@@ -971,7 +1052,7 @@ impl Page for UsagePage {
             }
             dirty = true;
         }
-        let now_progress = usage::counting();
+        let now_progress = if self.quiet { None } else { usage::counting() };
         if now_progress != self.progress {
             self.progress = now_progress;
             if now_progress.is_some() { self.count_running = true; }
@@ -981,6 +1062,15 @@ impl Page for UsagePage {
             self.last_poll = Instant::now();
             self.load(false);
             self.load_children();
+        }
+        // (a page that is shut has no tick: it costs nothing)
+        if !self.quiet && !self.count_running && usage::counting().is_none() && self.last_read.is_none_or(|at| at.elapsed() >= READ_AGAIN) {
+            self.read_again();
+        }
+        let age = self.answer.as_ref().map_or_else(String::new, |a| updated(a.as_of, now_secs()));
+        if age != self.age {
+            self.age = age;
+            dirty = true;
         }
         (dirty, Did::Kept)
     }
@@ -1096,6 +1186,9 @@ mod tests {
             claude_hint: None,
             progress: None,
             last_poll: Instant::now(),
+            last_read: Some(Instant::now()),
+            quiet: false,
+            age: String::new(),
             error: None,
             tx,
             rx,
@@ -1132,7 +1225,7 @@ mod tests {
             }]));
             let screen = draw_text(&mut page, 120, 30);
             assert!(screen.contains("claude work") && screen.contains("codex Plus"));
-            assert!(screen.contains("tokens in") && screen.contains("at API rates"));
+            assert!(screen.contains("Tokens in") && screen.contains("At API rates"));
             assert!(screen.contains("Without glm-6: no price known."));
             assert!(screen.contains("the makers' public prices of 23 Dec, not a bill"));
             assert!(screen.contains("Checkout in one step") && screen.contains("shop") && screen.contains("with 3 helpers"));
@@ -1150,8 +1243,8 @@ mod tests {
             assert!(screen.contains("agy, grok") && screen.contains("not asked yet"));
             assert!(screen.contains("opencode, pi") && screen.contains("don't say"));
             assert!(screen.contains("92%"));
-            assert!(!screen.contains("tokens in"));
-            assert!(screen.contains("Thread") && screen.contains(" in "));
+            assert!(!screen.contains("Tokens in"));
+            assert!(screen.contains("Thread") && screen.contains(" In "));
         });
     }
 
@@ -1161,7 +1254,7 @@ mod tests {
             let mut counting = blank_page(sample_answer(7, Some(12), false, false, false));
             counting.progress = Some((12, 30));
             counting.count_running = true;
-            assert!(draw_text(&mut counting, 80, 24).contains("counting, 12 of 30 days"));
+            assert!(draw_text(&mut counting, 80, 24).contains("Counting, 12 of 30 days"));
 
             let mut reached = blank_page(sample_answer(30, None, true, true, false));
             let s = draw_text(&mut reached, 80, 24);
@@ -1188,7 +1281,7 @@ mod tests {
 
             let times = |agent: &str, times: &str| usage::PlanTimes { agent: agent.into(), times: times.into() };
             let mut plans = blank_page(Answer { plan_times: vec![times("claude", "about 1.5"), times("codex", "about 2.6")], ..sample_answer(30, None, false, false, false) });
-            assert!(draw_text(&mut plans, 120, 30).contains("claude about 1.5x its plan, codex about 2.6x"));
+            assert!(draw_text(&mut plans, 120, 30).contains("claude about 1.5× its plan, codex about 2.6×"));
             plans.days = 7;
             assert!(!draw_text(&mut plans, 120, 30).contains("its plan"), "a plan's price is a month's");
 
@@ -1262,15 +1355,15 @@ mod tests {
             let mut page = blank_page(answer);
             let marked = |s: &str| s.lines().find(|l| l.contains("│ ▸ ")).map(str::to_string).unwrap_or_else(|| panic!("no mark\n{s}"));
             let s = draw_text(&mut page, 80, 20);
-            assert!(marked(&s).contains("claude") && s.contains("all · 3 more below"), "{s}");
+            assert!(marked(&s).contains("claude") && s.contains("All · 3 more below"), "{s}");
             for name in ["codex", "opencode", "agy", "grok", "pi"] {
                 page.key(&mut app, KeyCode::Down.into());
                 let s = draw_text(&mut page, 80, 20);
                 assert!(marked(&s).contains(name), "{name}\n{s}");
-                if name == "agy" { assert!(s.contains("all · 1 more above, 2 below"), "{s}"); }
+                if name == "agy" { assert!(s.contains("All · 1 more above, 2 below"), "{s}"); }
             }
-            assert!(draw_text(&mut page, 80, 20).contains("all · 3 more above"));
-            for (w, says) in [(60, "    all ↑3"), (36, "    all")] { let s = draw_text(&mut page, w, 20); assert!(s.contains(says), "{w}\n{s}"); }
+            assert!(draw_text(&mut page, 80, 20).contains("All · 3 more above"));
+            for (w, says) in [(60, "    All ↑3"), (36, "    All")] { let s = draw_text(&mut page, w, 20); assert!(s.contains(says), "{w}\n{s}"); }
             // a larger window has them all again
             let s = draw_text(&mut page, 80, 50);
             assert!(marked(&s).contains("pi") && s.contains("▸ claude") && !s.contains("more above"), "{s}");
@@ -1300,7 +1393,7 @@ mod tests {
             let mut page = blank_page(sample_answer(30, None, false, false, false));
             page.by = By::Project;
             let s = draw_text(&mut page, 120, 30);
-            assert!(s.contains("$217.44") && s.contains("counting…") && !s.contains("$150.48") && !s.contains("no project"), "{s}");
+            assert!(s.contains("$217.44") && s.contains("counting…") && !s.contains("$150.48") && !s.contains("Other folders"), "{s}");
             page.days = 7;
             let s = draw_text(&mut page, 120, 30);
             assert!(s.contains("counting…") && !s.contains("$217.44") && !s.contains("Without glm-6") && !s.contains("$6.62") && s.contains("34%"), "{s}");
@@ -1333,4 +1426,46 @@ mod tests {
             assert_eq!(page.key(&mut app, KeyCode::Esc.into()), Did::Closed);
         });
     }
+
+    #[test]
+    fn new_numbers_keep_the_marked_row_and_say_how_old_they_are() {
+        crate::plan_comments::alone("pages::usage::tests::new_numbers_keep_the_marked_row_and_say_how_old_they_are", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let mut page = blank_page(sample_answer(30, None, false, false, false));
+            page.selected = 1;
+            let marked = page.marked();
+            let mut newer = sample_answer(30, None, false, false, false);
+            newer.used.reverse();
+            page.tx.send(Msg::Loaded { seq: page.seq, days: 30, by: By::Agent, checked_count: false, started_count: false, answer: Ok(newer) }).unwrap();
+            page.tick(&mut app);
+            assert!(marked.is_some() && page.marked() == marked, "{marked:?} {:?}", page.marked());
+            for (old, says) in [(9, "updated just now"), (40, "updated 40 s ago"), (200, "updated 3 min ago"), (7300, "updated 2 h ago"), (200_000, "updated 2 d ago")] {
+                page.now = NOW + old;
+                let s = draw_text(&mut page, 80, 24);
+                assert!(s.lines().next().unwrap().contains(says), "{s}");
+            }
+        });
+    }
+
+
+    #[test]
+    fn today_after_midnight_is_counted_at_once_and_says_so() {
+        crate::plan_comments::alone("pages::usage::tests::today_after_midnight_is_counted_at_once_and_says_so", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            // opened the next morning: the first tick reads what is new
+            let mut opened = blank_page(sample_answer(30, None, false, false, false));
+            opened.last_read = None;
+            opened.tick(&mut app);
+            assert!(opened.quiet);
+            // and so does picking other days, not 15 s later
+            let mut page = blank_page(sample_answer(30, None, false, false, false));
+            page.set_days(1);
+            assert!(page.last_read.is_none());
+            page.answer = Some(sample_answer(1, Some(0), false, false, false));
+            let s = draw_text(&mut page, 80, 24);
+            let top = s.lines().next().unwrap();
+            assert!(top.contains("Counting, 0 of 30 days") && !top.contains("updated"), "{s}");
+        });
+    }
+
 }

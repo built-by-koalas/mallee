@@ -57,7 +57,7 @@ It prints `mallee 0.1.0` or newer. If it says `command not found`, `~/.local/bin
 
 ## Agent hooks
 
-The first time mallee starts, it adds small hooks to your agents' settings. They tell mallee when an agent is working, waiting for you, or done, and which conversation it has open. To see what it would change first:
+The first time mallee starts, it adds small hooks to your agents' settings. They tell mallee when an agent is working, waiting for you, or done, and which thread it has open. To see what it would change first:
 
 ```sh
 mallee hooks on --dry-run

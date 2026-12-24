@@ -114,7 +114,7 @@ def unfold(w: Window) -> None:
 
 
 def older_threads(browser: Browser, m: Mallee) -> None:
-    """131 conversations in one folder: one that the list doesn't show opens by its address."""
+    """131 threads in one folder: one that the list doesn't show opens by its address."""
     convs = [at_rest(m, f"Shelf {n:03}: count what is left", f"There are {n} left on it", 2 + n / 24) for n in range(1, 132)]
     with window(browser, m) as w:
         rules = Rules(w)

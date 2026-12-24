@@ -9,7 +9,7 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee` | Open on koala, with this repository's work under it |
 | `mallee --here` | Open on an agent in this folder instead |
 | `mallee <agent>` | Join that agent here, such as `mallee claude` or `mallee codex` |
-| `mallee <agent> --new` | A fresh conversation with it |
+| `mallee <agent> --new` | A fresh thread with it |
 | `mallee --model <m> --effort <e> --say "<task>"` | Start with a model, effort and first message |
 | `mallee dash` | Every agent in every worktree on every machine |
 | `mallee web [<thread>] [--no-open]` | Open mallee [in the browser](browser.md) on this computer; `--no-open` only prints the address |
@@ -23,11 +23,11 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee usage [--days <n>] [--by agent,project,model,day,thread] [--ask] [--json]` | Your plans' limits, and the tokens your agents used here in the last 30 days, or in `--days` (1 to 31), with what they would cost at the makers' public API prices. That is no bill. `--ask` first asks agy, grok and opencode for their limits, which uses your sign-in there |
 | `mallee status-line [on \| off]` | Whether mallee reads claude's limits from its status line, before one is reached. Before you say, only where you have a status line of your own, which shows as it did. A line you change while claude runs shows after its next start |
 
-After a restart of your computer or of tmux, `mallee` asks once in your terminal, before it opens: **These were working. Go on?** It lists the agents that were at work or asking something, and their leads. Only **y** starts them again, on their conversations, in plan mode if they were in it and else asking for leave, also where they didn’t before. Nothing is sent to them. Anything else starts nothing, and `mallee sub resume` lists them (for one with no name, give the conversation’s id at the end of its row). Not offered: an agent that you ended through mallee, one on another machine, a headless one, and agy and grok.
+After a restart of your computer or of tmux, `mallee` asks once in your terminal, before it opens: **These were working. Go on?** It lists the agents that were at work or asking something, and their leads. Only **y** starts them again, on their threads, in plan mode if they were in it and else asking for leave, also where they didn’t before. Nothing is sent to them. Anything else starts nothing, and `mallee sub resume` lists them (for one with no name, give the thread’s id at the end of its row). Not offered: an agent that you ended through mallee, one on another machine, a headless one, and agy and grok.
 
 ### Your own prices, and what your plans cost
 
-`mallee usage` and the usage page work with the makers' public API prices. For a model that has none, or another price for you, write yours into `~/.config/mallee/prices.toml`, in dollars for a million tokens. Without `cached` and `cache_write` those tokens count as `input`. Write what you pay for a plan in a month under `[plans]`, for all your accounts with that agent together, and 30 days are compared with it: "claude about 1.5x its plan". Mallee guesses no plan's price.
+`mallee usage` and the usage page work with the makers' public API prices. For a model that has none, or another price for you, write yours into `~/.config/mallee/prices.toml`, in dollars for a million tokens. Without `cached` and `cache_write` those tokens count as `input`. Write what you pay for a plan in a month under `[plans]`, for all your accounts with that agent together, and 30 days are compared with it: "claude about 1.5× its plan". Mallee guesses no plan's price.
 
 ```toml
 [prices."glm-6"]
@@ -78,28 +78,28 @@ Mallee knows a plan's own question from claude, codex and grok. If opencode, agy
 
 If that must not happen, the lock has to be somewhere the agent can't reach. Run agents as another user or on another machine, or protect the branch where it is hosted, with an approval whose login isn't on this computer.
 
-## Conversations
+## Threads
 
 | Command | Does |
 | --- | --- |
-| `mallee thread list [--agent a]` | This repository's conversations, every agent's |
+| `mallee thread list [--agent a]` | This repository's threads, every agent's |
 | `mallee thread search <words> [--all]` | The turns that say them |
 | `mallee thread show <id> [--last n] [--follow]` | Read one |
 | `mallee thread resume <id> [--in <worktree>]` | Carry it on |
 | `mallee thread fork <id> [--agent a] "<task>"` | A new sub that carries on from it |
-| `mallee thread why <file:line \| commit>` | The conversation that made that change |
+| `mallee thread why <file:line \| commit>` | The thread that made that change |
 | `mallee memory list \| add "<fact>" \| rm <n>` | What every agent here is told |
 | `mallee notes …` | Notes kept in the repository, shared by its worktrees (`mallee notes` for more) |
 | `mallee design …` | Designs (`.mled`, plain HTML and CSS): `open` draws them live in your browser, to pan, zoom, comment on an element, edit a text, add a frame and copy an element as HTML, and shows which agent is editing which frame; `shot` renders a frame to a PNG (needs Chrome or Chromium); `comments`, `reply` (`mallee design` for more) |
 
 ### A chat over SSH
 
-Run `mallee connect --koala --sessions` over SSH to browse the host’s running koalas. The first line must include `"connect":1`, `"koala":1` and `"sessions":true`. The stream includes `agents` with mallee’s installed flags, model IDs, labels and efforts, and `koalas` with the current desktop marker, agent, activity and waiting state. Each `agents` event replaces the catalog. Installed agents appear with their defaults while providers return their model lists independently. One that is not installed says so in `missing`, with the machine’s name, here and in `places`. Only top-level orchestrators in the shared koala directory appear. Each has a `target` with pane, process ID, agent and conversation ID. Treat `title` as display text only. It comes from the thread title or the first real request and can be empty, changed or reused.
+Run `mallee connect --koala --sessions` over SSH to browse the host’s running koalas. The first line must include `"connect":1`, `"koala":1` and `"sessions":true`. The stream includes `agents` with mallee’s installed flags, model IDs, labels and efforts, and `koalas` with the current desktop marker, agent, activity and waiting state. Each `agents` event replaces the catalog. Installed agents appear with their defaults while providers return their model lists independently. One that is not installed says so in `missing`, with the machine’s name, here and in `places`. Only top-level orchestrators in the shared koala directory appear. Each has a `target` with pane, process ID, agent and thread ID. Treat `title` as display text only. It comes from the thread title or the first real request and can be empty, changed or reused.
 
 - Send `{"id":2,"method":"select","params":{"target":{"pane":"%3","pid":401,"agent":"claude","conv":"example"}}}` with the exact target from the list. This observes a desktop koala without taking its follower or sending any input. The iPhone selects the foreground desktop koala on the first list only.
 - Send `{"id":3,"method":"new","params":{"agent":"claude","model":"opus","effort":"medium"}}` to start a separate koala in the default checkout supplied by the SSH command. Use the IDs the host sent. An empty model or effort uses the agent’s default.
 - Send `say`, `answer` and `interrupt` with the **current** `state.target` in `params.target`. Wait for state after a selection. A successful `say` returns `{"through":9}` with the last live turn number before submission, or zero for a new chat. Match only newer live requests to confirm delivery, including during the initial replay. An answer also needs the entire displayed `question`, including its `request`. Without a request ID the question needs the desktop, or is still being drawn: the ID follows once its screen has stood still for 0.3 seconds. Input is serialized with the desktop. `interrupt` answers `true` once its stop key went to a working agent, else an error with the reason; when the agent works on, a `note` says after 6 seconds that the stop was not confirmed. Close a direct Terminal attachment before typing on the phone.
-- Send `{"id":4,"method":"home"}` to stop following without ending the conversation. A second phone receives `occupied` until the first lets go. Use the ping and retry rules below.
+- Send `{"id":4,"method":"home"}` to stop following without ending the thread. A second phone receives `occupied` until the first lets go. Use the ping and retry rules below.
 
 #### Every thread
 
@@ -111,20 +111,20 @@ A first line with `"home":1` can also list every thread, not only koalas. `host`
 - Send `{"id":4,"method":"open","params":{"thread":"…"}}` to follow any thread in the list, on any machine, running or at rest. It sends the agent nothing. The answer comes before anything of that thread: everything until then belongs to the one open before, which stays open if this is refused. A `reset`, its turns and its state follow. `state` then has `thread`, `title`, `machine`, `project`, `worktree`, `cwd`, `helpers`, `files` (what its own edits changed, with counts where known), `since` (when this turn began) and `failed` (its agent ended before it was done). `was` is the ID you opened it by when it has another now.
 - `state.jobs` lists the background commands (`mallee run`) that run in the open thread’s checkout: `name`, `program` (without its arguments, which mallee does not keep), `status` (`running` or `ready`) and `started`, in seconds. It is empty when none runs and missing when that is not known. `state.context` has `held` and `most`, in tokens, for an agent that says how much it can hold: codex, except from when it has compacted until its next reply. Do not guess it for the others.
 - Send `{"id":12,"method":"agents","params":{"thread":"…"}}` for the agents on the open thread’s machine: `machine` and `agents`, each as in the `agents` event with its whole list of models. An installed one also has its `commands`: `name`, `about` and the `text` to say for it. Those that open a screen in the agent’s terminal are left out. agy and grok have none, as their commands cannot be listed. It can take some seconds. For a thread whose agent runs on another machine from a pane here the answer is `"code":"unsupported"`.
-- Send `say`, `answer` and `interrupt` with `thread` beside `target`. Both must be the open thread’s now, otherwise the answer is `"code":"gone"` and nothing is sent. At rest a thread has no `target`: `say` with only `thread` takes up that conversation and says the words once its agent is ready. If that fails, `send_failed` names the thread.
+- Send `say`, `answer` and `interrupt` with `thread` beside `target`. Both must be the open thread’s now, otherwise the answer is `"code":"gone"` and nothing is sent. At rest a thread has no `target`: `say` with only `thread` takes up that thread and says the words once its agent is ready. If that fails, `send_failed` names the thread.
 - Add `"steer":true` to `say` to type while the agent works. Without it a working agent refuses. A question, a permission, a sign-in or a draft in the agent’s box still refuses. If one comes up after the words were pasted, Enter is not pressed and the draft stays in the terminal.
-- Known limit: an agent whose hooks report no session (opencode, and pi or codex without mallee’s hook) is matched to its conversation by its screen. While it works and your last message has scrolled off, `say` with `steer` is refused, while `interrupt` is not unless the screen shows another conversation. `say` is accepted again once the reply is complete.
+- Known limit: an agent whose hooks report no session (opencode, and pi or codex without mallee’s hook) is matched to its thread by its screen. While it works and your last message has scrolled off, `say` with `steer` is refused, while `interrupt` is not unless the screen shows another thread. `say` is accepted again once the reply is complete.
 - `state.asks` of an open thread says who asks (`asked_by`, `machine`, `cwd`) and its `kind`, `permission` or `question`. A permission has `command`, the text it would run, and `whole`: true only when all of it is known from the agent’s transcript or its own request, not just from its screen. `once` and `deny` are the one-based options that allow only this run and refuse it. They are missing when mallee does not know the agent’s words for sure. A request that only the agent’s own terminal shows whole has `deny` without `once`: its no is sent as Escape alone. Do not offer to approve when `whole` is false or `request` is missing.
 - An `answer` in an open thread goes only to the question it echoes. If that changed, closed or was asked again, the answer is `"code":"changed"` and nothing is sent.
 - An answered question is not told again while its box goes from the agent’s screen. One still there after three seconds is, as its key did not arrive.
-- `"transcript":false` in `state` means the agent runs on another machine from a pane here. Its conversation is there: open it on `machine`. Its state, questions and input work as usual.
+- `"transcript":false` in `state` means the agent runs on another machine from a pane here. Its thread is there: open it on `machine`. Its state, questions and input work as usual.
 - Add `"changes":true` to the `params` of `watch` to be sent the whole list once and then only what changed: new and different rows in `threads`, IDs no longer listed in `gone`.
 
 When `state.plan` is true the open thread gave a plan that waits for you. A question beside it is any question, unless `state.asks.plan` is true: then it is the agent’s own approval of that plan, which `plan-start` and `plan-comment` answer. Without the field show an ordinary question.
 
 - Send `{"id":7,"method":"plan","params":{"thread":"…"}}` for its `markdown`, `title`, `agent`, `started` and `version`, and its `steps`: `n`, the exact `line` in the plan and the `text` to show. Without numbered headings, numbered items or bullets there are no steps.
 - Send `{"id":8,"method":"plan-comment","params":{"thread":"…","version":"…","line":"…","text":"…"}}` to comment on one of the plan’s lines, a step or any other, also while the agent works on an earlier comment.
-- Send `{"id":9,"method":"plan-start","params":{"thread":"…","version":"…"}}` to start it. At the agent’s own approval this chooses the option that still asks before each edit. At rest the conversation is taken up first.
+- Send `{"id":9,"method":"plan-start","params":{"thread":"…","version":"…"}}` to start it. At the agent’s own approval this chooses the option that still asks before each edit. At rest the thread is taken up first.
 - Both are for the `version` you were given. If the plan changed since, the answer is `"code":"changed"` and nothing is sent: read it again. The turn and `pending` that follow hold only what you said, without what mallee tells the agent with it. A change of the file alone sends no event.
 
 When `state.review` is true the open thread has changes to read, its own edits or a review kept of its checkout:
@@ -140,23 +140,23 @@ To start a thread:
 - Send `{"id":6,"method":"start","params":{"machine":"…","project":"…","worktree":"…","agent":"claude","model":"","effort":"","text":"…","key":"…"}}` with names and IDs from `places`; any other is refused. A null `project` starts a koala, and only there `agent` may be empty: the one koala last ran as, else claude. A null `worktree` makes a new one, on `branch` or one named after the first words. The answer is `{"thread":"…"}`, ready to open. If the words could not be said, `send_failed` follows with that thread.
 - Give each new thread its own `key` (8 to 64 letters, digits or `-`) and repeat it when you try again, on any connection. The host keeps keys for a day and starts one agent for each.
 
-The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had: show them as last seen. A thread’s ID can change once, from its pane’s to its conversation’s when the agent names that. Its row then has the earlier one as `was`, to move what you kept under it. Requests take either.
+The host reaches your [other machines](remote.md) itself, with the SSH setup it already has, by running this same command there. One that is away or older says so in `machines` and holds nothing up. Away, it keeps the threads it had: show them as last seen. A thread’s ID can change once, from its pane’s to its thread’s when the agent names that. Its row then has the earlier one as `was`, to move what you kept under it. Requests take either.
 
 The list holds every thread that runs, asks, failed or is unread, and what started it, plus the latest 100 at rest on each machine, at most 60 of one folder. `more` on a machine counts the ones left out; `open` takes them too.
 
 The sessions stream excludes project windows and inbox actions. On earlier streams, a window’s `name` and legacy ID (such as `s42` for `%42`) can both identify the machine for a transcript step. Treat that match as local display metadata. An answer always needs the original pane and displayed prompt.
 
-For the single-conversation protocol run `mallee connect --koala` in a project. It prefers that checkout’s active desktop koala, including older panes without a project tag. With no desktop it can join a free pane or start on first input. Each koala gets a default checkout in `MALLEE_KOALA_PROJECT`. Add `--new` for a fresh chat or before an exact `reconnect` by conversation ID and pane. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.
+For the single-conversation protocol run `mallee connect --koala` in a project. It prefers that checkout’s active desktop koala, including older panes without a project tag. With no desktop it can join a free pane or start on first input. Each koala gets a default checkout in `MALLEE_KOALA_PROJECT`. Add `--new` for a fresh chat or before an exact `reconnect` by thread ID and pane. As with `mallee serve`, you can pass `--agent`, `--model` and `--effort`.
 
 Keep stdin open. The first JSON line includes `"connect":1`, `"koala":1`, configured machine names (excluding this host) and local project paths. Check both versions before sending anything. Subsequent lines mix the same worktree arrays as `mallee connect .` with [session events and replies](../src/serve.rs). A `reset` replaces history with the next `count` turns. Later turns update by number. Closing stdin leaves the agent running.
 
 The phone sends `{"id":1,"method":"ping"}` immediately and every 15 seconds with a fresh ID. The first ping opts this connection into a 45-second timeout. Missing pings release the pane even if SSH never reports a disconnect. Other clients can omit pings.
 
-After `--new`, send `{"id":2,"method":"reconnect","params":{"id":"conversation-id","pane":"%3"}}` to rejoin only that conversation. The desktop `open` and `attach` methods are unavailable on this stream. An error with `"code":"occupied"` means another connection owns the pane. Retry on the same link with backoff and keep sending pings. With `"code":"gone"`, discard the saved pair and offer a new chat. Never replay a pending message automatically.
+After `--new`, send `{"id":2,"method":"reconnect","params":{"id":"conversation-id","pane":"%3"}}` to rejoin only that thread. The desktop `open` and `attach` methods are unavailable on this stream. An error with `"code":"occupied"` means another connection owns the pane. Retry on the same link with backoff and keep sending pings. With `"code":"gone"`, discard the saved pair and offer a new chat. Never replay a pending message automatically.
 
 Send one JSON object per line, for example `{"id":1,"method":"say","params":{"prompt":true,"text":"Where are we?"}}`. Use `interrupt` to stop. For koala’s own questions use `answer` with the original `state.asks` as `question` and one-based choices in `n`. For a simple worktree question use `inbox-answer` with `worktree` (its name), `pane`, the original `inbox.prompt` as `prompt` and a single one-based `n`. A changed question is refused.
 
-A successful `say` means Mallee queued the message. If the terminal becomes idle without a transcript receipt, `state.unconfirmed` becomes true. Keep `state.pending` available as a draft and check the conversation before resending.
+A successful `say` means Mallee queued the message. If the terminal becomes idle without a transcript receipt, `state.unconfirmed` becomes true. Keep `state.pending` available as a draft and check the thread before resending.
 
 A sub’s window can include `since` (Unix seconds) and `machine` (the name given to `--on`). A remote sub appears in the checkout that owns its SSH pane. Only offer quick replies when `inbox.prompt` is present and skip the `inbox.write_in` choice, which needs the terminal.
 
@@ -175,9 +175,9 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
-| `mallee sub close <name> [--with-helpers]` | End a sub but keep its worktree and conversation. It must be at rest, and have no helpers of its own unless you add `--with-helpers`, which closes those too. All of them must be at rest, or nothing is closed. A sub on another machine, or a headless one, can’t be closed yet |
-| `mallee sub resume [<name>] [--with-helpers]` | Take a closed sub up again on its conversation; without a name, list them. With `--with-helpers`, those closed under it come back too. Nothing is sent to it. An agent sees and resumes only its own |
-| `mallee sub model <agent:model> <name>… \| --all \| --from <agent:model> [--now] [--and-new] [--json]` | Switch subs of that kind to the model; each keeps its conversation. Where claude then asks "Switch model?", mallee answers yes for you; not while all agents are stopped. One at work changes after its turn; with `--now` its turn is cut off and it is told to go on. `--and-new` holds subs started from here on to the model (`<agent>:any --and-new` lifts that). `--json` is for programs |
+| `mallee sub close <name> [--with-helpers]` | End a sub but keep its worktree and thread. It must be at rest, and have no helpers of its own unless you add `--with-helpers`, which closes those too. All of them must be at rest, or nothing is closed. A sub on another machine, or a headless one, can’t be closed yet |
+| `mallee sub resume [<name>] [--with-helpers]` | Take a closed sub up again on its thread; without a name, list them. With `--with-helpers`, those closed under it come back too. Nothing is sent to it. An agent sees and resumes only its own |
+| `mallee sub model <agent:model> <name>… \| --all \| --from <agent:model> [--now] [--and-new] [--json]` | Switch subs of that kind to the model; each keeps its thread. Where claude then asks "Switch model?", mallee answers yes for you; not while all agents are stopped. One at work changes after its turn; with `--now` its turn is cut off and it is told to go on. `--and-new` holds subs started from here on to the model (`<agent>:any --and-new` lifts that). `--json` is for programs |
 | `mallee sub pass <from> <to> "<note>"` | Hand one's reply to another |
 | `mallee sub board [add \| give \| take \| done]` | Share tasks between you and your subs |
 
@@ -185,7 +185,7 @@ Pick a short task name such as `relay-tests`. Otherwise Mallee uses the last par
 
 For two models of the same agent, omit `--name` or start them separately. On Herdr, `t<hex>` and `st<hex>` also identify terminals.
 
-Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused conversation keeps its name. Stopping or renaming releases the old name.
+Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused thread keeps its name. Stopping or renaming releases the old name.
 
 For scripts, `mallee sub list --json` includes both `name` and `id`. Every command still accepts the pane ID, such as `mallee sub wait s124`. The ID lasts for that pane. A harness switch or model restart keeps the name and open board tasks. Refresh the list for the new pane ID. For history use the thread's session ID or a unique prefix. Thread titles can repeat.
 
@@ -224,7 +224,7 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 | `mallee machine remove <name>` | Forget it here; what is on it stays |
 | `mallee machine map <name> <folder>` · `unmap <name>` | Where the clone is there |
 | `mallee go <worktree>@<machine>` | This terminal on a session there |
-| `mallee context connect [machine]` | See its conversations and memory |
+| `mallee context connect [machine]` | See its threads and memory |
 | `mallee context list \| show \| open \| pull …` | Find, read, join or copy one |
 | `mallee context refresh` · `disconnect [machine]` | Refresh, forget |
 | `mallee env …` | A worktree's environment, here or on a machine (`mallee env` for more) |
@@ -613,8 +613,8 @@ Add `--json` for the same as JSON (`mallee::relay::ui`).
 | `mallee relay org audit lab \| mallee relay view` | One sanitized line per relay JSON record (audit, devices, members, `membership list`), with times in UTC and fingerprints whole in groups of four for comparison over another channel. |
 
 An embedding client that delivers a handoff calls `Handoff::check` with the agent's
-current conversation and whether a question or permission prompt is waiting, right before
-delivery. It refuses while a prompt is waiting and when the conversation changed since the
+current thread and whether a question or permission prompt is waiting, right before
+delivery. It refuses while a prompt is waiting and when the thread changed since the
 excerpt was prepared. Deliver the excerpt as literal pasted text, never as keystrokes.
 
 ### Self-hosted operations and restore drill

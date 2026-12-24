@@ -237,7 +237,7 @@ fn agy_says(option: &str) -> Option<String> {
     const HERE: &str = "Yes, and always allow in this conversation for commands that start with ";
     const SAVED: &str = "Yes, and always allow for commands that start with ";
     let (says, of) = match option.strip_prefix(HERE) {
-        Some(of) => ("Yes, always in this conversation", of),
+        Some(of) => ("Yes, always in this thread", of),
         None => ("Yes, always, saved in settings", option.strip_prefix(SAVED)?.strip_suffix(" (Persist to settings.json)")?),
     };
     // (every command that begins so, not this one alone)
@@ -534,10 +534,10 @@ mod tests {
     fn agys_long_yeses_are_short_only_in_the_words_known() {
         let here = "Yes, and always allow in this conversation for commands that start with 'rm'";
         let saved = "Yes, and always allow for commands that start with 'rm -rf 'a b'' (Persist to settings.json)";
-        assert_eq!(agy_says(here).as_deref(), Some("Yes, always in this conversation: rm …"));
+        assert_eq!(agy_says(here).as_deref(), Some("Yes, always in this thread: rm …"));
         assert_eq!(agy_says(saved).as_deref(), Some("Yes, always, saved in settings: rm -rf 'a b' …"));
         let cut = "Yes, and always allow in this conversation for commands that start with 'git show 4ec...'";
-        assert_eq!(agy_says(cut).as_deref(), Some("Yes, always in this conversation: git show 4ec …"));
+        assert_eq!(agy_says(cut).as_deref(), Some("Yes, always in this thread: git show 4ec …"));
         for other in ["Yes, run command", "No, cancel", "Yes, and always allow for commands that start with 'rm'", "Yes, and always allow in this conversation for commands that start with rm"] {
             assert_eq!(agy_says(other), None, "{other}");
         }

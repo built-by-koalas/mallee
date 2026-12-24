@@ -227,7 +227,7 @@ const shut = (open: Open): string | undefined => (open.refused?.code === "gone" 
 function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?: boolean }) {
   const code = open.refused?.code;
   const [title, why, button] =
-    code === "gone" ? ["This thread isn’t there any more", "Its conversation can’t be found on this computer any more.", "Try again"]
+    code === "gone" ? ["This thread isn’t there any more", "Its thread can’t be found on this computer any more.", "Try again"]
     : open.refused?.taken ? ["This thread is open on your phone or in another app", "Close it there to go on here.", "Try again"]
     : code === "occupied" ? ["This thread is open in another window", "Only one of them can follow it at a time.", "Use it here"]
     : ["This thread can’t be shown now", open.refused?.error, "Try again"];

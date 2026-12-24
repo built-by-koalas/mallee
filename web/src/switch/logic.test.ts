@@ -117,11 +117,11 @@ test("a rule and a reached limit hold for the model and for its agent", () => {
 
 test("what a restart ends, and what goes to another company, is said before the press", () => {
   const agy: Partial<Now> = { runs: { agent: "agy", model: "carbon", effort: "high" } };
-  assert.deepEqual(plan(agy, { model: "helium" }), { does: "now", says: "Starts agy again on this conversation.", also: [] });
+  assert.deepEqual(plan(agy, { model: "helium" }), { does: "now", says: "Starts agy again on this thread.", also: [] });
   assert.deepEqual(plan({ ...agy, background: 1 }, { model: "helium" }).also, ["The program it left running may end."]);
   const over = plan({}, { agent: "agy", model: "helium" });
   assert.deepEqual([over.does, over.says], ["message", "agy takes over with this message."]);
-  assert.match(over.also.join(" "), /gets this conversation.*usage/);
+  assert.match(over.also.join(" "), /gets this thread.*usage/);
   assert.match(plan({ at: "works", terminal: 2 }, { effort: "low" }).also.join(" "), /in the terminal can go before it/);
 });
 

@@ -66,7 +66,7 @@ exec sleep 60
     history = Terminal(box, cwd=remote)
     history.expect("launch notes")
     history.keys("C-z", "l")
-    history.expect("conversations in")
+    history.expect("threads in")
     history.click("Archive")
     history.expect("Archived 1")
     assert "launch notes" in run("threads", "search", "blue", at=remote)
