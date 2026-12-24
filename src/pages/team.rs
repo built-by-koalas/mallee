@@ -16,6 +16,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
+use mallee::relay::ui::sanitize;
 use serde::Deserialize;
 
 use super::{Did, Page, keys};
@@ -23,6 +24,8 @@ use crate::view::{HOME_META, HOME_SELECTED, HOME_TEXT, cut, home_key, put};
 use crate::App;
 
 const REREAD: Duration = Duration::from_secs(10);
+/// An Enter this soon after the readers changed was meant for the ones shown before.
+const LOOK: Duration = Duration::from_millis(700);
 const WARN: Style = Style::new().fg(Color::Yellow);
 
 /// Words typed and not sent, by thread, so they are there again.
@@ -201,8 +204,24 @@ struct Open {
     log: String,
     seen: Option<Seen>,
     words: String,
-    /// Lines up from the end.
+    /// Lines up from the end: of what is typed first, where that has more than fits, then of the posts.
     up: usize,
+    /// When the line saying who reads last changed.
+    readers_new: Option<Instant>,
+}
+
+impl Open {
+    fn show(&mut self, seen: Seen) {
+        let before = self.seen.as_ref().and_then(|s| s.readers.as_ref().ok());
+        let other = match (before, &seen.readers) {
+            (Some(before), Ok(now)) => !same(before, now),
+            (before, now) => before.is_some() || now.is_ok(),
+        };
+        if other {
+            self.readers_new = Some(Instant::now());
+        }
+        self.seen = Some(seen);
+    }
 }
 
 struct Team {
@@ -256,7 +275,7 @@ impl Team {
             Msg::Read(log, seen) => {
                 self.busy = false;
                 match (&mut self.open, seen) {
-                    (Some(open), Ok(seen)) if open.log == log => open.seen = Some(seen),
+                    (Some(open), Ok(seen)) if open.log == log => open.show(seen),
                     (Some(open), Err(why)) if open.log == log => app.session.note = why,
                     // (another was opened meanwhile)
                     (Some(_), _) => self.read_at = None,
@@ -268,6 +287,7 @@ impl Team {
                 let Some(open) = self.open.as_mut().filter(|o| o.log == log) else { return };
                 if let (Some(seen), Some(readers)) = (&mut open.seen, readers) {
                     seen.readers = Ok(readers);
+                    open.readers_new = Some(Instant::now());
                 }
                 match sent {
                     Ok(queued) => {
@@ -287,11 +307,11 @@ impl Team {
             let Some(Ok(threads)) = &self.threads else { return };
             let Some(row) = threads.get(self.selected) else { return };
             let words = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&row.log).cloned().unwrap_or_default();
-            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0 });
+            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0, readers_new: None });
             self.busy = false;
             return self.load();
         };
-        if open.words.trim().is_empty() || self.sending {
+        if open.words.trim().is_empty() || self.sending || open.readers_new.is_some_and(|at| at.elapsed() < LOOK) {
             return;
         }
         let Some(Seen { readers: Ok(shown), .. }) = &open.seen else {
@@ -309,6 +329,9 @@ impl Team {
         // (the words on their way stay as they were sent)
         if let Some(open) = self.open.as_mut().filter(|_| !self.sending) {
             change(&mut open.words);
+            // What can't be seen on this line must not go from it.
+            open.words = sanitize(&open.words).replace('\t', " ");
+            open.up = 0;
             KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(open.log.clone(), open.words.clone());
         }
     }
@@ -396,11 +419,33 @@ impl Team {
         } else {
             under.push(Line::styled("Reading…", HOME_META));
         }
-        // The end of the words shows where they are longer than the line.
-        let typed = wrap(&open.words, width.saturating_sub(3)).pop().unwrap_or_default();
-        under.push(Line::from(vec![Span::styled("> ", home_key()), Span::styled(typed, HOME_TEXT), Span::styled("▏", HOME_META)]));
+        // All that would be sent is shown, or how much of it is above.
+        let mut typed = wrap(&open.words, width.saturating_sub(3));
+        if typed.is_empty() || open.words.ends_with('\n') {
+            typed.push(String::new());
+        }
+        let fits = height.saturating_sub(under.len()).max(2);
+        let mut up = open.up;
+        if typed.len() > fits {
+            let shown = fits - 1;
+            let off = up.min(typed.len() - shown);
+            up -= off;
+            let end = typed.len() - off;
+            let note = match off {
+                0 => format!("+{} lines above · pgup", end - shown),
+                _ => format!("+{} lines above · +{off} below · pgup pgdn", end - shown),
+            };
+            typed = typed.drain(end - shown..end).collect();
+            under.push(Line::styled(note, WARN));
+        }
+        let last = typed.len().saturating_sub(1);
+        for (i, line) in typed.into_iter().enumerate() {
+            let mark = if i == 0 { "> " } else { "  " };
+            let cursor = if i == last { "▏" } else { "" };
+            under.push(Line::from(vec![Span::styled(mark, home_key()), Span::styled(line, HOME_TEXT), Span::styled(cursor, HOME_META)]));
+        }
         let room = height.saturating_sub(under.len() + 1);
-        let end = posts.len().saturating_sub(open.up.min(posts.len().saturating_sub(room)));
+        let end = posts.len().saturating_sub(up.min(posts.len().saturating_sub(room)));
         let mut out: Vec<Line> = posts.drain(end.saturating_sub(room)..end).collect();
         out.resize(room, Line::default());
         out.push(Line::default());
@@ -522,9 +567,16 @@ mod tests {
     fn the_readers_stand_above_the_line_written_on_and_others_than_were_shown_stop_the_send() {
         let readers = vec![person("ada", "a"), person("bo", "b")];
         let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), here: vec!["bo-account".into()], offline: None };
-        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0 };
+        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None };
         let lines = drawn(&open);
         assert_eq!(&lines[6..], ["Read by bo and you · here now: bo", "> Try the till▏"], "{lines:#?}");
+        // a long paste: what is above is said, and can be gone to
+        let long: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
+        let mut open = Open { words: long.join("\n"), ..open };
+        let lines = drawn(&open);
+        assert!(lines.iter().any(|l| l.starts_with("+7 lines above")) && lines.iter().any(|l| l.contains("line 12")), "{lines:#?}");
+        open.up = 100;
+        assert!(drawn(&open).iter().any(|l| l == "> line 1"), "{:#?}", drawn(&open));
         assert!(same(&readers, &[person("bo", "b"), person("ada", "a")]));
         assert!(!same(&readers, &[person("ada", "a"), person("bo", "b"), person("cy", "c")]));
         assert!(!same(&readers, &[person("ada", "a"), person("bo", "other key")]));

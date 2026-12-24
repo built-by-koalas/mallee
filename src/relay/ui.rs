@@ -30,8 +30,14 @@ const LOCKED: &str = "missing relay wrapping key. Unlock the OS keychain and ret
 const NAMES: &str = "agent, provider and conversation names use 1–64 letters, digits or . - _ / :";
 const QUARANTINED: &str = "is quarantined after a rollback or split view. Preserve the database and inspect before resuming";
 
-/// Drop ESC, CSI, OSC, DCS, PM and APC sequences, C0 and C1 controls (keeping newline and tab), DEL and
-/// bidirectional overrides. An unterminated sequence swallows the rest, so nothing reaches the terminal raw.
+/// Characters that show as nothing but still reach whoever reads the bytes: zero-width space, word joiner, soft
+/// hyphen, the tag block and the upper variation selectors. The joiners that scripts and emoji need are kept.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{180e}' | '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Drop ESC, CSI, OSC, DCS, PM and APC sequences, C0 and C1 controls (keeping newline and tab), DEL,
+/// bidirectional overrides and characters that show as nothing. An unterminated sequence swallows the rest, so nothing reaches the terminal raw.
 pub fn sanitize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -50,6 +56,7 @@ pub fn sanitize(text: &str) -> String {
                 continue;
             }
             c if c.is_control()
+                || unseen(c)
                 || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') =>
             {
                 continue;
@@ -999,6 +1006,7 @@ mod tests {
         // An unterminated OSC eats the rest rather than leaking it.
         assert_eq!(sanitize("x\u{1b}]52;c;secret"), "x");
         assert_eq!(sanitize("line one\n\tline two"), "line one\n\tline two");
+        assert_eq!(sanitize("tidy\u{200b} the\u{e0072}\u{e006d} \u{2060}shop\u{feff}\u{e0101}"), "tidy the shop");
     }
 
     #[test]
