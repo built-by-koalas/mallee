@@ -1,27 +1,617 @@
-//! Not written yet.
+//! codex's app server behind the verbs: JSON-RPC, one message a line, without the `jsonrpc` field.
+//! One server and one thread per stream folder. Where mallee says how to run its bridge
+//! (`bridge_with`) and programs run here, the server listens on a socket the person's own
+//! `codex --remote` can share; else it is driven on stdio and closed before codex's terminal opens.
+//!
+//! Never called: `fs/*`, `config/*`, `plugin/*`, login, `command/exec`, `thread/shellCommand`,
+//! `process/*`. A request the server makes that mallee does not know is refused.
 
-use std::path::Path;
+mod bridge;
 
-use super::{Can, Event, Image, Request, Setting, Start, State, Wire};
-use crate::Asks;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+
+use super::{Can, Choice, Event, Image, Kind, Request, Setting, Start, State, Status, Wire, alive, clean, hold, lock, read, write};
+use crate::{Asks, headless};
+
+pub use bridge::serve as bridge;
+
+static BRIDGE: OnceLock<PathBuf> = OnceLock::new();
+
+/// The program that, run as `<program> wire-codex <folder>`, calls `bridge`.
+pub fn bridge_with(program: PathBuf) {
+    let _ = BRIDGE.set(program);
+}
+
+/// How long starting waits for each of the server's answers.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// Longer than this and it is not shown whole, so it can only be refused.
+const SHOWN: usize = 200_000;
+const WORDS: usize = 1 << 20;
+
+const COMMAND: &str = "item/commandExecution/requestApproval";
+const FILES: &str = "item/fileChange/requestApproval";
+const PERMISSIONS: &str = "item/permissions/requestApproval";
+const QUESTIONS: &str = "item/tool/requestUserInput";
+const ELICIT: &str = "mcpServer/elicitation/request";
 
 pub struct Codex;
 
-const NOT_YET: &str = "mallee doesn't drive this agent over its protocol yet";
-
 impl Wire for Codex {
-    fn name(&self) -> &'static str { "codex" }
-    fn can(&self, _: &Path) -> Can { Can::default() }
-    fn start(&self, _: &Start) -> Result<u32, String> { Err(NOT_YET.into()) }
-    fn tell(&self, _: &Path, _: &str, _: &[Image]) -> Result<(), String> { Err(NOT_YET.into()) }
-    fn stop_turn(&self, _: &Path) -> Result<(), String> { Err(NOT_YET.into()) }
-    fn pending(&self, _: &Path) -> Option<Request> { None }
-    fn answer(&self, _: &Path, _: &str, _: &Asks, _: &str) -> Result<String, String> { Err(NOT_YET.into()) }
-    fn state(&self, _: &Path) -> Option<State> { None }
-    fn session(&self, _: &Path) -> Option<String> { None }
-    fn settings(&self, _: &Path) -> Vec<Setting> { Vec::new() }
-    fn set(&self, _: &Path, _: &str, _: &str) -> Result<(), String> { Err(NOT_YET.into()) }
-    fn events(&self, _: &Path, from: u64) -> (Vec<Event>, u64) { (Vec::new(), from) }
-    fn last_said(&self, _: &Path) -> String { String::new() }
-    fn terminal(&self, _: &str, _: &str) -> Result<Vec<String>, String> { Err(NOT_YET.into()) }
+    fn name(&self) -> &'static str {
+        "codex"
+    }
+
+    fn can(&self, dir: &Path) -> Can {
+        Can { resume: true, fork: true, images: true, settings: true, both: socket(dir).is_some() }
+    }
+
+    fn start(&self, s: &Start) -> Result<u32, String> {
+        std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
+        std::fs::write(s.dir.join("wire"), "codex").map_err(|e| e.to_string())?;
+        keep(&s.dir, [("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)])?;
+        let argv: Vec<String> = match BRIDGE.get().filter(|_| crate::at::At::now().is_here()) {
+            Some(program) => {
+                let run = format!("/tmp/mallee-cx-{}-{}", std::process::id(), nanos());
+                std::fs::write(s.dir.join("sock"), &run).map_err(|e| e.to_string())?;
+                vec![program.to_string_lossy().into_owned(), "wire-codex".into(), run]
+            }
+            None => vec!["codex".into(), "app-server".into()],
+        };
+        let pid = hold(&s.dir, &argv, &s.cwd, &s.env)?;
+        self.open(s).inspect_err(|_| {
+            let _ = headless::stop(&s.dir);
+        })?;
+        Ok(pid)
+    }
+
+    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), String> {
+        if !alive(dir) {
+            return Err("codex has ended".into());
+        }
+        let mut input: Vec<Value> = images.iter().map(|i| json!({"type": "image", "url": format!("data:{};base64,{}", i.mime, i.data)})).collect();
+        input.push(json!({"type": "text", "text": words}));
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut f = lock(dir)?;
+            let seen = Seen::of(dir);
+            let thread = seen.thread.clone().ok_or("codex has no session yet")?;
+            // a turn asked for and not yet begun has no id to steer
+            if seen.starting && Instant::now() < end {
+                drop(f);
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            let (method, mut params) = match seen.turn {
+                Some(turn) => ("turn/steer", json!({"expectedTurnId": turn})),
+                None => ("turn/start", turn_settings(dir)),
+            };
+            params["threadId"] = json!(thread);
+            params["input"] = Value::Array(input);
+            let kind = if method == "turn/start" { "turn" } else { "steer" };
+            return write(&mut f, &json!({"id": id(kind), "method": method, "params": params}));
+        }
+    }
+
+    fn stop_turn(&self, dir: &Path) -> Result<(), String> {
+        let mut f = lock(dir)?;
+        let seen = Seen::of(dir);
+        let (Some(thread), Some(turn)) = (seen.thread.as_ref(), seen.turn.as_ref()) else { return Ok(()) };
+        for r in &seen.open {
+            if let Some(result) = refusal(r) {
+                write(&mut f, &json!({"id": r["id"], "result": result}))?;
+            }
+        }
+        write(&mut f, &json!({"id": id("stop"), "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}}))
+    }
+
+    fn pending(&self, dir: &Path) -> Option<Request> {
+        let seen = Seen::of(dir);
+        if seen.open.iter().any(|r| !known(r)) {
+            refuse_unknown(dir);
+        }
+        let r = seen.open.iter().find(|r| known(r))?;
+        Some(request(dir, r, &seen))
+    }
+
+    fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, String> {
+        let mut f = lock(dir)?;
+        let seen = Seen::of(dir);
+        let r = seen.open.iter().find(|r| known(r)).ok_or("it asks nothing now")?;
+        let now = request(dir, r, &seen);
+        if now.id != request_id || now.asks != *expected {
+            return Err("The question changed. Check the new choices before answering.".into());
+        }
+        let method = r["method"].as_str().unwrap_or("");
+        let params = &r["params"];
+        let listed = expected.options.iter().position(|o| o == said);
+        let result = if method == QUESTIONS {
+            if listed.is_none() && !now.custom {
+                return Err("Choose one of its options.".into());
+            }
+            let kept = dir.join(format!("answers-{}.json", nanos_of(&r["id"])));
+            let mut answers: Map<String, Value> = std::fs::read(&kept).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+            let q = next_question(params, &answers).ok_or("it asks nothing now")?;
+            let secret = q["isSecret"] == true;
+            let answer: Vec<&str> = if secret { vec![] } else { vec![said] };
+            answers.insert(q["id"].as_str().unwrap_or("").to_string(), json!({"answers": answer}));
+            if next_question(params, &answers).is_some() {
+                let tmp = kept.with_extension("tmp");
+                std::fs::write(&tmp, Value::Object(answers).to_string()).and_then(|_| std::fs::rename(tmp, &kept)).map_err(|e| e.to_string())?;
+                return Ok(format!("{said}; it asks one more"));
+            }
+            let _ = std::fs::remove_file(kept);
+            json!({"answers": answers})
+        } else {
+            let choice = listed.ok_or("codex takes one of the options here, not words of your own.")?;
+            let yes = Some(choice) == now.once;
+            let always = Some(choice) == now.always;
+            match method {
+                PERMISSIONS => json!({"permissions": if yes || always { granted(&params["permissions"]) } else { json!({}) }, "scope": if always { "session" } else { "turn" }}),
+                ELICIT => json!({"action": if yes { "accept" } else { "decline" }, "content": if yes { json!({}) } else { Value::Null }}),
+                _ => json!({"decision": if yes { "accept" } else if always { "acceptForSession" } else { "decline" }}),
+            }
+        };
+        write(&mut f, &json!({"id": r["id"], "result": result}))?;
+        Ok(said.to_owned())
+    }
+
+    fn state(&self, dir: &Path) -> Option<State> {
+        let seen = Seen::of(dir);
+        Some(if !alive(dir) {
+            let log = std::fs::read_to_string(dir.join("err.log")).unwrap_or_default();
+            let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("codex has ended");
+            State::Failed(clean(why, 400))
+        } else if seen.open.iter().any(known) {
+            State::Waiting
+        } else if seen.turn.is_some() || seen.starting {
+            State::Working
+        } else if let Some(why) = seen.failed {
+            State::Failed(why)
+        } else {
+            State::Resting
+        })
+    }
+
+    fn session(&self, dir: &Path) -> Option<String> {
+        Seen::of(dir).thread
+    }
+
+    fn settings(&self, dir: &Path) -> Vec<Setting> {
+        let (lines, _) = read(&dir.join("out.jsonl"), 0);
+        let Some(models) = lines.iter().rev().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with("models-"))) else { return Vec::new() };
+        let opened = lines.iter().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with("open-")));
+        choices(&models["result"], opened.map_or(&Value::Null, |o| &o["result"]), &kept_settings(dir))
+    }
+
+    fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
+        let _f = lock(dir)?;
+        let all = self.settings(dir);
+        let s = all.iter().find(|s| s.id == setting).ok_or_else(|| format!("codex has no {setting} to set"))?;
+        if !s.choices.iter().any(|c| c.value == value) {
+            return Err(format!("codex has no {setting} \"{value}\""));
+        }
+        let mut now = kept_settings(dir);
+        now.insert(setting.into(), json!(value));
+        std::fs::write(dir.join("settings.json"), Value::Object(now).to_string()).map_err(|e| e.to_string())
+    }
+
+    fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64) {
+        let (lines, at) = read(&dir.join("out.jsonl"), from);
+        if lines.is_empty() {
+            return (Vec::new(), at);
+        }
+        // another thread's (its own helpers') are not this one's words
+        let thread = Seen::of(dir).thread.unwrap_or_default();
+        let ours = |l: &&Value| l["params"]["threadId"].as_str().is_none_or(|t| t == thread);
+        (lines.iter().filter(ours).flat_map(|l| events(dir, l)).collect(), at)
+    }
+
+    fn last_said(&self, dir: &Path) -> String {
+        Seen::of(dir).said
+    }
+
+    fn terminal(&self, dir: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
+        let mut argv: Vec<String> = vec!["codex".into(), "resume".into()];
+        if let Some(sock) = socket(dir) {
+            argv.extend(["--remote".into(), format!("unix://{sock}")]);
+        }
+        argv.push(id.into());
+        Ok(argv)
+    }
 }
+
+impl Codex {
+    /// hello, the session begun or taken up, the first turn.
+    fn open(&self, s: &Start) -> Result<(), String> {
+        let dir = &s.dir;
+        let send = |line: Value| write(&mut lock(dir)?, &line);
+        let hello = id("hello");
+        send(json!({"id": hello, "method": "initialize", "params": {"clientInfo": {"name": "mallee", "title": "mallee", "version": env!("CARGO_PKG_VERSION")}}}))?;
+        answer_to(dir, &hello)?;
+        send(json!({"method": "initialized"}))?;
+        let mut params = mode_of(&s.mode, false);
+        params["cwd"] = json!(s.cwd.to_string_lossy());
+        if !s.model.is_empty() { params["model"] = json!(s.model); }
+        if !s.rules.is_empty() { params["developerInstructions"] = json!(s.rules); }
+        let method = match &s.resume {
+            Some(session) => {
+                params["threadId"] = json!(session);
+                params["excludeTurns"] = json!(true);
+                if s.fork { "thread/fork" } else { "thread/resume" }
+            }
+            None => "thread/start",
+        };
+        let open = id("open");
+        send(json!({"id": open, "method": method, "params": params}))?;
+        answer_to(dir, &open)?;
+        send(json!({"id": id("models"), "method": "model/list", "params": {}}))?;
+        send(json!({"id": id("limits"), "method": "account/rateLimits/read"}))?;
+        if !s.task.is_empty() {
+            self.tell(dir, &s.task, &s.images)?;
+        }
+        Ok(())
+    }
+}
+
+/// Waits for the server's answer to request `id`.
+fn answer_to(dir: &Path, id: &str) -> Result<Value, String> {
+    let end = Instant::now() + PATIENCE;
+    let mut from = 0;
+    loop {
+        let (lines, at) = read(&dir.join("out.jsonl"), from);
+        from = at;
+        if let Some(l) = lines.into_iter().find(|l| l["id"] == id && l.get("method").is_none()) {
+            return match l.get("error") {
+                Some(e) => Err(format!("codex: {}", clean(e["message"].as_str().unwrap_or("it refused"), 400))),
+                None => Ok(l["result"].clone()),
+            };
+        }
+        let gone = !alive(dir);
+        if gone || Instant::now() > end {
+            let log = std::fs::read_to_string(dir.join("err.log")).unwrap_or_default();
+            let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+            return Err(format!("codex {}: {}", if gone { "ended as it started" } else { "did not answer" }, clean(why, 400)));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn nanos() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+}
+
+fn id(kind: &str) -> String {
+    format!("{kind}-{}", nanos())
+}
+
+/// A request's id as a file's name may hold it.
+fn nanos_of(id: &Value) -> String {
+    id.to_string().chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+fn socket(dir: &Path) -> Option<String> {
+    let run = std::fs::read_to_string(dir.join("sock")).ok()?;
+    let sock = Path::new(run.trim()).join("s");
+    sock.exists().then(|| sock.to_string_lossy().into_owned())
+}
+
+fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
+    let kept: Map<String, Value> = values.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), json!(v))).collect();
+    std::fs::write(dir.join("settings.json"), Value::Object(kept).to_string()).map_err(|e| e.to_string())
+}
+
+fn kept_settings(dir: &Path) -> Map<String, Value> {
+    std::fs::read(dir.join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+/// mallee's mode word as codex's own (commands::mode_flags): "" its config's, auto its reviewer,
+/// any other asks the person and may not write. `turn`: turn/start names the sandbox another way.
+fn mode_of(mode: &str, turn: bool) -> Value {
+    if mode.is_empty() {
+        return json!({});
+    }
+    let auto = mode == "auto";
+    let mut v = json!({"approvalPolicy": "on-request", "approvalsReviewer": if auto { "auto_review" } else { "user" }});
+    if turn {
+        v["sandboxPolicy"] = json!({"type": if auto { "workspaceWrite" } else { "readOnly" }});
+    } else {
+        v["sandbox"] = json!(if auto { "workspace-write" } else { "read-only" });
+    }
+    v
+}
+
+fn turn_settings(dir: &Path) -> Value {
+    let kept = kept_settings(dir);
+    let mut p = mode_of(kept.get("mode").and_then(Value::as_str).unwrap_or(""), true);
+    for key in ["model", "effort"] {
+        if let Some(v) = kept.get(key) {
+            p[key] = v.clone();
+        }
+    }
+    p
+}
+
+fn choices(models: &Value, opened: &Value, kept: &Map<String, Value>) -> Vec<Setting> {
+    let choice = |value: &Value, name: &Value, about: &Value| Choice { value: clean(value.as_str().unwrap_or(""), 200), name: clean(name.as_str().unwrap_or(""), 200), about: clean(about.as_str().unwrap_or(""), 500) };
+    let list: Vec<&Value> = models["data"].as_array().into_iter().flatten().filter(|m| m["hidden"] != true).collect();
+    let now = |key: &str, else_: &Value| kept.get(key).unwrap_or(else_).as_str().unwrap_or("").to_string();
+    let model = now("model", &opened["model"]);
+    let efforts = list.iter().find(|m| m["model"] == model.as_str()).and_then(|m| m["supportedReasoningEfforts"].as_array());
+    let setting = |id: &str, kind, name: &str, current, choices| Setting { id: id.into(), kind, name: name.into(), current, choices };
+    let mode = |v: &str, name: &str, about: &str| Choice { value: v.into(), name: name.into(), about: about.into() };
+    vec![
+        setting("model", Kind::Model, "Model", model.clone(), list.iter().map(|m| choice(&m["model"], &m["displayName"], &m["description"])).collect()),
+        setting("effort", Kind::Effort, "Effort", now("effort", &opened["reasoningEffort"]), efforts.into_iter().flatten().map(|e| choice(&e["reasoningEffort"], &e["reasoningEffort"], &e["description"])).collect()),
+        setting("mode", Kind::Mode, "Permissions", now("mode", &Value::Null), vec![mode("ask", "ask", "asks before it changes anything"), mode("auto", "auto", "codex's reviewer answers for the workspace")]),
+    ]
+}
+
+/// What the stream says now.
+#[derive(Default)]
+struct Seen {
+    thread: Option<String>,
+    /// the turn running
+    turn: Option<String>,
+    /// a turn asked for, not yet answered
+    starting: bool,
+    /// why the last turn failed
+    failed: Option<String>,
+    /// what it said in its last turn
+    said: String,
+    /// its requests with no answer yet, the oldest first
+    open: Vec<Value>,
+    /// file changes by item id
+    changes: std::collections::HashMap<String, Value>,
+}
+
+impl Seen {
+    // ponytail: both files are read whole at each call; keep an offset and a summary if long threads are slow
+    fn of(dir: &Path) -> Seen {
+        let (told, _) = read(&dir.join("in.jsonl"), 0);
+        let (lines, _) = read(&dir.join("out.jsonl"), 0);
+        let mut s = Seen::default();
+        let mut done: Vec<String> = Vec::new();
+        let mut began: Vec<&Value> = Vec::new();
+        for l in &lines {
+            let params = &l["params"];
+            let ours = params["threadId"].as_str().is_none_or(|t| Some(t) == s.thread.as_deref());
+            match (l["method"].as_str(), l.get("id")) {
+                (Some(_), Some(_)) => s.open.push(l.clone()),
+                (None, Some(i)) => {
+                    let i = i.as_str().unwrap_or("");
+                    if i.starts_with("open-") {
+                        s.thread = l["result"]["thread"]["id"].as_str().map(String::from);
+                    } else if i.starts_with("turn-") {
+                        began.push(l);
+                        if let Some(e) = l.get("error") {
+                            s.failed = Some(clean(e["message"].as_str().unwrap_or("the turn did not start"), 400));
+                        } else if let Some(t) = l["result"]["turn"]["id"].as_str().filter(|t| !done.iter().any(|d| d == t)) {
+                            s.turn = Some(t.into());
+                        }
+                    }
+                }
+                (Some("turn/started"), None) if ours => {
+                    s.turn = params["turn"]["id"].as_str().map(String::from);
+                    s.failed = None;
+                    s.said.clear();
+                }
+                (Some("turn/completed"), None) if ours => {
+                    let turn = params["turn"]["id"].as_str().unwrap_or("").to_string();
+                    s.open.retain(|r| r["params"]["turnId"] != turn.as_str());
+                    if s.turn.as_deref() == Some(&turn) {
+                        s.turn = None;
+                    }
+                    done.push(turn);
+                    s.failed = failure(&params["turn"]);
+                }
+                (Some("serverRequest/resolved"), None) => s.open.retain(|r| r["id"] != params["requestId"]),
+                (Some("item/started" | "item/completed"), None) => {
+                    let item = &params["item"];
+                    if item["type"] == "fileChange" {
+                        s.changes.insert(item["id"].as_str().unwrap_or("").into(), item["changes"].clone());
+                    }
+                    if ours && item["type"] == "agentMessage" && l["method"] == "item/completed" {
+                        if !s.said.is_empty() { s.said.push_str("\n\n"); }
+                        s.said.push_str(&clean(item["text"].as_str().unwrap_or(""), WORDS));
+                    }
+                }
+                _ => {}
+            }
+        }
+        s.starting = told.iter().any(|t| t["method"] == "turn/start" && !began.iter().any(|b| b["id"] == t["id"]));
+        s.open.retain(|r| !told.iter().any(|t| t.get("method").is_none() && t["id"] == r["id"]));
+        s
+    }
+}
+
+fn failure(turn: &Value) -> Option<String> {
+    (turn["status"] == "failed").then(|| clean(turn["error"]["message"].as_str().unwrap_or("the turn failed"), 400))
+}
+
+fn known(r: &Value) -> bool {
+    matches!(r["method"].as_str(), Some(COMMAND | FILES | PERMISSIONS | QUESTIONS | ELICIT))
+}
+
+fn refuse_unknown(dir: &Path) {
+    let Ok(mut f) = lock(dir) else { return };
+    for r in Seen::of(dir).open.iter().filter(|r| !known(r)) {
+        let _ = write(&mut f, &json!({"id": r["id"], "error": {"code": -32601, "message": "mallee does not do this"}}));
+    }
+}
+
+/// The answer that refuses a request, where one is needed to stop its turn.
+fn refusal(r: &Value) -> Option<Value> {
+    Some(match r["method"].as_str()? {
+        COMMAND | FILES => json!({"decision": "cancel"}),
+        PERMISSIONS => json!({"permissions": {}}),
+        QUESTIONS => json!({"answers": {}}),
+        ELICIT => json!({"action": "cancel"}),
+        _ => return None,
+    })
+}
+
+/// The permissions asked for, as they are granted: those two kinds and nothing else of the request.
+fn granted(asked: &Value) -> Value {
+    Value::Object(["network", "fileSystem"].iter().filter(|k| !asked[**k].is_null()).map(|k| (k.to_string(), asked[*k].clone())).collect())
+}
+
+fn next_question<'a>(params: &'a Value, answers: &Map<String, Value>) -> Option<&'a Value> {
+    params["questions"].as_array()?.iter().find(|q| q["id"].as_str().is_some_and(|i| !answers.contains_key(i)))
+}
+
+/// What a request asks, in words the person sees whole, or else can only refuse.
+fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
+    let p = &r["params"];
+    let method = r["method"].as_str().unwrap_or("");
+    let mut out = Request { id: r["id"].to_string(), permission: true, ..Default::default() };
+    if method == QUESTIONS {
+        let answers = std::fs::read(dir.join(format!("answers-{}.json", nanos_of(&r["id"])))).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        let q = next_question(p, &answers).cloned().unwrap_or_default();
+        let options = q["options"].as_array().cloned().unwrap_or_default();
+        let word = |v: &Value| clean(v.as_str().unwrap_or(""), 2000);
+        out.permission = false;
+        // a secret is not kept in a file of mallee's: it is told in codex's own terminal
+        let secret = q["isSecret"] == true;
+        out.custom = !secret && (q["isOther"] == true || options.is_empty());
+        let text = word(&q["question"]);
+        out.asks = Asks {
+            text: if secret { format!("{text}\n(a secret: mallee sends none; skip it here or answer in codex's own terminal)") } else { text },
+            options: if secret { vec!["Skip".into()] } else { options.iter().map(|o| word(&o["label"])).collect() },
+            notes: if secret { vec![] } else { options.iter().map(|o| word(&o["description"])).collect() },
+            numbered: true,
+            ..Default::default()
+        };
+        return out;
+    }
+    let said = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let (mut text, mut whole, mut session) = match method {
+        COMMAND => {
+            let command = said(&p["command"]);
+            let net = &p["networkApprovalContext"];
+            let mut t = if net.is_object() {
+                format!("Allow network access to {}://{}?\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
+            } else {
+                format!("Allow it? Ran {command}")
+            };
+            if let Some(cwd) = p["cwd"].as_str() { t += &format!("\nin: {cwd}"); }
+            (t, !command.is_empty() || net.is_object(), true)
+        }
+        FILES => {
+            let changes = seen.changes.get(p["itemId"].as_str().unwrap_or("")).and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut t = "Allow it to change files?".to_string();
+            for c in &changes {
+                t += &format!("\n{} {}", said(&c["kind"]["type"]), said(&c["path"]));
+                if let Some(to) = c["kind"]["move_path"].as_str() { t += &format!(" -> {to}"); }
+                t += &format!("\n{}", said(&c["diff"]));
+            }
+            if let Some(root) = p["grantRoot"].as_str() { t += &format!("\nand write anywhere under {root} for the rest of the session"); }
+            (t, !changes.is_empty(), true)
+        }
+        PERMISSIONS => (format!("Allow it more access?\n{}", serde_json::to_string_pretty(&granted(&p["permissions"])).unwrap_or_default()), true, true),
+        _ => {
+            let form = p["requestedSchema"]["properties"].as_object();
+            let url = p["url"].as_str().map(|u| format!("\n{u}")).unwrap_or_default();
+            // only a plain yes or no: a form with fields, or a page to visit, is not filled in here
+            (format!("{} asks: {}{url}", said(&p["serverName"]), said(&p["message"])), form.is_some_and(Map::is_empty), false)
+        }
+    };
+    if let Some(why) = p["reason"].as_str() { text += &format!("\nwhy: {why}"); }
+    if text.chars().count() > SHOWN {
+        whole = false;
+    }
+    session &= whole;
+    let mut options = Vec::new();
+    if whole {
+        out.once = Some(0);
+        options.push("Yes".to_string());
+        if session {
+            out.always = Some(1);
+            options.push("Yes, and don't ask again this session".to_string());
+        }
+    }
+    out.deny = Some(options.len());
+    options.push("No".into());
+    out.asks = Asks { text: clean(&text, SHOWN), options, numbered: true, ..Default::default() };
+    out
+}
+
+fn events(dir: &Path, l: &Value) -> Vec<Event> {
+    let p = &l["params"];
+    let text = |v: &Value| clean(v.as_str().unwrap_or(""), WORDS);
+    let Some(method) = l["method"].as_str() else {
+        let kind = l["id"].as_str().unwrap_or("");
+        return if kind.starts_with("limits-") {
+            limits(&l["result"]["rateLimits"])
+        } else if kind.starts_with("models-") {
+            vec![Event::Settings(Codex.settings(dir))]
+        } else if kind.starts_with("steer-") && l.get("error").is_some() {
+            vec![Event::Notice(format!("codex did not take that: {}", text(&l["error"]["message"])))]
+        } else {
+            vec![]
+        };
+    };
+    match method {
+        "item/agentMessage/delta" => vec![Event::Words(text(&p["delta"]))],
+        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => vec![Event::Thought(text(&p["delta"]))],
+        "item/started" | "item/completed" => item(&p["item"], method == "item/completed"),
+        "turn/plan/updated" => vec![Event::Plan(p["plan"].as_array().into_iter().flatten().map(|s| {
+            let status = match s["status"].as_str() { Some("completed") => Status::Done, Some("inProgress") => Status::Running, _ => Status::Pending };
+            (text(&s["step"]), status)
+        }).collect())],
+        "thread/tokenUsage/updated" => {
+            let u = &p["tokenUsage"];
+            vec![Event::Usage { used: u["last"]["totalTokens"].as_u64().unwrap_or(0), size: u["modelContextWindow"].as_u64().unwrap_or(0), cost_usd: None }]
+        }
+        "account/rateLimits/updated" => limits(&p["rateLimits"]),
+        "turn/completed" => vec![Event::Ended { failed: failure(&p["turn"]) }],
+        "warning" | "guardianWarning" => vec![Event::Notice(text(&p["message"]))],
+        "configWarning" => vec![Event::Notice(text(&p["summary"]))],
+        "error" if p["willRetry"] == true => vec![Event::Notice(text(&p["error"]["message"]))],
+        _ => vec![],
+    }
+}
+
+fn item(i: &Value, done: bool) -> Vec<Event> {
+    let text = |v: &Value| clean(v.as_str().unwrap_or(""), 4000);
+    let (title, detail) = match i["type"].as_str() {
+        // (told here, or in its own terminal)
+        Some("userMessage") if !done => {
+            let words: Vec<&str> = i["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+            return vec![Event::You(clean(&words.join("\n"), WORDS))];
+        }
+        Some("commandExecution") => ("Ran".to_string(), text(&i["command"])),
+        Some("fileChange") => ("Edit".to_string(), clean(&i["changes"].as_array().into_iter().flatten().filter_map(|c| c["path"].as_str()).collect::<Vec<_>>().join(", "), 4000)),
+        Some("mcpToolCall") => (text(&i["tool"]), text(&i["server"])),
+        Some("webSearch") => ("Search".to_string(), text(&i["query"])),
+        Some("collabAgentToolCall") => (text(&i["tool"]), text(&i["prompt"])),
+        _ => return vec![],
+    };
+    let status = match i["status"].as_str() {
+        Some("failed" | "declined") => Status::Failed,
+        Some("inProgress") => Status::Running,
+        _ if done => Status::Done,
+        _ => Status::Running,
+    };
+    vec![Event::Step { id: text(&i["id"]), title, detail, status }]
+}
+
+fn limits(r: &Value) -> Vec<Event> {
+    ["primary", "secondary"].iter().filter_map(|k| {
+        let w = &r[*k];
+        let name = match w["windowDurationMins"].as_i64() {
+            Some(10080) => "week".to_string(),
+            Some(m) if m % 1440 == 0 => format!("{} days", m / 1440),
+            Some(m) if m % 60 == 0 => format!("{} hours", m / 60),
+            Some(m) => format!("{m} minutes"),
+            None => "plan".to_string(),
+        };
+        Some(Event::Limit { name, used_pct: w["usedPercent"].as_f64()?, resets_at: w["resetsAt"].as_i64() })
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests;
