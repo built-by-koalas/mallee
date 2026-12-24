@@ -2453,7 +2453,9 @@ pub fn drawn(text: &str) -> String {
 
 /// The same on one row: where a line ends is seen, for what follows it can be a command of its own.
 pub fn on_one_row(text: &str) -> String {
-    drawn(text).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ⏎ ")
+    // what still asks has not run
+    let text = text.strip_prefix("Allow it? Ran ").map_or_else(|| text.to_string(), |command| format!("Run this command? {command}"));
+    drawn(&text).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ⏎ ")
 }
 
 /// Status in increasing order of urgency when a parent represents several agents.
@@ -3658,4 +3660,10 @@ mod tests {
         assert_eq!(wired_rules_in("claude", mem, tmp.path()), "");
         assert_eq!(wired_rules_in("codex", mem, tmp.path()), mem);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn nothing_has_run_while_it_still_asks() {
+    assert_eq!(on_one_row("Allow it? Ran echo hello"), "Run this command? echo hello");
 }

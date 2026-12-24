@@ -167,6 +167,12 @@ pub fn native(agent: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// An agent whose plan mode has no command of its own: `/plan` is mallee's, and takes the mode.
+pub fn plan_is_a_mode(agent: &str) -> bool {
+    !builtins(agent).iter().any(|b| b.0 == "plan") && !native(agent).iter().any(|(_, names)| names.split_whitespace().any(|n| n == "plan"))
+        && crate::live::modes(agent).iter().any(|m| m.0 == "plan")
+}
+
 pub fn complete(input: &str, agent: &str, current: &str, agents: &[AgentInfo], skills: &[Skill]) -> Vec<Item> {
     let Some(cmd) = input.strip_prefix('/') else { return vec![] };
     let words: Vec<&str> = cmd.split(' ').collect();
@@ -234,6 +240,9 @@ pub fn complete(input: &str, agent: &str, current: &str, agents: &[AgentInfo], s
                     &format!("{agent}'s own"),
                     builtins(agent).iter().filter(|(n, _)| matches(n, q) && !OWN.iter().any(|o| o.0 == *n) && *n != "new").map(|(n, hint)| item(format!("/{n}"), &format!("/{n}"), hint, true)).collect(),
                 ));
+            }
+            if plan_is_a_mode(agent) && matches("plan", q) {
+                out.extend(grouped(&format!("{agent}'s own"), vec![item("/plan".into(), "/plan", "reads and plans, changes nothing", true)]));
             }
             out.extend(grouped(
                 "skills",
@@ -416,6 +425,13 @@ mod tests {
             let all = menu("/native ");
             assert_eq!(all.iter().map(|r| &r.insert).collect::<std::collections::HashSet<_>>().len(), all.len());
         }
+    }
+
+    #[test]
+    fn slash_plan_is_the_mode_never_a_model_with_plan_in_its_name() {
+        let agents = vec![AgentInfo { name: "opencode".into(), installed: true, models: vec![Model { id: "google-ai-plan/gemini".into(), label: "".into(), ..Default::default() }], ..Default::default() }];
+        let first = complete("/plan", "opencode", "", &agents, &[]).into_iter().next().unwrap();
+        assert_eq!((first.label.as_str(), first.insert.as_str()), ("/plan", "/plan"));
     }
 
     #[test]

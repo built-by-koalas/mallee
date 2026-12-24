@@ -2860,7 +2860,8 @@ impl App {
     /// be a yes to whatever it asks there, a folder to trust as well. It is offered, for ⌃\ to open. Of another agent than the
     /// thread's own it isn't known here whether it asks just now.
     fn kept_out(&mut self, pane: &str, at: Option<&str>) -> bool {
-        if !self.entered { return false; }
+        // (a thread with no terminal has none an Enter could go into)
+        if !self.entered || mallee::wired::is(pane) { return false; }
         let own = at.is_none() && pane == self.session.pane();
         // (an agent just started may ask already what wasn't read yet)
         if own && self.session.state.asks.is_none() && !self.session.state.sign_in && !self.session.target().may_ask_now() { return false; }
@@ -10322,4 +10323,18 @@ mod moves {
 /// Whether the person is still on the thread that moved: `on` what they look at, `from` it was, `to` it went.
 fn still_on(on: &str, from: &str, to: Option<&str>) -> bool {
     on == from || to == Some(on)
+}
+
+#[cfg(test)]
+#[test]
+fn a_thread_with_no_terminal_is_not_kept_out_of_one() {
+    let (tx, rx) = mpsc::channel();
+    let target = Arc::new(std::sync::Mutex::new(mallee::session::Target { pane: "w-abc123".into(), agent: "opencode".into(), ..Default::default() }));
+    let session = Session::new("/shop".into(), "opencode".into(), target, tx, rx);
+    let (refresh_machines, _) = mpsc::sync_channel(1);
+    let (refresh_projects, _) = mpsc::channel();
+    let mut app = App::new(session, tui::Layout::default(), Arc::default(), Arc::default(), refresh_machines, refresh_projects);
+    app.entered = true;
+    app.session.state.asks = Some(Default::default());
+    assert!(!app.kept_out("w-abc123", None), "{}", app.session.note);
 }

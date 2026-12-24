@@ -1043,7 +1043,9 @@ pub(crate) fn say_stream(p: &Pane, words: &str, who: Who) -> Result<(), String> 
     let dir = std::path::Path::new(&p.stream);
     let wire = mallee_driver::wire::at(dir);
     let pictures = if wire.can(dir).images { wired::pictures(words) } else { Vec::new() };
-    wire.tell(dir, words, &pictures)
+    wire.tell(dir, words, &pictures)?;
+    wired::note_said(dir, words);
+    Ok(())
 }
 
 /// Why words are not typed to an agent that left the conversation they were written for.
