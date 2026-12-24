@@ -13,6 +13,10 @@ export interface FileEntry {
   rows: readonly DiffRow[];
   /** some of its lines, or all, aren't in `rows` */
   cut: boolean;
+  /** what became of the file, in the server's word; missing: it is as it was */
+  change?: Changes["stops"][number]["change"];
+  /** a renamed one's old name */
+  from?: string;
   /** a picture's: another whenever its bytes are */
   blob?: string;
   /** open findings on this part; missing: none */
@@ -65,6 +69,8 @@ export function fileEntries(changes: Changes): FileEntry[] {
       rows: stop.rows,
       cut: stop.cut,
       ...(stop.blob !== undefined && { blob: stop.blob }),
+      ...(stop.change !== undefined && { change: stop.change }),
+      ...(stop.from !== undefined && { from: stop.from }),
       ...(stop.findings?.some((f) => f.state === "open") && { open: stop.findings.filter((f) => f.state === "open").length }),
     });
   }
@@ -89,10 +95,12 @@ export function inPlace(was: readonly FileEntry[], now: readonly FileEntry[]): F
   return [...stay, ...left.values()];
 }
 
-/** What stands in place of "+0": the server doesn't tell whether a file is new. */
-export function toldOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows" | "gone">[]): string {
+/** What stands in place of "+0". */
+export function toldOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows" | "gone" | "change">[]): string {
   if (parts.some((e) => e.added + e.removed > 0)) return "";
   if (parts.every((e) => e.gone)) return "no longer changed";
+  const became = parts[0]?.change;
+  if (became !== undefined && became !== "changed") return became;
   // (a review can stop at lines that are as they were)
   return parts.every((e) => e.rows.length > 0 && e.rows.every((r) => r.kind === "same" || r.old !== undefined)) ? "unchanged" : "changed";
 }

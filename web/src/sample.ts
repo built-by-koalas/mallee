@@ -141,7 +141,7 @@ const PLACES: Places = {
 };
 /** A shop's pictures: one changed, one new, one deleted, one too big to show. */
 function picturedChanges(): Changes {
-  const part = (file: string) => ({ title: file.slice(file.lastIndexOf("/") + 1), why: "", file, added: 0, removed: 0, rows: [{ kind: "skip" as const, text: "binary: not shown" }], cut: false, findings: [], ...(!file.endsWith("old-sign.png") && { blob: "1" }) });
+  const part = (file: string) => ({ title: file.slice(file.lastIndexOf("/") + 1), why: "", file, added: 0, removed: 0, rows: [{ kind: "skip" as const, text: "binary: not shown" }], cut: false, findings: [], ...(file.endsWith("old-sign.png") ? { change: "deleted" as const } : { blob: "1", change: file.endsWith("/sign.png") ? "new" as const : "changed" as const }) });
   return { added: 0, removed: 0, files: 4, cut: false, stops: ["art/shelf.png", "art/sign.png", "art/old-sign.png", "art/window.jpg"].map(part) };
 }
 

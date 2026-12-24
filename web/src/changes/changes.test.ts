@@ -215,3 +215,9 @@ test("a picture whose bytes changed isn't the one that was looked at", () => {
   assert.notEqual(hashOf([{ ...part, blob: "a1" }]), hashOf([{ ...part, blob: "b2" }]));
   assert.notEqual(hashOf([{ ...part, blob: "a1" }]), hashOf([part]));
 });
+
+test("a file with no lines to count is told in the server's word", () => {
+  const part = { added: 0, removed: 0, rows: [] };
+  assert.deepEqual((["new", "deleted", "renamed", "changed", undefined] as const).map((change) => toldOf([{ ...part, ...(change && { change }) }])), ["new", "deleted", "renamed", "changed", "changed"]);
+  assert.equal(toldOf([{ ...part, added: 1, change: "new" }]), "");
+});

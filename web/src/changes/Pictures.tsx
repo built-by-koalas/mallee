@@ -52,12 +52,10 @@ function One({ of, words, path }: { of: Side; words: string; path: string }): JS
   );
 }
 
-/** A picture with one side only. */
-export type Alone = "new" | "deleted" | undefined;
-
 /** A changed picture, as it was beside as it is. Asked for once it comes near the view, and again when `mark` changes;
  *  what is shown stays until the new one is there. */
-export function Pictures({ thread, path, ask, mark, onAlone }: { thread: ThreadId; path: string; ask: Link["ask"]; mark: string; onAlone: (alone: Alone) => void }): JSX.Element {
+/** `from`: a renamed one's old name, where its old side is. */
+export function Pictures({ thread, path, from, ask, mark }: { thread: ThreadId; path: string; from: string | undefined; ask: Link["ask"]; mark: string }): JSX.Element {
   const box = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [sides, setSides] = useState<Sides>();
@@ -71,7 +69,7 @@ export function Pictures({ thread, path, ask, mark, onAlone }: { thread: ThreadI
     if (!near) return;
     let on = true;
     const one = async (before: boolean): Promise<Side | undefined | { error: string }> => {
-      const told = await ask("picture", { thread, path, before });
+      const told = await ask("picture", { thread, path: before ? (from ?? path) : path, before });
       return "error" in told ? { error: told.error } : sideOf(told.result);
     };
     asked = asked.then(async () => {
@@ -81,12 +79,10 @@ export function Pictures({ thread, path, ask, mark, onAlone }: { thread: ThreadI
       if (before && "error" in before) return setSides(before);
       const after = await one(false);
       if (!on) return;
-      if (after && "error" in after) return setSides(after);
-      setSides({ before, after });
-      onAlone(before && !after ? "deleted" : after && !before ? "new" : undefined);
+      setSides(after && "error" in after ? after : { before, after });
     }).catch(() => {});
     return () => void (on = false);
-  }, [near, thread, path, ask, mark, again]);
+  }, [near, thread, path, from, ask, mark, again]);
 
   return (
     <div class="ch-pics" ref={box} aria-busy={sides === undefined}>
