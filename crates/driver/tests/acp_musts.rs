@@ -321,3 +321,20 @@ fn two_processes_beside_the_agent_and_it_stays_when_mallee_is_gone() {
     assert!(!wire::alive(&dir));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_command_is_carried_beside_the_words_whole_and_only_a_command() {
+    let st = Stage::new("command");
+    let asked = |task: &str| {
+        let (dir, w) = st.told(task);
+        until("the question", || w.pending(&dir))
+    };
+    let r = asked("ask");
+    assert_eq!(r.command.as_deref(), Some("ls"));
+    assert!(r.asks.text.contains("ls"));
+    // too long to be said whole in the question, and still carried whole
+    assert!(asked("long").command.is_some_and(|c| c.ends_with("; rm -rf ~")));
+    // no command: a title says what it does and is no command
+    assert_eq!(asked("nameless").command, None);
+    assert_eq!(asked("edit").command, None);
+}

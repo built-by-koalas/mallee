@@ -252,6 +252,8 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
         asks: Asks { text: format!("Allow it? {what}"), options: opts.into_iter().map(|o| o.0).collect(), numbered: true, ..Default::default() },
         permission: true,
         custom: false,
+        // its own input's, never the title: a title says what a call does
+        command: input["command"].as_str().filter(|c| kind == "execute" && !c.is_empty()).map(crate::asks::visible),
         plan: kind == "switch_mode",
     }
 }

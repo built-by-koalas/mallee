@@ -58,6 +58,7 @@ impl Wire for Claude {
             once: (!question).then_some(0),
             deny: (!question).then_some(1),
             always: None,
+            command: None,
             whole: None,
             id: p.id,
             asks,

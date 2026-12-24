@@ -87,6 +87,9 @@ pub struct Request {
     pub plan: bool,
     /// a permission, not a question
     pub permission: bool,
+    /// the command a permission would run, all of it, as the agent sent it for THIS request (what a screen hides spelled
+    /// out, as in `asks.text`). Only to be drawn: `asks` is what is judged and answered. None where it asks for no command.
+    pub command: Option<String>,
     /// all of it, where `asks.text` has only the start: to be opened and read
     pub whole: Option<String>,
     /// among `asks.options`: once, never, and for good (only where the agent offers it)
