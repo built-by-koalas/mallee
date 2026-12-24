@@ -12,7 +12,7 @@
 
 mod acp;
 mod claude;
-mod codex;
+pub mod codex;
 
 use std::io::{BufRead, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -177,8 +177,8 @@ pub trait Wire: Sync {
     fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64);
     /// What it said in its last turn.
     fn last_said(&self, dir: &Path) -> String;
-    /// Its own terminal on session `id`, as a command line.
-    fn terminal(&self, agent: &str, id: &str) -> Result<Vec<String>, String>;
+    /// Its own terminal on session `id` of this stream folder, as a command line.
+    fn terminal(&self, dir: &Path, agent: &str, id: &str) -> Result<Vec<String>, String>;
 }
 
 /// The dialect an agent speaks; None: it is driven by its screen only.

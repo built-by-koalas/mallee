@@ -23,5 +23,5 @@ impl Wire for Codex {
     fn set(&self, _: &Path, _: &str, _: &str) -> Result<(), String> { Err(NOT_YET.into()) }
     fn events(&self, _: &Path, from: u64) -> (Vec<Event>, u64) { (Vec::new(), from) }
     fn last_said(&self, _: &Path) -> String { String::new() }
-    fn terminal(&self, _: &str, _: &str) -> Result<Vec<String>, String> { Err(NOT_YET.into()) }
+    fn terminal(&self, _: &Path, _: &str, _: &str) -> Result<Vec<String>, String> { Err(NOT_YET.into()) }
 }

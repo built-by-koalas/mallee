@@ -510,7 +510,7 @@ impl Wire for Acp {
         clean(if s.saying.is_empty() { &s.said } else { &s.saying }, WORDS)
     }
 
-    fn terminal(&self, agent: &str, id: &str) -> Result<Vec<String>, String> {
+    fn terminal(&self, _: &Path, agent: &str, id: &str) -> Result<Vec<String>, String> {
         let flag = match agent {
             "grok" => "--resume",
             "opencode" => "--session",
