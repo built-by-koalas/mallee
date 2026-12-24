@@ -184,7 +184,13 @@ const rules = {
       assert.match(await png.innerText(), /no longer changed$/);
       assert.ok(!/\+0/.test(await p.locator(".main").innerText()));
       await p.locator(".ch-close").click();
-      await p.locator(".nums").click();
+      // (in a narrow window the way back to the changes is in the head's "…")
+      await p.locator(".main .nums, .main .day-dots").first().waitFor();
+      if (width > 720) await p.locator(".nums").click();
+      else {
+        await p.getByRole("button", { name: /^What to do with/ }).click();
+        await p.getByRole("menuitem", { name: /^Changes/ }).click();
+      }
       await p.locator(".ch-file-btn").first().waitFor();
       assert.deepEqual((await rows()).map(([name]) => name), ["basket.ts", "crate.ts", "shelf.ts", "till.ts", "till.test.ts", "window.ts"]);
       await p.close();
