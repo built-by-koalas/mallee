@@ -1127,6 +1127,39 @@ Object.assign(rules, {
     await there.click();
     await p.waitForURL(/\/t\/ask-one/);
   },
+  async "in a new card's first moment each control that answers is held, and what shows or leads is not"() {
+    // Every control of the card is pressed; heard at the control itself, and stopped there, so that nothing comes of it.
+    const walk = (p) => p.evaluate(() => {
+      const all = [...document.querySelector(".q").querySelectorAll("a[href], button, input:enabled, textarea, summary, [role=button], .q-option:not(.q-shut)")];
+      // (every press from here is inside the card's first 0.3 s)
+      performance.now = () => 0;
+      return all.map((el) => {
+        let reached = false;
+        el.addEventListener("click", (e) => { reached = true; e.preventDefault(); e.stopImmediatePropagation(); }, { once: true, capture: true });
+        el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        const answers = el.matches("input, textarea, .q-option") || el.matches("button") && el.textContent.startsWith("Send");
+        return { name: (el.getAttribute("aria-label") || el.textContent || el.getAttribute("type") || el.tagName).trim().slice(0, 40), answers, held: !reached };
+      });
+    });
+    const plan = async () => {
+      const p = await open("A plan to agree to");
+      await p.waitForTimeout(STILL);
+      await p.locator("[data-line]", { hasText: "Round the total" }).click();
+      await p.getByRole("textbox", { name: "Your comment on this line" }).fill("Up");
+      await p.keyboard.press("Enter");
+      await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
+      return p;
+    };
+    const cards = [["choices", () => open("Export the orders"), "Send answer"], ["several", () => open("Choose the columns"), "Send answer"],
+      ["long command", () => open("A long command"), "Show the whole command"], ["plan", plan, "Send 1 comment"],
+      ["inbox", async () => { const p = await inbox("/ask-one"); await p.locator(".in-op .q-option").first().waitFor(); return p; }, "Open the thread"]];
+    for (const [kind, card, has] of cards) {
+      const p = await card();
+      const controls = await walk(p);
+      assert.deepEqual(controls.filter((c) => c.answers !== c.held), [], `${kind}: held, or not, against the rule`);
+      assert.ok(controls.some((c) => c.answers) && controls.some((c) => c.name === has), `${kind}: ${has} was not among ${controls.map((c) => c.name).join(", ")}`);
+    }
+  },
   async "after the last answer in the inbox the keyboard is on what was said, and nothing is headed as waiting"() {
     const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     p.setDefaultTimeout(6000);
