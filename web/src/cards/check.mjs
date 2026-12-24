@@ -54,7 +54,37 @@ const option = (p, name) => p.locator(".q-option", { hasText: name }).first();
 const picked = (p) => p.locator(".q-option input:checked").count();
 const answers = async (p) => JSON.parse(await p.evaluate(() => JSON.stringify((window.answers ?? []).map(({ question, n, text, ticked }) => ({ to: question.request, n, text, ticked })))));
 
+/** The start page with its own card: the one that has waited longest. `still`: time stands, and only `p.clock.runFor` moves it. */
+async function home() {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.clock.install();
+  await page.goto(`${AT}/?sample=cards`);
+  await page.locator(".side h3", { hasText: "garden" }).waitFor();
+  await page.locator(".gl-scroll .q-option input").first().waitFor();
+  await page.clock.runFor(STILL);
+  const item = page.locator(".gl-scroll .in-item:has(.q)");
+  return { page, item, turn: () => item.locator("a").first().click() };
+}
+
 const rules = {
+  async "half an answer in the start page's card is there in the thread, and nothing was sent"() {
+    for (const write of [false, true]) {
+      const { page: p, item, turn } = await home();
+      if (write) await item.locator(".q-own").fill("Ask the bookkeeper");
+      else await item.locator(".q-option input").nth(1).check();
+      await turn();
+      await p.clock.runFor(STILL);
+      await p.locator(".main .gl-scroll").waitFor({ state: "detached" });
+      await p.locator(".main .q-option input").first().waitFor();
+      if (write) assert.equal(await p.locator(".main .q-own").inputValue(), "Ask the bookkeeper");
+      else assert.equal(await p.locator(".main .q-option input").nth(1).isChecked(), true);
+      assert.deepEqual(await pressed(p), []);
+      await p.close();
+    }
+  },
   async "nothing is picked at first, picking and Enter send nothing, Send sends once"() {
     const p = await open("Export the orders");
     assert.equal(await picked(p), 0);
