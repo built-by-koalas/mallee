@@ -423,36 +423,45 @@ pub(crate) fn changed(old: &str, new: &str) -> (usize, usize) {
 /// Ported from mallee's toolTurn; input is the call's arguments.
 pub fn tool(name: &str, input: &Value) -> String {
     let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
-    let file = [s("file_path"), s("path"), s("notebook_path")].into_iter().find(|f| !f.is_empty()).unwrap_or("");
+    let first = |keys: &[&str]| keys.iter().find_map(|k| input.get(*k).and_then(Value::as_str).filter(|v| !v.is_empty())).unwrap_or("");
+    let file = first(&["file_path", "path", "notebook_path", "target_notebook"]);
     let base = Path::new(file).file_name().map_or(file.to_string(), |f| f.to_string_lossy().into_owned());
     let short = |t: &str| {
         let line = t.trim().lines().next().unwrap_or("");
         if line.chars().count() > 120 { line.chars().take(120).collect::<String>() + "…" } else { line.to_string() }
     };
     match name.to_lowercase().as_str() {
-        "bash" | "shell" | "exec_command" | "shell_command" => format!("Ran {}", short(&value_text(input.get("command")))),
-        "edit" | "multiedit" | "notebookedit" => {
-            let (mut a, mut r) = changed(s("old_string"), s("new_string"));
+        "bash" | "shell" | "exec_command" | "shell_command" | "run_terminal_command" | "run_terminal_cmd" => {
+            format!("Ran {}", short(&value_text(input.get("command"))))
+        }
+        "edit" | "multiedit" | "notebookedit" | "strreplace" | "search_replace" | "hashline_edit" | "editnotebook" | "edit_file" => {
+            let old = first(&["old_string", "oldString", "oldText"]);
+            let new = first(&["new_string", "newString", "newText"]);
+            let (mut a, mut r) = changed(old, new);
             for e in input.get("edits").and_then(Value::as_array).into_iter().flatten() {
-                let es = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
-                let (x, y) = changed(&format!("{}{}", es("old_string"), es("oldText")), &format!("{}{}", es("new_string"), es("newText")));
+                let ef = |keys: &[&str]| keys.iter().find_map(|k| e.get(*k).and_then(Value::as_str).filter(|v| !v.is_empty())).unwrap_or("");
+                let (x, y) = changed(ef(&["old_string", "oldString", "oldText"]), ef(&["new_string", "newString", "newText"]));
                 a += x;
                 r += y;
             }
             format!("Edited {base} +{a} −{r}")
         }
-        "write" => format!("Wrote {base} +{}", lines_of(s("content"))),
-        "read" => format!("Read {base}"),
-        "grep" => format!("Searched for {}", short(s("pattern"))),
-        "glob" | "find" => format!("Looked for {}", short(s("pattern"))),
-        "ls" => format!("Listed {}", if file.is_empty() { "." } else { file }),
-        "agent" | "task" => format!("Asked an agent: {}", short(s("description"))),
-        "webfetch" => format!("Fetched {}", s("url")),
-        "websearch" => format!("Searched the web for {}", short(s("query"))),
+        "write" | "write_file" => format!("Wrote {base} +{}", lines_of(first(&["content", "contents"]))),
+        "delete" | "delete_file" => format!("Deleted {base}"),
+        "read" | "read_file" | "hashline_read" => format!("Read {base}"),
+        "grep" | "hashline_grep" => format!("Searched for {}", short(s("pattern"))),
+        "glob" | "find" => format!("Looked for {}", short(first(&["pattern", "glob_pattern"]))),
+        "ls" | "list_dir" | "list" => {
+            let dir = first(&["file_path", "path", "target_directory", "directory", "dir"]);
+            format!("Listed {}", if dir.is_empty() { "." } else { dir })
+        }
+        "agent" | "task" | "spawn_subagent" => format!("Asked an agent: {}", short(s("description"))),
+        "webfetch" | "web_fetch" | "fetch" => format!("Fetched {}", s("url")),
+        "websearch" | "web_search" => format!("Searched the web for {}", short(s("query"))),
         "todowrite" | "todo" => "Updated its to-do list".into(),
         "skill" => format!("Used the skill {}", s("skill")),
-        // a question put to you (claude's, agy's): its words; your answer is its output
-        "askuserquestion" | "ask_question" => {
+        // a question put to you (claude's, agy's, grok's): its words; your answer is its output
+        "askuserquestion" | "ask_question" | "askquestion" => {
             let qs: Vec<String> = input.get("questions").and_then(Value::as_array).into_iter().flatten().filter_map(|q| q.get("question").and_then(Value::as_str)).map(short).collect();
             if qs.is_empty() { "Asked you".into() } else { format!("Asked: {}", qs.join(" · ")) }
         }
@@ -466,15 +475,15 @@ pub fn tool(name: &str, input: &Value) -> String {
 const PATCH_LINES: usize = 400;
 
 #[derive(Default)]
-struct Patch {
+pub(crate) struct Patch {
     lines: Vec<String>,
-    added: u64,
-    removed: u64,
+    pub(crate) added: u64,
+    pub(crate) removed: u64,
     truncated: bool,
 }
 
 impl Patch {
-    fn push(&mut self, line: &str) {
+    pub(crate) fn push(&mut self, line: &str) {
         self.added += u64::from(line.starts_with('+'));
         self.removed += u64::from(line.starts_with('-'));
         if self.lines.len() == PATCH_LINES {
@@ -486,7 +495,7 @@ impl Patch {
         self.lines.push(kept);
     }
 
-    fn store(self, t: &mut Turn) {
+    pub(crate) fn store(self, t: &mut Turn) {
         t.patch = self.lines.join("\n");
         t.truncated_patch_totals = self.truncated.then(|| Box::new((self.added, self.removed)));
     }
@@ -497,14 +506,15 @@ impl Patch {
 pub(crate) fn tool_turn(name: &str, input: &Value, at: &str) -> Turn {
     let (mut file, mut note, mut described, mut folder) = (String::new(), String::new(), None, None);
     match name.to_lowercase().as_str() {
-        "edit" | "multiedit" | "notebookedit" | "write" | "read" => {
+        "edit" | "multiedit" | "notebookedit" | "strreplace" | "search_replace" | "hashline_edit" | "editnotebook" | "edit_file"
+        | "write" | "write_file" | "delete" | "delete_file" | "read" | "read_file" | "hashline_read" => {
             let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
-            file = [s("file_path"), s("path"), s("notebook_path")].into_iter().find(|f| !f.is_empty()).unwrap_or("").to_string();
+            file = [s("file_path"), s("path"), s("notebook_path"), s("target_notebook")].into_iter().find(|f| !f.is_empty()).unwrap_or("").to_string();
         }
-        "bash" | "shell" | "exec_command" | "shell_command" => {
+        "bash" | "shell" | "exec_command" | "shell_command" | "run_terminal_command" | "run_terminal_cmd" => {
             note = value_text(input.get("command"));
             described = input["description"].as_str().filter(|d| !d.is_empty()).map(Into::into);
-            folder = input["workdir"].as_str().filter(|d| !d.is_empty()).map(Into::into);
+            folder = ["workdir", "working_directory", "cwd"].iter().find_map(|k| input[k].as_str()).filter(|d| !d.is_empty()).map(Into::into);
         }
         _ => {}
     }
@@ -513,14 +523,16 @@ pub(crate) fn tool_turn(name: &str, input: &Value, at: &str) -> Turn {
 
 /// The lines an edit or a write put in: of each edit, its new text's lines the old text did not have.
 fn wrote(name: &str, input: &Value) -> Vec<String> {
-    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let first = |v: &Value, keys: &[&str]| keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty())).unwrap_or("").to_string();
     let mut pairs: Vec<(String, String)> = match name.to_lowercase().as_str() {
-        "edit" | "multiedit" | "notebookedit" => vec![(s(input, "old_string") + &s(input, "oldString") + &s(input, "oldText"), s(input, "new_string") + &s(input, "newString") + &s(input, "newText"))],
-        "write" => vec![(String::new(), s(input, "content"))],
+        "edit" | "multiedit" | "notebookedit" | "strreplace" | "search_replace" | "hashline_edit" | "editnotebook" | "edit_file" => {
+            vec![(first(input, &["old_string", "oldString", "oldText"]), first(input, &["new_string", "newString", "newText"]))]
+        }
+        "write" | "write_file" => vec![(String::new(), first(input, &["content", "contents"]))],
         _ => return vec![],
     };
     for e in input.get("edits").and_then(Value::as_array).into_iter().flatten() {
-        pairs.push((s(e, "old_string") + &s(e, "oldText"), s(e, "new_string") + &s(e, "newText")));
+        pairs.push((first(e, &["old_string", "oldString", "oldText"]), first(e, &["new_string", "newString", "newText"])));
     }
     let mut out: Vec<String> = vec![];
     for (old, new) in pairs {
@@ -740,7 +752,7 @@ impl Ctx {
         changed
     }
 
-    fn edit(&mut self, i: usize) -> &mut Turn {
+    pub(crate) fn edit(&mut self, i: usize) -> &mut Turn {
         // let go of once delivered: what would change it is dropped, not sent as a turn with nothing in it
         if i < self.sent && self.turns[i].kind.is_empty() {
             return self.turns.nothing();
@@ -1935,6 +1947,12 @@ mod tests {
         assert_eq!(tool("Bash", &json!({"command": "go test ./...\nmore"})), "Ran go test ./...");
         assert_eq!(tool("exec_command", &json!({"command": ["git", "status"]})), "Ran git status");
         assert_eq!(tool("mcp__charts__shot", &json!({})), "Used shot of charts");
+        assert_eq!(tool("StrReplace", &json!({"path": "/x/a.rs", "old_string": "a", "new_string": "b\nc"})), "Edited a.rs +2 −1");
+        assert_eq!(tool("Write", &json!({"path": "/x/b.rs", "contents": "a\nb\n"})), "Wrote b.rs +2");
+        assert_eq!(tool("Delete", &json!({"path": "/x/c.rs"})), "Deleted c.rs");
+        assert_eq!(tool("run_terminal_command", &json!({"command": "cargo test"})), "Ran cargo test");
+        assert_eq!(tool("read_file", &json!({"path": "/x/d.rs"})), "Read d.rs");
+        assert_eq!(tool("AskQuestion", &json!({"questions": [{"question": "ok?"}]})), "Asked: ok?");
     }
 
     #[test]
