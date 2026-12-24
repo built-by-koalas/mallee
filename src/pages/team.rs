@@ -133,8 +133,11 @@ fn parsed<T: serde::de::DeserializeOwned>(said: String) -> Result<T, String> {
     serde_json::from_str(&said).map_err(|e| e.to_string())
 }
 
+/// `mallee relay`, or in a test what stands in for it.
+type Run<'a> = &'a dyn Fn(&[&str], &str) -> Result<String, String>;
+
 /// The first pinned relay, or the one on this computer.
-fn remote() -> Vec<String> {
+fn remote(relay: Run) -> Vec<String> {
     let listed = relay(&["remote", "list"], "").unwrap_or_default();
     match listed.split_once('\t') {
         Some((name, _)) => vec!["--remote".into(), name.into()],
@@ -142,21 +145,21 @@ fn remote() -> Vec<String> {
     }
 }
 
-fn online(command: &str, log: &str) -> Result<String, String> {
-    let at = remote();
+fn online(command: &str, log: &str, relay: Run) -> Result<String, String> {
+    let at = remote(relay);
     let args: Vec<&str> = [command, log].into_iter().chain(at.iter().map(String::as_str)).collect();
     relay(&args, "")
 }
 
-fn read(log: &str) -> Result<Seen, String> {
-    let offline = online("sync", log).err();
+fn read(log: &str, relay: Run) -> Result<Seen, String> {
+    let offline = online("sync", log, relay).err();
     let posts = parsed::<Reader>(relay(&["show", log, "--json"], "")?)?.posts;
     let review = relay(&["review", log, "--json"], "").and_then(parsed::<Review>);
     let added = review.as_ref().ok().and_then(|r| r.since.as_ref()).map(|s| s.added.clone()).unwrap_or_default();
     let readers = review.map(|r| r.recipients);
     let here = match &offline {
         Some(_) => Vec::new(),
-        None => online("presence", log)
+        None => online("presence", log, relay)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Here>(l).ok())
@@ -177,7 +180,7 @@ fn same(shown: &[Person], now: &[Person]) -> bool {
 }
 
 /// Sends only to the readers that stood on the screen.
-fn send(log: &str, words: &str, shown: &[Person]) -> Msg {
+fn send(log: &str, words: &str, shown: &[Person], relay: Run) -> Msg {
     let review = match relay(&["review", log, "--json"], words).and_then(parsed::<Review>) {
         Ok(review) => review,
         Err(why) => return Msg::Sent(log.into(), Err(why), None),
@@ -186,7 +189,7 @@ fn send(log: &str, words: &str, shown: &[Person]) -> Msg {
         return Msg::Sent(log.into(), Err("who reads this has changed: look, then Enter again".into()), Some(review.recipients));
     }
     let posted = relay(&["post", log, "--review", &review.code], words);
-    Msg::Sent(log.into(), posted.map(|_| online("sync", log).err()), None)
+    Msg::Sent(log.into(), posted.map(|_| online("sync", log, relay).err()), None)
 }
 
 fn named(account: &str, name: Option<&str>) -> String {
@@ -271,7 +274,7 @@ impl Team {
         thread::spawn(move || {
             let _ = tx.send(match log {
                 Some(log) => {
-                    let seen = read(&log);
+                    let seen = read(&log, &relay);
                     Msg::Read(log, seen)
                 }
                 None => Msg::Listed(relay(&["threads", "--json"], "").and_then(parsed::<Index>).map(|i| i.threads)),
@@ -345,7 +348,7 @@ impl Team {
         self.sending = true;
         let (log, words, shown, tx) = (open.log.clone(), open.words.clone(), shown.clone(), self.tx.clone());
         thread::spawn(move || {
-            let _ = tx.send(send(&log, &words, &shown));
+            let _ = tx.send(send(&log, &words, &shown, &relay));
         });
     }
 
@@ -591,6 +594,43 @@ mod tests {
 
     fn drawn(open: &Open) -> Vec<String> {
         Team::thread_lines(open, 60, 8).iter().map(Line::to_string).collect()
+    }
+
+    /// A made-up relay: says what it was told to, and notes what it was asked.
+    fn stand_in(asked: &std::cell::RefCell<Vec<String>>, held: bool, sync: &'static str) -> impl Fn(&[&str], &str) -> Result<String, String> {
+        move |args: &[&str], _: &str| {
+            let line = args.join(" ");
+            asked.borrow_mut().push(line.clone());
+            let bo = r#"{"account":"bo-account","name":"bo","fingerprint":"b","you":false}"#;
+            Ok(match args[0] {
+                "review" => format!(r#"{{"recipients":[{bo}],"since":null,"code":"c"}}"#),
+                "drafts" => format!(
+                    r#"{{"epoch":3,"head":"h","recipients":[{bo}],"drafts":[{{"held":{held},"text":{{"text":"Try the till"}}}}]}}"#
+                ),
+                "show" => r#"{"posts":[]}"#.into(),
+                "sync" if !sync.is_empty() => return Err(sync.into()),
+                _ => String::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_post_the_relay_holds_is_said_and_keeps_its_words() {
+        let asked = Default::default();
+        let Msg::Sent(_, sent, _) = send("shop/cart", "Try the till", &[person("bo", "b")], &stand_in(&asked, true, "")) else {
+            panic!("no answer")
+        };
+        assert!(sent.is_err_and(|why| why.starts_with("Not sent")));
+        assert!(asked.borrow().iter().position(|a| a.starts_with("sync")) < asked.borrow().iter().position(|a| a.starts_with("review")));
+    }
+
+    #[test]
+    fn somebody_shut_out_can_write_nothing() {
+        let asked = Default::default();
+        let shut = stand_in(&asked, false, "relay access denied or no change. Check the grants");
+        assert!(read("shop/cart", &shut).unwrap().readers.is_err());
+        let Msg::Sent(_, sent, _) = send("shop/cart", "Try the till", &[person("bo", "b")], &shut) else { panic!("no answer") };
+        assert!(sent.is_err() && !asked.borrow().iter().any(|a| a.starts_with("post")));
     }
 
     #[test]

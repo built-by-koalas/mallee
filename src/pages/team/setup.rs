@@ -11,7 +11,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use zeroize::Zeroizing;
 
-use super::{WARN, relay, remote, wrap};
+use super::{Run, WARN, relay, remote, wrap};
 use crate::view::{HOME_META, HOME_TEXT, home_key};
 
 type Secret = Zeroizing<String>;
@@ -158,7 +158,7 @@ impl Setup {
                 tx.send(Msg::Kit(kit)).ok()?;
                 typed.recv().ok()
             };
-            let done = run(kind, &values, ask);
+            let done = run(kind, &values, ask, &relay);
             let _ = tx.send(Msg::Done(done));
         });
     }
@@ -197,18 +197,18 @@ impl Setup {
 }
 
 /// `args` to `mallee relay`, at the team's relay.
-fn at(args: &[&str], input: &str) -> Result<String, String> {
-    let at = remote();
+fn at(args: &[&str], input: &str, relay: Run) -> Result<String, String> {
+    let at = remote(relay);
     let args: Vec<&str> = args.iter().copied().chain(at.iter().map(String::as_str)).collect();
     relay(&args, input)
 }
 
 /// `roster init`, whose kit is shown here and typed back.
-fn enroll(print: &str, ask: impl FnOnce(Secret) -> Option<Secret>) -> Result<(), String> {
+fn enroll(print: &str, at: Vec<String>, ask: impl FnOnce(Secret) -> Option<Secret>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut child = Command::new(exe)
         .args(["relay", "roster", "init", print, "--kit-pipe"])
-        .args(remote())
+        .args(at)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -242,45 +242,45 @@ fn device(listed: &str, name: &str, code: &str) -> Option<String> {
     })
 }
 
-fn run(kind: Kind, values: &[Secret], ask: impl FnOnce(Secret) -> Option<Secret>) -> Result<String, String> {
+fn run(kind: Kind, values: &[Secret], ask: impl FnOnce(Secret) -> Option<Secret>, relay: Run) -> Result<String, String> {
     let v: Vec<&str> = values.iter().map(|v| v.trim()).collect();
     match (kind, v.as_slice()) {
         (Kind::Start | Kind::Join, &[machine, team, name, _]) => {
             // (as typed: a password may begin or end with a space)
             let password = values[3].as_str();
-            if !machine.is_empty() && remote().is_empty() {
+            if !machine.is_empty() && remote(relay).is_empty() {
                 relay(&["remote", "add", team, machine], "")?;
             }
             // An account made before is signed in to; the login says what is wrong where neither works.
-            let _ = at(&["signup", name, "--password-stdin"], password);
-            at(&["login", name, "--password-stdin"], password)?;
-            let roster = at(&["roster", "list"], "")?;
+            let _ = at(&["signup", name, "--password-stdin"], password, relay);
+            at(&["login", name, "--password-stdin"], password, relay)?;
+            let roster = at(&["roster", "list"], "", relay)?;
             if roster.contains("\"revision\":0") {
-                enroll(at(&["roster", "fingerprint"], "")?.trim(), ask)?;
+                enroll(at(&["roster", "fingerprint"], "", relay)?.trim(), remote(relay), ask)?;
             }
             if kind == Kind::Join {
                 return Ok(format!("Tell whoever started the team your name: {name}\nWhen they have invited you, press c."));
             }
-            at(&["org", "create", team], "")?;
+            at(&["org", "create", team], "", relay)?;
             Ok(format!(
                 "The team {team} is made. Tell the others the relay machine and the team's name.\nPress i to invite each by name, and l to let them in with the code they send."
             ))
         }
         (Kind::Accept, &[team]) => {
-            at(&["org", "accept", team], "")?;
-            let code = at(&["roster", "fingerprint"], "")?;
+            at(&["org", "accept", team], "", relay)?;
+            let code = at(&["roster", "fingerprint"], "", relay)?;
             Ok(format!("Send this code to whoever started the team, by a way you both trust:\n{}", grouped(code.trim())))
         }
         (Kind::Invite, &[team, name]) => {
-            at(&["org", "invite", team, name], "")?;
+            at(&["org", "invite", team, name], "", relay)?;
             Ok(format!("{name} is invited. They choose Accept an invitation (c), then send you their code."))
         }
         (Kind::LetIn, &[team, name, code]) => {
-            let listed = at(&["org", "devices", team], "")?;
+            let listed = at(&["org", "devices", team], "", relay)?;
             let device = device(&listed, name, code).ok_or_else(|| {
                 format!("That code is not {name}'s computer as the relay has it. Nobody was let in. Ask them for it again.")
             })?;
-            at(&["org", "approve", team, name, &device], "")?;
+            at(&["org", "approve", team, name, &device], "", relay)?;
             Ok(format!("{name} is in."))
         }
         _ => Err("something is missing".into()),
@@ -290,6 +290,23 @@ fn run(kind: Kind, values: &[Secret], ask: impl FnOnce(Secret) -> Option<Secret>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_typed_machine_is_never_passed_over_for_a_pinned_one() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let pinned = |args: &[&str], _: &str| {
+            asked.borrow_mut().push(args.join(" "));
+            Ok(if args == ["remote", "list"] { "cafe\tcafe-box\torigin\n".to_owned() } else { String::new() })
+        };
+        let values: Vec<Secret> = ["shop-box", "shop", "bo", "a password long enough"].map(|v| Secret::new(v.into())).into();
+        run(Kind::Join, &values, |_| None, &pinned).unwrap();
+        let asked = asked.borrow();
+        assert!(asked.iter().any(|a| a == "remote add shop shop-box"), "{asked:#?}");
+        assert!(!asked.iter().any(|a| a.contains("cafe")), "{asked:#?}");
+        // a team's name that is already another machine's is said, and nothing is signed in to
+        let other = |args: &[&str], _: &str| Ok(if args == ["remote", "list"] { "shop\told-box\to\n".to_owned() } else { String::new() });
+        assert!(run(Kind::Join, &values, |_| None, &other).unwrap_err().contains("old-box"));
+    }
 
     #[test]
     fn a_form_asks_each_line_in_turn_hides_the_password_and_only_their_code_lets_in() {
