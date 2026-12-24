@@ -9452,7 +9452,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // spinners and running times are drawn in as frames go (view::live): laid out again only for a running
         // subagent's card, read from its transcript as it goes; a slow thread more seldom still
         let every = if app.session.hand_started.is_some() { 100 } else if laid > Duration::from_millis(40) { 5000 } else { 1000 };
-        if (app.session.working() || app.session.hand_started.is_some() || app.session.starting.is_some()) && ticked.elapsed() >= Duration::from_millis(every) {
+        if (app.session.working() || !app.session.sub_waits.is_empty() || app.session.hand_started.is_some() || app.session.starting.is_some()) && ticked.elapsed() >= Duration::from_millis(every) {
             app.session.dirty = true;
             ticked = Instant::now();
         }

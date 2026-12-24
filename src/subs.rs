@@ -250,6 +250,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let (pane, question) = match &s.live { Some((p, Some(t))) => (Some(p), t.question.as_ref()), Some((p, None)) => (Some(p), None), None => (None, None) };
     let inner = ask_card::text_width(width);
     let host = pane.map_or(String::new(), |p| format!(" · {}", host_label(&p.machine)));
+    let wait = pane.map_or(String::new(), |p| view::helper_wait(app, &p.id));
     // on a canvas one card stands of all that wait: where it is in the line, at its head's right end
     let order = app.asked_order.borrow();
     let count = pane.filter(|_| app.canvas_on() && order.len() > 1).and_then(|p| order.iter().position(|o| o.0 == p.id))
@@ -257,7 +258,7 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     drop(order);
     let taken = count.as_ref().map_or(0, |c| Line::from(c.as_str()).width() + 2);
     let mut who = view::one_row(vec![view::agent_mark(&s.agent), Span::styled(format!("◆{}", view::CLEAR), Style::new().fg(Color::Yellow)),
-        Span::styled(format!("{} asks · {}, sub of {}{host}", s.name, s.agent, app.agent_name()), view::grey())], inner.saturating_sub(taken));
+        Span::styled(format!("{} asks{wait} · {}, sub of {}{host}", s.name, s.agent, app.agent_name()), view::grey())], inner.saturating_sub(taken));
     if let Some(count) = count {
         let pad = inner.saturating_sub(who.width() + taken - 2);
         who.spans.extend([Span::raw(" ".repeat(pad)), Span::styled(count, view::grey())]);
@@ -982,6 +983,7 @@ mod tests {
             pane.parent = app.session.pane();
             app.sidebar.panes = vec![pane];
             app.session.tabs = vec![sub::Tab { question: Some(question.clone()), ..tab.unwrap() }];
+            app.session.sub_waits.insert("%docs".into(), std::time::Instant::now() - std::time::Duration::from_secs(75));
             app.session.busy = true;
             let no = crate::Hit::Row(view::row_id(&format!("pick|%docs|{}|2", question.key())));
             let mut at = |lines: usize| {
@@ -990,7 +992,9 @@ mod tests {
                 app.layout_thread();
                 let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 40)).unwrap();
                 t.draw(|f| view::draw(&mut app, f)).unwrap();
-                assert!(t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>().contains(&format!("line {}", lines - 1)));
+                let screen = t.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>();
+                assert!(screen.contains(&format!("line {}", lines - 1)));
+                assert_eq!(screen.matches("docs asks · 1 min").count(), 1, "{screen}");
                 app.hits.borrow().iter().find(|(_, h)| *h == no).map(|(r, _)| r.y)
             };
             let first = at(60);

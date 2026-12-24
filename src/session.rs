@@ -2112,6 +2112,8 @@ pub struct Session {
     retry: Option<Instant>,
     /// the main agent and its subs, as tabs over the card (none while it has no subs)
     pub tabs: Vec<sub::Tab>,
+    /// First seen in this window, per helper and question.
+    pub sub_waits: HashMap<String, Instant>,
     pub board: Vec<crate::board::Task>,
     /// the models used with each agent, in the order first used, for the panel
     pub recent: Vec<(String, String)>,
@@ -3072,6 +3074,7 @@ impl Session {
             sub_news: Vec::new(),
             retry: None,
             tabs: Vec::new(),
+            sub_waits: HashMap::new(),
             board: Vec::new(),
             said_in: HashMap::new(),
             suggested: None,
@@ -3371,7 +3374,19 @@ impl Session {
                 self.old_banner = None;
                 self.dirty = true;
             }
-            Msg::Tabs(tabs, board) => (self.tabs, self.board) = (tabs, board),
+            Msg::Tabs(tabs, board) => {
+                if !same {
+                    self.sub_waits = tabs.iter().filter_map(|t| {
+                        let q = t.question.as_ref()?;
+                        let before = self.tabs.iter().find(|old| old.pane == t.pane && old.pid == t.pid)
+                            .and_then(|old| old.question.as_ref());
+                        let since = before.filter(|old| old.request == q.request && asks::same(&old.asks, &q.asks))
+                            .and_then(|_| self.sub_waits.get(&t.pane)).copied().unwrap_or_else(Instant::now);
+                        Some((t.pane.clone(), since))
+                    }).collect();
+                }
+                (self.tabs, self.board) = (tabs, board);
+            }
             Msg::Sub(pane, key, words) => {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
@@ -5472,6 +5487,28 @@ mod tests {
         assert!(back.iter().zip(&all).all(|(a, b)| a == b || a.n == 5), "whole again, as they were");
         s.clear_turns();
         assert_eq!((s.live.len(), s.frozen()), (0, 0));
+    }
+
+    #[test]
+    fn pending_helpers_keep_their_wait_through_redraws_only() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "grok".into(), Default::default(), tx, rx);
+        s.busy = true;
+        let asking = |pane: &str, request: &str, selected| sub::Tab {
+            pane: pane.into(), agent: "grok".into(), state: "asks",
+            question: Some(sub::Question { request: Some(request.into()), custom: false,
+                asks: types::Asks { text: "Allow?".into(), selected, ..Default::default() } }),
+            ..Default::default()
+        };
+        s.take(Msg::Tabs(vec![asking("a", "1", 0), asking("b", "2", 0)], vec![]));
+        let start = Instant::now() - Duration::from_secs(60);
+        assert_eq!(s.sub_waits.len(), 2);
+        s.sub_waits.values_mut().for_each(|at| *at = start);
+        s.take(Msg::Tabs(vec![asking("a", "1", 1), asking("b", "3", 0)], vec![]));
+        assert_eq!(s.sub_waits["a"], start);
+        assert!(s.sub_waits["b"] > start);
+        s.take(Msg::Tabs(vec![asking("b", "3", 0)], vec![]));
+        assert!(!s.sub_waits.contains_key("a"));
     }
 
     #[test]

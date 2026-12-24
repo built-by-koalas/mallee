@@ -4862,7 +4862,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                 let state = match t.state {
                     "" => "the main agent".to_string(),
                     "working" => format!("{} {}", spin(), if t.doing.is_empty() { "working".into() } else { t.doing.to_lowercase() }),
-                    "asks" => "asks you".into(),
+                    "asks" => format!("asks you{}", helper_wait(app, &t.pane)),
                     "done" => "✓ done".into(),
                     "ended" => t.limit().unwrap_or("ended").into(),
                     _ => "at rest".into(),
@@ -5739,7 +5739,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
                     let mut q = wrap(&format!("asks: {}", crate::sub::on_one_row(&t.said)), inner);
                     if q.len() > 2 { let rest = q.split_off(1).join(" "); q.push(cut(&rest, inner)); }
                     let mut q: Vec<Line> = q.into_iter().map(|l| Line::styled(l, Style::new().fg(Color::Yellow))).collect();
-                    q.push(Line::styled("click to answer", dim()));
+                    q.push(Line::styled(format!("click to answer{}", helper_wait(app, &t.pane)), dim()));
                     q
                 }
                 "done" => vec![Line::styled(cut(&format!("done · {}", t.said.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim()), inner), Style::new().fg(Color::Green))],
@@ -6175,13 +6175,14 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let (cx, cw) = if wide || !editing && asking(app).is_none() { (px, pw) } else { (x, w) };
     let field = editing.then(|| draft(app, cw));
     let rows = field.as_ref().map_or(0, |d| d.lines.len().max(1));
-    // the sidebar closed (or no room for it), a sub that asks says so over the card, so it is not missed (but never beside its own card:
-    // reckoned with the rows the thread has without that line)
+    // Keep the oldest hidden question over the composer, even when the sidebar is open.
     // ponytail: its card counted as in view by lines, not by wrapped rows
     let taken = if inline { rows as u16 } else if editing { rows.min(COMPOSER_ROWS as usize) as u16 } else { composer_rows(app, cw, full.height) + 1 };
     let free = bottom.saturating_sub(below + chips + taken + gap + 1) as usize;
     let in_view = |pane: &str| (app.scroll == 0 || standing.is_some()) && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r <= free);
-    let asking_sub = (!side && standing.is_none()).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
+    let asking_sub = standing.is_none().then(|| app.session.tabs.iter().enumerate().skip(1)
+        .filter(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))
+        .min_by_key(|(_, t)| app.session.sub_waits.get(&t.pane))).flatten();
     // with the blank row over it, where rows are not short
     let notice = if asking_sub.is_some() { 1 + gap } else { 0 };
     let turn = if app.short_window || app.layout.thread().compact { 3 } else if inline { TURN_ROWS } else { TURN_ROWS - 2 };
@@ -6224,7 +6225,9 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let mut body = Rect::new(x, below, w, end.saturating_sub(below + notice));
     if let Some((i, t)) = asking_sub {
         let y = body.y + body.height + gap;
-        let mut spans = vec![Span::styled("? ", Style::new().fg(Color::Yellow).bold()), Span::styled(t.name.clone(), Style::new().bold()), Span::styled(" asks: ", dim())];
+        let count = app.session.sub_waits.len();
+        let lead = if count > 1 { format!("{count} waiting · ") } else { "? ".into() };
+        let mut spans = vec![Span::styled(lead, Style::new().fg(Color::Yellow).bold()), Span::styled(t.name.clone(), Style::new().bold()), Span::styled(format!(" asks{}  ", helper_wait(app, &t.pane)), dim())];
         let hint = if side_fits(app, full.width) { format!("   click to answer · {}", app.keys.hint("ctrl-s", "open")) } else { "   click to answer".into() };
         let available = (w as usize).saturating_sub(spans.iter().map(Span::width).sum::<usize>());
         let hint = if available >= shown(&hint) + 20 { hint } else { String::new() };
@@ -6389,6 +6392,10 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
     // a column of room inside the card on each side, so the icon and Send don't touch its edges
     prompt(app, frame, x + 1, py, w.saturating_sub(2), n);
     top
+}
+
+pub(super) fn helper_wait(app: &App, pane: &str) -> String {
+    app.session.sub_waits.get(pane).map_or_else(String::new, |at| format!(" · {}", waited(at.elapsed().as_secs())))
 }
 
 /// How long something has waited, to the minute once it has: 40s, 6 min, 2h.
