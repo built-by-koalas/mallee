@@ -55,7 +55,98 @@ const option = (p, name) => p.locator(".q-option", { hasText: name }).first();
 const picked = (p) => p.locator(".q-option input:checked").count();
 const answers = async (p) => JSON.parse(await p.evaluate(() => JSON.stringify((window.answers ?? []).map(({ question, n, text, ticked }) => ({ to: question.request, n, text, ticked })))));
 
+/** The start page with its own card: the one that has waited longest. `still`: time stands, and only `p.clock.runFor` moves it. */
+async function home() {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(6000);
+  mine.getStore()?.push(page);
+  page.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+  await page.clock.install();
+  await page.goto(`${AT}/?sample=cards`);
+  await page.locator(".side h3", { hasText: "garden" }).waitFor();
+  await page.locator(".gl-scroll .q-option input").first().waitFor();
+  await page.clock.runFor(STILL);
+  const item = page.locator(".gl-scroll .in-item:has(.q)");
+  return { page, item, turn: () => item.locator("a").first().click() };
+}
+
 const rules = {
+  async "a press meant for one card does nothing in the card that just took its place: no choice in its first moment, no send in the next"() {
+    // Time stands. A new card takes no press at all for 0.3 s (Question.tsx), and no send until its button stood 0.7 s (seen.ts).
+    const stands = async (p) => p.clock.pauseAt(await p.evaluate(() => Date.now()) + 1000);
+    // (handed to the element itself: nothing but the card's own guards stands between)
+    const early = async (p, card) => {
+      const send = card.locator(".q-send button");
+      const sent = (await pressed(p)).length;
+      const chosen = () => card.locator(".q-option input").evaluateAll((all) => all.map((i) => Number(i.checked)).join(""));
+      const before = await chosen();
+      await card.locator(".q-option input").nth(before.startsWith("1") ? 1 : 0).dispatchEvent("click");
+      assert.equal(await chosen(), before, "a choice in its first moment");
+      await p.clock.runFor(400);
+      await card.locator(".q-option input").nth(1).dispatchEvent("click");
+      await p.clock.runFor(20);
+      await send.dispatchEvent("click");
+      await p.clock.runFor(100);
+      assert.equal(await card.locator(".q-sending, .q-sent").count(), 0, "a send before the button stood");
+      assert.equal((await pressed(p)).length, sent);
+      // and after it, it sends: in view first, as a press that has to scroll finds the button just moved
+      await send.scrollIntoViewIfNeeded();
+      await p.clock.runFor(STILL);
+      await p.clock.runFor(STILL);
+      await send.dispatchEvent("click");
+      await p.clock.runFor(3000);
+      assert.equal((await pressed(p)).length, sent + 1, "and after it, it sends");
+    };
+    // the thread's card in place of the start page's
+    let { page: p, item, turn } = await home();
+    await stands(p);
+    await turn();
+    await p.clock.runFor(50);
+    await p.locator(".main .q-option input").first().waitFor();
+    await early(p, p.locator(".main .q"));
+    await p.close();
+    // the next card in the same place on the start page, once the first was answered
+    ({ page: p, item } = await home());
+    await item.locator(".q-option input").nth(1).check();
+    await item.locator(".q-send button").click();
+    await stands(p);
+    for (let i = 0; i < 200 && await item.locator(".q-option input:enabled").count() === 0; i++) await p.clock.runFor(50);
+    await early(p, item);
+    await p.close();
+  },
+  async "Send n comments is pale until a press would count, and says no refusal"() {
+    const p = await open("A plan to agree to", { clock: "still" });
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await p.clock.runFor(100);
+    await p.getByRole("textbox", { name: "Your comment on this line" }).fill("Up");
+    await p.keyboard.press("Enter");
+    await p.clock.runFor(100);
+    const send = p.getByRole("button", { name: "Send 1 comment" });
+    assert.equal(await send.getAttribute("aria-disabled"), "true", "pale at once");
+    await send.dispatchEvent("click");
+    await p.clock.runFor(100);
+    assert.equal(await p.getByText("had just moved").count(), 0, "and no line about it");
+    assert.equal((await pressed(p)).length, 0);
+    for (let i = 0; i < 60 && await send.getAttribute("aria-disabled") !== "false"; i++) await p.clock.runFor(100);
+    await send.dispatchEvent("click");
+    await p.clock.runFor(1000);
+    assert.equal((await pressed(p)).length, 1, "once it isn't pale, one press sends");
+  },
+  async "half an answer in the start page's card is there in the thread, and nothing was sent"() {
+    for (const write of [false, true]) {
+      const { page: p, item, turn } = await home();
+      if (write) await item.locator(".q-own").fill("Ask the bookkeeper");
+      else await item.locator(".q-option input").nth(1).check();
+      await turn();
+      await p.clock.runFor(STILL);
+      await p.locator(".main .gl-scroll").waitFor({ state: "detached" });
+      await p.locator(".main .q-option input").first().waitFor();
+      if (write) assert.equal(await p.locator(".main .q-own").inputValue(), "Ask the bookkeeper");
+      else assert.equal(await p.locator(".main .q-option input").nth(1).isChecked(), true);
+      assert.deepEqual(await pressed(p), []);
+      await p.close();
+    }
+  },
   async "nothing is picked at first, picking and Enter send nothing, Send sends once"() {
     const p = await open("Export the orders");
     assert.equal(await picked(p), 0);
@@ -677,6 +768,8 @@ Object.assign(rules, {
     await field.fill("Each row");
     await field.press("Enter");
     await p.waitForTimeout(STILL);
+    // (the button eases into its place after the last comment, and the card counts from when it saw it there)
+    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 2 comments" }).dblclick();
     await p.locator(".q-sent", { hasText: "Each row · Say why it broke" }).waitFor();
     const heard = JSON.parse(await p.evaluate(() => JSON.stringify(window.answers)));
@@ -711,7 +804,8 @@ Object.assign(rules, {
     await says("Round the total", "Up");
     await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 2 comments" }).click();
-    await p.getByText("The plan changed. Look at it again first. Nothing was sent.").waitFor();
+    // (two ways to the same end: the refusal comes first, or the new plan does and the card says it is a new question)
+    await p.getByText(/The plan changed\. Look at it again first\. Nothing was sent\.|The one before is gone, and nothing was sent\./).first().waitFor();
     await p.getByText("This line is gone: “1. Add the rows first”").waitFor();
     await p.getByRole("button", { name: "Send 1 comment" }).waitFor();
     assert.equal(await p.evaluate(() => (window.answers ?? []).length), 0);
@@ -783,9 +877,10 @@ Object.assign(rules, {
     assert.equal(await p.getByRole("button", { name: "Start the plan" }).count(), 0);
     // the button has just come: a press meant for something else is none
     await p.evaluate(() => [...document.querySelectorAll(".q-send button")].at(-1).click());
-    await p.getByText("Nothing was sent: this had just moved or changed.").waitFor();
+    // (it is pale until then, and no line comes about it)
+    assert.equal(await p.getByRole("button", { name: "Send 1 comment" }).getAttribute("aria-disabled"), "true");
+    assert.equal(await p.getByText("had just moved").count(), 0);
     assert.deepEqual(await pressed(p), []);
-    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 1 comment" }).click();
     await p.getByText("Done: On the plan").waitFor();
     await p.getByRole("button", { name: "Start the plan" }).waitFor();

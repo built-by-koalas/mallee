@@ -185,7 +185,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
   /** What is asked, and how much of it is shown: opened, a command has to be read on. */
   const shown = `${d.id} ${d.opened} ${d.round} ${plan !== undefined} ${says}`;
 
-  const { body, send, seen, early, counts } = useSeen(shown, up, d.sent === undefined);
+  const { body, send, seen, early, still, counts } = useSeen(shown, up, d.sent === undefined);
   useLayoutEffect(() => {
     born.current = performance.now();
     // Another question in the place of the one before, or the same after an answer that didn't go through: who was in it begins at its beginning.
@@ -352,7 +352,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
         </div>
         {none ? <><Elsewhere key={q.request ?? q.text} agent={who(q)} why={q.held ? "held" : q.request === undefined ? "drawn" : mayBePlan(q) ? "unsure" : q.plan ? (version !== undefined && read?.version !== version ? "reading" : "plan") : undefined} />{inbox?.there}</> : says ? (
           <div class="q-send">
-            <button type="button" key="comments" ref={send} class="q-comments" aria-disabled={!up || d.flies !== undefined} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
+            <button type="button" key="comments" ref={send} class="q-comments" aria-disabled={!up || d.flies !== undefined || !still} aria-describedby="q-hint" onKeyDown={(e) => { held.current = e.repeat; }} onClick={comment}>
               {d.flies ? "Sending…" : goes.length === 1 ? "Send 1 comment" : `Send ${goes.length} comments`}
             </button>
             <span id="q-hint" role={unsaid || early ? "alert" : undefined}>{d.flies ? "" : !up ? "Not connected. Nothing is sent by itself."
