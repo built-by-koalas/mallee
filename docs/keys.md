@@ -8,7 +8,7 @@ The defaults. **F1** searches them in mallee, and `mallee keys show` prints your
 
 | Key | Does |
 | --- | --- |
-| **Ctrl+K** | On an empty prompt: the same panel as **Ctrl+P**. Type to find a command, a conversation or a file. From a file or a diff too |
+| **Ctrl+K** | On an empty prompt: the same panel as **Ctrl+P**. Type to find a command, a thread or a file. From a file or a diff too |
 | **F1** | Search the shortcuts |
 | **Ctrl+L** | Inbox: what's waiting on you (beside a review or the right sidebar, moves focus there; **Ctrl+Z** then **X** opens the Inbox) |
 | **Ctrl+R** | Review (on a thread) |
@@ -29,7 +29,7 @@ On the Inbox, Notes and Worktrees pages, **Ctrl+R**, **Ctrl+W**, **Ctrl+N**, **C
 | **Alt+↑** | Take queued messages back |
 | **Enter** | On an empty prompt, the agent at rest: send the first queued message |
 | **Shift+Enter** or **Ctrl+J** | New line |
-| **↑** **↓** | On an empty prompt: back through the conversation (on the home: this project's conversations) |
+| **↑** **↓** | On an empty prompt: back through the thread (on the home: this project's threads) |
 | **Tab** | On an empty prompt: agents and models. While a sub asks in the thread: to its question (the lowest first, then the one above), there arrows or a number choose, **Enter** sends, **Esc** goes back |
 | **Shift+Tab** | The agent's modes |
 | **/** | Commands and skills |
@@ -42,16 +42,16 @@ On the Inbox, Notes and Worktrees pages, **Ctrl+R**, **Ctrl+W**, **Ctrl+N**, **C
 | --- | --- |
 | **Esc** | Stop its current turn |
 | **Ctrl+X** | Stop menu: its turn, the agent and its subs, or the thread, whose queue waits with it; checkouts always stay |
-| **Ctrl+G** | Read the conversation: **v** select, **y** copy, **c** comment, **m** remember |
+| **Ctrl+G** | Read the thread: **v** select, **y** copy, **c** comment, **m** remember |
 | **Ctrl+O** | Show or hide tool calls |
 | **Ctrl+T** | Show or hide thinking |
 | **Ctrl+S** | Its subs |
 | **Ctrl+F** | Fork its thread to a sub |
 | **Ctrl+←** **Ctrl+→** | Between it and its subs |
 | **Ctrl+\\** | Its own terminal, and back |
-| **Ctrl+Alt+H** **Ctrl+Alt+L** | The conversation, the review |
+| **Ctrl+Alt+H** **Ctrl+Alt+L** | The thread, the review |
 
-With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true`), **Esc** at rest reads the conversation, or edits your message in vim's normal mode. The message box says which mode you are in.
+With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true`), **Esc** at rest reads the thread, or edits your message in vim's normal mode. The message box says which mode you are in.
 
 ## Ctrl+Z, then
 
@@ -60,7 +60,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **P** | Projects |
 | **W** | Worktrees |
 | **N** | New worktree |
-| **L** | Conversations |
+| **L** | Threads |
 | **S** | Branch stack |
 | **J** | Jobs and servers |
 | **V** | Review this checkout |
@@ -146,7 +146,7 @@ The top row has mallee's own tabs: threads, shells and other machines. The secon
 | **g** **G** | First, last |
 | **Shift+J** **Shift+K** | Move down, up by hand |
 | **n** | New worktree here |
-| **a** | Archive the conversation |
+| **a** | Archive the thread |
 | **.** | Menu of the thread or worktree |
 | **o** | List options |
 | **p** **w** | Projects, focus on one worktree |

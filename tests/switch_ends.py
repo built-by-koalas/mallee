@@ -251,7 +251,7 @@ def refused_beside(browser: Browser, m: Mallee, agent: str) -> None:
             print(f"      {n}, an {agent} begun by hand {'open' if beside in panes(m) else 'closed'}: {json.dumps(said)}", flush=True)
             return said
         said = says(1)
-        for part in ("doesn't say which conversation it shows", "Nothing was sent"): assert part in json.dumps(said), said
+        for part in ("doesn't say which thread it shows", "Nothing was sent"): assert part in json.dumps(said), said
         assert "result" not in said, said
         time.sleep(5)
         assert len(launched(m)) == 2, f"one was started all the same: {launched(m)}"

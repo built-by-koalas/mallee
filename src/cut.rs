@@ -31,7 +31,7 @@ fn named(agent: &str, model: &str, effort: &str) -> String {
 
 /// What was cut off: an agent that was told nothing yet doesn't have the conversation.
 pub(super) fn cut_off(sides: &[Side; 2]) -> &'static str {
-    if sides[1].untold { "The hand-over was cut off." } else { "Two agents have this conversation." }
+    if sides[1].untold { "The hand-over was cut off." } else { "Two agents have this thread." }
 }
 
 fn active(s: &Side) -> String {
@@ -192,7 +192,7 @@ impl App {
             let gap = " ".repeat(wide - Span::raw(name.as_str()).width() + 2);
             let role = match i {
                 0 => format!("was here first · {}", active(side)),
-                _ if untold => format!("doesn't know this conversation yet{}", if side.works { " · at work" } else { "" }),
+                _ if untold => format!("doesn't know this thread yet{}", if side.works { " · at work" } else { "" }),
                 _ => format!("was to take over · {}", active(side)),
             };
             let stop = if on && side.works { " · Esc stops it" } else { "" };

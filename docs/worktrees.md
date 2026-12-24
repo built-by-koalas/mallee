@@ -5,7 +5,7 @@
 **Ctrl+Z** then **P** (or `/projects`) lists the repositories you've opened mallee in.
 
 ![Projects](screens/projects.png)
- **a** opens a new folder, **/** filters, **Enter** shows its checkouts, and **f** forgets one from the list (its files stay). On a wide screen, the selected project's conversations sit beside it: **Tab** moves to them, **p** pins one, **a** archives it.
+ **a** opens a new folder, **/** filters, **Enter** shows its checkouts, and **f** forgets one from the list (its files stay). On a wide screen, the selected project's threads sit beside it: **Tab** moves to them, **p** pins one, **a** archives it.
 
 ## Worktrees in the sidebar
 

@@ -295,7 +295,7 @@ class Window:
     @property
     def title(self) -> Locator: return self.page.get_by_role("main").get_by_role("heading", level=1)
     @property
-    def conversation(self) -> Locator: return self.page.get_by_role("region", name="Conversation")
+    def conversation(self) -> Locator: return self.page.get_by_role("region", name="Thread")
     @property
     def box(self) -> Locator: return self.page.get_by_role("textbox", name=re.compile("^Message to"))
     @property

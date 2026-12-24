@@ -186,7 +186,7 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
       also: [
         // (nobody knows any more what the one before was allowed)
         ...(sleeps && agent.name !== "pi" ? [`It asks you before changes and commands, whatever ${runs.agent} was allowed.`] : []),
-        `${agent.name} gets this conversation. A model sums it up first, which counts as usage. Thoughts and tool output stay with ${runs.agent}.`,
+        `${agent.name} gets this thread. A model sums it up first, which counts as usage. Thoughts and tool output stay with ${runs.agent}.`,
         ...programs(now.background),
       ],
       ...(agent.name === "pi" && (sleeps || now.may === undefined ? { yes: "pi never asks before it does something. Go on with pi all the same." }
@@ -199,10 +199,10 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   const ends = agent.switches === "restart" && now.background > 0 && { ends: true as const };
   if (ends) also.push(...programs(now.background));
   // ponytail: until somebody has tried it with a real claude (right.md, "Not known"); then this line goes or says it for sure
-  if (agent.name === "claude" && to.model !== runs.model) also.push("It may also become claude’s default for new conversations.");
+  if (agent.name === "claude" && to.model !== runs.model) also.push("It may also become claude’s default for new threads.");
   if (now.at === "works" && now.terminal > 0) also.push(now.terminal === 1 ? "A message that waits in the terminal can go before it." : "Messages that wait in the terminal can go before it.");
   if (now.at === "works") return { does: "waits", says: `Switches when ${runs.agent} is done.`, also, ...ends };
-  return { does: "now", says: agent.switches === "restart" ? `Starts ${agent.name} again on this conversation.` : `${agent.name} goes on with ${nameOf(to, agent.models)} from your next message.`, also, ...ends };
+  return { does: "now", says: agent.switches === "restart" ? `Starts ${agent.name} again on this thread.` : `${agent.name} goes on with ${nameOf(to, agent.models)} from your next message.`, also, ...ends };
 }
 
 export type Act = "stop" | "compact" | "fresh" | "fork" | "review" | "usage" | "commands";
@@ -238,7 +238,7 @@ export function rowsOf(now: Now, usage?: string, chosen?: Choice): RowOf[] {
   return [
     { act: "stop", label: "Stop", ...(closed !== undefined || at === "two" || at === "asks" ? not : at !== "works" && { says: at === "stops" ? `${agent} is stopping` : `${agent} isn’t working`, off: true as const }) },
     { act: "compact", label: "Compact", ...(at === "works" && closed === undefined ? (none ?? { says: `when ${agent} is done` }) : (not ?? none)) },
-    { act: "fresh", label: "New conversation", ...(doing === "fresh" ? goes : (there ?? waits ?? { says: "a new thread beside this one" })) },
+    { act: "fresh", label: "New thread", ...(doing === "fresh" ? goes : (there ?? waits ?? { says: "a new thread beside this one" })) },
     { act: "fork", label: "Fork to a helper", ...(doing === "fork" ? goes : (there ?? not ?? none ?? { ...(empty ? { says: "Write its task in the message box first. Both work in the same folder.", off: true as const } : { says: "both work in the same folder" }) })) },
     { act: "review", label: "Review changes" },
     { act: "usage", label: "Usage", ...(usage !== undefined && { says: usage }) },

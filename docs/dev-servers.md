@@ -1,6 +1,6 @@
 # Keep a dev server running
 
-Run the things you leave running, such as a dev server, a watcher or a long test, as **jobs**. They keep going when you close mallee, and you can see their output from any conversation.
+Run the things you leave running, such as a dev server, a watcher or a long test, as **jobs**. They keep going when you close mallee, and you can see their output from any thread.
 
 ## Start it
 

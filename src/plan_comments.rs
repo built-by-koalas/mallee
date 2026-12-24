@@ -2205,14 +2205,14 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         app.session.busy = true;
         let rows = screen(&mut app);
         let at = |words: &str| rows.iter().position(|r| r.contains(words)).unwrap_or_else(|| panic!("{words}: {rows:#?}"));
-        let order = ["╭", "Find a model", "Agent", "Model", "Effort", "Compact", "New conversation", "Fork to a helper", "Review changes", "Commands and skills", "╰", "Also in the search results"].map(at);
+        let order = ["╭", "Find a model", "Agent", "Model", "Effort", "Compact", "New thread", "Fork to a helper", "Review changes", "Commands and skills", "╰", "Also in the search results"].map(at);
         assert!(order.is_sorted() && rows[order[0]].contains("Esc") && !rows.iter().any(|r| r.contains("Usage")), "{order:?} {rows:#?}");
         app.session.busy = false;
         // the command that begins with what is typed stands before one that only has it in a word
         app.input.set("re");
         let names: Vec<_> = app.panel_found().into_iter().filter_map(|g| if let Go::Do(name, _) = g { Some(name) } else { None }).collect();
         let at = |name| names.iter().position(|n| *n == name).unwrap();
-        assert!(at("Review changes") < at("Conversations here"), "{names:?}");
+        assert!(at("Review changes") < at("Threads here"), "{names:?}");
         app.input.set("");
         std::fs::write(&rules, "\"claude:opus\" = \"first choice for the shop\"\n\"claude:fable\" = \"never\"\n\"agy:neon-high\" = \"never\"\n").unwrap();
         app.session.model = "sol".into();
@@ -2385,7 +2385,7 @@ fn of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay() {
         app.input.set("go on");
         hear(&mut app, &tx, cut(8));
         let shown = screen(&mut app).join("\n");
-        for word in ["Two agents have this conversation", "opus", "at work", "sonnet", "not known when last active", "go on"] { assert!(shown.contains(word), "{word}\n{shown}"); }
+        for word in ["Two agents have this thread", "opus", "at work", "sonnet", "not known when last active", "go on"] { assert!(shown.contains(word), "{word}\n{shown}"); }
         let enter = KeyEvent::from(KeyCode::Enter);
         // Enter alone sends nothing and chooses nothing
         app.key(enter);
@@ -2406,7 +2406,7 @@ fn of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay() {
             std::thread::sleep(Duration::from_millis(20));
         }
         let after = screen(&mut app).join("\n");
-        assert!(!after.contains("Closing the other one") && after.contains("Two agents have this conversation"), "{after}");
+        assert!(!after.contains("Closing the other one") && after.contains("Two agents have this thread"), "{after}");
         assert_eq!((app.input.text.as_str(), app.session.pending.is_none()), ("go on", true));
         // out of view (scrolled up) no key chooses or keeps: the first one only brings them back
         for key in [KeyCode::Down, KeyCode::Enter] {
@@ -2427,7 +2427,7 @@ fn of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay() {
         // the choice over, or the agent in hand ended: the keys are the message's again
         hear(&mut app, &tx, Msg::Ended(0, String::new()));
         assert!(app.session.cut.is_none() && !app.cut_key(enter) && app.input.text == "go on");
-        assert!(!screen(&mut app).join("\n").contains("Two agents have this conversation"));
+        assert!(!screen(&mut app).join("\n").contains("Two agents have this thread"));
     });
 }
 
@@ -2444,7 +2444,7 @@ fn an_agent_that_was_told_nothing_yet_is_said_not_to_know_the_conversation() {
             assert!(shown.contains(words) && !shown.contains("Two agents have"), "{words}\n{shown}");
         };
         says(&mut app, "The hand-over was cut off. Which agent stays?");
-        says(&mut app, "doesn't know this conversation yet");
+        says(&mut app, "doesn't know this thread yet");
         says(&mut app, "the new one was told nothing yet");
         app.key(KeyCode::Down.into());
         says(&mut app, "closes the other, which was told nothing yet.");
@@ -2680,8 +2680,19 @@ fn ctrl_c_after_ctrl_z_cancels_and_double_prefix_sends_literal_key() {
 #[test]
 fn help_and_status_line_name_the_keys_that_work() {
     alone("help_and_status_line_name_the_keys_that_work", || {
-        assert!(crate::COMMANDS.contains(&("Conversations here", "ctrl-z l")));
+        assert!(crate::COMMANDS.contains(&("Threads here", "ctrl-z l")));
+        assert_eq!([crate::old_words("New thread"), crate::old_words("Usage")], ["new conversation", ""]);
         assert!(crate::COMMANDS.contains(&("Read the thread", "ctrl-g")));
+        // what the sidebar says is found by ⌃K
+        for row in ["New thread", "Notes", "Designs", "Machines"] { assert!(crate::COMMANDS.iter().any(|(name, _)| *name == row), "{row}"); }
+        // nothing is left in half beside the help box: its rows are its own
+        let mut behind = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        behind.draw(|f| {
+            let area = f.area();
+            f.render_widget(ratatui::widgets::Paragraph::new(vec![ratatui::text::Line::from("z".repeat(80)); 24]), area);
+            view::help(&mut crate::Help::default(), &crate::keys::Keys::default(), false, f);
+        }).unwrap();
+        assert!(!behind.backend().to_string().contains("zz"), "{}", behind.backend());
 
         let render_help = |vim_keys: bool| {
             let mut h = crate::Help { filter: "normal mode".into(), ..Default::default() };

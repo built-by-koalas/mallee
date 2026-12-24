@@ -229,7 +229,7 @@ pub fn available(scope: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 pub fn read(scope: &Path, path: &Path) -> io::Result<(Draft, Composer)> {
-    if path.file_stem() != scope.file_name() { return Err(io::Error::other("Conversation changed")); }
+    if path.file_stem() != scope.file_name() { return Err(io::Error::other("Thread changed")); }
     let draft = claim(scope, path)?;
     let (text, images): (String, Vec<String>) = serde_json::from_reader(&draft.file)?;
     let mut input = Composer::default();

@@ -130,7 +130,7 @@ impl Pane {
             return Err(format!("{} is offline. Nothing was sent.", self.agent));
         };
         if !self.same_recipient(p) {
-            return Err("The agent or conversation changed. Nothing was sent.".into());
+            return Err("The agent or thread changed. Nothing was sent.".into());
         }
         Ok(p)
     }
@@ -282,7 +282,7 @@ pub(crate) fn input_known(pane: &str) -> Result<std::fs::File, String> {
 }
 
 fn free_input(pane: &str) -> Result<std::fs::File, String> {
-    pane_lock(pane, "input")?.ok_or_else(|| "Another input is being delivered. Check the conversation and try again.".into())
+    pane_lock(pane, "input")?.ok_or_else(|| "Another input is being delivered. Check the thread and try again.".into())
 }
 
 pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
@@ -792,18 +792,18 @@ pub fn can_resume(c: &Conversation, panes: &[Pane]) -> Result<(), String> {
         if has == c.id {
             // labelled now, if only its process said so: whoever sends again finds it by that
             if p.conversation() != c.id && p.terminal.is_none() { tag(&p.id, "conv", &c.id); }
-            return Err(format!("Another {agent} has this conversation open. Nothing was sent. Send again."));
+            return Err(format!("Another {agent} has this thread open. Nothing was sent. Send again."));
         }
         if !has.is_empty() { continue; }
         if says_itself(agent) {
             // on its start page, as its window says while it runs: it shows none
             if followed_elsewhere(&tagged(&p.id, "start")) { continue; }
-            return Err(format!("An {agent} in this folder doesn't say which conversation it shows. Nothing was sent. Close or restart that {agent}, then send again."));
+            return Err(format!("An {agent} in this folder doesn't say which thread it shows. Nothing was sent. Close or restart that {agent}, then send again."));
         }
         let pid = p.terminal.as_ref().map_or(p.pid, |sh| sh.group);
         // (one started ahead of any message has none)
         if crate::threads::may_have(c, &pid.to_string(), p.managed) && tagged(&p.id, "ahead").is_empty() {
-            return Err(format!("Another {agent} in this folder doesn't say which conversation it shows, and it may be this one. Nothing was sent. Close that {agent}, then send again."));
+            return Err(format!("Another {agent} in this folder doesn't say which thread it shows, and it may be this one. Nothing was sent. Close that {agent}, then send again."));
         }
     }
     Ok(())
@@ -2875,7 +2875,7 @@ esac
                 assert!(can_resume(&old, &[pane("grok", silent)]).is_err(), "one started by hand may have been given it");
                 let agys = [pane("agy", one), pane("agy", two)];
                 // however long nothing was written, and each only its own
-                assert!(can("agy", "a1", 0, &agys).unwrap_err().contains("has this conversation open"));
+                assert!(can("agy", "a1", 0, &agys).unwrap_err().contains("has this thread open"));
                 assert!(can("agy", "a2", 0, &agys).is_err() && can("agy", "a1", now, &agys[1..]).is_ok() && can("agy", "a3", now, &agys).is_ok());
                 assert!(can("grok", "g1", 0, &[pane("grok", one)]).is_err() && can("grok", "g2", now, &[pane("grok", one)]).is_ok());
                 for agent in ["claude", "codex", "pi", "agy", "grok"] {
@@ -4364,7 +4364,7 @@ while True:
             late.2 &= again.starting.is_none();
             let _ = tmux::run(&["kill-server"]);
             assert_eq!((before, after), (None, [Some(new), None]));
-            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, "claude took over from agy, in the browser · codex is no longer picked".into()), "and nothing of the new conversation is hidden as old");
+            assert_eq!(goes, (true, false, "claude".into(), "claude".into(), true, 1, None, "claude took over from agy, in the browser · codex is no longer picked".into()), "and nothing of the new thread is hidden as old");
             let turn = |kind: &str, from: &str, to: &str| (kind.to_string(), from.to_string(), to.to_string());
             assert_eq!(marks, [turn("asked", "", ""), turn("switch", "agy", "claude")]);
             assert_eq!(late, (true, true, true));
@@ -4485,7 +4485,7 @@ while True:
             });
             let _ = tmux::run(&["kill-server"]);
             assert_eq!(working, (true, false, "one".into(), "Not switched: The agent is at work.".into(), false));
-            assert_eq!(elsewhere, (true, false, "one".into(), "Not switched: the agent is in another conversation now.".into(), false));
+            assert_eq!(elsewhere, (true, false, "one".into(), "Not switched: the agent is in another thread now.".into(), false));
             assert_eq!(stopped, (false, true, "two".into(), "agy is on two".into(), true), "a Stop holds for the new one too");
             assert_eq!(late, [(None, true), (None, true)]);
         });

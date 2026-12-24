@@ -6,7 +6,7 @@ Mallee runs your coding agents in the terminal. You talk to **koala**, the main 
 
 - **Nothing is lost when you close the window.** Agents keep running inside tmux. Open mallee again and you're back where you were.
 - **One task, one worktree.** Each piece of work gets its own checkout and branch, so agents never edit over each other.
-- **Review built in.** Read the diff and findings next to the conversation, then send them back to the agent.
+- **Review built in.** Read the diff and findings next to the thread, then send them back to the agent.
 - **Other machines over SSH.** Carry on with the same worktrees on a server or a second computer.
 
 [Docs](https://mllee.dev/docs/) · [Changelog](https://mllee.dev/changelog/) · [Releases](https://github.com/built-by-koalas/mallee/releases)
@@ -59,16 +59,16 @@ cargo install --locked --git https://github.com/built-by-koalas/mallee
 
 5. **Leave and come back.** Press **Ctrl+C** twice, or type `/quit`. Your agents keep running. Run `mallee` again to pick up where you left off.
 
-Not sure where something is? **Ctrl+K** finds every command and conversation, and **F1** lists the shortcuts.
+Not sure where something is? **Ctrl+K** finds every command and thread, and **F1** lists the shortcuts.
 
 ## Everyday keys
 
 | To do this | Press |
 | --- | --- |
-| Find a command or conversation | **Ctrl+K** on an empty prompt |
+| Find a command or thread | **Ctrl+K** on an empty prompt |
 | Search the shortcuts | **F1** |
 | Answer an agent that's waiting | **Ctrl+L** |
-| Open a past conversation | **Ctrl+Z** then **L** |
+| Open a past thread | **Ctrl+Z** then **L** |
 | Switch worktree, or make a new one | **Ctrl+Z** then **W**, or **N** |
 | Switch project | **Ctrl+Z** then **P** |
 | See your stack of branches | **Ctrl+Z** then **S** |

@@ -320,7 +320,7 @@ fn still(p: &mux::Pane, conv: Option<&str>, screen: &str, limit: bool) -> Result
     if !limit && state(p) == State::Waiting { return Err(NotSwitched::Asks(format!("Not switched: {} asks something. Answer that first.", p.agent))); }
     if limit { crate::acts::no_news(p, false) } else { crate::acts::at_rest(p) }.map_err(|e| NotSwitched::Busy(format!("Not switched: {e}")))?;
     let has = crate::koala::Target::of(p).conv;
-    if conv.is_some_and(|c| !c.is_empty() && !has.is_empty() && has != c) { return Err(NotSwitched::Gone("Not switched: the agent is in another conversation now.".into())); }
+    if conv.is_some_and(|c| !c.is_empty() && !has.is_empty() && has != c) { return Err(NotSwitched::Gone("Not switched: the agent is in another thread now.".into())); }
     if mux::under() == mallee_mux::Mux::Tmux { tmux::check_unattached(&p.id).map_err(|e| NotSwitched::OwnScreen(format!("Not switched: {e}")))?; }
     if !p.stream.is_empty() || limit { return Ok(()); }
     // (surely empty, as before anything is typed there; and where a hint has no colour it can be a draft, which would be lost)
@@ -1186,7 +1186,7 @@ pub(crate) fn same_model(agent: &str, marked: &str, said: &str) -> bool {
 /// The session a sub's agent was in last on its machine, its process there ended if it runs on without its
 /// connection: two would write to one session. One that ended and is not yet collected (Z) is still listed, by name.
 fn last_session(p: &mux::Pane) -> Result<String, String> {
-    let unsaid = || format!("{} doesn't say which conversation {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent);
+    let unsaid = || format!("{} doesn't say which thread {} had there. Nothing was sent. Start a new thread with these words.", p.machine, p.agent);
     let codex = if p.agent == "codex" { titled(&p.title).ok_or_else(unsaid)? } else { "" };
     match said_there(p, &last_line(p, codex)).as_deref() {
         Some("running") => Err(format!("{} is still running on {}. Nothing was sent.", p.agent, p.machine)),
@@ -1567,7 +1567,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         tell_by(&p, &task, by)?;
         by.went(&p.id);
         mux::tag(&p.id, "task", &headline(&task));
-        let _ = writeln!(out, "{} {} was idle and took the task (its conversation goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
+        let _ = writeln!(out, "{} {} was idle and took the task (its thread goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
         return Ok(out);
     }
     // Check before creating a checkout, then check again under the lock after git and SSH.

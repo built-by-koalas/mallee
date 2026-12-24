@@ -20,7 +20,7 @@ koala makes a worktree per task, starts an agent in each, waits for them, and te
 
 ![Two worktrees of one project](screens/worktrees.png)
 
-The sidebar shows every worktree and its conversations, and which agents are working or waiting. **Ctrl+L** lists everything waiting on you, across all of them, so you can answer each agent without hunting.
+The sidebar shows every worktree and its threads, and which agents are working or waiting. **Ctrl+L** lists everything waiting on you, across all of them, so you can answer each agent without hunting.
 
 ## Keep an eye on them
 
@@ -29,7 +29,7 @@ The sidebar shows every worktree and its conversations, and which agents are wor
 | See every worktree and its agents | the sidebar (**Ctrl+Q** then **B** shows it) |
 | Show only one worktree | **Ctrl+Q** then **F** |
 | Answer whoever's waiting | **Ctrl+L** |
-| Jump to any conversation | **Ctrl+Z** then **L**, or **Ctrl+K** |
+| Jump to any thread | **Ctrl+Z** then **L**, or **Ctrl+K** |
 
 ## Subagents, from any agent
 

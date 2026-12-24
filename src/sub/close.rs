@@ -107,7 +107,7 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
     let cwd = if worktree.is_empty() { mux::cwd(&p.id) } else { worktree };
     // (the id names its file)
     if conv.is_empty() || conv.contains(['/', '.']) || conversation(&p.agent, &conv, &cwd).is_none() {
-        return not("its conversation isn't found, so it couldn't be taken up again. mallee sub stop ends it.".into());
+        return not("its thread isn't found, so it couldn't be taken up again. mallee sub stop ends it.".into());
     }
     let kept = record(&panes, p, root, conv, cwd);
     // written first, so that a crash in between doesn't lose it; taken away again where it didn't end
@@ -132,7 +132,7 @@ pub(crate) fn resume(key: Option<&str>, asker: Option<&str>, helpers: bool) -> R
     };
     let mut found = all.iter().filter(|c| c.name == key || c.conv == key);
     let c = found.next().ok_or_else(|| format!("no closed helper {key}: mallee sub resume lists them"))?;
-    if found.next().is_some() { return Err(format!("several closed helpers are named {key}: give the conversation's id, at the end of its row in mallee sub resume")); }
+    if found.next().is_some() { return Err(format!("several closed helpers are named {key}: give the thread's id, at the end of its row in mallee sub resume")); }
     let mut said = vec![start(c, halt::Who::of_command())?];
     let mut leads = vec![c.conv.clone()];
     while helpers && let Some(lead) = leads.pop() {
@@ -152,7 +152,7 @@ pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
     let called = if called.is_empty() { &c.agent } else { called };
     let not = |why: String| format!("{called} not resumed: {why}");
     if !std::path::Path::new(&c.cwd).is_dir() { return Err(not(format!("its folder {} is gone.", c.cwd))); }
-    let conv = conversation(&c.agent, &c.conv, &c.cwd).ok_or_else(|| not("its conversation is gone.".into()))?;
+    let conv = conversation(&c.agent, &c.conv, &c.cwd).ok_or_else(|| not("its thread is gone.".into()))?;
     let (pane, lead) = {
         let _names = super::names::lock().map_err(not)?;
         let panes = mux::try_all_panes().map_err(not)?;

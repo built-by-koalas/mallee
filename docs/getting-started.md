@@ -16,16 +16,16 @@ Mallee opens on **koala's home**: the actions you'll use most, with their keys.
 | Action | Keys | What it does |
 | --- | --- | --- |
 | Talk to koala | type, then **Enter** | Hand the task to koala, which runs agents for you |
-| Resume conversation | **Ctrl+Z** then **L** | Pick up any earlier conversation in this project |
+| Resume thread | **Ctrl+Z** then **L** | Pick up any earlier thread in this project |
 | New worktree | **Ctrl+Z** then **N** | A fresh checkout and branch for one task |
 | Switch project | **Ctrl+Z** then **P** | Another repository you've opened before |
-| Find commands | **Ctrl+K** | Every command and conversation, searchable |
+| Find commands | **Ctrl+K** | Every command and thread, searchable |
 
-## 2. Start a conversation
+## 2. Start a thread
 
-Type what you want done and press **Enter**. To talk to one agent directly, open **New conversation**: pick the agent along the top with **←** **→** and type the task.
+Type what you want done and press **Enter**. To talk to one agent directly, open **New thread**: pick the agent along the top with **←** **→** and type the task.
 
-![New conversation, with claude selected](screens/new-conversation.png)
+![New thread, with claude selected](screens/new-conversation.png)
 
 While it works, **Enter** sends more and steers it, **Esc** stops its current turn, and **Shift+Enter** (or **Ctrl+J**) adds a new line. **Tab** on an empty prompt picks another agent or model.
 
@@ -45,19 +45,19 @@ For more control, **Ctrl+Z** then **N** opens the full form: the **Branch**, whi
 
 ![Claude Code's own screen](screens/agent-terminal.png)
 
-When it needs you, the question appears in the conversation. Pick an answer with the arrows and **Enter**. **Ctrl+L** lists everything waiting on you, across worktrees.
+When it needs you, the question appears in the thread. Pick an answer with the arrows and **Enter**. **Ctrl+L** lists everything waiting on you, across worktrees.
 
 ## 5. Review what changed
 
 Press **Ctrl+R**. Files on one side, the diff on the other; move with the arrows or vim's keys. Type `/fix` to send what the review found back to the agent.
 
-![Review beside the conversation](screens/review.png)
+![Review beside the thread](screens/review.png)
 
 ## 6. Leave, and come back
 
 Press **Ctrl+C** twice or type `/quit`. Your agents keep running in tmux. Run `mallee` again and you're back where you were.
 
-![A finished conversation](screens/conversation.png)
+![A finished thread](screens/conversation.png)
 
 ## Next steps
 

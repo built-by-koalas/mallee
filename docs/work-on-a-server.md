@@ -1,6 +1,6 @@
 # Work on a server
 
-Run agents on a bigger machine, such as a build server or a box with a GPU, while you drive them from your laptop. With mallee on both, you can start work there, watch it from here, and move a conversation back and forth.
+Run agents on a bigger machine, such as a build server or a box with a GPU, while you drive them from your laptop. With mallee on both, you can start work there, watch it from here, and move a thread back and forth.
 
 ## Once: add the machine
 
@@ -21,9 +21,9 @@ mallee machine check lab
 
 ![Ctrl+W: worktrees on every machine; here only this computer is set up](screens/machines.png)
 
-## Take a conversation there
+## Take a thread there
 
-Already working locally and want the server to finish? In a worktree on a named branch, with an empty prompt, press **Ctrl+K** and choose **Continue on lab**. Mallee copies the conversation, commits, uncommitted changes and untracked files to the same branch there, and opens it. Check `git status --short` for secrets first.
+Already working locally and want the server to finish? In a worktree on a named branch, with an empty prompt, press **Ctrl+K** and choose **Continue on lab**. Mallee copies the thread, commits, uncommitted changes and untracked files to the same branch there, and opens it. Check `git status --short` for secrets first.
 
 ## Bring it back
 

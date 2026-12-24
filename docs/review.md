@@ -1,12 +1,12 @@
 # Review
 
-Mallee has code review built in: the files, the diff and findings, next to the conversation that made them.
+Mallee has code review built in: the files, the diff and findings, next to the thread that made them.
 
 ## Open a review
 
 Press **Ctrl+R**. It reviews the uncommitted changes in this checkout. **O** picks another review or a pull request.
 
-![Review beside the conversation](screens/review.png)
+![Review beside the thread](screens/review.png)
 
 From a shell:
 
@@ -44,9 +44,9 @@ Move as you would in vim:
 | **F** | Send the findings to the agent to fix |
 | **q** or **Esc** | Leave the review |
 
-**Ctrl+Alt+H** goes to the conversation and **Ctrl+Alt+L** back to the review. Below 96 columns the review takes the whole width.
+**Ctrl+Alt+H** goes to the thread and **Ctrl+Alt+L** back to the review. Below 96 columns the review takes the whole width.
 
-Drag the line between the conversation and the review, or between files and diff, to resize them.
+Drag the line between the thread and the review, or between files and diff, to resize them.
 
 ### The files
 
@@ -63,7 +63,7 @@ Changed files stand in their folders, each with its added and removed lines. Fol
 
 ## Comment and send it back
 
-Select a line and press **c** to comment. **Esc** puts it aside, and **c** goes on with it. A reply put aside waits on its finding the same way. Then type `/fix` in the conversation to send what the review found to the agent.
+Select a line and press **c** to comment. **Esc** puts it aside, and **c** goes on with it. A reply put aside waits on its finding the same way. Then type `/fix` in the thread to send what the review found to the agent.
 
 Agents file and answer findings themselves with `mallee review` (`mallee review help` lists every verb): an agent can **add** a finding, **reply** to one, or mark it **addressed**. Resolving findings and giving the verdict stay yours:
 

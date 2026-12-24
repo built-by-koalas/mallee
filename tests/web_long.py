@@ -744,7 +744,7 @@ def begins_in_terminal(m: Mallee, agent: str, words: str, stay: bool = False) ->
     t.expect("PROJECTS")
     time.sleep(1)
     t.click("    New thread  ")
-    t.expect("New conversation")
+    t.expect("New thread")
     t.keys("/agent " + agent, "Enter")
     t.expect(f"What should {agent} work on?")
     t.keys("-l", words)
@@ -773,7 +773,7 @@ def must_refuse(m: Mallee, agent: str) -> bool:
 
 def refused(said: str) -> None:
     said = said.replace("\u2019", "'")
-    for part in ("doesn't say which conversation it shows", "Nothing was sent"): assert part in said, f"refused without {part!r}: {said[-420:]}"
+    for part in ("doesn't say which thread it shows", "Nothing was sent"): assert part in said, f"refused without {part!r}: {said[-420:]}"
 
 
 def both_arrive(m: Mallee, agent: str, both: dict[str, list[str]]) -> None:
