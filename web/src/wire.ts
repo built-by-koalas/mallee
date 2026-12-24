@@ -48,7 +48,9 @@ export interface Row {
   muted?: true;
 }
 
-export interface Model { id: string; label: string }
+/** What is left of a plan window, as last read: `percent` left, `window` "week", "5 hours"…, `as_of` RFC 3339. */
+export interface Left { percent: number; window: string; as_of: string }
+export interface Model { id: string; label: string; /** where a reading names this model: it wins over the agent's */ left?: Left }
 export interface Agent {
   name: AgentName;
   installed: boolean;
@@ -58,6 +60,8 @@ export interface Agent {
   missing?: string;
   /** Pictures and files can go with a new thread's first words to it. Words: why not. Missing: not said, so no button */
   adds?: true | string;
+  /** missing: not known, and nothing is said */
+  left?: Left;
   model: string;
   models: Model[];
   efforts: string[];

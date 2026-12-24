@@ -862,11 +862,46 @@ const rules = {
   async "a new thread isn't offered a model that a rule of the person's forbids"() {
     const p = await open("/new/shop?sample=listed");
     await p.getByLabel("Agent", { exact: true }).selectOption("claude");
-    const fable = p.getByLabel("Model", { exact: true }).locator('option[value="fable"]');
-    await p.waitForFunction(() => document.querySelector('option[value="fable"]')?.disabled);
-    assert.equal(await fable.textContent(), "fable (your rule: never)");
-    // (by the property: Preact writes no value attribute where the text is the same)
-    assert.equal(await p.getByLabel("Model", { exact: true }).evaluate((s) => [...s.options].find((o) => o.value === "opus")?.disabled), false);
+    await p.getByRole("button", { name: /^Model:/ }).click();
+    const fable = p.getByRole("dialog", { name: "Models" }).getByRole("button", { name: /^fable/i });
+    const list = p.getByRole("dialog", { name: "Models" });
+    assert.equal(await fable.getAttribute("aria-disabled"), "true");
+    assert.match(await fable.innerText(), /your rule: never/);
+    assert.equal(await list.getByRole("button", { name: /^opus/i }).getAttribute("aria-disabled"), null);
+    assert.equal(await list.getByRole("button").first().locator(".cut").innerText().then((t) => t.startsWith("default")), true);
+    assert.match(await list.getByRole("button", { name: /^default/ }).innerText(), /62% of the week left, as of /);
+    // (its own button closes it, and it stays closed)
+    const button = p.getByRole("button", { name: /^Model:/ });
+    const onButton = () => button.evaluate((b) => b === document.activeElement);
+    await button.click();
+    await list.waitFor({ state: "detached" });
+    assert.ok(await onButton());
+    // (the keyboard coming to it opens nothing; Enter and Space do, Esc closes and gives it back)
+    await p.keyboard.press("Shift+Tab");
+    await p.keyboard.press("Tab");
+    assert.ok(await onButton());
+    assert.equal(await list.count(), 0);
+    for (const key of ["Enter", " "]) {
+      await p.keyboard.press(key);
+      await list.waitFor();
+      await p.keyboard.press("Escape");
+      await list.waitFor({ state: "detached" });
+      assert.ok(await onButton(), key);
+    }
+    // (and tabbing away from it closes it, back and forth)
+    await p.keyboard.press("Enter");
+    await list.waitFor();
+    await p.keyboard.press("Shift+Tab");
+    await list.waitFor({ state: "detached" });
+    await button.click();
+    await list.getByRole("button").last().focus();
+    await p.keyboard.press("Tab");
+    await list.waitFor({ state: "detached" });
+    await button.click();
+    // (typing finds one, and Enter takes it)
+    await list.getByRole("textbox", { name: "Find a model" }).fill("opus");
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Model: opus" }).waitFor();
     await p.close();
   },
   async "a new thread begins at a quick Enter, and no project that isn't there is taken for another"() {
@@ -1879,7 +1914,7 @@ const rules = {
     await p.keyboard.press("Enter");
     assert.deepEqual([await panel.count(), await above.count()], [1, 0], "nothing was chosen");
     await panel.getByRole("radio", { name: "Sonnet" }).check();
-    await panel.getByText("Switches when claude is done.").waitFor();
+    await panel.getByText("claude works to the end of this turn, then goes on with").waitFor();
     const lines = await panel.locator(".sw-pick").evaluateAll((all) => all.filter((l) => getComputedStyle(l).textDecorationLine.includes("underline")).map((l) => l.textContent));
     assert.deepEqual(lines, ["Opus, runs now"], "what runs is marked, for the eye and for the ear");
     await p.keyboard.press("Enter");
@@ -2194,7 +2229,7 @@ const rules = {
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     // Nor is a key named there, as on a phone.
     await p.locator("[data-switch]").click();
-    await p.getByRole("textbox", { name: "Find a model, command or thread" }).fill("sonn");
+    await p.getByRole("textbox", { name: "Find a model, a command or a thread" }).fill("sonn");
     await p.locator(".sw-row", { hasText: "Sonnet" }).waitFor();
     assert.equal(await p.locator(".sw kbd").isVisible(), false);
   },

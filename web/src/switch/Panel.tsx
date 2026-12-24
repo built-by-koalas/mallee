@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Logo } from "../Marks.tsx";
-import { butKnow, find, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
+import { butKnow, find, leftSays, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
 import "./switch.css";
 
 export interface PanelProps {
@@ -51,6 +51,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
   const hidden = agent ? agent.models.filter((m) => !models.includes(m)).length : 0;
   const model = models.find((m) => m.id === to.model);
   const plan = planOf(now, to, agents, today, chosen);
+  const left = leftSays(model?.left ?? agent?.left, today);
   // As it was when it was typed: a list that comes anew must not put another one where Enter or a press goes.
   const found = useMemo(() => find(words, agents, commands, threads, today), [words]);
   const may = plan.does !== "nothing" && plan.does !== "refused" && (plan.yes === undefined || yes);
@@ -136,7 +137,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
           else go();
         }}
       >
-        <input class="sw-find" type="text" autocomplete="off" spellcheck={false} aria-label="Find a model, command or thread" placeholder="Find a model, command or thread" value={words} onInput={(e) => setWords(e.currentTarget.value)} />
+        <input class="sw-find" type="text" autocomplete="off" spellcheck={false} aria-label="Find a model, a command or a thread" placeholder="Find a model, a command or a thread" value={words} onInput={(e) => setWords(e.currentTarget.value)} />
         {found ? (
           <div class="sw-found">
             <Group title="Models" more={found.more.models}>
@@ -152,7 +153,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
             <Group title="Threads" more={found.more.threads}>
               {found.threads.map((t, i) => <Row key={t.thread} enter={top === "threads" && i === 0} says={t.project} onPress={() => onThread(t.thread)}><Logo agent={t.agent} /><span class="cut">{t.title}</span></Row>)}
             </Group>
-            <p class="sw-none" role="status">{found.models.length + found.commands.length + found.threads.length === 0 ? "Nothing here has that name." : ""}</p>
+            <p class="sw-none" role="status">{found.models.length + found.commands.length + found.threads.length === 0 ? "Nothing matches" : ""}</p>
             {rest.length > 0 && <p class="sw-none">Models not searched: {rest.join(", ")}.</p>}
           </div>
         ) : (
@@ -174,6 +175,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
               </fieldset>
             )}
             <p class="sw-about">{model?.rule ? `Your rule: ${model.rule}` : model?.about}</p>
+            {left !== undefined && <p class="sw-about">{left}</p>}
             {why.length > 0 && <p class="sw-about">Can’t be chosen: {why.join(", ")}.</p>}
             {know.length > 0 && <p class="sw-about">Can be tried: {know.join(", ")}.</p>}
             <div class="sw-go">

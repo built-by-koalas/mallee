@@ -1458,7 +1458,7 @@ def welcome_where_it_is_not_known(browser: Browser, m: Mallee) -> None:
         expect(page).to_contain_text("If it asks you to sign in, do that in its own terminal:")
         expect(page.get_by_role("code")).to_have_text("codex")
         expect(page).not_to_contain_text("ready")
-        expect(page).not_to_contain_text("not signed in")
+        expect(page).not_to_contain_text("needs a sign-in")
         expect(w.button("Choose a folder\u2026")).to_be_enabled()
         w.picture("first-codex")
 
@@ -1472,7 +1472,7 @@ def says_nothing_where_a_key_may_do(browser: Browser) -> None:
             w.page.goto(f"http://{m.host}/start")
             page = w.page.get_by_role("main")
             expect(page.get_by_role("heading", name="claude is on this computer")).to_be_visible()
-            expect(page).not_to_contain_text("not signed in")
+            expect(page).not_to_contain_text("needs a sign-in")
             expect(page.get_by_role("heading", name="Sign in to claude")).to_have_count(0)
             assert "made-up" not in w.page.content()
             w.picture("first-key")
@@ -1532,13 +1532,13 @@ def one_agent_is_not_signed_in(browser: Browser, m: Mallee) -> None:
     assert not (m.home / ".claude/.credentials.json").exists()
     with window(browser, m, "/new/garden") as w:
         agent = w.page.get_by_role("combobox", name="Agent")
-        expect(agent.locator("option", has_text="claude")).to_have_text("claude (not signed in)")
+        expect(agent.locator("option", has_text="claude")).to_have_text("claude (needs a sign-in)")
         expect(agent.locator("option", has_text="codex")).to_have_text("codex")
         expect(agent.locator("option:checked")).to_have_text("pi")
         w.picture("first-one")
         agent.select_option("claude")
         w.wait(4)   # (the agents are looked at every 3 s: that must not take the choice away)
-        expect(agent.locator("option:checked")).to_have_text("claude (not signed in)")
+        expect(agent.locator("option:checked")).to_have_text("claude (needs a sign-in)")
 
 
 def sign_in(m: Mallee) -> None:
@@ -1588,7 +1588,8 @@ def keeps_the_model_it_was_begun_on(browser: Browser, m: Mallee) -> None:
         return [json.loads(line) for line in (m.home / "started").read_text().splitlines()[before:]]
 
     with window(browser, m, "/new/garden") as w:
-        w.page.get_by_role("combobox", name="Model").select_option(value="sonnet")
+        w.page.get_by_role("button", name=re.compile("^Model:")).click()
+        w.page.get_by_role("dialog", name="Models").get_by_role("button", name=re.compile("^sonnet", re.I)).click()
         (m.home / "held").touch()
         w.page.get_by_role("textbox", name="What should be done").fill("Paint the gate")
         w.button("Start").click()

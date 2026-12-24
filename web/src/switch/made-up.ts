@@ -10,7 +10,7 @@ const limit = { usable: false, why: "limit reached: goes on 01:00", until: tomor
 const ALL = ["low", "medium", "high", "xhigh", "max"];
 
 export const AGENTS: AgentOf[] = [
-  { name: "claude", usable: true, switches: "typed", more: 0, models: [
+  { name: "claude", usable: true, switches: "typed", more: 0, left: { percent: 62, window: "week", as_of: "2026-12-24T05:30:00Z" }, models: [
     model("opus", { label: "Opus", efforts: ALL, about: "The usual first choice: coding and other work in several steps." }),
     model("sonnet", { label: "Sonnet", efforts: ALL, about: "Lighter tasks that are clearly described." }),
     model("haiku", { label: "Haiku", about: "Fast, for simple tasks." }),

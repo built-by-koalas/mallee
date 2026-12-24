@@ -3596,8 +3596,41 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, about: bool, ref
         at += 1;
     }
     if about && let Some((a, m)) = app.ribbon_chosen().filter(|(a, m)| !refused || app.model_why(a, m).is_none()) {
-        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(cut(&app.model_says(&a, &m), w.saturating_sub(11) as usize), HOME_META));
+        let room = w.saturating_sub(11) as usize;
+        let line = model_line(&app.model_says(&a, &m), app.left_words(&a, &m), room);
+        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(line, HOME_META));
     }
+}
+
+/// The line under Model: what it is for, then what is left of the plan. What is left stands whole; what it is for is cut
+/// at a whole word for it, and goes where not one word of it fits.
+fn model_line(says: &str, left: Option<String>, room: usize) -> String {
+    let Some(left) = left else { return cut_words(says, room) };
+    let before = cut_words(says, room.saturating_sub(shown(&left) + 3));
+    // (a first word cut in two is no word)
+    let whole = says.split(' ').next().is_some_and(|first| !first.is_empty() && before.starts_with(first.trim_end_matches([',', ':', ';'])));
+    if whole { format!("{before} · {left}") } else { cut(&left, room) }
+}
+
+/// As `cut`, for a sentence: it ends at a whole word, where there is one.
+fn cut_words(t: &str, n: usize) -> String {
+    let short = cut(t, n);
+    let at_end = short == t || t.strip_prefix(short.trim_end_matches('…')).is_some_and(|rest| rest.starts_with(' '));
+    match short.trim_end_matches('…').rsplit_once(' ') {
+        Some((words, _)) if !at_end => format!("{}…", words.trim_end_matches([',', ':', ';'])),
+        _ => short,
+    }
+}
+
+#[test]
+fn what_a_model_is_for_is_cut_at_a_whole_word_and_what_is_left_stands_whole() {
+    let says = "The usual first choice: coding and other work in several steps.";
+    let left = || Some("62% of the week left".to_string());
+    assert_eq!(model_line(says, None, 25), "The usual first choice…");
+    assert_eq!(model_line(says, None, 80), says);
+    assert_eq!(model_line(says, left(), 48), "The usual first choice… · 62% of the week left");
+    assert_eq!(model_line(says, left(), 24), "62% of the week left");
+    assert_eq!(model_line("", left(), 24), "62% of the week left");
 }
 
 /// Choices beside each other, from the first that leaves the one in hand in view; what doesn't fit is counted at the end.
@@ -3659,7 +3692,7 @@ fn timeline(app: &App, frame: &mut Frame, x: u16, bottom: u16, w: u16) -> u16 {
     let heads = app.timeline();
     if heads.is_empty() {
         wipe(frame, bottom, bottom + 1);
-        put(frame, x, bottom, w, Line::styled(if !app.heads_read { "finding threads…" } else if app.show_archived { "nothing archived: ⌥H shows the rest" } else if app.session.heads.iter().all(|h| app.archived.contains(&h.id)) && !app.session.heads.is_empty() { "every thread here is archived: ⌥H shows them" } else if app.session.heads.is_empty() { "no threads here yet" } else { "nothing matches" }, dim()));
+        put(frame, x, bottom, w, Line::styled(if !app.heads_read { "finding threads…" } else if app.show_archived { "nothing archived: ⌥H shows the rest" } else if app.session.heads.iter().all(|h| app.archived.contains(&h.id)) && !app.session.heads.is_empty() { "every thread here is archived: ⌥H shows them" } else if app.session.heads.is_empty() { "no threads here yet" } else { "Nothing matches" }, dim()));
         return bottom;
     }
     let pick = app.pick.min(heads.len() - 1);
@@ -3845,7 +3878,7 @@ fn palette_lines(app: &App, w: u16, rows: &[Go], pick: Option<usize>, refused: b
     let popups = !app.popup_choices.is_empty();
     if popups { lines.push(Line::styled("Popups", HOME_TEXT.bold())); }
     if rows.is_empty() {
-        lines.push(Line::styled("nothing matches", HOME_META));
+        lines.push(Line::styled("Nothing matches", HOME_META));
     }
     for (k, row) in rows.iter().enumerate() {
         let on = pick == Some(k);

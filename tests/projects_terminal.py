@@ -286,7 +286,7 @@ def menus(root: Path):
     t.paste("acme/arc-h\nignored")
     t.expect("acme/arc-high", absent="ignored")
     t.keys("Home", "X")
-    t.expect("nothing matches")
+    t.expect("Nothing matches")
     t.keys("BSpace")
     t.click("acme/arc-high")
     t.expect("work on")   # (46 columns cut the question mark)
