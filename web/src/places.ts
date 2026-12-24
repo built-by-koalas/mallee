@@ -2,6 +2,7 @@
 import type { Beside, Memory } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { lastNameOf } from "./start/logic.ts";
+import { whyNot } from "./switch/logic.ts";
 import type { Agent, Calls, Method, Places, Row, Told } from "./wire.ts";
 
 /** In place of a project: none, so a koala starts. No folder's id has a colon at its end. */
@@ -103,7 +104,7 @@ export function places(told: Places, host: string | undefined, name: string | un
   return {
     machine: here?.name ?? "", projects, agents, missing: (here?.agents ?? []).filter((a) => !a.installed).map((a) => a.name),
     ...(project && { project }), ...(agent && { agent }), ...(wanted && !agent && { gone: wanted }),
-    model: agent?.models.some((m) => m.id === picked.model) ? (picked.model ?? "") : "",
+    model: agent?.models.some((m) => m.id === picked.model && whyNot({ usable: true, ...m }, new Date()) === undefined) ? (picked.model ?? "") : "",
     effort: agent?.efforts.includes(picked.effort ?? "") ? (picked.effort ?? "") : "",
     ...(picked.worktree && project?.worktrees.some((w) => w.name === picked.worktree) ? { where: picked.worktree } : picked.own === false && { where: "" }),
   };

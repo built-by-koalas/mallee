@@ -131,3 +131,9 @@ test("models and efforts are those of the list that stays current, and none that
   assert.deepEqual(of({ agent: "codex" }, list), ["", "", [], []], "not in the list at all");
   assert.deepEqual(of({ agent: "claude", model: "big" })[0], "big", "a mallee that tells no list");
 });
+
+test("a picked model that can't be chosen any more isn't sent: the agent's own takes its place", () => {
+  const list = (usable: boolean) => [{ name: "claude", installed: true, model: "", models: [{ id: "big", label: "Big", usable, why: "limit reached" }], efforts: [] }];
+  const picked = (usable: boolean) => places(told(["shop"]), "macbook", undefined, [], { agent: "claude", model: "big" }, undefined, list(usable)).model;
+  assert.deepEqual([picked(true), picked(false)], ["big", ""]);
+});
