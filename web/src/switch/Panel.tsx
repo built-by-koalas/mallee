@@ -5,6 +5,7 @@ import { butKnow, find, leftSays, modelsOf, nameOf, planOf, rowsOf, toAgent, toM
 import "./switch.css";
 
 export interface PanelProps {
+  count?: number;
   now: Now;
   agents: readonly AgentOf[];
   commands: readonly Command[];
@@ -38,7 +39,7 @@ export interface Above {
   error?: string;
 }
 
-export function Panel({ now, agents, commands, threads, chosen, usage, acts, onSwitch, onBack, onAct, onCommand, onThread, onClose }: PanelProps) {
+export function Panel({ count, now, agents, commands, threads, chosen, usage, acts, onSwitch, onBack, onAct, onCommand, onThread, onClose }: PanelProps) {
   const panel = useRef<HTMLDivElement>(null);
   const [words, setWords] = useState("");
   const [picked, pick] = useState(chosen);
@@ -51,6 +52,11 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
   const hidden = agent ? agent.models.filter((m) => !models.includes(m)).length : 0;
   const model = models.find((m) => m.id === to.model);
   const plan = planOf(now, to, agents, today, chosen);
+  if (count && plan.does !== "refused" && model) {
+    plan.does = "now";
+    plan.says = `Switch ${count} marked agents to ${to.agent} · ${model.label}. Other agents hand over their conversations after this turn.`;
+    plan.also = [];
+  }
   const left = leftSays(model?.left ?? agent?.left, today);
   // As it was when it was typed: a list that comes anew must not put another one where Enter or a press goes.
   const found = useMemo(() => find(words, agents, commands, threads, today), [words]);
@@ -108,7 +114,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
 
   return (
     <div
-      class="sw"
+      class={count ? "sw sw-marked" : "sw"}
       ref={panel}
       role="dialog"
       aria-label="Switch"
@@ -168,7 +174,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
               {hidden > 0 && <span class="sw-more">{hidden} more: type a name above</span>}
               {agent && agent.more > 0 && <span class="sw-more">{agent.more} more, not shown here</span>}
             </fieldset>
-            {model && model.efforts.length > 0 && (
+            {!count && model && model.efforts.length > 0 && (
               <fieldset disabled={now.closed !== undefined}>
                 <legend>Effort</legend>
                 {model.efforts.map((e) => <Pick key={e} name="effort" on={e === to.effort} runs={to.agent === now.runs.agent && e === now.runs.effort} onPick={() => choose({ ...to, effort: e })}>{e}</Pick>)}

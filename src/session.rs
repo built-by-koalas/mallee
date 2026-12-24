@@ -143,6 +143,7 @@ pub enum Msg {
     Left(HashMap<(String, String), crate::models::Left>),
     /// what was typed in ⌃K, and the threads of every repository here that say it: (what to show, its folder, its id)
     Everywhere(String, Vec<(String, String, String)>),
+    ModelsChanged(String),
     /// the notes written by others since you last read them: what is shown, its file
     NotesNew(Vec<(String, std::path::PathBuf)>),
     /// what came of opening or closing mallee in the browser, and the address to show where none opened
@@ -758,7 +759,7 @@ pub(crate) fn asks_but_works(agent: &str, screen: &str) -> bool {
         && !live::sign_in(screen) && !asks::may_ask(agent, screen)
 }
 
-fn background_jobs(screen: &str) -> usize {
+pub(crate) fn background_jobs(screen: &str) -> usize {
     screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(8).find_map(jobs_told).unwrap_or(0)
 }
 

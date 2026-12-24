@@ -1,5 +1,8 @@
-import { Fragment, type ComponentChildren } from "preact";
-import { useContext, useState } from "preact/hooks";
+import type { Link } from "./link.ts";
+import { Panel } from "./switch/Panel.tsx";
+import { offered, type Choice } from "./switch/logic.ts";
+import { createContext, Fragment, type ComponentChildren } from "preact";
+import { useContext, useEffect, useState } from "preact/hooks";
 import { holds, list, nameOf, olderOn, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { Dots, FindRow, KeysButton, Named, TellButton } from "./find/Day.tsx";
 import { StopRow } from "./stop/Stop.tsx";
@@ -14,8 +17,45 @@ import type { World } from "./world.ts";
 /** So many of the earlier threads are drawn at first, and with each press more. */
 const SOME = 50;
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void; /** the start page of a narrow window, which has no room beside the list */ over?: ComponentChildren }) {
+const Marking = createContext<((row: Row) => ComponentChildren) | undefined>(undefined);
+
+export function Sidebar(props: { agents: World["agents"]; ask: Link["ask"]; threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void; /** the start page of a narrow window, which has no room beside the list */ over?: ComponentChildren }) {
   const { threads, open, host, now, route } = props;
+  const [marked, mark] = useState<Row[]>();
+  const [panel, show] = useState(false);
+  const [report, tell] = useState<string[]>([]);
+  const [busy, working] = useState(false);
+  const agents = offered(props.agents ?? []);
+  const selected = marked ?? [];
+  useEffect(() => {
+    if (!selected.length) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "p" && !document.querySelector("dialog[open]")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        show(true);
+      }
+    };
+    addEventListener("keydown", key, true);
+    return () => removeEventListener("keydown", key, true);
+  }, [marked]);
+  const change = async (to: Choice) => {
+    show(false);
+    mark(undefined);
+    working(true);
+    tell([]);
+    try {
+      for (const row of selected) {
+        const { thread, agent, model, effort } = row;
+        const answer = await props.ask("switch_marked", { thread, from: { agent, model, effort }, agent: to.agent, model: to.model }, crypto.randomUUID());
+        tell((lines) => [...lines, `${nameOf(row)}: ${"error" in answer ? answer.error : answer.result.said}`]);
+      }
+    } finally { working(false); }
+  };
+  const check = (row: Row) => marked && row.live && row.machine === host && (
+    <input type="checkbox" aria-label={`Mark ${nameOf(row)}`} checked={marked.some((r) => r.thread === row.thread)}
+      onChange={(e) => mark(e.currentTarget.checked ? [...marked, row] : marked.filter((r) => r.thread !== row.thread))} />
+  );
   const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
   const some = threads !== undefined && threads.length > 0;
   const all = threads && list(threads, now, props.projects);
@@ -24,6 +64,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
   const koalas = (of: Node[]) => of.map((n) => <ThreadRow key={n.row.thread} node={n} open={open} host={host} depth={0} koala />);
   const its = (of: Project[]) => of.map((p) => <Its key={p.name} project={p} open={open} host={host} anew={route.at === "new" && route.project === p.name} />);
   return (
+    <Marking.Provider value={check}>
     <nav class="side" aria-label="Threads">
       <div class="head">
         <b class="name">mallee</b>
@@ -47,6 +88,11 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             {some && <FindRow />}
             </div>
             {some && <StopRow />}
+            {some && agents.length > 0 && <button class="row" disabled={busy} onClick={() => { mark(marked ? undefined : []); tell([]); }}>
+              {busy ? "Switching…" : marked ? "Cancel selection" : "Switch models…"}
+            </button>}
+            {selected.length > 0 && <button class="row" onClick={() => show(true)}>Switch {selected.length} marked · Ctrl+P</button>}
+            {report.length > 0 && <div role="status">{report.map((line) => <p key={line}>{line}</p>)}</div>}
             {first && koalas(first.koalas)}
           </div>
         )}
@@ -66,6 +112,10 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
         <button type="button" class="tic" aria-label="Light or dark" title="Light or dark" onClick={turnTheme}><Icon of="sun" /></button>
       </div>
     </nav>
+    {panel && selected[0] && <Panel count={selected.length} now={{ runs: {agent: selected[0].agent, model: "", effort: ""}, at: "rests", terminal: 0, background: 0 }}
+      agents={agents} commands={[]} threads={[]} acts={[]} onSwitch={(_, to) => void change(to)} onClose={() => show(false)}
+      onBack={() => show(false)} onAct={() => show(false)} onCommand={() => show(false)} onThread={() => show(false)} />}
+    </Marking.Provider>
   );
 }
 
@@ -115,10 +165,12 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
   const shown: RowState = row.muted && row.state === "unread" ? "idle" : row.state;
   const stands = folded ? wants(node) : shown;
   const live = useContext(Live);
+  const check = useContext(Marking);
   const glyph = <Glyph state={stands} held={row.held} />;
   return (
     <>
       <div class="line" style={{ paddingLeft: `${depth * 16}px` }}>
+        {check?.(row)}
         {subs.length > 0 && (
           <button class="fold" aria-expanded={!folded} aria-label={`Helpers of ${name}`} onClick={() => fold(!folded)}>
             <Icon of="right" />

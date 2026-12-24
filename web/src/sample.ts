@@ -800,6 +800,7 @@ class Host {
   async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
     const thread = "thread" in params ? params.thread : undefined;
+    if (method === "switch_marked") return { result: { said: `switched ${thread}` } } as Told<M>;
     if (method === "back_look") return { result: this.kind === "back" && !this.backGone ? { offer: OFFER } : {} } as Told<M>;
     if (method === "back_answer") {
       this.backGone = true;

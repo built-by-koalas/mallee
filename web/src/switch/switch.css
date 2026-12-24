@@ -69,3 +69,5 @@
   .sw-chosen .cut { flex: 1; }
   .sw-chosen .why:not(:empty) { order: 9; flex: 1 0 100%; }
 }
+
+.sw.sw-marked { position: fixed; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(560px, 96vw); max-height: 90dvh; z-index: 20; }

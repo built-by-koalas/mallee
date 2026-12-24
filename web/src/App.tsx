@@ -116,7 +116,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       <Day ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Sidebar over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
+        <Sidebar agents={world.agents} ask={does.ask} over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
           {route.at === "thread" || (route.at === "changes" && wide) ? <Beside
               talk={wide || route.at === "changes" || !stands(side, route.thread) ? <Page {...{ world, now, does, up }} thread={route.thread} works={{ open: stands(side, route.thread), turn: () => setSide(toggle(side, route.thread)) }} /> : undefined}

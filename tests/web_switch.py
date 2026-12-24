@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
+import time
 from typing import Callable
 
 from playwright.sync_api import Browser, Locator, expect
@@ -709,7 +711,50 @@ def looks(browser: Browser) -> None:
     assert not wrong, "\n".join(wrong)
 
 
-SCENES = (opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
+def marked_in_terminal(browser: Browser, m: Mallee) -> None:
+    pair = [claude(m, words) for words in ("Fix the till", "Count pears")]
+    t = tui_terminal.Terminal(m.home, cwd=m.repo)
+    t.expect("main checkout")
+    t.keys("C-q", "e", "Down", "Down", "Right")
+    t.expect("Count pears")
+    t.keys("Down", "m", "Down", "m")
+    t.expect("2 marked")
+    t.keys("C-p")
+    t.expect("Esc back")
+    t.keys("-l", "sonnet")
+    t.expect("Switch 2 marked agents to claude · sonnet")
+    t.keys("Enter")
+    until("both selected agents switched once", lambda: all(switches(m, p) == ["/model sonnet"] for p in pair))
+
+
+def marked_in_browser(browser: Browser, m: Mallee) -> None:
+    pair = [claude(m, words) for words in ("Fix the till", "Count pears")]
+    with window(browser, m) as w:
+        w.open("Fix the till")
+        w.page.get_by_role("button", name="Switch models…").click()
+        for i in range(2):
+            w.page.locator(".side input[type=checkbox]").nth(i).check()
+        w.page.keyboard.press("Control+p")
+        choice(w, "sonnet").click()
+        press(w).click()
+        w.page.locator(".side [role=status] p").nth(1).wait_for()
+        assert all(switches(m, p) == ["/model sonnet"] for p in pair)
+
+
+def bulk_cli(browser: Browser, m: Mallee) -> None:
+    lead = claude(m, "Check the shop")
+    other = m.agent("Count pears", model="opus", parent=lead, name="pears")
+    mine = m.agent("Fix till", model="opus", parent="-", name="till")
+    for model, selector in [("sonnet", ["--from", "claude:opus"]), ("haiku", ["--all"])]:
+        time.sleep(3.2)  # Mallee treats a just-sent message as work for three seconds.
+        result = subprocess.check_output([tui_terminal.BIN, "sub", "model", f"claude:{model}", *selector, "--json"],
+                                         cwd=m.repo, env=m.env, text=True)
+        assert [(r["name"], r["result"]) for r in json.loads(result)] == [("till", "changed")], result
+    assert switches(m, mine) == ["/model sonnet", "/model haiku"]
+    assert not switches(m, other) and not switches(m, lead)
+
+
+SCENES = (bulk_cli, marked_in_terminal, marked_in_browser, opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
           not_over_words_in_its_own_box, waits_on_over_words_in_its_own_box, after_a_stop_it_goes_and_no_message_does, never_is_never, started_again_it_asks_as_before,
           the_old_one_stays_where_the_new_one_fails, handed_over_with_the_message, a_hand_over_that_fails_gives_the_words_back,
           another_agent_not_while_it_works, to_one_that_never_asks_takes_a_second_yes, new_thread_gets_models_late, a_new_conversation_keeps_the_old_one,

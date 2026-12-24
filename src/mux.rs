@@ -3588,7 +3588,7 @@ while True:
             let waits = crate::sub::switch_model(&it(), "claude", "opus").0;
             let lines = std::fs::read_to_string(dir.join("lines")).unwrap();
             let _ = tmux::run(&["kill-server"]);
-            assert_eq!(other, "not changed: it is claude, and this command keeps the kind of agent");
+            assert!(other.starts_with("not changed:") && !other.contains("keeps the kind"), "{other}");
             assert_eq!(changed, ("changed".to_string(), "haiku".to_string()));
             assert_eq!(at_once, "changed, and was told to go on");
             assert_eq!(stood, "after this turn, and was told to go on");
@@ -4564,6 +4564,17 @@ while True:
             for (k, v) in [("session", "x1"), ("name", "tests"), ("parent", other.as_str())] { tag(&helper, k, v); }
             let helped = switching::hand_over_with("h13", &Over { pane: helper.clone(), pid: pid(&helper).unwrap(), ..over.clone() }, "Go on", find);
             let helped = (helped.map(|new| (new.unsaid.is_none(), tagged(&new.pane, "name"), tagged(&new.pane, "parent") == other)), alive(&helper), read_all("told").lines().count());
+            for name in ["argv", "told"] { let _ = std::fs::remove_file(dir.join(name)); }
+            // A bulk handoff waits for the helper to rest and sends the context exactly once.
+            let busy_helper = shown("bulk", "agy", AGY);
+            for (k, v) in [("conv", "x1"), ("name", "bulk"), ("parent", other.as_str()), ("state", "busy")] { tag(&busy_helper, k, v); }
+            let p = all_panes().into_iter().find(|p| p.id == busy_helper).unwrap();
+            assert_eq!(crate::sub::switch_model(&p, "claude", "sonnet").0, "after this turn");
+            tag(&busy_helper, "state", "done");
+            switching::carry_with(&busy_helper, find).unwrap();
+            assert!(!alive(&busy_helper), "{:?}", switching::read(&busy_helper));
+            assert_eq!(read_all("told").lines().count(), 1);
+            assert!(read_all("told").contains("Continue the assigned task"));
             for name in ["argv", "told"] { let _ = std::fs::remove_file(dir.join(name)); }
             // mallee ended in the middle, then the old agent does: the new one has the place, and what waits is held
             let (left, half) = (shown("left", "agy", AGY), resting("half", "").id);

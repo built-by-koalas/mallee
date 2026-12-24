@@ -214,6 +214,25 @@ const rules = {
       await p.close();
     }
   },
+  async "switch marked agents together from the sidebar without changing the draft"() {
+    const p = await open("/t/till?sample=listed");
+    await box(p).fill("keep this draft");
+    await p.getByRole("button", { name: "Switch models…" }).click();
+    const marks = p.locator(".side input[type=checkbox]");
+    await marks.nth(0).check();
+    await marks.nth(1).check();
+    await p.keyboard.press("Control+p");
+    const panel = p.getByRole("dialog", { name: "Switch" });
+    await panel.getByRole("radio", { name: /^claude/i }).click();
+    await panel.getByRole("radio", { name: /^Sonnet/i }).click();
+    await panel.getByText(/Switch 2 marked agents/).waitFor();
+    await panel.getByRole("button", { name: "Switch", exact: true }).click();
+    const lines = p.locator(".side [role=status] p");
+    await lines.nth(1).waitFor();
+    assert.equal(new Set(await lines.allTextContents()).size, 2);
+    assert.equal(await box(p).inputValue(), "keep this draft");
+    await p.close();
+  },
   async "stop all asks first, names who works, stops them, and lifting frees them again; at 390 the question's buttons are high enough"() {
     for (const width of [1280, 390]) {
       const p = await browser.newPage({ viewport: { width, height: 844 } });

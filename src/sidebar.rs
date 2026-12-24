@@ -790,6 +790,7 @@ fn running_under(panes: &[mux::Pane], target: &mallee::session::Target, item: &I
 
 #[derive(Default)]
 pub(super) struct State {
+    pub(super) switching: Vec<(Item, mux::Pane)>,
     pub(super) marks: Marks,
     pub(super) menu: Option<Menu>,
     pub(super) pick: Option<Pick>,
@@ -1240,6 +1241,7 @@ impl App {
                 }
                 _ => {}
             }
+            if self.sidebar.switching.iter().any(|(item, _)| item == &row.item) { row.label.insert_str(0, "✓ "); }
             // at its limit, until when: before any place
             let is = |p: &&mux::Pane| !p.limit.is_empty() && match &row.item { Item::Agent(id) => *id == p.id, Item::Thread { id, .. } => id == p.conversation(), _ => false };
             if row.glyph == Some(sub::State::Failed) && let Some(p) = self.sidebar.panes.iter().find(is) { row.subtitle = Some(p.limit.clone()); }
@@ -1353,6 +1355,20 @@ impl App {
         let pickable = |r: &&Row| !matches!(r.item, Item::Projects | Item::Label);
         // Plain keys arrive as their keys.toml action (j as Down); only modified keys arrive as typed.
         match key.code {
+            KeyCode::Char('m') if plain => {
+                let selected = &mut self.sidebar.switching;
+                if let Some(i) = selected.iter().position(|(item, _)| item == &row.item) {
+                    selected.remove(i);
+                } else if let (_, Some(p)) = running_under(&self.sidebar.panes, &self.session.target(), &row.item) {
+                    selected.push((row.item.clone(), p));
+                } else { self.session.note = "Mark a running local agent.".into(); return; }
+                self.session.note = format!("{} marked · Ctrl+P switches models · Esc clears", selected.len());
+            }
+            KeyCode::Char('p') if ctrl => self.open_ribbon(),
+            KeyCode::Esc if !self.sidebar.switching.is_empty() => {
+                self.sidebar.switching.clear();
+                self.session.note.clear();
+            }
             KeyCode::Char('f') if plain => self.focus_tree(),
             KeyCode::Down if plain => if let Some(next) = rows[at+1..].iter().find(pickable) {
                 self.left_at = Some(next.item.clone());

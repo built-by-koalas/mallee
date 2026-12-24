@@ -1767,6 +1767,7 @@ impl App {
     /// The efforts of the model in hand, and where each stands in the list if it is part of the model's name (agy's), else
     /// as the agent takes them beside any model.
     fn ribbon_efforts(&self) -> Vec<(String, Option<usize>)> {
+        if !self.sidebar.switching.is_empty() { return vec![]; }
         let (fams, held) = self.ribbon_families();
         if let Some((_, es)) = fams.get(held).filter(|(_, es)| es.iter().any(|(e, _)| !e.is_empty())) {
             return es.iter().map(|(e, i)| (if e.is_empty() { "auto".into() } else { e.clone() }, Some(*i))).collect();
@@ -1800,6 +1801,7 @@ impl App {
 
     /// The rows under the choice: what can be done with this conversation, its key, and why not now.
     fn ribbon_does(&self) -> Vec<(&'static str, &'static str, Option<String>)> {
+        if !self.sidebar.switching.is_empty() { return vec![]; }
         let s = &self.session;
         if s.home() { return vec![]; }
         let (works, now) = (s.working(), &s.agent);
@@ -2682,6 +2684,7 @@ impl App {
 
     /// tab on an empty prompt: the ribbon, on the agent and model in hand.
     fn open_ribbon(&mut self) {
+        if self.left_at.is_none() { self.sidebar.switching.clear(); }
         // (typing there finds these too)
         self.tabs.read_designs(&self.session.common);
         self.left_at = None;
@@ -2724,6 +2727,7 @@ impl App {
     }
 
     fn close_filter(&mut self) {
+        self.sidebar.switching.clear();
         self.popup_choices.clear();
         self.show_archived = false;
         self.input = self.picker_draft.take().unwrap_or_default();
@@ -2751,6 +2755,11 @@ impl App {
         };
         let agent = self.ribbon_agents().get(ai).cloned()?;
         let model = model.or_else(|| s.models_of(&agent).get(self.ribbon.1).cloned()).unwrap_or_default();
+        if !self.sidebar.switching.is_empty() {
+            if model.is_empty() { return Some(Err("Choose a model.".into())); }
+            if let Some(why) = self.model_why(&agent, &model) { return Some(Err(why)); }
+            return Some(Ok(format!("Switch {} marked agents to {agent} · {model}. Other agents hand over their conversations.", self.sidebar.switching.len())));
+        }
         let (now, other) = (&s.agent, agent != s.agent);
         let models = s.models_of(now);
         let same = model.is_empty() || view::current_model(&models, s.model_to_be()).is_some_and(|i| models[i] == model);
@@ -3316,6 +3325,7 @@ impl App {
                 Msg::Everywhere(..) => {}
                 Msg::AtLimit(all) => (self.at_limit, self.session.dirty) = (all, true),
                 Msg::Left(all) => (self.plan_left, self.session.dirty) = (all, true),
+                Msg::ModelsChanged(said) => self.session.note = said,
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Browser(said, address) => self.browser_said(said, address),
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,
@@ -6521,6 +6531,21 @@ impl App {
 
     /// One of the rows found done: the panel put away first, so what the command opens is in its place.
     fn go(&mut self, row: Go) {
+        if self.overlay == Overlay::Ribbon && !self.sidebar.switching.is_empty() {
+            let Go::Model(agent, model) = row else { return };
+            let selected = std::mem::take(&mut self.sidebar.switching);
+            self.close_filter();
+            self.session.note = format!("Switching {} agents…", selected.len());
+            let tx = self.session.tx.clone();
+            std::thread::spawn(move || {
+                let results = selected.into_iter().map(|(_, p)| {
+                    let who = if p.name.is_empty() { sub::id_of(&p.id) } else { p.name.clone() };
+                    format!("{who}: {}", sub::switch_selected(&p, &agent, &model))
+                }).collect::<Vec<_>>();
+                let _ = tx.send(Msg::ModelsChanged(results.join(" · ")));
+            });
+            return;
+        }
         self.close_filter();
         self.pick = 0;
         // (these are beside a page or over it; anything else is of the thread, or takes its place)

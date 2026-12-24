@@ -213,6 +213,7 @@ const WORKSPACE: Defaults = &[
 const LATER: &[&str] = &["right-sidebar", "popups", "mode", "inbox", "agents", "shell", "agent-commands", "turn-stats", "usage", "commands", "browser", "stop-all"];
 
 const SIDEBAR: Defaults = &[
+    ("mark-model", "Mark for model switch (Ctrl+P)", &[Char('m')]),
     ("up", "Move up", &[Up, Char('k')]),
     ("down", "Move down", &[Down, Char('j')]),
     ("first", "First item", &[Char('g')]),
@@ -333,7 +334,7 @@ impl Chords {
             next.keys.insert(codes[0], chosen);
         }
         // These came after files that may already bind their keys: they yield.
-        for (name, _, codes) in self.defaults.iter().filter(|(n, ..)| group == "sidebar" && matches!(*n, "collapse" | "expand" | "menu" | "options" | "move-down" | "move-up" | "fold-all" | "previous-worktree" | "next-worktree")) {
+        for (name, _, codes) in self.defaults.iter().filter(|(n, ..)| group == "sidebar" && matches!(*n, "mark-model" | "collapse" | "expand" | "menu" | "options" | "move-down" | "move-up" | "fold-all" | "previous-worktree" | "next-worktree")) {
             if section.contains_key(*name) { continue; }
             let taken: Vec<KeyCode> = next.keys.iter().filter(|(a, _)| **a != codes[0]).flat_map(|(_, k)| k.clone()).collect();
             if let Some(keys) = next.keys.get_mut(&codes[0]) { keys.retain(|k| !taken.contains(k)); }

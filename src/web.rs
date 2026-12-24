@@ -414,7 +414,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 /// Every call the page can make, by its name in `wire.ts` (and `find/calls.ts`, a part of it). One that isn't here is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, Fork, TakeBack, Keep,
+enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
     StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File }
 
@@ -442,7 +442,7 @@ impl Call {
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
             | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
             | Call::Mode | Call::PlanStart | Call::PlanComment
-            | Call::StopWork | Call::StopClose | Call::Lift | Call::BackAnswer => Does::Acts,
+            | Call::SwitchMarked | Call::StopWork | Call::StopClose | Call::Lift | Call::BackAnswer => Does::Acts,
         }
     }
 }
@@ -959,6 +959,17 @@ impl Server {
         }
         if let Some(told) = self.folders.asked(method, p) {
             return told.map_or_else(|e| json!({"error": e}), |told| json!({"result": told}));
+        }
+        if method == "switch_marked" {
+            let no = || refused("The marked thread changed. Mark it again.", "changed");
+            let Ok(panes) = crate::mux::try_all_panes() else { return no() };
+            let mut found = panes.iter().filter(|q| crate::home::named(q) == thread);
+            let Some(q) = found.next() else { return no() };
+            if found.next().is_some() || q.agent != p["from"]["agent"] || q.model != p["from"]["model"] || q.effort != p["from"]["effort"] {
+                return no();
+            }
+            let said = crate::sub::switch_selected(q, p["agent"].as_str().unwrap_or(""), p["model"].as_str().unwrap_or(""));
+            return json!({"result": {"said": said}});
         }
         if matches!(method, "stop_look" | "stop_work" | "stop_close" | "lift") {
             // (the time of the press: before any lock or look)
@@ -2249,7 +2260,7 @@ mod tests {
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
+        assert_eq!(acts, ["say", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
         assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
