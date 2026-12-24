@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { Desk, goesFrom, type Memory } from "./desk.ts";
+import { Desk, filesGo, goesFrom, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
 import { read, type Calls, type FromServer, type OpenState, type Target, type Waiting } from "./wire.ts";
@@ -2792,4 +2792,34 @@ test("files in New thread's box go with its first words, and are the box's again
   assert.deepEqual(again.box("t3").sent.map((s) => s.files?.[0]?.name), ["beds.csv"]);
   again.look({ ...withFiles(open({}, [[1, ""]]), [{ id: "f3", name: "beds.csv" }]), thread: "t3" });
   assert.deepEqual(again.box("t3").sent, []);
+});
+
+test("files that come before a thread can take them are held, not lost; where it never can, that is said", () => {
+  const opening: Open = { thread: "a", by: "a", view: 1, asked: true };
+  assert.deepEqual([filesGo(opening, true), filesGo(open({ starting: true }), true), filesGo(open({ stopping: true }), true), filesGo(open(), false)], ["hold", "hold", "hold", "hold"]);
+  assert.deepEqual([filesGo(open(), true), filesGo(open({ sign_in: true }), true), filesGo(open({ folder_gone: true }), true)], ["add", "cannot", "cannot"]);
+  assert.equal(filesGo({ ...opening, refused: { error: "gone", code: "gone" } }, true), "cannot");
+});
+
+test("held files stay with the thread they came to, and nothing is sent without them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const desk = new Desk(() => new Promise<never>(() => {}), () => {}, memory()); // (no answer is needed here)
+  desk.hold("a", [new File(["x"], "shot.png")]);
+  assert.deepEqual([desk.box("a").waits?.map((w) => w.name), desk.box("b").waits], [["shot.png"], undefined]);
+  desk.type("a", "look at this");
+  assert.equal(desk.send(open()), false);
+  desk.rename("a", "a2");
+  assert.deepEqual(desk.unhold("a2").map((f) => f.name), ["shot.png"]);
+  assert.equal(desk.box("a2").waits, undefined);
+});
+
+test("words neither wait in line nor go to a helper while a file for them is held", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const asked: string[] = [];
+  const desk = new Desk(((method: string) => (asked.push(method), new Promise<never>(() => {}))) as Link["ask"], () => {}, memory());
+  desk.type("a", "look at this");
+  desk.hold("a", [new File(["x"], "shot.png")]);
+  void desk.wait({ ...open({ busy: true }), state: { ...open({ busy: true }).state!, target } });
+  void desk.fork({ ...open(), state: { ...open().state!, target } });
+  assert.deepEqual([desk.box("a").text, asked.filter((m) => m === "queue" || m === "fork")], ["look at this", []]);
 });
