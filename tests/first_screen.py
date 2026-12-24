@@ -78,7 +78,7 @@ def a_lead_s_task_is_kept_and_given_once_when_the_box_is_there(root: Path) -> No
     code, said = ends(lead.begin("start", "codex", "--name", "trim", FIRST))
     took = time.monotonic() - began
     print("      the lead read:", (code, said), flush=True)
-    assert code == 0 and "does not have its task yet" in said and "goes when trim is ready" in said and "waits at its first screen" in said, said
+    assert code == 0 and "trim has started but not its task: the task is kept, and goes when trim is ready. trim waits at its first screen: answer it in its terminal." in said, said
     assert took < 20, f"said after {took:.0f} s"
     lead.sub("wait", "trim", "--timeout", "4")
     assert not got(lead.home) and FIRST in lead.kept(), (got(lead.home), lead.kept())

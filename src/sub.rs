@@ -1793,8 +1793,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         // alive, its box not there yet: its task stays kept, and whoever watches gives it once the box is there
         if e == crate::session::NOT_UP || e == crate::session::UNKNOWN {
             mux::untag(&pane, "starting");
-            let at = if e == crate::session::UNKNOWN { format!(" {name} {e}: answer it in its terminal.") } else { String::new() };
-            let _ = writeln!(out, "{name} {agent} started, and does not have its task yet: Nothing was sent. It is kept, and goes when {name} is ready.{at} mallee sub wait {name} for its reply");
+            let at = if e == crate::session::UNKNOWN { format!(" {name} {}: answer it in its terminal.", e.trim_start_matches("it ")) } else { String::new() };
+            let _ = writeln!(out, "{name} has started but not its task: the task is kept, and goes when {name} is ready.{at} mallee sub wait {name} for its reply");
             return Ok(out);
         }
         // said to whoever gave it, who gives it to another
