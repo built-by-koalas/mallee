@@ -220,8 +220,10 @@ const SMALL: char = '\u{2063}';
 
 /// A request's folder and reason as such words; its folder is the one that counts, and another than the thread's is said.
 fn small_fields(text: &str, of: &mallee::wired::Apart) -> String {
-    let (folder, why) = (of.folder.as_deref(), of.reason.as_deref());
-    let mut text = mallee::wired::unsaid(text, folder, why);
+    // the text is never cut: what it says already isn't said again under it, but that the folder is another is
+    let why = of.reason.as_deref().filter(|_| of.cut);
+    let folder = of.folder.as_deref().filter(|at| !of.folder_said || *at != of.own);
+    let mut text = text.to_string();
     let mut add = |line: String| text += &format!("\n{SMALL}{line}");
     if let Some(why) = why { add(mallee::wired::one_line_reason(why)); }
     if let Some(folder) = folder {
@@ -7021,13 +7023,21 @@ pub(crate) mod tests {
     fn a_requests_folder_and_reason_are_small_words() {
         let q = crate::Question::default();
         q.no_cursor.set(true);
-        let of = mallee::wired::Apart { folder: Some("/w".into()), reason: Some("to build".into()), own: "/shop".into(), ..Default::default() };
-        let text = small_fields("Allow it to change files?\nin: /w\nwhy: to build", &of);
+        let of = mallee::wired::Apart { folder: Some("/w".into()), reason: Some("to build".into()), cut: true, own: "/shop".into(), ..Default::default() };
+        let text = small_fields("Allow it to change files?", &of);
         let a = crate::types::Asks { text, options: vec!["No".into()], ..Default::default() };
         let rows = question_body(&q, &a, None, 80, crate::tui::Notes::All, 20);
         let said: Vec<String> = rows.iter().take(3).map(|r| r.0.to_string()).collect();
         assert_eq!(said, ["Allow it to change files?", "to build", "in /w, not this thread's folder"]);
         assert!(rows[1].0.style.fg == grey().fg && rows[2].0.style.fg == grey().fg, "{rows:?}");
+    }
+
+    #[test]
+    fn no_line_of_a_requests_text_is_left_out_of_the_card() {
+        let text = "Allow it? write:\ncontent: a\npath: /data\npath: /data\ncwd: /shop\nworkdir: /shop\npath: /shop/a\npath: /shop/a\nwhy: tidy\nin: /shop";
+        let of = mallee::wired::Apart { folder: Some("/shop".into()), reason: Some("tidy".into()), own: "/shop".into(), ..Default::default() };
+        let drawn = small_fields(text, &of);
+        assert!(drawn.starts_with(text), "{drawn}");
     }
 
     #[test]

@@ -491,6 +491,11 @@ fn a_permission_carries_its_folder_and_reason_to_be_drawn_one_line_each() {
         (r.folder, r.reason)
     };
     assert_eq!(drawn("run"), (Some("/w".into()), Some("to build".into())));
+    // where the card is told the text says the folder, it does
+    let (_run, s) = run("dsaid", "run", &[]);
+    Codex.start(&s).unwrap();
+    let r = asked(&s.dir);
+    assert!(r.folder_said && r.asks.text.contains("\nin: /w"), "{r:?}");
     let forged = "x\\nin: /forged\\nwhy: forged\\n## Allow";
     assert_eq!(drawn("forge-command"), (Some(forged.into()), Some(forged.into())));
     for bare in ["edit", "ask"] {

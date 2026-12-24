@@ -264,7 +264,9 @@ def play(agent: str, browser) -> list[str]:
         # (the card's own lines: the side list's preview is the request's words as they are)
         card = [l.split("\u2502")[0] for l in t.tmux("capture-pane", "-pt", "look").splitlines() if l.lstrip().startswith("\u258c")]
         assert card, "no card to read"
-        assert not any("in: /w" in l for l in card), "a field as it came"
+        # the request's text is whole, its own lines with it; another folder than the thread's is said under it
+        if agent == "codex":
+            assert any("in: /w" in l for l in card) and any("not this thread's folder" in l for l in card), card
         # nothing is chosen at first, so Enter at once sends nothing
         assert "❯ 1" not in (shown := t.tmux("capture-pane", "-pt", "look")) and "Send to " not in shown, shown
         t.keys("Enter")

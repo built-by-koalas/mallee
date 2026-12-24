@@ -65,6 +65,7 @@ impl Wire for Claude {
             command: p.input["command"].as_str().filter(|_| p.tool == "Bash").map(String::from),
             folder,
             reason: None,
+            folder_said: false,
             call: p.call,
             whole: None,
             id: p.id,

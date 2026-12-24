@@ -313,8 +313,11 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
         what += "\nNot all of it is shown here, so it can only be refused.";
     }
     let at = |k: &str| opts.iter().position(|o| o.2 == k);
+    // where the command names its own folder, the text says it with the rest of its input
+    let its = input["cwd"].as_str().or_else(|| input["workdir"].as_str()).filter(|c| kind == "execute" && !c.is_empty());
     Request {
         id: n.to_string(),
+        folder_said: its.is_some() && rest.is_none(),
         whole: rest,
         once: at("allow_once"),
         deny: at("reject_once").or_else(|| at("reject_always")),
@@ -325,7 +328,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
         // its own input's, never the title: a title says what a call does
         command: command.map(crate::asks::visible),
         // the session's folder, or the one the command itself names; ACP's request has no reason
-        folder: input["cwd"].as_str().or_else(|| input["workdir"].as_str()).filter(|c| kind == "execute" && !c.is_empty()).map(str::to_owned)
+        folder: its.map(str::to_owned)
             .or_else(|| std::fs::read_to_string(dir.join("cwd")).ok()).map(|f| super::one_line(&f)),
         reason: None,
         call: r["params"]["toolCall"]["toolCallId"].as_str().map(|id| clean(id, usize::MAX)),
@@ -851,3 +854,19 @@ fn event(l: &Value, prompts: &[u64]) -> Option<Event> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn the_folder_is_said_by_the_text_only_where_the_input_names_it() {
+    let asked = |input: Value| {
+        let r = json!({"params": {"toolCall": {"toolCallId": "t", "kind": "execute", "title": "run", "rawInput": input}, "options": []}});
+        let r = request(1, &r, &HashMap::new(), Path::new("/nowhere"));
+        (r.folder_said, r.asks.text)
+    };
+    for key in ["cwd", "workdir"] {
+        let (said, text) = asked(json!({"command": "ls", key: "/shop"}));
+        assert!(said && text.contains("/shop"), "{text}");
+    }
+    assert!(!asked(json!({"command": "ls"})).0);
+    assert!(!asked(json!({"command": "ls ".repeat(SHOWN), "cwd": "/shop"})).0, "cut short");
+}

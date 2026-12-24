@@ -152,6 +152,7 @@ export interface Question {
   why?: string;
   /** `cwd` is where the request itself says it would run, and that is not the thread's folder */
   elsewhere?: boolean;
+  folder_said?: boolean;
   /** all of a request of which `text` has only the start; no yes is offered then */
   full?: string;
   /** an edit whose box is taller than its window: the change it asks leave for, from the agent's transcript. `once` may be
