@@ -1,0 +1,192 @@
+"""Threads driven over their protocols, played end to end against the stand-ins, with a picture of each step.
+python3 tests/protocol_play.py <mallee> <pictures' folder> [agent …]   (in a container: tmux, chromium, playwright)
+Stand-ins: tests/acp_stand.py as grok, opencode and agy; crates/driver/src/wire/codex/stand_in.py as codex."""
+from __future__ import annotations
+
+import html
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN, OUT = str(Path(sys.argv[1]).resolve()), Path(sys.argv[2]).resolve()
+AGENTS = sys.argv[3:] or ["grok", "opencode", "agy", "codex"]
+sys.argv = [sys.argv[0], BIN]
+sys.path.insert(0, str(ROOT / "tests"))
+import tui_terminal  # noqa: E402  (reads the program from argv)
+
+# What each stand-in asks a permission at.
+TASK = {"grok": "stand:ask", "opencode": "stand:ask", "agy": "stand:ask", "codex": "run the tests"}
+COLOURS = ["#1d1f21", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
+           "#969896", "#ff7b7b", "#d7e07a", "#ffd97a", "#9cc4ea", "#d6b4dc", "#a6e3da", "#ffffff"]
+
+
+def colour(n: int) -> str:
+    if n < 16: return COLOURS[n]
+    if n < 232:
+        r, g, b = ((n - 16) // 36, (n - 16) // 6 % 6, (n - 16) % 6)
+        return "#%02x%02x%02x" % tuple(v and 55 + v * 40 for v in (r, g, b))
+    return "#%02x%02x%02x" % ((8 + (n - 232) * 10,) * 3)
+
+
+def as_html(screen: str) -> str:
+    """`capture-pane -e`, its SGR colours and weight kept."""
+    out, style = [], {}
+    for part in re.split(r"(\x1b\[[0-9;:]*m)", screen):
+        if part.startswith("\x1b["):
+            codes = [int(c or 0) for c in re.split("[;:]", part[2:-1])]
+            while codes:
+                c = codes.pop(0)
+                if c == 0: style = {}
+                elif c == 1: style["font-weight"] = "bold"
+                elif c in (38, 48) and codes:
+                    kind = codes.pop(0)
+                    value = colour(codes.pop(0)) if kind == 5 else "#%02x%02x%02x" % tuple(codes.pop(0) for _ in range(3))
+                    style["color" if c == 38 else "background"] = value
+                elif 30 <= c <= 37: style["color"] = colour(c - 30)
+                elif 90 <= c <= 97: style["color"] = colour(c - 82)
+                elif 40 <= c <= 47: style["background"] = colour(c - 40)
+                elif c == 39: style.pop("color", None)
+                elif c == 49: style.pop("background", None)
+        elif part:
+            css = ";".join(f"{k}:{v}" for k, v in style.items())
+            out.append(f'<span style="{css}">{html.escape(part)}</span>')
+    return ('<body style="margin:0;background:#1d1f21"><pre style="margin:0;padding:12px;color:#c5c8c6;'
+            'font:14px/1.25 "DejaVu Sans Mono",monospace;display:inline-block">' + "".join(out) + "</pre>")
+
+
+# (the agent's own screen as its stand-in draws it: the mode line mallee reads to come back)
+SCREENS = {"grok": "╭────╮\n│ ❯  │\n╰── Grok 4.7 (high) ─╯\nShift+Tab:mode", "opencode": "┃ Build · stand", "agy": "> \n   stand · shop", "codex": "› "}
+
+
+def stands(home: Path) -> None:
+    """Each agent: its protocol stand-in when started as one, else a screen of its own that stays."""
+    bin_, real = home / "bin", home / "stand-bin"
+    bin_.mkdir(parents=True)
+    real.mkdir()
+    for name, screen in SCREENS.items():
+        source = "crates/driver/src/wire/codex/stand_in.py" if name == "codex" else "tests/acp_stand.py"
+        shutil.copy(ROOT / source, real / name)
+        (real / name).chmod(0o700)
+        (bin_ / name).write_text(f"""#!/bin/sh
+case " $* " in *" stdio "*|*" acp "*|*" app-server "*|*" --version "*) exec "{real / name}" "$@";; esac
+printf '%s own terminal, a stand-in\\n\\n%b\\n' {name} '{screen.replace(chr(10), chr(92) + "n")}'
+exec sleep 600
+""")
+        (bin_ / name).chmod(0o700)
+
+
+def play(agent: str, browser) -> list[str]:
+    said: list[str] = []
+    root = Path(tempfile.mkdtemp(prefix="pp-", dir="/tmp"))
+    home, repo = root / "home", root / "shop"
+    stands(home)
+    (home / "config/mallee").mkdir(parents=True)
+    (home / "config/mallee/tui.toml").write_text(f'protocol = ["{agent}"]\n')
+    repo.mkdir()
+    env = {**tui_terminal.environment(home), "MALLEE_ACP_TRY": "1", "XDG_CACHE_HOME": str(home / ".cache"),
+           "ACP_STAND_HOME": str(home / "stand")}
+    for args in (["init", "-q", "-b", "main"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "shop"]):
+        subprocess.run(["git", *args], cwd=repo, env=env, check=True)
+
+    def mallee(*args: str, may_fail: bool = False) -> str:
+        done = subprocess.run([BIN, *args], cwd=repo, env=env, text=True, capture_output=True, timeout=60)
+        said.append(f"$ mallee {' '.join(args)} -> {done.returncode}\n{done.stdout}{done.stderr}")
+        assert may_fail or done.returncode == 0, said[-1]
+        return done.stdout
+
+    def tmux(*args: str) -> str:
+        return subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], *args], env=env, text=True, capture_output=True, timeout=10).stdout
+
+    def picture(name: str, screen: str) -> None:
+        page = browser.new_page(viewport={"width": 1100, "height": 700})
+        page.set_content(as_html(screen))
+        page.locator("pre").screenshot(path=OUT / f"{agent}-{name}.png")
+        page.close()
+
+    web = None
+    try:
+        mallee("sub", "start", agent, "--name", "till", TASK[agent])
+        time.sleep(2)
+        listed = mallee("sub", "list", "--json")
+        assert '"w-' in listed or "sw-" in listed, f"no pane-less thread:\n{listed}"
+        panes = tmux("list-panes", "-a", "-F", "#{pane_current_command}")
+        assert not panes.strip(), f"a tmux pane was made for it:\n{panes}"
+
+        # the terminal: the thread, its question, the answer
+        t = tui_terminal.Terminal(home, "look", cwd=repo)
+        def screen() -> str: return t.tmux("capture-pane", "-epNt", "look")
+        t.expect(tui_terminal.READY)
+        t.click("till")
+        time.sleep(3)
+        picture("terminal-asks", screen())
+        mallee("sub", "screen", "till", may_fail=True)
+
+        # the browser, on the same question
+        web = subprocess.Popen([BIN, "web", "--serve"], cwd=repo, env=env, stdout=subprocess.PIPE, text=True, start_new_session=True)
+        assert web.stdout and web.stdout.readline() == "ready\n", "mallee web did not start"
+        url = re.search(r"http://\S+", mallee("web", "--no-open"))
+        assert url, "no address"
+        page = browser.new_page(viewport={"width": 1200, "height": 800})
+        page.goto(url[0])
+        page.get_by_role("navigation", name="Threads").get_by_text(TASK[agent]).first.click()
+        page.locator("section.q").wait_for(timeout=15000)
+        time.sleep(1.5)
+        page.screenshot(path=OUT / f"{agent}-browser-asks.png")
+        page.locator("section.q").get_by_text(re.compile("^(Deny|Reject|No|Decline|Cancel)")).first.click()
+        time.sleep(1)
+        send = page.locator("section.q").get_by_role("button", name=re.compile("^Send"))
+        said.append("card: " + page.locator("section.q").inner_text())
+        if send.count(): send.first.click()
+        page.locator("section.q").wait_for(state="detached", timeout=15000)
+        time.sleep(3)
+        page.screenshot(path=OUT / f"{agent}-browser-answered.png")
+        page.close()
+        time.sleep(2)
+        picture("terminal-answered", screen())
+
+        # its own terminal and back
+        mallee("sub", "terminal", "till", may_fail=True)
+        time.sleep(3)
+        picture("terminal-own", screen())
+        mallee("sub", "list", may_fail=True)
+        mallee("sub", "back", "till", may_fail=True)
+        time.sleep(3)
+        picture("terminal-back", screen())
+        mallee("sub", "list", may_fail=True)
+        mallee("sub", "stop", "till", may_fail=True)
+    finally:
+        (OUT / f"{agent}.txt").write_text("\n".join(said))
+        if web:
+            subprocess.run([BIN, "web", "stop"], cwd=repo, env=env, timeout=60, capture_output=True)
+            web.kill(); web.wait()
+        tmux("kill-server")
+    return said
+
+
+def main() -> int:
+    OUT.mkdir(parents=True, exist_ok=True)
+    failed = 0
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        for agent in AGENTS:
+            try:
+                play(agent, browser)
+                print(f"PASS  {agent}", flush=True)
+            except Exception as e:  # each agent is played whatever became of the one before
+                failed += 1
+                print(f"FAIL  {agent}: {e}", flush=True)
+        browser.close()
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

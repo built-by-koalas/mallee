@@ -3634,37 +3634,41 @@ impl App {
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
+        self.to_thread_of(&t.pane, &t.agent, &t.name, &t.task, i == 0);
+    }
+
+    fn to_thread_of(&mut self, pane: &str, agent: &str, name: &str, task: &str, first: bool) {
         if !self.leave_page() { return; }
-        if t.pane == self.session.pane() {
+        if pane == self.session.pane() {
             return;
         }
         // another mallee may have it in hand: said before anything here changes
-        let had = mux::tagged(&t.pane, "follower") == std::process::id().to_string();
-        match if t.pane.is_empty() { Ok(true) } else { mux::claim(&t.pane, None) } {
+        let had = mux::tagged(pane, "follower") == std::process::id().to_string();
+        match if pane.is_empty() { Ok(true) } else { mux::claim(pane, None) } {
             Ok(true) => {}
-            Ok(false) => return self.session.note = format!("{} is open in another Mallee", t.name),
+            Ok(false) => return self.session.note = format!("{} is open in another Mallee", name),
             Err(why) => return self.session.note = why,
         }
         if !self.leave_thread() {
-            if !had { mux::release(&t.pane); }
+            if !had { mux::release(pane); }
             return;
         }
         self.session.before.clear();
         self.session.clear_turns();
         self.session.live_from = None;
         self.session.hand_next = None;
-        self.session.agent = t.agent.clone();
+        self.session.agent = agent.to_string();
         self.session.model.clear();
         self.session.skills = slash::skills(&self.session.agent, &self.session.root);
-        let conv = mux::last_conv(&t.pane, &t.agent);
-        self.session.retarget(t.pane.clone());
+        let conv = mux::last_conv(pane, agent);
+        self.session.retarget(pane.to_string());
         // its conversation as tagged on its pane; else looked for from when it began
         let root = self.session.root.to_string_lossy().to_string();
-        match readers::list(&t.agent, &[root]).into_iter().find(|c| !conv.is_empty() && c.id == conv) {
+        match readers::list(agent, &[root]).into_iter().find(|c| !conv.is_empty() && c.id == conv) {
             Some(c) => self.session.found(head(c, &[])),
-            None => self.session.target.lock().unwrap().since = mux::tagged(&t.pane, "since").parse().unwrap_or_else(|_| now() - 86400),
+            None => self.session.target.lock().unwrap().since = mux::tagged(pane, "since").parse().unwrap_or_else(|_| now() - 86400),
         }
-        self.session.note = if i == 0 { format!("back with {}", t.name) } else { format!("{} · {} · {}", t.name, t.agent, t.task) };
+        self.session.note = if first { format!("back with {}", name) } else { format!("{} · {} · {}", name, agent, task) };
     }
 
     /// The subs: their sidebar opened or closed where there is room for it, else their
@@ -5113,6 +5117,14 @@ impl App {
     /// An agent's own terminal in mallee's place, by its pane.
     fn screen_of(&mut self, agent: &str) {
         if self.kept_out(agent, None) { return; }
+        // one with no screen of its own is shown as its thread here
+        if mallee::wired::is(agent) {
+            match mux::all_panes().into_iter().find(|p| p.id == agent) {
+                Some(p) => self.to_thread_of(&p.id, &p.agent, &p.name, &p.task, false),
+                None => self.session.note = "The agent is no longer there".into(),
+            }
+            return;
+        }
         if mux::through_hc() {
             // Herdr shows the agent's terminal in mallee's pane; its Terminal | mallee switch (or ⌘\\) brings mallee back
             let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", agent]).stdin(std::process::Stdio::null()).output();
