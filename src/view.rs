@@ -7020,7 +7020,8 @@ pub(crate) mod tests {
         let wide = rows(60);
         assert_eq!(wide[2], format!("❯ 1  iOS  recommended{}SwiftUI", " ".repeat(32)));
         assert!(wide[3].starts_with("  2  Android") && wide[3].ends_with("a phone") && wide[3].chars().count() == 60, "{wide:?}");
-        assert_eq!(rows(44)[3..], ["  2  Android", "     needs the emulator on box, or a phone"]);
+        // (one that doesn't fit beside its answer takes them all under: never mixed)
+        assert_eq!(rows(44)[3..], ["     SwiftUI", "  2  Android", "     needs the emulator on box, or a phone"]);
         q.air.set(1);
         assert_eq!((rows(60)[3].is_empty(), rows(60).last().unwrap().as_str()), (false, ""), "one blank row over what sends it");
         q.air.set(2);
