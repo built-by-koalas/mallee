@@ -47,6 +47,8 @@ const WINDOWS: usize = 3;
 const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = false;
+/// The agents that were seen to take a file in mallee, each by itself. To any other none goes, whatever the page asks.
+const TAKES_FILES: &[&str] = &[];
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
 const OFF: &[&str] = &[];
 /// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
@@ -70,6 +72,8 @@ struct Server {
     key: String,
     /// `ADDS`
     adds: bool,
+    /// `TAKES_FILES`
+    takes: &'static [&'static str],
     /// `OFF`
     off: &'static [&'static str],
     /// 127.0.0.1 and its port, as the page's own requests name it
@@ -108,6 +112,10 @@ struct Stream {
     host: OnceLock<String>,
     /// the one it has open
     thread: Mutex<Option<String>>,
+    /// who takes files (`TAKES_FILES`); none while `ADDS` is off
+    takes: Option<&'static [&'static str]>,
+    /// the open thread and its agent, as the child said them last: not as the page says
+    runs: Mutex<(Option<String>, String)>,
     /// what a thread asks, as the window was told it last, and which: read as one, for another can be opened between the two
     asks: Mutex<(Option<String>, Value)>,
     /// the agents' line, as the window was told it last
@@ -141,6 +149,7 @@ struct Line {
     was: Option<String>,
     target: Option<Value>,
     asks: Option<Value>,
+    agent: Option<String>,
     threads: Option<Vec<Named>>,
 }
 
@@ -567,6 +576,16 @@ fn lost() -> Value { refused("The connection was lost. Nothing was sent.", "stre
 fn maybe() -> Value { refused("The connection was lost on the way. Look whether it was done before you do it again.", "maybe") }
 
 /// Whether it is known that nothing was done: then the same can be tried again.
+/// Why no file can go to this agent, in the person's words. None: it can.
+fn no_files(takes: Option<&[&str]>, agent: &str) -> Option<String> {
+    match takes {
+        None => Some("Files can't be added in the browser yet.".into()),
+        Some(takes) if takes.contains(&agent) => None,
+        Some(_) if agent.is_empty() => Some("It isn't known which agent would get them.".into()),
+        Some(_) => Some(format!("{agent} wasn't seen to take files in mallee yet.")),
+    }
+}
+
 fn nothing_was_sent(told: &Value) -> bool {
     matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "asks" | "failed" | "cut" | "rule" | "limit" | "not_offered" | "never_asks" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
 }
@@ -577,7 +596,7 @@ impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let folders = Folders { home: home.canonicalize().unwrap_or(home), projects: crate::config_file("projects"), known: Mutex::default() };
-        Self { key, adds: ADDS, off: OFF, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default(), looks: Mutex::default() }
+        Self { key, adds: ADDS, takes: TAKES_FILES, off: OFF, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default(), looks: Mutex::default() }
     }
 
     /// What a mallee of this person's asks, over the socket only they can reach.
@@ -706,7 +725,7 @@ impl Server {
         // (one that is refused before it was read isn't answered with 200: what still comes is then read away, see `send`)
         let no = |status: u16, why: Value| http::reply(socket, status, HEADERS, &why);
         if r.header("origin") != format!("http://{}", self.host) { return no(403, json!({"error": "Another page asked for this."})); }
-        if !self.adds { return no(404, refused("Files can't be added in the browser yet.", "unsupported")); }
+        if self.takes_now().is_none_or(|takes| takes.is_empty()) { return no(404, refused("Files can't be added in the browser yet.", "unsupported")); }
         if r.header("content-type") != "application/octet-stream" { return no(415, json!({"error": "Only the bytes of a file."})); }
         if r.len == 0 { return no(400, refused("An empty file can't be added.", "unsupported")); }
         let len = r.len as u64;
@@ -718,6 +737,7 @@ impl Server {
             let Some(stream) = self.streams.lock().unwrap().get(&window).cloned() else { return no(409, lost()) };
             let its = stream.thread.lock().unwrap().clone();
             if !its.is_some_and(|its| self.same(&its, &thread)) { return no(409, refused("That thread isn't open here any more.", "gone")); }
+            if let Some(why) = no_files(self.takes_now(), &self.runs(&stream, &thread)) { return no(409, refused(&why, "unsupported")); }
             let told = stream.ask("here", json!({"thread": thread}), None, false);
             if told.get("error").is_some() { return no(409, told); }
         }
@@ -729,6 +749,35 @@ impl Server {
         match told {
             Ok(file) => http::reply(socket, 200, HEADERS, &json!({"result": file})),
             Err(why) => no(409, why),
+        }
+    }
+
+    fn takes_now(&self) -> Option<&'static [&'static str]> { self.adds.then_some(self.takes) }
+
+    /// The agent of this thread, where it is the one the window has open. Else "".
+    fn runs(&self, stream: &Stream, thread: &str) -> String {
+        let (open, agent) = stream.runs.lock().unwrap().clone();
+        if open.is_some_and(|open| self.same(&open, thread)) { agent } else { String::new() }
+    }
+
+    /// Words with files go only to an agent that takes them: said here, whatever the page shows. A switch and a fork go
+    /// to the one they name, a start to its own, the rest to the thread's, as the child said it.
+    fn takes_them(&self, method: &str, p: &Value, stream: &str) -> Result<(), Value> {
+        let Some(stream) = self.streams.lock().unwrap().get(stream).cloned() else { return Err(lost()) };
+        let thread = p["thread"].as_str().unwrap_or("");
+        let named = |who: &Value| who["agent"].as_str().map(str::to_owned);
+        let to = match method {
+            "start" => vec![named(p).unwrap_or_default()],
+            "fork" => vec![named(&p["to"]).unwrap_or_else(|| self.runs(&stream, thread))],
+            _ => match named(&p["with"]).filter(|with| named(&p["from"]).as_ref() != Some(with)) {
+                Some(with) => vec![with],
+                // (and the one that was looked at, where it is another by now)
+                None => [Some(self.runs(&stream, thread)), named(&p["target"])].into_iter().flatten().collect(),
+            },
+        };
+        match to.iter().find_map(|agent| no_files(self.takes_now(), agent)) {
+            Some(why) => Err(refused(&format!("{why} Nothing was sent."), "unsupported")),
+            None => Ok(()),
         }
     }
 
@@ -859,6 +908,11 @@ impl Server {
         let files = p["files"].as_array().is_some_and(|files| !files.is_empty());
         if files && matches!(method, "say" | "queue" | "start" | "fork") && crate::slash::of_an_agent(p["text"].as_str().unwrap_or("")) {
             return refused("A command goes without files. Nothing was sent.", "command");
+        }
+        // (one that waited carries what was queued with it)
+        let waited = p["queued"].as_str().is_some_and(|id| self.words.carries(thread, id));
+        if (files || waited) && matches!(method, "say" | "queue" | "start" | "fork") && let Err(no) = self.takes_them(method, p, &ask.stream) {
+            return no;
         }
         // an old tab's must not come over what the one that has the thread has written since
         let may = |now: &str| if self.elsewhere(thread, now, &ask.stream) { Err(refused("Another window has this thread now. Nothing was kept or sent.", "changed")) } else { Ok(()) };
@@ -1133,7 +1187,7 @@ impl Server {
                 // (tried again by itself it would be refused for ever)
                 Err(json!({"event": "over", "code": "windows", "error": format!("Mallee is open in {WINDOWS} windows already. Close one of them first.")}))
             } else {
-                begin(tab).map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
+                begin(tab, self.takes_now()).map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
             }
         };
         let (mut child, stream) = match started {
@@ -1197,7 +1251,7 @@ impl Server {
     }
 }
 
-fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
+fn begin(tab: &str, takes: Option<&'static [&'static str]>) -> Result<(Child, Arc<Stream>), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
     // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
     // on their way are said. In the terminal's group they could stay half typed
@@ -1205,7 +1259,7 @@ fn begin(tab: &str) -> Result<(Child, Arc<Stream>), String> {
         // (`mallee web` can be started over ssh itself: its child is this computer's browser's all the same)
         .env_remove("SSH_CONNECTION").env_remove("SSH_ORIGINAL_COMMAND")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
+    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes, runs: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
     Ok((child, Arc::new(stream)))
 }
 
@@ -1332,6 +1386,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             }
             *stream.thread.lock().unwrap() = head.thread.clone();
             *stream.asks.lock().unwrap() = (head.thread.clone(), head.asks.unwrap_or_default());
+            *stream.runs.lock().unwrap() = (head.thread.clone(), head.agent.clone().unwrap_or_default());
         }
         let told = match (head.event.as_deref(), head.id) {
             (Some("agents"), _) => {
@@ -1351,7 +1406,13 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
                 told.to_string()
             }
             (Some("turn"), _) => with_files(&line).unwrap_or_else(|| line.trim_end().to_owned()),
-            (Some("home" | "reset" | "state" | "note"), _) => line.trim_end().to_owned(),
+            // (whether files can go to this agent, or why not: the page shows its button by this)
+            (Some("state"), _) => {
+                let mut told: Value = serde_json::from_str(&line).unwrap_or_default();
+                told["adds"] = no_files(stream.takes, head.agent.as_deref().unwrap_or("")).map_or(json!(true), |why| json!(why));
+                told.to_string()
+            }
+            (Some("home" | "reset" | "note"), _) => line.trim_end().to_owned(),
             (None, Some(id)) => {
                 let Some(asked) = stream.asked.lock().unwrap().remove(&id) else { continue };
                 let mut answer: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -1465,7 +1526,7 @@ mod tests {
         let server = server(dir.path());
         let mut streams = HashMap::new();
         let window = |tab: &str, away: Option<u64>| Arc::new(Stream { stdin: Mutex::default(), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(format!("claude:{tab}"))),
-            asks: Mutex::default(), agents: Mutex::default(), tab: tab.into(), away: Mutex::new(away.map(|s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap())), out: OnceLock::new() });
+            asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: tab.into(), away: Mutex::new(away.map(|s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap())), out: OnceLock::new() });
         let (seen, busy, old) = (window("seen", None), window("busy", Some(20)), window("old", Some(10)));
         busy.asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: None });
         for s in [&seen, &busy, &old] { streams.insert(s.tab.clone(), s.clone()); }
@@ -1505,7 +1566,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
         let rests = |id: u64, key: &str, thread: Option<&str>| { stream.asked.lock().unwrap().insert(id, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: Some(Rest { key: key.into(), text: "Plan the shop".into(), thread: thread.map(Into::into) }) }); };
         let all = |thread: &str, key: &str| server.words.leaves(thread, &json!({}), key, "Plan the shop", "", &|_| Ok(())).unwrap();
         all("new", "start-one");
@@ -1539,7 +1600,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
         let (answer, answers) = mpsc::channel();
         stream.asked.lock().unwrap().insert(4, Asked { answer, opened: None, acts: false, rest: None });
         let (send, told) = mpsc::sync_channel(20);
@@ -1588,7 +1649,7 @@ mod tests {
     #[test]
     fn an_agent_installed_as_the_page_opens_is_noticed() {
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
         let mut seen = Default::default();
         assert!(stream.looks(&mut seen).is_none(), "no agents told yet");
         // (sh is on every PATH: the child looked just before it was)
@@ -1613,7 +1674,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
         let own = |method: &str, thread: &str, more: Value| {
             let mut p = json!({"thread": thread});
             p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -1655,7 +1716,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let window = |thread: &str, stdin: Option<ChildStdin>| Arc::new(Stream { stdin: Mutex::new(stdin), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(thread.into())), asks: Mutex::default(), agents: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
+        let window = |thread: &str, stdin: Option<ChildStdin>| Arc::new(Stream { stdin: Mutex::new(stdin), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(thread.into())), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
         let (mine, other, third) = (window("claude:c2", None), window("claude:c1", child.stdin.take()), window("claude:c3", None));
         for (name, s) in [("mine", &mine), ("other", &other), ("third", &third)] { server.streams.lock().unwrap().insert(name.into(), s.clone()); }
         server.words.moved("pane:7:%1", "claude:c1").unwrap();
@@ -1690,7 +1751,7 @@ mod tests {
         // in the child's place, one that writes down what it is told
         let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::fs::File::create(&heard).unwrap()).spawn().unwrap();
         let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
-            asks: Mutex::default(), agents: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+            asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
         server.streams.lock().unwrap().insert("one".into(), window.clone());
         // hidden and seen at the same moment, over and over
         let seen: Vec<bool> = (0..100).map(|_| {
@@ -1714,7 +1775,7 @@ mod tests {
             let server = server(dir.path());
             let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
             let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
-                asks: Mutex::default(), agents: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+                asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
             server.streams.lock().unwrap().insert("one".into(), window.clone());
             // it is being told something a page asked, and doesn't take it
             let (act, told) = (server.acts.read().unwrap(), window.stdin.lock().unwrap());
@@ -1869,7 +1930,9 @@ mod tests {
     fn a_file_comes_up_only_from_the_page_itself_and_goes_out_nowhere() {
         let dir = tempfile::tempdir().unwrap();
         let off = server(dir.path());
-        let server = Server { adds: true, ..server(dir.path()) };
+        // (on, and no agent seen with a file yet: nothing is taken)
+        let none = Server { adds: true, ..server(dir.path()) };
+        let server = Server { adds: true, takes: &["claude"], ..server(dir.path()) };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         // what is sent, and how it is answered
         let sends = |server: &Server, request: String| {
@@ -1896,6 +1959,7 @@ mod tests {
         // as it is given out: none is taken, and nothing is left of it
         let (status, told, _) = to(&off, "", None);
         assert_eq!((status, &told["code"], lies()), (404, &json!("unsupported"), 0), "{told}");
+        assert_eq!((to(&none, "", None).0, lies()), (404, 0));
         for (name, value, status) in [("X-Mallee-Key", Some("no key"), 401), ("X-Mallee-Key", None, 401), ("Origin", Some("http://127.0.0.1:9999"), 403), ("Origin", None, 403), ("Host", Some("evil.example"), 403),
             ("Content-Type", Some("text/plain"), 415), ("Content-Length", None, 400), ("Content-Length", Some("0"), 400), ("Content-Length", Some("20971521"), 413), ("X-Mallee-Thread", Some("claude%3Ac1"), 409),
             // (it ends before all of it came)
@@ -1916,6 +1980,45 @@ mod tests {
             let told = server.act(&Ask { stream: "one".into(), method: "say".into(), params: json!({"thread": "claude:c1", "target": {"machine": ""}, "text": text, "files": [id]}), key: None }, "press-one");
             assert_eq!(told["code"], code, "{text}");
         }
+    }
+
+    #[test]
+    fn words_with_files_go_only_to_an_agent_that_takes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server { adds: true, takes: &["claude"], ..server(dir.path()) };
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let out = child.stdout.take().unwrap();
+        let stream = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: server.takes_now(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
+        server.streams.lock().unwrap().insert("one".into(), stream.clone());
+        let state = |agent: &str| {
+            let (send, told) = mpsc::sync_channel(8);
+            hear(&stream, format!("{}\n{}\n", json!({"host": "here"}), json!({"event": "state", "thread": "claude:c1", "agent": agent})).as_bytes(), "one", &server.words, send);
+            told.iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).find(|l| l["event"] == "state").unwrap()["adds"].clone()
+        };
+        let act = |method: &str, params: Value| {
+            let mut all = json!({"thread": "claude:c1", "text": "Look", "files": ["0123456789ab"]});
+            for (k, v) in params.as_object().unwrap() { all[k] = v.clone(); }
+            server.act(&Ask { stream: "one".into(), method: method.into(), params: all, key: None }, "press-one")
+        };
+        let no = |agent: &str| refused(&format!("{agent} wasn't seen to take files in mallee yet. Nothing was sent."), "unsupported");
+
+        assert_eq!(state("codex"), "codex wasn't seen to take files in mallee yet.");
+        for method in ["say", "queue", "fork"] { assert_eq!(act(method, json!({})), no("codex"), "{method}"); }
+        assert_eq!(state("claude"), true);
+        // (past the table: here it ends at a file that isn't there, or in the queue's own words)
+        assert_ne!(act("queue", json!({}))["code"], "unsupported");
+        assert_eq!(act("say", json!({"with": {"agent": "codex"}, "from": {"agent": "claude"}})), no("codex"));
+        assert_eq!(act("fork", json!({"to": {"agent": "codex"}})), no("codex"));
+        assert_eq!(act("start", json!({"agent": "codex"})), no("codex"));
+        assert_eq!(act("say", json!({"target": {"agent": "codex"}})), no("codex"));
+        // another thread than the window's: nobody knows whose
+        assert_eq!(act("say", json!({"thread": "claude:c2"}))["code"], "unsupported");
+        // without files nothing is asked of the table
+        assert_eq!(state("codex"), "codex wasn't seen to take files in mallee yet.");
+        assert_ne!(act("queue", json!({"files": []}))["code"], "unsupported");
+        drop(out);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]
