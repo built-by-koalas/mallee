@@ -2123,6 +2123,16 @@ mod tests {
     #[test]
     fn default_server_keeps_pane_codex_off_and_allows_image_capable_wired_threads() {
         let dir = tempfile::tempdir().unwrap();
+        // Fake agents must never appear in a running Mallee, even if this test is interrupted.
+        if std::env::var_os("MALLEE_TEST_WEB_STREAMS").is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env("MALLEE_TEST_WEB_STREAMS", "1")
+                .env("XDG_CACHE_HOME", dir.path())
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
         let server = server(dir.path());
         assert_eq!(server.takes, &["claude"]);
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
