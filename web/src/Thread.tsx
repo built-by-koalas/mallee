@@ -461,11 +461,10 @@ function helperState(t: Turn, live: boolean): [sign: string, kind: string, says:
 function Helper({ turn, live }: { turn: Turn; live: boolean }) {
   const [sign, kind, says] = helperState(turn, live);
   const agent = turn.from;
-  const own = useContext(Helpers).find((h) => h.name !== "" && h.name === turn.name);
   return (
     <li>
       <Logo agent={agent} />
-      <span class="name">{own ? <Go class="more" to={{ at: "thread", thread: own.thread }}>{own.name}</Go> : turn.name || agent || "helper"}</span>
+      <span class="name">{turn.name || agent || "helper"}</span>
       <span class="task" title={turn.text}>{turn.text}</span>
       <span class={`glyph ${kind}`} aria-hidden="true">{sign}</span>
       <span class="count">{says}</span>
