@@ -293,6 +293,8 @@ pub fn helper_mode(agent: &str, may: &'static str) -> &'static str {
 pub fn asks(agent: &str, mode: &str) -> String {
     match (agent, mode) {
         ("pi", _) => "pi never asks: its commands and edits go ahead without you".into(),
+        // never said to ask first: in the real tries it ran a command that writes without asking
+        ("grok", _) => "grok decides by its own settings what it asks".into(),
         ("codex", _) => "codex asks you before edits, and before commands that write or use the network".into(),
         (_, "edits") => format!("{agent} asks you before commands your own rules do not allow. Its edits go ahead"),
         (_, "plan") => format!("{agent} asks you before commands your own rules do not allow, and edits nothing"),

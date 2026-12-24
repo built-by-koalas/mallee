@@ -247,7 +247,7 @@ pub fn modes(agent: &str) -> &'static [(&'static str, &'static str)] {
         "grok" => &[
             ("auto-review", "it reviews what it would do, and asks of the risky"),
             ("always-approve", "everything goes ahead"),
-            ("default", "asks before each change and command"),
+            ("default", "grok decides by its own settings what it asks"),
             ("plan", "reads and plans, changes nothing"),
             ("ask", "answers, changes nothing"),
         ],

@@ -926,6 +926,11 @@ mod tests {
         assert_eq!(mode_flags("claude", "edits").unwrap(), ["--permission-mode", "acceptEdits"]);
         assert_eq!(mode_flags("codex", "auto").unwrap(), ["--approve-for-me"]);
         assert!(mode_flags("codex", "").unwrap().is_empty());
+        // grok is never said to ask first: its own settings decide (real tries, 2026-12-24)
+        for mode in ["", "ask", "edits", "plan"] {
+            assert_eq!(crate::commands::asks("grok", mode), "grok decides by its own settings what it asks", "{mode}");
+        }
+        assert!(crate::live::modes("grok").contains(&("default", "grok decides by its own settings what it asks")));
         // asking is said, never left to the machine's default
         for agent in AGENTS {
             let argv = with_mode(agent, "ask", vec![agent.to_string()]).unwrap().join(" ");

@@ -34,5 +34,6 @@ test("another mode than the chosen one is said, with what it does unasked", () =
 
 test("opencode's ask says what it covers, and no other mode or agent is said to", () => {
   assert.equal(askHint("opencode", "ask"), "Asks before commands and edits");
+  assert.equal(askHint("grok", "ask"), "grok decides by its own settings what it asks");
   assert.deepEqual([askHint("opencode", "auto"), askHint("opencode", ""), askHint("opencode", undefined), askHint("claude", "ask")], [undefined, undefined, undefined, undefined]);
 });
