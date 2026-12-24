@@ -72,8 +72,15 @@ struct Person {
 }
 
 #[derive(Deserialize)]
+struct Since {
+    added: Vec<Person>,
+}
+
+#[derive(Deserialize)]
 struct Review {
     recipients: Vec<Person>,
+    /// The change since this device last wrote here; none before it ever did.
+    since: Option<Since>,
     code: String,
 }
 
@@ -87,6 +94,8 @@ struct Seen {
     posts: Vec<Post>,
     /// Who reads what is written now; why nothing can be written where it can't.
     readers: Result<Vec<Person>, String>,
+    /// Those of them who did not read what this device wrote last.
+    added: Vec<Person>,
     here: Vec<String>,
     /// Why the relay wasn't reached: what is shown is this computer's copy.
     offline: Option<String>,
@@ -142,7 +151,9 @@ fn online(command: &str, log: &str) -> Result<String, String> {
 fn read(log: &str) -> Result<Seen, String> {
     let offline = online("sync", log).err();
     let posts = parsed::<Reader>(relay(&["show", log, "--json"], "")?)?.posts;
-    let readers = relay(&["review", log, "--json"], "").and_then(parsed::<Review>).map(|r| r.recipients);
+    let review = relay(&["review", log, "--json"], "").and_then(parsed::<Review>);
+    let added = review.as_ref().ok().and_then(|r| r.since.as_ref()).map(|s| s.added.clone()).unwrap_or_default();
+    let readers = review.map(|r| r.recipients);
     let here = match &offline {
         Some(_) => Vec::new(),
         None => online("presence", log)
@@ -152,7 +163,7 @@ fn read(log: &str) -> Result<Seen, String> {
             .map(|h| h.account)
             .collect(),
     };
-    Ok(Seen { posts, readers, here, offline })
+    Ok(Seen { posts, readers, added, here, offline })
 }
 
 /// The same devices, so what the person was shown still holds.
@@ -208,6 +219,8 @@ struct Open {
     up: usize,
     /// When the line saying who reads last changed.
     readers_new: Option<Instant>,
+    /// The readers an Enter was already given for, where somebody had been added.
+    agreed: Vec<String>,
 }
 
 impl Open {
@@ -307,17 +320,28 @@ impl Team {
             let Some(Ok(threads)) = &self.threads else { return };
             let Some(row) = threads.get(self.selected) else { return };
             let words = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&row.log).cloned().unwrap_or_default();
-            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0, readers_new: None });
+            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0, readers_new: None, agreed: Vec::new() });
             self.busy = false;
             return self.load();
         };
         if open.words.trim().is_empty() || self.sending || open.readers_new.is_some_and(|at| at.elapsed() < LOOK) {
             return;
         }
-        let Some(Seen { readers: Ok(shown), .. }) = &open.seen else {
+        let Some(Seen { readers: Ok(shown), added, .. }) = &open.seen else {
             app.session.note = "Nobody can be shown as reading this, so nothing is sent".into();
             return;
         };
+        // Somebody who did not read the last words gets these only after being named and agreed to.
+        let prints: Vec<String> = shown.iter().map(|p| p.fingerprint.clone()).collect();
+        if !added.is_empty() && open.agreed != prints {
+            let new: Vec<String> = added.iter().map(|p| named(&p.account, p.name.as_deref())).collect();
+            app.session.note = format!("{} now reads this too. Enter again to send", new.join(", "));
+            if let Some(open) = &mut self.open {
+                open.agreed = prints;
+                open.readers_new = Some(Instant::now());
+            }
+            return;
+        }
         self.sending = true;
         let (log, words, shown, tx) = (open.log.clone(), open.words.clone(), shown.clone(), self.tx.clone());
         thread::spawn(move || {
@@ -416,6 +440,11 @@ impl Team {
                 Err(why) => (why.clone(), WARN),
             };
             under.extend(wrap(&reads, width).into_iter().map(|l| Line::styled(l, style)));
+            if !seen.added.is_empty() {
+                let new: Vec<String> = seen.added.iter().map(|p| named(&p.account, p.name.as_deref())).collect();
+                let new = format!("New since you last wrote: {}", new.join(", "));
+                under.extend(wrap(&new, width).into_iter().map(|l| Line::styled(l, WARN)));
+            }
         } else {
             under.push(Line::styled("Reading…", HOME_META));
         }
@@ -566,8 +595,8 @@ mod tests {
     #[test]
     fn the_readers_stand_above_the_line_written_on_and_others_than_were_shown_stop_the_send() {
         let readers = vec![person("ada", "a"), person("bo", "b")];
-        let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), here: vec!["bo-account".into()], offline: None };
-        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None };
+        let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), added: Vec::new(), here: vec!["bo-account".into()], offline: None };
+        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new() };
         let lines = drawn(&open);
         assert_eq!(&lines[6..], ["Read by bo and you · here now: bo", "> Try the till▏"], "{lines:#?}");
         // a long paste: what is above is said, and can be gone to
