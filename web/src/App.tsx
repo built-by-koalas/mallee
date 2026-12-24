@@ -1,4 +1,5 @@
 import type { VNode } from "preact";
+import { Added } from "./Added.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
@@ -207,6 +208,8 @@ function Page({ world, now, does, thread, up, works }: { world: World; now: numb
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
+      {/* (the box is gone with the thread: what waited for it is still shown, and said) */}
+      {shut(open) !== undefined && <Kept files={does.desk.box(open.thread).waits} gone={shut(open) === "gone"} />}
       {shut(open) === undefined && <Box key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
     </>
   );
@@ -219,6 +222,16 @@ function Lands({ children }: { children: VNode }) {
     if (document.activeElement === document.body) here.current?.querySelector<HTMLElement>("[tabindex]")?.focus();
   }, []);
   return <span class="lands" ref={here}>{children}</span>;
+}
+
+function Kept({ files, gone }: { files: Parameters<typeof Added>[0]["files"]; gone: boolean }) {
+  if (!files) return null;
+  return (
+    <>
+      <Added files={files} label="Waiting to be added" />
+      {gone && <p class="note bad" role="alert">Files can't be added to this thread.</p>}
+    </>
+  );
 }
 
 /** Why there is nothing here to write to. */

@@ -61,6 +61,9 @@ export function outdated({ to, mode, ends_programs }: Chosen, state: OpenState):
   return undefined;
 }
 
+/** A file that waits for its thread to take it. */
+export interface Waits { id: string; name: string; size: number; file: File }
+
 export interface Box {
   text: string;
   chosen?: Chosen | undefined;
@@ -72,6 +75,8 @@ export interface Box {
   queue: readonly Waiting[];
   /** The pictures and files that mallee has in this box. */
   files?: readonly Added[] | undefined;
+  /** Pasted or dropped before the thread could take them: they wait here, in this window alone. */
+  waits?: readonly Waits[] | undefined;
   /** How many are on their way into it: nothing is sent meanwhile, for it would go without them. */
   adding?: number | undefined;
   /** Stop was pressed, and not answered yet. */
@@ -958,7 +963,7 @@ export class Desk {
   /** Sends what is in the box. False where nothing can go now. */
   send(open: Open): boolean {
     const { text, chosen, queue, forks, adding } = this.kept(open.thread);
-    if (!mayWrite(open) || (text.trim() === "" && !this.kept(open.thread).files?.length) || forks || adding) return false;
+    if (!mayWrite(open) || (text.trim() === "" && !this.kept(open.thread).files?.length) || forks || adding || this.kept(open.thread).waits) return false;
     if (chosen && open.state) {
       const why = outdated(chosen, open.state);
       if (why !== undefined) return this.set(open.thread, { chosen: undefined, error: why }), false;
@@ -972,6 +977,22 @@ export class Desk {
 
   private stands(thread: ThreadId, files: readonly Added[] = []): void {
     this.set(thread, { files: files.filter((f) => !this.flying.has(f.id)) });
+  }
+
+  // ponytail: in this window alone, a reload loses them; mallee's box takes a file only of an open thread
+  private waited = 0;
+  hold(thread: ThreadId, files: readonly File[]): void {
+    const more = files.map((file) => ({ id: `waits-${++this.waited}`, name: file.name, size: file.size, file }));
+    this.set(thread, { error: undefined, waits: [...(this.kept(thread).waits ?? []), ...more] });
+  }
+
+  /** Gives back what waits, all of it or the one, and lets go of it. */
+  unhold(thread: ThreadId, id?: string): File[] {
+    const all = this.kept(thread).waits ?? [];
+    const out = all.filter((w) => id === undefined || w.id === id);
+    if (out.length === 0) return [];
+    this.set(thread, { waits: out.length === all.length ? undefined : all.filter((w) => !out.includes(w)) });
+    return out.map((w) => w.file);
   }
 
   refuse(thread: ThreadId, why: string): void {
@@ -1546,4 +1567,12 @@ export const goesFrom = (open: Open): string | undefined => open.entries?.findLa
 export function mayWrite(open: Open): boolean {
   const s = open.state;
   return s !== undefined && !open.asked && !open.refused && !s.asks && !s.sign_in && !s.starting && !s.stopping && s.folder_gone !== true;
+}
+
+/** What becomes of files that are pasted or dropped now. */
+export function filesGo(open: Open, up: boolean): "add" | "hold" | "cannot" | "question" {
+  if (open.refused || open.state?.sign_in || open.state?.folder_gone === true) return "cannot";
+  if (open.state?.asks) return "question";
+  // (opening, starting, stopping, or not connected: it passes)
+  return up && mayWrite(open) ? "add" : "hold";
 }

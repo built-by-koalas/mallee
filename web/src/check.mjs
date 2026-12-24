@@ -1402,6 +1402,23 @@ const rules = {
     await p.getByRole("alert").filter({ hasText: "Answer the question first" }).waitFor({ state: "detached" });
     await p.close();
   },
+  async "a picture pasted or dropped before the thread has opened waits, is shown, and is added to it"() {
+    for (const how of ["paste", "drop"]) {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      // (`slow`: connected, and the thread opened, seconds after the box is there)
+      await p.goto(`${AT}/t/window?sample=slow`);
+      await box(p).waitFor();
+      await box(p).evaluate((el, how) => {
+        const data = new DataTransfer();
+        data.items.add(new File(["abc"], "shot.png", { type: "image/png" }));
+        el.dispatchEvent(how === "paste" ? new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }) : new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+      }, how);
+      await p.getByRole("list", { name: "Waiting to be added" }).getByText("shot.png").waitFor({ timeout: 1000 });
+      await p.getByRole("list", { name: "Added to the message" }).getByRole("listitem").filter({ hasText: "shot.png" }).waitFor({ timeout: 15000 });
+      assert.equal(await p.getByRole("list", { name: "Waiting to be added" }).count(), 0, how);
+      await p.close();
+    }
+  },
   async "a pasted picture and a chosen file are added, and go with Send and not before"() {
     const p = await open("/t/window?sample=shop");
     const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");

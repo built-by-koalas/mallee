@@ -1,7 +1,7 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Added, pasted, useDrop } from "./Added.tsx";
-import { mayWrite, type Desk } from "./desk.ts";
+import { filesGo, mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
 import { Icon, Logo } from "./Marks.tsx";
@@ -141,15 +141,21 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     moved.current = box.moved;
     if (box.moved !== undefined) go({ at: "thread", thread: box.moved });
   }, [box.moved]);
-  const typed = box.text.trim() !== "" || (box.files?.length ?? 0) > 0;
+  const typed = box.text.trim() !== "" || (box.files?.length ?? 0) > 0 || box.waits !== undefined;
   const adds = state?.adds;
+  const goes = filesGo(open, up);
   const take = (files: File[]): void => {
-    if (files.length === 0 || !up) return;
-    if (state?.asks) return desk.refuse(thread, ANSWER_FIRST);
-    if (!mayWrite(open)) return;
+    if (files.length === 0) return;
+    if (goes === "question") return desk.refuse(thread, ANSWER_FIRST);
+    if (goes === "cannot") return desk.refuse(thread, "Files can't be added to this thread.");
+    if (goes === "hold") return desk.hold(thread, files);
     if (adds === true) void desk.add(thread, files);
     else desk.refuse(thread, adds ?? "Files can't be added to this thread.");
   };
+  // what came too early goes as soon as its thread can take it: this box is one thread's, so never to another
+  useEffect(() => {
+    if (box.waits && (goes === "add" || goes === "cannot")) take(desk.unhold(thread));
+  }, [thread, goes, box.waits]);
   useDrop(take);
   useEffect(() => { if (!state?.asks) desk.unsay(thread, ANSWER_FIRST); }, [thread, state?.asks]);
   const stands = useStands(open, ask, desk);
@@ -160,7 +166,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   const back = switcher?.above ? switcher.onBack : stands.onBack;
   // (another agent takes over at rest alone, and what waits is for the one before)
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
-  const may = up && mayWrite(open) && !two && !going && !box.forks && !box.adding && holds === undefined;
+  const may = up && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
   const send = (): void => void (may && desk.send(open));
   const wait = (): void => void (up && works && !two && !box.forks && other === undefined && state.target && desk.wait(open));
   const hint =
@@ -223,6 +229,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={back} />}
       <div class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
         <Added files={box.files} onRemove={(id) => void desk.unadd(thread, id)} />
+        <Added files={box.waits} label="Waiting to be added" onRemove={(id) => void desk.unhold(thread, id)} />
         {switcher && switches && <Panel {...closing({ ...switcher, ...(above && { above }), ...(back && { onBack: back }) }, () => setSwitches(false))} />}
         {moding?.shown && other === undefined && <ModeMenu {...moding} />}
         {box.text.startsWith("/") && state && !moding?.shown && <Slash thread={thread} agent={other ?? state.agent} typed={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
