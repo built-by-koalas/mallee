@@ -1280,6 +1280,40 @@ const rules = {
     await p.waitForFunction(() => document.querySelector("textarea").value === "/compact ");
     await p.close();
   },
+  async "one who has chosen nothing gets Canvas, and one who chose Chat keeps it"() {
+    const p = await browser.fresh();
+    await p.goto(`${AT}/t/till?sample=talk`);
+    await p.locator(".log .person").first().waitFor();
+    assert.equal(await p.locator(":root[data-canvas]").count(), 1);
+    await p.evaluate(() => localStorage.setItem("mallee-mode", "chat"));
+    await p.reload();
+    await p.locator(".log .person").first().waitFor();
+    assert.equal(await p.locator(":root[data-canvas]").count(), 0);
+    await p.close();
+  },
+  async "in Canvas your words, the agent's and the writing line stand on one left edge"() {
+    // (with a scrollbar that takes room, which a test's browser hides of itself)
+    const bars = await pw.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+    for (const width of [1000, 1500, 2300]) {
+      const p = await bars.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}/t/till?sample=talk`);
+      await p.locator(".log .person").first().waitFor();
+      const edges = await p.evaluate(() => [".column > .person > .prose", ".column > .prose", ".dock textarea"].map((s) => [...document.querySelectorAll(s)].at(-1).getBoundingClientRect().left));
+      assert.ok(Math.max(...edges) - Math.min(...edges) <= 0.5, `${width}: ${edges}`);
+      await p.close();
+    }
+    await bars.close();
+  },
+  async "in Canvas the steps between two of the agent's words are one line, which opens to the cards"() {
+    const p = await browser.fresh();
+    await p.goto(`${AT}/t/till?sample=talk`);
+    const line = p.locator(".column > .steps > button", { hasText: "failed" }).first();
+    await line.waitFor();
+    assert.equal(await p.locator(".column > .steps .mc-card").count(), 0);
+    await line.click();
+    assert.ok(await p.locator(".column > .steps .mc-card").count() > 0);
+    await p.close();
+  },
   async "a reply that ends with a plan can be copied too"() {
     const p = await open("/t/k2?sample=shop");
     await p.getByRole("button", { name: "Copy reply" }).waitFor();
