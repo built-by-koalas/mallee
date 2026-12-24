@@ -35,8 +35,11 @@ import {
   scrollDelta,
   showNote,
   toldOf,
+  applyOpenedFile,
+  beginOpenedFile,
   type FileEntry,
   type FileListItem,
+  type OpenedFileState,
   type Range,
 } from "./changes.ts";
 import "./changes.css";
@@ -304,8 +307,9 @@ const FileCard = memo(function FileCard(props: {
 /** What a thread changed, read only. Refreshes one request at a time when `mark` changes, keeping the reader's place. */
 export const Changes = memo(function Changes({ thread, title, ask, up, mark, pane, file, onSay }: ChangesProps): JSX.Element {
   const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
-  const [openedFile, setOpenedFile] = useState<{ thread: ThreadId; path: string; result?: Calls["file"]["result"]; picture?: PictureSide; error?: string }>();
+  const [openedFile, setOpenedFile] = useState<OpenedFileState<Calls["file"]["result"], PictureSide>>();
   const [fileRetry, setFileRetry] = useState(0);
+  const openedJumpedFor = useRef<string | undefined>(undefined);
   const [limit, setLimit] = useState(FILES_PAGE);
   /** the list of files, where it is folded away */
   const [folded, setListed] = useState(false);
@@ -545,22 +549,30 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
   const reviewReady = changes !== undefined || current.error !== undefined;
   useEffect(() => {
     if (file === undefined || !reviewReady || matchedIdx >= 0) {
+      openedJumpedFor.current = undefined;
       setOpenedFile(undefined);
       return;
     }
     if (!up) return;
     let on = true;
-    setOpenedFile({ thread, path: file });
+    setOpenedFile((prev) => beginOpenedFile(prev, thread, file).state);
     void ask("file", { thread, path: file }).then(async (told) => {
       if (!on) return;
-      if ("error" in told) return setOpenedFile({ thread, path: file, error: told.error });
+      if ("error" in told) {
+        setOpenedFile((prev) => applyOpenedFile(prev, thread, file, { error: told.error }).state);
+        return;
+      }
       const pic = told.result.picture ? await sideOf(told.result.picture) : undefined;
       if (!on) return;
-      setOpenedFile({ thread, path: file, result: told.result, ...(pic !== undefined && { picture: pic }) });
-      requestAnimationFrame(() => jumpTo("ch-file-open"));
+      setOpenedFile((prev) => applyOpenedFile(prev, thread, file, { result: told.result, ...(pic !== undefined && { picture: pic }) }).state);
+      const key = `${thread}:${file}`;
+      if (openedJumpedFor.current !== key) {
+        openedJumpedFor.current = key;
+        requestAnimationFrame(() => jumpTo("ch-file-open"));
+      }
     });
     return () => { on = false; };
-  }, [ask, thread, file, reviewReady, matchedIdx >= 0, up, fileRetry]);
+  }, [ask, thread, file, reviewReady, matchedIdx >= 0, up, fileRetry, mark]);
 
   const fileRow = (file: FileListItem, depth?: number): JSX.Element => (
     <li key={file.path} style={depth === undefined ? undefined : { paddingLeft: `${depth * 16}px` }}>

@@ -121,12 +121,23 @@ fn match_files(open: &[(String, String)], words: &[String], exact: &str) -> Vec<
 fn list(folder: String) -> Listed {
     #[cfg(test)]
     LIST_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let root = Path::new(&folder);
-    let mut files = alone::checkout_files(root).unwrap_or_else(|_| alone::files_under(root));
+    let dir = Path::new(&folder);
+    let mut files = alone::checkout_files(dir).unwrap_or_else(|_| alone::files_under(dir));
     files.retain(|f| !f.chars().any(misleads));
     files.truncate(MOST);
-    let open = files.iter().filter(|f| !crate::shut::shut(f)).map(|f| (f.clone(), f.to_lowercase())).collect();
-    let changed = alone::checkout_changed(root);
+    let root = crate::phone_review::root_of(&folder);
+    let open_files = if holds_home(&root) {
+        Vec::new()
+    } else if root.canonicalize().ok() == dir.canonicalize().ok() {
+        files.clone()
+    } else {
+        let mut all = alone::checkout_files(&root).unwrap_or_else(|_| alone::files_under(&root));
+        all.retain(|f| !f.chars().any(misleads));
+        all.truncate(MOST);
+        all
+    };
+    let open = open_files.iter().filter(|f| !crate::shut::shut(f)).map(|f| (f.clone(), f.to_lowercase())).collect();
+    let changed = alone::checkout_changed(dir);
     Listed { at: Instant::now(), files, open, changed, folder }
 }
 

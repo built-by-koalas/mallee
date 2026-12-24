@@ -198,7 +198,22 @@ pub fn checkout_file(root: &std::path::Path, path: &str) -> Result<Vec<Row>, Str
     if let Some(notice) = too_large(&file) {
         return Ok(vec![notice]);
     }
-    let bytes = std::fs::read(file).map_err(|e| format!("{path}: {e}"))?;
+    let mut opened = std::fs::File::open(file).map_err(|e| format!("{path}: {e}"))?;
+    let len = opened.metadata().map_err(|e| format!("{path}: {e}"))?.len();
+    read_opened_file(&mut opened, len, path)
+}
+
+/// Numbered lines read from an already-opened regular file handle.
+pub(crate) fn read_opened_file(file: &mut std::fs::File, len: u64, path: &str) -> Result<Vec<Row>, String> {
+    use std::io::Read;
+    if len > LARGEST {
+        return Ok(vec![Row::notice(&format!("too large to show: {:.1} MB", len as f64 / (1 << 20) as f64))]);
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(LARGEST + 1).read_to_end(&mut bytes).map_err(|e| format!("{path}: {e}"))?;
+    if bytes.len() as u64 > LARGEST {
+        return Ok(vec![Row::notice(&format!("too large to show: {:.1} MB", bytes.len() as f64 / (1 << 20) as f64))]);
+    }
     let text = String::from_utf8_lossy(&bytes);
     if text.lines().any(mallee_review::binary) {
         return Ok(vec![Row::notice("binary: not shown")]);

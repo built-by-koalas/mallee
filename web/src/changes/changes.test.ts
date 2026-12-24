@@ -227,7 +227,8 @@ test("a picture is decoded no larger than 1600 either way: a tall one too", () =
 });
 
 test("opened file keeps its shown result while refreshing on mark, and clears stale content on error", () => {
-  const first = beginOpenedFile(undefined, "t1", "src/a.ts");
+  type FileRes = { file: string; rows: unknown[]; cut: boolean };
+  const first = beginOpenedFile<FileRes, undefined>(undefined, "t1", "src/a.ts");
   assert.deepEqual(first, { state: { thread: "t1", path: "src/a.ts" }, fresh: true });
   const loaded = applyOpenedFile(first.state, "t1", "src/a.ts", { result: { file: "src/a.ts", rows: [], cut: false } });
   assert.equal(loaded.jump, true);

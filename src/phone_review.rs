@@ -23,7 +23,7 @@ fn within(checkout: &Path, path: &str) -> bool {
     use std::path::Component;
     if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) { return false; }
     match (checkout.canonicalize(), checkout.join(path).canonicalize()) {
-        (Ok(root), Ok(file)) => file.starts_with(root),
+        (Ok(root), Ok(file)) => file.strip_prefix(&root).ok().is_some_and(|rel| !shut(&rel.to_string_lossy())),
         // one that was deleted has its lines in git alone
         (_, Err(e)) => e.kind() == std::io::ErrorKind::NotFound,
         _ => false,
@@ -31,19 +31,88 @@ fn within(checkout: &Path, path: &str) -> bool {
 }
 
 /// Without the lines of files that can hold secrets, also under a new name: their names and counts stay, and that lines are
-/// left out. What a stop says of such a file can quote it.
-fn keep_shut(files: &mut [File], path: &mut [Stop]) {
+/// left out. What a stop says of such a file can quote it. Returns the paths hidden by this check.
+fn keep_shut(files: &mut [File], path: &mut [Stop]) -> HashSet<String> {
     let all = |f: &File, kind: &str| f.rows.as_ref().is_some_and(|rows| !rows.is_empty() && rows.iter().all(|r| r.kind == kind));
     let gone: Vec<Vec<String>> = files.iter().filter(|f| shut(&f.path) && all(f, "del")).map(|f| f.rows.iter().flatten().map(|r| r.text.clone()).collect()).collect();
+    let mut hidden = HashSet::new();
     for f in files {
         let was = || all(f, "add") && {
             let new: HashSet<&str> = f.rows.iter().flatten().map(|r| r.text.trim()).collect();
             gone.iter().any(|old| moved(old.iter().map(String::as_str), &new))
         };
         if !shut(&f.path) && !was() { continue; }
+        hidden.insert(f.path.clone());
         f.rows = None;
         for s in path.iter_mut().filter(|s| s.file == f.path) { (s.why, s.part) = Default::default(); }
     }
+    hidden
+}
+
+/// Checkout root used by Changes, Find, and `file`: the git checkout top when in git, else `folder`.
+pub(crate) fn root_of(folder: &str) -> PathBuf {
+    alone::checkout_status(folder, folder).map(|t| PathBuf::from(t.path)).unwrap_or_else(|| PathBuf::from(folder))
+}
+
+struct LoadedChanges {
+    files: Vec<File>,
+    hidden: HashSet<String>,
+    path: Vec<Stop>,
+    threads: Vec<Thread>,
+    at: PathBuf,
+    base: String,
+    head: Option<String>,
+}
+
+fn load_changes(root: &Path, tree: &crate::places::Worktree, only: Option<&str>) -> Result<LoadedChanges, String> {
+    let count = |rows: &[Row], kind: &str| rows.iter().filter(|r| r.kind == kind).count() as u64;
+    let load = |i: usize, path: String, (added, removed): (u64, u64), at: &Path, rows: &dyn Fn(&str) -> Result<Vec<Row>, String>| {
+        // one file that cannot be read leaves the others: `cut` says rows are missing
+        // (one kept shut is read all the same: a new file can be that one renamed)
+        // (a picture has no lines, so no git is started to read them, however many there are)
+        let needed = only.is_none_or(|target| target == path || shut(&path));
+        let read = if !needed { None }
+            else if pictured(&path) && within(at, &path) { Some(vec![Row::notice("binary: not shown")]) }
+            else if only.is_none() && i >= FILES && !shut(&path) || !within(at, &path) || alone::too_large(&at.join(&path)).is_some() { None }
+            else { rows(&path).ok() };
+        match read {
+            Some(rows) => File { added: count(&rows, "add"), removed: count(&rows, "del"), path, rows: Some(rows) },
+            None => File { path, added, removed, rows: None },
+        }
+    };
+    let Some(state) = Reviews::at(root).checkout_state().map_err(|e| e.to_string())? else {
+        let mut files = BTreeMap::new();
+        for f in alone::checkout_changes(tree)?.into_iter().chain(alone::checkout_edits(root)?) {
+            files.insert(f.path.to_string_lossy().into_owned(), (f.added, f.deleted));
+        }
+        // a renamed file as the review tells it once it is kept, one gone and one new: by its old name it can be one kept shut
+        let gone = alone::checkout_gone(tree)?;
+        for path in &gone { files.entry(path.clone()).or_insert((0, 0)); }
+        // the main checkout has its uncommitted edits only, also before its first commit
+        let rows = |path: &str| {
+            let all = if tree.main { alone::uncommitted_diff(root, path) } else { alone::checkout_diff(root, path) };
+            // (made in this branch and renamed since: its base has nothing of it)
+            if !tree.main && gone.iter().any(|g| g == path) && !all.as_ref().is_ok_and(|rows| rows.iter().any(|r| r.kind == "del")) { alone::uncommitted_diff(root, path) } else { all }
+        };
+        let mut files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, root, &rows)).collect();
+        let hidden = keep_shut(&mut files, &mut []);
+        let base = base_of(root, tree.main);
+        return Ok(LoadedChanges { files, hidden, path: Vec::new(), threads: Vec::new(), at: root.to_path_buf(), base, head: None });
+    };
+    let reviews = Reviews::at(root).on(&state.slug);
+    let mut path = if only.is_none() && state.path.is_empty() { reviews.propose_path().unwrap_or_default() } else { state.path };
+    let at = if state.checkout.is_empty() { root.to_path_buf() } else { PathBuf::from(&state.checkout) };
+    let mut names: Vec<(String, (u64, u64))> = state.files.into_iter().map(|f| (f.path, (f.added, f.removed))).collect();
+    // a stop or a finding can be on a file the change leaves as it is
+    for file in path.iter().map(|s| &s.file).chain(state.threads.iter().map(|t| &t.file)) {
+        if !file.is_empty() && !names.iter().any(|(n, _)| n == file) { names.push((file.clone(), (0, 0))); }
+    }
+    let rows = |path: &str| reviews.file(path).map_err(|e| e.to_string());
+    let mut files: Vec<File> = names.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &at, &rows)).collect();
+    let hidden = keep_shut(&mut files, &mut path);
+    let base = if state.base.is_empty() { "HEAD".into() } else { state.base };
+    let head = Some(state.head).filter(|h| !h.is_empty());
+    Ok(LoadedChanges { files, hidden, path, threads: state.threads, at, base, head })
 }
 
 /// Whether a review is kept of this checkout.
@@ -54,53 +123,9 @@ pub(crate) fn kept(folder: &str) -> bool {
 pub(crate) fn read(folder: &str) -> Result<Value, String> {
     let tree = alone::checkout_status(folder, folder).ok_or("This thread's folder is not a git checkout.")?;
     let root = PathBuf::from(&tree.path);
-    let count = |rows: &[Row], kind: &str| rows.iter().filter(|r| r.kind == kind).count() as u64;
-    let load = |i: usize, path: String, (added, removed): (u64, u64), at: &Path, rows: &dyn Fn(&str) -> Result<Vec<Row>, String>| {
-        // one file that cannot be read leaves the others: `cut` says rows are missing
-        // (one kept shut is read all the same: a new file can be that one renamed)
-        // (a picture has no lines, so no git is started to read them, however many there are)
-        let read = if pictured(&path) && within(at, &path) { Some(vec![Row::notice("binary: not shown")]) }
-            else if i >= FILES && !shut(&path) || !within(at, &path) || alone::too_large(&at.join(&path)).is_some() { None }
-            else { rows(&path).ok() };
-        match read {
-            Some(rows) => File { added: count(&rows, "add"), removed: count(&rows, "del"), path, rows: Some(rows) },
-            None => File { path, added, removed, rows: None },
-        }
-    };
-    let Some(state) = Reviews::at(&root).checkout_state().map_err(|e| e.to_string())? else {
-        let mut files = BTreeMap::new();
-        for f in alone::checkout_changes(&tree)?.into_iter().chain(alone::checkout_edits(&root)?) {
-            files.insert(f.path.to_string_lossy().into_owned(), (f.added, f.deleted));
-        }
-        // a renamed file as the review tells it once it is kept, one gone and one new: by its old name it can be one kept shut
-        let gone = alone::checkout_gone(&tree)?;
-        for path in &gone { files.entry(path.clone()).or_insert((0, 0)); }
-        // the main checkout has its uncommitted edits only, also before its first commit
-        let rows = |path: &str| {
-            let all = if tree.main { alone::uncommitted_diff(&root, path) } else { alone::checkout_diff(&root, path) };
-            // (made in this branch and renamed since: its base has nothing of it)
-            if !tree.main && gone.iter().any(|g| g == path) && !all.as_ref().is_ok_and(|rows| rows.iter().any(|r| r.kind == "del")) { alone::uncommitted_diff(&root, path) } else { all }
-        };
-        let mut files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &root, &rows)).collect();
-        keep_shut(&mut files, &mut []);
-        let mut all = told(&files, &[], &[]);
-        says(&mut all, &root, &base_of(&root, tree.main), None);
-        return Ok(all);
-    };
-    let reviews = Reviews::at(&root).on(&state.slug);
-    let mut path = if state.path.is_empty() { reviews.propose_path().unwrap_or_default() } else { state.path };
-    let at = if state.checkout.is_empty() { root.clone() } else { PathBuf::from(&state.checkout) };
-    let mut names: Vec<(String, (u64, u64))> = state.files.into_iter().map(|f| (f.path, (f.added, f.removed))).collect();
-    // a stop or a finding can be on a file the change leaves as it is
-    for file in path.iter().map(|s| &s.file).chain(state.threads.iter().map(|t| &t.file)) {
-        if !file.is_empty() && !names.iter().any(|(n, _)| n == file) { names.push((file.clone(), (0, 0))); }
-    }
-    let rows = |path: &str| reviews.file(path).map_err(|e| e.to_string());
-    let mut files: Vec<File> = names.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &at, &rows)).collect();
-    keep_shut(&mut files, &mut path);
-    let mut all = told(&files, &path, &state.threads);
-    let base = if state.base.is_empty() { "HEAD" } else { &state.base };
-    says(&mut all, &at, base, Some(state.head.as_str()).filter(|h| !h.is_empty()));
+    let loaded = load_changes(&root, &tree, None)?;
+    let mut all = told(&loaded.files, &loaded.path, &loaded.threads);
+    says(&mut all, &loaded.at, &loaded.base, loaded.head.as_deref());
     Ok(all)
 }
 
@@ -234,27 +259,64 @@ pub(crate) fn picture(folder: &str, path: &str, before: bool) -> Result<Value, S
     })
 }
 
-/// An open file of this checkout for the Changes/Review reader: never one kept shut, ignored, or outside the checkout.
-pub(crate) fn file(folder: &str, path: &str) -> Result<Value, String> {
+fn open_checked(root: &Path, path: &str) -> Result<(std::fs::File, u64, String), String> {
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
     use std::path::Component;
     const NOT: &str = "This file can't be shown here.";
     if shut(path) || path.is_empty() || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
         return Err(NOT.into());
     }
-    let root = alone::checkout_status(folder, folder).map(|t| PathBuf::from(t.path)).unwrap_or_else(|| PathBuf::from(folder));
-    if crate::names::holds_home(&root) || !within(&root, path) { return Err(NOT.into()); }
-    if !root.join(path).symlink_metadata().is_ok_and(|m| m.is_file()) { return Err(NOT.into()); }
-    if !alone::checkout_files(&root).unwrap_or_else(|_| alone::files_under(&root)).iter().any(|p| p == path) {
+    let canon_root = root.canonicalize().map_err(|_| NOT.to_string())?;
+    let joined = root.join(path);
+    let fd = rustix::fs::open(&joined, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|_| NOT.to_string())?;
+    let file = std::fs::File::from(fd);
+    let fd_meta = file.metadata().map_err(|_| NOT.to_string())?;
+    if !fd_meta.is_file() { return Err(NOT.to_string()); }
+    let real = joined.canonicalize().map_err(|_| NOT.to_string())?;
+    let real_meta = std::fs::metadata(&real).map_err(|_| NOT.to_string())?;
+    if (fd_meta.dev(), fd_meta.ino()) != (real_meta.dev(), real_meta.ino()) {
+        return Err(NOT.to_string());
+    }
+    let rel = real.strip_prefix(&canon_root).map_err(|_| NOT.to_string())?;
+    let rel_str = rel.to_string_lossy().into_owned();
+    if rel_str.is_empty() || shut(&rel_str) {
+        return Err(NOT.to_string());
+    }
+    Ok((file, fd_meta.len(), rel_str))
+}
+
+/// An open file of this checkout for the Changes/Review reader: never one kept shut (including renamed secrets),
+/// ignored, or outside the checkout. Opened once and judged/read from that same handle.
+pub(crate) fn file(folder: &str, path: &str) -> Result<Value, String> {
+    use std::io::Read;
+    const NOT: &str = "This file can't be shown here.";
+    let tree = alone::checkout_status(folder, folder);
+    let root = tree.as_ref().map(|t| PathBuf::from(&t.path)).unwrap_or_else(|| PathBuf::from(folder));
+    if crate::names::holds_home(&root) { return Err(NOT.into()); }
+    let (mut opened, len, rel) = open_checked(&root, path)?;
+    let listed = alone::checkout_files(&root).unwrap_or_else(|_| alone::files_under(&root));
+    if !listed.iter().any(|p| p == path) || (rel != path && !listed.iter().any(|p| p == &rel)) {
         return Err(NOT.into());
     }
-    if pictured(path) {
-        return match on_disk(&root, path)? {
-            None => Err(NOT.into()),
-            Some(Err(size)) => Ok(json!({"file": path, "rows": [], "cut": false, "picture": {"size": size, "why": format!("Too big to show: at most {} MB.", PICTURE >> 20)}})),
-            Some(Ok(bytes)) => Ok(json!({"file": path, "rows": [], "cut": false, "picture": shown(&bytes)})),
-        };
+    if let Some(tree) = tree.as_ref() {
+        let loaded = load_changes(&root, tree, Some(path))?;
+        if loaded.hidden.contains(path) || (rel != path && loaded.hidden.contains(&rel)) {
+            return Err(NOT.into());
+        }
     }
-    let raw = alone::checkout_file(&root, path)?;
+    if pictured(&rel) {
+        if len > PICTURE {
+            return Ok(json!({"file": path, "rows": [], "cut": false, "picture": {"size": len, "why": format!("Too big to show: at most {} MB.", PICTURE >> 20)}}));
+        }
+        let mut bytes = Vec::new();
+        opened.take(PICTURE + 1).read_to_end(&mut bytes).map_err(|e| format!("{path}: {e}"))?;
+        let actual = bytes.len() as u64;
+        let pic = if actual > PICTURE { json!({"size": actual, "why": format!("Too big to show: at most {} MB.", PICTURE >> 20)}) } else { shown(&bytes) };
+        return Ok(json!({"file": path, "rows": [], "cut": false, "picture": pic}));
+    }
+    let raw = alone::read_opened_file(&mut opened, len, path)?;
     let mut rows = Vec::new();
     let mut cut = false;
     for r in &raw {
