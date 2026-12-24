@@ -99,7 +99,8 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   const other = switcher?.above?.at === "message" && switcher.above.to.agent !== switcher.now.runs.agent ? switcher.above.to.agent : undefined;
   const told = other ?? name;
   const can = switcher !== undefined;
-  useEffect(() => {
+  // (with the draw: the button is there to see, and a press in that first frame must not be lost)
+  useLayoutEffect(() => {
     if (!can) return;
     // The same in the terminal, also on a Mac. Print stays in the browser's menu.
     const key = (e: KeyboardEvent): void => {

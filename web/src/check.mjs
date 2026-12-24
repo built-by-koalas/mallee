@@ -1938,6 +1938,26 @@ const rules = {
     await line.getByRole("button", { name: "Close" }).click();
     await line.waitFor({ state: "detached" });
   },
+  async "Ctrl+P pressed as soon as a thread is drawn opens Switch"() {
+    const p = await open("/t/till?sample=listed");
+    await p.locator("[data-switch]").waitFor();
+    await p.evaluate(() => { history.pushState(null, "", "/t/window?sample=listed"); dispatchEvent(new PopStateEvent("popstate")); });
+    await p.getByText("Dress the window").first().waitFor();
+    // (from a page without the button, so that the press comes in the draw that brings it)
+    await p.evaluate(() => { history.pushState(null, "", "/new?sample=listed"); dispatchEvent(new PopStateEvent("popstate")); });
+    await p.locator("[data-switch]").waitFor({ state: "detached" });
+    await p.evaluate(() => new Promise((done) => {
+      const seen = new MutationObserver(() => {
+        if (!document.querySelector("[data-switch]")) return;
+        seen.disconnect();
+        dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true }));
+        done();
+      });
+      seen.observe(document.body, { subtree: true, childList: true });
+      history.back();
+    }));
+    await p.getByRole("dialog", { name: "Switch" }).waitFor();
+  },
   async "from a real thread a fork takes the words along, and a new conversation begins where the thread works, once each"() {
     const p = await open("/t/till?sample=listed");
     const panel = p.getByRole("dialog", { name: "Switch" });
