@@ -222,9 +222,9 @@ th { font-weight: 600; }
 .first h2 { margin: 0 0 8px; font-size: 22px; line-height: 28px; font-weight: 600; text-wrap: balance; }
 .lead { max-width: 560px; color: var(--t2); font-size: 15px; line-height: 22px; }
 .first .box { margin: 24px 0 8px; }
-.picks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; margin: 0; }
+.picks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 32px; margin: 0; }
 /* (as wide as what it says, so that the gaps between them are the same) */
-.picks select { field-sizing: content; height: 32px; max-width: 100%; padding: 0 4px; border: 0; border-radius: 7px; background: var(--bg); color: var(--t2); font: 13px var(--sans); }
+.picks select { field-sizing: content; height: 32px; max-width: 100%; padding: 0; border: 0; border-radius: 7px; background: var(--bg); color: var(--t2); font: 13px var(--sans); }
 .picks select:hover { background: var(--sel); }
 .ideas { margin-top: 26px; max-width: 620px; font-size: 14px; }
 .ideas p { color: var(--t3); font-size: 13px; }
@@ -314,7 +314,9 @@ th { font-weight: 600; }
 /* (a sign and a count, apart from what stands before it) */
 .top .waits { margin-left: 10px; }
 /* (on the title's edge: the icon 14, the sign 13, two gaps of 8) */
-.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding: 0 0 16px 43px; }
+.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding: 8px 0 16px 43px; }
+/* (the numbers on the title's edge: the press area reaches out by the padding 12 and the border 1) */
+.gl-scroll .in-item .q-option { margin-inline: -13px; }
 
 .added { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
 .added li { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0 0 0 10px; border: 1px solid var(--line2); border-radius: 8px; }
