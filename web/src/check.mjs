@@ -823,11 +823,17 @@ const rules = {
   async "a new thread isn't offered a model that a rule of the person's forbids"() {
     const p = await open("/new/shop?sample=listed");
     await p.getByLabel("Agent", { exact: true }).selectOption("claude");
-    const fable = p.getByLabel("Model", { exact: true }).locator('option[value="fable"]');
-    await p.waitForFunction(() => document.querySelector('option[value="fable"]')?.disabled);
-    assert.equal(await fable.textContent(), "fable (your rule: never)");
-    // (by the property: Preact writes no value attribute where the text is the same)
-    assert.equal(await p.getByLabel("Model", { exact: true }).evaluate((s) => [...s.options].find((o) => o.value === "opus")?.disabled), false);
+    await p.getByRole("button", { name: /^Model:/ }).click();
+    const fable = p.getByRole("dialog", { name: "Models" }).getByRole("button", { name: /^Fable/ });
+    const list = p.getByRole("dialog", { name: "Models" });
+    assert.equal(await fable.getAttribute("aria-disabled"), "true");
+    assert.match(await fable.innerText(), /your rule: never/);
+    assert.equal(await list.getByRole("button", { name: /^opus/i }).getAttribute("aria-disabled"), null);
+    assert.equal(await list.getByRole("button").first().locator(".cut").innerText().then((t) => t.startsWith("default")), true);
+    // (typing finds one, and Enter takes it)
+    await list.getByRole("textbox", { name: "Find a model" }).fill("opus");
+    await p.keyboard.press("Enter");
+    await p.getByRole("button", { name: "Model: opus" }).waitFor();
     await p.close();
   },
   async "a new thread begins at a quick Enter, and no project that isn't there is taken for another"() {

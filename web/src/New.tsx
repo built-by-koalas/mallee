@@ -7,7 +7,8 @@ import { Icon, Koala, Logo } from "./Marks.tsx";
 import type { Link } from "./link.ts";
 import { bothIn, inProject, KOALA, places, repeats, type Where } from "./places.ts";
 import { lastNameOf } from "./start/logic.ts";
-import { offered, whyNotNamed } from "./switch/logic.ts";
+import { offered } from "./switch/logic.ts";
+import { Models } from "./switch/Models.tsx";
 import { Top } from "./Top.tsx";
 import { Tip } from "./ui/Tip.tsx";
 import type { Agent, Places, Row } from "./wire.ts";
@@ -25,6 +26,9 @@ export function New(props: { project: string | undefined; /** none yet: what fit
   desk.startsBeside = undefined;
   const [chosen, choose] = useState<Partial<Where>>(beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
+  const [listing, setListing] = useState(false);
+  const modelButton = useRef<HTMLButtonElement>(null);
+  const unlist = (): void => { setListing(false); modelButton.current?.focus(); };
   // (of the copy that is made; empty: mallee names it after the words)
   const [branch, setBranch] = useState(desk.undecided?.branch ?? "");
   useEffect(() => {
@@ -102,7 +106,14 @@ export function New(props: { project: string | undefined; /** none yet: what fit
                   <>
                     <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
                     <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={[...(at.agent ? [] : [["", "Choose an agent"] as [string, string]]), ...at.agents.map((a): [string, string] => [a.name, a.signed_in === false ? `${a.name} (needs a sign-in)` : a.name]), ...at.missing.map((name): [string, string, string] => [name, name, "not on this computer yet"])]} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
-                    {at.agent && at.agent.models.length > 0 && <Pick label="Model" own={at.agent.name} value={at.model} of={[["", at.agent.model || "model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
+                    {at.agent && at.agent.models.length > 0 && (
+                      <span class="pick">
+                        <button type="button" ref={modelButton} aria-label={`Model: ${at.model === "" ? "default" : at.model}`} aria-haspopup="dialog" aria-expanded={listing} disabled={starting} onClick={() => setListing(!listing)}>
+                          {at.model === "" ? at.agent.model || "model" : at.agent.models.find((m) => m.id === at.model)?.label || at.model}
+                        </button>
+                        <Icon of="updown" />
+                      </span>
+                    )}
                     {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" sign={<Icon of="effort" />} own={at.agent.name} value={at.effort} of={[["", "effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
                     {!koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
                     {!koala && !home && at.where === undefined && <label class="branch">New branch <input type="text" value={branch} readOnly={starting} placeholder="named after your words" autocapitalize="off" autocomplete="off" spellcheck={false} onInput={(e) => setBranch(e.currentTarget.value)} /></label>}
@@ -115,6 +126,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
               <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>
+          {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); unlist(); }} onClose={() => setListing(false)} />}
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
           {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
           {box.sent.map((s) => (

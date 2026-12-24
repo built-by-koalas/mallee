@@ -1586,7 +1586,8 @@ def keeps_the_model_it_was_begun_on(browser: Browser, m: Mallee) -> None:
         return [json.loads(line) for line in (m.home / "started").read_text().splitlines()[before:]]
 
     with window(browser, m, "/new/garden") as w:
-        w.page.get_by_role("combobox", name="Model").select_option(value="sonnet")
+        w.page.get_by_role("button", name=re.compile("^Model:")).click()
+        w.page.get_by_role("dialog", name="Models").get_by_role("button", name=re.compile("^sonnet", re.I)).click()
         (m.home / "held").touch()
         w.page.get_by_role("textbox", name="What should be done").fill("Paint the gate")
         w.button("Start").click()

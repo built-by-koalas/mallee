@@ -347,9 +347,10 @@ def never_is_never(browser: Browser, m: Mallee) -> None:
         w.wait(2)
         assert m.words(pane) == ["Fix the till"], m.words(pane)
         w.page.goto(f"http://{m.host}/new/garden")
-        offered = w.page.get_by_role("combobox", name="Model").locator("option:not([disabled])")
+        w.page.get_by_role("button", name=re.compile("^Model:")).click()
+        offered = w.page.get_by_role("dialog", name="Models").get_by_role("button")
         expect(offered.filter(has_text=named("sonnet"))).not_to_have_count(0)   # (the list is there)
-        expect(offered.filter(has_text=named("haiku"))).to_have_count(0)
+        expect(offered.filter(has_text=named("haiku"))).to_have_attribute("aria-disabled", "true")
 
 
 # ---- started again, and handed over
