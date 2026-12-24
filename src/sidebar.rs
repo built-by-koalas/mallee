@@ -1665,7 +1665,9 @@ impl Row {
             }
             _ => {}
         }
-        let style = if self.selected || self.unread { HOME_TEXT.bold() }
+        // what waits for you is the strongest row, without colour too; one that just asked is unread as well
+        let style = if thread && self.glyph == Some(sub::State::Waiting) { HOME_TEXT.bold().fg(Color::Yellow) }
+            else if self.selected || self.unread { HOME_TEXT.bold() }
             else if group || section || self.quiet || matches!(self.item, Item::New | Item::NewIn(_) | Item::Archived | Item::Label) { dim }
             else if matches!(self.item, Item::Project(_) | Item::Only(_)) { HOME_TEXT.bold() }
             else if matches!(self.glyph, Some(sub::State::Done | sub::State::Idle)) { HOME_META } else { HOME_TEXT };
@@ -1983,6 +1985,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_waits_is_yellow_also_unread_and_selected() {
+        let mut row = Row::new(Item::Agent("%1".into()), "relay-docs");
+        (row.glyph, row.unread, row.selected) = (Some(sub::State::Waiting), true, true);
+        let line = row.line(32, false, "");
+        let name = line.spans.iter().find(|s| s.content.contains("relay-docs")).expect("its name is drawn");
+        assert_eq!(name.style.fg, Some(Color::Yellow));
+    }
+
     use super::*;
 
     const NOW: i64 = 1_000_000;
