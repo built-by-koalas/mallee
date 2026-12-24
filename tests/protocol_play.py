@@ -148,6 +148,9 @@ def play(agent: str, browser) -> list[str]:
         page.locator("section.q").wait_for(timeout=15000)
         time.sleep(1.5)
         page.screenshot(path=OUT / f"{agent}-browser-asks.png")
+        # what was told it is there, transcript or none; and a command is drawn as claude's are
+        assert not page.get_by_text("Nothing said yet").count(), "an empty talk after sending"
+        assert "wants to run a command" in page.locator("section.q").inner_text(), "the command is not drawn as one"
         page.locator("section.q").get_by_text(re.compile("^(Deny|Reject|No|Decline|Cancel)")).first.click()
         time.sleep(1)
         send = page.locator("section.q").get_by_role("button", name=re.compile("^Send"))
