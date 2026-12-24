@@ -2352,14 +2352,14 @@ def checkout_branch(root: Path):
     git("commit", "-qm", "base", "--allow-empty", cwd=repo)
     git("worktree", "add", "-q", "-b", "first", str(linked), cwd=repo)
     t = Terminal(home, cwd=linked)
-    t.expect("⑂ first ▾")
+    t.expect("⑂ linked first ▾")
     t.keys("unsent draft", "C-z", "s", "n", "second", "Enter", "Escape")
-    screen = t.expect("⑂ second ▾", absent="Branch stack")
+    screen = t.expect("⑂ linked second ▾", absent="Branch stack")
     assert git("branch", "--show-current") == "second"
-    assert "⑂ second ▾" in screen.splitlines()[0] and "unsent draft" in screen, screen
+    assert "⑂ linked second ▾" in screen.splitlines()[0] and "unsent draft" in screen, screen
     git("checkout", "-q", "first")
     t.keys("C-q", "e")  # refresh worktrees after a checkout made outside Mallee
-    t.expect("⑂ first ▾")
+    t.expect("⑂ linked first ▾")
     assert git("branch", "--show-current", cwd=repo) == "main"
     print("PASS  header follows stack and external checkouts in the active worktree")
 
@@ -2412,7 +2412,7 @@ def branch_stack(root: Path):
     t.expect("› ● 3 inserted")
     record("inserted")
     t.click("Esc back")
-    assert "keep this" in t.expect("unsent") and "⑂ inserted ▾" in t.expect("PROJECTS")
+    assert "keep this" in t.expect("unsent") and "⑂ garden inserted ▾" in t.expect("PROJECTS")
     t.keys("C-z", "s")
     screen = t.expect("needs restack")
     for number, pair in enumerate(("main Base", "first main", "inserted first", "second inserted", "third second"), 1):

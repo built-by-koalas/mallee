@@ -4885,8 +4885,8 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
             else { return; }
         } else { cut(&text, room as usize) };
         let mut line = Line::styled(text, style);
-        // `after` in grey before the ▾, where all of it has room
-        if !after.is_empty() && line.width() + shown(after) + 1 <= room as usize {
+        // `after` in grey before the ▾, where all of it has room with the gap the tabs keep from it
+        if !after.is_empty() && line.width() + shown(after) + 4 <= room as usize {
             let words = line.to_string();
             line = Line::from(vec![Span::styled(words.trim_end_matches(" ▾").to_owned(), style), Span::styled(format!(" {after}"), grey()), Span::styled(" ▾", style)]);
         }
