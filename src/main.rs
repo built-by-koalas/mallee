@@ -237,6 +237,7 @@ const SPLIT_TERMINAL: &str = "Agent terminal in a split";
 /// ⌃K's commands: what each is called, and its keys as keys.toml writes them (or the command that does it).
 pub const COMMANDS: &[(&str, &str)] = &[
     ("Conversations here", "ctrl-z l"),
+    ("New thread", ""),
     ("koala · runs your agents everywhere", ""),
     ("Show the plan", ""),
     ("Read the thread", "ctrl-g"),
@@ -268,6 +269,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Terminal", "/terminal"),
     ("Split right: a pane beside", "/split"),
     ("Split down: a pane under", "/split down"),
+    // (the sidebar's own rows, so that typing what you see there finds it)
+    ("Notes", ""),
+    ("Designs", ""),
+    ("Machines", ""),
     ("Right sidebar · Files, Changes, Review, Notes", "ctrl-z i"),
     ("Agents, board, memory", "ctrl-s"),
     ("Stop the turn, the agent or the thread", "ctrl-x"),
@@ -6453,6 +6458,10 @@ impl App {
                 "Recover private draft" => self.recover_draft(),
                 "Inbox · agents needing attention" => if !self.dash { self.toggle_dash(); },
                 "Usage" => { self.open_page(&pages::Kind::Usage); }
+                "New thread" => self.left_do(sidebar::Row::new(sidebar::Item::New, name)),
+                "Notes" => self.left_do(sidebar::Row::new(sidebar::Item::Notes, name)),
+                "Designs" => self.left_do(sidebar::Row::new(sidebar::Item::Designs, name)),
+                "Machines" => self.left_do(sidebar::Row::new(sidebar::Item::Machines, name)),
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
