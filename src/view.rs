@@ -281,6 +281,16 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         }
     }
     rows.push((Line::default(), None));
+    // the details stand beside their options only where every one fits there, else each under its own: one column for all,
+    // never some at the right of the card and one at its left
+    let together = a.options.iter().zip(&a.notes).enumerate().all(|(i, (option, note))| {
+        let mark = if q.bare.get() { 2 } else { format!("  {}  ", i + 1).len() };
+        let indent = mark + if ticks.get(i).is_some() || written == Some(i as u64 + 1) { 4 } else { 0 };
+        let (option, advised) = mallee::transcript::recommended(option);
+        let parts = question_lines(&crate::sub::drawn(option), (w as usize).saturating_sub(indent));
+        let said = parts.last().map_or(0, |p| shown(p)) + if advised { RECOMMENDED.len() } else { 0 };
+        note.is_empty() || parts.len() <= 1 && !note.contains('\n') && indent + said + 3 + shown(note) <= w as usize
+    });
     for (i, option) in a.options.iter().enumerate() {
         let n = i as u64 + 1;
         let on = i == pick && (q.words.is_none() || crate::asks::takes_note(a));
@@ -294,9 +304,8 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         let (option, advised) = mallee::transcript::recommended(option);
         let mut parts = question_lines(&crate::sub::drawn(option), (w as usize).saturating_sub(indent));
         let said = parts.last().map_or(0, |p| shown(p)) + if advised { RECOMMENDED.len() } else { 0 };
-        // its detail at the right of it where both fit on the row, else under it
-        let beside = a.notes.get(i).filter(|note| notes == crate::tui::Notes::All && parts.len() == 1 && !note.is_empty() && !note.contains('\n')
-            && indent + said + 3 + shown(note) <= w as usize);
+        // its detail at the right of it where all of them fit so, else under it
+        let beside = a.notes.get(i).filter(|note| notes == crate::tui::Notes::All && together && !note.is_empty());
         if parts.is_empty() { parts.push(String::new()); }
         let last = parts.len() - 1;
         for (j, part) in parts.into_iter().enumerate() {
@@ -539,7 +548,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         else if !a.tabs.is_empty() && a.options.get(pick as usize - 1).is_some_and(|s| s == "Submit answers") { "Submit answers".into() }
         // (not on which machine, nor a sub's name: those are known a moment later, and the button would grow under a click meant for
         // the one beside it. The card's first row says them)
-        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "⏎ " }, if app.is_koala() { "koala" } else { app.session.runs() }) };
+        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "Enter " }, if app.is_koala() { "koala" } else { app.session.runs() }) };
     let terminal = if w >= 42 { app.keys.button("Answer in Terminal", "ctrl-\\") } else { "Terminal".into() };
     let mut items = vec![(choose.as_str(), Hit::Submit)];
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
@@ -759,7 +768,7 @@ fn chips(app: &App) -> Vec<Line<'static>> {
                 Span::styled("( ", Style::new().fg(Color::Indexed(240))),
                 Span::styled(if app.to_be_read_first(q) { format!("waits, written for {}  ", q.to) } else { "waits  ".into() }, dim()),
                 Span::styled(q.words.clone(), grey().add_modifier(Modifier::ITALIC)),
-                Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · alt ↑ ", app.keys.hint("enter", if app.to_be_read_first(q) { "takes it back" } else { "sends" })) } else { "  alt ↑ ".into() }, dim()),
+                Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · ⌥↑ ", app.keys.hint("enter", if app.to_be_read_first(q) { "takes it back" } else { "sends" })) } else { "  ⌥↑ ".into() }, dim()),
                 Span::styled(")", Style::new().fg(Color::Indexed(240))),
             ])
         })
@@ -912,6 +921,7 @@ fn inline(l: &str, base: Style) -> Vec<Span<'static>> {
         let style = if bold { base.bold() } else { base };
         match kind {
             Inline::Text => spans.extend(math(part, style)),
+            Inline::Italic => spans.extend(math(part, style.italic())),
             Inline::Link => spans.push(Span::styled(part.to_string(), style.underlined())),
             Inline::Code => {
                 let code = if link(part).is_some() { Style::new().fg(LINK).underlined() } else { Style::new().fg(Color::Magenta) };
@@ -1143,6 +1153,8 @@ const PANEL_HEAD: Color = Color::Indexed(236);
 pub(super) const YOURS: Color = Color::from_u32(0x2a2a2c);
 /// The space a code row starts with inside its panel.
 const PAD: &str = "  ";
+/// Marks a row that hangs a column into the gutter (never a modifier anything is drawn with).
+const HANGS: Modifier = Modifier::RAPID_BLINK;
 /// What an empty row of code is as text, so a block of code is copied whole (Y stops at a blank line);
 /// copying takes it out again.
 pub const EMPTY_CODE: char = '\u{2800}';
@@ -1175,6 +1187,8 @@ pub(super) struct Content<'a> {
     chat: bool,
     thread: &'a crate::tui::Thread,
     copy: &'a str,
+    /// The rows go through `guttered`, which gives a diff's sign the column it hangs in.
+    hang: bool,
 }
 
 type Laid = std::collections::HashMap<(&'static str, u64, usize), Vec<Line<'static>>>;
@@ -1253,6 +1267,7 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
     // prose, tables and code fill the column (as /width sets it)
     let prose = width;
     let mut fence = String::new();
+    let (mut pad, mut hangs) = ("", false);
     let mut lang = String::new();
     // a cited block's next line number (```246:249:app/src/a.rs), for its gutter
     let mut number: Option<usize> = None;
@@ -1290,28 +1305,33 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
             let (path, lines_said, named_lang, start) = cited(named);
             lang = named_lang;
             number = start;
+            // a block under a step keeps its pad (the step takes it off again, see `flat`); a reply's stands on the words
+            let literal = named.contains(" · ");
+            hangs = style.hang && !literal && matches!(lang.split_whitespace().next(), Some("diff" | "patch"));
+            pad = if literal { PAD } else if hangs { " " } else { "" };
             // a panel, as Zed draws a code block: a head row (the file and its lines, its language, how to copy it), the code under it
             if !fence.is_empty() {
                 let head = Style::new().bg(PANEL_HEAD);
-                let mut spans = vec![Span::styled("  ", head)];
+                let mut spans = vec![Span::styled(pad, if hangs { head.add_modifier(HANGS) } else { head })];
                 if !path.is_empty() {
                     let linked = link(&path).is_some();
                     spans.push(Span::styled(path, if linked { head.fg(LINK).underlined() } else { head.fg(Color::Gray) }));
                     spans.push(Span::styled(format!("  {lines_said}"), dim().bg(PANEL_HEAD)));
                 }
-                let right = if style.copy.is_empty() { lang.clone() } else { format!("{}   {} copy  ", lang, style.copy) };
+                let right = if style.copy.is_empty() { lang.clone() } else { format!("{}   {} copy", lang, style.copy) };
                 let used: usize = spans.iter().map(|s| s.width()).sum();
-                spans.push(Span::styled(" ".repeat(block.saturating_sub(used + right.chars().count())), head));
+                spans.push(Span::styled(" ".repeat((block + usize::from(hangs)).saturating_sub(used + right.chars().count())), head));
                 spans.push(Span::styled(lang.clone(), dim().bg(PANEL_HEAD)));
                 if !style.copy.is_empty() {
                     spans.push(Span::styled("   ", head));
                     spans.push(Span::styled(format!("{} ", style.copy), Style::new().bold().bg(PANEL_HEAD)));
-                    spans.push(Span::styled("copy  ", dim().bg(PANEL_HEAD)));
+                    spans.push(Span::styled("copy", dim().bg(PANEL_HEAD)));
                 }
-                out.push(one_row(spans, block));
+                out.push(one_row(spans, block + usize::from(hangs)));
                 lang = lang.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
             } else {
-                out.push(Line::from(Span::styled(" ".repeat(block), Style::new().bg(PANEL))));
+                let panel = Style::new().bg(PANEL);
+                out.push(Line::from(Span::styled(" ".repeat(block + usize::from(hangs)), if hangs { panel.add_modifier(HANGS) } else { panel })));
             }
             continue;
         }
@@ -1327,8 +1347,11 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
             let gutter = number.map_or(0, |n| (n + 999).to_string().len() + 2);
             let shown = number;
             number = number.map(|n| n + 1);
-            for (k, part) in rows_of(coloured, block.saturating_sub(4 + hang + gutter).max(8)).into_iter().enumerate() {
-                let mut spans = vec![Span::styled(PAD, panel)];
+            let wide = block + usize::from(hangs);
+            // (a padded block keeps as much clear at its right; a reply's code runs to the edge)
+            for (k, part) in rows_of(coloured, wide.saturating_sub(2 * pad.len() + hang + gutter).max(8)).into_iter().enumerate() {
+                // a diff's sign is the pad's place: it hangs, and the text stands on the words' column
+                let mut spans = vec![Span::styled(if hangs { "" } else { pad }, if hangs { panel.add_modifier(HANGS) } else { panel })];
                 if let Some(n) = shown {
                     let said = if k == 0 { n.to_string() } else { String::new() };
                     spans.push(Span::styled(format!("{said:>w$}  ", w = gutter - 2), dim().bg(PANEL)));
@@ -1338,7 +1361,7 @@ fn said_lines(style: Content<'_>, text: &str, width: usize, out: &mut Vec<Line<'
                 }
                 spans.extend(part.into_iter().map(|s| s.patch_style(panel)));
                 let used: usize = spans.iter().map(|s| s.width()).sum();
-                spans.push(Span::styled(" ".repeat(block.saturating_sub(used)), panel));
+                spans.push(Span::styled(" ".repeat(wide.saturating_sub(used)), panel));
                 out.push(Line::from(spans));
             }
             continue;
@@ -1828,10 +1851,15 @@ fn guttered(out: Vec<Line<'static>>, roles: bool) -> Vec<Line<'static>> {
             continue;
         }
         after_role = false;
-        let lead = match (&mark, blank(&l)) {
+        let mut lead = match (&mark, blank(&l)) {
             (Some(_), false) => mark.take().unwrap_or_default(),
             _ => Span::raw(" ".repeat(GUTTER)),
         };
+        // ponytail: vim's selection counts GUTTER columns, one off on a diff's rows; a per-row gutter when that bites
+        if l.spans.first().is_some_and(|s| s.style.add_modifier.contains(HANGS)) && let Some(less) = lead.content.strip_suffix(' ') {
+            lead.content = less.to_string().into();
+            l.spans[0].style.add_modifier.remove(HANGS);
+        }
         l.spans.insert(0, lead);
         done.push(l);
     }
@@ -1870,7 +1898,7 @@ fn question_history(turns: &mut Vec<&Turn>, active: Option<&crate::types::Asks>)
 pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let thread = app.layout.thread();
     let copy = app.keys.shown("Y");
-    let style = Content { chat: app.layout.mode == crate::tui::Mode::Chat, thread, copy: &copy };
+    let style = Content { chat: app.layout.mode == crate::tui::Mode::Chat, thread, copy: &copy, hang: false };
     // A conversation taken up again after a switch has its earlier turns
     // already shown above the band: only what it wrote since is its own here.
     let fresh = |t: &&Turn| app.session.live_from.is_none_or(|from| crate::types::seconds(&t.at).is_none_or(|at| at >= from));
@@ -2169,7 +2197,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             "said" => {
                 handed = false;
                 out.push(Line::default());
-                laid("said", &t.text, prose, &mut out, |o| reply_lines(style, &t.text, prose, o));
+                laid("said", &t.text, prose, &mut out, |o| reply_lines(Content { hang: true, ..style }, &t.text, prose, o));
             }
             // a picture: pasted into the thread, or shown by a tool (a screenshot, an image it read)
             "image" => {
@@ -2288,7 +2316,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let last_said = app.session.live.values().map(|t| &**t).rev().find(|t| t.kind == "said").map_or("", |t| t.text.as_str());
     if app.session.working() && !writing.is_empty() && !last_said.trim_start().starts_with(writing.lines().next().unwrap_or("")) {
         let mut said = Vec::new();
-        reply_lines(style, writing, prose, &mut said);
+        reply_lines(Content { hang: true, ..style }, writing, prose, &mut said);
         out.push(Line::default());
         // as the answer will read: only the cursor at its end says it is still being written
         out.extend(said);
@@ -2576,7 +2604,7 @@ pub fn row_id(key: &str) -> u64 {
 /// A line with a key of its own: told by the span that ends it, as a reply can end in the marks themselves.
 fn is_fold(l: &Line) -> bool { keyed(l) > 0 }
 
-/// How many keys it has: a choice with `⏎ send` at its end has two.
+/// How many keys it has: a choice with `Enter send` at its end has two.
 fn keyed(l: &Line) -> usize { l.spans.iter().rev().take_while(|s| s.content.is_empty() && s.style == KEYED).count() }
 
 /// Text with its spaces as one: for telling whether one is part of another.
@@ -2658,8 +2686,8 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
             // (a choice of several rows has one key: where its first one stands is where it is)
             if i == 0 || top == area.y || app.fold_at(i - 1) != Some(key) { app.card_drawn(key, top); }
             hit(app, area.x, top, wide, y - top, Hit::Row(row_id(key)));
-            // `⏎ send` at the end of a choice does its own thing (drawn last, it takes the click)
-            if let Some(end) = app.fold_end(i) && let Some(at) = line.spans.iter().rposition(|s| s.content.starts_with('⏎')) {
+            // `Enter send` at the end of a choice does its own thing (drawn last, it takes the click)
+            if let Some(end) = app.fold_end(i) && let Some(at) = line.spans.iter().rposition(|s| s.content == crate::subs::SEND || s.content == crate::subs::OPEN) {
                 let left = line.spans[..at].iter().map(Span::width).sum::<usize>().min(wide as usize) as u16;
                 app.card_drawn(end, top);
                 hit(app, area.x + left, top, wide - left, 1, Hit::Row(row_id(end)));
@@ -2721,7 +2749,7 @@ pub fn plain(lines: &[Line]) -> Vec<String> {
             if words.first().is_some_and(|s| s.style.bg == Some(PANEL_HEAD)) {
                 return String::new();
             }
-            if words.first().is_some_and(|s| s.style.bg == Some(PANEL) && s.content == PAD) {
+            if words.first().is_some_and(|s| s.style.bg == Some(PANEL) && (s.content == PAD || s.content.is_empty())) {
                 let code: String = words[1..].iter().map(|s| s.content.as_ref()).collect::<String>().trim_end().to_string();
                 return if code.is_empty() { EMPTY_CODE.to_string() } else { code };
             }
@@ -2746,6 +2774,23 @@ pub fn rows(line: &Line, width: u16) -> u16 {
 }
 
 // ---- the prompt and the status line ----------------------------------------------
+
+/// "Tell claude more…   Esc or click to write here" where the row has no room for it: what leads
+/// up to the key goes first, and no word is cut in the middle.
+fn card_hint(hint: String, room: usize) -> String {
+    match hint.split_once("more…   ") {
+        Some((_, key)) if shown(&hint) > room => cut_words(&format!(" {key}"), room),
+        _ => hint,
+    }
+}
+
+#[test]
+fn the_hint_under_a_card_is_shortened_by_whole_words() {
+    let said = " Tell claude more…   Esc or click to write here";
+    assert_eq!(card_hint(said.into(), 80), said);
+    assert_eq!(card_hint(said.into(), 40), " Esc or click to write here");
+    assert!(card_hint(said.into(), 24).ends_with("write…"), "{}", card_hint(said.into(), 24));
+}
 
 /// The prompt line: the agent's name in its colour, then what you type. A
 /// question takes it.
@@ -2797,6 +2842,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
     let _ = asks;
     let hw: u16 = head.iter().map(|s| s.width() as u16).sum();
     if app.input.text.is_empty() {
+        let hint = card_hint(hint, w.saturating_sub(hw) as usize);
         let mut spans = head;
         spans.push(Span::styled(hint, HOME_META));
         put(frame, x, y, w, Line::from(spans));
@@ -2851,7 +2897,9 @@ fn draft(app: &App, w: u16) -> Draft {
     let mode = vim_mode(app);
     let label = mode.map_or_else(|| format!(" {} ", app.keys.button("Send", "enter")), |m| format!(" {m} "));
     let len = Span::raw(&label).width() as u16;
-    let send = (draft_visible(app) && w >= len + 16 && (mode.is_some() || !app.session.unconfirmed())).then_some(label);
+    // on the canvas an empty box draws no Send (see `Draft::draw`): no room is kept for it, or what the box says is cut
+    let unsent = mode.is_none() && app.canvas_on() && !app.koala_welcome() && app.input.text.trim().is_empty();
+    let send = (draft_visible(app) && !unsent && w >= len + 16 && (mode.is_some() || !app.session.unconfirmed())).then_some(label);
     let w = if send.is_some() { w - len - 2 } else { w };
     if app.koala_welcome() || !draft_visible(app) || app.input.text.is_empty() {
         return Draft { lines: Vec::new(), cursor: (0, 0), width: w, send };
@@ -3594,11 +3642,15 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, about: bool, ref
         put(frame, x, at, 10, Line::from(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(name, if on { HOME_TEXT.bold() } else { HOME_META })]));
         choices_row(app, frame, x + 10, at, w.saturating_sub(10), choices, picked, on);
         at += 1;
-    }
-    if about && let Some((a, m)) = app.ribbon_chosen().filter(|(a, m)| !refused || app.model_why(a, m).is_none()) {
-        let room = w.saturating_sub(11) as usize;
-        let line = model_line(&app.model_says(&a, &m), app.left_words(&a, &m), room);
-        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(line, HOME_META));
+        // what it says is of the model, so it stands under Model; its row is kept when it says nothing, so Effort holds still
+        if about && row == crate::Row::Model {
+            if let Some((a, m)) = app.ribbon_chosen().filter(|(a, m)| !refused || app.model_why(a, m).is_none()) {
+                let room = w.saturating_sub(11) as usize;
+                let line = model_line(&app.model_says(&a, &m), app.left_words(&a, &m), room);
+                put(frame, x + 11, at, w.saturating_sub(11), Line::styled(line, HOME_META));
+            }
+            at += 1;
+        }
     }
 }
 
@@ -4242,6 +4294,9 @@ pub(super) fn slide(app: &App) -> f32 {
 }
 
 pub const SPLIT_MIN: u16 = 96;
+/// The least a thread keeps beside a review, and the narrowest screen with room for both: else the review takes it all.
+const BESIDE_REVIEW: u16 = 72;
+pub const REVIEW_SPLIT: u16 = BESIDE_REVIEW + 40;
 
 /// How wide mallee is beside a review: the review keeps the larger part.
 pub fn side_width(total: u16) -> u16 {
@@ -4250,7 +4305,18 @@ pub fn side_width(total: u16) -> u16 {
 
 /// mallee's width beside a review: as you dragged it, kept 40 columns each side at least, else side_width's.
 pub fn split_side(app: &App, total: u16) -> u16 {
-    dragged_side(app.review_side, total)
+    beside_review(app.review_side, total)
+}
+
+fn beside_review(dragged: Option<u16>, total: u16) -> u16 {
+    dragged_side(dragged, total).max(BESIDE_REVIEW.min(total))
+}
+
+#[test]
+fn a_thread_beside_a_review_keeps_72_columns() {
+    assert_eq!([120, 200].map(|total| beside_review(None, total)), [72, 80]);
+    assert_eq!(beside_review(Some(40), 160), 72);
+    assert_eq!(REVIEW_SPLIT, 112);
 }
 
 fn dragged_side(dragged: Option<u16>, total: u16) -> u16 {
@@ -4288,6 +4354,8 @@ pub fn column(app: &App, width: u16) -> (u16, u16) {
     let most = split_rule(app, width).map_or(most, |rule| rule.saturating_sub(x + 2));
     // the width said is the whole of it, the card's edges two columns out at each side included
     let w = if app.layout.width == 0 { most } else { app.layout.width.saturating_sub(4).min(most) };
+    // one right edge: your words, code and the composer end where a line of prose does
+    let w = w.min(READING + GUTTER as u16);
     (x + if app.layout.centered { (most - w) / 2 } else { 0 }, w)
 }
 
@@ -4302,7 +4370,7 @@ fn sidebar_prefix(app: &App) -> String {
 
 /// The least the thread keeps beside the sidebars: more with a terminal beside it.
 pub(super) fn thread_room(app: &App, width: u16) -> u16 {
-    if app.split_terminal() && width >= SPLIT_MIN { 86 } else { 50 }
+    if app.split_terminal() && width >= SPLIT_MIN { 86 } else if app.split_review() { BESIDE_REVIEW } else { 50 }
 }
 
 /// Whether the left sidebar is open with enough room beside the thread.
@@ -5399,7 +5467,7 @@ fn doc_side(app: &App, frame: &mut Frame, mut head: Vec<Span<'static>>, title: &
     put(frame, x + w - 1, grid::RULE + 1, 1, Line::styled("×", dim()));
     hit(app, x + w - 1, grid::RULE + 1, 1, 1, Hit::PlanClose);
     let mut lines = Vec::new();
-    said_lines(Content { chat: false, thread: app.layout.thread(), copy: "" }, text, w as usize, &mut lines);
+    said_lines(Content { chat: false, thread: app.layout.thread(), copy: "", hang: false }, text, w as usize, &mut lines);
     // the plan's lines, as said, for a click to comment on one; the one commented on lit
     let pick = act.is_some();
     let said: Vec<String> = if pick { lines.iter().map(|l| mallee::plan::quote(text, &l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())).collect() } else { vec![] };
@@ -6770,7 +6838,7 @@ fn overlays(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item])
 pub(crate) mod tests {
     pub(crate) fn content() -> super::Content<'static> {
         static THREAD: std::sync::LazyLock<crate::tui::Thread> = std::sync::LazyLock::new(Default::default);
-        super::Content { chat: false, thread: &THREAD, copy: "Y" }
+        super::Content { chat: false, thread: &THREAD, copy: "Y", hang: false }
     }
     #[test]
     fn the_mode_gives_way_to_a_note_that_has_no_room_beside_it() {
@@ -7001,6 +7069,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_questions_details_stand_in_one_column_for_all_its_options() {
+        let a = crate::types::Asks { text: "Which currency?".into(), options: vec!["Local".into(), "Euros".into()],
+            notes: vec!["What the customer pays in.".into(), "The shop's own books are kept in euros, so both can be shown.".into()], ..Default::default() };
+        let rows = |w| super::question_body(&crate::Question::default(), &a, None, w, crate::tui::Notes::All, 40).into_iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>();
+        let beside = |rows: &[String]| [("Local", "What the"), ("Euros", "The shop")].map(|(o, d)| rows.iter().any(|r| r.contains(o) && r.contains(d)));
+        assert_eq!(beside(&rows(100)), [true, true]);
+        // the second one's doesn't fit beside it here: then neither stands there
+        assert_eq!(beside(&rows(60)), [false, false], "{:#?}", rows(60));
+    }
+
+    #[test]
     fn an_approvals_lines_stand_as_they_came_and_a_plain_question_reads_as_a_paragraph() {
         let rows = |text: &str, options: &[&str], w| {
             let a = crate::types::Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };
@@ -7033,7 +7112,8 @@ pub(crate) mod tests {
         let wide = rows(60);
         assert_eq!(wide[2], format!("❯ 1  iOS  recommended{}SwiftUI", " ".repeat(32)));
         assert!(wide[3].starts_with("  2  Android") && wide[3].ends_with("a phone") && wide[3].chars().count() == 60, "{wide:?}");
-        assert_eq!(rows(44)[3..], ["  2  Android", "     needs the emulator on box, or a phone"]);
+        // (one that doesn't fit beside its answer takes them all under: never mixed)
+        assert_eq!(rows(44)[3..], ["     SwiftUI", "  2  Android", "     needs the emulator on box, or a phone"]);
         q.air.set(1);
         assert_eq!((rows(60)[3].is_empty(), rows(60).last().unwrap().as_str()), (false, ""), "one blank row over what sends it");
         q.air.set(2);
@@ -7344,6 +7424,21 @@ pub(crate) mod tests {
         assert!(out[2].spans.iter().all(|s| s.style.bg == Some(PANEL)));
         assert!(out[5].to_string().contains("```lua"));
         assert!(out.iter().all(|l| l.width() <= 32));
+    }
+
+    #[test]
+    fn code_stands_on_the_words_column_and_a_diffs_sign_hangs() {
+        let mut out = Vec::new();
+        let text = "Words\n```rust\nfn a() {}\n```\n```diff\n-old\n+new\n```";
+        // a panel with no gutter to hang into (the plan's, your own words) keeps to its width
+        said_lines(content(), text, 40, &mut out);
+        assert!(out.iter().all(|l| l.width() <= 40 && !l.spans.iter().any(|s| s.style.add_modifier.contains(HANGS))));
+        out.clear();
+        said_lines(super::Content { hang: true, ..content() }, text, 40, &mut out);
+        let rows: Vec<String> = out.iter().map(ToString::to_string).collect();
+        assert!(rows.iter().any(|r| r.starts_with("fn a()")) && rows.iter().any(|r| r.starts_with("+new")), "{rows:?}");
+        assert!(out.iter().filter(|l| l.spans[0].style.add_modifier.contains(HANGS)).all(|l| l.width() == 41), "{rows:?}");
+        assert!(rows.iter().any(|r| r.ends_with("copy") && r.chars().count() == 40), "{rows:?}");
     }
 
     #[test]

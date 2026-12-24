@@ -326,7 +326,7 @@ pub(crate) struct Phone {
     pub work: crate::start::Work,
     /// held by a search that is on its way
     pub searching: std::sync::Arc<()>,
-    names: Arc<crate::names::Names>,
+    pub names: Arc<crate::names::Names>,
     /// the threads begun from here: in the list soon, if they aren't yet
     begun: Vec<String>,
     /// it was told that a switch left the open thread two agents
@@ -461,6 +461,17 @@ fn head(t: &Thread) -> types::ConversationHead {
 }
 
 impl Home {
+    /// The local checkout folder of `p["thread"]` when it is the open thread and may be inspected by this browser.
+    pub(crate) fn open_folder(&self, s: &Session, p: &Value) -> Option<String> {
+        if !self.web { return None; }
+        let thread = p["thread"].as_str()?;
+        let o = s.opened.as_ref().filter(|o| o.is(thread))?;
+        if o.elsewhere().is_some() || o.t.row.koala || o.folder().is_empty() || crate::names::holds_home(Path::new(o.folder())) {
+            return None;
+        }
+        Some(o.folder().to_owned())
+    }
+
     pub(crate) fn request(&mut self, s: &mut Session, method: &str, p: &Value, id: &Value) -> Option<Result<Value, Refusal>> {
         let thread = p["thread"].as_str();
         Some(match method {
@@ -509,7 +520,7 @@ impl Home {
             "mode" if thread.is_some() => return self.change_mode(s, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             // (the browser alone draws one)
-            "picture" if self.web => return self.to_open(s, method, p, id),
+            "picture" | "file" if self.web => return self.to_open(s, method, p, id),
             "commands" | "names" | "here" if self.web => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
@@ -714,13 +725,13 @@ impl Home {
         if let Some(far) = &self.phone.far {
             if far.thread != thread && far.asked != thread { return Some(Err(Refusal::Gone)); }
             let machine = far.machine.clone();
-            if matches!(method, "commands" | "names" | "here") { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
+            if matches!(method, "commands" | "names" | "here" | "file") { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
             if !far.ready { return Some(Err(Refusal::Busy(format!("{machine} is not connected. Nothing was sent.")))); }
             return self.pass(&machine, method, p.clone(), id).err().map(Err);
         }
         let Some(o) = s.opened.as_ref().filter(|o| o.is(thread)) else { return Some(Err(Refusal::Gone)) };
         if method == "plan" { return Some(plan(s)); }
-        if matches!(method, "review" | "fix" | "picture") && let Some(machine) = o.elsewhere() {
+        if matches!(method, "review" | "fix" | "picture" | "file") && let Some(machine) = o.elsewhere() {
             return Some(Err(Refusal::Unsupported(format!("Its changes are on {machine}. Open the thread there."))));
         }
         if matches!(method, "commands" | "names" | "here") {
@@ -763,6 +774,14 @@ impl Home {
             let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
             let (path, before) = (p["path"].as_str().unwrap_or("").to_owned(), p["before"] == true);
             self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::picture(&folder, &path, before)))); });
+            return None;
+        }
+        if method == "file" {
+            if !self.web { return Some(Err(Refusal::Unsupported("Use Mallee in a terminal for it.".into()))); }
+            if o.t.row.koala || o.folder().is_empty() { return Some(Err(Refusal::Unsupported("This thread has no checkout.".into()))); }
+            let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
+            let path = p["path"].as_str().unwrap_or("").to_owned();
+            self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::file(&folder, &path)))); });
             return None;
         }
         if o.starting.is_some() { return Some(Err(Refusal::Busy("Its agent is starting. Nothing was sent.".into()))); }
@@ -2200,5 +2219,124 @@ mod tests {
             home.refresh(&mut s);
             assert_eq!(s.dirty, told, "{ago} {kept}");
         }
+    }
+
+    #[test]
+    fn search_and_file_follow_terminal_order_and_keep_shut_files_hidden() {
+        let top = tempfile::tempdir().unwrap();
+        let shop = top.path().join("shop");
+        let outside = top.path().join("secret.txt");
+        std::fs::write(&outside, "outside secret\n").unwrap();
+        std::fs::create_dir_all(shop.join("src/sub")).unwrap();
+        std::fs::create_dir_all(shop.join(".ssh")).unwrap();
+        for (rel, body) in [
+            ("till.rs", "top till\n"),
+            ("src/till_extra.rs", "extra\n"),
+            ("src/till.rs", "fn till() {}\n"),
+            ("src/sub/cart.rs", "cart\n"),
+            ("tracked_dir/config", "tracked ok\n"),
+            (".env", "API_KEY=secret\nDB_PASS=xyz\n"),
+            ("secrets.yaml", "token: 123\n"),
+            (".ssh/id_rsa", "PRIVATE\n"),
+            ("ignored.log", "ignored\n"),
+            (".gitignore", "ignored.log\n"),
+        ] {
+            std::fs::create_dir_all(shop.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(shop.join(rel), body).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, shop.join("link_out.txt")).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&shop)
+            .args(["-c", "user.name=A", "-c", "user.email=a@example.com"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+
+        // Test FIFO and >4 MB file on disk
+        assert!(std::process::Command::new("mkfifo").arg(shop.join("tracked_fifo")).status().unwrap().success());
+        std::fs::write(shop.join("big.txt"), vec![b'a'; (4 << 20) + 1]).unwrap();
+
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.host, home.watched, home.read, home.web) = ("MacBook".into(), true, true, true);
+        home.threads = vec![at_rest("a", &shop)];
+        ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+
+        let search = |home: &mut Home, s: &mut Session, params: Value| -> Value {
+            let sync = ask(home, s, 10, "search", params);
+            if !sync.is_empty() { return sync[0].clone(); }
+            loop { if let Msg::Home(News::Answered(line)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() { return line; } }
+        };
+
+        // Matches terminal order + exact-first, multi-word case-insensitive, names only, no shut files
+        let r = search(&mut home, &mut s, json!({"words": "src/till.rs", "thread": "claude:a"}));
+        assert_eq!(r["result"]["files"], json!(["src/till.rs"]));
+        let r = search(&mut home, &mut s, json!({"words": "till", "thread": "claude:a"}));
+        assert_eq!(r["result"]["files"], json!(["src/till.rs", "src/till_extra.rs", "till.rs"]));
+        let r = search(&mut home, &mut s, json!({"words": "CART SRC", "thread": "claude:a"}));
+        assert_eq!(r["result"]["files"], json!(["src/sub/cart.rs"]));
+        for shut_q in [".env", "secrets", "id_rsa"] {
+            let r = search(&mut home, &mut s, json!({"words": shut_q, "thread": "claude:a"}));
+            assert_eq!(r["result"]["files"], json!([]), "{shut_q} must never be named");
+        }
+        // Without matching open thread or on remote thread: no files named
+        let r = search(&mut home, &mut s, json!({"words": "till"}));
+        assert_eq!(r["result"]["files"].as_array().map_or(0, Vec::len), 0);
+        let r = search(&mut home, &mut s, json!({"words": "till", "thread": "claude:b"}));
+        assert_eq!(r["result"]["files"].as_array().map_or(0, Vec::len), 0);
+
+        // Opening an open file works; opening shut/ignored/escaped files is refused
+        assert!(ask(&mut home, &mut s, 11, "file", json!({"thread": "claude:a", "path": "src/till.rs"})).is_empty());
+        let opened = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 11 { break res.unwrap(); } };
+        assert_eq!(opened["file"], "src/till.rs");
+        assert_eq!(opened["rows"][0]["text"], "fn till() {}");
+        for bad in [".env", "secrets.yaml", ".ssh/id_rsa", "ignored.log", "../secret.txt", "link_out.txt", "tracked_fifo", ""] {
+            assert!(ask(&mut home, &mut s, 12, "file", json!({"thread": "claude:a", "path": bad})).is_empty());
+            let res = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 12 { break res; } };
+            assert!(res.is_err(), "{bad} must be refused");
+        }
+        // >4 MB returns only a notice, never its lines
+        assert!(ask(&mut home, &mut s, 15, "file", json!({"thread": "claude:a", "path": "big.txt"})).is_empty());
+        let big = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 15 { break res.unwrap(); } };
+        assert_eq!(big["rows"].as_array().unwrap().len(), 1);
+        assert!(big["rows"][0]["text"].as_str().unwrap().starts_with("too large to show"));
+
+        // Subfolder thread: search and file() share checkout root, distinguishing top till.rs from src/till.rs
+        let mut sub_thread = at_rest("sub", &shop.join("src"));
+        sub_thread.row.thread = "claude:sub".into();
+        home.threads.push(sub_thread);
+        ask(&mut home, &mut s, 16, "open", json!({"thread": "claude:sub"}));
+        let r = search(&mut home, &mut s, json!({"words": "till", "thread": "claude:sub"}));
+        assert_eq!(r["result"]["files"], json!(["src/till.rs", "src/till_extra.rs", "till.rs"]));
+        assert!(ask(&mut home, &mut s, 17, "file", json!({"thread": "claude:sub", "path": "till.rs"})).is_empty());
+        let top_till = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 17 { break res.unwrap(); } };
+        assert_eq!(top_till["rows"][0]["text"], "top till");
+        assert!(ask(&mut home, &mut s, 18, "file", json!({"thread": "claude:sub", "path": "src/till.rs"})).is_empty());
+        let sub_till = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 18 { break res.unwrap(); } };
+        assert_eq!(sub_till["rows"][0]["text"], "fn till() {}");
+
+        // Tracked dir swapped for a symlink to .git inside the checkout must be refused by its real path
+        std::fs::remove_dir_all(shop.join("tracked_dir")).unwrap();
+        std::os::unix::fs::symlink(shop.join(".git"), shop.join("tracked_dir")).unwrap();
+        assert!(ask(&mut home, &mut s, 19, "file", json!({"thread": "claude:sub", "path": "tracked_dir/config"})).is_empty());
+        let dir_link = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 19 { break res; } };
+        assert!(dir_link.is_err(), "symlinked dir to .git must be refused");
+
+        // Renamed kept-shut file (.env -> env.bak) hidden by Changes must also be refused by file()
+        std::fs::rename(shop.join(".env"), shop.join("env.bak")).unwrap();
+        assert!(ask(&mut home, &mut s, 20, "file", json!({"thread": "claude:sub", "path": "env.bak"})).is_empty());
+        let renamed_shut = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 20 { break res; } };
+        assert!(renamed_shut.is_err(), "renamed kept-shut file must be refused");
+
+        // Restore claude:a open before checking remote/phone refusal
+        ask(&mut home, &mut s, 21, "open", json!({"thread": "claude:a"}));
+
+        // Phone (!self.web) and remote threads are refused
+        home.sample_elsewhere(&mut s);
+        assert_eq!(search(&mut home, &mut s, json!({"words": "till", "thread": "claude:a"}))["result"]["files"].as_array().map_or(0, Vec::len), 0);
+        assert_eq!(ask(&mut home, &mut s, 13, "file", json!({"thread": "claude:a", "path": "src/till.rs"}))[0]["code"], "unsupported");
+        home.web = false;
+        assert_eq!(search(&mut home, &mut s, json!({"words": "till", "thread": "claude:a"}))["code"], "unsupported");
+        let r = ask(&mut home, &mut s, 14, "file", json!({"thread": "claude:a", "path": "src/till.rs"}));
+        assert_eq!(r[0]["error"], "no koala method file");
+        assert!(!r[0].to_string().contains("till"), "{r:?}");
     }
 }

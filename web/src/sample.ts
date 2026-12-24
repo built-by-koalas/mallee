@@ -868,6 +868,10 @@ class Host {
       const { path, before } = params as Calls["picture"]["params"];
       return { result: pictured(path, before) } as Told<M>;
     }
+    if (method === "file") {
+      const { path } = params as Calls["file"]["params"];
+      return { result: { file: path, cut: false, rows: [{ kind: "same", new: 1, text: `// ${path}` }, { kind: "same", new: 2, text: "export const example = true;" }] } } as Told<M>;
+    }
     if (method === "review") {
       if (this.kind === "changesPictures") return { result: picturedChanges() } as Told<M>;
       this.reviews++;

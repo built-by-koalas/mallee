@@ -54,12 +54,12 @@ use types::{ConversationHead, Turn};
 use readers::Conversation;
 use slash::Item;
 
-const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's threads) · tab: the agents and their models\n\
+const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's threads) · Tab: the agents and their models\n\
 ⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, threads and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
-enter sends, and steers it while it works · alt enter waits for its turn to end · alt ↑ takes the queue back · ⇧↩ or ⌃J a new line\n\
+Enter sends, and steers it while it works · ⌥Enter waits for its turn to end · ⌥↑ takes the queue back · ⇧Enter or ⌃J a new line\n\
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
-⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L threads · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
-esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
+⌃L Inbox · ↑↓ and Enter choose an answer · Space toggles checkboxes · ⌃Z L threads · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
+Esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
 ⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P agent and model · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
 ⌃C clears, stops, or twice quits · PgUp/PgDn scroll";
@@ -2483,14 +2483,18 @@ impl App {
                     let exe = exe.to_string_lossy();
                     let mut command = vec!["new-window", "-c", &checkout, "env", "MALLEE_START=koala", &exe];
                     if let Some(id) = thread.as_deref() { command.extend(["--thread", id]); }
-                    return self.host(&command, &[]);
+                    return self.new_mallee(&command[1..]);
                 }
                 let mut command = format!("exec {} --here", tmux::quote(&exe.to_string_lossy()));
                 if let Some(id) = thread { command.push_str(&format!(" --thread {}", tmux::quote(&id))); }
                 if let Some(slug) = review { command.push_str(&format!(" --review {}", tmux::quote(&slug))); }
-                self.host(&["new-window", "-c", &dir, &command], &[]);
+                self.new_mallee(&["-c", &dir, &command]);
             }
         }
+    }
+
+    fn new_mallee(&mut self, args: &[&str]) {
+        self.session.note = hosted::window(|| Command::new("tmux"), args).err().unwrap_or_default();
     }
 
     fn open_remote(&mut self, target: &str, root: &str) {
@@ -8156,6 +8160,7 @@ fn main() {
     }
     trace("began");
     if let Err(e) = run() {
+        hosted::cooked();
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -8528,6 +8533,7 @@ fn standalone_host(args: &[String]) -> Result<bool, String> {
 
     shell_style(&mut host, &tui::load().unwrap_or_default());
     shell_keys(&mut host, &keys::Keys::read().0);
+    hosted::cooked();
     let status = host.status().map_err(|e| format!("mallee: could not start tmux: {e}"))?;
     // tmux leaves the socket after its last pane exits. Never unlink a detached session.
     let socket = host_folder().join(&name);
@@ -8775,7 +8781,7 @@ fn run() -> Result<(), String> {
     let (opened, last) = match opening.join().unwrap_or_else(|_| Err("mallee: opening it failed".into())) {
         Ok(s) => s,
         Err(e) => {
-            ratatui::restore();
+            hosted::give_back();
             return Err(e);
         }
     };
@@ -8876,16 +8882,16 @@ fn run() -> Result<(), String> {
                 match std::mem::take(&mut app.session.note) {
                     note if !app.session.home() || app.session.starting.is_some() => app.session.note = note,
                     e => {
-                        ratatui::restore();
+                        hosted::give_back();
                         if app.offers_terminal(&conv) && let Some((pane, _)) = app.offered.take() {
                             // (⌃C closes this)
-                            eprintln!("mallee: {e}\n\n↵ opens that {}'s terminal · ⌃C closes this", conv.agent);
+                            eprintln!("mallee: {e}\n\nEnter opens that {}'s terminal · ⌃C closes this", conv.agent);
                             if std::io::stdin().read_line(&mut String::new()).is_ok_and(|n| n > 0) {
                                 tmux::agent_screen(&pane, false)?.status().map_err(|e| format!("mallee: {e}"))?;
                             }
                         // its own tmux would close over the reason
                         } else if app.host_socket.is_some() {
-                            eprintln!("mallee: {e}\n\n↵ closes this");
+                            eprintln!("mallee: {e}\n\nEnter closes this");
                             let _ = std::io::stdin().read_line(&mut String::new());
                         }
                         return Err(format!("mallee: {e}"));
@@ -8962,7 +8968,12 @@ fn run() -> Result<(), String> {
     let gone = std::io::Write::write_all(&mut out, b"\x1b[>4;0m").and_then(|()| std::io::Write::flush(&mut out)).is_err();
     if !gone {
         let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture, ratatui::crossterm::event::DisableBracketedPaste, ratatui::crossterm::event::DisableFocusChange, ratatui::crossterm::event::PopKeyboardEnhancementFlags);
-        ratatui::restore();
+        // another mallee takes this terminal over: raw till then, or what is typed meanwhile is read as lines
+        if app.switch_to.is_some() {
+            let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::terminal::LeaveAlternateScreen, ratatui::crossterm::cursor::Show);
+        } else {
+            hosted::give_back();
+        }
     }
     app.session.unfollow();
     // ponytail: one still starting as mallee quits is left open; closed when its launch ends would need the thread waited for
@@ -8978,15 +8989,16 @@ fn run() -> Result<(), String> {
     // tmux's client let go of as a client asks (one lost as mallee ends crashes the server of tmux 3.4 to 3.7b)
     mallee_mux::tmux::let_go();
     for l in &app.session.said_at_end {
-        eprintln!("mallee: {l}");
+        eprintln!("mallee: {l}\r");
     }
     if !app.session.home() && !app.stopped_all {
-        eprintln!("mallee: {} keeps running (its pane {}); `mallee {}` joins it again, `mallee stop` ends every agent here", app.session.agent, app.session.pane(), app.session.agent);
+        eprintln!("mallee: {} keeps running (its pane {}); `mallee {}` joins it again, `mallee stop` ends every agent here\r", app.session.agent, app.session.pane(), app.session.agent);
     }
     if let Some((path, thread, review)) = app.switch_to.take() {
         use std::os::unix::process::CommandExt;
-        let exe = mallee::executable().map_err(|e| e.to_string())?;
+        let exe = mallee::executable().map_err(|e| { let _ = ratatui::crossterm::terminal::disable_raw_mode(); hosted::cooked(); e.to_string() })?;
         let mut cmd = Command::new(exe);
+        cmd.env(hosted::BORN_RAW, "1");
         if path == config_file("agent") {
             cmd.current_dir(app.checkout()).env("MALLEE_START", "koala");
         } else {
@@ -8994,7 +9006,10 @@ fn run() -> Result<(), String> {
         }
         if let Some(id) = thread { cmd.args(["--thread", &id]); }
         if let Some(slug) = review { cmd.args(["--review", &slug]); }
-        return Err(cmd.exec().to_string());
+        let why = cmd.exec();
+        let _ = ratatui::crossterm::terminal::disable_raw_mode();
+        hosted::cooked();
+        return Err(why.to_string());
     }
     result
 }
@@ -9017,7 +9032,7 @@ fn foreground(terminal: &mut DefaultTerminal, app: &mut App, mut command: Comman
     use ratatui::crossterm::{event, execute};
     print!("\x1b[>4;0m");
     let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableBracketedPaste, event::DisableFocusChange, event::PopKeyboardEnhancementFlags);
-    ratatui::restore();
+    hosted::give_back();
     if command.get_current_dir().is_none() { command.current_dir(&app.session.root); }
     mallee::attention::looked(false); // the focus is told to it, not here
     // a view of an agent's terminal, not a program of yours: it goes with mallee when no one can come back to
@@ -9754,7 +9769,7 @@ mod tests {
         // one that may have arrived stays, to be looked at, and is taken back in its turn
         app.told(app.queued[1].id, "near".into(), Err(format!("mini is slow. It {} there.", mallee::remote::machine::MAYBE_SENT)));
         app.queued.push(q("near", Telling::Waits(std::time::Instant::now())));
-        assert!(app.session.note.ends_with("alt ↑ takes back what waits, the last first."), "{}", app.session.note);
+        assert!(app.session.note.ends_with("⌥↑ takes back what waits, the last first."), "{}", app.session.note);
         app.take_back();
         assert!(app.queued.len() == 2 && app.queued[1].telling == Telling::Look);
     }

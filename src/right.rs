@@ -489,7 +489,7 @@ pub(super) fn over(app: &App) -> bool {
 pub(super) fn main_width(app: &App, cols: u16) -> u16 {
     if app.right.is_some() {
         if cols < DOCKED { cols } else { cols - width(cols) }
-    } else if app.split_review() && cols >= view::SPLIT_MIN {
+    } else if app.split_review() && cols >= view::REVIEW_SPLIT {
         view::split_side(app, cols)
     } else {
         cols
@@ -800,7 +800,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
     }
     if app.right.is_none() {
         let Some(r) = app.review.as_ref().filter(|_| app.split_review()) else { return view::screen(app, frame) };
-        if full.width < view::SPLIT_MIN {
+        if full.width < view::REVIEW_SPLIT {
             r.x.set(0);
             if app.on_agent { return view::screen(app, frame); }
             return review::draw(r, frame, Rect { width: full.width.saturating_sub(MARGIN), ..full }, true);
@@ -872,8 +872,8 @@ impl Sidebar {
             if self.filtering {
                 Line::from(vec![
                     Span::styled("↑↓", Style::new().fg(accent()).bold()), Span::styled(" select  ", dim()),
-                    Span::styled("↵", Style::new().fg(accent()).bold()), Span::styled(" open  ", dim()),
-                    Span::styled("esc", Style::new().fg(accent()).bold()), Span::styled(" clear", dim()),
+                    Span::styled("Enter", Style::new().fg(accent()).bold()), Span::styled(" open  ", dim()),
+                    Span::styled("Esc", Style::new().fg(accent()).bold()), Span::styled(" clear", dim()),
                 ])
             } else {
                 Line::from(vec![

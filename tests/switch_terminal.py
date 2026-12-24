@@ -140,7 +140,7 @@ def put_in(m: Mallee, agent: str, pane: str, mode: str) -> None:
 
 def boxed(t: Terminal) -> str:
     """What stands in mallee's message box."""
-    return next((line.split("❯", 1)[1].replace("Send ↵", "").strip() for line in reversed(right_of(t).splitlines()) if "❯" in line), "")
+    return next((line.split("❯", 1)[1].replace("Enter Send", "").strip() for line in reversed(right_of(t).splitlines()) if "❯" in line), "")
 
 
 def whole(t: Terminal) -> str: return t.tmux("capture-pane", "-pt", t.target)

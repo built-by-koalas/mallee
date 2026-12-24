@@ -295,8 +295,8 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
         0
     };
     let wide_desc = any_about && wide && label_col_w > 0 && text_w > prefix_w + label_col_w + desc_gap + 15;
-    // Reserve room for `⏎ send` on every choice's first row regardless of `picked` or `keys`, so height never shifts.
-    let reserve_str = (!any_ticks).then(|| format!("⏎ {}", ask.send.unwrap_or("send")));
+    // Reserve room for `Enter send` on every choice's first row regardless of `picked` or `keys`, so height never shifts.
+    let reserve_str = (!any_ticks).then(|| format!("Enter {}", ask.send.unwrap_or("send")));
     let reserve_w = reserve_str.as_deref().map_or(0, str_w);
     let reserve_gap = if reserve_str.is_some() && text_w >= prefix_w + 1 + 2 + reserve_w { 2 } else { 1 };
     let reserve_fits = reserve_str.is_some() && text_w >= prefix_w + 1 + reserve_gap + reserve_w;
@@ -309,7 +309,7 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
         let is_picked = ask.picked == Some(i);
         let lit = ask.keys && is_picked;
         let send_str = if !any_ticks && lit && reserve_fits {
-            ask.send.map(|s| format!("⏎ {s}"))
+            ask.send.map(|s| format!("Enter {s}"))
         } else {
             None
         };
@@ -504,7 +504,7 @@ pub fn rows(ask: &Ask, width: usize) -> Vec<Row> {
     let ticked_count = ask.choices.iter().filter(|c| c.ticked == Some(true)).count();
     if any_ticks {
         if ask.keys && ask.picked.is_some() && ask.send.is_some() && ticked_count > 0 {
-            let label = clip_str(&format!("⏎ Send {ticked_count} picked"), text_w.saturating_sub(2));
+            let label = clip_str(&format!("Enter Send {ticked_count} picked"), text_w.saturating_sub(2));
             let lw = str_w(&label);
             let content = Line::from(vec![
                 Span::raw("  "),
@@ -683,7 +683,7 @@ mod tests {
                 })
                 .collect::<String>()
         };
-        assert_eq!(col_slice(send_range.clone()), "⏎ send");
+        assert_eq!(col_slice(send_range.clone()), "Enter send");
         assert_eq!(pick_range.start, 0);
         assert_eq!(pick_range.end, send_range.start);
     }
@@ -704,8 +704,8 @@ mod tests {
         // No inline send on the picked row when ticks are used.
         let picked_row = built.iter().find(|r| text_of(r).contains("❯")).unwrap();
         assert!(!picked_row.hits.iter().any(|(_, p)| *p == Part::Send));
-        // Summary row below choices has Send hit covering "⏎ Send 2 picked".
-        let send_row = built.iter().find(|r| text_of(r).contains("⏎ Send 2 picked")).unwrap();
+        // Summary row below choices has Send hit covering "Enter Send 2 picked".
+        let send_row = built.iter().find(|r| text_of(r).contains("Enter Send 2 picked")).unwrap();
         assert_eq!(send_row.hits.len(), 1);
         assert_eq!(send_row.hits[0].1, Part::Send);
     }

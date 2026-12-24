@@ -878,12 +878,12 @@ impl Page for UsagePage {
         let mut line = Line::default();
         let by_hint = format!("by {}", by_next_hint(self.by));
         let pairs = [
-            ("⏎", "open"),
-            ("tab", by_hint.as_str()),
+            ("Enter", "open"),
+            ("Tab", by_hint.as_str()),
             ("↔", "days"),
             ("a", "ask all"),
             ("r", "count again"),
-            ("esc", "back"),
+            ("Esc", "back"),
         ];
         for (i, (k, does)) in pairs.iter().enumerate() {
             if i > 0 { line.push_span("  "); }

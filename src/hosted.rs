@@ -5,7 +5,8 @@
 //! A mallee only ever ends itself: it can't know whose another host is. Agents run on another tmux server,
 //! so none goes with a host.
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::os::unix::fs::OpenOptionsExt;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -18,6 +19,47 @@ const GRACE: Duration = Duration::from_secs(600);
 pub const TOLD: &str = "@mallee_resume";
 /// On a host: the process id of the mallee that opened it, which waits outside to tell its name.
 pub const OPENER: &str = "@mallee_opener";
+
+/// Set on a mallee whose terminal came to it holding keys as typed: it hands it back reading lines.
+pub const BORN_RAW: &str = "MALLEE_BORN_RAW";
+
+/// The tty reads lines (`true`), or holds keys as they are typed.
+fn lines(tty: impl std::os::fd::AsFd, on: bool) -> rustix::io::Result<()> {
+    use rustix::termios::{InputModes, LocalModes, OptionalActions, OutputModes, tcgetattr, tcsetattr};
+    let mut modes = tcgetattr(&tty)?;
+    modes.input_modes.set(InputModes::ICRNL | InputModes::IXON, on);
+    modes.local_modes.set(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG | LocalModes::IEXTEN, on);
+    if on { modes.output_modes.insert(OutputModes::OPOST); }
+    tcsetattr(&tty, OptionalActions::Now, &modes)
+}
+
+/// For a mallee that goes before it took the terminal, or that gives it to a program which expects lines.
+pub fn cooked() {
+    if std::env::var_os(BORN_RAW).is_some() { let _ = lines(std::io::stdin(), true); }
+}
+
+/// `ratatui::restore`, for a terminal that may have come to it raw.
+pub fn give_back() {
+    ratatui::restore();
+    cooked();
+}
+
+/// Opens a window for another mallee, and shows it once its tty holds keys as typed. A new tty reads lines till that
+/// mallee has started: what was typed meanwhile was edited as one, and ↵ came to it as a new line.
+pub fn window(tmux: impl Fn() -> Command, args: &[&str]) -> Result<(), String> {
+    let run = |args: &[&str]| match tmux().args(args).stdin(Stdio::null()).output() {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(format!("tmux: {e}")),
+    };
+    let born = format!("{BORN_RAW}=1");
+    let made = run(&[&["new-window", "-d", "-e", &born, "-P", "-F", "#{window_id} #{pane_tty}"], args].concat())?;
+    let (id, tty) = made.trim().split_once(' ').ok_or("tmux named no window")?;
+    // (where its tty can't be set, the window is shown as it is)
+    let tty = std::fs::File::options().read(true).write(true).custom_flags(rustix::fs::OFlags::NOCTTY.bits() as i32).open(tty);
+    let _ = tty.map(|tty| lines(tty, false));
+    run(&["select-window", "-t", id]).map(drop)
+}
 
 const STAYS: u8 = 0;
 const ENDS: u8 = 1;
@@ -301,4 +343,28 @@ fn a_pane_is_closed_only_by_all_it_must_find() {
     let together = alone(42, false, Some(1_790_000_000));
     assert!(together.contains("#{>=:#{@mallee_ready},1790000000}"));
     assert_eq!(together.matches('{').count(), together.matches('}').count(), "{together}");
+}
+
+#[cfg(test)]
+mod window_tests {
+    use std::process::Command;
+
+    /// Typed while the new window's program starts: it reads it as typed, ↵ as ↵.
+    #[test]
+    fn what_is_typed_while_a_new_window_starts_is_read_as_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (socket, got) = (dir.path().join("mux"), dir.path().join("got"));
+        let tmux = || { let mut tmux = Command::new("tmux"); tmux.arg("-S").arg(&socket).env_remove("TMUX"); tmux };
+        assert!(tmux().args(["-f", "/dev/null", "new-session", "-d", "sleep 30"]).status().unwrap().success());
+        // (a program slow to take its terminal raw, as a mallee on a loaded machine is)
+        let late = format!("sleep 1; stty raw; head -c 2 > '{}'", got.display());
+        super::window(tmux, &["sh", "-c", &late]).unwrap();
+        assert!(tmux().args(["send-keys", "x", "Enter"]).status().unwrap().success());
+        for _ in 0..250 {
+            if std::fs::metadata(&got).is_ok_and(|file| file.len() == 2) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = tmux().arg("kill-server").status();
+        assert_eq!(std::fs::read(&got).unwrap_or_default(), b"x\r");
+    }
 }

@@ -679,7 +679,7 @@ pub(super) fn draw_pick(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     let more = if roomy { "open, rename, stack, delete" } else { "more" };
     let mut foot = vec![
         (None, rule()), (Some(list.rows.len() - 1), Line::styled("   + New worktree…", grey)),
-        (None, Line::from([hint("⏎", "show"), hint(".", more), hint("esc", "close")].concat())),
+        (None, Line::from([hint("Enter", "show"), hint(".", more), hint("Esc", "close")].concat())),
     ];
     let mut head: Vec<_> = head.into_iter().map(|l| (None, l)).collect();
     let h = ((head.len() + body.len() + foot.len()) as u16 + 2).min(area.height);
@@ -706,7 +706,7 @@ pub(super) fn draw_pick(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     }
     let Some((key, at, name)) = &pick.menu else { return };
     let lines: Vec<Line> = match name {
-        Some(name) => vec![Line::from(vec![Span::styled(" Name: ", grey), Span::styled(format!("{name}▏"), HOME_TEXT), Span::styled("  ⏎ keep · esc ", grey)])],
+        Some(name) => vec![Line::from(vec![Span::styled(" Name: ", grey), Span::styled(format!("{name}▏"), HOME_TEXT), Span::styled("  Enter keep · Esc ", grey)])],
         None => app.acts(pick, key).into_iter().enumerate().map(|(i, (key, does, act))| {
             let style = if act == Act::Delete { Style::new().fg(Color::Red) } else { HOME_TEXT };
             let l = Line::from(vec![Span::styled(format!(" {}", sidebar_field(does, 12)), style), Span::styled(format!("{key} "), grey)]);

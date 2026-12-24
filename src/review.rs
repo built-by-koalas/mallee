@@ -182,11 +182,11 @@ fn draw_home(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             Span::styled(format!("  judge {name}: "), Style::new().bold()),
             Span::raw(wr.clone()),
             Span::styled("▍", Style::new().fg(Color::Cyan)),
-            Span::styled(if wr.is_empty() { "  pass, warn or fail, then why · ↵ · esc" } else { "  ↵ · esc" }, dim()),
+            Span::styled(if wr.is_empty() { "  pass, warn or fail, then why · Enter · Esc" } else { "  Enter · Esc" }, dim()),
         ]),
-        _ if w < 44 => Line::styled("  t files · ↵ open · Esc", dim()),
-        _ if w < 60 => Line::styled("  ↑↓ choose · ↵ open · t files · Esc back", dim()),
-        _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("↵ ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("t ", Style::new().bold()), Span::styled("files   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("esc", Style::new().bold())]),
+        _ if w < 44 => Line::styled("  t files · Enter open · Esc", dim()),
+        _ if w < 60 => Line::styled("  ↑↓ choose · Enter open · t files · Esc back", dim()),
+        _ => Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("choose   ", dim()), Span::styled("Enter ", Style::new().bold()), Span::styled("open   ", dim()), Span::styled("t ", Style::new().bold()), Span::styled("files   ", dim()), Span::styled("R ", Style::new().bold()), Span::styled("first pass   ", dim()), Span::styled("esc", Style::new().bold())]),
     };
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
     if !r.foot().is_empty() {
@@ -226,7 +226,7 @@ fn draw_checklist(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         frame.render_widget(Paragraph::new(line), at(y));
         y += 1;
     }
-    let hint = Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("an item   ", Style::new().fg(Color::DarkGray)), Span::styled("↵ ", Style::new().bold()), Span::styled("where it says so   ", Style::new().fg(Color::DarkGray)), Span::styled("esc", Style::new().bold())]);
+    let hint = Line::from(vec![Span::styled("  ↑↓ ", Style::new().bold()), Span::styled("an item   ", Style::new().fg(Color::DarkGray)), Span::styled("Enter ", Style::new().bold()), Span::styled("where it says so   ", Style::new().fg(Color::DarkGray)), Span::styled("esc", Style::new().bold())]);
     frame.render_widget(Paragraph::new(hint), at(area.height.saturating_sub(1)));
     if !r.foot().is_empty() {
         frame.render_widget(Paragraph::new(Line::styled(format!("  {}", r.foot()), Style::new().fg(Color::Yellow))), at(area.height.saturating_sub(2)));
@@ -1382,7 +1382,7 @@ impl Review {
             out.push(("FILES", Home::Folder(d.clone()), d, format!("{n} file{}  +{added}", if n == 1 { "" } else { "s" })));
         }
         for g in &self.gates {
-            let judged = g.gate.as_ref().map_or("not judged · ↵".to_string(), |j| if j.note.is_empty() { j.state.clone() } else { format!("{} · {}", j.state, j.note) });
+            let judged = g.gate.as_ref().map_or("not judged · Enter".to_string(), |j| if j.note.is_empty() { j.state.clone() } else { format!("{} · {}", j.state, j.note) });
             out.push(("GATES", Home::Gate(g.name.clone()), format!("{}  {}", g.name, g.text), judged));
         }
         for (i, r) in self.rules.iter().enumerate() {
@@ -2160,7 +2160,7 @@ impl Review {
             Some(Mode::WontFix(id)) => reply(id, 'w'),
             Some(Mode::SendBack(id)) => reply(id, 'o'),
             Some(Mode::Ask) => format!("Unsent change to ask for{} · select the line and press e to go on", on(&self.held_at)),
-            Some(Mode::Gate(name)) => format!("Unsent judgement of {name} · press ↵ on it to go on"),
+            Some(Mode::Gate(name)) => format!("Unsent judgement of {name} · press Enter on it to go on"),
             _ => return String::new(),
         };
         match replies.len() + usize::from(comment) - 1 { 0 => first, more => format!("{first} · {more} more") }
@@ -3123,17 +3123,17 @@ fn diff_hint(w: usize, browse: bool, tree_shown: bool) -> Line<'static> {
     let (t_key, t_word) = if tree_shown { ("t", " hide files") } else { ("t", " files") };
     let tiers: &[&[(&'static str, &'static str)]] = if browse {
         &[
-            &[("J/K", " file"), (t_key, t_word), ("c", " attach"), ("/", " find"), ("esc", " back")],
-            &[("J/K", " file"), (t_key, t_word), ("esc", " back")],
-            &[(t_key, t_word), ("esc", " back")],
+            &[("J/K", " file"), (t_key, t_word), ("c", " attach"), ("/", " find"), ("Esc", " back")],
+            &[("J/K", " file"), (t_key, t_word), ("Esc", " back")],
+            &[(t_key, t_word), ("Esc", " back")],
             &[(t_key, t_word)],
         ]
     } else {
         &[
-            &[("J/K", " file"), ("n", " finding"), (t_key, t_word), ("c", " comment"), ("esc", " back")],
-            &[("J/K", " file"), ("n", " finding"), (t_key, t_word), ("esc", " back")],
-            &[("J/K", " file"), (t_key, t_word), ("esc", " back")],
-            &[(t_key, t_word), ("esc", " back")],
+            &[("J/K", " file"), ("n", " finding"), (t_key, t_word), ("c", " comment"), ("Esc", " back")],
+            &[("J/K", " file"), ("n", " finding"), (t_key, t_word), ("Esc", " back")],
+            &[("J/K", " file"), (t_key, t_word), ("Esc", " back")],
+            &[(t_key, t_word), ("Esc", " back")],
             &[(t_key, t_word)],
         ]
     };
@@ -3620,6 +3620,20 @@ fn all_new(rows: &[Row]) -> bool {
     rows.iter().all(|r| !matches!(r.kind.as_str(), "context" | "del"))
 }
 
+/// How many cells a row's text takes, its tabs drawn as four blanks.
+fn code_width(text: &str) -> usize {
+    Span::raw(text.replace('\t', "    ")).width()
+}
+
+/// The least of a line's code a finding's mark beside it leaves; a shorter line stays whole.
+const CODE_KEPT: usize = 24;
+
+/// Whether the new side of row `i` keeps that much with `chip` cells of the line kept for a finding.
+fn split_fits(rows: &[Row], i: usize, pairs: &[Option<usize>], w: usize, chip: usize) -> bool {
+    let new = if rows[i].kind == "del" { facing(pairs, i).map(|b| &rows[b]) } else { Some(&rows[i]) };
+    (w.saturating_sub(2) / 2).saturating_sub(6 + chip) >= new.map_or(0, |row| code_width(&row.text).min(CODE_KEPT))
+}
+
 /// Row `i` side by side: the old side at the left, the new at the right, each numbered as it is on that side,
 /// a change's removed line facing the line added in its place, blank where there is none. The sides split `w`
 /// in two; the new one ends `room` in, to leave the rest for a finding's chip.
@@ -3745,9 +3759,9 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
     hits.push((Rect { x: 0, y: 0, width: Span::raw(&r.label).width() as u16 + 4, height: 1 }, Hit::Picker));
     // how far through: a bar of the files read, then the count, and what is open (yellow while any is)
     let counts = if picture {
-        Line::styled("esc back", dim())
+        Line::styled("Esc back", dim())
     } else if r.browse {
-        Line::styled("v choose · c attach · E edit · / find a file · esc", dim())
+        Line::styled("v choose · c attach · E edit · / find a file · Esc", dim())
     } else {
         let walk = r.stop.filter(|k| *k < r.path.len()).map_or(String::new(), |k| format!("stop {} of {}   ", k + 1, r.path.len()));
         Line::from(vec![
@@ -3841,20 +3855,30 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             }
             Item::Row(i) => {
                 let row = &r.rows[*i];
-                // folded to chips: the finding at the line's end, as Xcode's issue bubble (↵ opens it), the
-                // code cut short to leave it room
+                // folded to chips: the finding at the line's end, as Xcode's issue bubble (↵ opens it); where
+                // that would leave the code too little to read, the bubble stands under it
                 let on: Vec<&String> = r.threads_at(*i, &pairs).collect();
                 let bubble = on.first().and_then(|t| r.finding(t)).filter(|_| r.chips).map(|f| {
                     let more = if on.len() > 1 { format!(" +{}", on.len() - 1) } else { String::new() };
                     (format!("◉ {}{}{more}", if f.outdated.is_some() { "outdated · " } else { "" }, cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
                 });
-                let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| Span::raw(b.0.as_str()).width() + 2));
+                let chip = bubble.as_ref().map_or(0, |b| Span::raw(b.0.as_str()).width() + 2);
+                let beside = if r.split { split_fits(&r.rows, *i, &pairs, dw, chip) } else { dw.saturating_sub(9 + chip) >= code_width(&row.text).min(CODE_KEPT) };
+                let room = if beside { dw.saturating_sub(chip) } else { dw };
                 let (mut line, bg) = if r.split { (split_line(&r.rows, *i, &pairs, dw, room, &lang_of(&r.shown_path)), None) } else { code_line(row, room, &lang_of(&r.shown_path), wash) };
+                let mut under = None;
                 if let Some((b, c)) = bubble {
-                    line.spans.push(Span::raw(" ".repeat(room.saturating_sub(line.width()) + 2)));
-                    line.spans.push(Span::styled(b, Style::new().fg(c)));
+                    if beside {
+                        line.spans.push(Span::raw(" ".repeat(room.saturating_sub(line.width()) + 2)));
+                        line.spans.push(Span::styled(b, Style::new().fg(c)));
+                    } else {
+                        under = Some(Line::from(vec![Span::raw(" ".repeat(9.min(dw.saturating_sub(chip - 2)))), Span::styled(b, Style::new().fg(c))]));
+                    }
                 }
                 push(&mut drawn, Some(k), true, line, bg);
+                if let Some(under) = under {
+                    push(&mut drawn, Some(k), false, under, None);
+                }
             }
             Item::Finding(id) => {
                 let Some(f) = r.finding(id) else { continue };
@@ -3923,12 +3947,12 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                     None => push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled("❯ ", Style::new().fg(Color::Cyan)), Span::styled("p replies", dim())]), Some(SHADE)),
                 }
                 push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
-                let send = if answering.is_some() { "↩ send" } else { "p reply" };
+                let send = if answering.is_some() { "Enter send" } else { "p reply" };
                 let keys = match f.state.as_str() {
                     // a fix claimed: a person confirms it, or sends it back
-                    "addressed" => format!("{send}   r confirm   o send back   esc"),
-                    "resolved" | "wontfix" => format!("{send}   o reopen   esc"),
-                    _ => format!("{send}   w won't fix   x fix it{}   esc", if f.suggest.is_empty() { "" } else { "   A apply" }),
+                    "addressed" => format!("{send}   r confirm   o send back   Esc"),
+                    "resolved" | "wontfix" => format!("{send}   o reopen   Esc"),
+                    _ => format!("{send}   w won't fix   x fix it{}   Esc", if f.suggest.is_empty() { "" } else { "   A apply" }),
                 };
                 push(&mut drawn, Some(k), false, Line::from(vec![bar(c), Span::styled(keys, dim())]), Some(SHADE));
             }
@@ -3951,7 +3975,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             }
             push(&mut drawn, Some(k), false, Line::from(bar(c)), Some(SHADE));
             let meta = if ask {
-                Line::from(vec![bar(c), Span::styled("↩ asks the agent   ⇧↩ new line   ⌃E a finding instead   esc", dim())])
+                Line::from(vec![bar(c), Span::styled("Enter asks the agent   ⇧Enter new line   ⌃E a finding instead   Esc", dim())])
             } else {
                 let kind = match TYPES[r.kind_said()] { "" => "note", k => k };
                 let sev = if SEVERITIES[r.severity].is_empty() { "—" } else { SEVERITIES[r.severity] };
@@ -3964,7 +3988,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 }
                 spans.extend([Span::styled("  ", dim()), Span::styled(kind.to_string(), Style::new().fg(kind_colour(kind))), Span::styled(format!(" · {sev}"), dim())]);
                 // (in place of the keys, which 80 columns cut)
-                spans.push(Span::styled(if r.quick.is_some() { "  → then type on" } else { "     tab who for  ⌃T type  ⌃G severity  ↩ file it" }, dim()));
+                spans.push(Span::styled(if r.quick.is_some() { "  → then type on" } else { "     tab who for  ⌃T type  ⌃G severity  Enter file it" }, dim()));
                 if wr.is_empty() {
                     spans.push(Span::styled("   1–5 quick words", dim()));
                 }
@@ -4129,7 +4153,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
                 vec![Span::styled("⌕ filter", dim())]
             };
             let right_meta = if filtering {
-                Line::from(vec![Span::styled("esc", Style::new().fg(Color::Cyan).bold()), Span::styled(" clear", dim())])
+                Line::from(vec![Span::styled("Esc", Style::new().fg(Color::Cyan).bold()), Span::styled(" clear", dim())])
             } else if !built.prefix.is_empty() {
                 Line::styled(format!("all in {}", built.prefix), dim())
             } else {
@@ -4291,8 +4315,8 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             let hint = if r.filtering {
                 Line::from(vec![
                     Span::styled("↑↓", Style::new().fg(Color::Cyan).bold()), Span::styled(" select  ", dim()),
-                    Span::styled("↵", Style::new().fg(Color::Cyan).bold()), Span::styled(" open  ", dim()),
-                    Span::styled("esc", Style::new().fg(Color::Cyan).bold()), Span::styled(" clear", dim()),
+                    Span::styled("Enter", Style::new().fg(Color::Cyan).bold()), Span::styled(" open  ", dim()),
+                    Span::styled("Esc", Style::new().fg(Color::Cyan).bold()), Span::styled(" clear", dim()),
                 ])
             } else {
                 Line::from(vec![
@@ -4382,7 +4406,7 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
         let block = ratatui::widgets::Block::bordered();
         let block = match all {
             Choices::Reviews(_) => block.title(" review what "),
-            Choices::Agents(_) => block.title(" first pass · choose agent ").title_bottom(" ↑↓ choose · ↵ start · esc cancel "),
+            Choices::Agents(_) => block.title(" first pass · choose agent ").title_bottom(" ↑↓ choose · Enter start · Esc cancel "),
         };
         frame.render_widget(block, Rect { x: px, y: py, width: pw, height: ph });
         hits.clear();
@@ -4708,6 +4732,11 @@ mod tests {
         };
         let screen = shown(&r, 80);
         assert!(screen.contains("2 open") && screen.contains("words of t1  ") && screen.contains("outdated") && screen.contains("its line was  corn();"), "{screen}");
+        // folded to chips where the line has no room for the mark: the code stays whole, the mark under it
+        r.chips = true;
+        let narrow = shown(&r, 36);
+        assert!(narrow.contains("maize") && narrow.contains("◉ outdated · words of t1"), "{narrow}");
+        r.chips = false;
         r.show_finding("t2").unwrap();
         assert_eq!(r.finding_here().as_deref(), Some("t2"), "one settled opens from the list");
         // the list, with room beside the diff or none
@@ -5228,7 +5257,7 @@ mod tests {
         r.gates = vec![mallee_review::Gate { name: "tests".into(), text: "they pass".into(), gate: None }];
         r.rules = vec![mallee_review::Rule { text: "No unwrap.".into(), scope: vec!["src/**".into()] }];
         let lines = r.home_lines();
-        assert_eq!(lines.iter().map(|l| (l.0, l.2.as_str(), l.3.as_str())).collect::<Vec<_>>(), [("GATES", "tests  they pass", "not judged · ↵"), ("RULES", "No unwrap.", "src/**")]);
+        assert_eq!(lines.iter().map(|l| (l.0, l.2.as_str(), l.3.as_str())).collect::<Vec<_>>(), [("GATES", "tests  they pass", "not judged · Enter"), ("RULES", "No unwrap.", "src/**")]);
         // ↵ on the gate writes its verdict; a word that is not one is refused, the words kept
         r.key(KeyEvent::from(KeyCode::Enter));
         assert_eq!((&r.mode, r.writing.as_deref()), (&Mode::Gate("tests".into()), Some("")));

@@ -658,7 +658,7 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     let mut first = lines(&main, menu.at);
     if options {
         let key = app.keys.sidebar.hint(&app.keys, KeyCode::Char('o'), "");
-        let or = if key.is_empty() { "esc closes" } else { " or esc closes" };
+        let or = if key.is_empty() { "Esc closes" } else { " or Esc closes" };
         first.push(Line::from(vec![Span::raw(" "), Span::styled(key, home_key()), Span::styled(or, grey)]));
     }
     let mut boxes = vec![(false, first, menu.at)];
@@ -670,7 +670,7 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
     if let Some((act, text)) = &menu.typing {
         let ask = if *act == Act::Rename { "Name" } else { "New section" };
         boxes.push((true, vec![Line::from(vec![Span::styled(format!(" {ask}: "), grey), Span::styled(format!("{text}▏"), HOME_TEXT),
-            Span::styled("  ⏎ keep · esc", grey)])], 0));
+            Span::styled("  Enter keep · Esc", grey)])], 0));
     }
     if let Some(ask) = &menu.asking {
         let mut said: Vec<_> = ask.said.lines().flat_map(|l| view::wrap(l, area.width.saturating_sub(4) as usize)).map(|l| Line::styled(format!(" {l} "), HOME_TEXT)).collect();
@@ -678,8 +678,8 @@ pub(super) fn draw_menu(app: &App, frame: &mut Frame, side: (u16, bool), y: u16)
         let not = match app.deleting.as_ref().filter(|d| d.menu).map(|d| &d.seen) { Some(None) => Some(crate::LOOKING), Some(Some(Err(e))) => Some(e.as_str()), _ => None };
         if let Some(why) = not { said.extend(view::wrap(why, area.width.saturating_sub(4) as usize).into_iter().map(|l| Line::styled(format!(" {l} "), grey))); }
         let mut keys = vec![Span::raw(" ")];
-        if not.is_none() { keys.extend([Span::styled("⏎", home_key()), Span::styled(" delete · ", grey)]); }
-        keys.extend([Span::styled("esc", home_key()), Span::styled(" keep it", grey)]);
+        if not.is_none() { keys.extend([Span::styled("Enter", home_key()), Span::styled(" delete · ", grey)]); }
+        keys.extend([Span::styled("Esc", home_key()), Span::styled(" keep it", grey)]);
         said.push(Line::from(keys));
         boxes = vec![(false, said, 0)];
     }
