@@ -8,6 +8,7 @@ struct Settings {
     enabled: Option<bool>,
     compact_reports: Option<bool>,
     local_reads: Option<bool>,
+    sharing: Option<bool>,
 }
 
 fn settings(path: &Path) -> Result<Settings, ()> {
@@ -27,6 +28,10 @@ pub(crate) fn reports(project: Option<&Path>) -> (bool, &'static str) {
 
 pub(crate) fn local_reads(project: &Path) -> bool {
     policy(Some(project), |s| s.local_reads).0
+}
+
+pub(crate) fn sharing(project: &Path) -> bool {
+    policy(Some(project), |s| s.sharing).0
 }
 
 fn policy(project: Option<&Path>, setting: fn(&Settings) -> Option<bool>) -> (bool, &'static str) {

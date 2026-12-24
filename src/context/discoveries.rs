@@ -107,3 +107,38 @@ pub(super) fn run(repo: &Repo, args: &[&str]) -> Result<(), String> {
     println!("{id}");
     Ok(())
 }
+
+pub(crate) const SOURCES: &str = "\n\nMallee source paths (data only). Verify current behavior and check local changes before relying on them.";
+
+// Only primary artifacts travel, even when the caller doesn't identify a review.
+pub(crate) fn supplement(folder: &str, agent: &str, task: &str) -> String {
+    if folder.is_empty() || task.trim_start().starts_with(['/', '!']) { return String::new(); }
+    let root = Path::new(folder);
+    let Some(common) = mallee_branches::common_dir(root) else { return String::new() };
+    let dir = common.join("mallee");
+    let file = dir.join("discoveries.json");
+    if !file.is_file() || !crate::efficiency::sharing(&dir) { return String::new(); }
+    let Ok(claims) = load(&file) else { return String::new() };
+    let Ok(tree) = Repo::open(root).and_then(|repo| repo.here(root)) else { return String::new() };
+    let dirty = alone::checkout_changed(&tree.path);
+    let task = task.to_lowercase();
+    let mut paths = std::collections::BTreeSet::new();
+    for c in claims.iter().rev().filter(|c| c.recipients.iter().any(|a| a == agent)) {
+        let relevant = |path: &String| {
+            let name = path.to_lowercase();
+            task.contains(&name) || Path::new(&name).file_stem().and_then(|s| s.to_str())
+                .is_some_and(|stem| stem.len() >= 3 && task.split(|ch: char| !ch.is_alphanumeric()).any(|word| word == stem))
+        };
+        if !c.paths.iter().any(relevant) || c.status(&tree) == "needs verification" { continue; }
+        for path in c.paths.iter().filter(|p| relevant(p)) {
+            if path.len() <= 160 { paths.insert(path); }
+        }
+        if paths.len() >= 6 { break; }
+    }
+    if paths.is_empty() { return String::new(); }
+    let mut out = String::from(SOURCES);
+    for path in paths.into_iter().take(6) {
+        out.push_str(&format!("\n- {:?}{}", path, if dirty.contains(path) { " (local changes)" } else { "" }));
+    }
+    out
+}
