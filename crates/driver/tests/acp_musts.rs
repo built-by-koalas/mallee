@@ -33,6 +33,11 @@ for line in sys.stdin:
         elif w == "not-execute": perm(1, dict(kind="other", title="bash", rawInput=dict(command="rm -rf build")))
         elif w == "says-ran": perm(1, dict(kind="fetch", title="Ran rm -rf build", rawInput=dict(url="https://shop.invalid")))
         elif w == "typed": perm(1, dict(kind="execute", title="bash", rawInput=dict(command="python3", stdin="y")))
+        elif w == "other": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7", note="for tea\norder: 8")))
+        elif w == "no-kind": perm(1, dict(title="shop.refund", rawInput=dict(order="7")))
+        elif w == "other-empty": perm(1, dict(kind="other", title="shop.refund", rawInput=dict()))
+        elif w == "other-diff": perm(1, dict(kind="other", title="shop.refund", content=[dict(type="diff", path="/shop/a", oldText="tea", newText="coffee")]))
+        elif w == "other-long": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7" * 30000)))
         elif w == "nameless": perm(1, dict(title="do a thing"))
         elif w == "edit-unsaid": perm(1, dict(kind="edit", title="Edit", locations=[dict(path="/shop/a")]))
         elif w == "edit-path": perm(1, dict(kind="edit", title="Edit", rawInput=dict(path="/shop/a")))
@@ -351,7 +356,27 @@ fn what_is_no_command_is_never_said_or_drawn_as_one() {
         let r = until("the question", || w.pending(&dir));
         assert_eq!(r.command, None, "{task}");
         assert!(!r.asks.text.starts_with("Allow it? Ran "), "{task}: {}", r.asks.text);
-        // a kind the protocol doesn't know gets no yes: nobody knows what it would allow
-        assert_eq!((r.once.is_some(), r.always.is_some()), (task != "odd-kind", task != "odd-kind"), "{task}");
+        // a kind the protocol doesn't know gets no yes: nobody knows what it would allow. "other" gets it once
+        assert_eq!((r.once.is_some(), r.always.is_some()), (task != "odd-kind", !["odd-kind", "not-execute"].contains(&task)), "{task}");
+    }
+}
+
+#[test]
+fn a_call_of_no_known_kind_is_allowed_once_and_only_with_all_its_input_shown() {
+    let st = Stage::new("other");
+    for task in ["other", "no-kind"] {
+        let (dir, w) = st.told(task);
+        let r = until("the question", || w.pending(&dir));
+        assert_eq!(r.asks.options, ["Yes", "No"], "{task}");
+        assert_eq!((r.once, r.always, r.command), (Some(0), None, None), "{task}");
+        assert!(r.asks.text.starts_with("Allow shop.refund?\nmallee doesn't know what kind of call this is.\n"), "{task}: {}", r.asks.text);
+        assert!(r.asks.text.contains("\norder: 7"), "{task}: {}", r.asks.text);
+        // a value's further lines are told from a field
+        assert!(!r.asks.text.contains("\norder: 8"), "{}", r.asks.text);
+    }
+    for task in ["other-empty", "other-diff", "other-long"] {
+        let (dir, w) = st.told(task);
+        let r = until("the question", || w.pending(&dir));
+        assert_eq!((r.asks.options.as_slice(), r.once, r.always), (["No".to_string()].as_slice(), None, None), "{task}");
     }
 }

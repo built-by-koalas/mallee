@@ -217,6 +217,14 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
     if command.is_none() && what.starts_with("Ran ") {
         what = format!("{}: {what}", crate::asks::visible(if kind.is_empty() { "other" } else { kind }));
     }
+    let unknown = matches!(kind, "" | "other");
+    if unknown {
+        let line = |s: &str| crate::asks::visible(s).replace('\n', "\n  ");
+        what = format!("Allow {}?\nmallee doesn't know what kind of call this is.", crate::asks::visible(title).replace('\n', " "));
+        for (k, v) in input.as_object().into_iter().flatten() {
+            what += &format!("\n{}: {}", line(k), line(&v.as_str().map_or_else(|| v.to_string(), String::from)));
+        }
+    }
     let mut paths = false;
     for place in whole["locations"].as_array().into_iter().flatten() {
         if let Some(path) = place["path"].as_str() {
@@ -242,11 +250,15 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
         "read" | "search" | "delete" => has_input || paths,
         // a change is seen in its diff, or in an input that says more than where
         "edit" => diffs || input.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "path" | "file_path" | "filePath" | "filepath"))),
-        // of a kind the protocol doesn't have, nobody knows what a yes would allow
-        "" | "move" | "think" | "fetch" | "switch_mode" | "other" => has_input || diffs,
+        "move" | "think" | "fetch" | "switch_mode" => has_input || diffs,
+        // of no known kind: only its input, all of it, says what a yes would allow
+        "" | "other" => has_input,
+        // of a kind the protocol doesn't have, nobody knows
         _ => false,
     } && !unshown && what.chars().count() <= SHOWN;
     let mut opts = options(r);
+    // such a one is never allowed for good
+    if unknown { opts.retain(|o| o.2 != "allow_always"); }
     let mut rest = None;
     if !shown {
         opts.retain(|o| o.2.starts_with("reject"));
@@ -261,7 +273,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
         once: at("allow_once"),
         deny: at("reject_once").or_else(|| at("reject_always")),
         always: at("allow_always"),
-        asks: Asks { text: format!("Allow it? {what}"), options: opts.into_iter().map(|o| o.0).collect(), numbered: true, ..Default::default() },
+        asks: Asks { text: if unknown { what } else { format!("Allow it? {what}") }, options: opts.into_iter().map(|o| o.0).collect(), numbered: true, ..Default::default() },
         permission: true,
         custom: false,
         // its own input's, never the title: a title says what a call does
