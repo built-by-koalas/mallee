@@ -28,9 +28,12 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 /* One writes in the page: the words and the line under them have one width and one padding, so one left edge whatever
    stands beside them; no box, and your sign in the margin. */
 :root[data-canvas] .log .column, :root[data-canvas] div.dock { max-width: calc(var(--talk, 720px) + 80px); padding-inline: 40px; }
-:root[data-canvas] div.dock { flex: 1 0 auto; display: flex; flex-direction: column; }
+:root[data-canvas] .log > .scroll { scrollbar-gutter: stable; }
+:root[data-canvas] div.dock { flex: 1 0 auto; display: flex; flex-direction: column; width: calc(100% - var(--sb, 0px)); margin-inline: max(0px, calc((100% - var(--sb, 0px) - var(--talk, 720px) - 80px) / 2)) auto; }
 :root[data-canvas] .dock .box { flex: 1; display: flex; flex-direction: column; padding: 4px 0 0; border: 0; background: none; }
-:root[data-canvas] .dock .box::before { content: ""; order: 1; flex: none; width: 16px; height: 16px; margin: 6px 0 -22px -30px; border-radius: 50%; background: #5e6ad2; }
+.line-sign { display: none; }
+:root[data-canvas] .dock .box > .line-sign { display: grid; place-items: center; order: 1; flex: none; width: 20px; height: 20px; margin: 4px 0 -24px -32px; border: 1px solid var(--line2); border-radius: 50%; color: var(--t3); }
+.line-sign .icon { width: 11px; height: 11px; }
 :root[data-canvas] .dock .box > textarea { order: 2; font-size: 17px; line-height: 27px; caret-color: var(--tint); }
 /* The controls are one thin bar at the foot: + at the left, what runs and Send or Stop at the right. */
 :root[data-canvas] .dock .under { order: 3; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
@@ -41,7 +44,7 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 :root[data-canvas] .dock .box > :is(.sw, .onbox) { bottom: 46px; }
 @media (max-width: 700px) {
   :root[data-canvas] .log .column, :root[data-canvas] div.dock { padding-inline: 16px; }
-  :root[data-canvas] .dock .box::before { display: none; }
+  :root[data-canvas] .dock .box > .line-sign { display: none; }
 }
 /* Reading: the words a little larger and further apart; code and cards stay close. */
 :root[data-canvas] .column > .prose, :root[data-canvas] .column .person > .prose { font-size: 17px; line-height: 27px; }
@@ -76,3 +79,15 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 
 /* A thought inside an opened work line. */
 .steps .inside .thought { color: var(--t2); }
+
+/* Canvas's marks at the right edge, one per message of yours, and under them the way to the latest. */
+.ticks { position: absolute; top: 50%; right: calc(var(--sb, 0px) + 6px); translate: 0 -50%; display: flex; flex-direction: column; align-items: flex-end; max-height: calc(100% - 96px); overflow: hidden; }
+.ticks button { display: flex; align-items: center; justify-content: flex-end; flex: 0 1 10px; min-height: 4px; width: 28px; }
+.ticks button::after { content: ""; width: 10px; height: 2px; border-radius: 1px; background: var(--line2); }
+.ticks button:hover::after, .ticks button:focus-visible::after { background: var(--t2); }
+.ticks button[aria-current]::after { width: 14px; background: var(--t1); }
+@media (max-width: 700px) { .ticks { display: none; } }
+.end.down { left: auto; right: calc(var(--sb, 0px) + 6px); bottom: 8px; translate: none; padding: 0; }
+.end.down .icon { rotate: 180deg; }
+/* A state shown as its sign; its word is on hover and is its name. */
+.mc-state { flex: none; color: var(--t3); }

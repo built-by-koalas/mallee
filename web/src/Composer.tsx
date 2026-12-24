@@ -218,6 +218,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
         {moding?.shown && other === undefined && <ModeMenu {...moding} />}
         {box.text.startsWith("/") && state && !moding?.shown && <Slash thread={thread} agent={other ?? state.agent} typed={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
         {box.text.includes("@") && state && !moding?.shown && <At thread={thread} box={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
+        <span class="line-sign" aria-hidden="true"><Icon of="person" /></span>
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
           {adds === true && <Attach off={!up || !mayWrite(open)} onAdd={take} />}

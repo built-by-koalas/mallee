@@ -2,7 +2,14 @@ import { useState } from "preact/hooks";
 import type { Turn } from "../wire.ts";
 import { label } from "../words.ts";
 import "../pieces/cards.css";
-import { bad, head, stateOf } from "./state.ts";
+import { bad, head, stateOf, type State as Known } from "./state.ts";
+import { Tip } from "../ui/Tip.tsx";
+
+/** How a step stands: what runs or asks is its sign; what went wrong keeps its word. */
+export function State({ of }: { of: Known }) {
+  if (bad(of)) return <span class="mc-fail">{of}</span>;
+  return <Tip words={of}><span class="mc-state" role="img">{of === "asks" ? "◆" : "●"}</span></Tip>;
+}
 
 /** A read, a search or another step as a card: its head, and the body that opens. One that failed stands open. */
 export function ToolCard({ turn }: { turn: Turn }) {
@@ -13,7 +20,7 @@ export function ToolCard({ turn }: { turn: Turn }) {
     <>
       <span class="mc-icon" aria-hidden="true">{sign}</span>
       <span class="mc-title" title={label(turn)}>{what}</span>
-      {state && <span class={bad(state) ? "mc-fail" : "mc-muted"}>{state}</span>}
+      {state && <State of={state} />}
     </>
   );
   return (

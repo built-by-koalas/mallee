@@ -46,7 +46,7 @@ export const Markdown = memo(function Markdown({ text, reply, stats }: { text: s
         }
       })}
       {/* (inside: the thread counts what stands in its column) */}
-      {reply !== undefined && <div class="leads turn-end">{stats !== undefined && <span class="turn-foot">{stats}</span>}<Copy text={reply} says="Copy reply" look="more" /></div>}
+      {reply !== undefined && <div class="leads turn-end">{stats !== undefined && <span class="turn-foot">{stats}</span>}<Copy text={reply} says="Copy reply" look="more" sign /></div>}
     </div>
   );
 });

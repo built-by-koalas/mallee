@@ -26,6 +26,12 @@ function mark(on: boolean): void {
 }
 mark(local.get("mallee-mode") === "canvas");
 
+// How wide a scrollbar is here (0 where it floats over the words): the writing line leaves the same room as the talk does.
+const probe = document.body.appendChild(document.createElement("div"));
+probe.style.cssText = "position:absolute;overflow:scroll;width:50px;height:50px";
+root.style.setProperty("--sb", `${probe.offsetWidth - probe.clientWidth}px`);
+probe.remove();
+
 /** At each connection. What was chosen in this browser wins over tui.toml's `mode`. */
 export function laid(now: LayoutTold | undefined): void {
   if (!now) return;

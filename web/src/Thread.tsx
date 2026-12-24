@@ -8,6 +8,9 @@ import { Markdown } from "./Markdown.tsx";
 import { gathered } from "./talk/work.ts";
 import { feet } from "./talk/foot.ts";
 import { ToolCard } from "./talk/Tool.tsx";
+import { Ticks } from "./talk/Ticks.tsx";
+import { firstWords } from "./talk/ticks.ts";
+import { Tip } from "./ui/Tip.tsx";
 import { patchRows } from "./pieces/patch.ts";
 import { opensThoughts, opensTools, useRules } from "./talk/Mode.tsx";
 import { follow, shiftOf, usePaced } from "./motion.ts";
@@ -178,6 +181,21 @@ function Log({ view, all, own, asks, draw, children }: {
   // A conversation told anew can be shorter than it was.
   const from = Math.min(first, Math.max(0, all.length - PAGE));
 
+  // Canvas's marks at the right edge.
+  const canvas = useRules() !== undefined;
+  const marks = useMemo(() => all.flatMap((b, at) => (b.kind === "person" && b.turns[0] ? [{ at, words: firstWords(b.turns[0].text) }] : [])), [all]);
+  const [reading, setReading] = useState(all.length);
+  const sought = useRef<number | undefined>(undefined);
+  /** The message at this place, once it is drawn. */
+  const drawnAt = (at: number): Element | undefined => column.current?.querySelectorAll(":scope > .person")[all.slice(from, at).filter((b) => b.kind === "person").length];
+  const seen = (): void => {
+    if (!box.current) return;
+    const line = box.current.getBoundingClientRect().top + 80;
+    const past = [...(column.current?.querySelectorAll(":scope > .person") ?? [])].filter((e) => e.getBoundingClientRect().top <= line).length;
+    const drawn = marks.filter((m) => m.at >= from);
+    setReading((drawn[Math.max(0, past - 1)] ?? marks.at(-1))?.at ?? 0);
+  };
+
   // Work folds as a turn becomes an earlier one: whoever reads further up keeps their place, by words, which never fold.
   const was_told = useRef(all);
   if (was_told.current !== all && !follows.current && !place.current && box.current) {
@@ -207,6 +225,15 @@ function Log({ view, all, own, asks, draw, children }: {
     box.current?.scrollTo({ top: box.current.scrollHeight });
   };
 
+  const go = (at: number): void => {
+    sought.current = at;
+    follows.current = false;
+    whole.current = false;
+    up.current = true;
+    setAway(true);
+    setReading(at);
+    if (at < from || at >= to) setFirst(Math.max(0, at - PAGE / 2));
+  };
   const goOn = (): void => {
     if (!box.current || !column.current) return;
     // Somebody scrolled up, and the word of it is still to come: what is drawn in between must not take them back.
@@ -253,6 +280,15 @@ function Log({ view, all, own, asks, draw, children }: {
   });
   useLayoutEffect(() => {
     if (!box.current) return;
+    const goes = sought.current;
+    const there = goes !== undefined && goes >= from && goes < to ? drawnAt(goes) : undefined;
+    if (there) {
+      sought.current = undefined;
+      place.current = undefined;
+      box.current.scrollTop += there.getBoundingClientRect().top - box.current.getBoundingClientRect().top - 16;
+      stands(box.current);
+      return seen();
+    }
     if (place.current) {
       box.current.scrollTop += place.current.at.getBoundingClientRect().top - place.current.top;
       stands(box.current);
@@ -318,6 +354,7 @@ function Log({ view, all, own, asks, draw, children }: {
           was.current = scrollTop;
           stands(e.currentTarget);
           setAway(!follows.current);
+          if (canvas) seen();
           left = { view, first: from, top: scrollTop, follows: follows.current };
           if (down && to < all.length && gap() < clientHeight) draws(from + PAGE);
           else if (!down && scrollTop < clientHeight) earlier();
@@ -329,7 +366,10 @@ function Log({ view, all, own, asks, draw, children }: {
           <div class="rest" hidden={to < all.length}>{children}</div>
         </div>
       </div>
-      {away && <button class="end" onClick={toEnd}>{asks === undefined ? "↓ To the latest" : `◆ ${asks} asks you something`}</button>}
+      {canvas && <Ticks marks={marks} reading={away ? reading : all.length} onGo={go} />}
+      {away && (canvas && asks === undefined
+        ? <Tip words="To the latest" side="left"><button type="button" class="end sign down" onClick={toEnd}><Icon of="send" /></button></Tip>
+        : <button class="end" onClick={toEnd}>{asks === undefined ? "↓ To the latest" : `◆ ${asks} asks you something`}</button>)}
       {/* Its card says so itself, but not while the end isn't drawn. */}
       <p class="hidden" role="status">{asks !== undefined && to < all.length ? `${asks} asks you something, at the end of the conversation.` : ""}</p>
     </div>

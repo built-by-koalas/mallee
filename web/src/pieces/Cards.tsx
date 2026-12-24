@@ -4,7 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useContext }
 import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
 import { patchRows, totals, splitLines } from "./patch.ts";
-import { bad, stateOf } from "../talk/state.ts";
+import { stateOf } from "../talk/state.ts";
+import { State } from "../talk/Tool.tsx";
 import { results } from "../talk/results.ts";
 import { folded } from "../talk/trace.ts";
 import { ansiLines, plain, type Run } from "./ansi.ts";
@@ -247,8 +248,8 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
       <header class="mc-head">
         <TermIcon />
         <span class="mc-title" title={title}>{title}</span>
-        {status !== undefined && <span class={bad(status) ? "mc-fail" : "mc-muted"}>{status}</span>}
-        {shownRuns.length > 0 && <Copy text={plain(shownRuns)} says="Copy" look="mc-copy" named="Copy the output" />}
+        {status !== undefined && <State of={status} />}
+        {shownRuns.length > 0 && <Copy text={plain(shownRuns)} says="Copy" look="mc-copy" named="Copy the output" sign />}
       </header>
       {tests && (
         <div class="tool-tests">
