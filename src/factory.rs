@@ -12,6 +12,8 @@ mod carry;
 mod file;
 mod guard;
 mod proof;
+mod report;
+pub use report::report;
 mod run;
 pub use carry::{carry, shown_line};
 pub use file::{Edited, edit, parse, save, to_text};

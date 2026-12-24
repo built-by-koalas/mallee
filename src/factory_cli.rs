@@ -24,6 +24,8 @@ enum Does {
         #[arg(long)] confirm: String,
         #[arg(long)] json: bool,
     },
+    /// A recorded check for a manager. Pass --raw to include every redacted line.
+    Report { run: String, job: Option<String>, #[arg(long)] raw: bool },
     /// The runs here, or one of them
     Show { run: Option<String>, #[arg(long)] json: bool },
     /// Show a run, and carry it on if its process died
@@ -99,6 +101,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if p.stamp() != confirm { return Err("The setup changed since you previewed it. Preview it again. Nothing was started".into()); }
             shown(&factory::start(&dir, &p)?, json)
         }
+        Does::Report { run, job, raw } => factory::report(&dir, &run, job.as_deref(),
+            raw || std::env::var("MALLEE_COMPACT_REPORTS").as_deref() == Ok("0"), std::io::stdout().lock()),
         Does::Show { run: Some(id), json } => shown(&factory::show(&dir, &id)?, json),
         Does::Show { run: None, json: j } => {
             let all = factory::runs(&dir)?;
