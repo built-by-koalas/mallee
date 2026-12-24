@@ -1374,7 +1374,10 @@ def right_sidebar(root: Path):
     assert re.search(r"▾ src +\+1\b.*\n.*A   basket\.rs +\+1", screen) and re.search(r"M fruit +\+1 −1", screen), screen
     assert not (repo / ".git/mallee-review/current").exists()
     # Docked beside the thread: a click in the thread types to the agent; ⌃L gives the keys back.
-    t.click(heading(t.expect("draft stays"))[0])   # the heading, which the sidebar's row and the tab also say
+    # the heading, which the sidebar's row and the tab also say: from its border on, so the click lands on the page
+    # whatever stands left of it on that row (on a canvas the Inbox's)
+    words = heading(t.expect("draft stays"))[0]
+    t.click(words[words.rindex("│"):])
     t.keys(" too")
     screen = t.expect("draft stays too")
     assert header in screen, screen
