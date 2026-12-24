@@ -399,7 +399,7 @@
 .ws-dlg footer {
   display: flex;
   gap: 8px;
-  padding: 12px 14px;
+  padding: 12px 14px 12px 18px;
   align-items: center;
 }
 

@@ -305,6 +305,7 @@ th { font-weight: 600; }
   .under .hint { display: none; }
   .under { flex-wrap: wrap; }
   .under .runs { flex: 1 0 auto; }
+  .under span.runs { padding-left: 0; }
   /* (with words written there are three buttons: they get the row under what runs) */
   .under:has(.b:not(.sq)) .runs { flex-basis: 100%; }
   .under { justify-content: flex-end; }

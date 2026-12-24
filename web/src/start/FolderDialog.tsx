@@ -263,7 +263,7 @@ export function FolderDialog({ open, ask, up, onClose, onAdded }: FolderDialogPr
       )}
 
       <footer>
-        <span class="ws-grow ws-cut">{footerLabel(state.path, state.selected)}</span>
+        <span class="ws-grow ws-cut">{state.selected && footerLabel(state.path, state.selected)}</span>
         <button type="button" class="ws-b quiet" onClick={handleClose}>
           Cancel
         </button>
