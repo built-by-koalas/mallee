@@ -119,7 +119,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   // target and what is on its way)
   const newest = useRef(open);
   newest.current = open;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!stops) return;
     escaped.current = -Infinity;
     const key = (e: KeyboardEvent): void => {
