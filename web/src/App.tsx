@@ -80,8 +80,8 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   }
   const open = world.open;
   const row = open && find(world.threads, open.thread);
-  // (in the inbox only its question is)
-  const here = route.at === "inbox" ? undefined : open;
+  // (in the inbox and on the start page only its question is: a thread looked into there is not the open one)
+  const here = route.at === "inbox" || route.at === "list" ? undefined : open;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
   const home = route.at === "list" && world.threads !== undefined && world.threads.length > 0 && (
