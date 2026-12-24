@@ -61,6 +61,9 @@ export function outdated({ to, mode, ends_programs }: Chosen, state: OpenState):
   return undefined;
 }
 
+export const ANSWER_FIRST = "Answer the question first, then add the picture.";
+export const NO_FILES = "Files can't be added to this thread.";
+
 /** A file that waits for its thread to take it. */
 export interface Waits { id: string; name: string; size: number; file: File }
 
@@ -993,6 +996,33 @@ export class Desk {
     if (out.length === 0) return [];
     this.set(thread, { waits: out.length === all.length ? undefined : all.filter((w) => !out.includes(w)) });
     return out.map((w) => w.file);
+  }
+
+  /** Files were pasted, dropped or chosen in this thread's box. */
+  came(open: Open, up: boolean, files: readonly File[]): void {
+    const { thread } = open;
+    if (files.length === 0) return;
+    const goes = filesGo(open, up);
+    if (goes === "question") return this.refuse(thread, ANSWER_FIRST);
+    if (goes === "cannot" || goes === "hold") this.hold(thread, files);
+    if (goes === "cannot") this.refuse(thread, NO_FILES);
+    if (goes === "cannot" || goes === "hold") return;
+    const adds = open.state?.adds;
+    if (adds === true) void this.add(thread, files);
+    else this.refuse(thread, adds ?? NO_FILES);
+  }
+
+  /** How its thread stands is other than it was: what came too early goes once it can. Until then it is kept. */
+  freed(open: Open, up: boolean): void {
+    const goes = filesGo(open, up);
+    if (!this.kept(open.thread).waits) return;
+    if (goes === "cannot") this.refuse(open.thread, NO_FILES);
+    if (goes === "add") this.came(open, up, this.unhold(open.thread));
+  }
+
+  /** A thread that waits for its files can be named anew while another one is looked at. */
+  follow(rows: readonly { thread: ThreadId; was?: ThreadId }[]): void {
+    for (const { thread, was } of rows) if (was !== undefined && this.kept(was).waits) this.rename(was, thread);
   }
 
   refuse(thread: ThreadId, why: string): void {

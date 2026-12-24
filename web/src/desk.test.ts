@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { Desk, filesGo, goesFrom, type Memory } from "./desk.ts";
+import { Desk, filesGo, NO_FILES, goesFrom, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
 import { read, type Calls, type FromServer, type OpenState, type Target, type Waiting } from "./wire.ts";
@@ -2822,4 +2822,28 @@ test("words neither wait in line nor go to a helper while a file for them is hel
   void desk.wait({ ...open({ busy: true }), state: { ...open({ busy: true }).state!, target } });
   void desk.fork({ ...open(), state: { ...open().state!, target } });
   assert.deepEqual([desk.box("a").text, asked.filter((m) => m === "queue" || m === "fork")], ["look at this", []]);
+});
+
+test("held files are kept while their thread can't take them for now, said, and added once it can", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent: string[] = [];
+  const desk = new Desk(() => new Promise<never>(() => {}), () => {}, memory(), ((_: string, file: File) => (sent.push(file.name), new Promise<never>(() => {}))) as Link["add"]);
+  desk.came({ thread: "a", by: "a", view: 1, asked: true }, true, [new File(["x"], "shot.png")]);
+  desk.freed(open({ sign_in: true }), true);
+  assert.deepEqual([desk.box("a").waits?.map((w) => w.name), desk.box("a").error], [["shot.png"], NO_FILES]);
+  desk.came(open({ folder_gone: true }), true, [new File(["y"], "two.png")]);
+  assert.equal(desk.box("a").waits?.length, 2);
+  desk.freed(open({ adds: true }), true);
+  assert.deepEqual([desk.box("a").waits, desk.box("a").error, sent], [undefined, undefined, ["shot.png"]]);
+});
+
+test("held files move with their thread's new name while another one is looked at, and a later rename keeps them", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const desk = new Desk(() => new Promise<never>(() => {}), () => {}, memory());
+  desk.hold("new-1", [new File(["x"], "shot.png")]);
+  desk.follow([{ thread: "claude:c1", was: "new-1" }, { thread: "b" }]);
+  // (the older id stands for the newer one from here on: one box)
+  assert.deepEqual([desk.box("claude:c1").waits?.map((w) => w.name), desk.box("new-1").waits?.length, desk.box("b").waits], [["shot.png"], 1, undefined]);
+  desk.rename("new-1", "claude:c1");
+  assert.equal(desk.box("claude:c1").waits?.length, 1);
 });
