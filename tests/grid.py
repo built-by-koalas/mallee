@@ -232,7 +232,7 @@ def check(shot: Shot) -> None:
     if name.startswith("right-") and cols < 100: shot.right(0)
     elif name.startswith("right-"):
         shot.right(rules[-1]); shot.main(left, rules[-1]); shot.foot(left, rules[-1])
-    elif name == "review" and cols < 96:
+    elif name == "review" and cols < 112:   # beside the thread only where 72 columns are left for it, else the whole width
         shot.want(shot.first(0) == MARGIN and shot.first(RULE) == MARGIN, "the review not at the margin", 0)
         shot.want(not shot.words(0, cols - MARGIN).strip(), "the review runs into the right margin", 0)
     elif name == "review":
