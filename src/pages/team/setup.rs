@@ -75,14 +75,12 @@ pub(super) struct Setup {
     tx: Sender<Msg>,
     /// The kit as typed back, to the thread that waits for it. Gone with the form, which ends the step.
     typed: Option<Sender<Secret>>,
-    /// How copying the kit went, if it was asked for.
-    copied: Option<Result<(), String>>,
 }
 
 impl Setup {
     pub(super) fn new(kind: Kind) -> Self {
         let (tx, rx) = mpsc::channel();
-        Setup { kind, values: vec![Secret::default()], stage: Stage::Asking, rx, tx, typed: None, copied: None }
+        Setup { kind, values: vec![Secret::default()], stage: Stage::Asking, rx, tx, typed: None }
     }
 
     /// Whether to draw again.
@@ -121,12 +119,6 @@ impl Setup {
     pub(super) fn key(&mut self, code: KeyCode) -> bool {
         match code {
             KeyCode::Esc => return false,
-            // (before anything is typed; a kit ending on a "c…" is copied with Tab, so that it can be typed)
-            code if matches!(&self.stage, Stage::Kit { kit, typed, .. } if typed.is_empty() && code == copy_key(kit)) => {
-                if let Stage::Kit { kit, .. } = &self.stage {
-                    self.copied = Some(crate::compose::copy(kit));
-                }
-            }
             KeyCode::Char(c) => {
                 if let Some(word) = self.word() {
                     word.push(c);
@@ -208,12 +200,6 @@ impl Setup {
             Stage::Kit { kit, typed, wrong } => {
                 say("Your recovery kit. It is shown once: write it down and keep it off this computer. It is what gets you back in if this computer is lost.", WARN);
                 say(kit, HOME_TEXT);
-                let key = if copy_key(kit) == KeyCode::Tab { "Tab" } else { "c" };
-                match &self.copied {
-                    None => say(&format!("{key} copies it; it then lies in the clipboard."), HOME_META),
-                    Some(Ok(())) => say("Copied. It lies in the clipboard now: put it away, then copy something else.", WARN),
-                    Some(Err(why)) => say(why, WARN),
-                }
                 if *wrong {
                     say("Those are not its last 6 characters.", WARN);
                 }
@@ -234,10 +220,6 @@ impl Setup {
 /// What is typed to show that the kit was kept.
 fn tail(kit: &str) -> &str {
     kit.char_indices().rev().nth(5).map_or(kit, |(at, _)| &kit[at..])
-}
-
-fn copy_key(kit: &str) -> KeyCode {
-    if tail(kit).starts_with('c') { KeyCode::Tab } else { KeyCode::Char('c') }
 }
 
 /// `args` to `mallee relay`, at the team's relay.
