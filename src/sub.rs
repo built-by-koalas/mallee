@@ -682,6 +682,11 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     // the new one stands before the old one is stopped (at rest, it writes nothing): failing, the old one stays
     let pane = mux::open_with_parent(root, &cwd, &p.agent, &argv, Some((&p.parent, &p.name)), "", who)?;
     stands(&pane, p)?;
+    // words that came meanwhile went to the old one: it is not closed with them
+    if observe(p).0 == State::Working {
+        mux::close(&pane);
+        return Err(format!("{} got to work meanwhile. Stop it or wait, then open its terminal.", called(p)));
+    }
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     takes_over(&p.id, &pane, &id);
     mux::close(&p.id);
@@ -707,6 +712,10 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     // as above: its protocol takes the session up first, and its terminal closes only then
     let pane = mux::open_wired(root, &p.parent, &p.name, start, who)?;
     stands(&pane, p)?;
+    if let Err(e) = closable(p, None) {
+        mux::close(&pane);
+        return Err(e.to_string());
+    }
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     mux::tag(&pane, "conv", &id);
     // said before the old one goes: a screen on it follows, instead of finding it ended

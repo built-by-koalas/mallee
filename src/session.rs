@@ -3681,7 +3681,10 @@ impl Session {
         if crate::wired::is(&pane) && !self.phone() {
             if !matches!(mux::tagged(&pane, "state").as_str(), "busy" | "asks") { return self.note = "No turn to stop".into(); }
             crate::acts::hold(&pane);
-            self.note = sub::wire_stop(&crate::wired::dir(&pane).to_string_lossy()).map_or_else(|e| e, |()| "Stopped".into());
+            // off the screen's thread: an agent may take long to say its turn is stopped
+            let (tx, stream) = (self.tx.clone(), crate::wired::dir(&pane).to_string_lossy().into_owned());
+            thread::spawn(move || drop(tx.send(Msg::Failed(sub::wire_stop(&stream).map_or_else(|e| e, |()| "Stopped".into())))));
+            self.note = "Stopping…".into();
             return;
         }
         if self.state.asks.is_some() || self.state.sign_in {
