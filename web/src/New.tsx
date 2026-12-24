@@ -1,5 +1,5 @@
 import type { ComponentChildren, VNode } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Added, Attach, pasted, useDrop } from "./Added.tsx";
 import { Field, NEW_LINE } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
@@ -16,7 +16,7 @@ const IDEAS = ["Explain to me what is in this folder", "Find something that does
 
 const whereOf = (s: Start): Where => ({ project: s.project ?? KOALA, agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
-export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
+export function New(props: { project: string | undefined; /** none yet: what fits best can't be told */ rows: readonly Row[] | undefined; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
   const home = props.under !== undefined;
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
@@ -43,7 +43,9 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   // The start page has no field for a branch, and what isn't seen is never sent: a start that had one is another one there.
   const held = home ? "" : branch;
   const same = (text: string): boolean => again && !(home && desk.undecided?.branch) && desk.undecided?.text === text && !desk.box(NEW).files?.length && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
-  const at = typeof told === "object" ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }) : undefined;
+  const shown = useRef<{ project: string | undefined; agent: string }>(undefined);
+  const at = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }, shown.current) : undefined;
+  if (at?.agent) shown.current = { project: at.project?.id, agent: at.agent.name };
   const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
   const added = (box.files?.length ?? 0) > 0;
   const ready = up && !starting && !box.adding && (box.text.trim() !== "" || added) && (koala || at?.project !== undefined) && at?.agent !== undefined;
@@ -74,11 +76,12 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const its = beside?.worktree || undecided?.worktree;
   const copy = at?.project?.worktrees.some((w) => w.name === its) ? its : undefined;
   const rules = offered(props.agents ?? []).find((a) => a.name === at?.agent?.name);
-  const both = at && bothIn(beside, at, props.rows);
+  const both = at && bothIn(beside, at, props.rows ?? []);
   const none = typeof told === "string" ? told
     : at && at.projects.length === 0 ? "There is no project on this computer yet."
     : at && at.agents.length === 0 ? "There is no agent on this computer yet."
     : at && !at.project && !koala ? `${name ?? "This project"} is not in mallee’s list of projects.`
+    : at?.gone ? `${at.gone} can’t be started on this computer any more. Choose another agent.`
     : undefined;
 
   return (
@@ -98,7 +101,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
                 {at && (
                   <>
                     <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
-                    <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={[...at.agents.map((a): [string, string] => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name]), ...at.missing.map((name): [string, string, string] => [name, name, "not on this computer yet"])]} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
+                    <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={[...(at.agent ? [] : [["", "Choose an agent"] as [string, string]]), ...at.agents.map((a): [string, string] => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name]), ...at.missing.map((name): [string, string, string] => [name, name, "not on this computer yet"])]} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
                     {at.agent && at.agent.models.length > 0 && <Pick label="Model" own={at.agent.name} value={at.model} of={[["", at.agent.model || "model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
                     {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" sign={<Icon of="effort" />} own={at.agent.name} value={at.effort} of={[["", "effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
                     {!koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}

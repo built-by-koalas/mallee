@@ -110,3 +110,12 @@ test("the first project counts from the moment it was added, though places doesn
   listed = [];
   assert.equal((await chosen(ask)).project, undefined, "taken out of the list later, it is gone");
 });
+
+test("what was shown holds in its project, and one that is gone is said and not swapped", () => {
+  const two = told(["shop", "garden"]);
+  const rows = [row("claude", 2)];
+  assert.equal(places(two, "macbook", "shop", rows, {}, { project: "id-shop", agent: "codex" }).agent?.name, "codex");
+  assert.equal(places(two, "macbook", "shop", rows, {}, { project: "id-garden", agent: "codex" }).agent?.name, "claude", "another project");
+  const gone = places(two, "macbook", "shop", rows, {}, { project: "id-shop", agent: "pi" });
+  assert.deepEqual([gone.agent, gone.gone], [undefined, "pi"]);
+});
