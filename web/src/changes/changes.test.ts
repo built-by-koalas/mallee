@@ -209,3 +209,9 @@ test("only the words that changed are marked", () => {
 test("a picture is known by its name, and an svg is none", () => {
   assert.deepEqual(["a/shelf.PNG", "b.jpeg", "c.webp", "d.gif", "e.svg", "png", "f.png.txt"].map(isPicture), [true, true, true, true, false, false, false]);
 });
+
+test("a picture whose bytes changed isn't the one that was looked at", () => {
+  const part = { added: 0, removed: 0, rows: [] };
+  assert.notEqual(hashOf([{ ...part, blob: "a1" }]), hashOf([{ ...part, blob: "b2" }]));
+  assert.notEqual(hashOf([{ ...part, blob: "a1" }]), hashOf([part]));
+});

@@ -13,6 +13,8 @@ export interface FileEntry {
   rows: readonly DiffRow[];
   /** some of its lines, or all, aren't in `rows` */
   cut: boolean;
+  /** a picture's: another whenever its bytes are */
+  blob?: string;
   /** open findings on this part; missing: none */
   open?: number;
   /** it was here as the page was opened, and has no changes any more */
@@ -62,6 +64,7 @@ export function fileEntries(changes: Changes): FileEntry[] {
       why: stop.why,
       rows: stop.rows,
       cut: stop.cut,
+      ...(stop.blob !== undefined && { blob: stop.blob }),
       ...(stop.findings?.some((f) => f.state === "open") && { open: stop.findings.filter((f) => f.state === "open").length }),
     });
   }
@@ -179,10 +182,10 @@ export function between(before: readonly DiffRow[], after: readonly DiffRow[]): 
 
 /** What was looked at, to know a later change by.
  *  ponytail: only the lines the page is given; where a file is cut, a change further down is not seen. */
-export function hashOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows">[]): string {
+export function hashOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows" | "blob">[]): string {
   let hash = 2166136261;
   for (const part of parts) {
-    const read = `${part.added} ${part.removed}\n${part.rows.map((r) => `${r.kind} ${r.text}`).join("\n")}`;
+    const read = `${part.added} ${part.removed}\n${part.rows.map((r) => `${r.kind} ${r.text}`).join("\n")}${part.blob ?? ""}`;
     for (let i = 0; i < read.length; i++) hash = Math.imul(hash ^ read.charCodeAt(i), 16777619);
   }
   return (hash >>> 0).toString(36);
