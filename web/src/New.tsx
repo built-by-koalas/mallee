@@ -16,9 +16,6 @@ const IDEAS = ["Explain to me what is in this folder", "Find something that does
 
 const whereOf = (s: Start): Where => ({ project: s.project ?? KOALA, agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
-// Not before a picture was seen to go with a new thread's first words: until then it goes with the next message.
-const FIRST: boolean = false;
-
 export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
   const home = props.under !== undefined;
   const { ask, up, desk, host } = props;
@@ -55,8 +52,8 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const take = (files: File[]): void => {
     if (files.length === 0 || starting) return;
     if (!up) desk.refuse(NEW, "Not connected yet. Nothing was added.");
-    else if (FIRST && adds === true) void desk.add(NEW, files);
-    else desk.refuse(NEW, adds === true ? "Nothing was added. Send the picture with your next message." : (adds ?? "Files can't be added to a new thread yet."));
+    else if (adds === true) void desk.add(NEW, files);
+    else desk.refuse(NEW, adds ?? "Files can't be added to a new thread yet.");
   };
   useDrop(take);
   const start = (): void => {
@@ -110,7 +107,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
                   </>
                 )}
               </div>
-              {adds === true && (FIRST ? <Attach off={!up || starting} onAdd={take} /> : <span class="count">Send the picture with your next message</span>)}
+              {adds === true && <Attach off={!up || starting} onAdd={take} />}
               {box.adding && <span class="count" role="status">Adding…</span>}
               {!up && <span class="hint">Not connected. Your words are kept.</span>}
               <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>

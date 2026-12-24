@@ -36,6 +36,15 @@ def changed(text: str, *pairs: tuple[str, str]) -> str:
 # The stand-in, that besides: takes a mode by its flags and by shift+tab and shows it where the real one does; takes a typed /model
 # (kept in "typed", no message); says in "launched" how it was begun; and ends at once with "fails", when it takes up a conversation.
 SWITCHED = changed(web_long.PLAIN,
+    # ("named": each reply names the model that made it, as every real agent's transcript does)
+    ('        was["info"]["time"].update(', '''        if role != "user" and (home / "named").exists(): was["messages"][-1].update(model=dict(providerID="shop", id="zero"), tokens={})
+        was["info"]["time"].update('''),
+    ('    write(log, "".join(', '''    if role != "user" and (home / "named").exists():
+        if agent in ("claude", "pi"): rows[-1]["message"].update(model="shop-zero", usage={})
+        if agent == "agy": rows[-1].update(model="shop-zero", output_tokens=1)
+        if agent == "codex": rows = [*rows[:-1], dict(type="turn_context", timestamp=stamp(), payload=dict(model="shop-zero")), rows[-1], dict(type="event_msg", timestamp=stamp(), payload=dict(type="token_count", info=dict(last_token_usage={})))]
+        if agent == "grok": write(host / "sessions" / cid / "usage.json", json.dumps(dict(turns=[dict(turnNumber=1, primaryModelId="shop-zero")])), "w")
+    write(log, "".join('''),
     ('with (home / "begun").open("a") as out:', f'''if sys.argv[1:2] == ["models"] or not os.isatty(0): sys.exit(1)   # (or asked for a recap)
 said, config = " ".join(sys.argv[1:]), json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{{}}"))
 with (home / "launched").open("a") as out: print(json.dumps([pane, cid, said, config]), file=out)
@@ -263,7 +272,10 @@ def at_work(browser: Browser, m: Mallee, agent: str) -> None:
         pane = goes_on(m, agent, t, shops(agent)[0], [first], [])
         if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost by the switch that waited: {launched(m)[-1]}\n{screen(m, pane)}"
         assert boxed(t) == "And the fence", f"the switch that waited took the words: {boxed(t)!r}\n{whole(t)}"
-        time.sleep(1)  # (an Enter right after the switch is not taken; the words stay)
+        t.keys("Enter")  # (right after the switch: what does the screen say of it?)
+        for after in (.1, .4, 1.5):
+            time.sleep(after)
+            print(f"SCREEN {after} s on:\n{whole(t)}", flush=True)
         t.keys("Enter")
         told_just(m, agent, t, ["Paint the gate", "And the fence"])
         rests(m, agent, pane, t)
@@ -309,6 +321,7 @@ def resumed(browser: Browser, m: Mallee, agent: str) -> None:
     unless another is named. (issue #207)"""
     m.agent("Count the pears")
     switching(m, agent)
+    (m.home / "named").touch()
     t = begins_in_terminal(m, agent, "Paint the gate, quick", stay=True)
     rests(m, agent, launched(m)[0][0], t)
     one, two = shops(agent)
