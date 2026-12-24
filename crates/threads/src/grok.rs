@@ -789,12 +789,34 @@ pub fn read(c: &Conversation) -> Vec<Turn> {
     if c.file.file_name().is_some_and(|n| n == "prompt_history.jsonl") {
         // its transcript, where the host has written one since it was listed; else its export
         let file = transcripts(&c.cwd).join(&c.id).join(format!("{}.jsonl", c.id));
-        return if file.exists() { host(&file) } else { export(&c.id) };
+        let mut turns = if file.exists() { host(&file) } else { export(&c.id) };
+        said_at(&mut turns, &file_of_prompts(&c.cwd), &c.id);
+        return turns;
     }
     if c.file.parent().and_then(|p| p.parent()).is_some_and(|p| p.ends_with("agent-transcripts")) {
-        return host(&c.file);
+        let mut turns = host(&c.file);
+        said_at(&mut turns, &file_of_prompts(&c.cwd), &c.id);
+        return turns;
     }
     jsonl(&c.file, line).turns.into_vec()
+}
+
+fn file_of_prompts(cwd: &str) -> PathBuf {
+    base().join(encoded(cwd)).join("prompt_history.jsonl")
+}
+
+/// A host's transcript has no time on a line, but the folder's prompt history says when each thing was said: in order,
+/// and only where the words are the same (a command of its own is in the one and not the other).
+fn said_at(turns: &mut [Turn], history: &Path, id: &str) {
+    let history = std::fs::read_to_string(history).unwrap_or_default();
+    let mut lines = history.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["session_id"] == id);
+    for t in turns.iter_mut().filter(|t| t.kind == "asked" && t.at.is_empty()) {
+        if let Some(v) = lines.by_ref().find(|v| v["prompt"].as_str().is_some_and(|p| p.trim() == t.text)) {
+            t.at = v["timestamp"].as_str().unwrap_or_default().into();
+        } else {
+            return;
+        }
+    }
 }
 
 /// An agent host transcript's turns: a call it made is done once something follows it; the last, with
@@ -852,6 +874,19 @@ mod tests {
         by_turn(&mut turns, &u);
         let m = |i: usize| turns[i].usage.as_ref().map(|u| (u.model.clone(), u.out));
         assert_eq!((m(2), m(4), m(1)), (Some(("grok-5".into(), 40)), Some(("grok-5-fast".into(), 9)), None));
+    }
+
+    #[test]
+    fn what_was_said_to_it_says_when() {
+        let file = std::env::temp_dir().join(format!("mallee-grok-said-{}.jsonl", std::process::id()));
+        let line = |id: &str, at: &str, words: &str| serde_json::json!({"session_id": id, "timestamp": at, "prompt": words}).to_string();
+        std::fs::write(&file, [line("s", "2026-12-24T05:00:00Z", "count the jars"), line("other", "2026-12-24T05:01:00Z", "count the tins"),
+            line("s", "2026-12-24T05:02:00Z", "/compact"), line("s", "2026-12-24T05:03:00Z", "count the tins ")].join("\n")).unwrap();
+        let asked = |text: &str| Turn { kind: "asked".into(), text: text.into(), ..Default::default() };
+        let mut turns = vec![asked("count the jars"), Turn { kind: "said".into(), ..Default::default() }, asked("count the tins")];
+        said_at(&mut turns, &file, "s");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(turns.iter().map(|t| t.at.as_str()).collect::<Vec<_>>(), ["2026-12-24T05:00:00Z", "", "2026-12-24T05:03:00Z"]);
     }
 
     #[test]
