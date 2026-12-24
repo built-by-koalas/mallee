@@ -6,6 +6,7 @@ import { tokens, type Token } from "./code.ts";
 import { patchRows, totals, splitLines } from "./patch.ts";
 import { bad, stateOf } from "../talk/state.ts";
 import { results } from "../talk/results.ts";
+import { folded } from "../talk/trace.ts";
 import "./cards.css";
 
 const DIFF_PREVIEW = 24;
@@ -205,7 +206,9 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
   const status = stateOf(props.turn.status, props.running);
   const rawOutput = props.turn.kind === "command" ? props.turn.note : props.turn.output;
   const allOutput = splitLines(rawOutput);
-  const shownOutput = allOutput.slice(-TERM_PREVIEW);
+  // (a run of foreign frames is one row, so more of what matters is among the last)
+  const shownOutput = folded(allOutput).flatMap((p) => (p.folded ? [p.lines] : p.lines)).slice(-TERM_PREVIEW);
+  const shownLines = shownOutput.reduce((n, row) => n + (typeof row === "string" ? 1 : row.length), 0);
   const totalLines = Math.max(props.turn.lines, allOutput.length);
   const displayedCmd = showCommand ? cmdLines : cmdLines.slice(0, 1);
   const tests = props.running ? undefined : results(props.command, rawOutput, totalLines <= allOutput.length);
@@ -257,17 +260,25 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
               {showCommand ? "Show less" : "Show the whole command"}
             </button>
           )}
-          {shownOutput.map((line, i) => {
-            const passed = line.endsWith("... ok") || line.startsWith("PASS ");
+          {shownOutput.map((row, i) => {
+            if (typeof row !== "string") {
+              return (
+                <details key={i} class="mc-term-line mc-muted">
+                  <summary>{`\u2026 ${row.length} lines in other code`}</summary>
+                  {row.map((line, j) => <div key={j}>{line}</div>)}
+                </details>
+              );
+            }
+            const passed = row.endsWith("... ok") || row.startsWith("PASS ");
             return (
               <div key={i} class={passed ? "mc-term-line mc-addt" : "mc-term-line"}>
-                {line}
+                {row}
               </div>
             );
           })}
-          {shownOutput.length < totalLines && (
+          {shownLines < totalLines && (
             <div class="mc-term-line mc-muted">
-              {`\u2026 ${shownOutput.length} of ${totalLines}`}
+              {`\u2026 ${shownLines} of ${totalLines}`}
             </div>
           )}
         </div>
