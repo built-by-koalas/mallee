@@ -166,6 +166,9 @@ impl Setup {
     pub(super) fn lines(&self, width: usize) -> Vec<Line<'static>> {
         let mut out = vec![Line::styled(self.kind.title(), HOME_TEXT), Line::default()];
         let mut say = |text: &str, style: Style| out.extend(wrap(text, width).into_iter().map(|l| Line::styled(l, style)));
+        if matches!(self.kind, Kind::Start | Kind::Join) && matches!(self.stage, Stage::Asking) {
+            say("A computer is signed in to one team's relay at a time.", HOME_META);
+        }
         let typing = |text: String| Line::from(vec![Span::styled("> ", home_key()), Span::styled(text, HOME_TEXT), Span::styled("▏", HOME_META)]);
         match &self.stage {
             Stage::Asking => {

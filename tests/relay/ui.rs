@@ -392,3 +392,14 @@ fn a_review_and_a_post_say_names_once_the_relay_told_them() {
     assert!(review.recipients.iter().any(|r| r.name.as_deref() == Some("bo")));
     assert!(review.render().contains("bo (account "), "{}", review.render());
 }
+
+#[test]
+fn a_held_draft_can_be_thrown_away_and_a_waiting_one_cannot() {
+    let s = Server::new();
+    s.ada.session.queue(s.ada.root(), "lab/l", "note", b"for now".as_slice()).unwrap();
+    assert!(s.ada.session.drop_held(s.ada.root(), "lab/l", "note").is_err(), "not held");
+    let _bo = s.register("bo");
+    assert!(s.ada.session.drafts(s.ada.root(), "lab/l").unwrap().drafts[0].held);
+    s.ada.session.drop_held(s.ada.root(), "lab/l", "note").unwrap();
+    assert!(s.ada.session.drafts(s.ada.root(), "lab/l").unwrap().drafts.is_empty());
+}

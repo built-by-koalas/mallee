@@ -86,6 +86,7 @@ struct Review {
 
 #[derive(Deserialize)]
 struct Draft {
+    id: String,
     held: bool,
     text: Option<Text>,
 }
@@ -103,14 +104,15 @@ struct Held {
     epoch: u32,
     head: String,
     readers: Vec<Person>,
+    ids: Vec<String>,
     texts: Vec<String>,
 }
 
 fn held(log: &str, relay: Run) -> Option<Held> {
     let drafts = relay(&["drafts", log, "--json"], "").and_then(parsed::<Drafts>).ok()?;
-    let texts: Vec<String> =
-        drafts.drafts.into_iter().filter(|d| d.held).map(|d| d.text.map_or_else(String::new, |t| t.text)).collect();
-    (!texts.is_empty()).then_some(Held { epoch: drafts.epoch, head: drafts.head, readers: drafts.recipients, texts })
+    let (ids, texts): (Vec<String>, Vec<String>) =
+        drafts.drafts.into_iter().filter(|d| d.held).map(|d| (d.id, d.text.map_or_else(String::new, |t| t.text))).unzip();
+    (!ids.is_empty()).then_some(Held { epoch: drafts.epoch, head: drafts.head, readers: drafts.recipients, ids, texts })
 }
 
 #[derive(Deserialize)]
@@ -136,6 +138,7 @@ enum Msg {
     Read(String, Result<Seen, String>),
     /// Sent, or only queued with why; or not sent because the readers are others than were shown.
     Sent(String, Result<Option<String>, String>, Option<Vec<Person>>),
+    Dropped(String, Result<(), String>),
 }
 
 /// `mallee relay …`: what it printed, or the last line of why not.
@@ -251,6 +254,11 @@ fn send(log: &str, words: &str, shown: &[Person], relay: Run) -> Msg {
     }
 }
 
+fn throw_away(log: &str, ids: &[String], relay: Run) -> Msg {
+    let gone = ids.iter().try_for_each(|id| relay(&["drop", log, id], "").map(|_| ()));
+    Msg::Dropped(log.into(), gone)
+}
+
 /// Send the held posts to the readers of this epoch and head, which stood on the screen.
 fn confirm(log: &str, epoch: u32, head: &str, relay: Run) -> Msg {
     let (team, thread) = log.split_once('/').unwrap_or_default();
@@ -294,6 +302,8 @@ struct Open {
     readers_new: Option<Instant>,
     /// The readers an Enter was already given for, where somebody had been added.
     agreed: Vec<String>,
+    /// Ctrl-D was pressed once on what is held.
+    throwing: bool,
 }
 
 impl Open {
@@ -369,6 +379,13 @@ impl Team {
                     _ => {}
                 }
             }
+            Msg::Dropped(log, gone) => {
+                self.sending = false;
+                if self.open.as_ref().is_some_and(|o| o.log == log) {
+                    app.session.note = gone.map_or_else(|why| why, |()| "Thrown away".into());
+                    self.read_at = None;
+                }
+            }
             Msg::Sent(log, sent, readers) => {
                 self.sending = false;
                 let Some(open) = self.open.as_mut().filter(|o| o.log == log) else { return };
@@ -397,7 +414,7 @@ impl Team {
             let Some(Ok(threads)) = &self.threads else { return };
             let Some(row) = threads.get(self.selected) else { return };
             let words = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(&row.log).cloned().unwrap_or_default();
-            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0, readers_new: None, agreed: Vec::new() });
+            self.open = Some(Open { log: row.log.clone(), seen: None, words, up: 0, readers_new: None, agreed: Vec::new(), throwing: false });
             self.busy = false;
             return self.load();
         };
@@ -439,6 +456,30 @@ impl Team {
         let (log, words, shown, tx) = (open.log.clone(), open.words.clone(), shown.clone(), self.tx.clone());
         thread::spawn(move || {
             let _ = tx.send(send(&log, &words, &shown, &relay));
+        });
+    }
+
+    /// Twice, as it can't be had back.
+    fn throw(&mut self, app: &mut App) {
+        if self.sending {
+            return;
+        }
+        let Some(open) = &mut self.open else { return };
+        let Some(held) = open.seen.as_ref().and_then(|s| s.held.as_ref()) else { return };
+        if !open.throwing {
+            open.throwing = true;
+            app.session.note = "Ctrl-D again throws away what is held. It was never sent".into();
+            return;
+        }
+        self.sending = true;
+        // (the same words typed here go with it)
+        if held.texts.iter().any(|t| t.trim() == open.words.trim()) {
+            open.words.clear();
+            KEPT.lock().unwrap_or_else(|e| e.into_inner()).remove(&open.log);
+        }
+        let (log, ids, tx) = (open.log.clone(), held.ids.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let _ = tx.send(throw_away(&log, &ids, &relay));
         });
     }
 
@@ -557,7 +598,7 @@ impl Team {
                     posts.push(Line::styled("held, not sent", WARN));
                     posts.extend(wrap(text, width.saturating_sub(2)).into_iter().map(|l| Line::styled(format!("  {l}"), WARN)));
                 }
-                let ask = format!("Held: who reads this changed. Empty line and Enter sends it to {names}");
+                let ask = format!("Held: who reads this changed. Empty line and Enter sends it to {names}; ctrl-d throws it away");
                 under.extend(wrap(&ask, width).into_iter().map(|l| Line::styled(l, WARN)));
             }
         } else {
@@ -621,6 +662,9 @@ impl Page for Team {
     fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
         let all: &[(&str, &str)] = match &self.open {
             _ if self.form.is_some() => &[("enter", "next"), ("esc", "close")],
+            Some(o) if o.seen.as_ref().is_some_and(|s| s.held.is_some()) => {
+                &[("enter", "send what is held"), ("ctrl-d", "throw away"), ("esc", "threads")]
+            }
             Some(_) => &[("enter", "send"), ("pgup", "earlier"), ("esc", "threads")],
             None => &[("enter", "open"), ("esc", "back")],
         };
@@ -628,6 +672,15 @@ impl Page for Team {
     }
 
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
+        let held = self.form.is_none()
+            && self.open.as_ref().is_some_and(|o| o.seen.as_ref().is_some_and(|s| s.held.is_some()));
+        if held && key.code == KeyCode::Char('d') && key.modifiers == KeyModifiers::CONTROL {
+            self.throw(app);
+            return Did::Kept;
+        }
+        if let Some(open) = &mut self.open {
+            open.throwing = false;
+        }
         if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
             return Did::Passed;
         }
@@ -749,7 +802,7 @@ mod tests {
     fn the_readers_stand_above_the_line_written_on_and_others_than_were_shown_stop_the_send() {
         let readers = vec![person("ada", "a"), person("bo", "b")];
         let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), added: Vec::new(), held: None, here: vec!["bo-account".into()], offline: None };
-        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new() };
+        let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
         let lines = drawn(&open);
         assert_eq!(&lines[6..], ["Read by bo and you · here now: bo", "> Try the till▏"], "{lines:#?}");
         // a long paste: what is above is said, and can be gone to

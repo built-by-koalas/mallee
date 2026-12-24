@@ -16,6 +16,7 @@ mallee relay review <log> [--json]      preview stdin for publishing: recipients
 mallee relay post <log>                 the same preview, and nothing is sent
 mallee relay post <log> --review <code> queue stdin only if text and audience still match the review
 mallee relay drafts <log> [--json]      held drafts and the audience change to inspect before membership confirm
+mallee relay drop <log> <id>            throw a held draft away; it was never sent
 mallee relay handoff <log> <seq> --agent <agent> [--provider <provider>] [--json]
                                         a bounded quoted excerpt for a local agent; printed, never sent
 mallee relay view                       sanitized lines for relay JSON on stdin (org audit, devices, membership list)";
@@ -776,6 +777,15 @@ impl Session {
         })
     }
 
+    /// Throw away a draft that waits for a yes. One that is free to go is left alone.
+    pub fn drop_held(&self, root: &Path, log: &str, id: &str) -> Result<(), String> {
+        let (db, history, _) = self.verified_history(root, log)?;
+        let gone = db
+            .execute("DELETE FROM thread_outbox WHERE log=?1 AND id=?2 AND epoch<>?3", rusqlite::params![log, id, history.epoch()])
+            .map_err(sql)?;
+        (gone == 1).then_some(()).ok_or_else(|| "no held draft of that ID".into())
+    }
+
     /// Queued drafts, and for held ones the devices gained and lost since they were queued.
     pub fn drafts(&self, root: &Path, log: &str) -> Result<Drafts, String> {
         let (org, thread) = parts(log)?;
@@ -943,6 +953,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         /// A post with no review code: the readers are shown and nothing leaves.
         Unsent(&'a str),
         Drafts(&'a str),
+        Drop(&'a str, &'a str),
         Handoff(&'a str, i64, &'a str, Option<&'a str>),
     }
     let op = match args {
@@ -953,13 +964,14 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         ["queue", log, id, "--review", code] if !json => Op::Post(log, Some(id), code),
         ["post" | "queue", log] | ["queue", log, _] if !json => Op::Unsent(log),
         ["drafts", log] => Op::Drafts(log),
+        ["drop", log, id] => Op::Drop(log, id),
         ["handoff", log, seq, "--agent", agent] => Op::Handoff(log, parse_seq(seq)?, agent, None),
         ["handoff", log, seq, "--agent", agent, "--provider", p] => Op::Handoff(log, parse_seq(seq)?, agent, Some(p)),
         _ => return Err(HELP.into()),
     };
     match op {
         Op::Threads => {}
-        Op::Show(log) | Op::Review(log) | Op::Post(log, ..) | Op::Unsent(log) | Op::Drafts(log) => _ = parts(log)?,
+        Op::Show(log) | Op::Review(log) | Op::Post(log, ..) | Op::Unsent(log) | Op::Drafts(log) | Op::Drop(log, _) => _ = parts(log)?,
         Op::Handoff(log, _, agent, provider) => {
             parts(log)?;
             if !name_ok(agent) || provider.is_some_and(|p| !name_ok(p)) {
@@ -988,6 +1000,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             Err("not sent: read who gets it, then pipe the same text again with --review".into())
         }
         Op::Drafts(log) => emit(json, &session.drafts(root, log)?),
+        Op::Drop(log, id) => session.drop_held(root, log, id),
         Op::Handoff(log, seq, agent, provider) => emit(json, &session.handoff(root, log, seq, agent, provider, None)?),
     }
 }
