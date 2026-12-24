@@ -1026,3 +1026,12 @@ mod tests {
         assert!(!returned("Fixthecartmine", &words, Some(22)) && !returned("Fixthecart", &words, Some(10)), "typed there, or not getting less");
     }
 }
+
+#[cfg(test)]
+mod no_terminal {
+    #[test]
+    fn a_thread_with_no_terminal_is_never_shown_by_tmux() {
+        let said = super::agent_screen("w-abc123", false).err().unwrap();
+        assert!(said.contains("no screen of its own"), "{said}");
+    }
+}

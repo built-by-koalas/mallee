@@ -1737,3 +1737,24 @@ fn auto_check_notice_only_offers_staying_or_cancelling() {
     assert!(on_screen("codex", &screen).is_none());
     assert!(on_screen("claude", &format!("{screen}\n❯ ")).is_none());
 }
+
+#[cfg(test)]
+mod wired_answers {
+    use super::*;
+
+    #[test]
+    fn an_answer_to_a_thread_with_no_terminal_goes_over_its_protocol() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        let asked = serde_json::json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}});
+        std::fs::write(dir.join("out.jsonl"), format!("{asked}\n")).unwrap();
+        std::fs::write(dir.join("in.jsonl"), "").unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "claude")]).unwrap();
+        let q = mallee_driver::wire::at(&dir).pending(&dir).unwrap();
+        let shown = Asks { prompt: Some(q.id), ..q.asks };
+        reply(&id, "claude", &shown, &Reply::Choices(vec![2])).unwrap();
+        assert!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("control_response"));
+        // once: it asks nothing any more
+        assert!(reply(&id, "claude", &shown, &Reply::Choices(vec![1])).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
