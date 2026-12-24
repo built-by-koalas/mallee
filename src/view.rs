@@ -4264,6 +4264,9 @@ pub(super) fn slide(app: &App) -> f32 {
 }
 
 pub const SPLIT_MIN: u16 = 96;
+/// The least a thread keeps beside a review, and the narrowest screen with room for both: else the review takes it all.
+const BESIDE_REVIEW: u16 = 72;
+pub const REVIEW_SPLIT: u16 = BESIDE_REVIEW + 40;
 
 /// How wide mallee is beside a review: the review keeps the larger part.
 pub fn side_width(total: u16) -> u16 {
@@ -4272,7 +4275,18 @@ pub fn side_width(total: u16) -> u16 {
 
 /// mallee's width beside a review: as you dragged it, kept 40 columns each side at least, else side_width's.
 pub fn split_side(app: &App, total: u16) -> u16 {
-    dragged_side(app.review_side, total)
+    beside_review(app.review_side, total)
+}
+
+fn beside_review(dragged: Option<u16>, total: u16) -> u16 {
+    dragged_side(dragged, total).max(BESIDE_REVIEW.min(total))
+}
+
+#[test]
+fn a_thread_beside_a_review_keeps_72_columns() {
+    assert_eq!([120, 200].map(|total| beside_review(None, total)), [72, 80]);
+    assert_eq!(beside_review(Some(40), 160), 72);
+    assert_eq!(REVIEW_SPLIT, 112);
 }
 
 fn dragged_side(dragged: Option<u16>, total: u16) -> u16 {
@@ -4326,7 +4340,7 @@ fn sidebar_prefix(app: &App) -> String {
 
 /// The least the thread keeps beside the sidebars: more with a terminal beside it.
 pub(super) fn thread_room(app: &App, width: u16) -> u16 {
-    if app.split_terminal() && width >= SPLIT_MIN { 86 } else { 50 }
+    if app.split_terminal() && width >= SPLIT_MIN { 86 } else if app.split_review() { BESIDE_REVIEW } else { 50 }
 }
 
 /// Whether the left sidebar is open with enough room beside the thread.
