@@ -52,6 +52,10 @@ for line in sys.stdin:
         elif w == "edit-unsaid": perm(1, dict(kind="edit", title="Edit", locations=[dict(path="/shop/a")]))
         elif w == "edit-path": perm(1, dict(kind="edit", title="Edit", rawInput=dict(path="/shop/a")))
         elif w == "edit": perm(1, dict(kind="edit", title="Edit", content=[dict(type="diff", path="/shop/a", oldText="tea", newText="coffee")]))
+        elif w == "done-then-more":
+            for more in [dict(sessionUpdate="tool_call", title="ls", status="completed"), dict(sessionUpdate="tool_call_update", content=[])]:
+                out(dict(method="session/update", params=dict(sessionId="s1", update=dict(more, toolCallId="t9"))))
+            perm(1, run("ls"))
         elif w == "there": perm(1, dict(kind="execute", title="run", rawInput=dict(command="ls", cwd="/shop/back")))
         elif w in ("ask", "reuse"): perm(1, run("ls"))
         elif w == "replace": perm(1, run("ls")); perm(1, run("rm -rf build"))
@@ -451,4 +455,21 @@ fn a_request_carries_the_folder_it_would_run_in_and_no_reason_of_its_own() {
     }
     // a command that names another runs there: the session's would mislead
     assert_eq!(asked("there").folder.as_deref(), Some("/shop/back"));
+}
+
+#[test]
+fn an_update_that_says_no_status_leaves_the_step_as_it_was() {
+    let st = Stage::new("status");
+    let (dir, w) = st.told("done-then-more");
+    until("the question", || w.pending(&dir));
+    let statuses = |from| w.events(&dir, from).0.into_iter().filter_map(|e| match e {
+        Event::Step { id, status, .. } if id == "t9" => Some(status),
+        _ => None,
+    }).collect::<Vec<_>>();
+    assert_eq!(statuses(0), [wire::Status::Done, wire::Status::Done]);
+    // also where the look begins after the one that said it
+    let text = std::fs::read_to_string(dir.join("out.jsonl")).unwrap();
+    let after = text.find("completed").unwrap();
+    let from = after + text[after..].find('\n').unwrap() + 1;
+    assert_eq!(statuses(from as u64), [wire::Status::Done]);
 }
