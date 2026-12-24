@@ -20,14 +20,36 @@ pub const TOLD: &str = "@mallee_resume";
 /// On a host: the process id of the mallee that opened it, which waits outside to tell its name.
 pub const OPENER: &str = "@mallee_opener";
 
-/// Set on a mallee whose terminal came to it holding keys as typed: it hands it back reading lines.
+/// Set on a mallee whose terminal came to it holding keys as typed: it hands it back reading lines. "1" where ⌃S and ⌃Q
+/// stopped and started what it shows (IXON), "0" where the person had that off.
 pub const BORN_RAW: &str = "MALLEE_BORN_RAW";
+
+/// Whether the terminal had IXON before mallee, or the one it replaced, took it raw.
+fn flow() -> bool {
+    static FLOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLOW.get_or_init(|| std::env::var(BORN_RAW).map_or_else(
+        |_| rustix::termios::tcgetattr(std::io::stdin()).is_ok_and(|modes| modes.input_modes.contains(rustix::termios::InputModes::IXON)),
+        |had| had != "0",
+    ))
+}
+
+/// Before the terminal is first taken: its IXON is noted, and a panic hands it back reading lines too. ratatui's own hook,
+/// set after this one, restores what it found and then comes here.
+pub fn found() {
+    flow();
+    let next = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| { cooked(); next(panic) }));
+}
+
+/// What the mallee that replaces this one is told in `BORN_RAW`.
+pub fn born() -> &'static str { if flow() { "1" } else { "0" } }
 
 /// The tty reads lines (`true`), or holds keys as they are typed.
 fn lines(tty: impl std::os::fd::AsFd, on: bool) -> rustix::io::Result<()> {
     use rustix::termios::{InputModes, LocalModes, OptionalActions, OutputModes, tcgetattr, tcsetattr};
     let mut modes = tcgetattr(&tty)?;
-    modes.input_modes.set(InputModes::ICRNL | InputModes::IXON, on);
+    modes.input_modes.set(InputModes::ICRNL, on);
+    modes.input_modes.set(InputModes::IXON, on && flow());
     modes.local_modes.set(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG | LocalModes::IEXTEN, on);
     if on { modes.output_modes.insert(OutputModes::OPOST); }
     tcsetattr(&tty, OptionalActions::Now, &modes)
@@ -366,5 +388,30 @@ mod window_tests {
         }
         let _ = tmux().arg("kill-server").status();
         assert_eq!(std::fs::read(&got).unwrap_or_default(), b"x\r");
+    }
+
+    /// A mallee that came to a raw terminal and crashes hands it back reading lines.
+    #[test]
+    fn a_crash_in_a_mallee_that_replaced_another_leaves_lines_read() {
+        if std::env::var_os("MALLEE_TEST_CRASH").is_some() {
+            super::found();
+            let _terminal = ratatui::init();
+            panic!("as asked");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (socket, got) = (dir.path().join("mux"), dir.path().join("got"));
+        let tmux = || { let mut tmux = Command::new("tmux"); tmux.arg("-S").arg(&socket).env_remove("TMUX"); tmux };
+        // (raw, as the mallee it replaces left it)
+        let crash = format!("stty raw -echo; MALLEE_TEST_CRASH=1 {}=1 '{}' --exact hosted::window_tests::a_crash_in_a_mallee_that_replaced_another_leaves_lines_read; stty -a > '{}.part'; mv '{}.part' '{}'",
+            super::BORN_RAW, std::env::current_exe().unwrap().display(), got.display(), got.display(), got.display());
+        assert!(tmux().args(["-f", "/dev/null", "new-session", "-d", &crash]).status().unwrap().success());
+        for _ in 0..500 {
+            if got.exists() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = tmux().arg("kill-server").status();
+        let modes = std::fs::read_to_string(&got).unwrap_or_default();
+        let has = |mode: &str| modes.split_whitespace().any(|word| word == mode);
+        assert!(has("icrnl") && has("icanon") && has("echo"), "{modes}");
     }
 }

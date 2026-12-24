@@ -8763,6 +8763,7 @@ fn run() -> Result<(), String> {
     } else {
         None
     };
+    hosted::found();
     let mut terminal = ratatui::init();
     let mut open = mallee::Open { agent: args.agent.clone(), model: args.model.clone(), effort: args.effort.clone(), new: args.new || args.thread.is_some() };
     let project = opened_in.clone();
@@ -8998,7 +8999,7 @@ fn run() -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         let exe = mallee::executable().map_err(|e| { let _ = ratatui::crossterm::terminal::disable_raw_mode(); hosted::cooked(); e.to_string() })?;
         let mut cmd = Command::new(exe);
-        cmd.env(hosted::BORN_RAW, "1");
+        cmd.env(hosted::BORN_RAW, hosted::born());
         if path == config_file("agent") {
             cmd.current_dir(app.checkout()).env("MALLEE_START", "koala");
         } else {
