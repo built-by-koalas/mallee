@@ -61,6 +61,18 @@ def fixtures(binary: Path) -> list[dict]:
     return reports
 
 
+def compare_briefs(minimal: list[str], stable: list[str]) -> dict:
+    from os.path import commonprefix
+
+    def describe(messages: list[str]) -> dict:
+        return dict(bytes=sum(len(m.encode()) for m in messages),
+                    shared_prefix_bytes=len(commonprefix(messages).encode()))
+
+    assert len(stable) == len(minimal) >= 2
+    return dict(source="offline prompt comparison", minimal=describe(minimal),
+                stable=describe(stable), cache_read=None)
+
+
 def live_window(args: argparse.Namespace) -> dict:
     start, end = args.window
     if not time.time() - 30 * 86400 <= start < end <= time.time() or args.attempts < 1:

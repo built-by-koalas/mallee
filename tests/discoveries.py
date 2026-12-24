@@ -6,6 +6,7 @@ import tempfile
 import time
 
 from tui_terminal import BIN, environment
+from efficiency import compare_briefs
 
 
 def check(home: Path) -> None:
@@ -61,6 +62,16 @@ def check(home: Path) -> None:
     finally:
         subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "kill-server"], env=env)
     policy = root / ".git/mallee/config.toml"
+    stable = [review, brief(task="Check main")]
+    assert brief(task=review) == review
+    policy.write_text("[efficiency]\nstable_context = false\n")
+    minimal = [brief(), brief(task="Check main")]
+    for task, a, b in zip(["Review main", "Check main"], stable, minimal):
+        for msg in (a, b):
+            assert msg.count(task) == msg.count("main.rs") == 1 and "Verify current behavior" in msg
+    comparison = compare_briefs(minimal, stable)
+    print(comparison)
+    assert comparison["stable"]["shared_prefix_bytes"] > comparison["minimal"]["shared_prefix_bytes"]
     policy.write_text("[efficiency]\nsharing = false\n")
     assert not brief()
     policy.unlink()

@@ -79,3 +79,25 @@ without a prior investigation. Briefs never include a peer's diagnosis.
 Fresh model handoffs keep the outstanding work and rebuild the source list.
 Explicit conversation transfers still share the conversation you select.
 Remote, plan, fork and image-argument starts omit automatic source briefs.
+
+### Stable briefs
+
+Local helper tasks with eligible evidence start with the same verification
+instruction, then the original task, then unique source paths and local state.
+Use `stable_context = false` in `[efficiency]` for the task-first layout.
+No relevant sources means no extra instructions. Run `python3 tests/discoveries.py
+target/debug/mallee` to compare both layouts in the offline efficiency harness.
+Shared prefix bytes measure text only. They cannot establish a cache hit.
+
+| Provider | Terminal | Protocol |
+|---|---|---|
+| Claude | Native memory hook when installed | Append system prompt unless the hook provides memory |
+| Codex | Native CLI settings and instructions | Developer instructions |
+| Grok | Existing CLI rules | ACP session rules |
+| OpenCode | Installed memory hook | Hook or first task |
+| agy | First task | First task |
+| Pi | Native terminal | Unavailable |
+
+The source list is optional task data. Mallee selects it on demand and leaves
+native tool sets, permissions, hooks, effort and model choices intact. None
+of these paths offers a verified equivalent way to defer individual native tools.
