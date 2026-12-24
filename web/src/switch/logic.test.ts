@@ -191,9 +191,14 @@ test("the panel has the server's word on what is left, a model's and its agent's
 
 test("what is typed hits a name before a description, and a name that can't be chosen passes Enter to no other", () => {
   const rows = [{ name: "default", about: "opus 5.6" }, { name: "Opus 5.6 [1m]", about: "" }, { name: "opus", about: "for long work" }, { name: "fable", about: "", off: true }, { name: "haiku", about: "quicker than fable" }, { name: "old opus", about: "" }];
-  const typed = (words: string) => ranked(rows, words, (r) => r.name, (r) => r.about, (r) => r.off === true).map((r) => r.name);
+  const typed = (words: string) => ranked(rows, words, (r) => [r.name], (r) => r.about, (r) => r.off === true).map((r) => r.name);
   assert.deepEqual(typed("opus"), ["opus", "Opus 5.6 [1m]", "old opus", "default"]);
   assert.deepEqual(typed("Fable"), ["fable", "haiku"]);
   assert.deepEqual(typed(""), ["default", "Opus 5.6 [1m]", "opus", "haiku", "old opus", "fable"]);
   assert.deepEqual(typed("nothing"), []);
+});
+
+test("the whole name, as label or id, then names that begin so, then names that hold it, then descriptions", () => {
+  const rows = [{ names: ["Big opus"], about: "" }, { names: ["Opus 5.6 [1m]", "opus[1m]"], about: "" }, { names: ["Opus 5.6", "opus"], about: "", off: true }, { names: ["default"], about: "opus" }];
+  assert.deepEqual(ranked(rows, "opus", (r) => r.names, (r) => r.about, (r) => r.off === true).map((r) => r.names[0]), ["Opus 5.6", "Opus 5.6 [1m]", "Big opus", "default"]);
 });

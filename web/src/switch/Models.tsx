@@ -28,7 +28,7 @@ export function Models({ agent, value, own, models, onPick, onEscape, onClose }:
     const rule = its?.rule === undefined ? undefined : `Your rule: ${its.rule}`;
     return { id, label: label || id, about: rule ?? its?.about, left: its?.left, why: whyNotNamed(agent, id, today) };
   })];
-  const rows = ranked(all, words, (m) => `${m.label} ${m.id}`, (m) => m.about ?? "", (m) => "why" in m && m.why !== undefined);
+  const rows = ranked(all, words, (m) => [m.label, m.id], (m) => m.about ?? "", (m) => "why" in m && m.why !== undefined);
   const step = (e: KeyboardEvent, by: 1 | -1): void => {
     const stops = [...(list.current?.querySelectorAll<HTMLElement>("input, button") ?? [])];
     e.preventDefault();
