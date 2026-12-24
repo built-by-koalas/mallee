@@ -142,7 +142,8 @@ impl Opened {
             asks["kind"] = json!(if question { "question" } else { "permission" });
             // only where the request takes words of one's own (`describe` says so for every stream)
             asks["custom"] = json!(now.as_ref().is_some_and(|q| q.custom));
-            asks["no_plan"] = json!(now.as_ref().is_some_and(|q| !q.plan));
+            // (one with no yes at all can approve none)
+            asks["no_plan"] = json!(now.as_ref().is_some_and(|q| !q.plan || q.permission && q.once.is_none() && q.always.is_none()));
             // not all of it shown, it is not allowed from here: its protocol gives no yes then, and the rest can be opened
             let whole = now.as_ref().is_some_and(|q| q.whole.is_none() && (q.once.is_some() || !q.permission));
             asks["whole"] = json!(whole && asks["request"].is_string());
@@ -2134,6 +2135,16 @@ mod tests {
             assert_eq!((asks["kind"].as_str(), asks["whole"].as_bool(), asks["once"].as_u64(), asks["deny"].as_u64(), asks["command"].as_str()),
                 (Some("permission"), Some(true), Some(1), Some(2), command), "{asks}");
         }
+        // one with no yes at all approves no plan: the browser says nothing of one that may (the terminal's card doesn't)
+        let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode", "input": {"plan": "Dig"}}});
+        std::fs::write(dir.path().join("out.jsonl"), line.to_string() + "\n").unwrap();
+        let mut a = sub::wire_pending(&stream).unwrap().asks;
+        a.prompt = Some("r1".into());
+        let mut asks = asks::describe(&a, "claude");
+        asks["request"] = json!("two");
+        s.state.asks = Some(a);
+        Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(&s, &mut asks, "/srv/shop");
+        assert_eq!((asks["no_plan"].as_bool(), asks["only_no"].as_bool(), asks.get("once"), asks["deny"].as_u64()), (Some(true), Some(true), None, Some(1)), "{asks}");
     }
 
     #[test]

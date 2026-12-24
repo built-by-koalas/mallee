@@ -112,9 +112,10 @@ pub fn pending(dir: &Path) -> Option<Pending> {
 /// What it said last, as its stream's last result has it: its reply where its thread is not on
 /// this machine to be read.
 pub fn last_said(dir: &Path) -> String {
-    // nothing from before it was last told: a turn stopped with no result must not give the one before's
-    let from = std::fs::read_to_string(dir.join("told")).ok().and_then(|t| t.parse().ok()).unwrap_or(0);
-    crate::wire::read(&dir.join("out.jsonl"), from).0.iter().rev().find(|e| e["type"] == "result").and_then(|e| e["result"].as_str()).unwrap_or("").to_string()
+    // nothing from before it was last told (a turn stopped with no result must not give the one before's), and of
+    // what came after, only what answers it
+    let (from, id) = told(dir).unwrap_or_default();
+    crate::wire::read(&dir.join("out.jsonl"), from).0.iter().rev().find(|e| e["type"] == "result" && answers(e, &id)).and_then(|e| e["result"].as_str()).unwrap_or("").to_string()
 }
 
 /// The question of a request not yet answered (AskUserQuestion's next one).
@@ -210,13 +211,35 @@ pub fn say(dir: &Path, words: &str) -> Result<(), String> {
     tell(dir, json!(words))
 }
 
-/// A turn of the person's: its words, or words and pictures. Where its stream stood is kept, so that
-/// what it said before is never taken for its reply to this.
+/// A turn of the person's: its words, or words and pictures. Where its stream stood and the message's own id are kept,
+/// so that what it said before is never taken for its reply to this.
 pub(crate) fn tell(dir: &Path, content: Value) -> Result<(), String> {
     let mut f = lock(dir)?;
     let at = std::fs::metadata(dir.join("out.jsonl")).map_or(0, |m| m.len());
-    std::fs::write(dir.join("told"), at.to_string()).map_err(|e| e.to_string())?;
-    write(&mut f, &json!({"type": "user", "message": {"role": "user", "content": content}}))
+    let id = uuid();
+    std::fs::write(dir.join("told"), format!("{at} {id}")).map_err(|e| e.to_string())?;
+    write(&mut f, &json!({"type": "user", "uuid": id, "message": {"role": "user", "content": content}}))
+}
+
+/// An id no other message of any mallee has, as claude takes one.
+fn uuid() -> String {
+    static NTH: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()) as u64;
+    let (pid, nth) = (std::process::id(), NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    format!("{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}", now >> 32, (now >> 16) & 0xffff, now & 0xfff, nth & 0xfff, (u64::from(pid) << 16 | now & 0xffff) & 0xffff_ffff_ffff)
+}
+
+/// Where its stream stood when it was last told, and that message's id.
+pub(crate) fn told(dir: &Path) -> Option<(u64, String)> {
+    let kept = std::fs::read_to_string(dir.join("told")).ok()?;
+    let (at, id) = kept.split_once(' ')?;
+    Some((at.parse().ok()?, id.to_string()))
+}
+
+/// Whether a turn's result answers the message `id`: it names those it answered, where it names any. One told while a
+/// turn runs is taken into it, or starts its own after it (claude's docs, streaming input).
+pub(crate) fn answers(result: &Value, id: &str) -> bool {
+    result["user_message_uuids"].as_array().is_none_or(|all| all.iter().any(|one| one == id))
 }
 
 /// Stops what it is doing, and it stays (esc, in its own screen); `id` names the request.

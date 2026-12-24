@@ -77,32 +77,41 @@ impl Wire for Claude {
     }
 
     /// Its stream's own word, hooks or not: at rest from a turn's result (or the answer to a stop, which may bring
-    /// none), until it says more or is told more.
+    /// none), until it says more or is told more. A result that is an error, and no stop's, failed.
     fn state(&self, dir: &Path) -> Option<State> {
         // (a caller that asks `pending` only where hooks say it asks would leave it waiting)
         refuse_unknown(dir);
-        /// Since which telling, read to where, over, asked.
-        type Turn = (u64, u64, bool, bool);
+        /// Since which telling, read to where, how it is over, asked, stopped.
+        type Turn = (String, u64, Option<State>, bool, bool);
         static TURNS: LazyLock<Mutex<HashMap<PathBuf, Turn>>> = LazyLock::new(Default::default);
-        let told: u64 = std::fs::read_to_string(dir.join("told")).ok()?.parse().ok()?;
+        let (at, id) = headless::told(dir)?;
         let (over, asked) = {
             let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
-            let turn = turns.entry(dir.to_owned()).or_insert((told, told, false, false));
-            if turn.0 != told { *turn = (told, told, false, false); }
+            let turn = turns.entry(dir.to_owned()).or_default();
+            // (a request open from before it was told is still its question)
+            if turn.0 != id { *turn = (id.clone(), at, None, headless::pending(dir).is_some(), false); }
             let (said, to) = read(&dir.join("out.jsonl"), turn.1);
             turn.1 = to;
             for e in &said {
                 match e["type"].as_str() {
-                    Some("result" | "control_response") => turn.2 = true,
-                    Some("assistant" | "stream_event") => turn.2 = false,
-                    Some("control_request") => (turn.2, turn.3) = (false, true),
+                    // (the only thing mallee asks of it is to stop)
+                    Some("control_response") => (turn.2, turn.4) = (Some(State::Resting), true),
+                    // (the result of a turn that didn't take this message leaves it under way)
+                    Some("result") if headless::answers(e, &id) => turn.2 = Some(if (e["is_error"] == true || e["subtype"].as_str().is_some_and(|s| s.starts_with("error"))) && !turn.4 {
+                        let why = e["result"].as_str().filter(|why| !why.is_empty()).or_else(|| e["subtype"].as_str());
+                        State::Failed(clean(why.unwrap_or("its turn failed"), 400))
+                    } else {
+                        State::Resting
+                    }),
+                    Some("assistant" | "stream_event") => (turn.2, turn.4) = (None, false),
+                    Some("control_request") => (turn.2, turn.3) = (None, true),
                     _ => {}
                 }
             }
-            (turn.2, turn.3)
+            (turn.2.clone(), turn.3)
         };
-        if over {
-            Some(State::Resting)
+        if over.is_some() {
+            over
         } else if asked && headless::pending(dir).is_some() {
             Some(State::Waiting)
         } else {
@@ -287,6 +296,41 @@ mod tests {
         // stopped, and no result came
         out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "mallee-1"}}));
         assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // (the error a stop ends in, where one comes, is the stop's)
+        out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // a turn that failed is not done
+        Claude.tell(&dir, "three", &[]).unwrap();
+        out(json!({"type": "result", "subtype": "success", "is_error": true, "result": "API Error: overloaded"}));
+        assert_eq!(Claude.state(&dir), Some(State::Failed("API Error: overloaded".into())));
+        Claude.tell(&dir, "four", &[]).unwrap();
+        out(json!({"type": "result", "subtype": "error_max_turns", "is_error": true}));
+        assert_eq!(Claude.state(&dir), Some(State::Failed("error_max_turns".into())));
+        Claude.tell(&dir, "five", &[]).unwrap();
+        out(json!({"type": "result", "subtype": "error_during_execution"}));
+        assert_eq!(Claude.state(&dir), Some(State::Failed("error_during_execution".into())));
+        // told while it works: the turn under way ends with its own reply, which is not the second message's
+        let sent = || read(&dir.join("in.jsonl"), 0).0.iter().rev().find_map(|e| e["uuid"].as_str().map(String::from)).unwrap();
+        Claude.tell(&dir, "six", &[]).unwrap();
+        let first = sent();
+        Claude.tell(&dir, "and also", &[]).unwrap();
+        let second = sent();
+        assert_ne!(first, second);
+        out(json!({"type": "result", "result": "six is done", "user_message_uuids": [first]}));
+        assert_eq!((Claude.state(&dir), Claude.last_said(&dir)), (Some(State::Working), String::new()));
+        out(json!({"type": "assistant", "message": {"content": []}}));
+        out(json!({"type": "result", "result": "also done", "user_message_uuids": [second]}));
+        assert_eq!((Claude.state(&dir), Claude.last_said(&dir)), (Some(State::Resting), "also done".into()));
+        // taken into the running turn: its one result answers both
+        Claude.tell(&dir, "seven", &[]).unwrap();
+        let first = sent();
+        Claude.tell(&dir, "and more", &[]).unwrap();
+        out(json!({"type": "result", "result": "both done", "user_message_uuids": [first, sent()]}));
+        assert_eq!((Claude.state(&dir), Claude.last_said(&dir)), (Some(State::Resting), "both done".into()));
+        // a request still open from before it was told more is still asked
+        out(json!({"type": "control_request", "request_id": "r9", "request": {"subtype": "can_use_tool", "tool_name": "Write", "input": {"file_path": "a"}}}));
+        Claude.tell(&dir, "eight", &[]).unwrap();
+        assert_eq!(Claude.state(&dir), Some(State::Waiting));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
