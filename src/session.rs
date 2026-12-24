@@ -2995,13 +2995,16 @@ impl Session {
         match msg {
             Msg::Unwritten(e, turns) if e == epoch && (self.unwritten || self.live.is_empty()) => {
                 // each one said as changed: `mallee web` is told only what is
-                self.live.retain(|n, _| turns.iter().any(|t| t.n == *n));
+                let gone: Vec<u64> = self.live.keys().copied().filter(|n| !turns.iter().any(|t| t.n == *n)).collect();
+                for n in gone { changed(n, self.live.remove(&n).map(|b| *b)); }
                 for t in turns { changed(t.n, self.live.insert(t.n, Box::new(t)).map(|b| *b)); }
                 (self.unwritten, self.dirty) = (true, true);
             }
             Msg::Turns(e, turns) if e == epoch => {
                 // the transcript is read: it alone says what was said
-                if !turns.is_empty() && std::mem::take(&mut self.unwritten) { self.live.clear(); }
+                if !turns.is_empty() && std::mem::take(&mut self.unwritten) {
+                    for (n, t) in std::mem::take(&mut self.live) { changed(n, Some(*t)); }
+                }
                 if turns.iter().any(|t| t.kind == "asked") { self.plan_asked = false; }
                 if self.frozen.last().is_some_and(|f| turns.iter().any(|t| t.n <= f.last)) {
                     self.thaw();

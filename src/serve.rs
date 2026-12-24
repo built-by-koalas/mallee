@@ -917,7 +917,9 @@ impl Said {
         let before = (!s.before.is_empty()).then_some(s.before_revision);
         // The first snapshot can replace thousands of turns already visible in a read-only canvas.
         let initial = !self.sent && !conv.is_empty() && !s.live.is_empty();
-        if initial || conv != self.conv || before != self.before || (self.sent && s.live.is_empty() && s.before.is_empty()) {
+        // (one told and gone, as what a stream said is once the transcript is read: said only by telling all afresh)
+        let gone = self.previous.iter().any(|(n, old)| old.is_some() && !s.live.contains_key(n));
+        if initial || gone || conv != self.conv || before != self.before || (self.sent && s.live.is_empty() && s.before.is_empty()) {
             if self.sent || initial {
                 say(out, &json!({"event": "reset", "count": s.before.len() + s.live.len()}))?;
             }
@@ -1372,6 +1374,29 @@ mod tests {
         s.live.clear();
         assert_eq!(told(&mut said, &s), ["reset"]);
         assert!(told(&mut said, &s).is_empty());
+    }
+
+    #[test]
+    fn a_turn_told_and_gone_is_told_as_gone() {
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/x".into(), "grok".into(), Default::default(), tx, rx);
+        let mut said = Said::default();
+        let told = |said: &mut Said, s: &Session| {
+            let mut out = Vec::new();
+            said.tell(s, &mut out).unwrap();
+            String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .filter_map(|v| v["turn"]["text"].as_str().map(String::from).or_else(|| (v["event"] == "reset").then(|| "reset".into()))).collect::<Vec<_>>()
+        };
+        let turn = |n, kind: &str, text: &str| Turn { n, kind: kind.into(), text: text.into(), ..Default::default() };
+        let (asked, reply) = (turn(0, "asked", "count"), turn(1, "said", "Three."));
+        said.take(&mut s, Msg::Unwritten(0, vec![asked.clone(), reply]));
+        assert_eq!(told(&mut said, &s), ["count", "Three."]);
+        // at work again, the reply is gone
+        said.take(&mut s, Msg::Unwritten(0, vec![asked]));
+        assert_eq!(told(&mut said, &s), ["reset", "count"]);
+        // its transcript numbers from 1: nothing of the stream's stays beside it
+        said.take(&mut s, Msg::Turns(0, vec![turn(1, "asked", "count"), turn(2, "said", "Four.")]));
+        assert_eq!(told(&mut said, &s), ["reset", "count", "Four."]);
     }
 
     #[test]
