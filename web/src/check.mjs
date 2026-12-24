@@ -544,6 +544,45 @@ const rules = {
       await p.close();
     }
   },
+  async "a changed picture stands before and after, side by side or one over the other, a new or deleted one alone, one too big in words"() {
+    for (const [width, beside] of [[2560, true], [390, false]]) {
+      const p = await browser.newPage({ viewport: { width, height: 1600 } });
+      await p.goto(`${AT}/t/till/changes?sample=changesPictures`);
+      const card = (name) => p.getByRole("group", { name: `art/${name}` });
+      for (const name of ["shelf.png", "sign.png", "old-sign.png", "window.jpg"]) {
+        await card(name).scrollIntoViewIfNeeded();
+        await card(name).locator(".ch-pic").first().waitFor();
+      }
+      const [was, is] = await card("shelf.png").locator(".ch-pic").evaluateAll((all) => all.map((e) => e.getBoundingClientRect().toJSON()));
+      assert.ok(beside ? is.x > was.x && is.y === was.y : is.y > was.y && is.x === was.x, `${width}`);
+      assert.match(await card("shelf.png").locator("figcaption").first().innerText(), /^Before · 480 × 320 · /);
+      assert.equal(await card("sign.png").getByRole("img", { name: "New: art/sign.png" }).count(), 1);
+      assert.equal(await card("sign.png").locator(".ch-pic").count(), 1);
+      assert.match(await card("old-sign.png").locator("figcaption").innerText(), /^Deleted · /);
+      for (const [name, told] of [["sign.png", "new"], ["old-sign.png", "deleted"], ["shelf.png", "changed"]]) {
+        assert.equal(await card(name).locator(".ch-card-head .ch-told").innerText(), told);
+        if (beside) assert.equal(await p.locator(".ch-file-btn", { hasText: new RegExp(`^${name.replace(".", "\\.")}`) }).locator(".ch-told").textContent(), told);
+      }
+      await card("window.jpg").getByText("Too big to show: at most 5 MB.").first().waitFor();
+      // (the talk beside the changes has lines of its own)
+      assert.equal(await p.locator(".ch-card .mc-row").count(), 0);
+      assert.ok(await p.locator(".ch-pic canvas").evaluateAll((all) => all.every((e) => e.getBoundingClientRect().right <= e.closest(".ch-card").getBoundingClientRect().right)), `${width}: a picture runs past its card`);
+      await p.close();
+    }
+  },
+  async "a picture far out of sight is let go of, its place kept, and is drawn again as it comes back"() {
+    const p = await browser.newPage({ viewport: { width: 390, height: 500 } });
+    await p.goto(`${AT}/t/till/changes?sample=changesPictures`);
+    const first = p.getByRole("group", { name: "art/shelf.png" });
+    await first.locator("canvas").first().waitFor();
+    const tall = (await first.boundingBox()).height;
+    await p.getByRole("group", { name: "art/window.jpg" }).scrollIntoViewIfNeeded();
+    await first.locator("canvas").first().waitFor({ state: "detached" });
+    assert.ok(Math.abs((await first.boundingBox()).height - tall) < 2);
+    await first.scrollIntoViewIfNeeded();
+    await first.locator("canvas").first().waitFor();
+    await p.close();
+  },
   async "with many files only the pane scrolls, a head hides the lines under it, and the list drops from the line at the top"() {
     for (const [at, width] of [["changesMany", 1280], ["shop", 1544]]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
@@ -1251,7 +1290,9 @@ const rules = {
         const seen = new MutationObserver(() => {
           if (!document.querySelector(there)) return;
           seen.disconnect();
-          for (const key of keys) document.body.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true }));
+          // (`mod`: the computer's own, as the page takes it: Command on a Mac, Control elsewhere)
+          const mac = /Mac|iPhone|iPad/i.test(navigator.userAgent);
+          for (const { mod, ...key } of keys) document.body.dispatchEvent(new KeyboardEvent("keydown", { ...key, ...(mod && { metaKey: mac, ctrlKey: !mac }), bubbles: true }));
         });
         seen.observe(document, { subtree: true, childList: true });
       }, [there, keys]);
@@ -1263,7 +1304,7 @@ const rules = {
     await stop(till).waitFor({ state: "detached" });
     await till.close();
     // (the list's keys: "n" among them, whose box only comes in a later draw than the first)
-    const first = await pressed("/?sample=shop", ".skip", [{ key: "k", ctrlKey: true, metaKey: false }]);
+    const first = await pressed("/?sample=shop", ".skip", [{ key: "k", mod: true }]);
     await first.getByRole("dialog").waitFor({ timeout: 8000 });
     await first.close();
   },
