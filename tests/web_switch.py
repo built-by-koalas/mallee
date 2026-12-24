@@ -504,6 +504,35 @@ def to_one_that_never_asks_takes_a_second_yes(browser: Browser, m: Mallee) -> No
 
 # ---- the rows, and both places
 
+def new_thread_gets_models_late(browser: Browser, m: Mallee) -> None:
+    """An agent that lists its models seconds after the page is there: New thread has no model button for it until then,
+    gets it without being loaded again, keeps what was chosen and written, and starts on the model that is then picked."""
+    (m.home / ".cache/mallee/driver/models-opencode.json").unlink()
+    opencode = m.home / "bin/opencode"
+    lists = 'if sys.argv[1:] == ["models"]: time.sleep(5); sys.exit(print("shop/shop-one\\nshop/shop-two"))\n'
+    there = "home, data = Path.home()"
+    assert opencode.read_text().count(there) == 1
+    opencode.write_text(opencode.read_text().replace(there, lists + there))
+    with window(browser, m, "/new/garden") as w:
+        agent = w.page.get_by_role("combobox", name="Agent")
+        agent.select_option("opencode")
+        words = w.page.get_by_role("textbox", name="What should be done")
+        words.fill("Count the bags")
+        model = w.page.get_by_role("button", name=re.compile("^Model:"))
+        expect(model).to_have_count(0)
+        expect(model).to_be_visible(timeout=20_000)
+        expect(agent.locator("option:checked")).to_have_text("opencode")
+        expect(words).to_have_value("Count the bags")
+        model.click()
+        w.page.get_by_role("dialog", name="Models").get_by_role("button").filter(has_text="shop-two").click()
+        expect(model).to_have_accessible_name("Model: shop/shop-two")
+        w.button("Start").click()
+        expect(w.page).to_have_url(re.compile("/t/"))
+        commands = lambda: phone_home.mux(m.home, "list-panes", "-a", "-F", "#{pane_start_command}")
+        w.until("it was not started on the model", lambda: "shop/shop-two" in commands(), 20)
+        assert commands().count("shop/shop-two") == 1, commands()
+
+
 def a_new_conversation_keeps_the_old_one(browser: Browser, m: Mallee) -> None:
     """It opens New thread, on what runs here and where it works, and starts nothing by itself. Start pressed twice in a hurry
     is one thread: the words are heard there, and the old one stays in the list and hears nothing."""
@@ -683,7 +712,7 @@ def looks(browser: Browser) -> None:
 SCENES = (opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
           not_over_words_in_its_own_box, waits_on_over_words_in_its_own_box, after_a_stop_it_goes_and_no_message_does, never_is_never, started_again_it_asks_as_before,
           the_old_one_stays_where_the_new_one_fails, handed_over_with_the_message, a_hand_over_that_fails_gives_the_words_back,
-          another_agent_not_while_it_works, to_one_that_never_asks_takes_a_second_yes, a_new_conversation_keeps_the_old_one,
+          another_agent_not_while_it_works, to_one_that_never_asks_takes_a_second_yes, new_thread_gets_models_late, a_new_conversation_keeps_the_old_one,
           a_fork_says_where_it_works, the_terminal_hears_of_it, two_windows_name_the_last_one)
 ALONE = (keys, looks)
 
