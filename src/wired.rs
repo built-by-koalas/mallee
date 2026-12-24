@@ -409,6 +409,9 @@ pub(crate) fn carry(old: &str, new: &std::path::Path, task: String) {
     let reply = wire::at(&at).last_said(&at);
     let all = talk(&heard, &earlier(&at), task, &reply, None, &notes(&at), &said(&at));
     if let Ok(all) = serde_json::to_vec(&all) { let _ = std::fs::write(new.join(BEFORE), all); }
+    // one record of a thread, the new one's: the old would bring back an older mode, model and talk
+    let _ = std::fs::remove_file(at.join(LABELS));
+    forget(old);
 }
 
 /// Of a tool call that asked for a yes: its turn, its id, and what was said (None: asked, nothing said).
@@ -702,6 +705,23 @@ mod tests {
         note_said(&now, "and three?");
         let told = talk(&Heard::default(), &earlier(&now), "one?".into(), "", None, &[], &said(&now));
         assert_eq!(told.iter().map(|t| (t.n, t.text.as_str())).collect::<Vec<_>>(), [(0, "one?"), (1, "and two?"), (2, "and three?")]);
+        for dir in [was, now] { std::fs::remove_dir_all(dir).unwrap(); }
+    }
+
+    /// Once it went on, only the new stream is its: an old one would bring back an older mode, model and talk.
+    #[test]
+    fn a_stream_that_was_gone_on_from_is_offered_no_more() {
+        let ((old, was), (new, now)) = (fresh().unwrap(), fresh().unwrap());
+        let session = format!("sess-{old}");
+        for (id, dir) in [(&old, &was), (&new, &now)] {
+            std::fs::write(dir.join("wire"), "acp").unwrap();
+            std::fs::write(dir.join("session"), &session).unwrap();
+            open(id, &[("mallee_agent", "grok")]).unwrap();
+            close(id);
+        }
+        carry(&old, &now, String::new());
+        forget(&new);
+        assert_eq!(last_of("grok", &session), None);
         for dir in [was, now] { std::fs::remove_dir_all(dir).unwrap(); }
     }
 

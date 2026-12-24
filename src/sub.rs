@@ -765,6 +765,11 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     Ok(pane)
 }
 
+/// The mode a thread goes on in: what was set last; asked for by an agent, never looser than ask (or plan).
+fn resumed_in(who: Who, set: String) -> String {
+    if matches!(who, Who::Itself) && set != "plan" { "ask".into() } else { set }
+}
+
 /// A thread that was driven over its protocol goes on over it: the same session, and the model (`chosen`: another one) and
 /// mode it had. Never in a terminal of its own by itself: where it can't, that is said, and the next time it goes there.
 pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who) -> Result<String, String> {
@@ -775,18 +780,20 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
         let wire = mallee_driver::wire::at(&dir);
         if !wire.can(&dir).resume { return Err(format!("{agent} can't take a conversation up again over its protocol.")); }
         let id = wire.session(&dir).ok_or_else(|| format!("{agent} never said which session this was."))?;
-        let mode = wire.mode(&dir)?;
+        let mode = resumed_in(who, wire.mode(&dir)?);
         let (model, effort) = chosen.unwrap_or_else(|| (of("model"), of("effort")));
         let argv = crate::agents::argv(&agent, &model, &effort, &[]);
         let mut env = if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { acp_try() };
         env.extend(Some(of("koala_project")).filter(|p| !p.is_empty()).map(|p| ("MALLEE_KOALA_PROJECT".to_string(), p)));
-        let start = mallee_driver::wire::Start { cwd: cwd.as_str().into(), agent: agent.clone(), model, effort, argv, mode, resume: Some(id.clone()),
+        let start = mallee_driver::wire::Start { cwd: cwd.as_str().into(), agent: agent.clone(), model, effort, argv, mode: mode.clone(), resume: Some(id.clone()),
             rules: wired_rules(&agent, &crate::memory::facts_here()), env, ..Default::default() };
         let name = Some(of("name")).filter(|n| !n.is_empty() && mux::try_all_panes().is_ok_and(|p| names::available(&p, n).is_ok())).unwrap_or_default();
         let pane = mux::open_wired(&cwd, &of("parent"), &name, start, who)?;
         crate::wired::carry(old, &crate::wired::dir(&pane), of("task"));
         for k in MOVES { if !of(k).is_empty() { mux::tag(&pane, k, &of(k)); } }
         mux::tag(&pane, "conv", &id);
+        // (the label from before may say a looser one)
+        mux::tag(&pane, "mode", &mode);
         Ok(pane)
     })();
     taken.map_err(|why: String| {
@@ -3702,6 +3709,15 @@ mod tests {
         assert_eq!(why, "grok can't go on over its protocol: grok can't take a conversation up again over its protocol. Nothing was sent. Send or run it again and it leaves the protocol, to go on in a terminal of its own.");
         assert!(crate::wired::past(&id).is_none(), "the next try is the terminal's");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The person's own resume keeps the mode they set; one an agent asks for never brings a looser one than ask or plan.
+    #[test]
+    fn an_agents_resume_asks_or_plans() {
+        use crate::halt::Who;
+        let kept = |who, set: &str| super::resumed_in(who, set.into());
+        assert_eq!([kept(Who::Itself, "auto"), kept(Who::Itself, "edits"), kept(Who::Itself, ""), kept(Who::Itself, "plan")], ["ask", "ask", "ask", "plan"]);
+        assert_eq!([kept(Who::now(), "auto"), kept(Who::now(), "plan")], ["auto", "plan"]);
     }
 
     #[test]

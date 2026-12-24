@@ -508,7 +508,9 @@ pub(crate) fn open_wired(root: &str, parent: &str, name: &str, mut start: mallee
     start.dir = dir;
     start.images = wired::pictures(&start.task);
     if let Err(e) = wire.start(&start) {
+        // (nothing of one that never started is to be taken up: the record before it stays the thread's)
         wired::close(&id);
+        wired::forget(&id);
         return Err(e);
     }
     Ok(id)
