@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from typing import Any, Callable
 
 from playwright.sync_api import Browser, expect
 
@@ -30,10 +31,10 @@ def checkout(m: Mallee) -> None:
     git("commit", "-qm", "the shop", cwd=m.repo)
 
 
-def thread(m: Mallee, sub: str = "") -> str:
-    """A thread at rest that ran in this folder of the checkout."""
+def thread(m: Mallee) -> str:
+    """A thread at rest that ran in the checkout."""
     cid, at = "00000000-0000-4000-8000-000000000001", time.time() - 3600
-    cwd = str(m.repo / sub) if sub else str(m.repo)
+    cwd = str(m.repo)
     folder = m.home / ".claude/projects" / "".join(c if c.isascii() and c.isalnum() else "-" for c in cwd)
     folder.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
@@ -45,7 +46,11 @@ def thread(m: Mallee, sub: str = "") -> str:
     return f"claude:{cid}"
 
 
+def listed(it: str) -> Callable[[dict[str, Any]], object]: return lambda e: any(row["thread"] == it for row in e["threads"])
+
+
 def opened(w: Tab, it: str) -> Tab:
+    w.told("home", listed(it))
     asked(w, "open", thread=it)
     return w
 
@@ -76,8 +81,7 @@ def opens_a_file(browser: Browser, m: Mallee) -> None:
     with window(browser, m, f"/t/{it}") as w:
         picks(w, "cart", CART)
         expect(w.page.get_by_role("region", name=CART)).to_contain_text("fn cart() {}")
-        expect(w.page.get_by_role("link", name="Back to the thread")).to_be_visible()
-        w.page.get_by_role("link", name="Back to the thread").click()
+        w.page.get_by_role("link", name="Back to the thread").first.click()   # (in the head, and over the file)
         expect(w.conversation).to_contain_text("Minded.")
 
 
@@ -94,10 +98,12 @@ def opens_a_changed_file(browser: Browser, m: Mallee) -> None:
 
 
 def from_a_sub_folder(browser: Browser, m: Mallee) -> None:
-    """The thread ran lower down: names are the checkout's, and the one at the top is not the one below."""
+    """Its agent works lower down: names are the checkout's, and the one at the top is not the one below."""
     checkout(m)
-    it = thread(m, "src")
+    m.agent("Mind the till", cwd=m.repo / "src")
     with tab(m) as w:
+        mine = lambda e: [row["thread"] for row in e["threads"] if row["title"] == "Mind the till"]
+        [it] = mine(w.told("home", mine))
         opened(w, it)
         assert named(w, it, "till") == [TILL, "till.rs"], named(w, it, "till")
         assert lines(w, it, "till.rs") == ["top till"] and lines(w, it, TILL) == ["fn till() {}"]
@@ -122,8 +128,9 @@ def not_for_a_phone(browser: Browser, m: Mallee) -> None:
     it = thread(m)
     phone = Phone(m.home)
     try:
-        heard = phone.ask("open", thread=it)
-        assert "result" in heard, heard
+        assert phone.ask("watch")["result"] is True
+        phone.home(listed(it))
+        assert phone.ask("open", thread=it).get("result") is True, phone.events[-3:]
         found = phone.ask("search", words="till", thread=it)
         assert not found.get("result", {}).get("files"), found
         no(phone, it, TILL)
