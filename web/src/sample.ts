@@ -100,7 +100,7 @@ const PLACES: Places = {
   machines: [{
     name: "macbook", state: "ok",
     projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
-    agents: [agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
+    agents: [{ ...agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), adds: true }, agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
 function reviewOf(thread: string | undefined): Changes {
@@ -712,6 +712,8 @@ class Host {
         console.log(`start ${JSON.stringify(ask.params)}`);
         if (this.kind === "lostStart") return undefined;
         const thread = `new${this.rows.length}`;
+        const box = this.kept.get("new");
+        if (box) box.files = box.files.filter((f) => !ask.params.files?.includes(f.id));
         this.rows = [row(thread, ask.params.text.slice(0, 60), { agent: ask.params.agent, active: now(), live: true }), ...this.rows];
         this.home();
         this.take(thread, ask.params.text);

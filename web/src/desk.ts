@@ -1436,17 +1436,24 @@ export class Desk {
   /** Begins a thread. Pressed again it is the same start until it began: mallee goes on with it where it failed, and gives
    *  the thread where it had begun after all. */
   async starts(params: Start): Promise<ThreadId | undefined> {
-    if (this.begin.at === "starting") return undefined;
-    const start = this.start && JSON.stringify(this.start.params) === JSON.stringify(params) ? this.start : { key: crypto.randomUUID(), params };
+    if (this.begin.at === "starting" || this.kept(NEW).adding) return undefined;
+    // What is in the box goes with the words. One that is asked for again names its own.
+    const held = params.files ? [] : (this.kept(NEW).files ?? []);
+    const whole = held.length > 0 ? { ...params, files: held.map((f) => f.id) } : params;
+    const start = this.start && JSON.stringify(this.start.params) === JSON.stringify(whole) ? this.start : { key: crypto.randomUUID(), params: whole };
     const { done } = this.kept(NEW);
     if (this.start && this.start !== start) this.set(NEW, { done: [...done, this.start.key] });
     this.start = start;
     this.begin = { at: "starting" };
     this.remember();
     this.changed(true);
+    this.takes(NEW, held);
     await this.write(NEW); // (mallee takes them out of the draft as it begins)
-    const told = await this.ask("start", { ...params, n: ++this.n }, start.key);
+    const told = await this.ask("start", { ...start.params, n: ++this.n }, start.key);
     if ("error" in told) {
+      // (surely not begun, they are the box's again; else mallee says whose they are)
+      if (told.code !== "maybe") this.returns(NEW, start.key, held);
+      await this.unflies(NEW, held);
       this.begin = { at: told.code === "maybe" ? "maybe" : "failed", error: told.error };
       this.remember();
       this.changed(false);
@@ -1455,6 +1462,7 @@ export class Desk {
     this.start = undefined;
     this.begin = { at: "idle" };
     this.began(told.result.thread, params.text, start.key);
+    await this.unflies(NEW, held);
     return told.result.thread;
   }
 
