@@ -800,6 +800,15 @@ mod tests {
     }
 
     #[test]
+    fn a_held_post_is_not_a_relay_that_is_away() {
+        let asked = Default::default();
+        let held = stand_in(&asked, true, "thread audience changed since draft \"d\" was queued (epoch 2 -> 3)");
+        let seen = read("shop/cart", &held).unwrap();
+        assert!(seen.offline.is_none() && seen.held.is_some());
+        assert!(asked.borrow().iter().any(|a| a.starts_with("presence")));
+    }
+
+    #[test]
     fn somebody_shut_out_can_write_nothing() {
         let asked = Default::default();
         let shut = stand_in(&asked, false, "relay access denied or no change. Check the grants");
