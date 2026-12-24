@@ -676,8 +676,12 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
                 out.command = Some(clean(&command, usize::MAX));
             }
             let mut t = if kind != "command" {
-                let what = if kind == "writeStdin" { "codex asks to send input to a running terminal".into() } else { format!("codex asks for something of kind \"{kind}\"") };
-                format!("Not a new command: {what}. mallee cannot show what would be sent or done, so it can only be refused.\n{command}")
+                // codex's request has no field for the input, so it is never shown whole: only No
+                if kind == "writeStdin" {
+                    format!("Not a new command: send input to the running {command}\nWhat would be sent is not part of what codex asked, so it can only be refused.")
+                } else {
+                    format!("Not a new command: codex asks for something of kind \"{kind}\" that mallee does not know, so it can only be refused.\n{command}")
+                }
             } else if net.is_object() {
                 format!("Allow network access to {}://{}?\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
             } else {

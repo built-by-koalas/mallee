@@ -446,7 +446,8 @@ fn only_a_new_command_is_asked_as_one_and_every_other_kind_can_only_be_refused()
         }
         assert_eq!((r.command, r.once, r.always, r.asks.options.clone()), (None, None, None, vec!["No".to_string()]), "{kind}");
         assert!(r.asks.text.starts_with("Not a new command: ") && !r.asks.text.contains("Ran "), "{kind}: {}", r.asks.text);
-        assert_eq!(r.asks.text.contains("send input to a running terminal"), kind == "writeStdin");
+        assert_eq!(r.asks.text.contains("send input to the running make shop"), kind == "writeStdin");
+        assert!(r.asks.text.contains("\nin: /w") && r.asks.text.contains("\nwhy: to build"), "{}", r.asks.text);
         assert!(Codex.answer(&s.dir, &r.id, &r.asks, "Yes").is_err());
         Codex.answer(&s.dir, &r.id, &r.asks, "No").unwrap();
         rests(&s.dir);
