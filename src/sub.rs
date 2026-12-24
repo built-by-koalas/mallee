@@ -2229,8 +2229,8 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
     };
     use mallee_driver::wire::Unanswered;
     // the call it asks a yes for, and whether this is one
-    let asked = wire_pending(&dir.to_string_lossy()).filter(|q| q.id == request)
-        .and_then(|q| Some((crate::wired::turn_of(dir), [q.once, q.always].into_iter().flatten().any(|i| q.asks.options.get(i) == Some(&words)), q.call?)));
+    let asked = wire_pending(&dir.to_string_lossy()).filter(|q| q.id == request && q.permission)
+        .and_then(|q| Some((crate::wired::turn_of(dir), q.grants.iter().any(|&i| q.asks.options.get(i) == Some(&words)), q.call?)));
     let told = mallee_driver::wire::at(dir).answer(dir, request, a, &words).map_err(|e| match e {
         Unanswered::Gone | Unanswered::Changed => CHANGED.to_string(),
         refused => refused.to_string(),
@@ -3491,6 +3491,31 @@ mod tests {
         let mut next = copy.clone();
         next.asks.prompt = Some("two".into());
         assert!(!copy.same(&next));
+    }
+
+    #[test]
+    fn fallback_history_records_the_selected_permission() {
+        for (choice, option, yes) in [(2, "second", true), (3, "no", false)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let held = std::fs::File::create(dir.join("held")).unwrap();
+            held.lock().unwrap();
+            std::fs::write(dir.join("wire"), "acp").unwrap();
+            std::fs::write(dir.join("session"), "s").unwrap();
+            std::fs::write(dir.join("in.jsonl"), "{\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\"}}\n").unwrap();
+            let ask = serde_json::json!({"method":"session/request_permission","id":9,"params":{
+                "sessionId":"s","toolCall":{"toolCallId":"t","kind":"execute","title":"run","rawInput":{"command":"pwd"}},
+                "options":[{"optionId":"first","kind":"allow_once","name":"Yes"},
+                           {"optionId":"second","kind":"allow_once","name":"Allow once with log"},
+                           {"optionId":"no","kind":"reject_once","name":"No"}]}});
+            std::fs::write(dir.join("out.jsonl"), format!("{ask}\n")).unwrap();
+            let q = wire_pending(&dir.to_string_lossy()).unwrap();
+            answer_stream(dir, &q.id, &q.asks, asks::Reply::Choices(vec![choice])).unwrap();
+            let sent = std::fs::read_to_string(dir.join("in.jsonl")).unwrap();
+            let reply: serde_json::Value = serde_json::from_str(sent.lines().last().unwrap()).unwrap();
+            assert_eq!(reply["result"]["outcome"]["optionId"], option);
+            assert_eq!(crate::wired::notes(dir), [(0, "t".into(), Some(yes))]);
+        }
     }
 
     #[test]
