@@ -112,10 +112,12 @@ pub struct Left {
     pub as_of: String,
 }
 
-/// The tightest window that says how much is used: of all of the agent's models, or of those that name `model`.
+/// The tightest window that says how much is used: of all of the agent's models, or, where one names `model`, of every
+/// window that holds for it. None for a model none names: the agent's says it.
 fn left_of(limits: &[mallee_threads::usage::Limit], model: Option<&str>) -> Option<Left> {
+    if let Some(m) = model && !limits.iter().any(|l| l.account.is_empty() && l.used_percent.is_some() && !l.models.is_empty() && l.holds_for(m)) { return None; }
     let (used, l) = limits.iter()
-        .filter(|l| l.account.is_empty() && match model { Some(m) => !l.models.is_empty() && l.holds_for(m), None => l.models.is_empty() })
+        .filter(|l| l.account.is_empty() && match model { Some(m) => l.holds_for(m), None => l.models.is_empty() })
         .filter_map(|l| Some((l.used_percent?, l)))
         .max_by(|a, b| a.0.total_cmp(&b.0))?;
     Some(Left { percent: (100.0 - used).clamp(0.0, 100.0) as u8, window: l.name.clone(), as_of: crate::types::rfc3339(l.as_of) })
@@ -2425,6 +2427,9 @@ mod tests {
         assert_eq!(left(None), Some((61, "week".to_string())));
         assert_eq!(left(Some("shop/one")), Some((10, "week".to_string())));
         assert_eq!(left(Some("other/one")), None);
+        // a model's own window never shows more than the agent's leaves it
+        let loose = [limit("week", Some(95.0), &[]), limit("week", Some(20.0), &["shop/"])];
+        assert_eq!(left_of(&loose, Some("shop/one")).map(|l| l.percent), Some(5));
         assert_eq!(left_of(&[limit("week", None, &[])], None), None);
     }
 }

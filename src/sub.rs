@@ -588,6 +588,9 @@ pub(crate) fn model_now(p: &mux::Pane) -> String {
 
 /// Of one started again for a switch: "changed" only once its screen shows the model.
 fn started_says(agent: &str, model: &str, pane: &str) -> String {
+    let known = crate::agents::known();
+    let others: Vec<String> = known.iter().find(|a| a.name == agent).map_or_else(Vec::new, |a| a.models.iter().map(|m| m.id.clone()).collect());
+    let shows_model = |model: &str, s: &str| shows_model(model, &others, s);
     let screen = crate::session::settled(|| mux::capture(pane), |s| shows_model(model, s) || crate::session::detail_of(agent, s).sign_in);
     if crate::session::detail_of(agent, &screen).sign_in { format!("not changed: {agent} needs a sign-in: open its terminal") }
     else if shows_model(model, &screen) { "changed".into() }
@@ -595,11 +598,13 @@ fn started_says(agent: &str, model: &str, pane: &str) -> String {
 }
 
 /// Whether the foot of a screen names this model: `opencode-go/glm-5.4` is drawn GLM-5.4, `gemini-4-neon-high` Gemini 4 Neon.
-fn shows_model(model: &str, screen: &str) -> bool {
+/// Not where it names a longer one of the agent's `others`, as gpt-5.4-mini for gpt-5.4.
+fn shows_model(model: &str, others: &[String], screen: &str) -> bool {
     let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase();
-    let name = model.rsplit('/').next().unwrap_or(model);
-    let name = plain(crate::agents::split_agy_effort(name).map_or(name, |(base, _)| base));
-    screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).any(|l| plain(l).contains(&name))
+    let drawn = |id: &str| { let name = id.rsplit('/').next().unwrap_or(id); plain(crate::agents::split_agy_effort(name).map_or(name, |(base, _)| base)) };
+    let name = drawn(model);
+    let longer: Vec<String> = others.iter().map(|o| drawn(o)).filter(|o| o.len() > name.len() && o.contains(&name)).collect();
+    screen.lines().rev().filter(|l| !l.trim().is_empty()).take(6).map(plain).any(|l| l.contains(&name) && !longer.iter().any(|o| l.contains(o)))
 }
 
 /// With the pane that has the helper after it.
@@ -3391,8 +3396,12 @@ mod tests {
     #[test]
     fn changed_is_said_only_of_a_screen_that_names_the_model() {
         let foot = "  ┃  Build · Gemini 4 Neon OpenCode\n  ctrl+p commands\n";
-        assert!(super::shows_model("google/gemini-4-neon-high", foot));
-        assert!(!super::shows_model("opencode-go/glm-5.4", foot));
-        assert!(super::shows_model("opencode-go/glm-5.4", "  ┃  Build · GLM-5.4 OpenCode Go\n"));
+        let others = ["openai/gpt-5.4".to_string(), "openai/gpt-5.4-mini".to_string()];
+        let shows = |model, screen| super::shows_model(model, &others, screen);
+        assert!(shows("google/gemini-4-neon-high", foot));
+        assert!(!shows("opencode-go/glm-5.4", foot));
+        assert!(shows("opencode-go/glm-5.4", "  ┃  Build · GLM-5.4 OpenCode Go\n"));
+        assert!(!shows("openai/gpt-5.4", "  ┃  Build · GPT-5.4 Mini OpenAI\n"));
+        assert!(shows("openai/gpt-5.4", "  ┃  Build · GPT-5.4 OpenAI\n"));
     }
 }
