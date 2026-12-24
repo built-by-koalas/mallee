@@ -669,6 +669,9 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
     // none of codex's words may begin a line of the question: there they would read as a field, or as mallee's
     let said = |v: &Value| super::one_line(v.as_str().unwrap_or(""));
     let more = |v: &Value| super::set_in(v.as_str().unwrap_or(""));
+    // beside the command, only to be drawn: the text below says them as before
+    out.folder = p["cwd"].as_str().map(super::one_line);
+    out.reason = p["reason"].as_str().map(super::one_line);
     let (mut text, mut whole, mut session) = match method {
         COMMAND => {
             let raw = p["command"].as_str().unwrap_or("");
