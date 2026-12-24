@@ -15,6 +15,8 @@ import {
   fileList,
   nextAt,
   stepOf,
+  TREE_FROM,
+  treeRows,
   findingsNote,
   inPlace,
   openFindings,
@@ -22,6 +24,7 @@ import {
   showNote,
   toldOf,
   type FileEntry,
+  type FileListItem,
 } from "./changes.ts";
 import "./changes.css";
 
@@ -129,6 +132,10 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
   /** the list of files, where it is folded away */
   const [folded, setListed] = useState(false);
   const listed = shown ?? folded;
+  /** folders of the tree that were closed */
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  /** the files that were there as the thread's changes were opened: the tree is theirs, so that no row moves as more come */
+  const opened = useRef<{ thread: ThreadId; paths: ReadonlySet<string> } | undefined>(undefined);
   const inFlight = useRef(false);
   /** Try again was pressed, and hasn't helped yet. */
   const pressed = useRef(false);
@@ -237,6 +244,9 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
 
   const entries = current.entries ?? NONE;
   const files = useMemo(() => fileList(entries), [entries]);
+  if (current.changes !== undefined && opened.current?.thread !== thread) opened.current = { thread, paths: new Set(files.map((f) => f.path)) };
+  const first = opened.current?.thread === thread ? opened.current.paths : undefined;
+  const tree = first !== undefined && first.size >= TREE_FROM;
 
   // the terminal review's keys, wherever the keyboard is but in a field
   const key = useRef("");
@@ -269,6 +279,27 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
     card.scrollIntoView({ block: "start" });
     card.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
   };
+
+  const fileRow = (file: FileListItem, depth?: number): JSX.Element => (
+    <li key={file.path} style={depth === undefined ? undefined : { paddingLeft: `${depth * 14}px` }}>
+      <button
+        type="button"
+        class="ch-file-btn"
+        onClick={() => {
+          const idx = entries.findIndex((e) => e.id === file.id);
+          if (idx >= limit) setLimit(idx + 1);
+          requestAnimationFrame(() => jumpTo(file.id));
+        }}
+      >
+        <FileIcon />
+        <span class="ch-file-label">
+          <span class="ch-file-base">{file.base}</span>{" "}
+          {file.dir !== "" && <span class="hidden">{file.dir}</span>}
+        </span>{" "}
+        <Counts added={file.added} removed={file.removed} told={file.told} />
+      </button>
+    </li>
+  );
 
   const head = shown === undefined && (
     <Top title="Changes" who={title !== "" ? title : undefined} back={{ at: "thread", thread }}>
@@ -339,28 +370,17 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
             {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}<Counts added={changes.added} removed={changes.removed} /></>}
           </p>
           <ul class="ch-files-list">
-            {byFolder(files).flatMap(([dir, its], run) => [
-              dir !== "" && <li key={`${run} ${dir}/`} class="ch-folder" aria-hidden="true">{dir}/</li>,
-              ...its.map((file) => (
-              <li key={file.path}>
-                <button
-                  type="button"
-                  class="ch-file-btn"
-                  onClick={() => {
-                    const idx = entries.findIndex((e) => e.id === file.id);
-                    if (idx >= limit) setLimit(idx + 1);
-                    requestAnimationFrame(() => jumpTo(file.id));
-                  }}
-                >
-                  <FileIcon />
-                  <span class="ch-file-label">
-                    <span class="ch-file-base">{file.base}</span>{" "}
-                    {file.dir !== "" && <span class="hidden">{file.dir}</span>}
-                  </span>{" "}
-                  <Counts added={file.added} removed={file.removed} told={file.told} />
+            {tree && treeRows(files.filter((f) => first.has(f.path)), closed).map((row) => ("file" in row ? fileRow(row.file, row.depth) : (
+              <li key={`${row.path}/`}>
+                <button type="button" class="ch-file-btn ch-dir" aria-expanded={row.open} style={{ paddingLeft: `${14 + row.depth * 14}px` }}
+                  onClick={() => setClosed((was) => { const now = new Set(was); if (!now.delete(row.path)) now.add(row.path); return now; })}>
+                  <span aria-hidden="true">{row.open ? "▾" : "▸"}</span> {row.folder}/
                 </button>
               </li>
-              )),
+            )))}
+            {byFolder(tree ? files.filter((f) => !first.has(f.path)) : files).flatMap(([dir, its], run) => [
+              dir !== "" && <li key={`${run} ${dir}/`} class="ch-folder" aria-hidden="true">{dir}/</li>,
+              ...its.map((file) => fileRow(file)),
             ])}
           </ul>
         </nav>

@@ -173,6 +173,57 @@ export function byFolder<T extends { dir: string }>(files: readonly T[]): [strin
   return runs;
 }
 
+/** From this many files on they stand as a tree. */
+export const TREE_FROM = 8;
+
+export type TreeRow<T> = { depth: number } & ({ folder: string; path: string; open: boolean } | { file: T });
+
+interface Folder<T> {
+  folders: Map<string, Folder<T>>;
+  /** its files and folders, in the order each first came */
+  order: ({ name: string } | { file: T })[];
+}
+
+/** The files as a tree, row by row: a folder that only holds a folder is named with it, and nothing under a closed one. */
+export function treeRows<T extends { dir: string }>(files: readonly T[], closed: ReadonlySet<string>): TreeRow<T>[] {
+  const fresh = (): Folder<T> => ({ folders: new Map(), order: [] });
+  const root = fresh();
+  for (const file of files) {
+    let at = root;
+    for (const name of file.dir.split("/").filter(Boolean)) {
+      let next = at.folders.get(name);
+      if (!next) {
+        at.folders.set(name, (next = fresh()));
+        at.order.push({ name });
+      }
+      at = next;
+    }
+    at.order.push({ file });
+  }
+  const rows: TreeRow<T>[] = [];
+  const walk = (at: Folder<T>, under: string, depth: number): void => {
+    for (const its of at.order) {
+      if ("file" in its) {
+        rows.push({ depth, file: its.file });
+        continue;
+      }
+      let names = its.name;
+      let inner = at.folders.get(its.name)!;
+      while (inner.order.length === 1 && "name" in inner.order[0]!) {
+        const next = inner.order[0].name;
+        names += `/${next}`;
+        inner = inner.folders.get(next)!;
+      }
+      const path = under + names;
+      const open = !closed.has(path);
+      rows.push({ depth, folder: names, path, open });
+      if (open) walk(inner, `${path}/`, depth + 1);
+    }
+  };
+  walk(root, "", 0);
+  return rows;
+}
+
 export interface Step {
   to: "file" | "change" | "finding";
   way: 1 | -1;

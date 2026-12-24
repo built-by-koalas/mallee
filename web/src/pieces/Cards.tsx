@@ -1,12 +1,14 @@
 import { createContext } from "preact";
 import type { JSX } from "preact";
-import { useCallback, useEffect, useState, useContext } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useContext } from "preact/hooks";
 import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
 import { patchRows, totals, splitLines } from "./patch.ts";
 import { bad, stateOf } from "../talk/state.ts";
 import { results } from "../talk/results.ts";
 import { folded } from "../talk/trace.ts";
+import { ansiLines, plain } from "./ansi.ts";
+import { Copy } from "../Unsaid.tsx";
 import "./cards.css";
 
 const DIFF_PREVIEW = 24;
@@ -77,6 +79,23 @@ export function useScrollable(): { ref: (node: HTMLDivElement | null) => void; s
     return () => watch.disconnect();
   }, [el]);
   return { ref, scrollable };
+}
+
+/** Keeps a box that scrolls at its end as `now` grows, until somebody scrolls up; and again once they are back at the end. */
+function useFollowsEnd(now: string): { ref: { current: HTMLDivElement | null }; onScroll(): void } {
+  const ref = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (box && atEnd.current) box.scrollTop = box.scrollHeight;
+  }, [now]);
+  return {
+    ref,
+    onScroll: () => {
+      const box = ref.current;
+      if (box) atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 4;
+    },
+  };
 }
 
 export function CodeLine(props: { text: string; lang: string }): JSX.Element {
@@ -206,12 +225,19 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
   const status = stateOf(props.turn.status, props.running);
   const rawOutput = props.turn.kind === "command" ? props.turn.note : props.turn.output;
   const allOutput = splitLines(rawOutput);
+  // (from the first line on, so that a colour left open above still holds)
+  const painted = ansiLines(allOutput);
+  // (what is read by pattern is read without the colours)
+  const bare = painted.map((runs) => runs.map((r) => r.text).join(""));
   // (a run of foreign frames is one row, so more of what matters is among the last)
-  const shownOutput = folded(allOutput).flatMap((p) => (p.folded ? [p.lines] : p.lines)).slice(-TERM_PREVIEW);
-  const shownLines = shownOutput.reduce((n, row) => n + (typeof row === "string" ? 1 : row.length), 0);
+  let at = 0;
+  const shownOutput = folded(bare).flatMap((p) => { const some = painted.slice(at, (at += p.lines.length)); return p.folded ? [{ theirs: some }] : some; }).slice(-TERM_PREVIEW);
+  const shownRuns = shownOutput.flatMap((row) => ("theirs" in row ? row.theirs : [row]));
+  const follows = useFollowsEnd(rawOutput);
+  const shownLines = shownRuns.length;
   const totalLines = Math.max(props.turn.lines, allOutput.length);
   const displayedCmd = showCommand ? cmdLines : cmdLines.slice(0, 1);
-  const tests = props.running ? undefined : results(props.command, rawOutput, totalLines <= allOutput.length);
+  const tests = props.running ? undefined : results(props.command, bare.join("\n"), totalLines <= allOutput.length);
 
   return (
     <div class="mc-card" role="group" aria-label={`Command ${title}`}>
@@ -219,6 +245,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
         <TermIcon />
         <span class="mc-title" title={title}>{title}</span>
         {status !== undefined && <span class={bad(status) ? "mc-fail" : "mc-muted"}>{status}</span>}
+        {shownRuns.length > 0 && <Copy text={plain(shownRuns)} says="Copy" look="mc-copy" named="Copy the output" />}
       </header>
       {tests && (
         <div class="tool-tests">
@@ -228,7 +255,8 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
       )}
       <div
         class="mc-body mc-term-body"
-        ref={scrollRef}
+        ref={(node) => { follows.ref.current = node; scrollRef(node); }}
+        onScroll={follows.onScroll}
         tabIndex={scrollable ? 0 : undefined}
         role={scrollable ? "group" : undefined}
         aria-label={scrollable ? `Output of ${title}` : undefined}
@@ -261,18 +289,20 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
             </button>
           )}
           {shownOutput.map((row, i) => {
-            if (typeof row !== "string") {
+            if ("theirs" in row) {
               return (
                 <details key={i} class="mc-term-line mc-muted">
-                  <summary>{`\u2026 ${row.length} lines in other code`}</summary>
-                  {row.map((line, j) => <div key={j}>{line}</div>)}
+                  <summary>{`\u2026 ${row.theirs.length} lines in other code`}</summary>
+                  {row.theirs.map((runs, j) => <div key={j}>{runs.map((r) => r.text).join("")}</div>)}
                 </details>
               );
             }
-            const passed = row.endsWith("... ok") || row.startsWith("PASS ");
+            const line = row.map((r) => r.text).join("");
+            // (where the command wrote no colour of its own)
+            const passed = !row.some((r) => r.cls) && (line.endsWith("... ok") || line.startsWith("PASS "));
             return (
               <div key={i} class={passed ? "mc-term-line mc-addt" : "mc-term-line"}>
-                {row}
+                {row.map((r, n) => (r.cls ? <span key={n} class={r.cls}>{r.text}</span> : r.text))}
               </div>
             );
           })}

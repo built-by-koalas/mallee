@@ -10,6 +10,7 @@ import {
   byFolder,
   nextAt,
   stepOf,
+  treeRows,
   inPlace,
   fileParts,
   openFindings,
@@ -162,4 +163,12 @@ test("files by folder, and the terminal review's keys", () => {
   assert.equal(stepOf("", "h"), undefined);
   assert.equal(stepOf("]", "n"), undefined);
   assert.deepEqual([nextAt([0, 100, 200], 100, 1), nextAt([0, 100, 200], 100, -1), nextAt([0], 0, 1)], [2, 0, undefined]);
+});
+
+test("files as a tree, a lone folder named with its folder, nothing under a closed one", () => {
+  const files = ["", "src", "src/a/b", "src/a/b", "docs"].map((dir, n) => ({ dir, n }));
+  const said = (closed: string[]) => treeRows(files, new Set(closed)).map((r) => `${r.depth} ${"file" in r ? r.file.n : `${r.folder}${r.open ? "/" : " closed"}`}`);
+  assert.deepEqual(said([]), ["0 0", "0 src/", "1 1", "1 a/b/", "2 2", "2 3", "0 docs/", "1 4"]);
+  assert.deepEqual(said(["src"]), ["0 0", "0 src closed", "0 docs/", "1 4"]);
+  assert.equal(treeRows(files, new Set(["src/a/b"])).length, 6);
 });
