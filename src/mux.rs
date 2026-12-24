@@ -1014,8 +1014,9 @@ fn moved(was: &Option<String>, mut now: impl FnMut() -> Option<String>, wait: im
 
 /// Types a message into the agent and sends it.
 pub fn say(pane: &str, agent: &str, text: &str, who: Who) -> Result<(), String> {
+    let was = stamp(pane, self::pid(pane));
     let input = input_lock(pane, agent);
-    if let Some(new) = moved_to(pane) { drop(input); return say(&new.id, agent, text, who); }
+    if let Some(new) = moved_to(pane, was.as_deref()) { drop(input); return say(&new.id, agent, text, who); }
     let _input = input?;
     say_locked(pane, agent, text, None, who)
 }
@@ -1023,8 +1024,9 @@ pub fn say(pane: &str, agent: &str, text: &str, who: Who) -> Result<(), String> 
 /// As `say_to` (`say` where there is no owner), if it `may` still go once the lock is had: another mallee can have typed
 /// meanwhile, and the agent be at work on that.
 pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, who: Who, may: impl Fn(&Pane) -> Result<(), String>) -> Result<(), String> {
+    let was = stamp(pane, owner.map(|o| o.pid).or_else(|| self::pid(pane)));
     let input = input_lock(pane, agent);
-    if let Some(new) = moved_to(pane) { drop(input); return say_if(&new.id, agent, owner.map(|_| &new), text, who, may); }
+    if let Some(new) = moved_to(pane, was.as_deref()) { drop(input); return say_if(&new.id, agent, owner.map(|_| &new), text, who, may); }
     let _input = input?;
     let panes = all_panes();
     let p = match owner {
@@ -1052,8 +1054,9 @@ pub const ANOTHER: &str = "is in another conversation now";
 /// `waited`: it goes by itself, as the agent came to rest.
 pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: bool) -> Result<(), String> {
     let sent_at = crate::acts::now();
+    let was = stamp(pane, self::pid(pane));
     let input = input_lock(pane, agent);
-    if let Some(new) = moved_to(pane) { drop(input); return say_in(&new.id, agent, conversation, text, waited); }
+    if let Some(new) = moved_to(pane, was.as_deref()) { drop(input); return say_in(&new.id, agent, conversation, text, waited); }
     let _input = input?;
     let owner = try_all_panes()?.into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
@@ -1107,11 +1110,24 @@ fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// Whether what the new one says it took over (`took`) is the thread these words were for.
+fn took(said: &str, pane: &str, was: Option<&str>) -> bool {
+    said.split_once('\n').is_some_and(|(old, stamp)| old == pane && was == Some(stamp))
+}
+
+/// What tells a pane from a later one with the same number: its program, and the multiplexer's server. A thread with no
+/// terminal has a name of its own. None where nothing is known of it.
+pub(crate) fn stamp(pane: &str, pid: Option<u32>) -> Option<String> {
+    if wired::is(pane) { return Some("w".into()); }
+    let server = if under() == Mux::Tmux { tmux::run(&["display-message", "-p", "#{pid} #{start_time}"]).ok()? } else { String::new() };
+    pid.map(|pid| format!("{pid} {}", server.trim()))
+}
+
 /// The one that took the place of a thread gone to another terminal or back (`sub::to_terminal`), said on it before
 /// the old one closed: words that waited for the move are for it.
-fn moved_to(pane: &str) -> Option<Pane> {
+fn moved_to(pane: &str, was: Option<&str>) -> Option<Pane> {
     if there(pane) { return None; }
-    let new = by_label("took").ok()?.into_iter().find(|(new, old)| old == pane && alive(new))?.0;
+    let new = by_label("took").ok()?.into_iter().find(|(new, said)| took(said, pane, was) && alive(new))?.0;
     all_panes().into_iter().find(|p| p.id == new)
 }
 
@@ -1123,8 +1139,9 @@ pub(crate) fn say_locked(pane: &str, agent: &str, text: &str, by: Option<&crate:
 }
 
 pub(crate) fn say_to(owner: &Pane, text: &str, who: Who) -> Result<(), String> {
+    let was = stamp(&owner.id, Some(owner.pid));
     let input = input_lock(&owner.id, &owner.agent);
-    if let Some(new) = moved_to(&owner.id) { drop(input); return say_to(&new, text, who); }
+    if let Some(new) = moved_to(&owner.id, was.as_deref()) { drop(input); return say_to(&new, text, who); }
     let _input = input?;
     say_to_locked(owner, text, None, who)
 }
@@ -1479,7 +1496,7 @@ mod tests {
         run.args(["--exact", &format!("mux::tests::{name}"), "--nocapture"]);
         // (run by an agent, it is still a person that these play)
         run.env_remove("MALLEE_REVIEW_AGENT");
-        for var in ["MALLEE_NO", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+        for var in ["MALLEE_NO", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
         for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
         // (programs a test puts there stand in for the real ones)
         run.env("PATH", format!("{}:{}", home.path().join("bin").display(), std::env::var("PATH").unwrap()));
@@ -4802,6 +4819,16 @@ mod moved {
     use super::*;
 
     #[test]
+    fn a_reused_number_is_not_the_thread_that_moved() {
+        let said = "%5\n100 7 1000";
+        // the same number, the same program, the same server
+        assert!(took(said, "%5", Some("100 7 1000")));
+        // the number used again: by another program, by a server that started since, or one nothing is known of
+        assert!([Some("200 7 1000"), Some("100 8 2000"), None].iter().all(|was| !took(said, "%5", *was)));
+        assert!(!took(said, "%6", Some("100 7 1000")) && !took("%5", "%5", Some("100 7 1000")));
+    }
+
+    #[test]
     fn words_for_a_thread_that_moved_reach_the_one_that_took_its_place() {
         let (old, gone) = wired::fresh().unwrap();
         let (new, dir) = wired::fresh().unwrap();
@@ -4809,7 +4836,7 @@ mod moved {
         std::fs::write(dir.join("in.jsonl"), "").unwrap();
         let held = std::fs::File::create(dir.join("held")).unwrap();
         held.lock().unwrap();
-        wired::open(&new, &[("mallee_agent", "claude"), ("mallee_name", "till"), ("mallee_stream", &dir.to_string_lossy()), ("mallee_took", &old)]).unwrap();
+        wired::open(&new, &[("mallee_agent", "claude"), ("mallee_name", "till"), ("mallee_stream", &dir.to_string_lossy()), ("mallee_took", &format!("{old}\nw"))]).unwrap();
         let owner = Pane { id: old.clone(), agent: "claude".into(), name: "till".into(), ..Default::default() };
         say_to(&owner, "count the apples", Who::Person(crate::acts::now())).unwrap();
         assert!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("count the apples"));

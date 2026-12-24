@@ -87,7 +87,7 @@ pub enum Msg {
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
     /// a thread moved to its own terminal (the pane to show) or back (none), beside the screen; or why it didn't
-    Moved(Result<Option<String>, String>),
+    Moved(String, String, Result<Option<String>, String>),
     /// a thread as it was written when the person was asked whether to delete it: which look, and `kept::written`
     Written(u64, Result<String, String>),
     /// what came of the delete that was done beside the screen

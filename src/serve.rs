@@ -981,7 +981,7 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let mut run = Command::new(std::env::current_exe().unwrap());
             run.args(["--exact", "serve::tests::a_number_said_to_an_approval_goes_back", "--nocapture"]).current_dir(home.path()).env("MALLEE_SERVE_ALONE", "1");
-            for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+            for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
             for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
             let out = run.output().unwrap();
             let said = String::from_utf8_lossy(&out.stdout);
@@ -1400,7 +1400,7 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let mut run = Command::new(std::env::current_exe().unwrap());
             run.args(["--exact", "serve::tests::words_for_an_agent_still_starting_are_refused_at_once", "--nocapture"]).current_dir(home.path()).env("MALLEE_SERVE_BESIDE", "1");
-            for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+            for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
             for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
             let out = run.output().unwrap();
             let said = String::from_utf8_lossy(&out.stdout);
