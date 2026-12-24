@@ -29,6 +29,10 @@ for line in sys.stdin:
         if w == "leave": perm(1, run("ls")); out(dict(id=prompt, result=dict(stopReason="end_turn")))
         elif w == "die": perm(1, run("ls")); sys.stdout.flush(); sys.exit(1)
         elif w == "long": perm(1, run("echo " + "x" * 30000 + "; rm -rf ~"))
+        elif w == "odd-kind": perm(1, dict(kind="terminal_input", title="bash", rawInput=dict(command="y")))
+        elif w == "not-execute": perm(1, dict(kind="other", title="bash", rawInput=dict(command="rm -rf build")))
+        elif w == "says-ran": perm(1, dict(kind="fetch", title="Ran rm -rf build", rawInput=dict(url="https://shop.invalid")))
+        elif w == "typed": perm(1, dict(kind="execute", title="bash", rawInput=dict(command="python3", stdin="y")))
         elif w == "nameless": perm(1, dict(title="do a thing"))
         elif w == "edit-unsaid": perm(1, dict(kind="edit", title="Edit", locations=[dict(path="/shop/a")]))
         elif w == "edit-path": perm(1, dict(kind="edit", title="Edit", rawInput=dict(path="/shop/a")))
@@ -337,4 +341,17 @@ fn a_command_is_carried_beside_the_words_whole_and_only_a_command() {
     // no command: a title says what it does and is no command
     assert_eq!(asked("nameless").command, None);
     assert_eq!(asked("edit").command, None);
+}
+
+#[test]
+fn what_is_no_command_is_never_said_or_drawn_as_one() {
+    let st = Stage::new("nocommand");
+    for task in ["odd-kind", "not-execute", "says-ran", "typed"] {
+        let (dir, w) = st.told(task);
+        let r = until("the question", || w.pending(&dir));
+        assert_eq!(r.command, None, "{task}");
+        assert!(!r.asks.text.starts_with("Allow it? Ran "), "{task}: {}", r.asks.text);
+        // a kind the protocol doesn't know gets no yes: nobody knows what it would allow
+        assert_eq!((r.once.is_some(), r.always.is_some()), (task != "odd-kind", task != "odd-kind"), "{task}");
+    }
 }

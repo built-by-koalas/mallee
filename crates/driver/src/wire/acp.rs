@@ -192,6 +192,9 @@ fn options(r: &Value) -> Vec<(String, String, &'static str)> {
 /// The most of a request that is shown: past it, it can only be refused.
 const SHOWN: usize = 20_000;
 
+/// What a command's input says of running it: the command, and where and how long.
+const RUNS: &[&str] = &["command", "cwd", "workdir", "description", "timeout", "is_background"];
+
 /// A permission as a question. The command and paths come from the request itself, not its title. A
 /// yes is offered only where all it would allow is shown.
 fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
@@ -202,11 +205,18 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
     let title = whole["title"].as_str().unwrap_or("this");
     let kind = whole["kind"].as_str().unwrap_or("");
     let has_input = input.as_object().is_some_and(|o| !o.is_empty());
+    // a command, and nothing said to it: anything more (words typed into it, say) is no plain "run X"
+    let command = input["command"].as_str().filter(|c| kind == "execute" && !c.is_empty()
+        && input.as_object().is_some_and(|o| o.keys().all(|k| RUNS.contains(&k.as_str()))));
     let mut what = if has_input {
         crate::headless::tool(if kind == "execute" { "bash" } else { title }, input)
     } else {
         crate::asks::visible(title)
     };
+    // nor is anything else said as one, whatever its title is
+    if command.is_none() && what.starts_with("Ran ") {
+        what = format!("{}: {what}", crate::asks::visible(if kind.is_empty() { "other" } else { kind }));
+    }
     let mut paths = false;
     for place in whole["locations"].as_array().into_iter().flatten() {
         if let Some(path) = place["path"].as_str() {
@@ -232,7 +242,9 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
         "read" | "search" | "delete" => has_input || paths,
         // a change is seen in its diff, or in an input that says more than where
         "edit" => diffs || input.as_object().is_some_and(|o| o.keys().any(|k| !matches!(k.as_str(), "path" | "file_path" | "filePath" | "filepath"))),
-        _ => has_input || diffs,
+        // of a kind the protocol doesn't have, nobody knows what a yes would allow
+        "" | "move" | "think" | "fetch" | "switch_mode" | "other" => has_input || diffs,
+        _ => false,
     } && !unshown && what.chars().count() <= SHOWN;
     let mut opts = options(r);
     let mut rest = None;
@@ -253,7 +265,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
         permission: true,
         custom: false,
         // its own input's, never the title: a title says what a call does
-        command: input["command"].as_str().filter(|c| kind == "execute" && !c.is_empty()).map(crate::asks::visible),
+        command: command.map(crate::asks::visible),
         plan: kind == "switch_mode",
     }
 }
