@@ -319,11 +319,11 @@ impl Wire for Codex {
     }
 
     fn terminal(&self, dir: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
-        let mut argv: Vec<String> = vec!["codex".into(), "resume".into()];
         if let Some(sock) = socket(dir) {
-            argv.extend(["--remote".into(), format!("unix://{sock}")]);
+            // The running server owns this session's permissions. Remote resume rejects overrides.
+            return Ok(vec!["codex".into(), "resume".into(), "--remote".into(), format!("unix://{sock}"), id.into()]);
         }
-        argv.push(id.into());
+        let argv = vec!["codex".into(), "resume".into(), id.into()];
         // the same leave to act as here, not its config's
         super::mode_argv("codex", &self.mode(dir)?, argv)
     }

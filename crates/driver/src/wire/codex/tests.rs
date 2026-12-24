@@ -570,6 +570,7 @@ fn a_socket_is_used_only_in_a_folder_nobody_else_can_enter() {
     let mode = |m| std::fs::set_permissions(&there, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o700);
     assert!(Codex.can(&s.dir).both);
+    assert_eq!(Codex.terminal(&s.dir, "codex", "th-1").unwrap(), ["codex", "resume", "--remote", &format!("unix://{}/s", there.display()), "th-1"]);
     mode(0o750);
     assert!(!Codex.can(&s.dir).both);
     assert_eq!(Codex.terminal(&s.dir, "codex", "th-1").unwrap(), ["codex", "resume", "th-1"]);

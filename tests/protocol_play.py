@@ -66,7 +66,7 @@ def as_html(screen: str) -> str:
 
 
 # (the agent's own screen as its stand-in draws it: the mode line mallee reads to come back)
-SCREENS = {"grok": "╭────╮\n│ ❯  │\n╰── Grok 4.7 (high) ─╯\nShift+Tab:mode", "opencode": "  ┃ \n  ┃\n  ┃  Build · stand\n  ╹▀▀▀▀", "agy": "────────\n> \n────────\n? for shortcuts        stand · shop", "codex": "› "}
+SCREENS = {"grok": "╭────╮\n│ ❯  │\n╰── Grok 4.7 (high) ─╯\nShift+Tab:mode", "opencode": "  ┃ \n  ┃\n  ┃  Build · stand\n  ╹▀▀▀▀", "agy": "────────\n> \n────────\n? for shortcuts        stand · shop", "codex": "────────\n› Ask Codex to do anything\n────────\n  gpt-6 · ~/shop"}
 
 
 def stands(home: Path) -> None:
@@ -234,6 +234,7 @@ def play(agent: str, browser) -> list[str]:
         mallee("sub", "start", agent, "--mode", "ask", "--name", "till", task)
         time.sleep(2)
         listed = mallee("sub", "list", "--json")
+        initial = json.loads(listed)[0]
         assert '"w-' in listed or "sw-" in listed, f"no pane-less thread:\n{listed}"
         panes = tmux("list-panes", "-a", "-F", "#{pane_current_command}")
         assert not panes.strip(), f"a tmux pane was made for it:\n{panes}"
@@ -341,31 +342,31 @@ def play(agent: str, browser) -> list[str]:
         picture("terminal-answered", screen())
 
         # its own terminal and back
+        mallee("sub", "terminal", "till")
+        time.sleep(4)
+        assert len(json.loads(mallee("sub", "list", "--json"))) == 1
+        picture("terminal-own", screen())
+        assert f"{agent} own terminal, a stand-in" in own(), "its own screen is not there"
+        # the screen that showed it goes along
+        assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
+        t.keys("C-\\")
+        time.sleep(2)
+        picture("terminal-own-screen", screen())
+        assert f"{agent} own terminal, a stand-in" in t.tmux("capture-pane", "-pt", "look"), "ctrl-\\ does not show it"
+        t.keys("C-\\")
+        time.sleep(1)
+        mallee("sub", "back", "till")
+        time.sleep(4)
+        picture("terminal-back", screen())
+        assert not own(), "its terminal is still there"
+        assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
         if agent == "codex":
-            # its own terminal isn't opened yet, and it says so; the thread stays as it is
-            mallee("sub", "terminal", "till", may_fail=True)
-            assert "can't be opened yet" in said[-1], said[-1]
-        else:
-            mallee("sub", "terminal", "till")
-            time.sleep(4)
-            picture("terminal-own", screen())
-            assert f"{agent} own terminal, a stand-in" in own(), "its own screen is not there"
-            # the screen that showed it goes along
-            assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
-            t.keys("C-\\")
-            time.sleep(2)
-            picture("terminal-own-screen", screen())
-            assert f"{agent} own terminal, a stand-in" in t.tmux("capture-pane", "-pt", "look"), "ctrl-\\ does not show it"
-            t.keys("C-\\")
-            time.sleep(1)
-            mallee("sub", "back", "till")
-            time.sleep(4)
-            picture("terminal-back", screen())
-            assert not own(), "its terminal is still there"
-            assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
-            assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
-        mallee("sub", "stop", "till", may_fail=True)
+            [back] = json.loads(listed)
+            assert back["session"] == initial["session"] and back["id"] == initial["id"], back
+        assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
     finally:
+        subprocess.run(["tmux", "-S", str(root / "mux"), "kill-server"], env=env, capture_output=True, timeout=10)
+        mallee("sub", "stop", "till", may_fail=True)
         (OUT / f"{name}.txt").write_text("\n".join(said))
         if web:
             subprocess.run([BIN, "web", "stop"], cwd=repo, env=env, timeout=60, capture_output=True)

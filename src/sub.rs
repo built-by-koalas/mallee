@@ -813,7 +813,6 @@ fn moved(from: &str) -> Vec<(&'static str, String)> {
 
 /// "Open in its own terminal": one driven over its protocol ends there and is taken up by the agent's own program in a
 /// terminal, with its name and its place. Never two that write to one session. Its pane.
-// ponytail: one whose terminal joins the same server (codex, `Can::both`) is refused: two panes of one thread need a design
 pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String> {
     if !crate::wired::is(&p.id) { return Err(format!("{} has a terminal of its own already", called(p))); }
     p.current(&mux::all_panes())?;
@@ -826,23 +825,35 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let wire = mallee_driver::wire::at(dir);
     let id = wire.session(dir).ok_or_else(|| format!("{} has no session yet to open", called(p)))?;
     let mut argv = wire.terminal(dir, &p.agent, &id)?;
+    let attached = argv.get(2).is_some_and(|a| a == "--remote") && p.agent == "codex";
     codex_updates(&mut argv);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let (labels, cwd) = (moved(&p.id), p.folder().to_string());
-    if wire.can(dir).both { return Err("This agent's terminal can't be opened yet.".into()); }
     // the new one stands before the old one is stopped (at rest, it writes nothing): failing, the old one stays
     let pane = mux::open_with_parent(root, &cwd, &p.agent, &argv, Some((&p.parent, &p.name)), "", who)?;
     stands(&pane, p)?;
     // words that came meanwhile went to the old one: it is not closed with them
-    if observe(p).0 == State::Working {
+    let (state, question) = observe(p);
+    if state == State::Working || question.is_some() {
         mux::close(&pane);
         return Err(format!("{} got to work meanwhile. Stop it or wait, then open its terminal.", called(p)));
     }
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     takes_over(&p.id, &pane, &id);
     mux::tag(&pane, "took", &took);
-    mux::close(&p.id);
-    crate::wired::forget(&p.id);
+    if attached {
+        // Codex holds an exclusive session lock. Its terminal shares the existing app server.
+        mux::tag(&pane, "server", &p.id);
+        mux::tag(&p.id, "client", &pane);
+        if mux::server_of(&pane).as_deref() != Some(&p.id) {
+            mux::untag(&p.id, "client");
+            mux::close(&pane);
+            return Err("Could not attach the Codex terminal. The protocol session is still open.".into());
+        }
+    } else {
+        mux::close(&p.id);
+        crate::wired::forget(&p.id);
+    }
     Ok(pane)
 }
 
@@ -854,6 +865,25 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     closable(p, None).map_err(|e| e.to_string())?;
     let _input = mux::input(&p.id)?;
     let took = mux::taking(&p.id, p.pid);
+    if let Some(server) = mux::server_of(&p.id) {
+        let _server = mux::input(&server)?;
+        let dir = crate::wired::dir(&server);
+        let wire = mallee_driver::wire::at(&dir);
+        if !mallee_driver::wire::alive(&dir) || wire.session(&dir).as_deref() != Some(p.conversation())
+            || !matches!(wire.state(&dir), Some(mallee_driver::wire::State::Resting))
+        {
+            return Err("The Codex session is unavailable or busy. Its terminal stays open.".into());
+        }
+        closable(p, None).map_err(|e| e.to_string())?;
+        for (k, v) in moved(&p.id) { mux::tag(&server, &k, &v); }
+        mux::tag(&server, "name", &p.name);
+        mux::tag(&server, "took", &took);
+        takes_over(&p.id, &server, p.conversation());
+        // Closing a still-linked client would stop the server too.
+        crate::wired::unlabel(&server, "mallee_client")?;
+        mux::close(&p.id);
+        return Ok(server);
+    }
     let mut id = p.conversation().to_string();
     // opencode's window says its conversation at its first turn: until then, the one it was opened on
     if id.is_empty() && p.agent == "opencode" { id = mux::tagged(&p.id, "replaced").split(' ').nth(2).unwrap_or_default().to_string(); }

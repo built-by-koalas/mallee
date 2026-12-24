@@ -452,7 +452,9 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
     let (place, name) = (space.clone(), agent.to_string());
     let mut env = vec!["env".to_string(), format!("MALLEE_MUX={}", mux.name())];
     let mut argv = crate::status_line::given(argv.to_vec(), cwd);
-    if let (Some(at), Some(socket)) = (codex_at(&argv), mux.socket()) {
+    if let (Some(at), Some(socket)) = (codex_at(&argv), mux.socket())
+        && !argv[at..].windows(2).any(|args| args == ["resume", "--remote"])
+    {
         argv.splice(at + 1..at + 1, codex_reaches(&socket));
     }
     if AGENTS.contains(&agent) {
@@ -636,6 +638,7 @@ fn found(pane: &str) -> bool {
 fn wired_panes(keys: &[&str]) -> Vec<mallee_mux::Pane> {
     wired::all().into_iter().filter_map(|id| {
         let labels = wired::labels(&id)?;
+        if let Some(pane) = labels.get("mallee_client") && server_of(pane).as_ref() == Some(&id) { return None; }
         Some(mallee_mux::Pane {
             place: labels.get(&key("space")).cloned().unwrap_or_default(),
             pid: wired::pid(&id).unwrap_or_default(),
@@ -866,7 +869,7 @@ pub fn can_resume(c: &Conversation, panes: &[Pane]) -> Result<(), String> {
 
 /// Takes a terminal's label off.
 pub fn untag(pane: &str, k: &str) {
-    if wired::is(pane) { return wired::unlabel(pane, &key(k)); }
+    if wired::is(pane) { let _ = wired::unlabel(pane, &key(k)); return; }
     under().unlabel(pane, &key(k))
 }
 
@@ -1416,16 +1419,31 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: 
     keys(pane, &["Enter"]).map_err(partial)
 }
 
+/// Only a matching pair may hide or close an app server.
+pub(crate) fn server_of(pane: &str) -> Option<String> {
+    if wired::is(pane) { return None; }
+    let server = tagged(pane, "server");
+    (wired::is(&server) && tagged(&server, "client") == pane).then_some(server)
+}
+
 /// Ends the terminal and its program.
 /// Only a pane that mallee opened, by the mark it got then: any other is the person's shell, with all that runs in it.
 pub fn close(pane: &str) {
     if wired::is(pane) { return wired::close(pane); }
-    if try_tagged(pane, "started").is_ok_and(|mark| mark == "1") { under().close(pane); }
+    if try_tagged(pane, "started").is_ok_and(|mark| mark == "1") {
+        let server = server_of(pane);
+        under().close(pane);
+        if let Some(server) = server { wired::close(&server); }
+    }
 }
 
 /// Whether the terminal's program still runs.
 pub fn alive(pane: &str) -> bool {
-    if wired::is(pane) { return wired::alive(pane); }
+    if wired::is(pane) {
+        // A screen follows the attached terminal even though the app server stays alive.
+        let client = tagged(pane, "client");
+        return (client.is_empty() || server_of(&client).as_deref() != Some(pane)) && wired::alive(pane);
+    }
     under().alive(pane)
 }
 

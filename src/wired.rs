@@ -189,7 +189,10 @@ pub(crate) fn rests(pane: &str) -> bool {
 pub(crate) fn failure(pane: &str) -> Option<String> {
     let dir = dir(pane);
     match wire::at(&dir).state(&dir) {
-        Some(State::Failed(why)) => Some(why),
+        Some(State::Failed(why)) => {
+            let name = labelled(pane, "mallee_name");
+            Some(if name.is_empty() { why } else { format!("{why} · Open the session with mallee sub terminal {name}") })
+        }
         _ => None,
     }
 }
@@ -198,8 +201,8 @@ pub(crate) fn label(pane: &str, key: &str, value: &str) {
     let _ = change(pane, false, |all| { all.insert(key.into(), value.into()); });
 }
 
-pub(crate) fn unlabel(pane: &str, key: &str) {
-    let _ = change(pane, false, |all| { all.remove(key); });
+pub(crate) fn unlabel(pane: &str, key: &str) -> Result<(), String> {
+    change(pane, false, |all| { all.remove(key); })
 }
 
 /// Every one of them.
@@ -588,7 +591,7 @@ mod tests {
         assert!(!there(&id) && labelled(&id, "mallee_state").is_empty());
         open(&id, &[("mallee_agent", "claude"), ("mallee_state", "busy")]).unwrap();
         label(&id, "mallee_name", "till");
-        unlabel(&id, "mallee_agent");
+        unlabel(&id, "mallee_agent").unwrap();
         assert_eq!([labelled(&id, "mallee_state"), labelled(&id, "mallee_name"), labelled(&id, "mallee_agent")], ["busy", "till", ""]);
         assert!(all().contains(&id) && !alive(&id));
         close(&id);
