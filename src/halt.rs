@@ -740,7 +740,8 @@ mod tests {
                 if n > 0 { says.insert(name, n); }
             }
         }
-        // a start from the screen, and a model typed; `mallee sub start`; a lift, in the terminal or on the page
-        assert_eq!(says, BTreeMap::from([("session.rs".into(), 2), ("stop_all.rs".into(), 1), ("sub.rs".into(), 1), ("web.rs".into(), 1)]));
+        // a start from the screen, and a model typed; `mallee sub start`; a lift, in the terminal or on the page; the offer
+        // after a restart, answered by a key in the person's terminal (back.rs) or by a press on the page (web.rs' second)
+        assert_eq!(says, BTreeMap::from([("back.rs".into(), 1), ("session.rs".into(), 2), ("stop_all.rs".into(), 1), ("sub.rs".into(), 1), ("web.rs".into(), 2)]));
     }
 }
