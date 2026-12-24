@@ -292,7 +292,8 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
         }}
       >
         <div class="q-body" ref={body}>
-          <p class={inbox && q.asked_by.name === "" && q.tabs.length <= 1 ? "q-by hidden" : "q-by"}>
+          {/* one line: where the heading under it says who, this one isn't drawn */}
+          <p class={q.tabs.length <= 1 && (inbox ? q.asked_by.name === "" : title(q).startsWith(`${who(q)} `)) ? "q-by hidden" : "q-by"}>
             <Logo agent={q.asked_by.agent} /><span class="glyph asks" aria-hidden="true">◆</span><b><Exact of={who(q)} /> asks</b>
             {q.tabs.length > 1 && <span class="q-step">Question {q.tab + 1} of {q.tabs.length}</span>}
           </p>

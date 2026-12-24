@@ -128,6 +128,11 @@ def play(agent: str, browser) -> list[str]:
         t.click("till")
         time.sleep(3)
         picture("terminal-asks", screen())
+        # nothing is chosen at first, so Enter at once sends nothing
+        assert "❯ 1" not in (shown := t.tmux("capture-pane", "-pt", "look")) and "Send to " not in shown, shown
+        t.keys("Enter")
+        time.sleep(2)
+        assert "asks" in mallee("sub", "list"), "Enter alone answered"
         mallee("sub", "screen", "till", may_fail=True)
 
         # the browser, on the same question
