@@ -254,6 +254,12 @@ pub(super) fn line(app: &App, working: usize) -> Option<(Line<'static>, &'static
     (working > 0).then(|| (Line::from(vec![Span::styled(" ● ", view::grey()), Span::raw(format!("{working} at work"))]), "stop all"))
 }
 
+/// The second question up, not yet drawn.
+#[cfg(test)]
+pub(super) fn closing() -> Menu {
+    Menu { met: vec![Met { place: EVERYWHERE.into(), ..Default::default() }], at: 0, step: Step::Close, pick: 0, done: Default::default(), asked: Default::default() }
+}
+
 pub(super) fn draw(app: &App, frame: &mut Frame, menu: &Menu) {
     if menu.step == Step::Close && menu.asked.get().is_none() { menu.asked.set(Some(Instant::now())); }
     let area = frame.area();

@@ -12,7 +12,7 @@ use super::plan_comments::{alone, app, hear};
 use super::{App, Hit, inbox_key};
 
 /// `side`, `near` and `shop` here, and `far` on a machine, which comes last at rest.
-fn dashboard() -> (App, mpsc::Sender<Msg>) {
+pub(super) fn dashboard() -> (App, mpsc::Sender<Msg>) {
     let (mut app, tx) = app();
     app.dash = true;
     let tree = |name: &str, pane: &str| json!({"name": name, "path": format!("/w/{name}"), "windows": [{"kind": "agent", "name": "claude", "agent": "claude", "pane": pane}]});
@@ -27,7 +27,7 @@ fn far(app: &mut App, tx: &mpsc::Sender<Msg>, windows: serde_json::Value) {
 }
 
 /// A reading of the agents here, those named asking.
-fn asking(app: &mut App, tx: &mpsc::Sender<Msg>, names: &[&str]) {
+pub(super) fn asking(app: &mut App, tx: &mpsc::Sender<Msg>, names: &[&str]) {
     let read = [("side", "%1"), ("near", "%2"), ("shop", "%4")].map(|(name, pane)| {
         let asks = names.contains(&name).then(|| Asks { prompt: Some(name.into()), text: "Which size?".into(), options: vec!["Basic".into(), "All".into()], numbered: true, ..Default::default() });
         (inbox_key("local", &format!("/w/{name}"), pane), Detail { pane: pane.into(), asks, ..Default::default() })
