@@ -4,7 +4,7 @@ import { createContext } from "preact";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { gathered, line } from "./talk/work.ts";
+import { gathered } from "./talk/work.ts";
 import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
@@ -167,6 +167,15 @@ function Log({ view, all, own, asks, draw, children }: {
 
   // A conversation told anew can be shorter than it was.
   const from = Math.min(first, Math.max(0, all.length - PAGE));
+
+  // Work folds as a turn becomes an earlier one: whoever reads further up keeps their place, by words, which never fold.
+  const was_told = useRef(all);
+  if (was_told.current !== all && !follows.current && !place.current && box.current) {
+    const top = box.current.getBoundingClientRect().top;
+    const at = [...(column.current?.children ?? [])].find((e) => e.matches(".person, .prose") && e.getBoundingClientRect().bottom > top);
+    place.current = at && { at, top: at.getBoundingClientRect().top };
+  }
+  was_told.current = all;
 
   const to = Math.min(all.length, from + MOST);
 
@@ -370,7 +379,7 @@ const BlockView = memo(
 /** The work between two of the agent's words: one line, and what it was when opened. */
 function Work({ block, folder, live, agent }: Omit<BlockProps, "reply">) {
   return (
-    <Fold says={line(block, folder)}>
+    <Fold says={summary(block.turns, folder)}>
       {block.of?.map((b, i) => <BlockView key={b.id} block={b} folder={folder} live={live && i === block.of!.length - 1} agent={agent} reply={undefined} />)}
     </Fold>
   );
@@ -452,11 +461,10 @@ function helperState(t: Turn, live: boolean): [sign: string, kind: string, says:
 function Helper({ turn, live }: { turn: Turn; live: boolean }) {
   const [sign, kind, says] = helperState(turn, live);
   const agent = turn.from;
-  const own = useContext(Helpers).find((h) => h.name !== "" && h.name === turn.name);
   return (
     <li>
       <Logo agent={agent} />
-      <span class="name">{own ? <Go class="more" to={{ at: "thread", thread: own.thread }}>{own.name}</Go> : turn.name || agent || "helper"}</span>
+      <span class="name">{turn.name || agent || "helper"}</span>
       <span class="task" title={turn.text}>{turn.text}</span>
       <span class={`glyph ${kind}`} aria-hidden="true">{sign}</span>
       <span class="count">{says}</span>
