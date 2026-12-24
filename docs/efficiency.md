@@ -178,3 +178,20 @@ Mallee does not add API credentials or switch to an API billing path. Known
 API key or endpoint overrides disqualify the alternative. The project owner
 must verify local provider billing before listing a subscription. The CLI
 cannot independently verify billing configured inside a provider.
+
+### Refused turns
+
+`mallee sub wait` reports the provider's limit and reset when known. A
+refused helper retains its task and is excluded from automatic reuse. This
+is a hold on its existing pane, without a timed resend. Wait for capacity,
+inspect the work, then use `mallee sub ask NAME ...` on that helper. Cancel
+with `mallee sub stop NAME`. Factory steps stay under the factory Inbox.
+
+`mallee sub recover NAME` checks for pending delivery, permissions, jobs and
+local edits. Keep near-complete work on the original helper. Reconcile edits,
+commits and external command effects before authorizing a transfer. If the
+checkout and transcript can be verified, the command prints a checkpoint ID.
+Only the person can use `--to AGENT:MODEL --checked ID` to override the model
+and request a short handoff. Unknown or exhausted target capacity keeps work
+on the original helper. An interrupted transfer is never retried automatically.
+Inspect both threads before taking any further action.

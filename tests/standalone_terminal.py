@@ -284,6 +284,8 @@ def asked_before_enter(root):
     said = sub("start", "codex", "--name", "trim", "Trim the API").stdout
     assert "asks before it takes the task" in said and "may have its task" not in said, said
     assert (home / "told").read_text() == "pasted\n"
+    assert sub("recover", "trim", "--to", "claude:opus", "--checked", "stale").returncode != 0
+    assert (home / "told").read_text() == "pasted\n"
     if "--ask " in said:
         said = sub("answer", "trim", "--ask", said.split("--ask ", 1)[1].split()[0], "3")
         assert said.returncode == 0 and "given its task" in said.stdout, said
@@ -306,6 +308,11 @@ def at_its_limit(root):
     said = sub("wait", "trim", "--timeout", "12").stdout
     assert "trim codex ended: limit reached: You've hit your usage limit." in said and "4:59 PM" in said, said
     assert "limit reached" in sub("list").stdout, sub("list").stdout
+    assert "queued" in said and "sub recover" in said, said
+    for _ in range(2):
+        report = sub("recover", "trim")
+        assert report.returncode == 0 and "queued" in report.stdout, report
+    assert sub("recover", "trim", "--to", "claude:opus", "--checked", "stale").returncode != 0
     print("PASS  a codex at its limit is said to be, in its own words")
 
 
