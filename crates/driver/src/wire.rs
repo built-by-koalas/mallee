@@ -420,6 +420,11 @@ pub const LINE: usize = 8 << 20;
 /// The JSON lines of `file` from byte `from`, and where the next one starts. A line not yet ended is
 /// left for later; one that is not JSON, or longer than `LINE`, is passed over.
 pub fn read(file: &Path, from: u64) -> (Vec<Value>, u64) {
+    read_lines(file, from, false)
+}
+
+/// A strict reader must not advance past a line that could be an unread reply.
+fn read_lines(file: &Path, from: u64, strict: bool) -> (Vec<Value>, u64) {
     let (mut out, mut at) = (Vec::new(), from);
     let Ok(mut f) = std::fs::File::open(file) else { return (out, at) };
     if f.seek(std::io::SeekFrom::Start(from)).is_err() { return (out, at); }
@@ -443,8 +448,9 @@ pub fn read(file: &Path, from: u64) -> (Vec<Value>, u64) {
                 if end.is_some() { break; }
             }
         }
-        at += (n + long) as u64;
         if long == 0 && let Ok(v) = serde_json::from_slice(&line) { out.push(v); }
+        else if strict { break; }
+        at += (n + long) as u64;
     }
     (out, at)
 }

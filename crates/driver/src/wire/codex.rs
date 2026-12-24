@@ -134,7 +134,7 @@ impl Wire for Codex {
             std::thread::sleep(Duration::from_millis(50));
         };
         let (Some(thread), Some(turn)) = (seen.thread.as_ref(), seen.turn.as_ref()) else { return Ok(()) };
-        for r in &seen.open {
+        for r in seen.requests(dir).unwrap_or_default() {
             if let Some(result) = refusal(r) {
                 reply(&mut f, r, "result", result)?;
             }
@@ -154,15 +154,16 @@ impl Wire for Codex {
 
     fn pending(&self, dir: &Path) -> Option<Request> {
         let seen = Seen::of(dir);
+        let open = seen.requests(dir).ok()?;
         // (what a dead one asked can't be answered)
-        if seen.open.is_empty() || !alive(dir) {
+        if open.is_empty() || !alive(dir) {
             return None;
         }
-        if seen.open.iter().any(|r| !known(r)) {
+        if open.iter().any(|r| !known(r)) {
             refuse_unknown(dir);
         }
-        let r = seen.open.iter().find(|r| known(r))?;
-        Some(request(r, &seen, &answers(dir, r)))
+        let r = open.iter().find(|r| known(r))?;
+        Some(request(r, &seen, &answers(dir, r).ok()?))
     }
 
     fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
@@ -173,8 +174,8 @@ impl Wire for Codex {
     fn answer_as(&self, dir: &Path, request_id: &str, expected: &Asks, answer: Answer<'_>) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.open.iter().find(|r| known(r)).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
-        let mut answers = answers(dir, r);
+        let r = seen.requests(dir)?.iter().find(|r| known(r)).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
+        let mut answers = answers(dir, r)?;
         let now = request(r, &seen, &answers);
         if now.id != request_id { return Err(super::Unanswered::Gone); }
         if now.asks != *expected {
@@ -225,17 +226,25 @@ impl Wire for Codex {
 
     fn state(&self, dir: &Path) -> Option<State> {
         let seen = Seen::of(dir);
-        if seen.open.iter().any(|r| !known(r)) {
+        let open = match seen.requests(dir) {
+            Ok(open) => open,
+            Err(why) => return Some(State::Failed(why.into())),
+        };
+        if open.iter().any(|r| !known(r)) {
             refuse_unknown(dir);
         }
-        let busy = seen.turn.is_some() || seen.starting || seen.open.iter().any(known);
+        let waiting = open.iter().find(|r| known(r));
+        let busy = seen.turn.is_some() || seen.starting || waiting.is_some();
         // only then is a look at the process worth one (it is a program run)
         Some(if busy && !alive(dir) {
             let log = std::fs::read_to_string(dir.join("err.log")).unwrap_or_default();
             let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("codex has ended");
             State::Failed(clean(why, 400))
-        } else if seen.open.iter().any(known) {
-            State::Waiting
+        } else if let Some(r) = waiting {
+            match answers(dir, r) {
+                Ok(_) => State::Waiting,
+                Err(why) => State::Failed(why.into()),
+            }
         } else if busy {
             State::Working
         } else if let Some(why) = seen.failed {
@@ -539,7 +548,7 @@ impl Seen {
         let s = all.entry(dir.to_owned()).or_default();
         // out.jsonl is read first: what it answers was asked before, and so is in the look at in.jsonl
         let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
-        let (told, told_to) = read(&dir.join("in.jsonl"), s.told);
+        let (told, told_to) = super::read_lines(&dir.join("in.jsonl"), s.told, true);
         (s.heard, s.told) = (heard_to, told_to);
         for t in told {
             if t["method"] == "turn/start" { s.asked_turns.push(t["id"].clone()); }
@@ -562,6 +571,14 @@ impl Seen {
         });
         s.starting = !s.asked_turns.is_empty();
         s.clone()
+    }
+
+    /// Under the send lock this must include every earlier reply, even after a short read.
+    fn requests(&self, dir: &Path) -> Result<&[Value], &'static str> {
+        if !self.open.is_empty() && (self.told == 0 || !std::fs::metadata(dir.join("in.jsonl")).is_ok_and(|m| m.len() == self.told)) {
+            return Err("Could not read all earlier replies. Check the thread before answering.");
+        }
+        Ok(&self.open)
     }
 
     fn close(&mut self, which: impl Fn(&Value) -> bool) {
@@ -653,7 +670,7 @@ fn known(r: &Value) -> bool {
 
 fn refuse_unknown(dir: &Path) {
     let Ok(mut f) = lock(dir) else { return };
-    for r in Seen::of(dir).open.iter().filter(|r| !known(r)) {
+    for r in Seen::of(dir).requests(dir).unwrap_or_default().iter().filter(|r| !known(r)) {
         let _ = reply(&mut f, r, "error", json!({"code": -32601, "message": "mallee does not do this"}));
     }
 }
@@ -682,9 +699,24 @@ fn granted(asked: &Value) -> Value {
     Value::Object(["network", "fileSystem"].iter().filter(|k| !asked[**k].is_null()).map(|k| (k.to_string(), asked[*k].clone())).collect())
 }
 
-fn answers(dir: &Path, r: &Value) -> Map<String, Value> {
-    if r["method"] != QUESTIONS { return Map::new(); }
-    std::fs::read(half(dir, &r["n"])).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+fn answers(dir: &Path, r: &Value) -> Result<Map<String, Value>, &'static str> {
+    if r["method"] != QUESTIONS { return Ok(Map::new()); }
+    const BAD: &str = "Could not read the saved answers. Check the thread before answering.";
+    let bytes = match std::fs::read(half(dir, &r["n"])) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(_) => return Err(BAD),
+    };
+    // A saved set always contains the first fields in order, with at least one still to ask.
+    let saved: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
+    let fields = r["params"]["questions"].as_array().ok_or(BAD)?;
+    if saved.is_empty() || saved.len() >= fields.len() { return Err(BAD); }
+    for field in &fields[..saved.len()] {
+        let answer = saved.get(field["id"].as_str().ok_or(BAD)?).ok_or(BAD)?;
+        let values = answer["answers"].as_array().ok_or(BAD)?;
+        if values.len() > 1 || !values.iter().all(Value::is_string) { return Err(BAD); }
+    }
+    Ok(saved)
 }
 
 fn next_question<'a>(params: &'a Value, answers: &Map<String, Value>) -> Option<(usize, &'a Value)> {

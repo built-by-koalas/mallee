@@ -95,6 +95,65 @@ fn an_approval_cannot_be_replayed_if_the_answer_log_fails() {
 }
 
 #[test]
+fn an_unreadable_reply_cannot_be_retried_from_a_second_client() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_run, dir, mut out) = stream("unreadable");
+    write(&mut out, &json!({"id":18,"method":COMMAND,"params":{"threadId":"th-1","turnId":"tu-1","command":"pwd"}})).unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    let send = || Codex.answer(&dir, &q.id, &q.asks, "Yes");
+    send().unwrap();
+    let log = dir.join("in.jsonl");
+    let before = std::fs::read(&log).unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o200)).unwrap();
+    SEEN.lock().unwrap().remove(&dir);
+    assert!(send().is_err());
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(std::fs::read(&log).unwrap(), before);
+    // A short read just before the receipt's newline must also withhold the offer.
+    std::fs::write(&log, &before[..before.len() - 1]).unwrap();
+    SEEN.lock().unwrap().remove(&dir);
+    assert!(Codex.pending(&dir).is_none());
+    assert!(send().is_err());
+    std::fs::write(&log, &before).unwrap();
+    assert!(Codex.pending(&dir).is_none());
+    // An active thread must at least have its opening request, even on a fresh read.
+    std::fs::write(&log, "").unwrap();
+    SEEN.lock().unwrap().remove(&dir);
+    assert!(send().is_err());
+}
+
+#[test]
+fn a_malformed_reply_line_is_not_evidence_that_nothing_went() {
+    let (_run, dir, mut out) = stream("corrupt-reply");
+    write(&mut out, &json!({"id":18,"method":COMMAND,"params":{"threadId":"th-1","turnId":"tu-1","command":"pwd"}})).unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    std::io::Write::write_all(&mut lock(&dir).unwrap(), b"{broken}\n").unwrap();
+    assert!(Codex.answer(&dir, &q.id, &q.asks, "Yes").is_err());
+    assert!(Codex.pending(&dir).is_none());
+}
+
+#[test]
+fn a_damaged_saved_answer_cannot_reopen_the_first_field() {
+    let (_run, s) = run("broken-field", "ask-same", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    let next = asked(&s.dir);
+    let saved = s.dir.join(format!("answers-{}.json", first.id));
+    let good = std::fs::read(&saved).unwrap();
+    for damaged in ["{", "{}", r#"{"b":{"answers":["Pear"]}}"#, r#"{"a":null}"#] {
+        std::fs::write(&saved, damaged).unwrap();
+        assert!(Codex.pending(&s.dir).is_none(), "{damaged}");
+        assert!(matches!(Codex.state(&s.dir), Some(State::Failed(_))));
+        assert!(Codex.answer(&s.dir, &first.id, &first.asks, "Pear").is_err());
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), damaged);
+    }
+    std::fs::write(&saved, good).unwrap();
+    assert_eq!(Codex.pending(&s.dir).unwrap().id, next.id);
+    assert_eq!(Codex.state(&s.dir), Some(State::Waiting));
+}
+
+#[test]
 fn an_unsent_final_answer_keeps_the_previous_fields() {
     let (_run, s) = run("retry-last", "ask", &[]);
     Codex.start(&s).unwrap();

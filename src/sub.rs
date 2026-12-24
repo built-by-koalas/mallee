@@ -3503,6 +3503,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         std::fs::write(dir.join("wire"), "codex").unwrap();
+        wire::write(&mut wire::lock(dir).unwrap(), &json!({"id":"open-1","method":"thread/start"})).unwrap();
         let held = std::fs::File::create(dir.join("held")).unwrap();
         held.lock().unwrap();
         let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
@@ -3518,7 +3519,7 @@ mod tests {
         answer(asks::Reply::Words(r"A\nB".into()));
         answer(asks::Reply::Choices(vec![1]));
         let got = wire::read(&dir.join("in.jsonl"), 0).0;
-        assert_eq!(got[0]["result"]["answers"], json!({"a":{"answers":[r"A\nB"]},"b":{"answers":["A\nB"]}}));
+        assert_eq!(got[1]["result"]["answers"], json!({"a":{"answers":[r"A\nB"]},"b":{"answers":["A\nB"]}}));
     }
 
     #[test]
