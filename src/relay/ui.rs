@@ -13,6 +13,7 @@ use std::path::Path;
 pub(super) const HELP: &str = "mallee relay threads [--json]          local threads: unread, seq, epoch, drafts, state
 mallee relay show <log> [--json]        verified posts from the local copy; marks them read
 mallee relay review <log> [--json]      preview stdin for publishing: recipients, epoch, bytes, text
+mallee relay post <log>                 the same preview, and nothing is sent
 mallee relay post <log> --review <code> queue stdin only if text and audience still match the review
 mallee relay drafts <log> [--json]      held drafts and the audience change to inspect before membership confirm
 mallee relay handoff <log> <seq> --agent <agent> [--provider <provider>] [--json]
@@ -194,20 +195,51 @@ impl Render for Index {
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Recipient {
     pub account: String,
+    /// As the relay gives it, unsigned: the fingerprint is what proves who this is.
+    pub name: Option<String>,
     pub fingerprint: String,
     pub you: bool,
 }
 
-fn recipients<'a>(members: impl IntoIterator<Item = &'a roster::Device>, me: &roster::Device) -> Vec<Recipient> {
+/// Account names this device was told at its last sync of the thread.
+pub(super) type Names = std::collections::BTreeMap<String, String>;
+
+pub(super) const NAMES_TABLE: &str =
+    "CREATE TABLE IF NOT EXISTS thread_names(log TEXT NOT NULL, account TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(log, account));";
+
+fn known_names(db: &Connection, log: &str) -> Result<Names, String> {
+    db.execute_batch(NAMES_TABLE).map_err(sql)?;
+    let mut stmt = db.prepare("SELECT account, name FROM thread_names WHERE log=?1").map_err(sql)?;
+    let rows = stmt.query_map([log], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(sql)
+}
+
+fn who(account: &str, name: Option<&String>) -> String {
+    match name {
+        Some(name) => format!("{} (account {})", one_line(name), short(account)),
+        None => format!("account {}", one_line(account)),
+    }
+}
+
+fn recipients<'a>(
+    members: impl IntoIterator<Item = &'a roster::Device>,
+    me: &roster::Device,
+    names: &Names,
+) -> Vec<Recipient> {
     members
         .into_iter()
-        .map(|d| Recipient { account: d.account.clone(), fingerprint: d.fingerprint(), you: d == me })
+        .map(|d| Recipient {
+            account: d.account.clone(),
+            name: names.get(&d.account).cloned(),
+            fingerprint: d.fingerprint(),
+            you: d == me,
+        })
         .collect()
 }
 
 fn render_recipients(list: &[Recipient], out: &mut String) {
     for r in list {
-        let who = if r.you { "you".to_owned() } else { format!("account {}", one_line(&r.account)) };
+        let who = if r.you { "you".to_owned() } else { who(&r.account, r.name.as_ref()) };
         out.push_str(&format!("  {who}\n    {}\n", grouped(&r.fingerprint)));
     }
 }
@@ -219,6 +251,8 @@ pub struct Post {
     pub id: String,
     pub epoch: u32,
     pub author: String,
+    /// The author's name, as the relay gives it.
+    pub name: Option<String>,
     /// The author device's full fingerprint from the signed membership of that epoch.
     pub device: String,
     /// Written by this device.
@@ -255,7 +289,11 @@ impl Render for Reader {
         }
         out.push('\n');
         for p in &self.posts {
-            let who = if p.mine { "you".to_owned() } else { format!("account {}", short(&p.author)) };
+            let who = match &p.name {
+                _ if p.mine => "you".to_owned(),
+                Some(name) => one_line(name),
+                None => format!("account {}", short(&p.author)),
+            };
             out += &format!("\n#{} · epoch {} · {who} · device {}", p.seq, p.epoch, short(&p.device));
             if p.new {
                 out += " · new";
@@ -327,7 +365,7 @@ pub struct Review {
 impl Render for Review {
     fn render(&self) -> String {
         let mut out = format!(
-            "Review before publishing to {}\nEpoch {} · {} recipient device(s), each able to decrypt this post:\n",
+            "Review before publishing to {}\nEpoch {} · {} recipient device(s), each able to decrypt this post.\nNames are as the relay gives them; a fingerprint is the proof:\n",
             one_line(&self.log),
             self.epoch,
             self.recipients.len()
@@ -586,6 +624,7 @@ impl Session {
         let me = self.device_record()?;
         let (history, quarantined) = membership::load_local_history(db, &self.origin, log, &me, wrap)?;
         let last_seen = seen(db, log).map_err(sql)?;
+        let names = known_names(db, log)?;
         let mut stmt = db
             .prepare("SELECT seq, id, body FROM thread_events WHERE log=?1 ORDER BY seq")
             .map_err(sql)?;
@@ -601,6 +640,7 @@ impl Session {
                 id: one_line(&id),
                 epoch: 0,
                 author: String::new(),
+                name: None,
                 device: String::new(),
                 mine: false,
                 locked: false,
@@ -618,6 +658,7 @@ impl Session {
                     min_epoch = h.epoch;
                     post.epoch = h.epoch;
                     post.author = h.author.clone();
+                    post.name = names.get(&h.author).cloned();
                     post.mine = h.author == me.account && h.device == me.signing;
                     post.device = history.entries[h.epoch as usize - 1]
                         .change
@@ -684,6 +725,7 @@ impl Session {
         log: &str,
         history: &membership::ThreadHistory,
         me: &roster::Device,
+        names: &Names,
     ) -> Result<Option<Since>, String> {
         let (org, thread) = parts(log)?;
         let queued: Option<u32> =
@@ -701,8 +743,8 @@ impl Session {
         Ok(entry.map(|entry| {
             let before = &entry.change.members;
             Since {
-                added: recipients(history.members.values().filter(|d| !before.contains(d)), me),
-                removed: recipients(before.iter().filter(|d| !history.members.values().any(|now| now == *d)), me),
+                added: recipients(history.members.values().filter(|d| !before.contains(d)), me, names),
+                removed: recipients(before.iter().filter(|d| !history.members.values().any(|now| now == *d)), me, names),
             }
         }))
     }
@@ -716,12 +758,13 @@ impl Session {
         if !history.members.contains_key(&(me.account.clone(), me.signing.clone())) {
             return Err(format!("this device is not in the current audience of {log}; it cannot post"));
         }
+        let names = known_names(&db, log)?;
         Ok(Review {
             log: log.into(),
             epoch: history.epoch(),
-            recipients: recipients(history.members.values(), &me),
+            recipients: recipients(history.members.values(), &me, &names),
             text: Text::new(plaintext, PREVIEW_CHARS, PREVIEW_LINES),
-            since: self.since_last_post(&db, log, &history, &me)?,
+            since: self.since_last_post(&db, log, &history, &me, &names)?,
             code: review_code(log, history.head(), plaintext),
         })
     }
@@ -732,6 +775,7 @@ impl Session {
         let wrap = self.wrap.as_ref().ok_or(LOCKED)?;
         let (db, history, me) = self.verified_history(root, log)?;
         let current: Vec<_> = history.members.values().collect();
+        let names = known_names(&db, log)?;
         let mut stmt =
             db.prepare("SELECT id, body, epoch FROM thread_outbox WHERE log=?1 ORDER BY ticket").map_err(sql)?;
         let rows = stmt
@@ -757,8 +801,8 @@ impl Session {
                         && opened.header.device == me.signing =>
                 {
                     let before = &entry.change.members;
-                    draft.added = recipients(current.iter().copied().filter(|d| !before.contains(d)), &me);
-                    draft.removed = recipients(before.iter().filter(|d| !current.contains(d)), &me);
+                    draft.added = recipients(current.iter().copied().filter(|d| !before.contains(d)), &me, &names);
+                    draft.removed = recipients(before.iter().filter(|d| !current.contains(d)), &me, &names);
                     draft.text = opened.plaintext.map(|pt| Text::new(&pt, PREVIEW_CHARS, PREVIEW_LINES));
                 }
                 (Ok(_), _) => draft.problem = Some("not this device's own draft at its queued epoch".into()),
@@ -766,7 +810,7 @@ impl Session {
             }
             drafts.push(draft);
         }
-        Ok(Drafts { log: log.into(), epoch: history.epoch(), head: history.head().to_owned(), recipients: recipients(current, &me), drafts })
+        Ok(Drafts { log: log.into(), epoch: history.epoch(), head: history.head().to_owned(), recipients: recipients(current, &me, &names), drafts })
     }
 
     /// A bounded, quoted excerpt of one verified post for a local agent. It is only returned: delivery is the
@@ -888,7 +932,9 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         Threads,
         Show(&'a str),
         Review(&'a str),
-        Post(&'a str, &'a str),
+        Post(&'a str, Option<&'a str>, &'a str),
+        /// A post with no review code: the readers are shown and nothing leaves.
+        Unsent(&'a str),
         Drafts(&'a str),
         Handoff(&'a str, i64, &'a str, Option<&'a str>),
     }
@@ -896,7 +942,9 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         ["threads"] => Op::Threads,
         ["show", log] => Op::Show(log),
         ["review", log] => Op::Review(log),
-        ["post", log, "--review", code] if !json => Op::Post(log, code),
+        ["post" | "queue", log, "--review", code] if !json => Op::Post(log, None, code),
+        ["queue", log, id, "--review", code] if !json => Op::Post(log, Some(id), code),
+        ["post" | "queue", log] | ["queue", log, _] if !json => Op::Unsent(log),
         ["drafts", log] => Op::Drafts(log),
         ["handoff", log, seq, "--agent", agent] => Op::Handoff(log, parse_seq(seq)?, agent, None),
         ["handoff", log, seq, "--agent", agent, "--provider", p] => Op::Handoff(log, parse_seq(seq)?, agent, Some(p)),
@@ -904,7 +952,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
     };
     match op {
         Op::Threads => {}
-        Op::Show(log) | Op::Review(log) | Op::Post(log, _) | Op::Drafts(log) => _ = parts(log)?,
+        Op::Show(log) | Op::Review(log) | Op::Post(log, ..) | Op::Unsent(log) | Op::Drafts(log) => _ = parts(log)?,
         Op::Handoff(log, _, agent, provider) => {
             parts(log)?;
             if !name_ok(agent) || provider.is_some_and(|p| !name_ok(p)) {
@@ -921,10 +969,16 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             session.mark_read(root, &reader)
         }
         Op::Review(log) => emit(json, &session.review(root, log, &stdin_post()?)?),
-        Op::Post(log, code) => {
-            let id = session.post_reviewed(root, log, code, io::stdin().lock())?;
-            println!("{id}");
+        Op::Post(log, id, code) => {
+            match id {
+                Some(id) => session.queue_reviewed(root, log, id, code, io::stdin().lock())?,
+                None => println!("{}", session.post_reviewed(root, log, code, io::stdin().lock())?),
+            }
             Ok(())
+        }
+        Op::Unsent(log) => {
+            eprint!("{}", session.review(root, log, &stdin_post()?)?.render());
+            Err("not sent: read who gets it, then pipe the same text again with --review".into())
         }
         Op::Drafts(log) => emit(json, &session.drafts(root, log)?),
         Op::Handoff(log, seq, agent, provider) => emit(json, &session.handoff(root, log, seq, agent, provider, None)?),

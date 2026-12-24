@@ -369,6 +369,41 @@ impl Session {
     }
 
     /// Queue `input` with a fresh ID only if its text and the signed audience still match `review`'s code.
+    /// [`Self::queue`] for a text whose readers were shown.
+    pub(super) fn queue_reviewed(&self, root: &Path, log: &str, id: &str, review: &str, input: impl Read) -> Result<(), String> {
+        self.enqueue(root, log, id, input, Some(review))
+    }
+
+    /// Ask the relay who the thread's accounts are, so that offline views can say names. They are unsigned.
+    pub fn learn_names(
+        &self,
+        root: &Path,
+        log: &str,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+    ) -> Result<(), SyncError> {
+        let (org, thread) = log.split_once('/').ok_or("invalid relay log ID")?;
+        let command = org::Command {
+            org: Some(org.into()),
+            command: org::Action::ThreadNames { thread: thread.into() },
+            offset: 0,
+        };
+        let mut lines = Vec::new();
+        manage(command, input, out, &mut lines)?;
+        let db = self.client(root, log)?;
+        db.execute_batch(super::ui::NAMES_TABLE).map_err(|e| e.to_string())?;
+        for line in lines.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            let item: serde_json::Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
+            if let (Some(account), Some(name)) = (item["account"].as_str(), item["name"].as_str())
+                && auth::name_ok(name)
+            {
+                db.execute("INSERT OR REPLACE INTO thread_names VALUES (?1,?2,?3)", [log, account, name])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn post_reviewed(&self, root: &Path, log: &str, review: &str, input: impl Read) -> Result<String, String> {
         let id = envelope::new_id()?;
         self.enqueue(root, log, &id, input, Some(review))?;
@@ -1229,7 +1264,10 @@ fn exchange(
                 Operation::Whoami => session.resume(input, out).map(|()| session.user.name.clone()),
                 Operation::Sync(log) => {
                     session.warn_legacy(root);
-                    session.sync(root, log, input, out).map(|()| String::new())
+                    session
+                        .sync(root, log, input, out)
+                        .and_then(|()| session.learn_names(root, log, input, out))
+                        .map(|()| String::new())
                 }
                 Operation::Watch(log) => {
                     session.watch(root, log, input, out, display, &mut None, &mut false).map(|()| String::new())

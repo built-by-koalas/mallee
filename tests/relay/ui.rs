@@ -377,3 +377,18 @@ fn bad_view_arguments_are_refused_before_the_keychain() {
     assert!(fails(&["handoff", "lab/l", "1", "--agent", "claude", "--provider", "x;y"]).contains("names use"));
     assert!(!dir.path().join("mallee").exists());
 }
+
+#[test]
+fn a_review_and_a_post_say_names_once_the_relay_told_them() {
+    let s = Server::new();
+    let _bo = s.register("bo");
+    let mut p = Pipe::open(s.path());
+    let stdin = p.child.stdin.as_mut().unwrap();
+    s.ada.session.sync(s.ada.root(), "lab/l", &mut p.output, stdin).unwrap();
+    let readers = |c: &Client| c.session.review(c.root(), "lab/l", b"x").unwrap();
+    assert!(readers(&s.ada).recipients.iter().all(|r| r.name.is_none()));
+    s.ada.session.learn_names(s.ada.root(), "lab/l", &mut p.output, stdin).unwrap();
+    let review = readers(&s.ada);
+    assert!(review.recipients.iter().any(|r| r.name.as_deref() == Some("bo")));
+    assert!(review.render().contains("bo (account "), "{}", review.render());
+}
