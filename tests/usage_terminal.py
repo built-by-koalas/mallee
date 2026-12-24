@@ -204,7 +204,7 @@ def opens(home: Path, shop: Path, columns: int = 200, rows: int = 50) -> Termina
 
 def counted(t: Terminal) -> None:
     # (opened while 30 days are still being counted it goes to 7: the arrow goes to the last choice)
-    t.expect("counted at", absent="counting")
+    t.expect("updated ", absent="ounting")
     t.keys("Right", "Right")
     table(t, IN_30)
 
@@ -261,7 +261,7 @@ def opened(root: Path) -> None:
     time.sleep(2)
     table(t, IN_30)
     t.keys("Escape")
-    until("the page didn't go", lambda: "counted at" not in whole(t), t)
+    until("the page didn't go", lambda: "updated " not in whole(t), t)
     t.keys("C-z", ":")
     t.expect(SEARCH)
     t.keys("-l", "usage")
@@ -354,11 +354,11 @@ def press(root: Path) -> None:
     assert "asking…" in whole(t), whole(t)
     (home / "hold").unlink()
     answers(t)
-    t.expect("counted at", absent="asking…")
+    t.expect("updated ", absent="asking…")
     table(t, IN_30)
     assert asked(home) == ONE_ASKING, asked(home)
     t.keys("Escape")
-    until("the page didn't go", lambda: "counted at" not in whole(t), t)
+    until("the page didn't go", lambda: "updated " not in whole(t), t)
     t.keys("C-z", "%")
     counted(t)
     answers(t)
@@ -441,7 +441,7 @@ def over(root: Path, *keys: str) -> None:
     for columns, rows in ((200, 50), (80, 24)):
         size(t, columns, rows)
         before = page(t)
-        assert any("counted at" in row for row in before), whole(t)
+        assert any("updated " in row for row in before), whole(t)
         t.keys(*keys)
         until(f"no panel by {keys}", lambda: SEARCH[:30] in whole(t), t, 5)
         # what is typed there is the panel's: `a` asks nobody, `q` closes no page

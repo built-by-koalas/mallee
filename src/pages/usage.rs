@@ -12,7 +12,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use super::{Did, Page};
-use crate::readers::{clock, offset, usage};
+use crate::readers::{offset, usage};
 use crate::usage_cmd::{
     NO_PRICE, by_account, days_label, fmt_tokens, fmt_usd, limit_is_amber, limit_time, limit_value,
     not_counted_lines, ordered_agents, own_cost_line, plan_line, plan_of, rates_note, totals, used_label,
@@ -28,6 +28,8 @@ const AMBER: Style = Style::new().fg(Color::Yellow);
 const TABLE_ROWS: usize = 3;
 const BAR_EMPTY: Style = Style::new().fg(Color::Indexed(238));
 const REFRESH_WHILE_COUNTING: Duration = Duration::from_secs(2);
+/// While the page is seen, what is new is read this often.
+const READ_AGAIN: Duration = Duration::from_secs(15);
 
 const HIT_DAY_1: u32 = 1;
 const HIT_DAY_7: u32 = 2;
@@ -83,6 +85,14 @@ enum DisplayRow<'a> {
     Loading,
 }
 
+fn row_id(row: &DisplayRow) -> Option<(bool, String)> {
+    match row {
+        DisplayRow::Parent { key, .. } => Some((false, key.clone())),
+        DisplayRow::Child { thread } => Some((true, thread.thread.clone().unwrap_or_default())),
+        DisplayRow::Loading => None,
+    }
+}
+
 struct UsagePage {
     days: u32,
     by: By,
@@ -100,6 +110,12 @@ struct UsagePage {
     claude_hint: Option<&'static str>,
     progress: Option<(u32, u32)>,
     last_poll: Instant,
+    /// When what is new was last read; None: not since the page was opened.
+    last_read: Option<Instant>,
+    /// A reading of its own runs: nothing on the page says so.
+    quiet: bool,
+    /// The words of how old the numbers are, as last drawn.
+    age: String,
     error: Option<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -126,6 +142,9 @@ pub fn open(_app: &mut App) -> Option<Box<dyn Page>> {
         claude_hint: mallee::status_line::hint(),
         progress: usage::counting(),
         last_poll: Instant::now(),
+        last_read: None,
+        quiet: false,
+        age: String::new(),
         error: None,
         tx,
         rx,
@@ -139,7 +158,49 @@ fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// How old the numbers are, in the browser page's words.
+fn updated(as_of: i64, now: i64) -> String {
+    match (now - as_of).max(0) {
+        s if s < 10 => "updated just now".into(),
+        s if s < 60 => format!("updated {s} s ago"),
+        s if s < 3600 => format!("updated {} min ago", s / 60),
+        s if s < 48 * 3600 => format!("updated {} h ago", s / 3600),
+        s => format!("updated {} d ago", s / 86400),
+    }
+}
+
 impl UsagePage {
+    /// The row under the mark, by what it is of and not by where it stands: a helper's thread, or a group.
+    fn marked(&self) -> Option<(bool, String)> {
+        self.visible_rows().get(self.selected).and_then(row_id)
+    }
+
+    /// New numbers may sort the rows anew: the mark stays on its row, and that row where it was on the screen.
+    fn keeping_mark(&mut self, change: impl FnOnce(&mut Self)) {
+        let was = self.marked();
+        change(self);
+        let now_at = was.and_then(|was| self.visible_rows().iter().position(|r| row_id(r).as_ref() == Some(&was)));
+        if let Some(at) = now_at {
+            self.scroll = (self.scroll + at).saturating_sub(self.selected);
+            self.selected = at;
+        }
+        self.clamp_selected();
+    }
+
+    fn read_again(&mut self) {
+        self.quiet = true;
+        self.last_read = Some(Instant::now());
+        self.count_aside();
+    }
+
+    fn count_aside(&self) {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let done = usage::answer(30, &[By::Agent], &usage::Own::default()).map(|_| ()).map_err(|e| e.to_string());
+            let _ = tx.send(Msg::Counted(done));
+        });
+    }
+
     fn load(&mut self, check_start_count: bool) {
         self.seq += 1;
         let (seq, days, by, tx) = (self.seq, self.days, self.by, self.tx.clone());
@@ -180,16 +241,14 @@ impl UsagePage {
     }
 
     fn count_again(&mut self) {
-        if self.count_running || usage::counting().is_some() {
+        // (one that reads quietly is shown from now on: its end clears the words)
+        if self.quiet || self.count_running || usage::counting().is_some() {
+            self.quiet = false;
             self.count_running = true;
             return;
         }
         self.count_running = true;
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let done = usage::answer(30, &[By::Agent], &usage::Own::default()).map(|_| ()).map_err(|e| e.to_string());
-            let _ = tx.send(Msg::Counted(done));
-        });
+        self.count_aside();
     }
 
     /// What of the answer may stand under the choice as it is now: its sum is of its own days, its rows of its own days and grouping.
@@ -504,7 +563,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     let mut y = area.y;
     let narrow = w < 92;
 
-    // Header row: Usage  today  7 days  [30 days]              counted at 21:05
+    // Header row: Usage  today  7 days  [30 days]              updated 3 min ago
     let mut hx = x;
     let title = Span::styled("Usage", HOME_TEXT.bold());
     put(frame, hx, y, w, Line::from(title));
@@ -527,11 +586,11 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         hx += lw + 1;
     }
     let status = if let Some((done, of)) = page.progress {
-        Line::styled(format!("counting, {done} of {of} days"), home_key())
+        Line::styled(format!("Counting, {done} of {of} days"), home_key())
     } else if page.count_running {
         Line::styled("counting…", home_key())
     } else if let Some(ans) = &page.answer {
-        Line::styled(format!("counted at {}", clock(ans.as_of, page.now, offset_fn)), HOME_META)
+        Line::styled(updated(ans.as_of, page.now), HOME_META)
     } else {
         Line::styled("counting…", home_key())
     };
@@ -927,30 +986,29 @@ impl Page for UsagePage {
                     }
                     match answer {
                         Ok(ans) => {
-                            // Default to 7 days on initial open while 30 days is still counting.
-                            if !self.picked_days && ans.days == 30 && ans.counted.is_some() {
+                            // Default to 7 days on initial open while 30 days is still counting. Only then: later the page stays put.
+                            let seven = self.answer.is_none() && !self.picked_days && ans.days == 30 && ans.counted.is_some();
+                            self.keeping_mark(|page| page.answer = Some(ans));
+                            if seven {
                                 self.days = 7;
-                                self.answer = Some(ans);
                                 self.load(false);
-                            } else {
-                                self.answer = Some(ans);
                             }
                             self.error = None;
                         }
                         Err(e) => self.error = Some(e),
                     }
-                    self.clamp_selected();
                     dirty = true;
                 }
                 Msg::Children { seq, days, by, answer } if seq == self.child_seq && days == self.days && by == self.by => {
                     match answer {
-                        Ok(ans) => self.children = Some((days, by, ans.used)),
+                        Ok(ans) => self.keeping_mark(|page| page.children = Some((days, by, ans.used))),
                         Err(e) => self.error = Some(e),
                     }
-                    self.clamp_selected();
                     dirty = true;
                 }
                 Msg::Counted(res) => {
+                    self.quiet = false;
+                    self.last_read = Some(Instant::now());
                     self.count_running = false;
                     self.progress = None;
                     if let Err(e) = res { self.error = Some(e); }
@@ -971,7 +1029,7 @@ impl Page for UsagePage {
             }
             dirty = true;
         }
-        let now_progress = usage::counting();
+        let now_progress = if self.quiet { None } else { usage::counting() };
         if now_progress != self.progress {
             self.progress = now_progress;
             if now_progress.is_some() { self.count_running = true; }
@@ -981,6 +1039,15 @@ impl Page for UsagePage {
             self.last_poll = Instant::now();
             self.load(false);
             self.load_children();
+        }
+        // (a page that is shut has no tick: it costs nothing)
+        if !self.quiet && !self.count_running && usage::counting().is_none() && self.last_read.is_none_or(|at| at.elapsed() >= READ_AGAIN) {
+            self.read_again();
+        }
+        let age = self.answer.as_ref().map_or_else(String::new, |a| updated(a.as_of, now_secs()));
+        if age != self.age {
+            self.age = age;
+            dirty = true;
         }
         (dirty, Did::Kept)
     }
@@ -1096,6 +1163,9 @@ mod tests {
             claude_hint: None,
             progress: None,
             last_poll: Instant::now(),
+            last_read: Some(Instant::now()),
+            quiet: false,
+            age: String::new(),
             error: None,
             tx,
             rx,
@@ -1161,7 +1231,7 @@ mod tests {
             let mut counting = blank_page(sample_answer(7, Some(12), false, false, false));
             counting.progress = Some((12, 30));
             counting.count_running = true;
-            assert!(draw_text(&mut counting, 80, 24).contains("counting, 12 of 30 days"));
+            assert!(draw_text(&mut counting, 80, 24).contains("Counting, 12 of 30 days"));
 
             let mut reached = blank_page(sample_answer(30, None, true, true, false));
             let s = draw_text(&mut reached, 80, 24);
@@ -1333,4 +1403,25 @@ mod tests {
             assert_eq!(page.key(&mut app, KeyCode::Esc.into()), Did::Closed);
         });
     }
+
+    #[test]
+    fn new_numbers_keep_the_marked_row_and_say_how_old_they_are() {
+        crate::plan_comments::alone("pages::usage::tests::new_numbers_keep_the_marked_row_and_say_how_old_they_are", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            let mut page = blank_page(sample_answer(30, None, false, false, false));
+            page.selected = 1;
+            let marked = page.marked();
+            let mut newer = sample_answer(30, None, false, false, false);
+            newer.used.reverse();
+            page.tx.send(Msg::Loaded { seq: page.seq, days: 30, by: By::Agent, checked_count: false, started_count: false, answer: Ok(newer) }).unwrap();
+            page.tick(&mut app);
+            assert!(marked.is_some() && page.marked() == marked, "{marked:?} {:?}", page.marked());
+            for (old, says) in [(9, "updated just now"), (40, "updated 40 s ago"), (200, "updated 3 min ago"), (7300, "updated 2 h ago"), (200_000, "updated 2 d ago")] {
+                page.now = NOW + old;
+                let s = draw_text(&mut page, 80, 24);
+                assert!(s.lines().next().unwrap().contains(says), "{s}");
+            }
+        });
+    }
+
 }
