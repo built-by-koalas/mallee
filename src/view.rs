@@ -259,7 +259,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     let mut detail = Vec::new();
     let (mut after, mut longest) = (0, 0);
     let amber = Style::new().fg(Color::Yellow);
-    let pick = q.pick.unwrap_or((a.selected as usize).saturating_sub(1));
+    let pick = q.pick.or_else(|| (!q.no_cursor.get()).then(|| (a.selected as usize).saturating_sub(1)));
     let ticks = q.ticks.as_ref().unwrap_or(&a.ticked);
     let own = own.and_then(|key| key.parse::<u64>().ok());
     let written = own.filter(|_| !ticks.is_empty() && q.words.as_ref().is_some_and(|w| !w.text.trim().is_empty()));
@@ -283,7 +283,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     rows.push((Line::default(), None));
     for (i, option) in a.options.iter().enumerate() {
         let n = i as u64 + 1;
-        let on = i == pick && (q.words.is_none() || crate::asks::takes_note(a));
+        let on = Some(i) == pick && (q.words.is_none() || crate::asks::takes_note(a));
         let tick = match if written == Some(n) { Some(&true) } else { ticks.get(i) } {
             Some(true) => Span::styled("[✔] ", Style::new().fg(Color::Green)),
             Some(false) => Span::styled("[ ] ", grey()),
@@ -334,7 +334,7 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
         for n in (2..=a.options.len() as u64).rev() {
             if let Some(at) = rows.iter().position(|(_, h)| *h == Some(Hit::Answer(n))) { rows.insert(at, (Line::default(), None)); }
         }
-        if after > 0 { after += q.pick.unwrap_or(pick).min(a.options.len() - 1); }
+        if after > 0 { after += pick.unwrap_or(0).min(a.options.len() - 1); }
     }
     // Keep mouse targets still. If the note won't fit below the list, scroll it with its option.
     let reserve = longest.min(room.saturating_sub(rows.len()));
@@ -417,6 +417,8 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
 fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a: &crate::types::Asks) {
     if n == 0 || w == 0 { return; }
     let q = &app.question;
+    // an agent with no terminal has no cursor of its own to stand on a choice
+    q.no_cursor.set(mallee::wired::is(&app.session.pane()));
     let bottom = y + n;
     hit(app, x, y, w, n, Hit::QuestionBody);
     let notes = crate::asks::takes_note(a);
@@ -472,7 +474,8 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     }
     q.page.set(if pinned { win - 1 } else { 4 });
     let mut skip = q.offset.get().min(max);
-    let pick = q.pick.map_or(if there.is_some() { 1 } else { a.selected.max(1) }, |i| i as u64 + 1);
+    // (0: nothing chosen, and nothing to send yet)
+    let pick = q.pick.map_or(if there.is_some() { 1 } else if q.no_cursor.get() { 0 } else { a.selected.max(1) }, |i| i as u64 + 1);
     let on = |(_, h): &(_, Option<Hit>)| *h == Some(Hit::Answer(pick));
     if pinned {
         q.follow.set(false);
@@ -549,6 +552,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
     else if !q.sending && notes { items.push((if q.paused.is_some() { "Resume note" } else { "Add note" }, Hit::AddNote)); }
     else if !q.sending && q.edited_checks(a) { items.push(("Reset", Hit::ResetChecks)); }
     if there.is_some() { items.truncate(usize::from(refuses)); }
+    else if pick == 0 && q.words.is_none() && a.ticked.is_empty() { items.remove(0); }
     items.push((&terminal, Hit::Leader('o')));
     actions(app, frame, x, row, w, &items);
     let send = items.first().filter(|(_, h)| *h == Hit::Submit).map(|(text, _)| Rect::new(x, row, shown(text) as u16, 1));
@@ -6966,6 +6970,16 @@ pub(crate) mod tests {
         let mut turns: Vec<_> = group.iter().collect();
         question_history(&mut turns, None);
         assert_eq!(turns.iter().map(|t| t.n).collect::<Vec<_>>(), [1, 2, 4, 3, 5]);
+    }
+
+    #[test]
+    fn a_choice_of_a_thread_with_no_terminal_is_not_lit_until_chosen() {
+        let a = crate::types::Asks { text: "Run ls?".into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
+        let q = crate::Question::default();
+        let lit = || super::question_body(&q, &a, None, 40, crate::tui::Notes::All, 16).iter().any(|(line, _)| line.to_string().starts_with('❯'));
+        let at_a_screen = lit();
+        q.no_cursor.set(true);
+        assert_eq!([at_a_screen, lit()], [true, false]);
     }
 
     #[test]

@@ -758,6 +758,8 @@ struct Question {
     air: std::cell::Cell<u8>,
     /// its choices are mallee's own (`App::there`), and have no numbers
     bare: std::cell::Cell<bool>,
+    /// no agent cursor stands on a choice: a thread with no terminal
+    no_cursor: std::cell::Cell<bool>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     /// the question last drawn, of which pane, and the choice in hand on it: what a key or a click answers
@@ -4180,7 +4182,9 @@ impl App {
             }
             return;
         }
-        let i = self.question.pick.unwrap_or((a.selected as usize).saturating_sub(1));
+        // (with nothing marked, the first Up or Down marks the first)
+        let marked = self.question.pick.or_else(|| (!self.question.no_cursor.get()).then(|| (a.selected as usize).saturating_sub(1)));
+        let i = marked.unwrap_or(0);
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
@@ -4190,8 +4194,8 @@ impl App {
         match action.unwrap_or(KeyCode::Null) {
             // (pressed for the message box as it came, one is no choice: Enter behind it would send that)
             KeyCode::Up | KeyCode::Down if self.question.too_soon() => {}
-            KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
-            KeyCode::Down => self.question.pick = Some((i + 1).min(a.options.len() - 1)),
+            KeyCode::Up => self.question.pick = Some(marked.map_or(0, |i| i.saturating_sub(1))),
+            KeyCode::Down => self.question.pick = Some(marked.map_or(0, |i| (i + 1).min(a.options.len() - 1))),
             KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
             KeyCode::Left if !a.tabs.is_empty() => self.question_tab(a.tab.saturating_sub(1)),
             KeyCode::Tab if asks::takes_note(a) => self.question.type_words(""),
