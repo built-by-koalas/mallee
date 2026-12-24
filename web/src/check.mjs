@@ -1074,6 +1074,32 @@ const rules = {
     await said(p, "Look at these").waitFor();
     await p.close();
   },
+  async "a dropped picture is drawn small, goes without words and is named in the queue; one too big is said"() {
+    const p = await open("/t/window?sample=shop");
+    const drop = (name, size) => p.evaluate(async ([name, size]) => {
+      const c = new OffscreenCanvas(200, 100);
+      c.getContext("2d").fillRect(0, 0, 200, 100);
+      const data = new DataTransfer();
+      data.items.add(new File([size ? new Uint8Array(size) : await c.convertToBlob()], name, { type: "image/png" }));
+      document.body.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, [name, size]);
+    await box(p).waitFor();
+    await drop("big.png", (20 << 20) + 1);
+    await p.getByText("big.png is too big: at most 20 MB. It wasn’t added.").waitFor();
+    await drop("shot.png");
+    const chips = p.getByRole("list", { name: "Added to the message" });
+    await chips.locator("canvas").waitFor();
+    assert.equal(await chips.locator("canvas").evaluate((c) => c.height), 96);
+    await chips.getByRole("button", { name: "Remove shot.png" }).focus();
+    await p.keyboard.press("Enter");
+    await chips.waitFor({ state: "detached" });
+    assert.equal(await p.evaluate(() => document.activeElement.tagName), "TEXTAREA");
+    await drop("shot.png");
+    await chips.waitFor();
+    await send(p).click();
+    await p.getByRole("list", { name: "Sent with it" }).or(p.getByRole("list", { name: "Goes with it" })).locator("canvas").waitFor();
+    await p.close();
+  },
   async "a slash lists commands, and picking one only fills the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("/re");

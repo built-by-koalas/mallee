@@ -1,17 +1,42 @@
+// What goes with a message, as it looks: the chips, the small picture, the button and the drop. desk.ts carries them.
+import { useEffect, useRef } from "preact/hooks";
 import { Icon } from "./Marks.tsx";
-import type { Added as One } from "./wire.ts";
 import { sizeOf } from "./words.ts";
 
-/** The pictures and files that are in the box. How it looks, and no more: the desk has them. */
-export function Added({ files, onRemove }: { files: readonly One[]; onRemove: (id: string) => void }) {
-  if (files.length === 0) return null;
+/** Small pictures of what this window added itself, by the file's id. Drawn on a canvas: the page's policy lets no
+ *  picture come from anywhere but mallee's address, and mallee gives no file back. */
+const pictures = new Map<string, ImageBitmap>();
+
+export async function pictureOf(id: string, file: Blob): Promise<void> {
+  if (!file.type.startsWith("image/")) return;
+  try {
+    pictures.set(id, await createImageBitmap(file, { resizeHeight: 96 }));
+  } catch {
+    // not one this browser can draw: its name stands for it
+  }
+}
+
+function Picture({ id }: { id: string }) {
+  const of = pictures.get(id);
+  return of ? <canvas width={of.width} height={of.height} aria-hidden="true" ref={(c) => c?.getContext("2d")?.drawImage(of, 0, 0)} /> : null;
+}
+
+export function Added({ files, label = "Added to the message", onRemove }: { files: readonly { id: string; name: string; size?: number }[] | undefined; label?: string; onRemove?: (id: string) => void }) {
+  if (!files?.length) return null;
   return (
-    <ul class="added" aria-label="Added to the message">
+    <ul class="added" aria-label={label}>
       {files.map((f) => (
         <li key={f.id}>
+          <Picture id={f.id} />
           <span class="cut" title={f.name}>{f.name}</span>
-          <span class="count">{sizeOf(f.size)}</span>
-          <button type="button" class="tic" aria-label={`Remove ${f.name}`} title="Remove" onClick={() => onRemove(f.id)}><Icon of="close" /></button>
+          {f.size !== undefined && <span class="count">{sizeOf(f.size)}</span>}
+          {onRemove && <button type="button" class="tic" aria-label={`Remove ${f.name}`} title="Remove" onClick={(e) => {
+            // (the button goes: the keyboard goes on at the one beside it, or in the box)
+            const li = e.currentTarget.parentElement;
+            const next = (li?.nextElementSibling ?? li?.previousElementSibling)?.querySelector("button") ?? li?.closest(".box")?.querySelector("textarea");
+            next?.focus();
+            onRemove(f.id);
+          }}><Icon of="close" /></button>}
         </li>
       ))}
     </ul>
@@ -26,12 +51,31 @@ export function pasted(data: DataTransfer | null): File[] {
   return text && !files.some((f) => text.includes(f.name)) ? [] : files;
 }
 
+/** Files dropped anywhere on the page. The browser never opens one in the page's place. */
+export function useDrop(take: (files: File[]) => void): void {
+  const now = useRef(take);
+  now.current = take;
+  useEffect(() => {
+    const over = (e: DragEvent): void => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      if (e.type === "drop") now.current([...e.dataTransfer.files]);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", over);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", over);
+    };
+  }, []);
+}
+
 /** The button that opens the computer's own chooser. */
 export function Attach({ off, onAdd }: { off: boolean; onAdd: (files: File[]) => void }) {
   return (
-    <label class="tic attach" title="Add a picture or a file">
+    <label class="tic attach" title="Add a picture or a file, at most 20 MB">
       <span aria-hidden="true">+</span>
-      <input type="file" multiple class="hidden" disabled={off} aria-label="Add a picture or a file" onChange={(e) => { onAdd([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
+      <input type="file" multiple class="hidden" disabled={off} aria-label="Add a picture or a file, at most 20 MB" onChange={(e) => { onAdd([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
     </label>
   );
 }

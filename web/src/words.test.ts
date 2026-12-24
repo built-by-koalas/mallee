@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OpenState, Row, Turn } from "./wire.ts";
 import type { Entry } from "./world.ts";
-import { atOf, blocks, plainWords, sizeOf, replies, slashed, stopNote, summary, toldOf, writingOf } from "./words.ts";
+import { atOf, blocks, plainWords, sizeOf, replies, slashed, stopNote, summary, toldOf, writingOf, sentWith } from "./words.ts";
 
 const turn = (n: number, kind: string, text: string, more: Partial<Turn> = {}): Turn => ({
   n, kind, text, at: "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...more,
@@ -187,4 +187,9 @@ test("an @ at the end of the box names a file, and an address doesn't", () => {
 
 test("a file's size is said in bytes, kB or MB", () => {
   assert.deepEqual([612, 48_200, 999_499, 999_500, 20_971_520].map(sizeOf), ["612 B", "48 kB", "999 kB", "1.0 MB", "21.0 MB"]);
+});
+
+test("the files a turn's words name at their end are told apart from the words", () => {
+  assert.deepEqual(sentWith("Look (here): now\n\na b.png (0123456789ab): '/h/.mallee/web-files/0123456789ab.png'"), { text: "Look (here): now", files: [{ name: "a b.png", id: "0123456789ab" }] });
+  assert.deepEqual(sentWith("notes (0123456789ab): elsewhere\n"), { text: "notes (0123456789ab): elsewhere\n", files: [] });
 });

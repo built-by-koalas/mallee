@@ -1,6 +1,6 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Added, Attach, pasted } from "./Added.tsx";
+import { Added, Attach, pasted, useDrop } from "./Added.tsx";
 import { mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
@@ -135,7 +135,14 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     moved.current = box.moved;
     if (box.moved !== undefined) go({ at: "thread", thread: box.moved });
   }, [box.moved]);
-  const typed = box.text.trim() !== "";
+  const typed = box.text.trim() !== "" || (box.files?.length ?? 0) > 0;
+  const adds = state?.adds;
+  const take = (files: File[]): void => {
+    if (files.length === 0 || !up || !mayWrite(open)) return;
+    if (adds === true) void desk.add(thread, files);
+    else desk.refuse(thread, adds ?? "Files can't be added to this thread.");
+  };
+  useDrop(take);
   const stands = useStands(open, ask, desk);
   const { two } = stands;
   const above = switcher?.above ?? stands.above;
@@ -194,6 +201,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
             <li key={w.id}>
               <Icon of="stack" />
               <span class="cut" title={w.text}>{w.text}</span>
+              <Added files={w.files} label="Goes with it" />
               {takes(w.id) ? <span class="why late">{w.held === undefined ? TAKING : `Taking it back. ${w.held}`}</span> : off(w.id) && w.held === undefined ? <span class="why">{OFF}</span> : <span class={w.held === undefined ? "why" : "why bad"}>{w.held ?? (works ? `Goes out when ${name} is done, while this window has the thread open` : w === next ? whyWaits(open, failed, box.holds) : "Waits for the one before")}</span>}
               {w === next && w.held === undefined && !works && !takes(w.id) && <button class="b" disabled={!may || !state?.target} onClick={() => void desk.next(open)}>Send now</button>}
               <button class="tic" aria-label="Take it back into the message box" title="Take it back" disabled={takes(w.id)} onClick={() => void desk.takeBack(thread, w.id)}><Icon of="close" /></button>
@@ -204,15 +212,15 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
       {state?.held && <StopBar held={state.held} waits={box.queue.length} />}
       {two && <Two key={two.cut.id} {...two} agents={switcher?.agents ?? []} stopping={box.stops === true} />}
       {above && <Chosen {...above} works={works} from={switcher?.now.runs.agent ?? state?.agent ?? name} models={switcher?.agents.find((a) => a.name === above.to.agent)?.models ?? []} onBack={back} />}
-      <div class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0 || !up || !mayWrite(open)) return; e.preventDefault(); void desk.add(thread, files); }}>
-        <Added files={box.files ?? []} onRemove={(id) => void desk.unadd(thread, id)} />
+      <div class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
+        <Added files={box.files} onRemove={(id) => void desk.unadd(thread, id)} />
         {switcher && switches && <Panel {...closing({ ...switcher, ...(above && { above }), ...(back && { onBack: back }) }, () => setSwitches(false))} />}
         {moding?.shown && other === undefined && <ModeMenu {...moding} />}
         {box.text.startsWith("/") && state && !moding?.shown && <Slash thread={thread} agent={other ?? state.agent} typed={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
         {box.text.includes("@") && state && !moding?.shown && <At thread={thread} box={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
-          <Attach off={!up || !mayWrite(open)} onAdd={(files) => void desk.add(thread, files)} />
+          {adds === true && <Attach off={!up || !mayWrite(open)} onAdd={take} />}
           {box.adding && <span class="count" role="status">Adding…</span>}
           {switcher
             ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>

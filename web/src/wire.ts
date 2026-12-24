@@ -183,6 +183,8 @@ export interface ModeOf { id: string; does: string; free: boolean }
 /** The open thread, besides its turns. Whole each time. */
 export interface OpenState {
   event: "state";
+  /** Pictures and files can go with words to this thread's agent. Words: why not. Missing: not said, so no button. */
+  adds?: true | string;
   /** missing while none is open */
   thread?: ThreadId;
   was?: ThreadId;

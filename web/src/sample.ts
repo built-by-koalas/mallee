@@ -486,7 +486,7 @@ class Host {
     const card = this.kind === "cards" ? CARDS.find((c) => c.thread === r.thread) : undefined;
     const modes = MODES[r.agent];
     const state: OpenState = {
-      event: "state", thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
+      event: "state", adds: true, thread: r.thread, ...(r.was !== undefined && { was: r.was }), title: r.title || r.name, machine: r.machine, project: r.project, worktree: r.worktree, cwd: "~/src/shop",
       agent: r.agent, helpers: this.rows.filter((h) => h.parent === r.thread), model: r.model, effort: r.effort, mode: this.kind === "modes" ? this.modes.get(r.thread) ?? "" : this.kind === "planRests" && r.thread === "window" ? "plan" : r.agent === "claude" ? "auto" : "", busy: r.state === "working", stopping: false, interrupted: this.stopped && r.state !== "working", starting: false,
       sign_in: false, background: 0, writing: this.open === "window" ? this.writing : "", doing: r.state === "working" ? r.doing : "", unconfirmed: false,
       ...(r.since !== undefined && { since: r.since }),
@@ -777,7 +777,7 @@ class Host {
           this.away = 4;
           this.hears.line({ event: "home", host: "macbook", threads: [], changes: true, gone: ["window"], machines: [{ name: "macbook", more: 71, away: this.away }] });
           this.hears.line({
-            event: "state", thread: "window", title: "Dress the window", machine: "macbook", project: "shop", worktree: "", cwd: "~/src/shop",
+            event: "state", adds: true, thread: "window", title: "Dress the window", machine: "macbook", project: "shop", worktree: "", cwd: "~/src/shop",
             agent: "opencode", model: "", effort: "", mode: "", busy: false, stopping: false, interrupted: false, starting: false,
             sign_in: false, background: 0, writing: "", doing: "", unconfirmed: false,
             target: { pane: "%1", pid: 1, agent: "opencode", conv: "window" },

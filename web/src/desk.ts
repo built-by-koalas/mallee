@@ -174,6 +174,7 @@ interface Remembered {
 }
 
 export const NEW = "new";
+const BIG = 20 << 20;
 const COMPACT = "/compact";
 interface Forked { key: string; asked: string }
 const LOOK = "Nobody knows whether the helper started. Look for it in the list first.";
@@ -957,7 +958,7 @@ export class Desk {
   /** Sends what is in the box. False where nothing can go now. */
   send(open: Open): boolean {
     const { text, chosen, queue, forks, adding } = this.kept(open.thread);
-    if (!mayWrite(open) || text.trim() === "" || forks || adding) return false;
+    if (!mayWrite(open) || (text.trim() === "" && !this.kept(open.thread).files?.length) || forks || adding) return false;
     if (chosen && open.state) {
       const why = outdated(chosen, open.state);
       if (why !== undefined) return this.set(open.thread, { chosen: undefined, error: why }), false;
@@ -973,6 +974,10 @@ export class Desk {
     this.set(thread, { files: files.filter((f) => !this.flying.has(f.id)) });
   }
 
+  refuse(thread: ThreadId, why: string): void {
+    this.set(thread, { error: why });
+  }
+
   /** One after another, as mallee takes no more than two at once. */
   async add(thread: ThreadId, files: readonly File[]): Promise<void> {
     if (!this.upload || files.length === 0) return;
@@ -980,7 +985,8 @@ export class Desk {
     more(files.length);
     this.set(thread, { error: undefined });
     for (const file of files) {
-      const told = await this.upload(this.at(thread), file);
+      // (mallee's own limit, said before the bytes go)
+      const told = file.size > BIG ? { error: `${file.name} is too big: at most 20 MB. It wasn’t added.` } : await this.upload(this.at(thread), file);
       if ("error" in told) this.set(thread, { error: told.error });
       else this.set(thread, { files: [...(this.kept(thread).files ?? []).filter((f) => f.id !== told.result.id), told.result] });
       more(-1);
@@ -1294,7 +1300,7 @@ export class Desk {
     const { thread } = open;
     const target = open.state?.target;
     const { text, forks, adding } = this.kept(thread);
-    if (!target || text.trim() === "" || forks || adding) return;
+    if (!target || (text.trim() === "" && !this.kept(thread).files?.length) || forks || adding) return;
     await this.waits(thread, target, text, "", text, this.takes(thread));
   }
 
@@ -1498,7 +1504,7 @@ export class Desk {
     const used = new Set<Turn>();
     const still = !state?.busy && !state?.asks && state?.pending === undefined && !state?.starting;
     const left = sent.flatMap((s): Sent[] => {
-      const own = theirs.find((t) => t.n > s.through && holds(t.text, s.text) && !(used.has(t) && t.text.trim() === s.text.trim()));
+      const own = theirs.find((t) => t.n > s.through && (s.files?.[0] ? t.text.includes(s.files[0].id) : holds(t.text, s.text)) && !(used.has(t) && t.text.trim() === s.text.trim()));
       if (own) {
         used.add(own);
         return [];

@@ -1,4 +1,6 @@
 import type { ComponentChildren } from "preact";
+import { Added } from "./Added.tsx";
+import { sentWith } from "./words.ts";
 import { memo } from "preact/compat";
 import { createContext } from "preact";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -340,7 +342,7 @@ const BlockView = memo(
     if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} />}<Plan turn={t} agent={agent} /></>;
     switch (block.kind) {
       case "person":
-        return <Person text={t.text} />;
+        { const its = sentWith(t.text); return <Person text={its.text} files={its.files} />; }
       case "prose":
         return <Markdown text={t.text} reply={reply} />;
       case "edit":
@@ -378,6 +380,7 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
   return (
     <Person
       text={sent.text}
+      files={sent.files}
       bad={sent.at === "failed" || sent.at === "maybe"}
       note={
         sent.at === "failed" ? <>Not sent. {sent.error} {again("Try again")} {back("Change it")}</>
@@ -390,11 +393,12 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
   );
 }
 
-function Person({ text, note, bad = false }: { text: string; note?: ComponentChildren; bad?: boolean }) {
+function Person({ text, files, note, bad = false }: { text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
   return (
     <div class="person">
       <span class="avatar" aria-hidden="true"><Icon of="person" /></span>
       <span class="hidden">You:</span>
+      <Added files={files} label="Sent with it" />
       <Markdown text={text} />
       {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}
     </div>

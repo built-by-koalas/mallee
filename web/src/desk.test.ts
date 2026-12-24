@@ -2728,3 +2728,21 @@ test("files come back with words that did not go, and with one taken back, and o
   await idle();
   assert.deepEqual([ids(), mallee.keeps.files.map((f) => f.id)], [["f1"], ["f1"]]);
 });
+
+test("a file goes without words, is seen as arrived by its id, and one too big never leaves the page", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const idle = async (): Promise<void> => { for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); };
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "0123456789ab", name: "a.png", size: 3 }];
+  let went = 0;
+  const desk = new Desk(mallee.ask, () => {}, memory(), async (_, file) => (went++, { result: { id: "f2", name: file.name, size: file.size } }));
+  await desk.load("a");
+  await desk.add("a", [{ name: "big.mov", size: (20 << 20) + 1 } as File]);
+  assert.deepEqual([went, desk.box("a").error], [0, "big.mov is too big: at most 20 MB. It wasn’t added."]);
+  assert.equal(desk.send(open({ target })), true);
+  await idle();
+  assert.deepEqual(mallee.asked.findLast((a) => a.method === "say")?.params["files"], ["0123456789ab"]);
+  assert.equal(desk.box("a").sent.length, 1);
+  desk.look(open({ target }, [[99, "a.png (0123456789ab): /h/web-files/0123456789ab.png"]]));
+  assert.deepEqual(desk.box("a").sent, []);
+});
