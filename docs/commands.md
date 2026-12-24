@@ -167,7 +167,7 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | Command | Does |
 | --- | --- |
 | `mallee sub start <agent> [--name <name>] "<task>"` | Give a task to an idle sub or start one. `--name` and `--new` always start fresh |
-| `mallee sub list [--all] [--json]` | List your subs here. Use `--all` for every checkout, `--json` for IDs and session details |
+| `mallee sub list [--all] [--json] [--week]` | List helpers here with thread tokens, recorded speed and a weekly total. Use `--all` for every checkout |
 | `mallee sub rename <name> <new-name>` | Change the live name while keeping the task, thread and IDs |
 | `mallee sub wait [<name>…] [--timeout s]` | Wait until a sub replies or asks something |
 | `mallee sub ask <name> "<more>"` | Send its next message |
@@ -188,6 +188,12 @@ Pick a short task name such as `relay-tests`. Otherwise Mallee uses the last par
 For two models of the same agent, omit `--name` or start them separately. On Herdr, `t<hex>` and `st<hex>` also identify terminals.
 
 Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused thread keeps its name. Stopping or renaming releases the old name.
+
+**Usage.** Each live helper shows its full thread’s input (including cache reads and writes) plus output tokens. Speed comes from the latest Codex thread setting or Claude reply. Missing measurements show as `unknown` in the terminal and `null` in JSON.
+
+The weekly total starts Monday at midnight in local time. It counts distinct local helper threads in the list’s scope, including saved closed helpers. A resumed thread counts once. Remote helpers and threads without usage are excluded from the sum and reported as unknown. A stopped helper with no saved record is outside this total.
+
+`mallee sub list --json` keeps its array shape and adds `tokens`, `week_tokens` and `speed` to each row. Use `mallee sub list --week --json` for an object with `helpers` and a `week` summary, even when all helpers are closed.
 
 For scripts, `mallee sub list --json` includes both `name` and `id`. Every command still accepts the pane ID, such as `mallee sub wait s124`. The ID lasts for that pane. A harness switch or model restart keeps the name and open board tasks. Refresh the list for the new pane ID. For history use the thread's session ID or a unique prefix. Thread titles can repeat.
 

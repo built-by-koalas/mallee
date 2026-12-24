@@ -31,7 +31,7 @@ are reserved. Automatic clashes get -2, -3, etc. Explicit names must be free.
 Every name below also accepts a pane ID such as s124. Get IDs with list --json.
 On hc, t<hex> and st<hex> are terminal IDs too.
 
-mallee sub list [--all] [--json]           your subs here, or every folder's with --all
+mallee sub list [--all] [--json] [--week]  tokens and speed, --week includes the weekly total in JSON
 mallee sub rename <name> <new-name>        change a live name, keeping its ID and thread
 mallee sub wait [<name>…] [--timeout s]    wait for replies or a question (default 540 s)
 mallee sub ask <name> <words…>             tell a sub more as its next turn
@@ -141,13 +141,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let panes = mux::try_all_panes()?;
             let mut mine = subs(&panes, &root, all);
             let parent = |p: &mux::Pane| panes.iter().find(|x| x.id == p.parent);
-            if rest.iter().any(|a| a == "--json") {
-                // an agent whose hooks do not say its session: its thread found
-                place_sessions(&mut mine);
+            place_sessions(&mut mine);
+            let json = rest.iter().any(|a| a == "--json");
+            let summary = !json || rest.iter().any(|a| a == "--week");
+            let (usage, week) = helper_usage(&mine, &root, all, summary);
+            if json {
                 // the app's: which sub holds which thread (its agent's session), and what it does now
                 let subs: Vec<_> = mine
-                    .iter()
-                    .map(|p| {
+                    .iter().zip(&usage)
+                    .map(|(p, used)| {
                         let ph = phase(p).0;
                         // what it asks, to answer from the app: its options, the line under each, and whether several go together
                         let asks = match &ph {
@@ -156,6 +158,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         };
                         serde_json::json!({
                             "id": id_of(&p.id), "name": p.name, "agent": p.agent, "session": p.agent_session,
+                            "tokens": used.tokens, "week_tokens": used.since, "speed": used.speed,
                             "phase": said_phase(&ph), "asks": asks, "task": p.task, "folder": folder_of(p),
                             "from": parent(p).map_or("", |x| &x.agent_session),
                             "parent": parent(p).filter(|x| !x.parent.is_empty()).map(|x| id_of(&x.id)),
@@ -164,13 +167,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         })
                     })
                     .collect();
-                println!("{}", serde_json::Value::Array(subs));
+                if summary { println!("{}", serde_json::json!({"helpers": subs, "week": week})); }
+                else { println!("{}", serde_json::Value::Array(subs)); }
                 return Ok(());
             }
             if mine.is_empty() {
                 println!("{}", if all { "no subs" } else { "no subs here (mallee sub list --all: every folder's)" });
             }
-            for p in mine {
+            for (p, used) in mine.into_iter().zip(usage) {
+                use readers::usage::Speed;
+                let speed = match used.speed { Some(Speed::Fast) => "fast", Some(Speed::Standard) => "standard", None => "unknown" };
+                let tokens = used.tokens.map_or_else(|| "unknown".into(), |n| n.to_string());
                 let model = model_now(&p);
                 let kind = if model.is_empty() { p.agent.clone() } else { format!("{}:{model}", p.agent) };
                 let task: String = p.task.chars().take(40).collect();
@@ -184,8 +191,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 };
                 let folder = if all { format!("  [{}]", folder_of(&p)) } else { String::new() };
                 let under = parent(&p).filter(|q| !q.name.is_empty()).map_or(String::new(), |q| format!("  (under {})", q.name));
-                println!("{:<16}  {kind:<12}  {:<9}  {task}{under}{at}{folder}", p.name, said_phase(&phase(&p).0));
+                println!("{:<16}  {kind:<12}  {:<9}  {tokens} tokens  {speed}  {task}{under}{at}{folder}", p.name, said_phase(&phase(&p).0));
             }
+            let total = week.tokens.map_or_else(|| "unknown".into(), |n| n.to_string());
+            println!("This week (since Monday {} 00:00 local, {}, including closed): {total} tokens · {} unknown", week.monday, week.scope, week.unknown);
             Ok(())
         }
         "close" => {
@@ -464,6 +473,48 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
 fn subs(panes: &[mux::Pane], root: &str, all: bool) -> Vec<mux::Pane> {
     let (space, me) = (tmux::session(root), me());
     panes.iter().filter(|p| !p.parent.is_empty() && (all || (p.session == space && (me.is_empty() || p.parent == me)))).cloned().collect()
+}
+
+#[derive(serde::Serialize)]
+struct Week {
+    monday: String,
+    scope: &'static str,
+    tokens: Option<u64>,
+    unknown: usize,
+}
+
+fn monday(now: i64, offset: impl Fn(i64) -> i64) -> (String, i64) {
+    let day = (now + offset(now)).div_euclid(86400);
+    // Unix day zero was Thursday. Use the offset at Monday midnight, even across a clock change.
+    let local = (day - (day + 3).rem_euclid(7)) * 86400;
+    (readers::rfc3339(local)[..10].into(), local - offset(local - offset(local)))
+}
+
+fn helper_usage(mine: &[mux::Pane], root: &str, all: bool, summary: bool) -> (Vec<readers::usage::ThreadUsage>, Week) {
+    use readers::usage::{ThreadUsage, thread_usage};
+    let (monday, since) = monday(now(), readers::offset);
+    let me = me();
+    let scope = if all { "all helpers" } else if me.is_empty() { "project helpers" } else { "your helpers here" };
+    let mut week = Week { monday, scope, tokens: None, unknown: 0 };
+    let mut counted = std::collections::HashSet::new();
+    let mut count = |agent: &str, id: &str, cwd: &str, local: bool| {
+        let used = if local && !id.is_empty() {
+            readers::find(Some(agent), &[cwd.to_owned()], id).map_or_else(ThreadUsage::default, |c| thread_usage(&c, since))
+        } else { ThreadUsage::default() };
+        if !local || id.is_empty() || counted.insert((agent.to_owned(), id.to_owned())) {
+            if let Some(n) = used.since { *week.tokens.get_or_insert(0) += n; } else { week.unknown += 1; }
+        }
+        used
+    };
+    let rows = mine.iter().map(|p| count(&p.agent, p.conversation(), p.folder(), p.machine.is_empty())).collect();
+    if summary {
+        let lead = if all || me.is_empty() { String::new() } else { lead_of(&me) };
+        for c in close::closed() {
+            if c.name.is_empty() || !all && (c.root != root || !me.is_empty() && (lead.is_empty() || c.lead != lead)) { continue; }
+            count(&c.agent, &c.conv, &c.cwd, true);
+        }
+    }
+    (rows, week)
 }
 
 const MODEL_USE: &str = "mallee sub model <agent:model> <name…> | --all | --from <agent:model> [--now] [--and-new] [--json]";
@@ -3293,6 +3344,14 @@ fn carried_on(thread: &str, task: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn helper_week_begins_at_local_monday_even_when_clocks_change() {
+        let utc = |s| crate::readers::seconds(s).unwrap();
+        let offset = |t| if t < utc("2026-03-08T07:00:00Z") { -5 * 3600 } else { -4 * 3600 };
+        assert_eq!(super::monday(utc("2026-03-09T03:59:59Z"), offset), ("2026-03-02".into(), utc("2026-03-02T05:00:00Z")));
+        assert_eq!(super::monday(utc("2026-03-09T04:00:00Z"), offset), ("2026-03-09".into(), utc("2026-03-09T04:00:00Z")));
+    }
+
     #[test]
     fn one_with_no_terminal_asks_at_the_first_look() {
         let (id, dir) = crate::wired::fresh().unwrap();

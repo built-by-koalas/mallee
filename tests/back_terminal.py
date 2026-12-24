@@ -104,8 +104,23 @@ with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
         end_all()
         pane = start_pair("done")["painter"]
         until("helper not ready", lambda: "manual mode" in tmux("agents.sock", "capture-pane", "-pt", pane))
+        def helpers(*flags):
+            return json.loads(subprocess.check_output([BIN, "sub", "list", "--all", "--json", *flags], env=env, cwd=shop, timeout=30))
+
+        [unknown] = helpers()
+        assert unknown["tokens"] is None and unknown["speed"] is None, unknown
+        conv = CONVS["painter"]
+        with (had / f"{conv}.jsonl").open("a") as transcript:
+            message = {"id": "reply", "role": "assistant", "model": "opus", "usage": {"speed": "standard", "input_tokens": 15, "output_tokens": 5}}
+            entry = {"type": "assistant", "sessionId": conv, "cwd": str(shop), "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "message": message}
+            print(json.dumps(entry, separators=(",", ":")), file=transcript)
+        [live] = helpers()
+        assert (live["tokens"], live["week_tokens"], live["speed"]) == (20, 20, "standard"), live
         for verb in ("close", "resume"):
             subprocess.run([BIN, "sub", verb, CONVS["lead"], "--with-helpers"], env=env, cwd=shop, check=True, timeout=60)
+            summary = helpers("--week")
+            assert summary["week"]["tokens"] == 20 and summary["week"]["unknown"] == 0, summary
+            assert len(summary["helpers"]) == (0 if verb == "close" else 1), summary
         rows = tmux("agents.sock", "list-panes", "-a", "-F", "#{pane_id}|#{@mallee_conv}|#{@mallee_parent}|#{@mallee_task}").splitlines()
         lead = next(row.split("|")[0] for row in rows if CONVS["lead"] in row)
         assert any(row.endswith(f"|{lead}|Paint the shelf") for row in rows), rows
