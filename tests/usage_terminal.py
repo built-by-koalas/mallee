@@ -177,7 +177,11 @@ def page(t: Terminal) -> list[str]:
 def says_row(t: Terminal, *parts: str) -> bool:
     """One row of the page has all of these, in this order, with only blanks, bars and signs between them."""
     # (the page's sum row is "All")
-    return any(re.search(r"(?<![\w$.])" + r"[\s█░▸▾·]+".join(re.escape("All" if p == "all" else p) for p in parts) + r"(?![\w%])", row) for row in page(t))
+    return has_row(page(t), *parts)
+
+
+def has_row(rows: list[str], *parts: str) -> bool:
+    return any(re.search(r"(?<![\w$.])" + r"[\s█░▸▾·]+".join(re.escape("All" if p == "all" else p) for p in parts) + r"(?![\w%])", row) for row in rows)
 
 
 def shows(t: Terminal, *parts: str, wait: float = 16) -> None:
@@ -290,7 +294,7 @@ def held(root: Path) -> None:
     day = next(home.rglob(f"usage-3/claude-{int(NOW - 2 * DAY) // DAY}.jsonl"))
     aside = day.with_name("aside")
     # (the sum of the same days is right by whatever it is grouped)
-    old = lambda of="": [who for who, numbers in (IN_30 | IN_7 | {"shop": IN_30["all"]}).items() if who != of and says_row(t, who, *numbers)]
+    old = lambda rows, of="": [who for who, numbers in (IN_30 | IN_7 | {"shop": IN_30["all"]}).items() if who != of and has_row(rows, who, *numbers)]
     # (what mallee kept of one day is a pipe here: its reading waits there until something is written)
     for key, what, new in (("Tab", "by project", {"shop": IN_30["all"]}), ("Left", "of 7 days", {"shop": IN_7["all"]})):
         day.rename(aside)
@@ -307,7 +311,8 @@ def held(root: Path) -> None:
             end = time.monotonic() + 2.5
             time.sleep(.5)   # (drawn once more)
             while time.monotonic() < end:
-                assert not old("all" if key == "Tab" else ""), f"the old numbers stand there as those {what}: {old()}\n{whole(t)}"
+                rows = page(t)
+                assert not old(rows, "all" if key == "Tab" else ""), f"the old numbers stand there as those {what}: {old(rows)}\n{whole(t)}"
                 assert key == "Tab" or "$15.17" not in whole(t), f"the sum of 30 days stands there as that {what}:\n{whole(t)}"
                 time.sleep(.2)
         finally:
@@ -321,7 +326,8 @@ def held(root: Path) -> None:
     day.mkdir()
     t.keys("Right")
     until("it doesn't say that it couldn't be read", lambda: "Is a directory" in "\n".join(page(t)), t)
-    assert not old() and "$11.77" not in whole(t), f"it couldn't be read, and the old numbers stand there: {old()}\n{whole(t)}"
+    rows = page(t)
+    assert not old(rows) and "$11.77" not in whole(t), f"it couldn't be read, and the old numbers stand there: {old(rows)}\n{whole(t)}"
     day.rmdir()
     aside.rename(day)
     t.keys("Tab")
