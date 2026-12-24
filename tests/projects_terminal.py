@@ -13,6 +13,14 @@ from run_all import run_all
 from tui_terminal import BIN, READY, Terminal, end_servers, ends_cleanly, environment
 
 
+CANVAS = os.environ.get("MALLEE_TEST_LAYOUT") == "canvas"
+
+
+def head(name: str, branch: str) -> str:
+    """The end of the tab line: a worktree by its name in Chat, by its branch on a canvas."""
+    return f"⑂ {branch} ▾" if CANVAS else f"{name} ▾"
+
+
 def heading(screen: str) -> re.Match:
     """The "New thread" at the head of the page: of those after the line's start or a border, the one furthest right. The
     sidebar's row stands left of it, and the tab has its agent's mark before it."""
@@ -179,7 +187,7 @@ def palette(root: Path):
     t.expect("unsent words")
     t.keys("C-u", "C-k", "team/cart")
     t.click("Worktree · Checkout UI")
-    screen = t.expect("Checkout UI ▾")
+    screen = t.expect(head("Checkout UI", "team/cart"))
     assert "unsent words" not in screen, screen
     print("PASS  commands, split directions, worktrees by label or branch, remapped prefix and drafts")
 
@@ -564,7 +572,8 @@ def spacing(root: Path):
     t.keys("draft words")
     for width, height in [(100, 22), (48, 12)]:
         t.tmux("resize-window", "-t", t.target, "-x", str(width), "-y", str(height))
-        for mode in ("chat", "canvas"):
+        # (⌃N goes from the one it opened in to the other)
+        for mode in (("canvas", "chat") if CANVAS else ("chat", "canvas")):
             time.sleep(.35)
             rows = t.expect("Esc stop").splitlines()
             draft = next(i for i, line in enumerate(rows) if "draft words" in line)
@@ -1622,7 +1631,7 @@ def document_tabs(root: Path):
     assert "draft for later" in t.expect("READ NEXT")
     t.keys("Escape")
     # the review slid away: the tabs back where a click finds them
-    t.expect("garden ▾", absent="READ NEXT")
+    t.expect(head("garden", "main"), absent="READ NEXT")
     t.click("phone")
     t.expect("mallee design open phone")
     t.paste("do not add this")
@@ -2263,7 +2272,7 @@ def sidebar_mouse(root: Path):
     t.expect("Projects & tools")
     menu = t.expect("Keyboard shortcuts")   # its last row: all of it is painted
     for label in ("Switch worktree", "New worktree", "Right sidebar", "Review changes", "Inbox", "Agents, board, memory", "Jobs and servers",
-                  "Popups", "Open in the browser", "Agent terminal", "Shell", "Agent commands", "Switch to Canvas", "Commands", "Layout", "Keyboard shortcuts"):
+                  "Popups", "Open in the browser", "Agent terminal", "Shell", "Agent commands", "Switch to Chat" if CANVAS else "Switch to Canvas", "Commands", "Layout", "Keyboard shortcuts"):
         assert label in menu, (label, menu)
     t.keys("Escape")
     t.expect("keep my draft", absent="Projects & tools")
@@ -2294,7 +2303,7 @@ def sidebar_mouse(root: Path):
         t.expect("No agents")
         t.keys(name, ".", "o")
         active(path)
-        t.expect(f"{path.name} ▾")   # the folder changes before the mallee there reads keys
+        t.expect(head(path.name, name))   # the folder changes before the mallee there reads keys
     for _ in range(4):
         switch("feature", feature)
         switch("main", repo)
@@ -2521,14 +2530,14 @@ def places(root: Path):
     t.keys("C-u", "C-z", "n")
     t.expect("shop.perth")
     t.keys("checkout", "Enter")
-    t.expect("perth ▾")
+    t.expect(head("perth", "team/checkout"))
     t.expect("⌃Q B hide")
     place("team/cart")
     assert (root / "shop.perth/.git").exists()
     t.keys("C-q", "e", "w")
     t.expect("Show one worktree")
     t.keys("cart", ".", "o")
-    t.expect("sydney ▾")
+    t.expect(head("sydney", "team/cart"))
     t.keys("C-z", "s")
     screen = t.expect("p copy PRs")
     assert "2 branches · base first" in screen and "› ● 2 team/cart" in screen and "1 main" in screen, screen
