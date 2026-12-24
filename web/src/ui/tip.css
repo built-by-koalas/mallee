@@ -1,0 +1,20 @@
+/* Before the library is there its tags are unknown ones: they take no room, and the words are not drawn. */
+ui-tooltip, ui-tooltip-trigger { display: contents; }
+ui-tooltip-content:not(:defined) { display: none; }
+ui-tooltip-content {
+  /* (never takes a click) */
+  pointer-events: none;
+  margin: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  background: var(--pop);
+  color: var(--t1);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
+  font: 12px/18px var(--sans);
+  white-space: nowrap;
+}
+ui-tooltip-content kbd { margin-left: 8px; color: var(--t3); font: inherit; }
+/* A sign to press: 28 px at least, 44 by touch. */
+.sign { display: inline-grid; place-items: center; grid-auto-flow: column; gap: 6px; min-width: 28px; min-height: 28px; }
+@media (pointer: coarse) { .sign { min-width: 44px; min-height: 44px; -webkit-touch-callout: none; user-select: none; } }
