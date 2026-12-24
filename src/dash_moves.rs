@@ -472,7 +472,12 @@ fn claudes_plan_takes_no_yes_from_its_row() {
 fn auto_leaves_an_agent_of_a_run_to_the_person() {
     alone("auto_leaves_an_agent_of_a_run_to_the_person", || {
         let question = "Do you want to proceed?";
-        for (run, text) in [("0a1b2c3d", question), ("", "Auto mode can't check actions in this session, so this one needs your approval"), ("", question)] {
+        for (run, text, held) in [
+            ("0a1b2c3d", question, true),
+            ("", "Auto mode can't check actions in this session, so this one needs your approval", true),
+            ("", "Auto mode can't check actions in this\n session, so this one needs your approval", true),
+            ("", question, false),
+        ] {
             let (mut app, tx) = dashboard();
             let key = inbox_key("local", "/w/side", "%1");
             let asks = Asks { prompt: Some("one".into()), text: text.into(), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() };
@@ -482,7 +487,7 @@ fn auto_leaves_an_agent_of_a_run_to_the_person() {
             let row = app.dash_rows().into_iter().find(|r| r.key == key).unwrap();
             app.auto.push(row.target);
             app.auto_answer();
-            assert_eq!(app.sending_choice.is_empty(), !run.is_empty() || text != question, "{run} {text}: {}", app.session.note);
+            assert_eq!(app.sending_choice.is_empty(), held, "{run} {text}: {}", app.session.note);
         }
     });
 }

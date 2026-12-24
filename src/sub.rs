@@ -3314,9 +3314,11 @@ mod tests {
     fn a_manual_notice_and_its_approval_are_the_persons_to_answer() {
         let p = mux::Pane { agent: "claude".into(), name: "tests".into(), ..Default::default() };
         let notice = "Auto mode can't check actions in this session";
+        let approval = format!("────────────\n Bash command\n\n   echo done\n\n {notice}, so this one needs your approval\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel");
         for screen in [
+            approval.replace("this session", "this\n session"),
+            approval,
             format!("{notice}\nThe check isn't getting through.\nYou can stay in auto mode and approve each action.\nenter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel"),
-            format!("────────────\n Bash command\n\n   echo done\n\n {notice}, so this one needs your approval\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel"),
         ] {
             let a = asks::on_screen(&p.agent, &screen).unwrap();
             assert!(asks::manual_only(&a), "{a:?}");
