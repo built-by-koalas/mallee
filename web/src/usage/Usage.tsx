@@ -234,13 +234,17 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   // What can't be read then leaves the numbers as they are, growing older. Nobody is asked for limits by this.
   const quiet = !up || counting || asking;
   useEffect(() => {
+    // (one at a time: an answer slower than 15 s would else always be overtaken by the next)
+    let reading = false;
     const beat = (): void => {
       if (document.hidden) return;
       setBeat((b) => b + 1);
-      if (quiet || Date.now() - readAt.current < REREAD_MS) return;
+      if (quiet || reading || Date.now() - readAt.current < REREAD_MS) return;
+      reading = true;
       readAt.current = Date.now();
       const id = ++seq.current;
       void ask("usage", { days, by: [by] }).then((told) => {
+        reading = false;
         if (id !== seq.current || "error" in told) return;
         setError(undefined);
         setData(told.result);
