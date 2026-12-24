@@ -238,6 +238,22 @@ mod tests {
     }
 
     #[test]
+    fn its_labels_are_kept_until_it_is_closed() {
+        let (id, dir) = fresh().unwrap();
+        // (not yet a thread: a hook's label makes none)
+        label(&id, "mallee_state", "busy");
+        assert!(!there(&id) && labelled(&id, "mallee_state").is_empty());
+        open(&id, &[("mallee_agent", "claude"), ("mallee_state", "busy")]).unwrap();
+        label(&id, "mallee_name", "till");
+        unlabel(&id, "mallee_agent");
+        assert_eq!([labelled(&id, "mallee_state"), labelled(&id, "mallee_name"), labelled(&id, "mallee_agent")], ["busy", "till", ""]);
+        assert!(all().contains(&id) && !alive(&id));
+        close(&id);
+        assert!(!there(&id) && dir.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn what_it_does_is_gathered() {
         let step = |id: &str, title: &str, status| Event::Step { id: id.into(), title: title.into(), detail: String::new(), status };
         let mut h = Heard::default();
