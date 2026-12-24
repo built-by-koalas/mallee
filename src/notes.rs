@@ -703,14 +703,24 @@ pub fn ago(at: i64) -> String {
     }
 }
 
+/// What codex puts into the shells it runs (its exec_env.rs, unified_exec and npm launcher). Not every CODEX_
+/// variable: CODEX_HOME, CODEX_API_KEY and the like are a person's to export.
+const CODEX_GIVES: [&str; 14] = [
+    "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_CI", "CODEX_VERSION", "CODEX_PERMISSION_PROFILE",
+    "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_NETWORK_PROXY_ACTIVE", "CODEX_MANAGED_BY_NPM",
+    "CODEX_MANAGED_BY_BUN", "CODEX_MANAGED_BY_PNPM", "CODEX_MANAGED_BY_VITE_PLUS", "CODEX_MANAGED_PACKAGE_ROOT",
+];
+
+/// The variable that says an agent's shell this is, and whose.
+pub(crate) fn agent_mark(set: impl Fn(&str) -> bool) -> Option<(&'static str, &'static str)> {
+    let codex = CODEX_GIVES.iter().map(|var| (*var, "codex"));
+    std::iter::once(("CLAUDECODE", "claude")).chain(codex).chain([("OPENCODE", "opencode")]).find(|(var, _)| set(var))
+}
+
 /// Who is writing: the agent whose shell this is (each says so in its environment), else you.
 pub(crate) fn writer() -> String {
     if let Some(a) = std::env::var("MALLEE_AGENT").ok().filter(|a| !a.is_empty()) { return a; }
-    let set = |k: &str| std::env::var_os(k).is_some();
-    if set("CLAUDECODE") { return "claude".into(); }
-    if std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("CODEX_")) { return "codex".into(); }
-    if set("OPENCODE") { return "opencode".into(); }
-    "you".into()
+    agent_mark(|k| std::env::var_os(k).is_some()).map_or("you", |(_, agent)| agent).into()
 }
 
 /// What an agent is told at its start: the repository's notes and yours, one line each (not their text).
@@ -1415,5 +1425,20 @@ mod tests {
             .env("PATH", path)
             .output().unwrap();
         assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[cfg(test)]
+mod who_writes {
+    #[test]
+    fn codexs_shell_is_codex_and_a_persons_codex_settings_are_not() {
+        let with = |var: &'static str| super::agent_mark(move |k| k == var).map(|m| m.1);
+        for var in super::CODEX_GIVES {
+            assert_eq!(with(var), Some("codex"), "{var}");
+        }
+        for var in ["CODEX_HOME", "CODEX_API_KEY", "CODEX_SQLITE_HOME", "CODEX_CA_CERTIFICATE"] {
+            assert_eq!(with(var), None, "{var}");
+        }
+        assert_eq!(with("CLAUDECODE"), Some("claude"));
     }
 }
