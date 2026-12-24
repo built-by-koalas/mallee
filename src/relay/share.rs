@@ -417,6 +417,23 @@ mod tests {
         assert!(!claim(&db, "c1", 5, 1002, "yes").unwrap(), "a replacement with an earlier time");
     }
 
+    #[test]
+    fn a_reused_turn_held_before_comparing_words_stays_held() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        let read = |turn: &str| typed(turn, |words| claim(&db, "c1", 5, 1002, words).unwrap());
+        assert_eq!(read("yes\n[mallee] helper finished"), Typed::Held);
+        assert_eq!(read("yes"), Typed::Held);
+    }
+
+    #[test]
+    fn a_reused_turn_without_a_recorded_match_time_stays_held() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        db.execute("UPDATE thread_sent SET turn=5", []).unwrap();
+        assert!(!claim(&db, "c1", 5, 1002, "yes").unwrap());
+    }
+
     /// web-reader: a send no message claimed doesn't wait for an agent to say its words.
     #[test]
     fn a_send_that_a_later_message_passed_is_no_longer_open() {
