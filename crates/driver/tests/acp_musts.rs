@@ -52,6 +52,7 @@ for line in sys.stdin:
         elif w == "edit-unsaid": perm(1, dict(kind="edit", title="Edit", locations=[dict(path="/shop/a")]))
         elif w == "edit-path": perm(1, dict(kind="edit", title="Edit", rawInput=dict(path="/shop/a")))
         elif w == "edit": perm(1, dict(kind="edit", title="Edit", content=[dict(type="diff", path="/shop/a", oldText="tea", newText="coffee")]))
+        elif w == "there": perm(1, dict(kind="execute", title="run", rawInput=dict(command="ls", cwd="/shop/back")))
         elif w in ("ask", "reuse"): perm(1, run("ls"))
         elif w == "replace": perm(1, run("ls")); perm(1, run("rm -rf build"))
         elif w == "stubborn": signal.signal(signal.SIGTERM, signal.SIG_IGN); open("stubborn", "w").write(str(os.getpid()))
@@ -433,4 +434,20 @@ fn the_agents_own_words_never_read_as_a_field_or_as_mallees() {
             assert!(said.contains("\nThe agent adds:\n  x\n"), "{task}: {said}");
         }
     }
+}
+
+#[test]
+fn a_request_carries_the_folder_it_would_run_in_and_no_reason_of_its_own() {
+    let st = Stage::new("folder");
+    let asked = |task: &str| {
+        let (dir, w) = st.told(task);
+        until("the question", || w.pending(&dir))
+    };
+    let session = std::path::absolute(&st.0).unwrap().to_string_lossy().into_owned();
+    for task in ["ask", "edit"] {
+        let r = asked(task);
+        assert_eq!((r.folder.as_deref(), r.reason), (Some(session.as_str()), None), "{task}");
+    }
+    // a command that names another runs there: the session's would mislead
+    assert_eq!(asked("there").folder.as_deref(), Some("/shop/back"));
 }
