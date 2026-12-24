@@ -1344,7 +1344,7 @@ mod tests {
     fn a_failed_status_is_retried_for_an_idle_checkout() {
         use std::os::unix::fs::PermissionsExt;
         if let Some(dir) = std::env::var_os("MALLEE_STATUS_FAILURE") {
-            let dir = std::path::PathBuf::from(dir);
+            let dir = std::path::PathBuf::from(dir).canonicalize().unwrap();
             let root = dir.join("repo");
             std::fs::create_dir(&root).unwrap();
             let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).output().unwrap().status.success());

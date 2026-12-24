@@ -41,6 +41,7 @@ pub fn from_branches(repo: &Repo, source: &Path) -> Result<(Vec<String>, Option<
     if from[0].is_empty() {
         from[0] = trees.first().and_then(|w| w.branch.clone()).unwrap_or_else(|| "HEAD".into());
     }
+    let source = mallee_branches::resolved(source);
     let current = trees.iter().find(|w| w.path == source).and_then(|w| w.branch.as_ref());
     for branch in current.into_iter().chain(trees.iter().filter_map(|w| w.branch.as_ref())) {
         if !branch.is_empty() && !from.contains(branch) {

@@ -111,7 +111,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// A path with its links followed, as mallee keeps paths (git.Resolve); as given when it is not there.
 // ponytail: on another machine, as given (git's paths there are whole already); realpath there when a link matters
-fn resolved(path: &Path) -> PathBuf {
+pub fn resolved(path: &Path) -> PathBuf {
     if !at::At::now().is_here() {
         return path.to_path_buf();
     }
