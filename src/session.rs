@@ -2124,7 +2124,6 @@ impl Session {
     /// browser or a phone streams is told of the thread once its agent is there. (Read again then: turns go by their number.)
     pub fn show_waking(&mut self) {
         let Some(c) = self.starting.as_ref().and_then(|s| s.conv.clone()) else { return };
-        if !self.home() { return; }
         self.retarget(String::new());
         self.found(head(c, &[]));
     }
