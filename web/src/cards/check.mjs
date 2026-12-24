@@ -3,10 +3,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { inChat } from "../chat.mjs";
 
 const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
 const AT = process.env.AT ?? "http://127.0.0.1:5173";
-const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
+const browser = inChat(await pw[process.env.BROWSER ?? "chromium"].launch());
 const STILL = 800;
 
 /** The pages of the rule that is played: closed after it. */
