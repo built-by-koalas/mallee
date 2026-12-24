@@ -246,7 +246,6 @@ th { font-weight: 600; }
 /* (:root, so that these hold over the talk's own spaces) */
 :root .column.first > h2 { margin: 0; color: var(--t1); }
 :root .column.first > .koala { margin-bottom: 40px; }
-:root .column.first > .lead { max-width: none; margin: 4px 0 0; line-height: var(--read-l); }
 :root .column.first > .box { margin: 16px 0 0; }
 .first .box .line-sign { display: none; }
 .first .under { align-items: flex-end; margin-top: 12px; }
