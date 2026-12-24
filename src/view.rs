@@ -2775,6 +2775,23 @@ pub fn rows(line: &Line, width: u16) -> u16 {
 
 // ---- the prompt and the status line ----------------------------------------------
 
+/// "Tell claude more…   Esc or click to write here" where the row has no room for it: what leads
+/// up to the key goes first, and no word is cut in the middle.
+fn card_hint(hint: String, room: usize) -> String {
+    match hint.split_once("more…   ") {
+        Some((_, key)) if shown(&hint) > room => cut_words(&format!(" {key}"), room),
+        _ => hint,
+    }
+}
+
+#[test]
+fn the_hint_under_a_card_is_shortened_by_whole_words() {
+    let said = " Tell claude more…   Esc or click to write here";
+    assert_eq!(card_hint(said.into(), 80), said);
+    assert_eq!(card_hint(said.into(), 40), " Esc or click to write here");
+    assert!(card_hint(said.into(), 24).ends_with("write…"), "{}", card_hint(said.into(), 24));
+}
+
 /// The prompt line: the agent's name in its colour, then what you type. A
 /// question takes it.
 fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
@@ -2825,6 +2842,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
     let _ = asks;
     let hw: u16 = head.iter().map(|s| s.width() as u16).sum();
     if app.input.text.is_empty() {
+        let hint = card_hint(hint, w.saturating_sub(hw) as usize);
         let mut spans = head;
         spans.push(Span::styled(hint, HOME_META));
         put(frame, x, y, w, Line::from(spans));
