@@ -641,14 +641,15 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
                   <Icon of="right" />
                 </button>
               ) : <span>{lookedLine}</span>}
-              <Tip words="Wrap long lines">
-                <button type="button" class="sign ch-sign" aria-pressed={wraps} onClick={() => set("mallee.wrap", !wraps, setWraps)}><Icon of="wrap" /></button>
-              </Tip>
+              {/* (it comes once the width is known: what is after it stands where it stood) */}
               {wide && (
                 <Tip words="Two columns">
                   <button type="button" class="sign ch-sign" aria-pressed={two} onClick={() => set("mallee.two", !two, setTwo)}><Icon of="columns" /></button>
                 </Tip>
               )}
+              <Tip words="Wrap long lines">
+                <button type="button" class="sign ch-sign" aria-pressed={wraps} onClick={() => set("mallee.wrap", !wraps, setWraps)}><Icon of="wrap" /></button>
+              </Tip>
               {pane && down && list}
             </div>
             {visible.map((parts) => {
