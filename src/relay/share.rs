@@ -214,7 +214,7 @@ pub(super) fn close_sends(db: &Connection, conversation: &str, keep: Option<i64>
     ).map(drop).map_err(|e| e.to_string())
 }
 
-/// A turn number is a position in a transcript that can shrink, not an identity.
+/// Turn positions can repeat when a transcript shrinks.
 fn seen_past(db: &Connection, conversation: &str, last: i64) -> Result<bool, String> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM thread_claim WHERE conversation=?1 AND turn>?2)
@@ -255,12 +255,17 @@ pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, at: Option<i
         close_sends(&tx, conversation, original.is_none().then_some(before))?;
         original
     } else if let (Some(at), Some(words)) = (at, words) {
-        // Use up the first matching send before checking its time. A miss spends the oldest.
+        // Expired sends must never take the place of a live send, even on a miss.
+        tx.execute(
+            "DELETE FROM thread_sent WHERE conversation=?1 AND turn IS NULL AND made+?2<?3",
+            params![conversation, OPEN_SECS, at],
+        ).map_err(e)?;
+        // Spend the oldest match even if the turn is too early. A miss spends the oldest send.
         let used: Option<(i64, bool, bool)> = tx.query_row(
             "UPDATE thread_sent SET turn=?2 WHERE id=(SELECT id FROM thread_sent
                  WHERE conversation=?1 AND turn IS NULL ORDER BY (words=?3) DESC, id LIMIT 1)
-             RETURNING id, words=?3, ?4 BETWEEN made-5 AND made+?5",
-            params![conversation, turn, words, at, OPEN_SECS],
+             RETURNING id, words=?3, ?4>=made-5",
+            params![conversation, turn, words, at],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).optional().map_err(e)?;
         if let Some((id, true, timely)) = used {
@@ -483,6 +488,7 @@ mod tests {
             ("backdated replacement", &[SEND, LATE, HELD]),
             ("reread closes pending", &[SEND, OWN, SEND, OWN, REPEAT]),
             ("two sends", &[SEND, SEND, OWN, Turn(7, 1003, "yes", true), Turn(9, 1004, "yes", false)]),
+            ("last second", &[SEND, Turn(5, 1060, "yes", true), REPEAT]),
             ("older send expired", &[Send("yes", 900), SEND, OWN, REPEAT]),
             ("earlier window closed", &[Send("yes", 941), SEND, OWN, REPEAT]),
             ("miss after expiry", &[Send("no", 900), SEND, MISS, REPEAT]),
