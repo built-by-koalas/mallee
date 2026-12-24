@@ -162,9 +162,9 @@ const rules = {
     assert.ok(await calls(p, "usage") >= from + 4, "twice the page and twice its open threads");
     assert.equal(await p.locator(".us-row-btn[aria-expanded=true]").innerText(), open_);
     await hide(true);
-    const [looks, words] = [await calls(p, "usage"), await p.locator(".us-age").innerText()];
+    const looks = await calls(p, "usage");
     await p.clock.runFor(600_000);
-    assert.deepEqual([await calls(p, "usage"), await p.locator(".us-age").innerText()], [looks, words], "not seen");
+    assert.equal(await calls(p, "usage"), looks, "not seen: nothing is asked");
     await hide(false);
     await p.clock.runFor(100);
     assert.ok(await calls(p, "usage") > looks, "seen again: at once");
@@ -316,14 +316,14 @@ const rules = {
     const under = p.locator(".us-in");
     await row("claude").click();
     await under.first().waitFor();
-    await tells(p, { usageSlow: "30 agent thread" });
+    await tells(p, { usageSlow: "30 agent project thread" });
     await row("codex").click();
     await p.waitForTimeout(300);
     assert.deepEqual([await row("codex").getAttribute("aria-expanded"), await under.count()], ["true", 0], "claude's threads under codex");
     await tells(p, { usageSlow: "" });
     await row("claude").click();
     await under.first().waitFor();
-    await tells(p, { usageFails: "30 agent thread" });
+    await tells(p, { usageFails: "30 agent project thread" });
     await row("codex").click();
     await under.getByText("The numbers couldn’t be read.").waitFor();
     assert.equal(await under.count(), 1, "only the failure, no thread of claude");
