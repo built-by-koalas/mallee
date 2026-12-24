@@ -3404,4 +3404,11 @@ mod tests {
         assert!(!shows("openai/gpt-5.4", "  ┃  Build · GPT-5.4 Mini OpenAI\n"));
         assert!(shows("openai/gpt-5.4", "  ┃  Build · GPT-5.4 OpenAI\n"));
     }
+
+    #[test]
+    fn a_grandchilds_refusal_says_who_can_switch_it() {
+        let pane = |id: &str, parent: &str, name: &str| crate::mux::Pane { id: id.into(), parent: parent.into(), name: name.into(), agent: "claude".into(), ..Default::default() };
+        let panes = [pane("%1", "", ""), pane("%2", "%1", "till"), pane("%3", "%2", "plum")];
+        assert_eq!(super::not_yours(&panes, &panes[2]), "not changed: it isn't a helper of yours; ask till, which started it, or run this command yourself in a terminal");
+    }
 }
