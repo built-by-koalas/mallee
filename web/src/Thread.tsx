@@ -399,7 +399,7 @@ function Person({ text, files, note, bad = false }: { text: string; files?: read
       <span class="avatar" aria-hidden="true"><Icon of="person" /></span>
       <span class="hidden">You:</span>
       <Added files={files} label="Sent with it" />
-      <Markdown text={text} />
+      {text !== "" && <Markdown text={text} />}
       {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}
     </div>
   );
