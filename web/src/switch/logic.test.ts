@@ -21,8 +21,8 @@ test("a new thread names each effort of an agy model as a model of its own, and 
 
 test("a switch never cuts a turn off, and nothing is switched under a question", () => {
   assert.equal(plan({}, { model: "sonnet" }).does, "now");
-  assert.deepEqual([plan({ at: "works" }, { model: "sonnet" }).does, plan({ at: "works" }, { model: "sonnet" }).says], ["waits", "Switches when claude is done."]);
-  assert.deepEqual(plan({ at: "asks" }, { model: "sonnet" }), { does: "refused", says: "Answer the question first.", also: [] });
+  assert.deepEqual([plan({ at: "works" }, { model: "sonnet" }).does, plan({ at: "works" }, { model: "sonnet" }).says], ["waits", "claude works to the end of this turn, then goes on with Sonnet · high."]);
+  assert.deepEqual(plan({ at: "asks" }, { model: "sonnet" }), { does: "refused", says: "Answer the question first, then switch the agent or model.", also: [] });
   assert.equal(plan({ at: "starting" }, { model: "sonnet" }).does, "refused");
   assert.equal(plan({ at: "works" }, { agent: "agy", model: "helium" }).says, "Stop claude first.");
   assert.equal(plan({ at: "works" }, {}).does, "nothing", "what runs already");
@@ -85,7 +85,7 @@ test("the list is offered as models-list tells it, and not at all by a mallee th
   const listed = { ...today_, switches: "typed" as const, usable: true, more: 2, models: [{ id: "opus", label: "Opus", usable: true, efforts: ["high"] }, { id: "fable", label: "Fable", usable: false, why: "your rule: never" }, { id: "haiku", label: "Haiku", usable: true, efforts: [] }] };
   const [claude] = offered([listed]);
   assert.deepEqual([claude?.usable, claude?.more, claude?.models.map((m) => [m.id, m.usable, m.efforts])], [true, 2, [["opus", true, ["high"]], ["fable", false, ["low", "high"]], ["haiku", true, []]]], "a model's own, else its agent's");
-  assert.deepEqual([offered([{ ...listed, installed: false }]), offered([{ ...listed, signed_in: false }])[0]?.why], [[], "not signed in"]);
+  assert.deepEqual([offered([{ ...listed, installed: false }]), offered([{ ...listed, signed_in: false }])[0]?.why], [[], "needs a sign-in"]);
 });
 
 test("what a restart or another agent may end is said, and goes along as said; pi needs its yes where nobody knows what was allowed", () => {
@@ -117,7 +117,7 @@ test("a rule and a reached limit hold for the model and for its agent", () => {
 
 test("what a restart ends, and what goes to another company, is said before the press", () => {
   const agy: Partial<Now> = { runs: { agent: "agy", model: "carbon", effort: "high" } };
-  assert.deepEqual(plan(agy, { model: "helium" }), { does: "now", says: "Starts agy again on this thread.", also: [] });
+  assert.deepEqual(plan(agy, { model: "helium" }), { does: "now", says: "Starts agy again on this thread, with helium · high.", also: [] });
   assert.deepEqual(plan({ ...agy, background: 1 }, { model: "helium" }).also, ["The program it left running may end."]);
   const over = plan({}, { agent: "agy", model: "helium" });
   assert.deepEqual([over.does, over.says], ["message", "agy takes over with this message."]);

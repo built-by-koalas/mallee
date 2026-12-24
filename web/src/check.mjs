@@ -1821,7 +1821,7 @@ const rules = {
     await p.keyboard.press("Enter");
     assert.deepEqual([await panel.count(), await above.count()], [1, 0], "nothing was chosen");
     await panel.getByRole("radio", { name: "Sonnet" }).check();
-    await panel.getByText("Switches when claude is done.").waitFor();
+    await panel.getByText("claude works to the end of this turn, then goes on with").waitFor();
     const lines = await panel.locator(".sw-pick").evaluateAll((all) => all.filter((l) => getComputedStyle(l).textDecorationLine.includes("underline")).map((l) => l.textContent));
     assert.deepEqual(lines, ["Opus, runs now"], "what runs is marked, for the eye and for the ear");
     await p.keyboard.press("Enter");

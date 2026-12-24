@@ -31,11 +31,13 @@ export interface AgentOf extends Usable {
  *  before the list has none of it. */
 type Told = Omit<Agent, "models"> & Partial<Omit<AgentOf, "name" | "models">> & { models: (Model & Partial<Omit<ModelOf, "id" | "label">>)[] };
 
+const SIGN_IN = "needs a sign-in";
+
 /** What the panel can offer of them. None before the list says how each is switched: then there is no panel. */
 export function offered(agents: readonly Told[]): AgentOf[] {
   return agents.flatMap(({ name, installed, signed_in, switches, usable = true, why, until, more = 0, models, efforts }) => {
     if (!installed || !switches) return [];
-    const its = signed_in === false ? { usable: false, why: "not signed in" } : { usable, ...(why !== undefined && { why }), ...(until !== undefined && { until }) };
+    const its = signed_in === false ? { usable: false, why: SIGN_IN } : { usable, ...(why !== undefined && { why }), ...(until !== undefined && { until }) };
     // (a model that says nothing of its efforts has its agent's; one that says [] has none)
     return [{ name, switches, more, ...its, models: models.map((m) => ({ ...m, efforts: m.efforts ?? efforts, usable: m.usable ?? true })) }];
   });
@@ -168,12 +170,13 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   if (!agent) return refused(`${to.agent} isn’t on this computer.`);
   // (one the list doesn't have is only the one that runs: its effort alone can't be judged here)
   const agentNot = whyNot(agent, today);
+  if (agentNot === SIGN_IN) return refused(`${agent.name} needs a sign-in: open its terminal.`);
   if (agentNot !== undefined) return refused(`${agent.name} can’t be chosen (${agentNot}).`);
   if (!model && (other || to.model !== runs.model)) return refused("Choose a model.");
   const modelNot = model && whyNot(model, today);
   if (modelNot !== undefined) return refused(`${model?.label} can’t be chosen (${modelNot}).`);
   if (now.at === "two") return refused("Choose first which of the two agents stays.");
-  if (now.at === "asks") return refused("Answer the question first.");
+  if (now.at === "asks") return refused("Answer the question first, then switch the agent or model.");
   if (now.at === "signs") return refused(`Sign in to ${runs.agent} first.`);
   const held = holdsUp(now);
   if (held !== undefined) return refused(`${held}. Wait a moment.`);
@@ -201,8 +204,8 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
   // ponytail: until somebody has tried it with a real claude (right.md, "Not known"); then this line goes or says it for sure
   if (agent.name === "claude" && to.model !== runs.model) also.push("It may also become claude’s default for new threads.");
   if (now.at === "works" && now.terminal > 0) also.push(now.terminal === 1 ? "A message that waits in the terminal can go before it." : "Messages that wait in the terminal can go before it.");
-  if (now.at === "works") return { does: "waits", says: `Switches when ${runs.agent} is done.`, also, ...ends };
-  return { does: "now", says: agent.switches === "restart" ? `Starts ${agent.name} again on this thread.` : `${agent.name} goes on with ${nameOf(to, agent.models)} from your next message.`, also, ...ends };
+  if (now.at === "works") return { does: "waits", says: `${runs.agent} works to the end of this turn, then goes on with ${nameOf(to, agent.models)}.`, also, ...ends };
+  return { does: "now", says: agent.switches === "restart" ? `Starts ${agent.name} again on this thread, with ${nameOf(to, agent.models)}.` : `${agent.name} goes on with ${nameOf(to, agent.models)} from your next message.`, also, ...ends };
 }
 
 export type Act = "stop" | "compact" | "fresh" | "fork" | "review" | "usage" | "commands";
