@@ -168,6 +168,15 @@ function Log({ view, all, own, asks, draw, children }: {
   // A conversation told anew can be shorter than it was.
   const from = Math.min(first, Math.max(0, all.length - PAGE));
 
+  // Work folds as a turn becomes an earlier one: whoever reads further up keeps their place, by words, which never fold.
+  const was_told = useRef(all);
+  if (was_told.current !== all && !follows.current && !place.current && box.current) {
+    const top = box.current.getBoundingClientRect().top;
+    const at = [...(column.current?.children ?? [])].find((e) => e.matches(".person, .prose") && e.getBoundingClientRect().bottom > top);
+    place.current = at && { at, top: at.getBoundingClientRect().top };
+  }
+  was_told.current = all;
+
   const to = Math.min(all.length, from + MOST);
 
   const draws = (next: number): void => {

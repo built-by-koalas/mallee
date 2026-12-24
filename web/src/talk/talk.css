@@ -1,12 +1,12 @@
-/* The talk of D: helpers grow from their thread, and the box keeps the words' edge. */
+/* The talk: helpers grow from their thread, and the box keeps the words' edge. */
 .helpers { position: relative; margin-left: 7px; }
 .helpers li { position: relative; padding-left: 22px; }
-.helpers li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1.5px solid var(--bark, var(--line2)); }
-.helpers li::after { content: ""; position: absolute; left: 0; top: 0; width: 16px; height: 50%; border: solid var(--bark, var(--line2)); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 9px; }
+.helpers li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1.5px solid var(--line2); }
+.helpers li::after { content: ""; position: absolute; left: 0; top: 0; width: 16px; height: 50%; border: solid var(--line2); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 9px; }
 .helpers li:last-child::before { bottom: auto; height: calc(50% - 9px); }
 .steps .inside > * { margin-top: 10px; }
 /* one width, --talk, and one edge, also beside the files and on a phone */
-.log .column { max-width: calc(var(--talk) + 80px); }
-div.dock { max-width: calc(var(--talk) + 40px); }
+.log .column { max-width: calc(var(--talk, 720px) + 80px); }
+div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 @media (max-width: 700px) { div.dock { padding-inline: 16px; } }
 .beside:not(.alone) .beside-talk div.dock { padding-inline: 20px; }
