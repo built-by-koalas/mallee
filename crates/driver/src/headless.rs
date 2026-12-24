@@ -131,6 +131,8 @@ pub fn asks(p: &Pending) -> Asks {
             options: opts.iter().map(label).collect(),
             notes: opts.iter().map(|o| o["description"].as_str().unwrap_or("").to_string()).collect(),
             ticked: if multi { vec![false; opts.len()] } else { Vec::new() },
+            // a question of its own takes words of your own too (asks::own_key)
+            own: "words".into(),
             numbered: true,
             ..Default::default()
         };
@@ -234,6 +236,7 @@ mod tests {
         std::fs::write(dir.join("out.jsonl"), format!("{req}\n")).unwrap();
         let a = asks(&pending(&dir).unwrap());
         assert_eq!((a.text.as_str(), a.options.len(), a.notes[0].as_str()), ("Drink?", 2, "hot"));
+        assert!(crate::asks::own_key(&a, "claude").is_some());
         assert_eq!(answer(&dir, "r1", &a, "Coffee").unwrap(), "Coffee; it asks one more");
         assert_eq!(asks(&pending(&dir).unwrap()).text, "Later?");
         assert!(answer(&dir, "r1", &a, "Tea").is_err());

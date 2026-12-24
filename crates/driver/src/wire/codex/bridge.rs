@@ -4,6 +4,7 @@
 //! reaches the same server.
 
 use std::io::{self, BufRead, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,7 +22,9 @@ pub fn serve(run: &Path, input: impl BufRead + Send + 'static, output: impl Writ
     let mut server = Command::new("sh").args(["-c", LINE, "sh"]).arg(run).stdin(Stdio::null()).stdout(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let mut tries = 0;
     let stream = loop {
-        match UnixStream::connect(&sock) {
+        // nothing is connected to but in a folder of this person's own that no other can enter
+        let found = if ours(run) { UnixStream::connect(&sock) } else { Err(io::Error::other("its folder is not this person's alone")) };
+        match found {
             Ok(s) => break s,
             Err(_) if tries < 600 && server.try_wait().ok().flatten().is_none() => {}
             Err(e) => return Err(format!("codex app-server did not start: {e}")),
@@ -33,6 +36,17 @@ pub fn serve(run: &Path, input: impl BufRead + Send + 'static, output: impl Writ
     let _ = Command::new("kill").arg(server.id().to_string()).status();
     let _ = server.wait();
     done.map_err(|e| e.to_string())
+}
+
+/// A real folder of `owner`'s that nobody else can enter or read.
+pub(super) fn private(run: &Path, owner: u32) -> bool {
+    std::fs::symlink_metadata(run).is_ok_and(|m| m.is_dir() && m.uid() == owner && m.mode() & 0o077 == 0)
+}
+
+/// `private`, to the one running this: what it makes in the folder is owned by the folder's owner.
+fn ours(run: &Path) -> bool {
+    let probe = run.join("own");
+    std::fs::File::create(&probe).and_then(|f| f.metadata()).is_ok_and(|m| private(run, m.uid()))
 }
 
 /// The handshake, then lines to frames and frames to lines, until the server closes.

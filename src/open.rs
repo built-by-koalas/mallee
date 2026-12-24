@@ -140,6 +140,8 @@ impl Opened {
             let now = sub::wire_pending(&p.stream).filter(|q| Some(&q.id) == a.prompt.as_ref());
             let question = now.as_ref().is_some_and(|q| !q.permission);
             asks["kind"] = json!(if question { "question" } else { "permission" });
+            // only where the request takes words of one's own (`describe` says so for every stream)
+            asks["custom"] = json!(now.as_ref().is_some_and(|q| q.custom));
             asks["no_plan"] = json!(now.as_ref().is_some_and(|q| !q.plan));
             // not all of it shown, it is not allowed from here: its protocol gives no yes then, and the rest can be opened
             let whole = now.as_ref().is_some_and(|q| q.whole.is_none() && (q.once.is_some() || !q.permission));

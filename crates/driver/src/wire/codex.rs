@@ -8,8 +8,9 @@
 
 mod bridge;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -30,6 +31,8 @@ pub fn bridge_with(program: PathBuf) {
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Longer than this and it is not shown whole, so it can only be refused.
 const SHOWN: usize = 20_000;
+/// The row of a question that has no options: `asks::own_key` knows it.
+const WRITE: &str = "Type your own answer";
 const WORDS: usize = 1 << 20;
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -74,6 +77,9 @@ impl Wire for Codex {
         if !alive(dir) {
             return Err("codex has ended".into());
         }
+        if !images.is_empty() && !sees(dir) {
+            return Err("this codex model takes no pictures".into());
+        }
         let mut input: Vec<Value> = images.iter().map(|i| json!({"type": "image", "url": format!("data:{};base64,{}", i.mime, i.data)})).collect();
         input.push(json!({"type": "text", "text": words}));
         let end = Instant::now() + Duration::from_secs(10);
@@ -99,23 +105,45 @@ impl Wire for Codex {
     }
 
     fn stop_turn(&self, dir: &Path) -> Result<(), String> {
-        let mut f = lock(dir)?;
-        let seen = Seen::of(dir);
+        // a turn asked for and not yet begun has no id to interrupt: waited for, as by tell
+        let end = Instant::now() + Duration::from_secs(10);
+        let (mut f, seen) = loop {
+            let f = lock(dir)?;
+            let seen = Seen::of(dir);
+            if !seen.starting || !alive(dir) {
+                break (f, seen);
+            }
+            if Instant::now() > end {
+                return Err("codex has not begun the turn yet: stop it again".into());
+            }
+            drop(f);
+            std::thread::sleep(Duration::from_millis(50));
+        };
         let (Some(thread), Some(turn)) = (seen.thread.as_ref(), seen.turn.as_ref()) else { return Ok(()) };
         for r in &seen.open {
             if let Some(result) = refusal(r) {
-                write(&mut f, &json!({"id": r["id"], "result": result}))?;
+                reply(dir, &mut f, r, "result", result)?;
             }
         }
-        write(&mut f, &json!({"id": id("stop"), "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}}))
+        write(&mut f, &json!({"id": id("stop"), "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}}))?;
+        drop(f);
+        // stopped only when codex says the turn ended
+        let turn = turn.clone();
+        while alive(dir) && Seen::of(dir).turn.as_deref() == Some(&turn) {
+            if Instant::now() > end + Duration::from_secs(5) {
+                return Err("codex has not stopped the turn yet".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
 
     fn pending(&self, dir: &Path) -> Option<Request> {
+        let seen = Seen::of(dir);
         // (what a dead one asked can't be answered)
-        if !alive(dir) {
+        if seen.open.is_empty() || !alive(dir) {
             return None;
         }
-        let seen = Seen::of(dir);
         if seen.open.iter().any(|r| !known(r)) {
             refuse_unknown(dir);
         }
@@ -138,7 +166,10 @@ impl Wire for Codex {
             if listed.is_none() && !now.custom {
                 return Err("Choose one of its options.".into());
             }
-            let kept = dir.join(format!("answers-{}.json", nanos_of(&r["id"])));
+            if now.custom && said == WRITE {
+                return Err("Write your answer.".into());
+            }
+            let kept = half(dir, &r["n"]);
             let mut answers: Map<String, Value> = std::fs::read(&kept).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
             let q = next_question(params, &answers).ok_or("it asks nothing now")?;
             let secret = q["isSecret"] == true;
@@ -161,19 +192,24 @@ impl Wire for Codex {
                 _ => json!({"decision": if yes { "accept" } else if always { "acceptForSession" } else { "decline" }}),
             }
         };
-        write(&mut f, &json!({"id": r["id"], "result": result}))?;
+        reply(dir, &mut f, r, "result", result)?;
         Ok(said.to_owned())
     }
 
     fn state(&self, dir: &Path) -> Option<State> {
         let seen = Seen::of(dir);
-        Some(if !alive(dir) {
+        if seen.open.iter().any(|r| !known(r)) {
+            refuse_unknown(dir);
+        }
+        let busy = seen.turn.is_some() || seen.starting || seen.open.iter().any(known);
+        // only then is a look at the process worth one (it is a program run)
+        Some(if busy && !alive(dir) {
             let log = std::fs::read_to_string(dir.join("err.log")).unwrap_or_default();
             let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("codex has ended");
             State::Failed(clean(why, 400))
         } else if seen.open.iter().any(known) {
             State::Waiting
-        } else if seen.turn.is_some() || seen.starting {
+        } else if busy {
             State::Working
         } else if let Some(why) = seen.failed {
             State::Failed(why)
@@ -187,10 +223,13 @@ impl Wire for Codex {
     }
 
     fn settings(&self, dir: &Path) -> Vec<Setting> {
-        let (lines, _) = read(&dir.join("out.jsonl"), 0);
-        let Some(models) = lines.iter().rev().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with("models-"))) else { return Vec::new() };
-        let opened = lines.iter().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with("open-")));
-        choices(&models["result"], opened.map_or(&Value::Null, |o| &o["result"]), &kept_settings(dir))
+        let seen = Seen::of(dir);
+        if seen.models.is_null() {
+            return Vec::new();
+        }
+        let mut now = kept_settings(dir);
+        now.insert("mode".into(), json!(self.mode(dir).unwrap_or_default()));
+        choices(&seen.models, &seen.opened, &now)
     }
 
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
@@ -202,7 +241,11 @@ impl Wire for Codex {
         }
         let mut now = kept_settings(dir);
         now.insert(setting.into(), json!(value));
-        if setting == "mode" { keep_mode(dir, value)?; }
+        if setting == "mode" {
+            keep_mode(dir, value)?;
+            // what its own terminal said up to now is older than this
+            std::fs::write(dir.join("mode_after"), Seen::of(dir).moves.to_string()).map_err(|e| e.to_string())?;
+        }
         std::fs::write(dir.join("settings.json"), Value::Object(now).to_string()).map_err(|e| e.to_string())
     }
 
@@ -210,6 +253,9 @@ impl Wire for Codex {
         let (lines, at) = read(&dir.join("out.jsonl"), from);
         if lines.is_empty() {
             return (Vec::new(), at);
+        }
+        if lines.iter().any(|l| l.get("id").is_some() && l.get("method").is_some() && !known(l)) {
+            refuse_unknown(dir);
         }
         // another thread's (its own helpers') are not this one's words
         let thread = Seen::of(dir).thread.unwrap_or_default();
@@ -221,6 +267,21 @@ impl Wire for Codex {
         Seen::of(dir).said
     }
 
+    /// What it was started or set to, unless its own terminal has moved it since.
+    fn mode(&self, dir: &Path) -> Result<String, String> {
+        let kept = std::fs::read_to_string(dir.join("mode")).map_err(|_| "The mode it works in isn't known, so it isn't opened elsewhere")?;
+        let seen = Seen::of(dir);
+        let after = std::fs::read_to_string(dir.join("mode_after")).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let Some(now) = seen.moved.as_ref().filter(|_| seen.moves > after) else { return Ok(kept) };
+        let held = |v: &Value, sandbox: &str| (v["approvalPolicy"].clone(), v["approvalsReviewer"].clone(), v[sandbox]["type"].clone());
+        let now = held(now, "sandboxPolicy");
+        if held(&seen.opened, "sandbox") == now {
+            return Ok(kept);
+        }
+        ["ask", "auto"].into_iter().find(|m| held(&mode_of(m, true), "sandboxPolicy") == now).map(String::from)
+            .ok_or_else(|| "codex now works in a mode mallee has no word for, so it isn't opened elsewhere".into())
+    }
+
     fn terminal(&self, dir: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
         let mut argv: Vec<String> = vec!["codex".into(), "resume".into()];
         if let Some(sock) = socket(dir) {
@@ -228,7 +289,7 @@ impl Wire for Codex {
         }
         argv.push(id.into());
         // the same leave to act as here, not its config's
-        super::in_mode(dir, "codex", argv)
+        super::mode_argv("codex", &self.mode(dir)?, argv)
     }
 }
 
@@ -256,7 +317,12 @@ impl Codex {
         let open = id("open");
         send(json!({"id": open, "method": method, "params": params}))?;
         held(&s.mode, &answer_to(dir, &open)?)?;
-        send(json!({"id": id("models"), "method": "model/list", "params": {}}))?;
+        let models = id("models");
+        send(json!({"id": models, "method": "model/list", "params": {}}))?;
+        // (the first turn's pictures wait to know whether its model takes them)
+        if !s.images.is_empty() {
+            answer_to(dir, &models)?;
+        }
         send(json!({"id": id("limits"), "method": "account/rateLimits/read"}))?;
         if !s.task.is_empty() {
             self.tell(dir, &s.task, &s.images)?;
@@ -296,15 +362,21 @@ fn id(kind: &str) -> String {
     format!("{kind}-{}", nanos())
 }
 
-/// A request's id as a file's name may hold it.
-fn nanos_of(id: &Value) -> String {
-    id.to_string().chars().filter(char::is_ascii_alphanumeric).collect()
+/// Where the answers to a set of questions wait for its last, by mallee's number of the request.
+fn half(dir: &Path, n: &Value) -> PathBuf {
+    dir.join(format!("answers-{n}.json"))
 }
 
 fn socket(dir: &Path) -> Option<String> {
     let run = std::fs::read_to_string(dir.join("sock")).ok()?;
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata(dir).ok()?.uid();
+    if !bridge::private(Path::new(run.trim()), owner) {
+        return None;
+    }
     let sock = Path::new(run.trim()).join("s");
-    sock.exists().then(|| sock.to_string_lossy().into_owned())
+    // (a dead server's path under /tmp may be another's by now)
+    (alive(dir) && sock.exists()).then(|| sock.to_string_lossy().into_owned())
 }
 
 fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
@@ -312,7 +384,7 @@ fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
     std::fs::write(dir.join("settings.json"), Value::Object(kept).to_string()).map_err(|e| e.to_string())
 }
 
-/// `mode` as `mode_of` holds it, where `super::in_mode` reads it.
+/// `mode` as `mode_of` holds it, where `Wire::mode` reads it.
 fn keep_mode(dir: &Path, mode: &str) -> Result<(), String> {
     let held = match mode { "" => "", "auto" => "auto", _ => "ask" };
     std::fs::write(dir.join("mode"), held).map_err(|e| e.to_string())
@@ -351,7 +423,8 @@ fn held(mode: &str, opened: &Value) -> Result<(), String> {
 
 fn turn_settings(dir: &Path) -> Value {
     let kept = kept_settings(dir);
-    let mut p = mode_of(kept.get("mode").and_then(Value::as_str).unwrap_or(""), true);
+    // the last mode the person set, here or in its own terminal; one with no word here is left alone
+    let mut p = mode_of(&Codex.mode(dir).unwrap_or_default(), true);
     for key in ["model", "effort"] {
         if let Some(v) = kept.get(key) {
             p[key] = v.clone();
@@ -375,12 +448,27 @@ fn choices(models: &Value, opened: &Value, kept: &Map<String, Value>) -> Vec<Set
     ]
 }
 
-/// What the stream says now.
-#[derive(Default)]
+/// Whether the model in use takes pictures; so, where codex doesn't say.
+fn sees(dir: &Path) -> bool {
+    let seen = Seen::of(dir);
+    let model = kept_settings(dir).get("model").cloned().unwrap_or_else(|| seen.opened["model"].clone());
+    let takes = seen.models["data"].as_array().and_then(|all| all.iter().find(|m| m["model"] == model)?["inputModalities"].as_array());
+    takes.is_none_or(|t| t.iter().any(|m| m == "image"))
+}
+
+/// What the two files have said so far; read on from where it was left.
+#[derive(Default, Clone)]
 struct Seen {
+    /// bytes of out.jsonl and in.jsonl read
+    heard: u64,
+    told: u64,
     thread: Option<String>,
     /// the turn running
     turn: Option<String>,
+    /// turns asked for, not yet answered
+    asked_turns: Vec<Value>,
+    /// turns that have ended
+    done: Vec<String>,
     /// a turn asked for, not yet answered
     starting: bool,
     /// why the last turn failed
@@ -389,78 +477,114 @@ struct Seen {
     said: String,
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
+    count: u64,
+    /// numbers of requests closed in this look: their half answers go
+    closed: Vec<u64>,
     /// file changes by item id
-    changes: std::collections::HashMap<String, Value>,
+    changes: HashMap<String, Value>,
+    /// the answers to the session's start and to `model/list`
+    opened: Value,
+    models: Value,
+    /// what `thread/settings/updated` said last
+    moved: Option<Value>,
+    /// how often it did
+    moves: u64,
 }
 
+static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
+
 impl Seen {
-    // ponytail: both files are read whole at each call; keep an offset and a summary if long threads are slow
     fn of(dir: &Path) -> Seen {
-        let (told, _) = read(&dir.join("in.jsonl"), 0);
-        let (lines, _) = read(&dir.join("out.jsonl"), 0);
-        let mut s = Seen::default();
-        let mut done: Vec<String> = Vec::new();
-        let mut began: Vec<&Value> = Vec::new();
-        let mut asked = 0u64;
-        for l in &lines {
-            let params = &l["params"];
-            let ours = params["threadId"].as_str().is_none_or(|t| Some(t) == s.thread.as_deref());
-            match (l["method"].as_str(), l.get("id")) {
-                (Some(_), Some(i)) => {
-                    // sent again: what stands now is what is shown, and answered
-                    s.open.retain(|r| r["id"] != *i);
-                    asked += 1;
-                    let mut r = l.clone();
-                    r["n"] = json!(asked);
-                    s.open.push(r);
-                }
-                (None, Some(i)) => {
-                    let i = i.as_str().unwrap_or("");
-                    if i.starts_with("open-") {
-                        s.thread = l["result"]["thread"]["id"].as_str().map(String::from);
-                    } else if i.starts_with("turn-") {
-                        began.push(l);
-                        if let Some(e) = l.get("error") {
-                            s.failed = Some(clean(e["message"].as_str().unwrap_or("the turn did not start"), 400));
-                        } else if let Some(t) = l["result"]["turn"]["id"].as_str().filter(|t| !done.iter().any(|d| d == t)) {
-                            s.turn = Some(t.into());
-                        }
-                    }
-                }
-                (Some("turn/started"), None) if ours => {
-                    s.turn = params["turn"]["id"].as_str().map(String::from);
-                    s.failed = None;
-                    s.said.clear();
-                }
-                (Some("turn/completed"), None) if ours => {
-                    let turn = params["turn"]["id"].as_str().unwrap_or("").to_string();
-                    s.open.retain(|r| r["params"]["turnId"] != turn.as_str());
-                    if s.turn.as_deref() == Some(&turn) {
-                        s.turn = None;
-                    }
-                    done.push(turn);
-                    s.failed = failure(&params["turn"]);
-                }
-                (Some("item/fileChange/patchUpdated"), None) => {
-                    s.changes.insert(params["itemId"].as_str().unwrap_or("").into(), params["changes"].clone());
-                }
-                (Some("serverRequest/resolved"), None) => s.open.retain(|r| r["id"] != params["requestId"]),
-                (Some("item/started" | "item/completed"), None) => {
-                    let item = &params["item"];
-                    if item["type"] == "fileChange" {
-                        s.changes.insert(item["id"].as_str().unwrap_or("").into(), item["changes"].clone());
-                    }
-                    if ours && item["type"] == "agentMessage" && l["method"] == "item/completed" {
-                        if !s.said.is_empty() { s.said.push_str("\n\n"); }
-                        s.said.push_str(&clean(item["text"].as_str().unwrap_or(""), WORDS));
-                    }
-                }
-                _ => {}
-            }
+        let mut all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let s = all.entry(dir.to_owned()).or_default();
+        // out.jsonl is read first: what it answers was asked before, and so is in the look at in.jsonl
+        let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
+        let (told, told_to) = read(&dir.join("in.jsonl"), s.told);
+        (s.heard, s.told) = (heard_to, told_to);
+        s.asked_turns.extend(told.into_iter().filter(|t| t["method"] == "turn/start").map(|t| t["id"].clone()));
+        for l in heard {
+            s.take(l);
         }
-        s.starting = told.iter().any(|t| t["method"] == "turn/start" && !began.iter().any(|b| b["id"] == t["id"]));
-        s.open.retain(|r| !told.iter().any(|t| t.get("method").is_none() && t["id"] == r["id"]));
-        s
+        if !s.open.is_empty() {
+            let (answered, _) = read(&dir.join("answered.jsonl"), 0);
+            s.close(|r| answered.contains(&r["n"]));
+        }
+        // half a set of answers goes with its request, however that closed
+        for n in s.closed.drain(..) {
+            let _ = std::fs::remove_file(half(dir, &json!(n)));
+        }
+        s.starting = !s.asked_turns.is_empty();
+        s.clone()
+    }
+
+    fn close(&mut self, which: impl Fn(&Value) -> bool) {
+        self.closed.extend(self.open.iter().filter(|r| which(r)).filter_map(|r| r["n"].as_u64()));
+        self.open.retain(|r| !which(r));
+    }
+
+    fn take(&mut self, l: Value) {
+        let params = &l["params"];
+        let ours = params["threadId"].as_str().is_none_or(|t| Some(t) == self.thread.as_deref());
+        match (l["method"].as_str(), l.get("id")) {
+            (Some(_), Some(i)) => {
+                // sent again: what stands now is what is shown, and answered
+                self.open.retain(|r| r["id"] != *i);
+                self.count += 1;
+                let mut r = l.clone();
+                r["n"] = json!(self.count);
+                self.open.push(r);
+            }
+            (None, Some(i)) => {
+                let kind = i.as_str().unwrap_or("");
+                if kind.starts_with("open-") {
+                    self.thread = l["result"]["thread"]["id"].as_str().map(String::from);
+                    self.opened = l["result"].clone();
+                } else if kind.starts_with("models-") {
+                    self.models = l["result"].clone();
+                } else if kind.starts_with("turn-") {
+                    self.asked_turns.retain(|t| t != i);
+                    if let Some(e) = l.get("error") {
+                        self.failed = Some(clean(e["message"].as_str().unwrap_or("the turn did not start"), 400));
+                    } else if let Some(t) = l["result"]["turn"]["id"].as_str().filter(|t| !self.done.iter().any(|d| d == t)) {
+                        self.turn = Some(t.into());
+                    }
+                }
+            }
+            (Some("turn/started"), None) if ours => {
+                self.turn = params["turn"]["id"].as_str().map(String::from);
+                self.failed = None;
+                self.said.clear();
+            }
+            (Some("turn/completed"), None) if ours => {
+                let turn = params["turn"]["id"].as_str().unwrap_or("").to_string();
+                self.close(|r| r["params"]["turnId"] == turn.as_str());
+                if self.turn.as_deref() == Some(&turn) {
+                    self.turn = None;
+                }
+                self.done.push(turn);
+                self.changes.clear();
+                self.failed = failure(&params["turn"]);
+            }
+            (Some("thread/settings/updated"), None) if ours => {
+                self.moved = Some(params["threadSettings"].clone());
+                self.moves += 1;
+            }
+            (Some("item/fileChange/patchUpdated"), None) => {
+                self.changes.insert(params["itemId"].as_str().unwrap_or("").into(), params["changes"].clone());
+            }
+            (Some("serverRequest/resolved"), None) => self.close(|r| r["id"] == params["requestId"]),
+            (Some(method @ ("item/started" | "item/completed")), None) => {
+                let item = &params["item"];
+                if item["type"] == "fileChange" {
+                    self.changes.insert(item["id"].as_str().unwrap_or("").into(), item["changes"].clone());
+                }
+                if ours && item["type"] == "agentMessage" && method == "item/completed" && self.said.len() < WORDS {
+                    if !self.said.is_empty() { self.said.push_str("\n\n"); }
+                    self.said.push_str(&clean(item["text"].as_str().unwrap_or(""), WORDS));
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -475,8 +599,19 @@ fn known(r: &Value) -> bool {
 fn refuse_unknown(dir: &Path) {
     let Ok(mut f) = lock(dir) else { return };
     for r in Seen::of(dir).open.iter().filter(|r| !known(r)) {
-        let _ = write(&mut f, &json!({"id": r["id"], "error": {"code": -32601, "message": "mallee does not do this"}}));
+        let _ = reply(dir, &mut f, r, "error", json!({"code": -32601, "message": "mallee does not do this"}));
     }
+}
+
+/// The answer to request `r`, under the lock, and mallee's number of it kept as answered: codex's id may
+/// be used again, the number never is.
+fn reply(dir: &Path, f: &mut std::fs::File, r: &Value, key: &str, body: Value) -> Result<(), String> {
+    let mut line = json!({"id": r["id"]});
+    line[key] = body;
+    write(f, &line)?;
+    // (after it: a mallee killed between shows it open still, and codex drops a second answer)
+    let done = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("answered.jsonl"));
+    write(&mut done.map_err(|e| e.to_string())?, &r["n"])
 }
 
 /// The answer that refuses a request, where one is needed to stop its turn.
@@ -505,7 +640,7 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
     let method = r["method"].as_str().unwrap_or("");
     let mut out = Request { id: r["n"].to_string(), permission: true, ..Default::default() };
     if method == QUESTIONS {
-        let answers = std::fs::read(dir.join(format!("answers-{}.json", nanos_of(&r["id"])))).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        let answers = std::fs::read(half(dir, &r["n"])).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
         let q = next_question(p, &answers).cloned().unwrap_or_default();
         let options = q["options"].as_array().cloned().unwrap_or_default();
         let word = |v: &Value| clean(v.as_str().unwrap_or(""), 2000);
@@ -514,10 +649,17 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
         let secret = q["isSecret"] == true;
         out.custom = !secret && (q["isOther"] == true || options.is_empty());
         let text = word(&q["question"]);
+        let mut labels: Vec<String> = options.iter().map(|o| word(&o["label"])).collect();
+        // no options at all: a row to write in, as a screen with none shows no question
+        if out.custom && labels.is_empty() {
+            labels.push(WRITE.into());
+        }
         out.asks = Asks {
             text: if secret { format!("{text}\n(a secret: mallee sends none; skip it here or answer in codex's own terminal)") } else { text },
-            options: if secret { vec!["Skip".into()] } else { options.iter().map(|o| word(&o["label"])).collect() },
+            options: if secret { vec!["Skip".into()] } else { labels },
             notes: if secret { vec![] } else { options.iter().map(|o| word(&o["description"])).collect() },
+            // what every screen reads for "takes your own words" (asks::own_key)
+            own: if out.custom && !options.is_empty() { "words".into() } else { String::new() },
             numbered: true,
             ..Default::default()
         };
@@ -592,6 +734,9 @@ fn events(dir: &Path, l: &Value) -> Vec<Event> {
             vec![]
         };
     };
+    if l.get("id").is_some() && !known(l) {
+        return vec![Event::Notice(format!("codex asked for something mallee does not do, and was refused: {}", clean(method, 200)))];
+    }
     match method {
         "item/agentMessage/delta" => vec![Event::Words(text(&p["delta"]))],
         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => vec![Event::Thought(text(&p["delta"]))],
