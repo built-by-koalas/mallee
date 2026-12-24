@@ -1819,8 +1819,14 @@ def reads_changes(browser: Browser, m: Mallee) -> None:
         types(m, pane, "work")
         w.page.get_by_role("link", name=re.compile("^Changes")).first.click()
         files, cards = w.page.get_by_role("navigation", name="Changed files"), w.page.locator(".ch-card[id]")
+        def listed() -> None:
+            """Where the pane is narrow, the files are behind "Files"."""
+            fold = w.page.get_by_role("button", name="Files", exact=True)
+            expect(fold.or_(files)).to_be_visible()
+            if not files.is_visible(): fold.click()
+        listed()
         expect(files).to_contain_text("45 files")
-        expect(files.get_by_role("listitem")).to_have_count(45)
+        expect(files.get_by_role("listitem").filter(has_not=w.page.locator("[aria-expanded]"))).to_have_count(45)   # (folders have rows of their own)
         expect(cards).to_have_count(40)
         w.button("Show 5 more files").click()
         expect(cards).to_have_count(45)
@@ -1832,6 +1838,7 @@ def reads_changes(browser: Browser, m: Mallee) -> None:
             box = read.bounding_box()
             assert box, "what is read is gone"
             return box["y"]
+        listed()   # (a file chosen may fold the list again)
         stood, far, seen = top(), 0.0, 0
         for n in range(5):
             changes(beds[40], f"Pick the figs {n}")
@@ -1858,6 +1865,7 @@ def reads_changes(browser: Browser, m: Mallee) -> None:
         w.wait(1)
         index.write_bytes(kept)
         w.button("Try again").click()
+        listed()
         expect(files).to_contain_text("46 files")
         expect(w.page.get_by_role("group", name=beds[3], exact=True)).to_contain_text("Pick the last figs 7")
         assert w.page.evaluate("window.none") == 0, "it said that there are no changes"
