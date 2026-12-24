@@ -387,6 +387,36 @@ mod tests {
         assert!(is("c1", 11, "yes") && !is("c1", 12, "yes"), "said again by the person: once more");
     }
 
+    #[test]
+    fn a_reused_turn_cannot_inherit_a_match() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        let is = |at, words: &str| claim(&db, "c1", 5, at, words).unwrap();
+        assert!(is(1002, "yes"));
+        assert!(is(1002, "yes"), "the original read again");
+        assert!(!is(4600, "yes"), "turn 5 after the transcript shrank");
+        assert!(!is(1003, "yes"), "even inside the send window");
+        assert!(!is(1002, "no"), "same time, different words");
+    }
+
+    #[test]
+    fn a_reused_turn_cannot_turn_a_miss_into_a_match() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        let is = |at, words: &str| claim(&db, "c1", 5, at, words).unwrap();
+        assert!(!is(1002, "yes\nand a file"));
+        assert!(!is(4600, "yes"), "the original used up the send without matching it");
+        assert!(!is(1002, "yes"), "even with the original time");
+    }
+
+    #[test]
+    fn a_reused_turn_with_no_eligible_send_stays_held() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4, 1000).unwrap();
+        assert!(!claim(&db, "c1", 5, 4600, "yes").unwrap());
+        assert!(!claim(&db, "c1", 5, 1002, "yes").unwrap(), "a replacement with an earlier time");
+    }
+
     /// web-reader: a send no message claimed doesn't wait for an agent to say its words.
     #[test]
     fn a_send_that_a_later_message_passed_is_no_longer_open() {
