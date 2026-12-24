@@ -294,13 +294,12 @@ fn open_checked(root: &Path, path: &str) -> Result<(std::fs::File, u64, String),
 
 /// An open file of this checkout for the Changes/Review reader: never one kept shut (including renamed secrets),
 /// ignored, or outside the checkout. Opened once and judged/read from that same handle.
-pub(crate) fn file(folder: &str, path: &str) -> Result<Value, String> {
-    use std::io::Read;
+pub(crate) fn checked_file(folder: &str, path: &str) -> Result<(std::fs::File, u64, String), String> {
     const NOT: &str = "This file can't be shown here.";
     let tree = alone::checkout_status(folder, folder);
     let root = tree.as_ref().map(|t| PathBuf::from(&t.path)).unwrap_or_else(|| PathBuf::from(folder));
     if crate::names::holds_home(&root) { return Err(NOT.into()); }
-    let (mut opened, len, rel) = open_checked(&root, path)?;
+    let (opened, len, rel) = open_checked(&root, path)?;
     let listed = alone::checkout_files(&root).unwrap_or_else(|_| alone::files_under(&root));
     if !listed.iter().any(|p| p == path) || (rel != path && !listed.iter().any(|p| p == &rel)) {
         return Err(NOT.into());
@@ -312,6 +311,12 @@ pub(crate) fn file(folder: &str, path: &str) -> Result<Value, String> {
             return Err(NOT.into());
         }
     }
+    Ok((opened, len, rel))
+}
+
+pub(crate) fn file(folder: &str, path: &str) -> Result<Value, String> {
+    use std::io::Read;
+    let (mut opened, len, rel) = checked_file(folder, path)?;
     if pictured(&rel) {
         if len > PICTURE {
             return Ok(json!({"file": path, "rows": [], "cut": false, "picture": {"size": len, "why": format!("Too big to show: at most {} MB.", PICTURE >> 20)}}));

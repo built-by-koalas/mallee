@@ -7,6 +7,7 @@ use std::path::Path;
 struct Settings {
     enabled: Option<bool>,
     compact_reports: Option<bool>,
+    local_reads: Option<bool>,
 }
 
 fn settings(path: &Path) -> Result<Settings, ()> {
@@ -21,16 +22,24 @@ fn settings(path: &Path) -> Result<Settings, ()> {
 }
 
 pub(crate) fn reports(project: Option<&Path>) -> (bool, &'static str) {
-    let Ok(global) = settings(&crate::config_file("config.toml")) else { return (false, "unreadable global settings") };
-    let Ok(local) = project.map(|p| settings(&p.join("config.toml"))).transpose() else { return (false, "unreadable project settings") };
-    resolve(global, local.unwrap_or_default())
+    policy(project, |s| s.compact_reports)
 }
 
-fn resolve(global: Settings, local: Settings) -> (bool, &'static str) {
+pub(crate) fn local_reads(project: &Path) -> bool {
+    policy(Some(project), |s| s.local_reads).0
+}
+
+fn policy(project: Option<&Path>, setting: fn(&Settings) -> Option<bool>) -> (bool, &'static str) {
+    let Ok(global) = settings(&crate::config_file("config.toml")) else { return (false, "unreadable global settings") };
+    let Ok(local) = project.map(|p| settings(&p.join("config.toml"))).transpose() else { return (false, "unreadable project settings") };
+    resolve(global, local.unwrap_or_default(), setting)
+}
+
+fn resolve(global: Settings, local: Settings, setting: fn(&Settings) -> Option<bool>) -> (bool, &'static str) {
     if global.enabled == Some(false) { return (false, "global off switch"); }
     if local.enabled == Some(false) { return (false, "project off switch"); }
-    if let Some(on) = local.compact_reports { return (on, "project setting"); }
-    if let Some(on) = global.compact_reports { return (on, "global setting"); }
+    if let Some(on) = setting(&local) { return (on, "project setting"); }
+    if let Some(on) = setting(&global) { return (on, "global setting"); }
     (true, "default")
 }
 
@@ -41,7 +50,8 @@ mod tests {
     #[test]
     fn project_overrides_defaults_but_cannot_enable_disabled_work() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let on = || Settings { enabled: Some(true), compact_reports: Some(true) };
+        let on = || Settings { enabled: Some(true), compact_reports: Some(true), ..Settings::default() };
+        let resolve = |g, l| resolve(g, l, |s| s.compact_reports);
         std::fs::write(file.path(), "[efficiency]\ncompact_reports = false").unwrap();
         assert_eq!(resolve(settings(file.path()).unwrap(), on()), (true, "project setting"));
         std::fs::write(file.path(), "[efficiency]\nenabled = false").unwrap();
