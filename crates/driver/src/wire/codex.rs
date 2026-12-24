@@ -478,7 +478,7 @@ struct Seen {
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
     count: u64,
-    /// numbers of requests closed by codex in this look: their half answers go
+    /// numbers of requests closed in this look: their half answers go
     closed: Vec<u64>,
     /// file changes by item id
     changes: HashMap<String, Value>,
@@ -505,12 +505,13 @@ impl Seen {
         for l in heard {
             s.take(l);
         }
-        for n in s.closed.drain(..) {
-            let _ = std::fs::remove_file(half(dir, &json!(n)));
-        }
         if !s.open.is_empty() {
             let (answered, _) = read(&dir.join("answered.jsonl"), 0);
-            s.open.retain(|r| !answered.contains(&r["n"]));
+            s.close(|r| answered.contains(&r["n"]));
+        }
+        // half a set of answers goes with its request, however that closed
+        for n in s.closed.drain(..) {
+            let _ = std::fs::remove_file(half(dir, &json!(n)));
         }
         s.starting = !s.asked_turns.is_empty();
         s.clone()

@@ -402,3 +402,15 @@ fn a_half_answered_set_stays_with_its_own_request_when_codex_uses_the_id_again()
     Codex.answer(&s.dir, &next.id, &next.asks, "no figs").unwrap();
     rests(&s.dir);
 }
+
+#[test]
+fn half_answers_go_also_when_the_request_is_seen_closed_before_its_turn_ends() {
+    let (_run, s) = run("closed", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    // what `stop_turn` records for it, read before codex has said the turn ended
+    std::fs::write(s.dir.join("answered.jsonl"), format!("{}\n", first.id)).unwrap();
+    assert!(Codex.pending(&s.dir).is_none() && Codex.state(&s.dir) == Some(State::Working));
+    assert!(!s.dir.join(format!("answers-{}.json", first.id)).exists());
+}
