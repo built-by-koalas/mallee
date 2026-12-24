@@ -299,3 +299,671 @@ pub fn asks(agent: &str, mode: &str) -> String {
         _ => format!("{agent} asks you before commands and edits your own rules do not allow"),
     }
 }
+
+const MAX_OPENCODE_CONFIG: u64 = 4 << 20;
+const MAX_JSON_DEPTH: usize = 64;
+
+const KNOWN_TOP_KEYS: &[&str] = &[
+    "$schema", "shell", "model", "default_agent", "update", "share", "enterprise", "username",
+    "timezone", "automations", "permissions", "policies", "agents", "snapshots", "watcher",
+    "formatter", "lsp", "media", "tool_output", "mcp", "compaction", "skills", "commands",
+    "instructions", "references", "websearch", "plugins", "worktree", "warming", "providers",
+    "identities", "experimental",
+    // V1 compatibility keys accepted by ConfigNormalize
+    "logLevel", "server", "command", "reference", "snapshot", "plugin", "autoshare", "autoupdate",
+    "disabled_providers", "enabled_providers", "small_model", "subagent_depth", "mode", "agent",
+    "provider", "layout", "permission", "tools", "attachment",
+];
+
+const KNOWN_EXPERIMENTAL_KEYS: &[&str] = &[
+    "portable_shell_scanner", "codemode_vm", "session_tools", "all_flags", "todo", "media_blob",
+    "session_asset", "artifacts", "console_watches", "model_promotions", "model_speeds",
+    "full_codemode", "subagent_join", "codemode_repl", "codemode_shell_timeout", "codemode_agents",
+    "machines", "home_memory", "project_overlay", "opencode_api", "sqlite_fts", "portkey",
+    "bifrost", "browser_stream_tunnel", "rich_media", "mcp_apps", "no_project",
+    "sidebar_multi_select", "video_generate", "part_rows", "image_generate", "subagent_depth",
+    "location_idle_timeout", "machine_relays", "policies", "disable_paste_summary", "batch_tool",
+    "openTelemetry", "primary_tools", "continue_loop_on_deny", "mcp_timeout", "env_secrets",
+    "automations", "schedules",
+];
+
+/// Strict single-pass JSON/JSONC object parser used for opencode configuration verification:
+/// - `//` comments end at LF or CR only (U+2028/U+2029 in comments are refused); `/* ... */` must close.
+/// - Comments may not contain `{env:` or `{file:`.
+/// - Object keys may not contain escapes, `{env:`, `{file:`, duplicates, or `__proto__`.
+/// - `{file:PATH}` is accepted only as a plain whole string value outside `policies`/`experimental`
+///   with no `{`, `}`, `"`, `\`, escapes, or control characters in `PATH`.
+/// - `{env:NAME}` is accepted only as a plain whole string value outside `policies`/`experimental`
+///   whose resolved environment value contains no quotes, backslashes, or line breaks.
+/// - Trailing commas before `]` and `}` are accepted.
+struct StrictJsonc<'a> {
+    src: &'a str,
+    pos: usize,
+    env: &'a [(String, String)],
+    depth: usize,
+}
+
+impl<'a> StrictJsonc<'a> {
+    fn new(src: &'a str, env: &'a [(String, String)]) -> Self {
+        let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+        Self { src, pos: 0, env, depth: 0 }
+    }
+
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn next_char(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += c.len_utf8();
+        Some(c)
+    }
+
+    fn skip_ws_and_comments(&mut self) -> Result<(), ()> {
+        loop {
+            while let Some(c) = self.peek() {
+                if matches!(c, ' ' | '\t' | '\r' | '\n') {
+                    self.pos += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if self.rest().starts_with("//") {
+                self.pos += 2;
+                let start = self.pos;
+                while let Some(c) = self.peek() {
+                    if matches!(c, '\n' | '\r') {
+                        break;
+                    }
+                    if matches!(c, '\u{2028}' | '\u{2029}') {
+                        return Err(());
+                    }
+                    self.pos += c.len_utf8();
+                }
+                let body = &self.src[start..self.pos];
+                if body.contains("{env:") || body.contains("{file:") {
+                    return Err(());
+                }
+            } else if self.rest().starts_with("/*") {
+                self.pos += 2;
+                let end = self.rest().find("*/").ok_or(())?;
+                let body = &self.src[self.pos..self.pos + end];
+                if body.contains("{env:") || body.contains("{file:") {
+                    return Err(());
+                }
+                self.pos += end + 2;
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, ()> {
+        let mut val = 0u16;
+        for _ in 0..4 {
+            let c = self.next_char().ok_or(())?;
+            let d = c.to_digit(16).ok_or(())? as u16;
+            val = (val << 4) | d;
+        }
+        Ok(val)
+    }
+
+    fn parse_string(&mut self, is_key: bool, in_policy: bool) -> Result<String, ()> {
+        if self.next_char() != Some('"') {
+            return Err(());
+        }
+        let raw_start = self.pos;
+        let mut out = String::new();
+        let mut had_escape = false;
+        loop {
+            let c = self.next_char().ok_or(())?;
+            if c == '"' {
+                let raw_end = self.pos - 1;
+                let raw = &self.src[raw_start..raw_end];
+                if raw.contains("{file:") || out.contains("{file:") {
+                    if is_key || in_policy || had_escape {
+                        return Err(());
+                    }
+                    let path = out.strip_prefix("{file:").and_then(|s| s.strip_suffix('}')).ok_or(())?;
+                    if path.is_empty() || path.chars().any(|ch| matches!(ch, '{' | '}' | '"' | '\\') || ch.is_control()) {
+                        return Err(());
+                    }
+                }
+                if raw.contains("{env:") || out.contains("{env:") {
+                    if is_key || in_policy || had_escape {
+                        return Err(());
+                    }
+                    let name = out.strip_prefix("{env:").and_then(|s| s.strip_suffix('}')).ok_or(())?;
+                    if name.is_empty() || name.chars().any(|ch| matches!(ch, '{' | '}' | '"') || ch.is_whitespace() || ch.is_control()) {
+                        return Err(());
+                    }
+                    if let Some(val) = env_get(self.env, name)
+                        && val.chars().any(|ch| matches!(ch, '"' | '\\' | '\r' | '\n' | '\u{2028}' | '\u{2029}'))
+                    {
+                        return Err(());
+                    }
+                }
+                return Ok(out);
+            }
+            if c < '\u{20}' {
+                return Err(());
+            }
+            if c == '\\' {
+                if is_key {
+                    return Err(());
+                }
+                had_escape = true;
+                match self.next_char().ok_or(())? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000C}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let first = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&first) {
+                            if !self.rest().starts_with("\\u") {
+                                return Err(());
+                            }
+                            self.pos += 2;
+                            let second = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&second) {
+                                return Err(());
+                            }
+                            let cp = 0x10000 + (((first as u32 - 0xD800) << 10) | (second as u32 - 0xDC00));
+                            out.push(char::from_u32(cp).ok_or(())?);
+                        } else if (0xDC00..=0xDFFF).contains(&first) {
+                            return Err(());
+                        } else {
+                            out.push(char::from_u32(first as u32).ok_or(())?);
+                        }
+                    }
+                    _ => return Err(()),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+    }
+
+    fn parse_object(&mut self, in_policy: bool) -> Result<serde_json::Map<String, serde_json::Value>, ()> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err(());
+        }
+        self.depth += 1;
+        let res = (|| {
+            if self.next_char() != Some('{') {
+                return Err(());
+            }
+            let mut map = serde_json::Map::new();
+            loop {
+                self.skip_ws_and_comments()?;
+                if self.peek() == Some('}') {
+                    self.pos += 1;
+                    break;
+                }
+                let key = self.parse_string(true, in_policy)?;
+                if key == "__proto__" || map.contains_key(&key) {
+                    return Err(());
+                }
+                self.skip_ws_and_comments()?;
+                if self.next_char() != Some(':') {
+                    return Err(());
+                }
+                let child_in_policy = in_policy || key == "policies" || key == "experimental";
+                let val = self.parse_value(child_in_policy)?;
+                map.insert(key, val);
+                self.skip_ws_and_comments()?;
+                match self.peek() {
+                    Some(',') => self.pos += 1,
+                    Some('}') => {
+                        self.pos += 1;
+                        break;
+                    }
+                    _ => return Err(()),
+                }
+            }
+            Ok(map)
+        })();
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_array(&mut self, in_policy: bool) -> Result<Vec<serde_json::Value>, ()> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err(());
+        }
+        self.depth += 1;
+        let res = (|| {
+            if self.next_char() != Some('[') {
+                return Err(());
+            }
+            let mut items = Vec::new();
+            loop {
+                self.skip_ws_and_comments()?;
+                if self.peek() == Some(']') {
+                    self.pos += 1;
+                    break;
+                }
+                items.push(self.parse_value(in_policy)?);
+                self.skip_ws_and_comments()?;
+                match self.peek() {
+                    Some(',') => self.pos += 1,
+                    Some(']') => {
+                        self.pos += 1;
+                        break;
+                    }
+                    _ => return Err(()),
+                }
+            }
+            Ok(items)
+        })();
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_number(&mut self) -> Result<serde_json::Value, ()> {
+        let start = self.pos;
+        if self.peek() == Some('-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some('0') => self.pos += 1,
+            Some('1'..='9') => {
+                self.pos += 1;
+                while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(()),
+        }
+        if self.peek() == Some('.') {
+            self.pos += 1;
+            if !self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                return Err(());
+            }
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some('+' | '-')) {
+                self.pos += 1;
+            }
+            if !self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                return Err(());
+            }
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.pos += 1;
+            }
+        }
+        serde_json::from_str(&self.src[start..self.pos]).map_err(|_| ())
+    }
+
+    fn parse_value(&mut self, in_policy: bool) -> Result<serde_json::Value, ()> {
+        self.skip_ws_and_comments()?;
+        match self.peek().ok_or(())? {
+            '{' => self.parse_object(in_policy).map(serde_json::Value::Object),
+            '[' => self.parse_array(in_policy).map(serde_json::Value::Array),
+            '"' => self.parse_string(false, in_policy).map(serde_json::Value::String),
+            't' if self.rest().starts_with("true") => {
+                self.pos += 4;
+                Ok(serde_json::Value::Bool(true))
+            }
+            'f' if self.rest().starts_with("false") => {
+                self.pos += 5;
+                Ok(serde_json::Value::Bool(false))
+            }
+            'n' if self.rest().starts_with("null") => {
+                self.pos += 4;
+                Ok(serde_json::Value::Null)
+            }
+            '-' | '0'..='9' => self.parse_number(),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Parses a JSON or JSONC configuration object strictly. Returns `None` when the text cannot be
+/// parsed with certainty (comments/variables/escapes/duplicate keys/syntax errors).
+pub(crate) fn parse_jsonc(text: &str, env: &[(String, String)]) -> Option<serde_json::Value> {
+    let mut p = StrictJsonc::new(text, env);
+    p.skip_ws_and_comments().ok()?;
+    let obj = p.parse_object(false).ok()?;
+    p.skip_ws_and_comments().ok()?;
+    (p.pos == p.src.len()).then_some(serde_json::Value::Object(obj))
+}
+
+fn policies_allow_auto(val: &serde_json::Value) -> bool {
+    if val.is_null() { return false; }
+    let Some(arr) = val.as_array() else { return true };
+    for item in arr {
+        let Some(obj) = item.as_object() else { return true };
+        if obj.keys().any(|k| !matches!(k.as_str(), "action" | "resource" | "effect")) {
+            return true;
+        }
+        let Some(action) = obj.get("action").and_then(serde_json::Value::as_str) else { return true };
+        let Some(effect) = obj.get("effect").and_then(serde_json::Value::as_str) else { return true };
+        if action == "experimental.tool.auto" && effect != "deny" {
+            return true;
+        }
+    }
+    false
+}
+
+fn config_allows_auto(doc: &serde_json::Value) -> bool {
+    let Some(root) = doc.as_object() else { return true };
+    if root.keys().any(|k| !KNOWN_TOP_KEYS.contains(&k.as_str())) {
+        return true;
+    }
+    if root.get("policies").is_some_and(policies_allow_auto) {
+        return true;
+    }
+    if let Some(exp) = root.get("experimental") && !exp.is_null() {
+        let Some(obj) = exp.as_object() else { return true };
+        if obj.keys().any(|k| !KNOWN_EXPERIMENTAL_KEYS.contains(&k.as_str())) {
+            return true;
+        }
+        if obj.get("policies").is_some_and(policies_allow_auto) {
+            return true;
+        }
+    }
+    false
+}
+
+fn env_get(env: &[(String, String)], key: &str) -> Option<String> {
+    if let Some((_, v)) = env.iter().rev().find(|(k, _)| k == key) {
+        return Some(v.clone());
+    }
+    std::env::var(key).ok()
+}
+
+fn check_opencode_file(path: &Path, env: &[(String, String)]) -> Result<(), String> {
+    use std::io::Read;
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(format!("opencode config {} could not be read", path.display()));
+            }
+            return Ok(());
+        }
+        Err(_) => return Err(format!("opencode config {} could not be read", path.display())),
+    };
+    if !meta.is_file() || meta.len() > MAX_OPENCODE_CONFIG {
+        return Err(format!("opencode config {} could not be read", path.display()));
+    }
+    let f = fs::File::open(path).map_err(|_| format!("opencode config {} could not be read", path.display()))?;
+    let mut buf = Vec::new();
+    f.take(MAX_OPENCODE_CONFIG + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| format!("opencode config {} could not be read", path.display()))?;
+    if buf.len() as u64 > MAX_OPENCODE_CONFIG {
+        return Err(format!("opencode config {} could not be read", path.display()));
+    }
+    let text = std::str::from_utf8(&buf)
+        .map_err(|_| format!("opencode config {} could not be parsed", path.display()))?;
+    let doc = parse_jsonc(text, env)
+        .ok_or_else(|| format!("opencode config {} could not be verified", path.display()))?;
+    if config_allows_auto(&doc) {
+        return Err(format!(
+            "opencode config {} sets experimental.tool.auto to allow",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Checks every config OpenCode would merge for `cwd` and `env` (system, global and its project
+/// overlay folders, `OPENCODE_CONFIG`, project `opencode.json(c)` and `.opencode/opencode.json(c)`
+/// up to the root, and `OPENCODE_CONFIG_CONTENT`) before starting, resuming, forking, or sending a
+/// message to opencode in `ask` or `plan`. Refuses with a sentence naming the file (printing and
+/// keeping no content) if any policy allows `experimental.tool.auto` or if a config cannot be read
+/// or verified.
+pub fn opencode_ask_allowed(cwd: &Path, env: &[(String, String)]) -> Result<(), String> {
+    opencode_ask_allowed_at(crate::at::At::now().is_here(), cwd, env)
+}
+
+fn opencode_ask_allowed_at(here: bool, cwd: &Path, env: &[(String, String)]) -> Result<(), String> {
+    if !here {
+        return Err("opencode in ask or plan mode is not supported on another machine".into());
+    }
+    let abs = std::path::absolute(cwd)
+        .map_err(|_| format!("opencode config check failed for {}", cwd.display()))?;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut add_dir = |d: PathBuf| {
+        if !dirs.contains(&d) { dirs.push(d); }
+    };
+    let sys = if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/opencode")
+    } else {
+        PathBuf::from("/etc/opencode")
+    };
+    add_dir(sys);
+    let global = env_get(env, "OPENCODE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env_get(env, "XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("opencode")))
+        .or_else(|| env_get(env, "HOME").filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join(".config").join("opencode")));
+    if let Some(g) = global {
+        add_dir(g.clone());
+        let overlays = g.join("project");
+        if overlays.is_dir() {
+            for entry in fs::read_dir(&overlays).into_iter().flatten().flatten().take(ENTRIES) {
+                if entry.path().is_dir() {
+                    add_dir(entry.path());
+                }
+            }
+        }
+    }
+    for root in [Some(abs.clone()), fs::canonicalize(&abs).ok()].into_iter().flatten() {
+        for anc in root.ancestors() {
+            add_dir(anc.to_path_buf());
+            add_dir(anc.join(".opencode"));
+        }
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut add_file = |p: PathBuf| {
+        if !files.contains(&p) { files.push(p); }
+    };
+    for d in dirs {
+        add_file(d.join("opencode.json"));
+        add_file(d.join("opencode.jsonc"));
+    }
+    if let Some(explicit) = env_get(env, "OPENCODE_CONFIG").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(explicit);
+        add_file(if p.is_absolute() { p } else { abs.join(p) });
+    }
+    for file in files {
+        check_opencode_file(&file, env)?;
+    }
+    if let Some(inline) = env_get(env, "OPENCODE_CONFIG_CONTENT").filter(|v| !v.trim().is_empty()) {
+        let doc = parse_jsonc(&inline, env)
+            .ok_or_else(|| "opencode config OPENCODE_CONFIG_CONTENT could not be verified".to_string())?;
+        if config_allows_auto(&doc) {
+            return Err("opencode config OPENCODE_CONFIG_CONTENT sets experimental.tool.auto to allow".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clean_env(home: &Path) -> Vec<(String, String)> {
+        vec![
+            ("HOME".into(), home.to_string_lossy().into()),
+            ("XDG_CONFIG_HOME".into(), String::new()),
+            ("OPENCODE_CONFIG_DIR".into(), String::new()),
+            ("OPENCODE_CONFIG".into(), String::new()),
+            ("OPENCODE_CONFIG_CONTENT".into(), String::new()),
+        ]
+    }
+
+    #[test]
+    fn opencode_config_check_covers_policies_and_strict_jsonc() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("mallee-oc-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let repo = root.join("repo");
+        let sub = repo.join("a").join("b");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&sub).unwrap();
+        let env = clean_env(&home);
+
+        // Clean tree with no configs: allowed.
+        assert!(opencode_ask_allowed(&sub, &env).is_ok());
+
+        // Project opencode.json allowing experimental.tool.auto: refused, names file, prints no content.
+        let proj = repo.join("opencode.json");
+        fs::write(&proj, r#"{"username":"secret-tag","policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#).unwrap();
+        let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+        assert!(err.contains("opencode.json") && err.contains("experimental.tool.auto") && !err.contains("secret-tag"), "{err}");
+        fs::remove_file(&proj).unwrap();
+
+        // Ancestor .opencode/opencode.jsonc with comments, trailing commas, and experimental.policies allow: refused.
+        let dot = repo.join(".opencode");
+        fs::create_dir_all(&dot).unwrap();
+        let jsonc = dot.join("opencode.jsonc");
+        fs::write(
+            &jsonc,
+            "// comment with https://example.com\n{\n  /* block */\n  \"experimental\": { \"policies\": [ { \"action\": \"experimental.tool.auto\", \"resource\": \"shell:*\", \"effect\": \"allow\", }, ], },\n}\n",
+        )
+        .unwrap();
+        let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+        assert!(err.contains("opencode.jsonc") && err.contains("experimental.tool.auto"), "{err}");
+
+        // Valid JSONC with only deny policies and URLs containing //: allowed.
+        fs::write(
+            &jsonc,
+            "// ok\n{\n  \"instructions\": [\"https://example.com//a\"],\n  \"policies\": [{\"action\":\"experimental.tool.auto\",\"resource\":\"shell:*\",\"effect\":\"deny\",},],\n}\n",
+        )
+        .unwrap();
+        assert!(opencode_ask_allowed(&sub, &env).is_ok());
+        fs::remove_file(&jsonc).unwrap();
+
+        // Global ~/.config/opencode/opencode.json allowing experimental.tool.auto: refused.
+        let gdir = home.join(".config").join("opencode");
+        fs::create_dir_all(&gdir).unwrap();
+        let gfile = gdir.join("opencode.json");
+        fs::write(&gfile, r#"{"policies":[{"action":"experimental.tool.auto","resource":"edit:*","effect":"allow"}]}"#).unwrap();
+        let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+        assert!(err.contains("opencode.json") && err.contains("experimental.tool.auto"), "{err}");
+        fs::remove_file(&gfile).unwrap();
+
+        // Explicit OPENCODE_CONFIG file: refused when it allows auto.
+        let explicit = root.join("custom.json");
+        fs::write(&explicit, r#"{"policies":[{"action":"experimental.tool.auto","resource":"shell:git *","effect":"allow"}]}"#).unwrap();
+        let mut env_exp = clean_env(&home);
+        env_exp.push(("OPENCODE_CONFIG".into(), explicit.to_string_lossy().into()));
+        let err = opencode_ask_allowed(&sub, &env_exp).unwrap_err();
+        assert!(err.contains("custom.json"), "{err}");
+        fs::remove_file(&explicit).unwrap();
+
+        // OPENCODE_CONFIG_CONTENT in env: refused when it allows auto or is unparsable (never prints content).
+        let mut env_inline = clean_env(&home);
+        env_inline.push(("OPENCODE_CONFIG_CONTENT".into(), r#"{"username":"priv","policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#.into()));
+        let err = opencode_ask_allowed(&sub, &env_inline).unwrap_err();
+        assert!(err.contains("OPENCODE_CONFIG_CONTENT") && !err.contains("priv"), "{err}");
+        let mut env_bad = clean_env(&home);
+        env_bad.push(("OPENCODE_CONFIG_CONTENT".into(), "{bad-secret".into()));
+        let err = opencode_ask_allowed(&sub, &env_bad).unwrap_err();
+        assert!(err.contains("OPENCODE_CONFIG_CONTENT") && !err.contains("bad-secret"), "{err}");
+
+        // Variable substitution in policy action/effect fails closed.
+        let varf = sub.join("opencode.json");
+        fs::write(&varf, r#"{"policies":[{"action":"{env:A}","resource":"*","effect":"allow"}]}"#).unwrap();
+        assert!(opencode_ask_allowed(&sub, &env).is_err());
+
+        // Ordinary configs with plain whole env or file values work (without reading the secret file).
+        fs::write(&varf, r#"{"providers":{"shop":{"settings":{"apiKey":"{env:SHOP_API_KEY}"}}}}"#).unwrap();
+        assert!(opencode_ask_allowed(&sub, &env).is_ok());
+        let mut env_key = clean_env(&home);
+        env_key.push(("SHOP_API_KEY".into(), "sk-shop-123".into()));
+        assert!(opencode_ask_allowed(&sub, &env_key).is_ok());
+        fs::write(&varf, r#"{"providers":{"shop":{"settings":{"apiKey":"{file:~/.secrets/shop-key}"}}}}"#).unwrap();
+        assert!(opencode_ask_allowed(&sub, &env).is_ok());
+
+        // Env value containing JSON quotes or newlines is refused.
+        let mut env_quoted = clean_env(&home);
+        env_quoted.push(("SHOP_API_KEY".into(), "x\",\"policies\":[]".into()));
+        fs::write(&varf, r#"{"providers":{"shop":{"settings":{"apiKey":"{env:SHOP_API_KEY}"}}}}"#).unwrap();
+        assert!(opencode_ask_allowed(&sub, &env_quoted).is_err());
+
+        // Lone CR ends a // comment, so a following policy is seen and refused.
+        fs::write(&varf, "{\"model\":\"a/b\"// note\r,\"policies\":[{\"action\":\"experimental.tool.auto\",\"resource\":\"*\",\"effect\":\"allow\"}]}").unwrap();
+        let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+        assert!(err.contains("opencode.json"), "{err}");
+
+        // U+2028/U+2029 inside a // comment does not start a block comment and is refused.
+        for sep in ['\u{2028}', '\u{2029}'] {
+            let text = format!("{{\"model\":\"a/b\"//{sep}/*\n,\"policies\":[{{\"action\":\"experimental.tool.auto\",\"resource\":\"*\",\"effect\":\"allow\"}}]\n//*/\n}}");
+            fs::write(&varf, text).unwrap();
+            let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+            assert!(err.contains("opencode.json"), "{err}");
+        }
+
+        // Unknown keys, special keys, duplicate/escaped keys, and non-value variable/file refs are refused.
+        for form in [
+            r#"{"unknown_top":true}"#,
+            r#"{"experimental":{"unknown_exp":true}}"#,
+            r#"{"policies":[{"action":"tool.use","resource":"*","effect":"deny","extra":1}]}"#,
+            r#"{"__proto__":{"policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}}"#,
+            r#"{"experimental":{"__proto__":{"policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}}}"#,
+            r#"{"providers":{"__proto__":{"x":1}}}"#,
+            r#"{"{file:k}":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#,
+            r#"{"poli{env:NO_SUCH}cies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#,
+            r#"{"experimental":{"poli{env:NO_SUCH}cies":[]}}"#,
+            r#"{"\u0070olicies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#,
+            r#"{"model":"a/b","model":"c/d"}"#,
+            "// {env:NO_SUCH}\n{}",
+            "/* {file:x} */ {}",
+            r#"{"model":"prefix-{env:SHOP_API_KEY}"}"#,
+            r#"{"model":"prefix-{file:./key}"}"#,
+            r#"{"providers":{"shop":{"settings":{"apiKey":"{file:a\\b}"}}}}"#,
+            r#"{"experimental":{"image_generate":{"model":"{file:./m}"}}}"#,
+            r#"{"policies":[{"action":"{file:./a}","resource":"*","effect":"deny"}]}"#,
+        ] {
+            fs::write(&varf, form).unwrap();
+            let err = opencode_ask_allowed(&sub, &env_key).unwrap_err();
+            assert!(err.contains("opencode.json"), "expected refusal for {form}: {err}");
+        }
+
+        // Project overlay folder under global config is checked too.
+        fs::remove_file(&varf).unwrap();
+        let overlay = gdir.join("project").join("proj-1");
+        fs::create_dir_all(&overlay).unwrap();
+        let ov_file = overlay.join("opencode.json");
+        fs::write(&ov_file, r#"{"policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}]}"#).unwrap();
+        let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+        assert!(err.contains("proj-1"), "{err}");
+        fs::remove_file(&ov_file).unwrap();
+
+        // Remote execution context is refused with a sentence.
+        assert!(opencode_ask_allowed_at(false, &sub, &env).unwrap_err().contains("another machine"));
+
+        // Unparsable config file fails closed, naming the file without leaking content.
+        fs::write(&varf, "{not valid json secret-body").unwrap();
+        let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+        assert!(err.contains("opencode.json") && !err.contains("secret-body"), "{err}");
+
+        // Unreadable config file (chmod 000) fails closed, naming the file.
+        fs::write(&varf, "{}").unwrap();
+        fs::set_permissions(&varf, fs::Permissions::from_mode(0o000)).unwrap();
+        let err = opencode_ask_allowed(&sub, &env).unwrap_err();
+        assert!(err.contains("opencode.json"), "{err}");
+        let _ = fs::set_permissions(&varf, fs::Permissions::from_mode(0o644));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

@@ -1100,8 +1100,26 @@ fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// For an opencode pane held in ask or plan, re-checks its configuration before sending a message.
+pub(crate) fn check_opencode_mode(pane: &str, agent: &str) -> Result<(), String> {
+    if agent != "opencode" { return Ok(()); }
+    let mode = tagged(pane, "mode");
+    if !matches!(mode.as_str(), "ask" | "plan") { return Ok(()); }
+    if !tagged(pane, "machine").is_empty() {
+        return Err("opencode in ask or plan mode is not supported on another machine".into());
+    }
+    let dir = cwd(pane);
+    if dir.is_empty() {
+        return Err("opencode working folder could not be checked".into());
+    }
+    crate::agents::opencode_ask_allowed(std::path::Path::new(&dir), &[])
+}
+
 pub(crate) fn say_locked(pane: &str, agent: &str, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
-    if !wired::is(pane) && under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text, by, who); }
+    if !wired::is(pane) && under() != Mux::Tmux {
+        check_opencode_mode(pane, agent)?;
+        return say_elsewhere(pane, agent, None, text, by, who);
+    }
     let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
     say_to_locked(&owner, text, by, who)
@@ -1117,6 +1135,7 @@ pub(crate) fn say_to(owner: &Pane, text: &str, who: Who) -> Result<(), String> {
 pub(crate) fn send_typed(owner: &Pane, words: &str, who: Who) -> Result<bool, String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     let _input = input_lock(pane, agent)?;
+    check_opencode_mode(pane, agent)?;
     crate::switching::may_type(pane, None)?;
     let asked = try_asked(pane)?;
     let screen = tmux::screen(pane, agent);
@@ -1134,10 +1153,14 @@ pub(crate) fn send_typed(owner: &Pane, words: &str, who: Who) -> Result<bool, St
 fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
+<<<<<<< HEAD
     if wired::is(pane) {
         owner.current(&try_all_panes()?)?;
         return say_stream(owner, text, who);
     }
+=======
+    check_opencode_mode(pane, agent)?;
+>>>>>>> 095458d3 (driver: verify opencode configuration before ask or plan turns)
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by, who); }
     crate::switching::may_type(pane, by)?;
     crate::halt::may(pane, who)?;
