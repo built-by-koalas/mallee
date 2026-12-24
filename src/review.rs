@@ -4708,6 +4708,11 @@ mod tests {
         };
         let screen = shown(&r, 80);
         assert!(screen.contains("2 open") && screen.contains("words of t1  ") && screen.contains("outdated") && screen.contains("its line was  corn();"), "{screen}");
+        // folded to chips where the line has no room for the mark: the code stays whole, the mark under it
+        r.chips = true;
+        let narrow = shown(&r, 36);
+        assert!(narrow.contains("maize") && narrow.contains("◉ outdated · words of t1"), "{narrow}");
+        r.chips = false;
         r.show_finding("t2").unwrap();
         assert_eq!(r.finding_here().as_deref(), Some("t2"), "one settled opens from the list");
         // the list, with room beside the diff or none
