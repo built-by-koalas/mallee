@@ -1455,6 +1455,34 @@ const rules = {
     assert.equal(await p.getByRole("button", { name: "Send it again" }).count(), 0);
     await p.close();
   },
+  async "a new thread's files come by paste and drop on a wide window, and by Add a photo at 390"() {
+    for (const width of [1280, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      p.setDefaultTimeout(6000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/new?sample=listed`);
+      await p.locator('input[type="file"]').waitFor({ state: "attached" });
+      const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+      const sign = p.locator("label.attach");
+      if (width === 390) {
+        const { width: w, height: h } = await sign.boundingBox();
+        assert.ok(w >= 44 && h >= 44, `${width}: the sign is ${w} by ${h}`);
+        await p.getByLabel("Add a photo").setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from("png") });
+        await chips.first().waitFor();
+      } else {
+        assert.equal(await sign.isVisible(), false, `${width}: a sign to add by`);
+        for (const how of ["paste", "drop"]) {
+          await box(p).evaluate((on, how) => {
+            const data = new DataTransfer();
+            data.items.add(new File(["png"], `${how}.png`, { type: "image/png" }));
+            on.dispatchEvent(how === "paste" ? new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }) : new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+          }, how);
+        }
+        await p.waitForFunction(() => document.querySelectorAll('[aria-label="Added to the message"] li').length === 2);
+      }
+      await p.close();
+    }
+  },
   async "a new thread takes a picture for an agent that takes files, and for no other"() {
     const p = await open("/new?sample=listed");
     const add = p.locator('input[type="file"]');
