@@ -2118,13 +2118,17 @@ impl Session {
         let model = if model.is_empty() { h.model.clone() } else { model };
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model, effort, words: None, replaces: None, conv: Some(h.conv.clone()) });
-        // its words at once, while its agent comes up, which can take seconds (taken up again then: turns go by their number)
-        if self.preview && !self.phone() {   // (a window of mallee's own: what a client streams reads from the start)
-            self.retarget(String::new());
-            self.found(head(h.conv.clone(), &[]));
-        }
         launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, None, Some((turn, h.conv.id)), false, String::new());
     }
+    /// The words of a thread being taken up, at once: its agent can take seconds to come up. For a window of mallee's own: what a
+    /// browser or a phone streams is told of the thread once its agent is there. (Read again then: turns go by their number.)
+    pub fn show_waking(&mut self) {
+        let Some(c) = self.starting.as_ref().and_then(|s| s.conv.clone()) else { return };
+        if !self.home() { return; }
+        self.retarget(String::new());
+        self.found(head(c, &[]));
+    }
+
     fn pressed_at(&self) -> u128 { self.pressed.unwrap_or_else(crate::acts::now) }
 
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
@@ -4572,7 +4576,8 @@ impl Session {
                 self.withheld_context = None;
                 self.plan_not_sent();
                 // taken up, its words already here: they stay, as of an agent that ended, and what is said takes it up again
-                if s.conv.is_some() && s.replaces.is_none() && self.home() && self.conv.is_some() { self.stopped = Some(Instant::now()); }
+                let shown = s.conv.as_ref().is_some_and(|c| self.conv.as_ref().is_some_and(|here| here.id == c.id));
+                if shown && s.replaces.is_none() && self.home() { self.stopped = Some(Instant::now()); }
                 return self.note = e;
             }
         };
