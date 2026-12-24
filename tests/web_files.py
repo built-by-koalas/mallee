@@ -5,6 +5,8 @@ import base64
 import json
 from pathlib import Path
 import re
+import struct
+import zlib
 import sys
 from typing import Callable
 
@@ -13,7 +15,15 @@ from playwright.sync_api import Browser, FilePayload, Route, expect
 import phone_home
 from web_harness import Mallee, Scene, Window, main, mallee, window
 
-PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAC0lEQVR42mNgwAsAAB4AAW5BFDcAAAAASUVORK5CYII=")
+
+
+def picture(colour: bytes) -> bytes:
+    """A real 40 x 30 PNG of one colour, so that a browser can draw its small picture."""
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 40, 30, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + colour * 40) * 30)) + part(b"IEND", b"")
+
+
+PNG = picture(b"\x2e\x9e\x5b")
 CSV = b"bed,watered\n1,yes\n2,no\n"
 
 # A box that takes what is pasted whole, as claude's does: a picture's path pasted by itself becomes [Image #n], and each
