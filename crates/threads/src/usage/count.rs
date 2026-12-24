@@ -302,8 +302,9 @@ fn ended(dir: &Path) -> Option<Ended> { serde_json::from_slice(&std::fs::read(di
 
 /// How many of these days are whole (None: all), and as of when. `done`: by the count that runs.
 fn whole(ended: Option<&Ended>, done: u32, days: u32, now: i64, offset: &impl Fn(i64) -> i64) -> (Option<u32>, i64) {
-    // (one that ended before these days began has nothing of them)
-    let (before, at) = ended.filter(|e| e.1 >= starts(days, now, offset)).map_or((0, now), |(since, at, _)| ((clock_day(now, offset) - clock_day(*since, offset) + 1).clamp(0, i64::from(days)) as u32, *at));
+    // (one that ended before these days began has nothing of them, and still says when anything was last counted)
+    let last = ended.map_or(now, |e| e.1);
+    let (before, at) = ended.filter(|e| e.1 >= starts(days, now, offset)).map_or((0, last), |(since, at, _)| ((clock_day(now, offset) - clock_day(*since, offset) + 1).clamp(0, i64::from(days)) as u32, *at));
     let counted = done.max(before);
     ((counted < days).then_some(counted), if done > before { now } else { at })
 }
