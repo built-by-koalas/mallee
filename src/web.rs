@@ -1369,8 +1369,8 @@ fn layout_told(source: &str, write: &str) -> Value {
     let mode = match file.get("mode").and_then(|v| v.as_str()) {
         Some("canvas") => "canvas",
         Some("chat") => "chat",
-        _ if write.trim() == "canvas" => "canvas",
-        _ => "chat",
+        _ if write.trim() == "chat" => "chat",
+        _ => "canvas",
     };
     let look = |layout: &str| {
         let t = file.get(layout).and_then(|v| v.as_table());
@@ -2239,8 +2239,12 @@ mod told_tests {
     #[test]
     fn the_page_is_told_the_layout_in_fixed_words_and_nothing_else() {
         let plain = json!({"tools": "folded", "thoughts": "folded", "turn_stats": true});
-        assert_eq!(layout_told("", ""), json!({"mode": "chat", "canvas": plain, "chat": plain}));
-        assert_eq!(layout_told("not toml [", "canvas")["mode"], "canvas");
+        // nobody chose: Canvas, also where what there is can't be read
+        assert_eq!(layout_told("", ""), json!({"mode": "canvas", "canvas": plain, "chat": plain}));
+        assert_eq!(layout_told("not toml [", "?")["mode"], "canvas");
+        // a choice stays, wherever it was written
+        assert_eq!(layout_told("", "chat\n")["mode"], "chat");
+        assert_eq!(layout_told("mode = \"chat\"", "canvas")["mode"], "chat");
         let told = layout_told("mode = \"canvas\"\nsecret = \"x\"\n[canvas]\ntools = \"<script>\"\nthoughts = \"hidden\"\nturn-stats = false\n", "");
         assert_eq!(told, json!({"mode": "canvas", "canvas": {"tools": "folded", "thoughts": "hidden", "turn_stats": false}, "chat": plain}));
     }
