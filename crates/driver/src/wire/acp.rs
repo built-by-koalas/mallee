@@ -758,8 +758,23 @@ impl Wire for Acp {
     fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64) {
         let skip = std::fs::read_to_string(dir.join("skip")).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
         let (lines, at) = read(&dir.join("out.jsonl"), from.max(skip));
-        let prompts = seen(dir).prompts;
-        (lines.iter().filter_map(|l| event(l, &prompts)).collect(), at)
+        let s = seen(dir);
+        // an update that says no status leaves a step as it was: as told earlier in this look, else as last heard
+        let mut told = HashMap::new();
+        let events = lines.iter().filter_map(|l| {
+            let update = &l["params"]["update"];
+            let mut event = event(l, &s.prompts)?;
+            if let Event::Step { id, status, .. } = &mut event {
+                if update["status"].is_string() {
+                    told.insert(id.clone(), *status);
+                } else if update["sessionUpdate"] == "tool_call_update" {
+                    let heard = || s.tools.get(id.as_str()).and_then(|t| step_status(&t["status"]));
+                    *status = told.get(id).copied().or_else(heard).unwrap_or(*status);
+                }
+            }
+            Some(event)
+        }).collect();
+        (events, at)
     }
 
     fn last_said(&self, dir: &Path) -> String {
@@ -798,6 +813,15 @@ impl Wire for Acp {
     }
 }
 
+fn step_status(s: &Value) -> Option<Status> {
+    match s.as_str()? {
+        "in_progress" => Some(Status::Running),
+        "completed" => Some(Status::Done),
+        "failed" => Some(Status::Failed),
+        _ => Some(Status::Pending),
+    }
+}
+
 fn event(l: &Value, prompts: &[u64]) -> Option<Event> {
     let text = |v: &Value| clean(v.as_str().unwrap_or(""), WORDS);
     // of the answers to us, a prompt's ends a turn
@@ -806,12 +830,7 @@ fn event(l: &Value, prompts: &[u64]) -> Option<Event> {
     }
     if l["method"] != "session/update" { return None; }
     let u = &l["params"]["update"];
-    let status = |s: &Value| match s.as_str() {
-        Some("in_progress") => Status::Running,
-        Some("completed") => Status::Done,
-        Some("failed") => Status::Failed,
-        _ => Status::Pending,
-    };
+    let status = |s: &Value| step_status(s).unwrap_or(Status::Pending);
     Some(match u["sessionUpdate"].as_str()? {
         "user_message_chunk" => Event::You(text(&u["content"]["text"])),
         "agent_message_chunk" => Event::Words(text(&u["content"]["text"])),
