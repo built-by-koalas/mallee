@@ -74,6 +74,8 @@ def begin(t, words):
                 networkApprovalContext={"protocol": "https", "host": "shop.example"})
     elif words == "big":
         request(16, t, "item/commandExecution/requestApproval", command="echo " + "a" * 30000, cwd="/w")
+    elif words.startswith("kind-"):
+        request(17, t, "item/commandExecution/requestApproval", command="make shop", cwd="/w", kind=words[5:])
     elif words == "edit":
         note("item/started", threadId=THREAD, turnId=t, startedAtMs=1, item={"type": "fileChange", "id": "i8", "status": "inProgress", "changes": [{"path": "/w/shop.txt", "kind": {"type": "add"}, "diff": "+apples\n"}]})
         request(8, t, "item/fileChange/requestApproval")

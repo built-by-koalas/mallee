@@ -670,16 +670,21 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
         COMMAND => {
             let command = said(&p["command"]);
             let net = &p["networkApprovalContext"];
-            if !net.is_object() && !command.is_empty() {
+            // "writeStdin" sends input to a terminal that runs: not a command to run, and what is sent is not said
+            let kind = p["kind"].as_str().unwrap_or("command");
+            if kind == "command" && !net.is_object() && !command.is_empty() {
                 out.command = Some(clean(&command, usize::MAX));
             }
-            let mut t = if net.is_object() {
+            let mut t = if kind != "command" {
+                let what = if kind == "writeStdin" { "codex asks to send input to a running terminal".into() } else { format!("codex asks for something of kind \"{kind}\"") };
+                format!("Not a new command: {what}. mallee cannot show what would be sent or done, so it can only be refused.\n{command}")
+            } else if net.is_object() {
                 format!("Allow network access to {}://{}?\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
             } else {
                 format!("Allow it? Ran {command}")
             };
             if let Some(cwd) = p["cwd"].as_str() { t += &format!("\nin: {cwd}"); }
-            (t, !command.is_empty() || net.is_object(), true)
+            (t, kind == "command" && (!command.is_empty() || net.is_object()), true)
         }
         FILES => {
             let changes = seen.changes.get(p["itemId"].as_str().unwrap_or("")).and_then(Value::as_array).cloned().unwrap_or_default();
