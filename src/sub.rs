@@ -3311,6 +3311,24 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_notice_and_its_approval_are_the_persons_to_answer() {
+        let p = mux::Pane { agent: "claude".into(), name: "tests".into(), ..Default::default() };
+        let notice = "Auto mode can't check actions in this session";
+        for screen in [
+            format!("{notice}\nThe check isn't getting through.\nYou can stay in auto mode and approve each action.\nenter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel"),
+            format!("────────────\n Bash command\n\n   echo done\n\n {notice}, so this one needs your approval\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel"),
+        ] {
+            let a = asks::on_screen(&p.agent, &screen).unwrap();
+            assert!(asks::manual_only(&a), "{a:?}");
+            for n in [1, 2] {
+                assert!(by_command(&p, &a, None, &asks::Reply::Choices(vec![n])).is_err(), "{a:?}");
+            }
+            let said = said_asks(&p.name, &p, &a, Some("r1"));
+            assert!(said.contains("only the person") && !said.contains("sub answer"), "{said}");
+        }
+    }
+
+    #[test]
     fn a_permission_is_told_from_a_question_about_the_task() {
         let ask = |text: &str, options: &[&str]| Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };
         assert!(permission(&ask("Do you want to proceed?", &["Yes", "Yes, and don't ask again", "No"])));
