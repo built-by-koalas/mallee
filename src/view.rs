@@ -3594,11 +3594,15 @@ fn choose(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, about: bool, ref
         put(frame, x, at, 10, Line::from(vec![Span::styled(if on { "› " } else { "  " }, home_key().bold()), Span::styled(name, if on { HOME_TEXT.bold() } else { HOME_META })]));
         choices_row(app, frame, x + 10, at, w.saturating_sub(10), choices, picked, on);
         at += 1;
-    }
-    if about && let Some((a, m)) = app.ribbon_chosen().filter(|(a, m)| !refused || app.model_why(a, m).is_none()) {
-        let room = w.saturating_sub(11) as usize;
-        let line = model_line(&app.model_says(&a, &m), app.left_words(&a, &m), room);
-        put(frame, x + 11, at, w.saturating_sub(11), Line::styled(line, HOME_META));
+        // what it says is of the model, so it stands under Model; its row is kept when it says nothing, so Effort holds still
+        if about && row == crate::Row::Model {
+            if let Some((a, m)) = app.ribbon_chosen().filter(|(a, m)| !refused || app.model_why(a, m).is_none()) {
+                let room = w.saturating_sub(11) as usize;
+                let line = model_line(&app.model_says(&a, &m), app.left_words(&a, &m), room);
+                put(frame, x + 11, at, w.saturating_sub(11), Line::styled(line, HOME_META));
+            }
+            at += 1;
+        }
     }
 }
 
