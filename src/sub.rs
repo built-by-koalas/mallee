@@ -2934,9 +2934,10 @@ impl Watch {
                 // drawn at another width it is the same question
                 let text = asks::squeezed(&a.text);
                 let opts = format!("{text}|{}", a.options.join("|"));
+                // (a request of a stream is whole as it comes: no screen to see twice)
                 if self.asked != opts {
                     self.asked = opts;
-                    return None;
+                    if request.is_none() { return None; }
                 }
                 (self.state, self.said) = ("asks", a.text.clone());
                 let custom = asks::own_key(a, &p.agent).is_some();
@@ -3078,6 +3079,22 @@ fn carried_on(thread: &str, task: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_with_no_terminal_asks_at_the_first_look() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        let asked = serde_json::json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}});
+        std::fs::write(dir.join("out.jsonl"), format!("{asked}\n")).unwrap();
+        std::fs::write(dir.join("in.jsonl"), "").unwrap();
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "claude"), ("mallee_name", "till"), ("mallee_stream", &dir.to_string_lossy())]).unwrap();
+        let p = crate::mux::Pane { id: id.clone(), agent: "claude".into(), name: "till".into(), ..Default::default() };
+        let mut watch = super::Watch::default();
+        watch.step("/shop", &p, "till");
+        assert_eq!(watch.state, "asks");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_thread_goes_back_to_its_protocol_in_the_mode_it_is_in() {
         let keep = |agent, said, started| super::mode_to_keep(agent, said, started).ok();
