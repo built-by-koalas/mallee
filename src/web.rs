@@ -46,9 +46,9 @@ X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-
 const WINDOWS: usize = 3;
 const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
-const ADDS: bool = false;
+const ADDS: bool = true;
 /// The agents that were seen to take a file in mallee, each by itself. To any other none goes, whatever the page asks.
-const TAKES_FILES: &[&str] = &[];
+const TAKES_FILES: &[&str] = &["claude"];
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
 const OFF: &[&str] = &[];
 /// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
@@ -1938,9 +1938,9 @@ mod tests {
     #[test]
     fn a_file_comes_up_only_from_the_page_itself_and_goes_out_nowhere() {
         let dir = tempfile::tempdir().unwrap();
-        let off = server(dir.path());
+        let off = Server { adds: false, takes: &[], ..server(dir.path()) };
         // (on, and no agent seen with a file yet: nothing is taken)
-        let none = Server { adds: true, ..server(dir.path()) };
+        let none = Server { adds: true, takes: &[], ..server(dir.path()) };
         let server = Server { adds: true, takes: &["claude"], ..server(dir.path()) };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         // what is sent, and how it is answered
