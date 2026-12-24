@@ -17,7 +17,8 @@ async function open(path) {
   if (path.startsWith("/t/")) await page.locator(".runs").waitFor();
   return page;
 }
-const box = (p) => p.getByRole("textbox");
+// (not New thread's field for a branch)
+const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input)"));
 const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
@@ -989,6 +990,17 @@ const rules = {
     await box(p).fill("read @READ");
     await p.getByRole("group", { name: "Files to name" }).getByRole("button", { name: "README.md" }).click();
     await p.waitForFunction(() => document.querySelector("textarea").value === "read @README.md ");
+    await p.close();
+  },
+  async "New thread can start a koala, and name the branch of a new copy"() {
+    const p = await open("/new?sample=shop");
+    await p.getByLabel("New branch").fill("tidy-up");
+    await p.getByLabel("Project").selectOption({ label: "New koala: no project" });
+    await p.getByText("What should the koala see to?").waitFor();
+    assert.equal(await p.getByLabel("Where it works").count() + await p.getByLabel("New branch").count(), 0);
+    await box(p).fill("Mind the shop");
+    await p.getByRole("button", { name: "Start", exact: true }).click();
+    await p.waitForURL(/\/t\/new/);
     await p.close();
   },
   async "a new thread can work in a copy that is there already"() {
