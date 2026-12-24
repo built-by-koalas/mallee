@@ -708,7 +708,7 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let dir = std::path::Path::new(&p.stream);
     // words sent meanwhile wait, and go to the new one (mux::moved_to)
     let _input = mux::input(&p.id)?;
-    let took = format!("{}\n{}", p.id, mux::stamp(&p.id, Some(p.pid)).unwrap_or_default());
+    let took = mux::taking(&p.id, p.pid);
     let wire = mallee_driver::wire::at(dir);
     let id = wire.session(dir).ok_or_else(|| format!("{} has no session yet to open", called(p)))?;
     let mut argv = wire.terminal(dir, &p.agent, &id)?;
@@ -737,7 +737,7 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     p.current(&mux::all_panes())?;
     closable(p, None).map_err(|e| e.to_string())?;
     let _input = mux::input(&p.id)?;
-    let took = format!("{}\n{}", p.id, mux::stamp(&p.id, Some(p.pid)).unwrap_or_default());
+    let took = mux::taking(&p.id, p.pid);
     let mut id = p.conversation().to_string();
     // opencode's window says its conversation at its first turn: until then, the one it was opened on
     if id.is_empty() && p.agent == "opencode" { id = mux::tagged(&p.id, "replaced").split(' ').nth(2).unwrap_or_default().to_string(); }

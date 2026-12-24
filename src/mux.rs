@@ -1112,8 +1112,11 @@ fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
 
 /// Whether what the new one says it took over (`took`) is the thread these words were for.
 fn took(said: &str, pane: &str, was: Option<&str>) -> bool {
-    said.split_once('\n').is_some_and(|(old, stamp)| old == pane && was == Some(stamp))
+    said.split_once(' ').is_some_and(|(old, stamp)| old == pane && was == Some(stamp))
 }
+
+/// What the one that takes over says it took (`took`): the pane, and its stamp. On one row: tmux's labels are read a line each.
+pub(crate) fn taking(pane: &str, pid: u32) -> String { format!("{pane} {}", stamp(pane, Some(pid)).unwrap_or_default()) }
 
 /// What tells a pane from a later one with the same number: its program, and the multiplexer's server. A thread with no
 /// terminal has a name of its own. None where nothing is known of it.
@@ -1503,6 +1506,18 @@ mod tests {
         let out = run.output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn a_pane_of_tmux_says_whom_it_took() {
+        apart("a_pane_of_tmux_says_whom_it_took", || {
+            let here = std::env::var("HOME").unwrap();
+            let new = tmux::run(&["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "till", "-c", &here, "exec sleep 60"]).unwrap().trim().to_string();
+            for (k, v) in [("agent", "claude"), ("started", "1")] { tag(&new, k, v); }
+            tag(&new, "took", &super::taking("%999999", 7));
+            let was = super::stamp("%999999", Some(7));
+            assert_eq!(super::moved_to("%999999", was.as_deref()).map(|p| p.id), Some(new));
+        });
     }
 
     /// What is read of a pane is its conversation alone, however it is read; and one started again takes a long line too.
@@ -4820,12 +4835,14 @@ mod moved {
 
     #[test]
     fn a_reused_number_is_not_the_thread_that_moved() {
-        let said = "%5\n100 7 1000";
+        let said = "%5 100 7 1000";
         // the same number, the same program, the same server
         assert!(took(said, "%5", Some("100 7 1000")));
         // the number used again: by another program, by a server that started since, or one nothing is known of
         assert!([Some("200 7 1000"), Some("100 8 2000"), None].iter().all(|was| !took(said, "%5", *was)));
         assert!(!took(said, "%6", Some("100 7 1000")) && !took("%5", "%5", Some("100 7 1000")));
+        // said on one row, or a pane of tmux's never gives it back whole
+        assert!(!taking("w-abc123", 1).contains('\n') && took(&taking("w-abc123", 1), "w-abc123", Some("w")));
     }
 
     #[test]
@@ -4836,7 +4853,7 @@ mod moved {
         std::fs::write(dir.join("in.jsonl"), "").unwrap();
         let held = std::fs::File::create(dir.join("held")).unwrap();
         held.lock().unwrap();
-        wired::open(&new, &[("mallee_agent", "claude"), ("mallee_name", "till"), ("mallee_stream", &dir.to_string_lossy()), ("mallee_took", &format!("{old}\nw"))]).unwrap();
+        wired::open(&new, &[("mallee_agent", "claude"), ("mallee_name", "till"), ("mallee_stream", &dir.to_string_lossy()), ("mallee_took", &taking(&old, 1))]).unwrap();
         let owner = Pane { id: old.clone(), agent: "claude".into(), name: "till".into(), ..Default::default() };
         say_to(&owner, "count the apples", Who::Person(crate::acts::now())).unwrap();
         assert!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("count the apples"));
