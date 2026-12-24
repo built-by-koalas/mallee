@@ -1,7 +1,7 @@
 // The words of a button that shows only a sign: on hover, on keyboard focus, on a long press. UI SDK's tooltip, loaded
 // once the first one is drawn; until it is there the button stands and works as it is, and nothing moves as it comes.
 import { cloneElement, h, type VNode } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import "./tip.css";
 
 const LONG = 500;
@@ -14,6 +14,10 @@ export function Tip({ words, keys, side, children }: { words: string; keys?: str
   const held = useRef<number | undefined>(undefined);
   /** a long press showed the words: the click that ends it presses nothing */
   const read = useRef(false);
+  /** The words are only in the page once somebody goes for the button. The library hides them a moment after they come:
+   *  until then they take room, and whoever measures the page just then (a thread keeping its reader's place) is off by it. */
+  const [wanted, setWanted] = useState(false);
+  const want = (): void => setWanted(true);
   useEffect(() => {
     void import("@ui-sdk/web/tooltip");
     return () => clearTimeout(held.current);
@@ -22,8 +26,11 @@ export function Tip({ words, keys, side, children }: { words: string; keys?: str
   // (by `h`: a tag of the library's own needs no type of ours this way)
   return h("ui-tooltip", {
     ref: tip, delay: "400", class: "tip",
+    onPointerEnter: want,
+    onFocusIn: want,
     onPointerDown: (e: PointerEvent) => {
       read.current = false;
+      want();
       if (e.pointerType !== "touch") return;
       clearTimeout(held.current);
       held.current = window.setTimeout(() => { read.current = true; show(true); }, LONG);
@@ -37,5 +44,5 @@ export function Tip({ words, keys, side, children }: { words: string; keys?: str
     onContextMenu: (e: Event) => { if (held.current !== undefined && read.current) e.preventDefault(); },
   },
     h("ui-tooltip-trigger", null, cloneElement(children, { "aria-label": words })),
-    h("ui-tooltip-content", { side: side ?? "top" }, words, keys && h("kbd", null, keys)));
+    wanted && h("ui-tooltip-content", { side: side ?? "top" }, words, keys && h("kbd", null, keys)));
 }
