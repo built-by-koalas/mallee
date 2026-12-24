@@ -2071,6 +2071,22 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     // a question open in one: its card is drawn last, under the reply being written, and so stands still over the message
     // box while the agent works. A card that climbs gets clicks meant for another row of it
     let open = |s: &crate::sub::Sub| !s.compared && s.live.as_ref().is_some_and(|(_, t)| t.as_ref().is_some_and(|t| t.question.is_some()));
+    // On a canvas one card stands at a time: of the one asked first, or the one Tab or a click brought. The others have
+    // their one line where they were started; under the thread's own question they all do.
+    let canvas = app.canvas_on() && sub.is_none();
+    let of = |s: &crate::sub::Sub| s.live.as_ref().and_then(|(p, t)| Some((p.id.clone(), t.as_ref()?.question.as_ref()?.key())));
+    if canvas {
+        let asking: Vec<(String, u64)> = subs.iter().filter(|s| open(s)).filter_map(of).collect();
+        let mut order = app.asked_order.borrow_mut();
+        order.retain_mut(|o| asking.iter().find(|a| a.0 == o.0).map(|a| o.1 = a.1).is_some());
+        for a in asking { if !order.iter().any(|o| o.0 == a.0) { order.push(a); } }
+    }
+    let in_hand = canvas.then(|| {
+        let order = app.asked_order.borrow();
+        let at = app.sub_card.as_ref().and_then(|on| order.iter().position(|o| o.0 == on.0)).unwrap_or(0);
+        order.get(at).map(|o| (o.0.clone(), at, order.len()))
+    }).flatten();
+    let below = |s: &crate::sub::Sub| -> Line<'static> { Line::from(vec![Span::styled("◆ ", Style::new().fg(Color::Yellow)), Span::styled(s.name.clone(), Style::new().bold()), Span::styled(format!("  {}  asks, below", s.agent), grey())]) };
     let mut due: Vec<&crate::sub::Sub> = Vec::new();
     let last_at = turns.len();
     let handed_at = turns.iter().rposition(|t| t.kind == "switch");
@@ -2082,6 +2098,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             stepped.set(false);
         }
         due.extend(subs.iter().filter(|s| s.at == at && !open(s)));
+        if canvas { for s in subs.iter().filter(|s| s.at == at && open(s)) { out.extend([Line::default(), below(s)]); } }
         // The live question card already shows this request. It isn't a permission prompt.
         if last_turn == Some(t as *const Turn) && t.status.is_empty() && matches!(t.kind.as_str(), "tool" | "did")
             && let Some(a) = &app.session.state.asks
@@ -2358,8 +2375,21 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             out.push(Line::styled(SPINNING, Style::new().fg(BLUE)));
         }
     }
-    due.extend(subs.iter().filter(|s| open(s)));
-    block(&mut due, &mut out);
+    if canvas { for s in subs.iter().filter(|s| s.at == last_at && open(s)) { out.extend([Line::default(), below(s)]); } }
+    if canvas && app.session.state.asks.is_some() {
+        for s in subs.iter().filter(|s| open(s)) {
+            out.extend([Line::default(), Line::styled(format!("◆ {} asks too · after yours", s.name), Style::new().fg(Color::Yellow))]);
+        }
+    } else {
+        due.extend(subs.iter().filter(|s| open(s) && (!canvas || of(s).is_some_and(|o| in_hand.as_ref().is_some_and(|h| h.0 == o.0)))));
+        let from = out.len();
+        block(&mut due, &mut out);
+        if let Some((_, at, n)) = in_hand.as_ref().filter(|h| h.2 > 1)
+            && let Some(who) = out[from..].iter_mut().find(|l| l.spans.iter().any(|s| s.content.contains(" asks · "))) {
+            let count = format!("   {} of {n} · tab next", at + 1);
+            if who.width() + shown(&count) <= width { who.spans.push(Span::styled(count, grey())); }
+        }
+    }
     charge("end", &mut since);
     laid_done();
     costs.sort_by_key(|(_, d)| std::cmp::Reverse(*d));
@@ -6095,7 +6125,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let taken = if inline { rows as u16 } else if editing { rows.min(COMPOSER_ROWS as usize) as u16 } else { composer_rows(app, cw, full.height) + 1 };
     let free = bottom.saturating_sub(below + chips + taken + gap + 1) as usize;
     let in_view = |pane: &str| (app.scroll == 0 || standing.is_some()) && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r <= free);
-    let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
+    let asking_sub = (!side && standing.is_none()).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
     // with the blank row over it, where rows are not short
     let notice = if asking_sub.is_some() { 1 + gap } else { 0 };
     let turn = if app.short_window || app.layout.thread().compact { 3 } else if inline { TURN_ROWS } else { TURN_ROWS - 2 };
