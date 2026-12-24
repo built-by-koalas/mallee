@@ -914,8 +914,8 @@ mod tests {
         count(&dir, vec![], 30, NOW - 3600, &utc).unwrap();
         count(&dir, vec![], 1, NOW, &utc).unwrap();
         assert_eq!(so_far(0, 30), (None, NOW));
-        // tomorrow nothing of that day is counted yet
-        assert_eq!(whole(ended(&dir).as_ref(), 0, 1, NOW + DAY, &utc), (Some(0), NOW + DAY));
+        // tomorrow nothing of that day is counted yet, and what there is was last counted today
+        assert_eq!(whole(ended(&dir).as_ref(), 0, 1, NOW + DAY, &utc), (Some(0), NOW));
         count(&dir, vec![], 1, NOW + 3 * DAY, &utc).unwrap();
         assert_eq!(whole(ended(&dir).as_ref(), 0, 30, NOW + 3 * DAY, &utc).0, Some(1));
     }
