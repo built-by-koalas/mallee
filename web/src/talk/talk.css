@@ -4,4 +4,5 @@
 .log .column { max-width: calc(var(--talk, 720px) + 80px); }
 div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 @media (max-width: 700px) { div.dock { padding-inline: 16px; } }
-.beside:not(.alone) .beside-talk div.dock { padding-inline: 20px; }
+/* (your sign stands 40 px left of the words) */
+.beside:not(.alone) .beside-talk .column, .beside:not(.alone) .beside-talk div.dock { padding-inline: 40px; }
