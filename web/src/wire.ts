@@ -340,6 +340,10 @@ export interface Changes {
     rows: DiffRow[];
     /** some of its lines, or all, aren't in `rows` */
     cut: boolean;
+    /** what became of the file, as git says; none where it is as it was */
+    change?: "new" | "deleted" | "renamed" | "changed";
+    /** its old name, where it was renamed: `picture` of the old side is asked by it */
+    from?: string;
     /** of a picture file: git's id of its new side, another whenever its bytes are */
     blob?: string;
     findings?: Finding[];

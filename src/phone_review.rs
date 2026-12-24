@@ -81,7 +81,7 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
         let mut files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &root, &rows)).collect();
         keep_shut(&mut files, &mut []);
         let mut all = told(&files, &[], &[]);
-        ids(&mut all, &root, None);
+        says(&mut all, &root, &base_of(&root, &tree), None);
         return Ok(all);
     };
     let reviews = Reviews::at(&root).on(&state.slug);
@@ -96,20 +96,59 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
     let mut files: Vec<File> = names.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &at, &rows)).collect();
     keep_shut(&mut files, &mut path);
     let mut all = told(&files, &path, &state.threads);
-    ids(&mut all, &at, Some(state.head.as_str()).filter(|h| !h.is_empty()));
+    let base = if state.base.is_empty() { "HEAD" } else { &state.base };
+    says(&mut all, &at, base, Some(state.head.as_str()).filter(|h| !h.is_empty()));
     Ok(all)
 }
 
-/// A picture has no lines to tell a later change by: its stop gets `blob`, git's id of the new side. None where that
-/// side isn't there, or the name is one kept shut.
-fn ids(told: &mut Value, at: &Path, head: Option<&str>) {
+/// What a change is measured from where no review says it, as its lines are: the main checkout has its uncommitted edits
+/// only, a branch is measured from where it left its base.
+fn base_of(root: &Path, tree: &crate::places::Worktree) -> String {
+    if tree.main || tree.base.is_empty() { return "HEAD".into(); }
+    git(root, &["merge-base", &tree.base, "HEAD"]).ok().flatten().map_or_else(|| "HEAD".into(), |out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// What git says of each file in the list: `change` (new, deleted, renamed with `from`, changed), and of a picture, which
+/// has no lines to tell a later change by, `blob`: git's id of the new side, none where that isn't there or the name is
+/// one kept shut.
+fn says(told: &mut Value, at: &Path, base: &str, head: Option<&str>) {
+    let (base, head) = (Some(base).filter(|r| !r.starts_with('-')), head.filter(|r| !r.starts_with('-')));
+    let mut args = vec!["diff", "--name-status", "--no-ext-diff", "-M", "-z"];
+    args.extend(base);
+    args.extend(head);
+    args.push("--");
+    let out = git(at, &args).ok().flatten().unwrap_or_default();
+    let mut words = out.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).into_owned());
+    let mut of: std::collections::HashMap<String, (&str, Option<String>)> = Default::default();
+    while let (Some(status), Some(path)) = (words.next(), words.next()) {
+        match status.chars().next() {
+            Some('R') => { let Some(to) = words.next() else { break }; of.insert(to, ("renamed", Some(path))); }
+            // (the old name of a rename, where the list has it: gone)
+            Some('D') => { of.insert(path, ("deleted", None)); }
+            Some('A') => { of.insert(path, ("new", None)); }
+            _ => { of.insert(path, ("changed", None)); }
+        }
+    }
+    let renamed: Vec<String> = of.values().filter_map(|(_, from)| from.clone()).collect();
+    for old in renamed { of.entry(old).or_insert(("deleted", None)); }
     for stop in told["stops"].as_array_mut().into_iter().flatten() {
-        let Some(path) = stop["file"].as_str().filter(|p| pictured(p) && !shut(p)) else { continue };
+        let Some(path) = stop["file"].as_str().filter(|p| !p.is_empty()).map(str::to_owned) else { continue };
+        let there = || within(at, &path) && at.join(&path).symlink_metadata().is_ok();
+        let had = || base.is_some_and(|base| git(at, &["cat-file", "-e", &format!("{base}:{path}")]).is_ok_and(|o| o.is_some()));
+        match of.get(&path) {
+            Some((change, from)) => {
+                stop["change"] = json!(change);
+                if let Some(from) = from { stop["from"] = json!(from); }
+            }
+            // (git's diff leaves out what it doesn't follow yet)
+            None if head.is_none() && !had() && there() => stop["change"] = json!("new"),
+            None => {}
+        }
+        if !pictured(&path) || shut(&path) { continue; }
         let id = match head {
-            Some(rev) if !rev.starts_with('-') => git(at, &["rev-parse", "--verify", "-q", &format!("{rev}:{path}")]),
-            Some(_) => continue,
+            Some(rev) => git(at, &["rev-parse", "--verify", "-q", &format!("{rev}:{path}")]),
             // (as it lies there: no filter of the repository's is run)
-            None if within(at, path) && at.join(path).symlink_metadata().is_ok_and(|m| m.is_file()) => git(at, &["hash-object", "--no-filters", "--", path]),
+            None if there() && at.join(&path).symlink_metadata().is_ok_and(|m| m.is_file()) => git(at, &["hash-object", "--no-filters", "--", &path]),
             None => continue,
         };
         if let Ok(Some(id)) = id { stop["blob"] = json!(String::from_utf8_lossy(&id).trim()); }
@@ -156,10 +195,7 @@ fn changed(folder: &str, path: &str) -> Result<(PathBuf, String, Option<String>)
     let listed = alone::checkout_changes(&tree)?.iter().chain(&alone::checkout_edits(&root)?).any(|f| is(&f.path))
         || alone::checkout_gone(&tree)?.iter().any(|p| p == path);
     if !listed { return Err(NOT.into()); }
-    // (as its lines are: the main checkout has its uncommitted edits only, a branch is measured from where it left its base)
-    let base = if tree.main || tree.base.is_empty() { "HEAD".into() } else {
-        git(&root, &["merge-base", &tree.base, "HEAD"]).ok().flatten().map_or_else(|| "HEAD".into(), |out| String::from_utf8_lossy(&out).trim().to_string())
-    };
+    let base = base_of(&root, &tree);
     Ok((root, base, None))
 }
 
@@ -363,6 +399,11 @@ mod tests {
         assert_eq!(of("link.png", false).unwrap(), json!({}), "a link leads nowhere");
         // only files of this change, none kept shut, no way out of the checkout
         for path in ["same.png", ".env", "../shelf.png", "/etc/hosts", "./shelf.png", ""] { assert!(of(path, false).is_err(), "{path}"); }
+        // and says what became of each file
+        let said = |path: &str, key: &str| read(folder).unwrap()["stops"].as_array().unwrap().iter().find(|s| s["file"] == path).map(|s| s[key].clone()).unwrap_or_default();
+        assert_eq!((said("shelf.png", "change"), said("new.gif", "change")), (json!("changed"), json!("new")));
+        run(&["mv", "same.png", "moved.png"]);
+        assert_eq!((said("moved.png", "change"), said("moved.png", "from")), (json!("renamed"), json!("same.png")));
         // the review names each picture's bytes, so that one looked at says when it is another
         let blob = |path: &str| read(folder).unwrap()["stops"].as_array().unwrap().iter().find(|s| s["file"] == path).map(|s| s["blob"].clone()).unwrap_or_default();
         let was = blob("shelf.png");
@@ -371,7 +412,7 @@ mod tests {
         assert_ne!(blob("shelf.png"), was);
         assert_eq!((blob("link.png"), blob(".env")), (Value::Null, Value::Null));
         std::fs::remove_file(root.join("shelf.png")).unwrap();
-        assert_eq!(blob("shelf.png"), Value::Null);
+        assert_eq!((blob("shelf.png"), said("shelf.png", "change")), (Value::Null, json!("deleted")));
         assert_eq!((of("shelf.png", false).unwrap(), of("shelf.png", true).unwrap()["width"].clone()), (json!({}), json!(1)));
     }
 
