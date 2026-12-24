@@ -52,11 +52,13 @@ function Pane({ entries, live, agents, side, onSide, ...changes }: ComponentProp
           {PANES.map((p) => (
             <Tip key={p} words={NAMES[p]} side="bottom">
               <button type="button" role="tab" class="sign" data-pane={p} id={`${id}-${p}`} aria-selected={p === pane} aria-controls={`${id}-body`} tabIndex={p === pane ? 0 : -1} onClick={() => onPane(p)}>
-                <Icon of={p} />{p === pane && NAMES[p]}
+                <Icon of={p} />
               </button>
             </Tip>
           ))}
         </div>
+        {/* after the last sign, so that choosing one moves none */}
+        <span class="wk-name" aria-hidden="true">{NAMES[pane]}</span>
         {pane === "changes" && (
           <Tip words="Files" side="bottom">
             <button type="button" class="sign wk-files" aria-pressed={files} onClick={() => setFiles(!files)}><Icon of="files" /></button>
