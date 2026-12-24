@@ -1242,6 +1242,30 @@ const rules = {
     await stop(p).waitFor({ state: "detached" });
     await p.close();
   },
+  async "Esc twice and Cmd-K pressed in the draw that brings what they act on both count"() {
+    // (watched from before the page loads: the press comes in the same draw, before anything that waits for the paint)
+    const pressed = async (path, there, keys) => {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+      await p.addInitScript(([there, keys]) => {
+        const seen = new MutationObserver(() => {
+          if (!document.querySelector(there)) return;
+          seen.disconnect();
+          for (const key of keys) document.body.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true }));
+        });
+        seen.observe(document, { subtree: true, childList: true });
+      }, [there, keys]);
+      await p.goto(AT + path);
+      return p;
+    };
+    const till = await pressed("/t/till?sample=shop", ".stop", [{ key: "Escape" }, { key: "Escape" }]);
+    await till.locator(".log").waitFor();
+    await stop(till).waitFor({ state: "detached" });
+    await till.close();
+    // (the list's keys: "n" among them, whose box only comes in a later draw than the first)
+    const first = await pressed("/?sample=shop", ".skip", [{ key: "k", ctrlKey: true, metaKey: false }]);
+    await first.getByRole("dialog").waitFor({ timeout: 8000 });
+    await first.close();
+  },
   async "an @ lists files, and taking one only writes its name into the box"() {
     const p = await open("/t/window?sample=shop");
     await box(p).fill("read @READ");
