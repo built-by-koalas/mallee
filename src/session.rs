@@ -3359,7 +3359,7 @@ impl Session {
     }
 
     /// Why something you wanted isn't done, said also over what the agent does or asks (`refusal`).
-    fn refuse(&mut self, why: String) {
+    pub fn refuse(&mut self, why: String) {
         self.refused = Some((why.clone(), Instant::now()));
         self.note = why;
     }
