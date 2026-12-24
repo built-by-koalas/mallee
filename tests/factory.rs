@@ -26,7 +26,8 @@ def state(value):
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_state", value], check=True)
 def box(words=""):
     rule = "─" * 40
-    os.write(1, f"\033[2J\033[H? for shortcuts\n{rule}\n❯ {words}\n{rule}".replace("\n", "\r\n").encode())
+    mode = "\n  ⏵⏵ accept edits on" if "acceptEdits" in sys.argv else ""
+    os.write(1, f"\033[2J\033[H? for shortcuts\n{rule}\n❯ {words}\n{rule}{mode}".replace("\n", "\r\n").encode())
 def play(task):
     state("busy")
     step = re.search(r"You do one step, (\w+)", task).group(1).lower()
@@ -518,11 +519,44 @@ fn a_failing_regression_returns_twice_and_then_asks() {
     assert!(lab.told("fix").contains("regression failed (exit 1)"), "the failure goes back with it");
     let subs: std::collections::HashSet<&str> = step(&run, "test")["attempts"].as_array().unwrap().iter().map(|a| a["sub"]["name"].as_str().unwrap()).collect();
     assert_eq!(subs.len(), 3, "a new tester each time");
-    // one more, and it holds
+    let fixes = step(&run, "fix")["attempts"].as_array().unwrap();
+    let editor = fixes[0]["sub"]["pane"].as_str().unwrap();
+    assert!(fixes.iter().all(|a| a["sub"]["pane"] == editor), "the editor still in edits mode takes the returns");
     lab.play("fix", FIX);
+    let original = fixes[2]["sub"]["conversation"].as_str().unwrap();
+    let still_there = || lab.alive(&id).iter().any(|p| p.split_whitespace().next() == Some(editor));
+    let held = || {
+        let paused = lab.asked(&id, "fix", "paused");
+        assert!(still_there() && lab.launched("fix") == 3);
+        paused
+    };
+    lab.tag(editor, "@mallee_session", "another");
     lab.answer(&run, "allow", "");
+    let paused = held();
+    let tty = lab.mux(&["display-message", "-pt", editor, "#{pane_tty}"]);
+    std::fs::write(tty, "\x1b[2J\x1b[H────────\r\n❯ \r\n────────\r\n  ⏵⏵ auto mode on\r\n").unwrap();
+    lab.answer(&paused, "again", "");
+    let paused = held();
+    lab.tag(editor, "@mallee_session", original);
+    // Fail the close itself, after the editor passed the checks for closing it.
+    let real = String::from_utf8(Command::new("sh").args(["-c", "command -v tmux"]).output().unwrap().stdout).unwrap();
+    let tmux = lab.dir.join("bin/tmux");
+    script(&tmux, &format!(r#"#!/bin/sh
+case "$*" in *"kill-pane -t {editor}") echo held > "$HOME/held"; exit 1;; esac
+exec '{}' "$@"
+"#, real.trim()));
+    lab.answer(&paused, "again", "");
+    let paused = held();
+    assert!(lab.dir.join("held").exists());
+    std::fs::remove_file(tmux).unwrap();
+    lab.answer(&paused, "again", "");
     let run = lab.asked(&id, "accept", "approve");
+    assert!(!still_there());
     assert_eq!((run["returns_used"].as_u64(), run["returns_allowed"].as_u64(), lab.launched("fix")), (Some(3), Some(3), 4));
+    assert_ne!(last(&run, "fix")["sub"]["pane"], editor);
+    let line = step(&run, "fix")["attempts"][2]["line"].as_str().unwrap();
+    assert!(line.contains("edits") && line.contains("fresh editor"), "{line}");
+    assert_eq!(std::fs::read_to_string(lab.dir.join("modes")).unwrap().matches("fix acceptEdits").count(), 4);
 }
 
 #[test]

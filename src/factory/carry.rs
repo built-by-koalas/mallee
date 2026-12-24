@@ -650,30 +650,56 @@ impl Carrier {
         (next.state, next.sub) = (AttemptState::Launching, None);
         // The one who made the change is told what came of it. Everyone else is new to it each time.
         let last = run.steps[i].attempts.last().and_then(|a| a.sub.as_ref());
-        let live_pane = |s: &Sub| panes.iter().find(|p| p.factory == run.id && Some(&p.id) == s.pane.as_ref() && p.name == s.name && p.alive != Some(false)).cloned();
-        if let Some((s, p)) = last.filter(|_| editing).and_then(|s| Some((s.clone(), live_pane(s)?))) {
-            next.sub = Some(s);
-            self.update(|r| r.steps[i].attempts.push(next))?;
-            self.watch = None;
-            return match sub::tell(&p, &words) {
-                Ok(()) => {
-                    // Not before: a mark with no words behind it would be followed for an answer that never comes.
-                    mux::tag(&p.id, "told", &format!("{}/{number}", step.id));
-                    self.update(|r| if let Some(a) = r.attempt_mut() { a.state = AttemptState::Working }).map(|_| ())
-                }
-                Err(e) => self.update(|r| pause(r, &format!("{} could not be told: {e}", p.name))).map(|_| ()),
+        let editor = last.filter(|_| editing).and_then(|s| {
+            let p = panes.iter().find(|p| Some(&p.id) == s.pane.as_ref() && p.alive != Some(false))?;
+            Some((s, p))
+        });
+        if let Some((s, p)) = editor {
+            let (input, reuse) = match sub::mode_input(p, mode.name()) {
+                Some(input) => (input, true),
+                None => (mux::input(&p.id)?, false),
             };
-        }
-        // A cut-off attempt's agent never works beside its replacement.
-        match last {
+            // A pane can have resumed another thread while the tests ran. Neither tell it nor close it.
+            let fresh = mux::try_all_panes()?;
+            let Some(p) = p.current(&fresh).ok().filter(|p| p.factory == run.id && p.name == s.name && p.agent == s.choice.agent
+                && crate::koala::Target::of(p).conv == s.conversation.as_deref().unwrap_or_default()) else {
+                return self.update(|r| pause(r, &format!("Cannot confirm {} is still in the same thread.", s.name))).map(|_| ());
+            };
+            if reuse {
+                next.sub = Some(s.clone());
+                self.update(|r| r.steps[i].attempts.push(next))?;
+                self.watch = None;
+                return match sub::tell_with_input(p, &words, crate::halt::Who::Itself, Some(input)) {
+                    Ok(()) => {
+                        // Not before: a mark with no words behind it would be followed for an answer that never comes.
+                        mux::tag(&p.id, "told", &format!("{}/{number}", step.id));
+                        self.update(|r| if let Some(a) = r.attempt_mut() { a.state = AttemptState::Working }).map(|_| ())
+                    }
+                    Err(e) => self.update(|r| pause(r, &format!("{} could not be told: {e}", p.name))).map(|_| ()),
+                };
+            }
+            if let Err(e) = sub::closable(p, s.conversation.as_deref()) {
+                return self.update(|r| pause(r, &format!("{} could not be replaced. {e}", p.name))).map(|_| ());
+            }
+            mux::close(&p.id);
+        } else if let Some(s) = last {
             // its launch was cut off: what came of it may not even have its name yet
-            Some(s) if s.pane.is_none() => { let left = put_down(&run.id); if !left.is_empty() { return Err(left.join(". ")); } }
-            Some(s) => for p in panes.iter().filter(|p| p.factory == run.id && p.name == s.name) { mux::close(&p.id); },
-            None => {}
+            if s.pane.is_none() { let left = put_down(&run.id); if !left.is_empty() { return Err(left.join(". ")); } }
+            else { for p in panes.iter().filter(|p| p.factory == run.id && p.name == s.name && (!editing || Some(&p.id) == s.pane.as_ref())) { mux::close(&p.id); } }
         }
-        let name = named(run, &step.id, number, &mux::try_all_panes()?);
+        let panes = mux::try_all_panes()?;
+        if let Some(s) = last.filter(|_| editing) && panes.iter().any(|p| Some(&p.id) == s.pane.as_ref() || p.factory == run.id && p.name == s.name) {
+            return self.update(|r| pause(r, &format!("{} did not close. No new editor was started.", s.name))).map(|_| ());
+        }
+        let name = named(run, &step.id, number, &panes);
         next.sub = Some(Sub { name: name.clone(), pane: None, conversation: None, choice: choice.clone() });
-        self.update(|r| r.steps[i].attempts.push(next))?;
+        self.update(|r| {
+            let attempts = &mut r.steps[i].attempts;
+            if let Some((_, p)) = editor && let Some(a) = attempts.last_mut() {
+                a.line.push_str(&format!(" {} did not confirm {} mode. Starting a fresh editor.", p.name, mode.name()));
+            }
+            attempts.push(next);
+        })?;
         let Choice { agent, model, effort } = choice;
         let mut args = vec![agent, "--new".into(), "--name".into(), name.clone(), "--mode".into(), mode.name().into()];
         for (flag, value) in [("--model", model), ("--effort", effort)] { if let Some(v) = value { args.extend([flag.into(), v]); } }
