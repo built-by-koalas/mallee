@@ -182,7 +182,9 @@ fn picture(file: &Path) -> std::io::Result<Option<(&'static str, image::ImageFor
 fn of_line(line: &str) -> Option<Value> {
     line.match_indices("):").find_map(|(at, _)| {
         let id = line.get(at.checked_sub(12)?..at).filter(|id| is_id(id))?;
-        let name = line[..at - 12].strip_suffix(" (")?.trim_start();
+        let mut name = line[..at - 12].strip_suffix(" (")?.trim_start();
+        // (with no words, claude's signs for the pictures stand on the first file's line)
+        while let Some((_, after)) = name.strip_prefix("[Image #").and_then(|r| r.split_once(']')) { name = after.trim_start(); }
         let rest = line[at + 2..].trim().trim_matches('\'');
         let ours = rest.is_empty() || rest.starts_with("[Image") || Path::new(rest).file_name().is_some_and(|f| f.to_string_lossy().split('.').next() == Some(id));
         (ours && !name.is_empty()).then(|| json!({"id": id, "name": name}))
@@ -223,6 +225,12 @@ mod tests {
     fn put(files: &Files, name: &str, bytes: &[u8]) -> Result<Added, Value> { files.receive(name, bytes.len() as u64, |f| f.write_all(bytes)) }
 
     fn names(files: &Files) -> Vec<String> { std::fs::read_dir(&files.dir).unwrap().flatten().map(|f| f.file_name().into_string().unwrap()).collect() }
+
+    #[test]
+    fn claudes_sign_is_no_part_of_a_files_name() {
+        let (said, files) = super::apart("[Image #2] [Image #3] shot.png (0123456789ab):").unwrap();
+        assert_eq!((said.as_str(), &files[0]["name"]), ("", &serde_json::json!("shot.png")));
+    }
 
     #[test]
     fn what_a_file_is_and_what_it_is_called_is_not_up_to_the_page() {
