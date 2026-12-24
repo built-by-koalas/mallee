@@ -43,8 +43,8 @@ export interface ChangesProps {
   title: string;
   ask: Link["ask"];
   up: boolean;
-  /** in the work pane, which has the head: whether the list of files is asked for */
-  files?: boolean;
+  /** in the work pane, which has the head: the list of files drops down from the line that says where one is */
+  pane?: true;
   /** It becomes another one whenever its agent changed files: read them again then, and keep the reader's place. */
   mark: string;
 }
@@ -163,8 +163,8 @@ const FileCard = memo(function FileCard(props: {
         {open > 0 && <span class="ch-open">{open} finding{open === 1 ? "" : "s"}</span>}
         <Counts added={added} removed={removed} told={toldOf(parts)} />
         <Tip words="Looked at">
-          <button type="button" class="sign ch-sign" aria-pressed={looked === "yes"} onClick={() => { props.onLook(entry.path, looked === "yes" ? undefined : hashOf(parts)); stay(); }}>
-            <Icon of="tick" />
+          <button type="button" class="sign ch-sign ch-look" aria-pressed={looked === "yes"} onClick={() => { props.onLook(entry.path, looked === "yes" ? undefined : hashOf(parts)); stay(); }}>
+            <Icon of={looked === "yes" ? "tick" : "ring"} />
           </button>
         </Tip>
         <Tip words={copied ? "Copied" : "Copy path"}>
@@ -211,12 +211,14 @@ const FileCard = memo(function FileCard(props: {
 });
 
 /** What a thread changed, read only. Refreshes one request at a time when `mark` changes, keeping the reader's place. */
-export const Changes = memo(function Changes({ thread, title, ask, up, mark, files: shown }: ChangesProps): JSX.Element {
+export const Changes = memo(function Changes({ thread, title, ask, up, mark, pane }: ChangesProps): JSX.Element {
   const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
   const [limit, setLimit] = useState(FILES_PAGE);
   /** the list of files, where it is folded away */
   const [folded, setListed] = useState(false);
-  const listed = shown ?? folded;
+  /** in the pane: the list is down over the files */
+  const [down, setDown] = useState(false);
+  const listed = pane ? down : folded;
   /** folders of the tree that were closed */
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
   /** the files that were there as the thread's changes were opened: the tree is theirs, so that no row moves as more come */
@@ -340,7 +342,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
   const readingNow = (): void => {
     const scroller = activeScroller();
     if (!scroller) return;
-    const under = scroller.getBoundingClientRect().top + 60;
+    const under = scroller.getBoundingClientRect().top + (scroller.querySelector<HTMLElement>(".ch-stays")?.offsetHeight ?? 0) + 60;
     const cards = [...scroller.querySelectorAll<HTMLElement>(".ch-card")];
     const at = cards.findLast((card) => card.getBoundingClientRect().top <= under) ?? cards[0];
     setReading(at?.getAttribute("aria-label") ?? undefined);
@@ -399,8 +401,8 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
         // (of a change, its first line)
         // (in two columns, the line over it is two back)
         .filter((el) => step.to !== "change" || !(el.closest(".ch-two") ? el.previousElementSibling?.previousElementSibling : el.previousElementSibling)?.matches(".mc-add, .mc-del"));
-      // (a little under the upper edge, so that what stands over a change is seen)
-      const under = step.to === "change" ? 60 : 0;
+      // (under what stays at the top, and for a change a little more, so that what stands over it is seen)
+      const under = (scroller.querySelector<HTMLElement>(".ch-stays")?.offsetHeight ?? 0) + (step.to === "change" ? 60 : 0);
       const top = scroller.getBoundingClientRect().top + under;
       const i = nextAt(at.map((el) => el.getBoundingClientRect().top), top, step.way);
       if (i === undefined) return;
@@ -425,6 +427,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
         class="ch-file-btn"
         aria-current={file.path === marked ? "true" : undefined}
         onClick={() => {
+          setDown(false);
           const idx = cards.findIndex((parts) => parts[0]!.id === file.id);
           if (idx >= limit) setLimit(idx + 1);
           requestAnimationFrame(() => jumpTo(file.id));
@@ -440,7 +443,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
     </li>
   );
 
-  const head = shown === undefined && (
+  const head = !pane && (
     <Top title="Changes" who={title !== "" ? title : undefined} back={{ at: "thread", thread }}>
       <button type="button" class="b ch-fold" aria-pressed={listed} onClick={() => setListed(!listed)}>Files</button>
       <Go class="ch-close" to={{ at: "thread", thread }}>
@@ -503,33 +506,44 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
   const remaining = cards.length - visible.length;
   const fileCount = changes.files > 0 ? changes.files : files.filter((f) => entries.some((e) => e.path === f.path && !e.gone)).length;
 
+  const list = (
+    <nav class="ch-files" aria-label="Changed files">
+      <p class="ch-files-head">
+        {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}<Counts added={changes.added} removed={changes.removed} /></>}
+      </p>
+      <ul class="ch-files-list">
+        {tree && treeRows(files.filter((f) => first.has(f.path)), closed).map((row) => ("file" in row ? fileRow(row.file, row.depth) : (
+          <li key={`${row.path}/`}>
+            <button type="button" class="ch-file-btn ch-dir" aria-expanded={row.open} style={{ marginLeft: `${row.depth * 16}px` }}
+              onClick={() => setClosed((was) => { const now = new Set(was); if (!now.delete(row.path)) now.add(row.path); return now; })}>
+              <span aria-hidden="true">{row.open ? "▾" : "▸"}</span> {row.folder}/
+            </button>
+          </li>
+        )))}
+        {byFolder(tree ? files.filter((f) => !first.has(f.path)) : files).flatMap(([dir, its], run) => [
+          dir !== "" && <li key={`${run} ${dir}/`} class="ch-folder" aria-hidden="true">{dir}/</li>,
+          ...its.map((file) => fileRow(file)),
+        ])}
+      </ul>
+    </nav>
+  );
+  const lookedLine = `${lookedAt} of ${there.length} looked at`;
+
   return (
     <>
       {head}
       <div class="ch-split" data-files={listed || undefined} ref={splitRef}>
-        <nav class="ch-files" aria-label="Changed files">
-          <p class="ch-files-head">
-            {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}<Counts added={changes.added} removed={changes.removed} /></>}
-          </p>
-          <ul class="ch-files-list">
-            {tree && treeRows(files.filter((f) => first.has(f.path)), closed).map((row) => ("file" in row ? fileRow(row.file, row.depth) : (
-              <li key={`${row.path}/`}>
-                <button type="button" class="ch-file-btn ch-dir" aria-expanded={row.open} style={{ marginLeft: `${row.depth * 16}px` }}
-                  onClick={() => setClosed((was) => { const now = new Set(was); if (!now.delete(row.path)) now.add(row.path); return now; })}>
-                  <span aria-hidden="true">{row.open ? "▾" : "▸"}</span> {row.folder}/
-                </button>
-              </li>
-            )))}
-            {byFolder(tree ? files.filter((f) => !first.has(f.path)) : files).flatMap(([dir, its], run) => [
-              dir !== "" && <li key={`${run} ${dir}/`} class="ch-folder" aria-hidden="true">{dir}/</li>,
-              ...its.map((file) => fileRow(file)),
-            ])}
-          </ul>
-        </nav>
+        {!pane && list}
         <div class="scroll" ref={scrollRef} tabIndex={0} role="region" aria-label="Changed lines">
           <div class={wraps ? "ch-wide ch-wrap" : "ch-wide"}>
-            <div class="ch-bar">
-              <span>{lookedAt} of {there.length} looked at</span>
+            <div class={pane ? "ch-bar ch-stays" : "ch-bar"} onKeyDown={(e) => { if (down && e.key === "Escape") { e.preventDefault(); setDown(false); } }}>
+              {pane ? (
+                <button type="button" class="ch-where" aria-expanded={down} onClick={() => setDown(!down)}>
+                  <span>{lookedLine}</span>
+                  <strong>{files.find((f) => f.path === marked)?.base}</strong>
+                  <Icon of="right" />
+                </button>
+              ) : <span>{lookedLine}</span>}
               <Tip words="Wrap long lines">
                 <button type="button" class="sign ch-sign" aria-pressed={wraps} onClick={() => set("mallee.wrap", !wraps, setWraps)}><Icon of="wrap" /></button>
               </Tip>
@@ -538,6 +552,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
                   <button type="button" class="sign ch-sign" aria-pressed={two} onClick={() => set("mallee.two", !two, setTwo)}><Icon of="columns" /></button>
                 </Tip>
               )}
+              {pane && down && list}
             </div>
             {visible.map((parts) => {
               const { path } = parts[0]!;

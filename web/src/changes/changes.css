@@ -89,7 +89,8 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--code);
+  /* (the card's ground is see-through: the pane's lies under it, so that no line shines through) */
+  background: linear-gradient(var(--code), var(--code)), var(--pop);
   min-height: 36px;
   /* (the fold sign's strokes begin at the card's inner edge, 12) */
   padding: 4px 8px 4px 3px;
@@ -127,6 +128,11 @@
 .ch-sign[aria-pressed="true"] { background: var(--sel); }
 .ch-sign[aria-pressed="true"] .icon { stroke: var(--tint-t); }
 .ch-sign[aria-expanded="true"] .icon { transform: rotate(90deg); }
+/* An empty ring before, a filled one with its tick after. */
+.ch-look[aria-pressed="true"] { background: none; }
+.ch-look[aria-pressed="true"] .icon { border-radius: 50%; background: var(--tint-t); stroke: var(--pop); stroke-width: 2.5; }
+/* What is drawn out of the flow (the words only read out) stays inside what scrolls, so the page never scrolls for it. */
+.ch-split, .ch-split > .scroll, .ch-card, .ch-files { position: relative; }
 .ch-part + .ch-part { margin-top: 8px; }
 .ch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-bottom: 8px; font-size: 13px; color: var(--t2); }
 .ch-bar > span { margin-right: auto; font-variant-numeric: tabular-nums; }

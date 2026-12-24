@@ -1,6 +1,6 @@
 // The right side of a thread: who works on it, its command as it runs, what it changed, its plan. Nothing is answered or started here.
 import type { ComponentProps, JSX } from "preact";
-import { useId, useState } from "preact/hooks";
+import { useId } from "preact/hooks";
 import { Changes } from "../changes/Changes.tsx";
 import { Go } from "../Go.tsx";
 import { Markdown } from "../Markdown.tsx";
@@ -32,7 +32,6 @@ export function Work({ entries = [], live = false, agents = [], side, onSide, ..
 
 function Pane({ entries, live, agents, side, onSide, ...changes }: ComponentProps<typeof Changes> & { entries: readonly Entry[]; live: boolean; agents: readonly Row[]; side: Side; onSide(side: Side): void }): JSX.Element {
   const { pane, held } = side;
-  const [files, setFiles] = useState(false);
   const onPane = (to: Pane): void => onSide({ ...side, pane: to });
   const id = useId();
   const ran = pane === "command" ? lastCommand(entries) : undefined;
@@ -59,11 +58,6 @@ function Pane({ entries, live, agents, side, onSide, ...changes }: ComponentProp
         </div>
         {/* after the last sign, so that choosing one moves none */}
         <span class="wk-name" aria-hidden="true">{NAMES[pane]}</span>
-        {pane === "changes" && (
-          <Tip words="Files" side="bottom">
-            <button type="button" class="sign wk-files" aria-pressed={files} onClick={() => setFiles(!files)}><Icon of="files" /></button>
-          </Tip>
-        )}
         <Tip words="Hold" side="bottom">
           <button type="button" class="sign wk-hold" aria-pressed={held} onClick={() => onSide(hold(side, changes.thread))}><Icon of={held ? "play" : "pause"} /></button>
         </Tip>
@@ -73,7 +67,7 @@ function Pane({ entries, live, agents, side, onSide, ...changes }: ComponentProp
       </header>
       <div class="wk-body" id={`${id}-body`} role="tabpanel" aria-labelledby={`${id}-${pane}`} tabIndex={0}>
         {pane === "agents" ? <Agents rows={agents} />
-          : pane === "changes" ? <Changes {...changes} files={files} />
+          : pane === "changes" ? <Changes {...changes} pane />
           : pane === "plan" ? plan ? <Markdown text={plan} /> : <p class="wk-none">No plan in this thread.</p>
           : ran ? <Terminal key={ran.turn.n} turn={ran.turn} command={ran.command} running={ran.turn.status === "running" || (live && ran.turn.status === "")} />
           : <p class="wk-none">No command yet.</p>}

@@ -495,6 +495,35 @@ const rules = {
       await p.close();
     }
   },
+  async "with many files only the pane scrolls, a head hides the lines under it, and the list drops from the line at the top"() {
+    for (const [at, width] of [["changesMany", 1280], ["shop", 1544]]) {
+      const p = await browser.newPage({ viewport: { width, height: 700 } });
+      await p.goto(`${AT}/t/till?sample=${at}`);
+      await p.getByRole("button", { name: "Show the work" }).click();
+      await p.getByRole("tab", { name: "Changes" }).click();
+      await p.locator(".ch-card").first().waitFor();
+      const where = p.locator(".ch-where");
+      const stood = (await where.boundingBox()).y;
+      await p.locator(".ch-split").evaluate((e) => e.scrollTo(0, 600));
+      await p.waitForTimeout(200);
+      assert.deepEqual(await p.evaluate(() => [document.scrollingElement.scrollHeight - innerHeight, document.scrollingElement.scrollWidth - innerWidth]), [0, 0], `${at}: the page scrolls`);
+      assert.ok(Math.abs((await where.boundingBox()).y - stood) <= 4, `${at}: the line left the top`);
+      const through = await p.evaluate(() => {
+        const under = document.querySelector(".ch-stays").getBoundingClientRect().bottom;
+        const head = [...document.querySelectorAll(".ch-card-head")].find((h) => Math.abs(h.getBoundingClientRect().top - under) <= 1);
+        if (!head) return "no head stays";
+        const r = head.getBoundingClientRect();
+        if (!head.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) return "lines lie over the head";
+        return getComputedStyle(head).backgroundColor.startsWith("rgba") ? "the head is see-through" : "";
+      });
+      assert.equal(through, "", at);
+      await where.click();
+      assert.ok(await p.locator(".ch-files").evaluate((e) => e.scrollWidth <= e.clientWidth), `${at}: the list scrolls sideways`);
+      await p.keyboard.press("Escape");
+      await p.locator(".ch-files").waitFor({ state: "detached" });
+      await p.close();
+    }
+  },
   async "nothing that can be pressed moves as the changes come"() {
     for (const width of [1199, 420]) for (const at of ["till", "shed"]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });
