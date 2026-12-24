@@ -1193,6 +1193,8 @@ enum Operation<'a> {
     Presence(&'a str),
     Manage(org::Command),
     Roster(roster::Roster<'a>),
+    /// `roster init` with the kit through pipes, for a screen that shows it itself.
+    KitPiped(roster::Roster<'a>),
     Membership(membership::Membership<'a>),
     Rotate { org: &'a str, thread: &'a str, admit: Option<Vec<&'a str>>, remote: Option<&'a str>, stdio: bool },
     Recover(&'a str),
@@ -1240,6 +1242,9 @@ fn exchange(
                 Operation::Roster(command) => session
                     .resume(input, out)
                     .and_then(|()| session.roster(command, input, out, display, roster::prompt)),
+                Operation::KitPiped(command) => session
+                    .resume(input, out)
+                    .and_then(|()| session.roster(command, input, out, display, roster::piped_prompt)),
                 Operation::Membership(command) => {
                     session.resume(input, out).and_then(|()| session.membership(root, command, input, out, display))
                 }
@@ -1292,6 +1297,10 @@ fn exchange(
     }
 }
 
+fn is_pipe(fd: impl std::os::fd::AsFd) -> bool {
+    rustix::fs::fstat(fd).is_ok_and(|s| rustix::fs::FileType::from_raw_mode(s.st_mode) == rustix::fs::FileType::Fifo)
+}
+
 /// Asked for again once a minute: the rest is for the way there, so that nobody drops out between two asks.
 pub(super) const PRESENCE_TTL: u32 = 90;
 
@@ -1301,6 +1310,7 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         _ => (args, None),
     };
     let (args, stdio) = args.strip_suffix(&["--stdio"]).map_or((args, false), |args| (args, true));
+    let (args, piped) = args.strip_suffix(&["--kit-pipe"]).map_or((args, false), |args| (args, true));
     if stdio && remote_name.is_some() {
         return Err(super::HELP.into());
     }
@@ -1325,6 +1335,17 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
         ["watch", log] if org::valid_log(log) => Operation::Watch(log),
         ["presence", log] if org::valid_log(log) => Operation::Presence(log),
         _ => return Err(super::HELP.into()),
+    };
+    // A kit is never written where a person's terminal or a file would keep it by accident.
+    let op = match op {
+        Operation::Roster(command @ roster::Roster::Init(_)) if piped && !stdio => {
+            if io::stdin().is_terminal() || io::stdout().is_terminal() || !is_pipe(io::stdout()) {
+                return Err("--kit-pipe is for a program that reads the kit through a pipe".into());
+            }
+            Operation::KitPiped(command)
+        }
+        _ if piped => return Err(super::HELP.into()),
+        op => op,
     };
     // Refuse bad names before the keychain, the disk or the network is touched.
     if let Operation::Login { name, .. } | Operation::Signup { name, .. } = op

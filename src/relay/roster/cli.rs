@@ -58,6 +58,18 @@ pub enum Prompt<'a> {
     ConfirmPassword,
 }
 
+/// [`prompt`] for a parent that shows the kit itself: the kit goes out as one line, and is read back as one.
+/// Only between private pipes, which the caller checks.
+pub(in crate::relay) fn piped_prompt(p: Prompt<'_>) -> Result<Zeroizing<String>, String> {
+    let Prompt::Save(kit) = p else { return prompt(p) };
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{kit}").and_then(|()| out.flush()).map_err(|_| "cannot hand over the kit")?;
+    // Long enough for the kit, so that no copy is left behind as it grows.
+    let mut typed = Zeroizing::new(String::with_capacity(512));
+    std::io::stdin().read_line(&mut typed).map_err(|_| "cannot read the kit back")?;
+    Ok(Zeroizing::new(typed.trim_end().to_owned()))
+}
+
 pub(in crate::relay) fn prompt(p: Prompt<'_>) -> Result<Zeroizing<String>, String> {
     let text = match p {
         Prompt::Code => "Offline recovery kit: ",

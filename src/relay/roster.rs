@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod cli;
 mod store;
-pub(super) use cli::prompt;
+pub(super) use cli::{piped_prompt, prompt};
 pub use cli::{Prompt, Roster, recover};
 pub(super) use store::{Command, handle};
 

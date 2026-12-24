@@ -765,3 +765,13 @@ mod outbox;
 
 #[path = "relay/org.rs"]
 mod org;
+
+#[test]
+fn the_kit_pipe_is_for_roster_init_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["whoami", "--kit-pipe"][..], &["roster", "backup", "--kit-pipe"], &["roster", "list", "--kit-pipe"]] {
+        let result = run(dir.path(), args, b"");
+        assert!(!result.status.success() && result.stdout.is_empty(), "{args:?}");
+        assert!(!dir.path().join("mallee").exists(), "{args:?}");
+    }
+}

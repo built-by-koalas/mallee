@@ -1,0 +1,315 @@
+//! Start a team, join one, and let somebody in: a few lines asked one after another, then the `mallee relay`
+//! commands behind them. The recovery kit is shown here once and typed back, as on the command line.
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+
+use mallee::relay::ui::grouped;
+use ratatui::crossterm::event::KeyCode;
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use zeroize::Zeroizing;
+
+use super::{WARN, relay, remote, wrap};
+use crate::view::{HOME_META, HOME_TEXT, home_key};
+
+type Secret = Zeroizing<String>;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Kind {
+    Start,
+    Join,
+    Accept,
+    Invite,
+    LetIn,
+}
+
+const TEAM: &str = "Team name (small letters)";
+const ACCOUNT: [&str; 4] = [
+    "Relay machine, as ssh knows it (empty: this computer)",
+    TEAM,
+    "Your name (small letters)",
+    "Password (15 characters or more)",
+];
+
+impl Kind {
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Start => "Start a team",
+            Kind::Join => "Join a team",
+            Kind::Accept => "Accept an invitation",
+            Kind::Invite => "Invite somebody",
+            Kind::LetIn => "Let somebody in",
+        }
+    }
+
+    fn fields(self) -> &'static [&'static str] {
+        match self {
+            Kind::Start | Kind::Join => &ACCOUNT,
+            Kind::Accept => &[TEAM],
+            Kind::Invite => &[TEAM, "Their name"],
+            Kind::LetIn => &[TEAM, "Their name", "Their code, as they sent it"],
+        }
+    }
+}
+
+enum Msg {
+    Kit(Secret),
+    Done(Result<String, String>),
+}
+
+enum Stage {
+    Asking,
+    Working,
+    Kit { kit: Secret, typed: Secret },
+    Done(Result<String, String>),
+}
+
+pub(super) struct Setup {
+    kind: Kind,
+    values: Vec<Secret>,
+    stage: Stage,
+    rx: Receiver<Msg>,
+    tx: Sender<Msg>,
+    /// The kit as typed back, to the thread that waits for it. Gone with the form, which ends the step.
+    typed: Option<Sender<Secret>>,
+}
+
+impl Setup {
+    pub(super) fn new(kind: Kind) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Setup { kind, values: vec![Secret::default()], stage: Stage::Asking, rx, tx, typed: None }
+    }
+
+    /// Whether to draw again.
+    pub(super) fn tick(&mut self) -> bool {
+        let mut again = false;
+        while let Ok(msg) = self.rx.try_recv() {
+            self.stage = match msg {
+                Msg::Kit(kit) => Stage::Kit { kit, typed: Secret::default() },
+                Msg::Done(done) => Stage::Done(done),
+            };
+            again = true;
+        }
+        again
+    }
+
+    fn word(&mut self) -> Option<&mut Secret> {
+        match &mut self.stage {
+            Stage::Asking => self.values.last_mut(),
+            Stage::Kit { typed, .. } => Some(typed),
+            _ => None,
+        }
+    }
+
+    pub(super) fn paste(&mut self, text: &str) {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(word) = self.word() {
+            word.push_str(&line);
+        }
+    }
+
+    /// false where the form is done with and goes.
+    pub(super) fn key(&mut self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::Esc => return false,
+            KeyCode::Char(c) => {
+                if let Some(word) = self.word() {
+                    word.push(c);
+                }
+            }
+            KeyCode::Backspace => _ = self.word().and_then(|w| w.pop()),
+            KeyCode::Enter => match &self.stage {
+                Stage::Done(_) => return false,
+                Stage::Working => {}
+                Stage::Kit { typed, .. } => {
+                    if let Some(to) = &self.typed {
+                        let _ = to.send(typed.clone());
+                    }
+                    self.stage = Stage::Working;
+                }
+                Stage::Asking => {
+                    // (only the relay machine may be left empty)
+                    let empty = self.values.last().is_none_or(|v| v.trim().is_empty());
+                    let may = matches!(self.kind, Kind::Start | Kind::Join) && self.values.len() == 1;
+                    if empty && !may {
+                        return true;
+                    }
+                    if self.values.len() < self.kind.fields().len() {
+                        self.values.push(Secret::default());
+                    } else {
+                        self.go();
+                    }
+                }
+            },
+            _ => {}
+        }
+        true
+    }
+
+    fn go(&mut self) {
+        self.stage = Stage::Working;
+        let (kind, values, tx) = (self.kind, std::mem::take(&mut self.values), self.tx.clone());
+        let (to, typed) = mpsc::channel();
+        self.typed = Some(to);
+        thread::spawn(move || {
+            let ask = |kit: Secret| {
+                tx.send(Msg::Kit(kit)).ok()?;
+                typed.recv().ok()
+            };
+            let done = run(kind, &values, ask);
+            let _ = tx.send(Msg::Done(done));
+        });
+    }
+
+    pub(super) fn lines(&self, width: usize) -> Vec<Line<'static>> {
+        let mut out = vec![Line::styled(self.kind.title(), HOME_TEXT), Line::default()];
+        let mut say = |text: &str, style: Style| out.extend(wrap(text, width).into_iter().map(|l| Line::styled(l, style)));
+        let typing = |text: String| Line::from(vec![Span::styled("> ", home_key()), Span::styled(text, HOME_TEXT), Span::styled("▏", HOME_META)]);
+        match &self.stage {
+            Stage::Asking => {
+                let fields = self.kind.fields();
+                let at = self.values.len() - 1;
+                say(fields[at], HOME_META);
+                let value = self.values.last().map_or("", |v| v.as_str());
+                let secret = fields[at].starts_with("Password");
+                let shown = if secret { "•".repeat(value.chars().count()) } else { value.to_owned() };
+                out.push(typing(shown));
+            }
+            Stage::Working => say("Working…", HOME_META),
+            Stage::Kit { kit, typed } => {
+                say("Your recovery kit. It is shown once: write it down and keep it off this computer. It is what gets you back in if this computer is lost.", WARN);
+                say(kit, HOME_TEXT);
+                say("Type it back:", HOME_META);
+                out.push(typing(wrap(typed, width.saturating_sub(3)).pop().unwrap_or_default()));
+            }
+            Stage::Done(done) => {
+                match done {
+                    Ok(said) => say(said, HOME_TEXT),
+                    Err(why) => say(why, WARN),
+                }
+                say("enter closes this", HOME_META);
+            }
+        }
+        out
+    }
+}
+
+/// `args` to `mallee relay`, at the team's relay.
+fn at(args: &[&str], input: &str) -> Result<String, String> {
+    let at = remote();
+    let args: Vec<&str> = args.iter().copied().chain(at.iter().map(String::as_str)).collect();
+    relay(&args, input)
+}
+
+/// `roster init`, whose kit is shown here and typed back.
+fn enroll(print: &str, ask: impl FnOnce(Secret) -> Option<Secret>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe)
+        .args(["relay", "roster", "init", print, "--kit-pipe"])
+        .args(remote())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut kit = Secret::default();
+    let read = child.stdout.take().map(|out| BufReader::new(out).read_line(&mut kit));
+    if let (Some(Ok(n)), Some(mut to)) = (read, child.stdin.take())
+        && n > 0
+    {
+        match ask(Secret::new(kit.trim_end().to_owned())) {
+            Some(typed) => _ = writeln!(to, "{}", typed.trim()),
+            None => _ = child.kill(),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    Err(said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the kit was not saved").to_owned())
+}
+
+/// The device of this account whose code is the one they sent. Spaces and capitals don't count.
+fn device(listed: &str, name: &str, code: &str) -> Option<String> {
+    let plain = |s: &str| s.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_ascii_lowercase();
+    let code = plain(code);
+    (code.len() == 64).then_some(())?;
+    listed.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find_map(|d| {
+        (d["account"] == name && plain(d["fingerprint"].as_str()?) == code).then(|| d["device"].as_str().map(str::to_owned))?
+    })
+}
+
+fn run(kind: Kind, values: &[Secret], ask: impl FnOnce(Secret) -> Option<Secret>) -> Result<String, String> {
+    let v: Vec<&str> = values.iter().map(|v| v.trim()).collect();
+    match (kind, v.as_slice()) {
+        (Kind::Start | Kind::Join, &[machine, team, name, _]) => {
+            // (as typed: a password may begin or end with a space)
+            let password = values[3].as_str();
+            if !machine.is_empty() && remote().is_empty() {
+                relay(&["remote", "add", team, machine], "")?;
+            }
+            // An account made before is signed in to; the login says what is wrong where neither works.
+            let _ = at(&["signup", name, "--password-stdin"], password);
+            at(&["login", name, "--password-stdin"], password)?;
+            let roster = at(&["roster", "list"], "")?;
+            if roster.contains("\"revision\":0") {
+                enroll(at(&["roster", "fingerprint"], "")?.trim(), ask)?;
+            }
+            if kind == Kind::Join {
+                return Ok(format!("Tell whoever started the team your name: {name}\nWhen they have invited you, press c."));
+            }
+            at(&["org", "create", team], "")?;
+            Ok(format!(
+                "The team {team} is made. Tell the others the relay machine and the team's name.\nPress i to invite each by name, and l to let them in with the code they send."
+            ))
+        }
+        (Kind::Accept, &[team]) => {
+            at(&["org", "accept", team], "")?;
+            let code = at(&["roster", "fingerprint"], "")?;
+            Ok(format!("Send this code to whoever started the team, by a way you both trust:\n{}", grouped(code.trim())))
+        }
+        (Kind::Invite, &[team, name]) => {
+            at(&["org", "invite", team, name], "")?;
+            Ok(format!("{name} is invited. They choose Accept an invitation (c), then send you their code."))
+        }
+        (Kind::LetIn, &[team, name, code]) => {
+            let listed = at(&["org", "devices", team], "")?;
+            let device = device(&listed, name, code).ok_or_else(|| {
+                format!("That code is not {name}'s computer as the relay has it. Nobody was let in. Ask them for it again.")
+            })?;
+            at(&["org", "approve", team, name, &device], "")?;
+            Ok(format!("{name} is in."))
+        }
+        _ => Err("something is missing".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_form_asks_each_line_in_turn_hides_the_password_and_only_their_code_lets_in() {
+        let mut form = Setup::new(Kind::Join);
+        form.key(KeyCode::Enter); // (the machine may be empty)
+        form.key(KeyCode::Enter); // (the team may not)
+        assert_eq!(form.values.len(), 2);
+        for word in ["shop", "bo"] {
+            form.paste(word);
+            form.key(KeyCode::Enter);
+        }
+        form.paste("plum jam");
+        let shown: String = form.lines(60).iter().map(Line::to_string).collect();
+        assert!(shown.contains("••••••••") && !shown.contains("plum"), "{shown}");
+
+        let print = "ab12".repeat(16);
+        let listed = format!(r#"{{"kind":"device","account":"bo","device":"KEY","approved":false,"fingerprint":"{print}"}}"#);
+        assert_eq!(device(&listed, "bo", &grouped(&print).to_uppercase()).as_deref(), Some("KEY"));
+        assert_eq!(device(&listed, "cy", &print), None);
+        assert_eq!(device(&listed, "bo", &"cd34".repeat(16)), None);
+        assert_eq!(device(&listed, "bo", &print[..60]), None);
+    }
+}

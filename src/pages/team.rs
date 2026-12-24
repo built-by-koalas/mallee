@@ -1,6 +1,8 @@
 //! The Team page (experimental): the threads on the team's relay. Read them, write under the line that says who
 //! reads it, and see who is here. All of it goes through `mallee relay`, run beside the screen: the page holds no
 //! key and speaks to no relay itself.
+mod setup;
+
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
@@ -207,6 +209,7 @@ struct Team {
     threads: Option<Result<Vec<Row>, String>>,
     selected: usize,
     open: Option<Open>,
+    form: Option<setup::Setup>,
     busy: bool,
     sending: bool,
     read_at: Option<Instant>,
@@ -223,7 +226,7 @@ pub fn open(_app: &mut App) -> Option<Box<dyn Page>> {
 impl Team {
     fn new() -> Self {
         let (tx, rx) = mpsc::channel();
-        Team { threads: None, selected: 0, open: None, busy: false, sending: false, read_at: None, tx, rx }
+        Team { threads: None, selected: 0, open: None, form: None, busy: false, sending: false, read_at: None, tx, rx }
     }
 
     fn load(&mut self) {
@@ -328,10 +331,10 @@ impl Team {
         let say = |text: &str| wrap(text, width).into_iter().map(|l| Line::styled(l, HOME_META)).collect::<Vec<_>>();
         match &self.threads {
             None => say("Reading…"),
-            Some(Err(why)) => say(&format!("{why}\nTeam threads need a relay sign-in: see mallee relay --help.")),
-            Some(Ok(threads)) if threads.is_empty() => {
-                say("No team threads on this computer yet.\nmallee relay sync <org/thread> brings one here.")
-            }
+            Some(Err(why)) => say(&format!("{why}\n\ns starts a team · j joins one")),
+            Some(Ok(threads)) if threads.is_empty() => say(
+                "No team threads on this computer yet.\n\ns starts a team · j joins one\nc accepts an invitation · i invites somebody · l lets them in",
+            ),
             Some(Ok(threads)) => threads
                 .iter()
                 .enumerate()
@@ -412,6 +415,7 @@ impl Page for Team {
         put(frame, x, area.y, w, self.head());
         let height = area.height.saturating_sub(2) as usize;
         let lines = match &self.open {
+            _ if self.form.is_some() => self.form.as_ref().map_or_else(Vec::new, |f| f.lines(w as usize)),
             Some(open) => Self::thread_lines(open, w as usize, height),
             None => {
                 let lines = self.list_lines(w as usize);
@@ -426,6 +430,7 @@ impl Page for Team {
 
     fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
         let all: &[(&str, &str)] = match &self.open {
+            _ if self.form.is_some() => &[("enter", "next"), ("esc", "close")],
             Some(_) => &[("enter", "send"), ("pgup", "earlier"), ("esc", "threads")],
             None => &[("enter", "open"), ("esc", "back")],
         };
@@ -436,7 +441,23 @@ impl Page for Team {
         if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
             return Did::Passed;
         }
+        if let Some(form) = &mut self.form {
+            if !form.key(key.code) {
+                self.form = None;
+                self.read_at = None;
+            }
+            return Did::Kept;
+        }
         match key.code {
+            KeyCode::Char(c @ ('s' | 'j' | 'c' | 'i' | 'l')) if self.open.is_none() => {
+                self.form = Some(setup::Setup::new(match c {
+                    's' => setup::Kind::Start,
+                    'j' => setup::Kind::Join,
+                    'c' => setup::Kind::Accept,
+                    'i' => setup::Kind::Invite,
+                    _ => setup::Kind::LetIn,
+                }));
+            }
             KeyCode::Enter => self.enter(app),
             KeyCode::Esc if self.open.is_some() => {
                 self.open = None;
@@ -465,11 +486,14 @@ impl Page for Team {
     }
 
     fn paste(&mut self, _app: &mut App, text: &str) {
+        if let Some(form) = &mut self.form {
+            return form.paste(text);
+        }
         self.typed(|w| w.push_str(&text.replace("\r\n", "\n").replace('\r', "\n")));
     }
 
     fn tick(&mut self, app: &mut App) -> (bool, Did) {
-        let mut again = false;
+        let mut again = self.form.as_mut().is_some_and(setup::Setup::tick);
         while let Ok(msg) = self.rx.try_recv() {
             self.took(app, msg);
             again = true;
