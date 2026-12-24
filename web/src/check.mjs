@@ -390,6 +390,29 @@ const rules = {
       await p.close();
     }
   },
+  async "the work's buttons show a sign, and say their words on hover, on focus and to a screen reader"() {
+    for (const width of [1280, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      await p.goto(`${AT}/t/till?sample=shop`);
+      await p.getByRole("button", { name: "Show the work" }).click();
+      const buttons = p.locator(".wk-head button:visible");
+      await p.waitForFunction(() => customElements.get("ui-tooltip"));
+      for (const button of await buttons.all()) {
+        const name = await button.getAttribute("aria-label");
+        assert.ok(name, "a button without words has no name");
+        assert.equal(await button.getAttribute("title"), null);
+        const at = await button.boundingBox();
+        assert.ok(at.width >= 28 && at.height >= 28 && at.x + at.width <= width, `${width} ${name}: ${JSON.stringify(at)}`);
+        await button.hover();
+        const words = p.locator("ui-tooltip-content:visible").filter({ hasText: name });
+        await words.first().waitFor({ timeout: 2000 });
+        assert.deepEqual(await button.boundingBox(), at, `${name}: moved under its words`);
+        await p.keyboard.press("Escape");
+        await words.first().waitFor({ state: "hidden" });
+      }
+      await p.close();
+    }
+  },
   async "nothing that can be pressed moves as the changes come"() {
     for (const width of [1199, 420]) for (const at of ["till", "shed"]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });

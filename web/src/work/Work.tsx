@@ -4,9 +4,10 @@ import { useId, useState } from "preact/hooks";
 import { Changes } from "../changes/Changes.tsx";
 import { Go } from "../Go.tsx";
 import { Markdown } from "../Markdown.tsx";
-import { Glyph, Logo } from "../Marks.tsx";
+import { Glyph, Icon, Logo } from "../Marks.tsx";
 import { Terminal } from "../pieces/Cards.tsx";
 import type { Row } from "../wire.ts";
+import { Tip } from "../ui/Tip.tsx";
 import type { Entry } from "../world.ts";
 import { hold, lastCommand, lastPlan, PANES, toggle, type Pane, type Side } from "./work.ts";
 import "./work.css";
@@ -39,20 +40,34 @@ function Pane({ entries, live, agents, side, onSide, ...changes }: ComponentProp
   const step = (by: number, from: HTMLElement): void => {
     const next = PANES[(PANES.indexOf(pane) + by + PANES.length) % PANES.length]!;
     onPane(next);
-    from.parentElement?.querySelector<HTMLElement>(`[data-pane="${next}"]`)?.focus();
+    from.querySelector<HTMLElement>(`[data-pane="${next}"]`)?.focus();
   };
   return (
     <section class="wk" aria-label="The work">
       <header class="wk-head">
         <div class="wk-tabs" role="tablist" aria-label="The work" onKeyDown={(e) => {
           const by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-          if (by && e.target instanceof HTMLElement) { e.preventDefault(); step(by, e.target); }
+          if (by) { e.preventDefault(); step(by, e.currentTarget); }
         }}>
-          {PANES.map((p) => <button key={p} type="button" role="tab" data-pane={p} id={`${id}-${p}`} aria-selected={p === pane} aria-controls={`${id}-body`} tabIndex={p === pane ? 0 : -1} onClick={() => onPane(p)}>{NAMES[p]}</button>)}
+          {PANES.map((p) => (
+            <Tip key={p} words={NAMES[p]} side="bottom">
+              <button type="button" role="tab" class="sign" data-pane={p} id={`${id}-${p}`} aria-selected={p === pane} aria-controls={`${id}-body`} tabIndex={p === pane ? 0 : -1} onClick={() => onPane(p)}>
+                <Icon of={p} />{p === pane && NAMES[p]}
+              </button>
+            </Tip>
+          ))}
         </div>
-        {pane === "changes" && <button type="button" class="wk-files" aria-pressed={files} onClick={() => setFiles(!files)}>Files</button>}
-        <button type="button" class="wk-hold" aria-pressed={held} onClick={() => onSide(hold(side, changes.thread))}>Hold</button>
-        <button type="button" class="wk-close" aria-label="Close the work" onClick={() => onSide(toggle(side, changes.thread))}>✕</button>
+        {pane === "changes" && (
+          <Tip words="Files" side="bottom">
+            <button type="button" class="sign wk-files" aria-pressed={files} onClick={() => setFiles(!files)}><Icon of="files" /></button>
+          </Tip>
+        )}
+        <Tip words="Hold" side="bottom">
+          <button type="button" class="sign wk-hold" aria-pressed={held} onClick={() => onSide(hold(side, changes.thread))}><Icon of={held ? "play" : "pause"} /></button>
+        </Tip>
+        <Tip words="Close the work" side="bottom">
+          <button type="button" class="sign wk-close" onClick={() => onSide(toggle(side, changes.thread))}><Icon of="close" /></button>
+        </Tip>
       </header>
       <div class="wk-body" id={`${id}-body`} role="tabpanel" aria-labelledby={`${id}-${pane}`} tabIndex={0}>
         {pane === "agents" ? <Agents rows={agents} />
