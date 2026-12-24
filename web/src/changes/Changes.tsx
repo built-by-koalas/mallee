@@ -52,7 +52,7 @@ export interface ChangesProps {
 }
 
 const FILES_PAGE = 40;
-/** Two columns only where the lines have this much room. */
+/** Two columns only where the changes have this much room. */
 const TWO_FROM = 900;
 const NONE: readonly FileEntry[] = [];
 
@@ -437,10 +437,11 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
     return () => removeEventListener("scroll", moved, true);
   }, []);
   useEffect(() => {
-    const lines = scrollRef.current;
-    if (!lines) return;
-    const watch = new ResizeObserver(() => setWide(lines.clientWidth >= TWO_FROM));
-    watch.observe(lines);
+    // (the whole of the changes, a list beside the lines counted in)
+    const all = splitRef.current;
+    if (!all) return;
+    const watch = new ResizeObserver(() => setWide(all.clientWidth >= TWO_FROM));
+    watch.observe(all);
     return () => watch.disconnect();
   }, [view]);
   const set = (name: string, on: boolean, keep: (on: boolean) => void): void => {
@@ -640,14 +641,15 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
                   <Icon of="right" />
                 </button>
               ) : <span>{lookedLine}</span>}
-              <Tip words="Wrap long lines">
-                <button type="button" class="sign ch-sign" aria-pressed={wraps} onClick={() => set("mallee.wrap", !wraps, setWraps)}><Icon of="wrap" /></button>
-              </Tip>
+              {/* (it comes once the width is known: what is after it stands where it stood) */}
               {wide && (
                 <Tip words="Two columns">
                   <button type="button" class="sign ch-sign" aria-pressed={two} onClick={() => set("mallee.two", !two, setTwo)}><Icon of="columns" /></button>
                 </Tip>
               )}
+              <Tip words="Wrap long lines">
+                <button type="button" class="sign ch-sign" aria-pressed={wraps} onClick={() => set("mallee.wrap", !wraps, setWraps)}><Icon of="wrap" /></button>
+              </Tip>
               {pane && down && list}
             </div>
             {visible.map((parts) => {
