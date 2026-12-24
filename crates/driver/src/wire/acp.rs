@@ -471,10 +471,7 @@ impl Wire for Acp {
     }
 
     fn start(&self, s: &Start) -> Result<u32, String> {
-        // until the stand-in and one real try show that it asks before it acts
-        if s.agent == "grok" && !s.env.iter().any(|(k, _)| k == "MALLEE_ACP_TRY") {
-            return Err("mallee doesn't drive grok over its protocol yet: start it in its own terminal".into());
-        }
+        super::off(&s.agent, &s.env)?;
         std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
         if s.dir.join("in.jsonl").exists() {
             return Err("this stream folder has had its process".into());
@@ -579,10 +576,6 @@ impl Wire for Acp {
         if !s.choices.iter().any(|c| c.value == value) {
             return Err(format!("{} has no such choice", s.name));
         }
-        // the mode it was started in is no longer the folder's, whatever comes of this
-        if s.kind == Kind::Mode {
-            let _ = std::fs::remove_file(dir.join("mode"));
-        }
         if setting == MODES {
             call(dir, MODES, json!({"sessionId": session, "modeId": value}))?;
             let mut now = kept(dir, "session.json");
@@ -612,11 +605,22 @@ impl Wire for Acp {
             "agy" => "--conversation",
             other => return Err(format!("{other} has no session to open")),
         };
-        // changed since, by `set` or by itself: the mode it was started in is no longer it
-        if std::fs::read_to_string(dir.join("mode.id")).is_ok_and(|then| then != self.mode_now(dir)) {
-            return Err("Its mode has changed since it started, so it isn't opened in its own terminal".into());
+        super::mode_argv(agent, &self.mode(dir)?, vec![agent.into(), flag.into(), id.into()])
+    }
+
+    fn mode(&self, dir: &Path) -> Result<String, String> {
+        let started = super::started_in(dir)?;
+        let now = self.mode_now(dir);
+        // still the one it began in, else changed by `set` or by itself
+        if std::fs::read_to_string(dir.join("mode.id")).is_ok_and(|then| then == now) {
+            return Ok(started);
         }
-        super::in_mode(dir, agent, vec![agent.into(), flag.into(), id.into()])
+        match now.as_str() {
+            "plan" => Ok("plan".into()),
+            // (asking is never the looser side)
+            "ask" | "default" => Ok("ask".into()),
+            _ => Err("Its mode has changed to one mallee can't start it in, so it isn't opened elsewhere".into()),
+        }
     }
 }
 

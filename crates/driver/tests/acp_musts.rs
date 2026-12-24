@@ -49,7 +49,8 @@ impl Stage {
         let root = std::env::temp_dir().join(format!("mallee-musts-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        for agent in ["grok", "opencode"] {
+        // every name, so that no agent of this computer's is ever run
+        for agent in ["grok", "opencode", "agy", "codex"] {
             std::fs::write(root.join(agent), STAND).unwrap();
             std::fs::set_permissions(root.join(agent), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -58,7 +59,7 @@ impl Stage {
 
     fn spec(&self, agent: &str, task: &str) -> Start {
         let path = format!("{}:{}", self.0.display(), std::env::var("PATH").unwrap());
-        Start { dir: self.0.join(format!("s-{task}-{agent}")), cwd: self.0.clone(), agent: agent.into(), task: task.into(), env: vec![("PATH".into(), path)], ..Default::default() }
+        Start { dir: self.0.join(format!("s-{task}-{agent}")), cwd: self.0.clone(), agent: agent.into(), task: task.into(), env: vec![("PATH".into(), path), ("MALLEE_ACP_TRY".into(), "1".into())], ..Default::default() }
     }
 
     fn told(&self, task: &str) -> (PathBuf, &'static dyn Wire) {
@@ -148,13 +149,14 @@ fn its_own_terminal_is_in_the_same_mode_or_not_at_all() {
 }
 
 #[test]
-fn grok_over_its_protocol_is_off() {
-    let st = Stage::new("grok");
-    let w = wire::of("grok").unwrap();
-    for mode in ["", "ask", "plan", "auto"] {
-        let mut s = st.spec("grok", "ask");
-        (s.dir, s.mode) = (st.0.join(format!("g{mode}")), mode.into());
-        assert!(w.start(&s).is_err(), "{mode:?}");
+fn each_agent_over_its_protocol_is_off_and_says_why() {
+    let st = Stage::new("off");
+    for agent in ["grok", "opencode", "agy", "codex"] {
+        let mut s = st.spec(agent, "ask");
+        s.env.retain(|(k, _)| k != "MALLEE_ACP_TRY");
+        let why = wire::of(agent).unwrap().start(&s).unwrap_err();
+        assert!(why.contains(agent) && why.contains("its own terminal"), "{why}");
+        assert!(!s.dir.exists(), "{agent}: nothing is made");
     }
 }
 
@@ -214,11 +216,24 @@ fn a_refused_setting_is_not_a_turns_end() {
 }
 
 #[test]
-fn a_mode_changed_since_the_start_is_not_opened_as_the_old_one() {
+fn after_a_change_of_mode_its_terminal_has_the_new_one_or_is_refused() {
     let st = Stage::new("changed");
-    let (dir, w) = st.told("hold");
-    assert!(w.terminal(&dir, "opencode", "x").is_ok());
-    let mode = w.settings(&dir).into_iter().find(|s| s.kind == wire::Kind::Mode).unwrap();
-    w.set(&dir, &mode.id, "plan").unwrap();
-    assert!(w.terminal(&dir, "opencode", "x").is_err());
+    let plan = |dir: &Path| wire::of("opencode").unwrap().terminal(dir, "opencode", "x").map(|a| a.join(" ").contains("\"default_agent\":\"plan\""));
+    let set = |dir: &Path, to: &str| {
+        let w = wire::of("opencode").unwrap();
+        let mode = w.settings(dir).into_iter().find(|s| s.kind == wire::Kind::Mode).unwrap();
+        w.set(dir, &mode.id, to).unwrap();
+    };
+    let (dir, _) = st.told("hold");
+    assert_eq!(plan(&dir), Ok(false));
+    set(&dir, "plan");
+    assert_eq!(plan(&dir), Ok(true));
+    set(&dir, "build");
+    assert_eq!(plan(&dir), Ok(false));
+    // started in plan, taken out of it: "build" is no mode of mallee's to open it in
+    let mut s = st.spec("opencode", "ask");
+    s.mode = "plan".into();
+    wire::of("opencode").unwrap().start(&s).unwrap();
+    set(&s.dir, "build");
+    assert!(plan(&s.dir).is_err());
 }

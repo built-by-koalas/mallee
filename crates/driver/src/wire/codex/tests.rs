@@ -18,6 +18,7 @@ fn run(name: &str, task: &str, env: &[(&str, &str)]) -> (Run, Start) {
     std::fs::create_dir_all(root.join("bin")).unwrap();
     std::os::unix::fs::symlink(STAND_IN, root.join("bin/codex")).unwrap();
     let mut env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    env.push(("MALLEE_ACP_TRY".into(), "codex".into()));
     env.push(("PATH".into(), format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap())));
     let start = Start { dir: root.join("s"), cwd: root.clone(), agent: "codex".into(), task: task.into(), env, ..Default::default() };
     (Run(root), start)

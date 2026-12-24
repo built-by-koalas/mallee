@@ -50,6 +50,7 @@ impl Wire for Codex {
     }
 
     fn start(&self, s: &Start) -> Result<u32, String> {
+        super::off("codex", &s.env)?;
         std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
         std::fs::write(s.dir.join("wire"), "codex").map_err(|e| e.to_string())?;
         keep(&s.dir, [("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)])?;
