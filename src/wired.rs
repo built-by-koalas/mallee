@@ -109,6 +109,17 @@ pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Another mode, by its protocol's own name for it.
+pub(crate) fn set_mode(pane: &str, mode: &str) -> Result<(), String> {
+    let dir = dir(pane);
+    let wire = wire::at(&dir);
+    let offered = wire.settings(&dir);
+    let setting = offered.iter().find(|s| s.kind == Kind::Mode).ok_or("Its mode can't be changed while it runs")?;
+    let choice = setting.choices.iter().find(|c| c.value.eq_ignore_ascii_case(mode) || c.name.eq_ignore_ascii_case(mode))
+        .ok_or_else(|| format!("It offers no mode {mode}"))?;
+    wire.set(&dir, &setting.id, &choice.value)
+}
+
 /// The pictures the words name by path, as a protocol takes them. Their paths stay in the words.
 pub(crate) fn pictures(words: &str) -> Vec<Image> {
     use base64::Engine;

@@ -17,6 +17,7 @@ pub fn attach_command(session: &str) -> std::process::Command {
 /// A temporary view keeps the agent in its original window, even across tmux servers.
 pub fn agent_screen(pane: &str, beside: bool) -> Result<std::process::Command, String> {
     if pane.is_empty() { return Err("Start an agent first".into()); }
+    if crate::wired::is(pane) { return Err("This thread has no screen of its own · ⌃\\ on it opens it in its own terminal".into()); }
     let target = run(&["display-message", "-p", "-t", pane, "#{socket_path}\t#{window_id}\t#{pane_id}"])?;
     let mut fields = target.trim_end().rsplitn(3, '\t');
     let (Some(id), Some(window), Some(socket)) = (fields.next(), fields.next(), fields.next()) else {

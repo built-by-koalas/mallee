@@ -19,7 +19,7 @@ pub fn describe(a: &Asks, agent: &str) -> Value {
         "custom": own.is_some(), "write_in": own.and_then(|k| k.parse::<usize>().ok())})
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     Choices(Vec<u64>),
     Words(String),
@@ -622,6 +622,8 @@ pub fn reply(pane: &str, agent: &str, expected: &Asks, reply: &Reply) -> Result<
 pub(crate) type Asked<'a> = Option<&'a dyn Fn() -> bool>;
 
 pub(crate) fn reply_for(pane: &str, agent: &str, expected: &Asks, reply: &Reply, asked: Asked) -> Result<(), String> {
+    // no terminal to type into: the answer goes to the request it was shown for
+    if crate::wired::is(pane) { return crate::sub::answer_wired(pane, expected, reply.clone()); }
     // (as of now: waiting for the pane takes time, and a stop pressed meanwhile is the later word)
     let who = crate::halt::Who::of_command();
     // The next tab can appear while the last answer still waits for its redraw.
@@ -1584,6 +1586,7 @@ fn replies_follow_the_question_and_the_final_selection() {
 
 /// One click toggles a checkbox rather than submitting the whole checklist.
 pub(crate) fn pick(pane: &str, agent: &str, a: &Asks, n: u64) -> Result<(), String> {
+    if !a.ticked.is_empty() && crate::wired::is(pane) { return Err("Several can be chosen here: type them, separated by \", \".".into()); }
     if !a.ticked.is_empty() {
         let _input = crate::mux::input(pane)?;
         return toggle(pane, agent, a, n);

@@ -620,6 +620,15 @@ fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
 }
 
+/// Whether the one just opened still runs a moment later; else it is closed, and the old one stays.
+fn stands(new: &str, old: &mux::Pane) -> Result<(), String> {
+    std::thread::sleep(Duration::from_millis(1500));
+    if mux::alive(new) { return Ok(()); }
+    let why = mux::last_said(new);
+    mux::close(new);
+    Err(format!("{} didn't come up: {why}. {} stays as it was.", old.agent, called(old)))
+}
+
 /// Says on the new pane that it took the old one's place with this conversation: a screen showing the old one moves
 /// over to it (switching::follows).
 fn takes_over(old: &str, new: &str, id: &str) {
@@ -670,9 +679,9 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let (labels, cwd) = (moved(&p.id), p.folder().to_string());
     if wire.can(dir).both { return Err("This agent's terminal can't be opened yet.".into()); }
-    if mallee_driver::wire::alive(dir) { crate::headless::stop(dir)?; }
-    let pane = mux::open_with_parent(root, &cwd, &p.agent, &argv, Some((&p.parent, &p.name)), "", who)
-        .map_err(|e| format!("{e}. {} has ended here; its conversation is kept.", called(p)))?;
+    // the new one stands before the old one is stopped (at rest, it writes nothing): failing, the old one stays
+    let pane = mux::open_with_parent(root, &cwd, &p.agent, &argv, Some((&p.parent, &p.name)), "", who)?;
+    stands(&pane, p)?;
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     takes_over(&p.id, &pane, &id);
     mux::close(&p.id);
@@ -693,9 +702,10 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let argv = crate::agents::argv(&p.agent, &of("model"), &of("effort"), &[]);
     let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, mode, resume: Some(id.clone()), env: acp_try(), ..Default::default() };
     let old_pid = mux::pid(&p.id).unwrap_or_default();
+    // as above: its protocol takes the session up first, and its terminal closes only then
+    let pane = mux::open_wired(root, &p.parent, &p.name, start, who)?;
+    stands(&pane, p)?;
     mux::close(&p.id);
-    let pane = mux::open_wired(root, &p.parent, &p.name, start, who)
-        .map_err(|e| format!("{e}. {}'s terminal is closed; its conversation {id} is kept.", called(p)))?;
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     mux::tag(&pane, "conv", &id);
     mux::tag(&pane, "replaced", &format!("{} {old_pid} {id}", p.id));
@@ -2089,6 +2099,15 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
         asks::Reply::Note(..) => return Err("This question does not take notes".into()),
     };
     mallee_driver::wire::at(dir).answer(dir, request, a, &words)
+}
+
+/// An answer a screen gives to a thread with no terminal: to the request it was shown for (`prompt`), once.
+pub(crate) fn answer_wired(pane: &str, shown: &Asks, reply: asks::Reply) -> Result<(), String> {
+    let request = shown.prompt.clone().ok_or(CHANGED)?;
+    let shown = Asks { prompt: None, conv: String::new(), ..shown.clone() };
+    answer_stream(&crate::wired::dir(pane), &request, &shown, reply)?;
+    mux::tag(pane, "sent", &now().to_string());
+    Ok(())
 }
 
 pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {

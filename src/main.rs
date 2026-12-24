@@ -5050,7 +5050,10 @@ impl App {
     /// it draws itself; ⌃\ there swaps them back. tmux does it, so mallee
     /// keeps running behind and the agent is never drawn by anyone else.
     fn native_menu(&mut self, command: String) {
-        if self.session.starting.is_some() || self.session.pending.is_some() || self.session.first.is_some() {
+        // (a command typed into an agent's own box: one driven over its protocol has none, and is not moved for it)
+        if mallee::wired::is(&self.session.pane()) {
+            self.session.note = format!("{} has no screen for {command} · ⌃\\ opens it in its own terminal", self.session.agent);
+        } else if self.session.starting.is_some() || self.session.pending.is_some() || self.session.first.is_some() {
             self.session.note = "Wait for delivery before opening agent commands".into();
         } else if self.session.disconnected() {
             self.session.note = "Reconnect the agent first".into();
