@@ -102,6 +102,20 @@ def play(root: Path, agent: str, case: str) -> None:
         foot = [r for r in t.tmux("capture-pane", "-pt", t.target).splitlines() if r.strip()][-1]
         assert f" {agent}  ⌄" in foot, f"not named {agent}: {foot.strip()}"
     if case != "across-fails": named()
+    if case == "picks":   # a pick typed while it starts would be overwritten: refused, in words
+        for command in ("/model shop-one", "/agent pi", "/effort high"):
+            t.keys("-l", command)
+            t.expect(command)
+            t.keys("Enter")
+            t.expect("pick once it is up")
+            named()
+            t.keys("C-u")
+        assert not (home / "up").exists(), "too slow to pick before the agent was up"
+        until(lambda: (home / "up").exists() and "waking" not in t.expect(""), lambda: f"never up:\n{t.expect('')}")
+        time.sleep(1)
+        named()
+        assert told(home) == before, told(home)
+        return
     if case == "across-fails":   # its agent ends as it starts: the thread stays its own agent's, and takes it up again
         t.expect("that model is not to be had")
         time.sleep(1)
@@ -157,7 +171,7 @@ def main() -> None:
     agents = sys.argv[2:] or ["claude", "codex", "agy"]
     failed = []
     for agent in agents:
-        for case in ("sent", "typed", "two", "home", "start", "across", "across-fails"):
+        for case in ("sent", "typed", "two", "home", "start", "across", "across-fails", "picks"):
             with tempfile.TemporaryDirectory(prefix="ww-", dir="/tmp", ignore_cleanup_errors=True) as tmp:
                 try:
                     play(Path(tmp), agent, case)

@@ -3500,6 +3500,10 @@ impl App {
                 match words.as_slice() {
                     ["quit" | "q" | "exit"] => return self.quit = true,
                     ["help" | "h"] => return self.help = Some(Help::default()),
+                    // (what is being taken up would overwrite it, as in the ribbon)
+                    ["agent" | "harness" | "switch" | "model" | "effort", ..] if self.session.starting.as_ref().is_some_and(|s| s.conv.is_some()) => {
+                        return self.session.note = "Its agent is starting: pick once it is up.".into();
+                    }
                     // it ended here: its conversation goes to that one
                     ["agent" | "harness" | "switch", agent, rest @ ..] if self.session.disconnected() => {
                         return self.hand(agent, rest.first().copied(), rest.get(1).copied());
