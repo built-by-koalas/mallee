@@ -204,64 +204,84 @@ const SENT: &str = "CREATE TABLE IF NOT EXISTS thread_sent(
 CREATE TABLE IF NOT EXISTS thread_claim(
     conversation TEXT NOT NULL, turn INTEGER NOT NULL, matched_at INTEGER, PRIMARY KEY(conversation, turn))";
 
-/// The person sent `words` by mallee to this conversation at `made` (unix seconds), its last message then number
-/// `after`.
-pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64, made: i64) -> Result<(), String> {
+/// On a shrink, pass Some(last turn kept) before replacements, even for an empty batch. None closes only open sends.
+/// Discarded numbers remain in thread_claim so they can never take another send.
+pub(super) fn close_sends(db: &Connection, conversation: &str, keep: Option<i64>) -> Result<(), String> {
     db.execute_batch(SENT).map_err(|e| e.to_string())?;
-    db.execute("INSERT INTO thread_sent(conversation, words, after, made) VALUES (?1,?2,?3,?4)", params![conversation, words, after, made])
-        .map(drop)
-        .map_err(|e| e.to_string())
+    db.execute(
+        "DELETE FROM thread_sent WHERE conversation=?1 AND (turn IS NULL OR turn>?2)",
+        params![conversation, keep],
+    ).map(drop).map_err(|e| e.to_string())
 }
 
-/// Whether message `turn` of the conversation is one the person sent. It uses up one send, the oldest of these
-/// words made before that message, and that send stands for no other message. No send stays open for a later
-/// message to take: those older than the one taken are dropped, and a message that is none of them uses up the
-/// oldest. Where in doubt the words are held.
-/// A send runs out: its message is one dated no more than `OPEN_SECS` after it (a little before, for clocks).
-/// The caller asks for EVERY message of the person's, in order, from when the send was made, and takes an error
-/// for no.
-pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, at: i64, words: Option<&str>) -> Result<bool, String> {
-    db.execute_batch(SENT).map_err(|e| e.to_string())?;
-    let e = |e: rusqlite::Error| e.to_string();
-    let tx = db.unchecked_transaction().map_err(e)?;
-    // A transcript can shrink and reuse a number. Only its first appearance may take a send.
-    let first = tx.execute(
-        "INSERT INTO thread_claim(conversation, turn) VALUES (?1,?2) ON CONFLICT DO NOTHING",
-        params![conversation, turn],
-    ).map_err(e)?;
-    if first == 1 {
-        // Prefer the oldest exact match, otherwise consume the oldest eligible send without a match.
-        let used: Option<(i64, bool)> = tx
-            .query_row(
-                "UPDATE thread_sent SET turn=?2 WHERE id=(SELECT id FROM thread_sent
-                     WHERE conversation=?1 AND turn IS NULL AND after<?2 AND ?4 BETWEEN made-5 AND made+?5
-                     ORDER BY (words IS ?3) DESC, id LIMIT 1)
-                 AND NOT EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn=?2)
-                 RETURNING id, words IS ?3",
-                params![conversation, turn, words, at, OPEN_SECS],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(e)?;
-        if let Some((id, true)) = used {
-            tx.execute(
-                "UPDATE thread_claim SET matched_at=?3 WHERE conversation=?1 AND turn=?2",
-                params![conversation, turn, at],
-            ).map_err(e)?;
-            tx.execute(
-                "DELETE FROM thread_sent WHERE conversation=?1 AND turn IS NULL AND after<?2 AND id<?3",
-                params![conversation, turn, id],
-            ).map_err(e)?;
-        }
-    }
-    let matched = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM thread_claim JOIN thread_sent USING(conversation, turn)
-             WHERE conversation=?1 AND turn=?2 AND matched_at=?3 AND words=?4)",
-        params![conversation, turn, at, words],
+/// A turn number is a position in a transcript that can shrink, not an identity.
+fn seen_past(db: &Connection, conversation: &str, last: i64) -> Result<bool, String> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM thread_claim WHERE conversation=?1 AND turn>?2)
+             OR EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn>?2)
+             OR EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn IS NULL AND after>?2)",
+        params![conversation, last],
         |r| r.get(0),
+    ).map_err(|e| e.to_string())
+}
+
+/// The person sent `words` by mallee at `made` (unix seconds), after the last turn they saw.
+pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64, made: i64) -> Result<(), String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    db.execute_batch(SENT).map_err(e)?;
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(e)?;
+    if seen_past(&tx, conversation, after)? {
+        close_sends(&tx, conversation, Some(after))?;
+    }
+    tx.execute("INSERT INTO thread_sent(conversation, words, after, made) VALUES (?1,?2,?3,?4)", params![conversation, words, after, made])
+        .map_err(e)?;
+    tx.commit().map_err(e)
+}
+
+/// Check every person-role turn in order, with its own time. An error means held.
+pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, at: Option<i64>, words: Option<&str>) -> Result<bool, String> {
+    let e = |e: rusqlite::Error| e.to_string();
+    db.execute_batch(SENT).map_err(e)?;
+    let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(e)?;
+    let before = turn.saturating_sub(1);
+    let matched_at: Option<i64> = if seen_past(&tx, conversation, before)? {
+        // Only a previously matched message can be reread. No open send survives a repeated number.
+        let original = tx.query_row(
+            "SELECT matched_at FROM thread_claim JOIN thread_sent USING(conversation, turn)
+                 WHERE conversation=?1 AND turn=?2 AND matched_at=?3 AND words=?4",
+            params![conversation, turn, at, words],
+            |r| r.get(0),
+        ).optional().map_err(e)?;
+        close_sends(&tx, conversation, original.is_none().then_some(before))?;
+        original
+    } else if let (Some(at), Some(words)) = (at, words) {
+        // Use up the first matching send before checking its time. A miss spends the oldest.
+        let used: Option<(i64, bool, bool)> = tx.query_row(
+            "UPDATE thread_sent SET turn=?2 WHERE id=(SELECT id FROM thread_sent
+                 WHERE conversation=?1 AND turn IS NULL ORDER BY (words=?3) DESC, id LIMIT 1)
+             RETURNING id, words=?3, ?4 BETWEEN made-5 AND made+?5",
+            params![conversation, turn, words, at, OPEN_SECS],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional().map_err(e)?;
+        if let Some((id, true, timely)) = used {
+            tx.execute(
+                "DELETE FROM thread_sent WHERE conversation=?1 AND turn IS NULL AND id<?2",
+                params![conversation, id],
+            ).map_err(e)?;
+            timely.then_some(at)
+        } else {
+            None
+        }
+    } else {
+        close_sends(&tx, conversation, None)?;
+        None
+    };
+    tx.execute(
+        "INSERT INTO thread_claim(conversation, turn, matched_at) VALUES (?1,?2,?3) ON CONFLICT DO NOTHING",
+        params![conversation, turn, matched_at],
     ).map_err(e)?;
     tx.commit().map_err(e)?;
-    Ok(matched)
+    Ok(matched_at.is_some())
 }
 
 /// What goes out while the agent waits. `own`: a question known to be the agent's own, with its choices.
@@ -391,10 +411,10 @@ mod tests {
     fn an_agent_that_repeats_the_persons_yes_does_not_go_out_as_the_person() {
         let db = Connection::open_in_memory().unwrap();
         sent(&db, "c1", "yes", 4, 1000).unwrap();
-        let is = |conversation: &str, turn: i64, words: &str| claim(&db, conversation, turn, 1002, Some(words)).unwrap();
+        let is = |conversation: &str, turn: i64, words: &str| claim(&db, conversation, turn, Some(1002), Some(words)).unwrap();
         assert!(is("c1", 5, "yes"));
         assert!(!is("c1", 9, "yes"), "repeated by an agent");
-        assert_eq!(typed("yes", |words| claim(&db, "c1", 9, 1002, words).unwrap()), Typed::Held);
+        assert_eq!(typed("yes", |words| claim(&db, "c1", 9, Some(1002), words).unwrap()), Typed::Held);
         assert!(is("c1", 5, "yes"), "the same message read again");
         assert!(!is("c1", 3, "yes"), "from before the person pressed");
         assert!(!is("c2", 5, "yes"), "another conversation");
@@ -403,40 +423,20 @@ mod tests {
     }
 
     #[test]
-    fn a_reused_turn_cannot_inherit_a_match() {
-        let db = Connection::open_in_memory().unwrap();
-        sent(&db, "c1", "yes", 4, 1000).unwrap();
-        let is = |at, words: &str| claim(&db, "c1", 5, at, Some(words)).unwrap();
-        assert!(is(1002, "yes"));
-        assert!(is(1002, "yes"), "the original read again");
-        assert!(!is(4600, "yes"), "turn 5 after the transcript shrank");
-        assert!(!is(1003, "yes"), "even inside the send window");
-        assert!(!is(1002, "no"), "same time, different words");
-    }
-
-    #[test]
-    fn a_reused_turn_cannot_turn_a_miss_into_a_match() {
-        let db = Connection::open_in_memory().unwrap();
-        sent(&db, "c1", "yes", 4, 1000).unwrap();
-        let is = |at, words: &str| claim(&db, "c1", 5, at, Some(words)).unwrap();
-        assert!(!is(1002, "yes\nand a file"));
-        assert!(!is(4600, "yes"), "the original used up the send without matching it");
-        assert!(!is(1002, "yes"), "even with the original time");
-    }
-
-    #[test]
-    fn a_reused_turn_with_no_eligible_send_stays_held() {
-        let db = Connection::open_in_memory().unwrap();
-        sent(&db, "c1", "yes", 4, 1000).unwrap();
-        assert!(!claim(&db, "c1", 5, 4600, Some("yes")).unwrap());
-        assert!(!claim(&db, "c1", 5, 1002, Some("yes")).unwrap(), "a replacement with an earlier time");
+    fn unknown_time_or_words_cannot_leave_a_send_for_a_later_turn() {
+        for (at, words) in [(None, Some("yes")), (Some(1002), None)] {
+            let db = Connection::open_in_memory().unwrap();
+            sent(&db, "c1", "yes", 4, 1000).unwrap();
+            assert!(!claim(&db, "c1", 5, at, words).unwrap());
+            assert!(!claim(&db, "c1", 7, Some(1003), Some("yes")).unwrap());
+        }
     }
 
     #[test]
     fn a_reused_turn_held_before_comparing_words_stays_held() {
         let db = Connection::open_in_memory().unwrap();
         sent(&db, "c1", "yes", 4, 1000).unwrap();
-        let read = |turn: &str| typed(turn, |words| claim(&db, "c1", 5, 1002, words).unwrap());
+        let read = |turn: &str| typed(turn, |words| claim(&db, "c1", 5, Some(1002), words).unwrap());
         assert_eq!(read("yes\n[mallee] helper finished"), Typed::Held);
         assert_eq!(read("yes"), Typed::Held);
     }
@@ -446,7 +446,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         sent(&db, "c1", "yes", 4, 1000).unwrap();
         db.execute("UPDATE thread_sent SET turn=5", []).unwrap();
-        assert!(!claim(&db, "c1", 5, 1002, Some("yes")).unwrap());
+        assert!(!claim(&db, "c1", 5, Some(1002), Some("yes")).unwrap());
     }
 
     #[test]
@@ -461,18 +461,27 @@ mod tests {
         const OLD: Step = Turn(5, 900, "old", false);
         const OWN: Step = Turn(5, 1002, "yes", true);
         const HELD: Step = Turn(5, 1002, "yes", false);
+        const MISS: Step = Turn(5, 1002, "yes\nand a file", false);
+        const LATE: Step = Turn(5, 4600, "yes", false);
         const REPEAT: Step = Turn(7, 1003, "yes", false);
         let cases: &[(&str, &[Step])] = &[
             ("reuse after shrink", &[OLD, Shrink(4), SEND, HELD, REPEAT]),
             ("reuse alone", &[OLD, SEND, HELD, REPEAT]),
-            ("all open sends", &[OLD, Shrink(4), SEND, Send("no"), HELD, REPEAT, Turn(8, 1004, "no", false)]),
+            ("all open sends", &[OLD, SEND, Send("no"), HELD, REPEAT, Turn(8, 1004, "no", false)]),
             ("shrink after send", &[SEND, Shrink(3), REPEAT]),
             ("shrink before send", &[Shrink(3), SEND, OWN, REPEAT]),
             ("shrink after match", &[SEND, OWN, Shrink(4), HELD, REPEAT]),
             ("lower number", &[SEND, Turn(3, 1001, "other", false), REPEAT]),
             ("same words early", &[SEND, Turn(5, 900, "yes", false), REPEAT]),
-            ("same words late", &[SEND, Turn(5, 4600, "yes", false), REPEAT]),
+            ("same words late", &[SEND, LATE, REPEAT]),
             ("reread", &[SEND, OWN, OWN, REPEAT]),
+            ("replacement after match", &[SEND, OWN, LATE]),
+            ("replacement inside window", &[SEND, OWN, Turn(5, 1003, "yes", false)]),
+            ("changed words", &[SEND, OWN, Turn(5, 1002, "no", false)]),
+            ("replacement after miss", &[SEND, MISS, LATE]),
+            ("same time after miss", &[SEND, MISS, HELD]),
+            ("backdated replacement", &[SEND, LATE, HELD]),
+            ("reread closes pending", &[SEND, OWN, SEND, OWN, REPEAT]),
             ("two sends", &[SEND, SEND, OWN, Turn(7, 1003, "yes", true), Turn(9, 1004, "yes", false)]),
             ("fresh send after reuse", &[OLD, SEND, HELD, REPEAT, SEND, Turn(9, 1004, "yes", true)]),
         ];
@@ -483,14 +492,17 @@ mod tests {
             for step in steps {
                 match *step {
                     Send(words) => sent(&db, "c1", words, last, 1000).unwrap(),
-                    Shrink(keep) => last = keep,
+                    Shrink(keep) => {
+                        close_sends(&db, "c1", Some(keep)).unwrap();
+                        last = keep;
+                    }
                     Turn(n, at, words, expected) => {
-                        assert_eq!(claim(&db, "c1", n, at, Some(words)).unwrap(), expected, "{name}, turn {n}");
+                        assert_eq!(claim(&db, "c1", n, Some(at), Some(words)).unwrap(), expected, "{name}, turn {n}");
                         last = n;
                     }
                 }
             }
-            assert!(claim(&db, "other", 5, 1002, Some("yes")).unwrap(), "{name}, another conversation");
+            assert!(claim(&db, "other", 5, Some(1002), Some("yes")).unwrap(), "{name}, another conversation");
         }
     }
 
@@ -498,7 +510,7 @@ mod tests {
     #[test]
     fn a_send_that_a_later_message_passed_is_no_longer_open() {
         let db = Connection::open_in_memory().unwrap();
-        let is = |turn: i64, words: &str| claim(&db, "c1", turn, 1002, Some(words)).unwrap();
+        let is = |turn: i64, words: &str| claim(&db, "c1", turn, Some(1002), Some(words)).unwrap();
         // the conversation kept other words than were sent
         sent(&db, "c1", "yes", 4, 1000).unwrap();
         assert!(!is(5, "yes\nand a file"));
@@ -521,10 +533,10 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         sent(&db, "c1", "yes", 4, 1000).unwrap();
         // the very next message, an hour on: the agent's own
-        assert!(!claim(&db, "c1", 5, 4600, Some("yes")).unwrap());
+        assert!(!claim(&db, "c1", 5, Some(4600), Some("yes")).unwrap());
         sent(&db, "c1", "yes", 8, 5000).unwrap();
-        assert!(!claim(&db, "c1", 9, 4000, Some("yes")).unwrap(), "said before it was sent");
-        assert!(!claim(&db, "c1", 10, 5030, Some("yes")).unwrap(), "the first yes used it up");
+        assert!(!claim(&db, "c1", 9, Some(4000), Some("yes")).unwrap(), "said before it was sent");
+        assert!(!claim(&db, "c1", 10, Some(5030), Some("yes")).unwrap(), "the first yes used it up");
     }
 
     /// SHARE.md's one safety rule, as far as a test can hold it: this module names nothing that reaches an agent.
