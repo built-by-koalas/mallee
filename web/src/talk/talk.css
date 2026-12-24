@@ -30,6 +30,6 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 :root[data-canvas] .log:has(> .end) ~ .dock textarea:placeholder-shown { opacity: 0; }
 
 /* The foot of a turn, apart from the reply, as in the terminal. */
-.foot { color: var(--t3); font-size: 12px; white-space: pre-wrap; }
+.turn-foot { color: var(--t3); font-size: 12px; white-space: pre-wrap; }
 /* What tui.toml hides for this layout. */
-:root[data-no-thoughts] .steps[data-kind="thought"], :root[data-no-tools] .column .steps:not([data-kind]), :root[data-no-tools] .column .mc-card, :root[data-no-stats] .foot { display: none; }
+:root[data-no-thoughts] .steps[data-kind="thought"], :root[data-no-tools] .column .steps:not([data-kind]), :root[data-no-tools] .column .mc-card, :root[data-no-stats] .turn-foot { display: none; }

@@ -1128,9 +1128,12 @@ const rules = {
     // a box for words takes it, wherever on the page it fell
     for (const path of ["/?sample=shop", "/new?sample=shop", "/t/window?sample=shop"]) {
       const p = await open(path);
-      await p.locator('input[type="file"]').first().waitFor({ state: "attached" });
+      const thread = path.startsWith("/t/");
+      if (thread) await p.locator('input[type="file"]').first().waitFor({ state: "attached" });
       assert.deepEqual(await drop(p.locator("nav").first()), [false, false], path);
-      await p.getByRole("list", { name: "Added to the message" }).waitFor().catch(() => assert.fail(`${path}: not taken`));
+      // a thread's box has it; a new thread's says why not
+      const answer = thread ? p.getByRole("list", { name: "Added to the message" }) : p.getByRole("alert");
+      await answer.first().waitFor().catch(() => assert.fail(`${path}: nothing said`));
       assert.equal(await p.getByText(no).count(), 0, path);
       await p.close();
     }
@@ -1166,30 +1169,20 @@ const rules = {
     assert.equal(await p.getByRole("button", { name: "Send it again" }).count(), 0);
     await p.close();
   },
-  async "a pasted picture and a chosen file stand in the box of a new thread, and go with its first words"() {
-    const p = await open("/new?sample=shop");
-    const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
-    // (the button is there once mallee has said that the agent takes files)
-    await p.locator("input[type=file]").waitFor({ state: "attached" });
-    await box(p).evaluate((el) => {
+  async "a new thread takes no picture yet: it says to send it with the next message"() {
+    const p = await open("/new?sample=listed");
+    const later = p.getByText("Send the picture with your next message", { exact: true });
+    await later.waitFor();
+    assert.equal(await p.locator('input[type="file"]').count(), 0);
+    await box(p).evaluate((on) => {
       const data = new DataTransfer();
-      data.items.add(new File(["abc"], "shot.png", { type: "image/png" }));
-      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+      data.items.add(new File(["png"], "shot.png", { type: "image/png" }));
+      on.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
     });
-    await p.locator("input[type=file]").setInputFiles({ name: "stock.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") });
-    await chips.nth(1).waitFor();
-    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/answer-newfiles.png` });
-    await box(p).fill("Look at these");
-    await p.getByRole("button", { name: "Start", exact: true }).click();
-    await said(p, "Look at these").waitFor();
-    await p.getByRole("link", { name: "New thread" }).first().click();
-    await box(p).waitFor();
-    // (what mallee has in the box is read as the page is come to)
-    await p.waitForTimeout(800);
-    assert.equal(await chips.count(), 0);
-    // (no button for one that mallee hasn't said takes files)
+    await p.getByText("Nothing was added. Send the picture with your next message.").waitFor();
+    assert.equal(await p.getByRole("list", { name: "Added to the message" }).count(), 0);
     await p.getByLabel("Agent", { exact: true }).selectOption("codex");
-    assert.equal(await p.locator("input[type=file]").count(), 0);
+    await later.waitFor({ state: "detached" });
     await p.close();
   },
   async "a slash lists commands, and picking one only fills the box"() {

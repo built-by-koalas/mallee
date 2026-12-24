@@ -37,7 +37,9 @@ fn lock() -> Option<std::fs::File> {
 
 const SERVER: &str = "#{pid}.#{start_time}";
 
-fn server() -> String { tmux::run(&["display-message", "-p", &format!("{SERVER} #{{socket_path}}")]).map(|s| s.trim().to_string()).unwrap_or_default() }
+/// Asked every look: named by a pane, though it is the same of each, so that it goes over the client tmux keeps and no
+/// program is started for it.
+fn server(pane: &str) -> String { tmux::run(&["display-message", "-p", "-t", pane, &format!("{SERVER} #{{socket_path}}")]).map(|s| s.trim().to_string()).unwrap_or_default() }
 
 /// Whether it surely runs no more. Another socket's server may run on beside this one; a look that failed says nothing.
 fn gone(server: &str) -> bool {
@@ -64,7 +66,9 @@ fn add(to: &mut Vec<Closed>, more: Vec<Closed>) {
 pub fn note(panes: &[mux::Pane]) {
     if mux::under() != mallee_mux::Mux::Tmux { return; }
     let Some(_lock) = lock() else { return };
-    let server = server();
+    // (none listed: no server, or the list failed)
+    let Some(pane) = panes.iter().find(|p| p.machine.is_empty()) else { return };
+    let server = server(&pane.id);
     if server.is_empty() { return; }
     let mut before = read("working.json");
     if !before.server.is_empty() && before.server != server {

@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -79,6 +79,24 @@ const TILL: Turn[] = [
   turn(11, "tool", "Ran npm test -- till", { note: "npm test -- till", status: "running", output: "> shop@1.4.0 test\n\ntill: three at 0.335 ... ok\ntill: an empty receipt ... ok\ntill: change from a twenty ... ok", lines: 5 }),
 ];
 
+/** Two finished turns with what an agent says of its replies, for the foot line and the rules of tui.toml. */
+const worked = (): Turn[] => {
+  const at = (s: number): { at: string } => ({ at: new Date(Date.UTC(2026, 0, 1, 9, 0, s)).toISOString() });
+  const used = (message: string, out: number) => ({ usage: { message, model: "claude-opus-5-5", out } });
+  return [
+    turn(1, "asked", "Water the beds before noon, not after it.", at(0)),
+    turn(2, "thought", "The plan has the watering at two. It moves to the morning, before the sun is on the beds.", { ...at(6), seconds: 6 }),
+    turn(3, "tool", "Read watering.ts", { ...at(12), ...used("a", 400), file: "/home/jo/src/shop/src/watering.ts" }),
+    turn(4, "tool", "Edited watering.ts +2 −1", { ...at(30), ...used("a", 700), file: "/home/jo/src/shop/src/watering.ts", patch: PATCH }),
+    turn(5, "tool", "Ran npm test -- watering", { ...at(44), note: "npm test -- watering", output: "> shop@1.4.0 test\n\nwatering: before noon ... ok", lines: 3 }),
+    turn(6, "said", "The beds are watered at 11:30 now, and the test says so.", { ...at(48), ...used("b", 812) }),
+    turn(7, "took", "48000", at(48)),
+    turn(8, "asked", "Say it on the plan too.", at(120)),
+    turn(9, "tool", "Edited plan.md +1 −1", { ...at(128), ...used("c", 150), file: "/home/jo/src/shop/plan.md" }),
+    turn(10, "said", "The plan says 11:30.", { ...at(131), ...used("c", 190) }),
+  ];
+};
+
 const SEEDS: Turn[] = [
   turn(1, "asked", "Sort the seed packets by the season they are sown in."),
   turn(2, "tool", "Listed seeds"),
@@ -100,7 +118,7 @@ const PLACES: Places = {
   machines: [{
     name: "macbook", state: "ok",
     projects: [{ id: "p1", name: "shop", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p2", name: "garden", worktrees: [{ name: "", branch: "main" }, { name: "till", branch: "till" }] }, { id: "p3", name: "bakery", worktrees: [{ name: "", branch: "main" }] }],
-    agents: [{ ...agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), adds: true }, agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
+    agents: [agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
 function reviewOf(thread: string | undefined): Changes {
@@ -413,10 +431,14 @@ class Host {
   private connected(): void {
     if (this.up) return;
     this.up = true;
-    this.hears.line({ event: "hello", stream: "s", host: "macbook", version: "0", os: "mac" });
+    // (`worked`: a made-up tui.toml from the address, as `&tools=expanded&thoughts=hidden`)
+    const said = this.kind === "worked" ? new URLSearchParams(location.search) : undefined;
+    const rule = (key: string): "expanded" | "hidden" | "folded" => (["expanded", "hidden"] as const).find((v) => v === said?.get(key)) ?? "folded";
+    const look = { tools: rule("tools"), thoughts: rule("thoughts"), turn_stats: true };
+    this.hears.line({ event: "hello", stream: "s", host: "macbook", version: "0", os: "mac", ...(said && { layout: { mode: "chat" as const, canvas: look, chat: look } }) });
     this.hears.status({ at: "up" });
     // `listed`: the agents as models-list tells them, so the panel is there, over what this mallee does
-    if (this.kind === "listed") this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [] })) });
+    if (this.kind === "listed") this.hears.line({ event: "agents", agents: AGENTS.map((a) => ({ ...a, installed: true, model: "", efforts: [], ...(a.name === "claude" && { adds: true as const }) })) });
     this.home();
     if (this.kind !== "quiet" && this.rows.length > 0) this.tick(1);
   }
@@ -610,7 +632,7 @@ class Host {
   }
 
   private turns(thread: string): Turn[] {
-    const first = this.kind === "long" || this.kind === "asksLate" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
+    const first = this.kind === "worked" && thread === "watering" ? worked() : this.kind === "long" || this.kind === "asksLate" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
     return [...first, ...(this.said.get(thread) ?? [])];
   }
 
