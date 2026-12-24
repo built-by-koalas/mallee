@@ -177,6 +177,11 @@ impl Client {
     fn changed(&self, dir: &Path, org: &str, command: Value) {
         assert_eq!(self.manage(dir, org, command.clone()), json!({"op":"changed"}), "{org} {command}");
     }
+    /// Taken away, and the reply says bo reads all the same.
+    fn kept(&self, dir: &Path, org: &str, command: Value) {
+        let said = json!({"op":"changed","still":["bo can still read lab/l"]});
+        assert_eq!(self.manage(dir, org, command.clone()), said, "{org} {command}");
+    }
     fn credentials(&self) -> Value {
         serde_json::to_value(&self.session).unwrap()
     }
@@ -760,3 +765,28 @@ mod outbox;
 
 #[path = "relay/org.rs"]
 mod org;
+
+#[test]
+fn the_kit_pipe_is_for_roster_init_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["whoami", "--kit-pipe"][..], &["roster", "backup", "--kit-pipe"], &["roster", "list", "--kit-pipe"]] {
+        let result = run(dir.path(), args, b"");
+        assert!(!result.status.success() && result.stdout.is_empty(), "{args:?}");
+        assert!(!dir.path().join("mallee").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn an_agents_shell_cannot_take_a_kit_through_a_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let print = "ab".repeat(32);
+    let said = std::process::Command::new(env!("CARGO_BIN_EXE_mallee"))
+        .args(["relay", "roster", "init", &print, "--kit-pipe"])
+        .env("XDG_DATA_HOME", dir.path())
+        .env("CLAUDECODE", "1")
+        .stdin(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&said.stderr);
+    assert!(!said.status.success() && why.contains("an agent"), "{why}");
+}

@@ -502,8 +502,8 @@ a database. Use a stable, unique ID for each post. The CLI reserves
 
 | Command | Does |
 | --- | --- |
-| `mallee relay post <log>` | Encrypt and sign up to 44 KiB of plaintext from stdin for the pinned epoch with a fresh 128-bit random hex ID, save only ciphertext locally, and print the ID. |
-| `mallee relay queue <log> [<id>]` | Encrypt, sign and save stdin locally, even when offline (generates a fresh 128-bit ID if omitted). Reuse an explicit ID only to retry the exact same plaintext. |
+| `mallee relay post <log>` | Shows who would read stdin, by name, and sends nothing. Pipe the same text to `post <log> --review <code>` to encrypt and sign it (up to 44 KiB) for the pinned epoch with a fresh 128-bit random hex ID, save only ciphertext locally, and print the ID. |
+| `mallee relay queue <log> [<id>] [--review <code>]` | The same with your own ID; works offline. Reuse an ID only to retry the exact same plaintext. |
 | `mallee relay sync <log> [--stdio]` | Authenticate with the relay, refresh signed membership, verify and store incoming envelopes, send queued encrypted envelopes in order, then exit. Quarantines the thread on rollback or divergence. |
 | `mallee relay read <log>` | Verify the local membership chain and every committed envelope offline, decrypting readable epochs with the OS keychain and marking verified pre-join epochs `"locked":true`. |
 | `mallee relay checkpoint <log>` | Emit an Ed25519-signed checkpoint of the local membership head and log digest for out-of-band peer comparison. |
@@ -586,7 +586,9 @@ Client status goes to stderr in this mode.
   relay_exchange org create lab
   relay_exchange thread create lab demo
   relay_exchange membership init lab demo
-  printf demo | mallee relay post lab/demo
+  printf demo | mallee relay review lab/demo   # who reads it, and a code
+  read -r code
+  printf demo | mallee relay post lab/demo --review "$code"
   relay_exchange sync lab/demo
   mallee relay read lab/demo
   relay_exchange logout --forget-device

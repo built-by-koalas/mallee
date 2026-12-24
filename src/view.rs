@@ -1140,7 +1140,7 @@ pub fn link_in(line: &str) -> Option<Link> {
 const PANEL: Color = Color::Indexed(235);
 const PANEL_HEAD: Color = Color::Indexed(236);
 /// What you said is on this band, so it stands apart from what the agent said.
-const YOURS: Color = Color::from_u32(0x2a2a2c);
+pub(super) const YOURS: Color = Color::from_u32(0x2a2a2c);
 /// The space a code row starts with inside its panel.
 const PAD: &str = "  ";
 /// What an empty row of code is as text, so a block of code is copied whole (Y stops at a blank line);

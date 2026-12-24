@@ -50,8 +50,9 @@ mallee relay membership rotate <org> <thread> [--admit <fingerprint>...]
 mallee relay membership confirm <org> <thread> [<epoch> <head>]
 mallee relay membership invite <org> <thread> <account> <fingerprint>
 mallee relay membership accept <org> <thread> <issuer-fingerprint>
-mallee relay post <log>           encrypt, sign and queue stdin with a random 128-bit ID
-mallee relay queue <log> [<id>]   encrypt, sign and queue stdin (random 128-bit ID if omitted)
+mallee relay post <log>           show who would read stdin; nothing is queued or sent
+mallee relay post <log> --review <code>   encrypt, sign and queue exactly what was shown
+mallee relay queue <log> [<id>] [--review <code>]   the same, with your own event ID
 mallee relay sync <log> [--stdio] exchange JSON lines with a relay until caught up
 mallee relay read <log>           verify and decrypt the local committed copy offline
 mallee relay checkpoint <log>     print a signed checkpoint for out-of-band comparison
@@ -204,7 +205,11 @@ enum Reply {
     Recovery {
         previous: String,
     },
-    Changed,
+    /// `still`: after taking access away, who has it all the same, by another grant.
+    Changed {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        still: Vec<String>,
+    },
     Forbidden,
     Page {
         items: Vec<org::Item>,
@@ -911,15 +916,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ["checkpoint", log] if *log != "verify" && !org::valid_log(log) => {
             Err(format!("invalid relay log ID\n{HELP}"))
         }
-        ["post", _, "--review", _]
-        | ["threads" | "view" | "show" | "review" | "drafts" | "handoff", ..] => ui::run(&root, &args),
+        ["post", ..] | ["queue", _, "--review", _] | ["queue", _, _, "--review", _]
+        | ["threads" | "view" | "show" | "review" | "drafts" | "drop" | "handoff", ..] => ui::run(&root, &args),
         ["queue", _, id] if !valid(id) => Err(format!("invalid relay event ID\n{HELP}")),
-        ["post", log] | ["queue", log] => {
-            let id = keychain::load_with_device(&root)?.post(&root, log, io::stdin().lock())?;
-            println!("{id}");
-            Ok(())
-        }
-        ["queue", log, id] => keychain::load_with_device(&root)?.queue(&root, log, id, io::stdin().lock()),
+        ["queue", _] | ["queue", _, _] => ui::run(&root, &args),
         ["read", log] => keychain::load_with_device(&root)?.read(&root, log, &mut io::stdout().lock()),
         ["checkpoint", log] => {
             let cp = keychain::load_with_device(&root)?.checkpoint(&root, log)?;
