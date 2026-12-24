@@ -776,12 +776,14 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         // what it was given and said last, for one whose transcript isn't read: never an empty talk
         let working = mux::tagged(&t.pane, "state") == "busy";
         if news { reply = mallee_driver::wire::at(std::path::Path::new(&dir)).last_said(std::path::Path::new(&dir)); }
-        let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply });
+        let pending = sub::wire_pending(&dir);
+        let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply }, pending.as_ref().and_then(|q| q.command.as_deref()),
+            &crate::wired::noted_answers(std::path::Path::new(&dir)));
         if said != told {
             tx.send(Msg::Unwritten(t.epoch, said.clone())).map_err(drop)?;
             told = said;
         }
-        let (asks, whole) = sub::wire_pending(&dir).map_or((None, None), |q| (Some(types::Asks { prompt: Some(q.id), ..q.asks }), q.whole));
+        let (asks, whole) = pending.map_or((None, None), |q| (Some(types::Asks { prompt: Some(q.id), ..q.asks }), q.whole));
         // a request that went with its agent or its turn says why: nobody answered it
         if asks.is_some() { closed.clear(); }
         else if asked && let Some(why) = crate::wired::failure(&t.pane) { closed = format!("The question closed unanswered: {why}"); }

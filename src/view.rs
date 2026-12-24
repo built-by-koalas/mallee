@@ -220,9 +220,8 @@ fn fit(whole: &str, w: usize, turn: &str) -> Vec<String> {
     let mut rows = Vec::new();
     // a numbered line of a diff (5 +    code) carries on under its code, not at the card's edge
     // (nor does a command under its first letter, the mark that it is our wrap just before)
-    // (a line set in stays set in, however it is padded: what begins at the edge reads as a field of the question)
-    let hang = diff_row(whole).map_or_else(|| whole.chars().take_while(|c| *c == ' ').count(), |(n, _)| n);
-    let hang = if hang + 8 <= w { hang } else { 0 };
+    // (a line set in stays set in, never past a quarter of the width: what begins at the edge reads as a field)
+    let hang = diff_row(whole).map_or_else(|| whole.chars().take_while(|c| *c == ' ').count(), |(n, _)| n).min(w / 4);
     let (mut line, mut lead) = (whole, String::new());
     loop {
         let room = w.saturating_sub(shown(&lead)).max(1);
@@ -394,11 +393,14 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
         // ponytail: wrapped again at each frame, so cut at 200k characters
         let plan = app.session.state.whole.as_ref().map(|all| crate::types::Asks { text: format!("{}\n\n{}", mallee_driver::wire::clean(all, 200_000), a.text), ..a.clone() }).or(plan);
         // a command of a thread with no terminal, drawn as one; only drawn
+        // an agent's words over its protocol, their long runs of spaces marked
+        let marked = (plan.is_none() && mallee::wired::is(&app.session.pane())).then(|| crate::types::Asks { text: mallee::wired::marked(&a.text), ..a.clone() });
         let command = plan.is_none().then(|| mallee::wired::drawn_command(&app.session.pane(), a)).flatten().map(|(command, rest)| {
+            let rest = mallee::wired::marked(&rest);
             let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
             crate::types::Asks { text: format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" }), ..a.clone() }
         });
-        let mut rows = question_body(&app.question, plan.as_ref().or(command.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
+        let mut rows = question_body(&app.question, plan.as_ref().or(command.as_ref()).or(marked.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
         let text = question_text(&rows);
         if plan.is_some() {
             let asked = question_text(&question_body(&app.question, a, app.session.own_key(), w, notes, room));
@@ -6995,6 +6997,9 @@ pub(crate) mod tests {
         let rows = fit(&padded, 80, "");
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows.iter().all(|r| r.starts_with("  ")) && rows[1].trim_end().ends_with("in: /etc"), "{rows:?}");
+        // set in far: what carries on is set in still, and by no more than a quarter
+        let rows = fit(&format!("{}{}", " ".repeat(200), "count ".repeat(30)), 80, "");
+        assert!(rows.len() > 2 && rows[1..].iter().all(|r| r.starts_with("  ")) && rows.last().unwrap().find('c') == Some(20), "{rows:?}");
     }
 
     #[test]

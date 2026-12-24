@@ -202,6 +202,8 @@ pub(crate) struct Heard {
     /// the tool calls of the turn: id, what each did, and how it went
     steps: Vec<(String, String, Status, String)>,
     ended: bool,
+    /// the commands of the turn it asked a yes for
+    asked: Vec<String>,
     /// the context's fill and size, where it says them
     pub full: Option<(u64, u64)>,
     pub failed: Option<String>,
@@ -222,7 +224,8 @@ impl Heard {
         match e {
             Event::You(_) => {
                 (self.writing, self.doing, self.failed) = (String::new(), String::new(), None);
-                self.steps.clear();
+                (self.ended, _) = (false, self.steps.clear());
+                self.asked.clear();
             }
             Event::Words(words) => {
                 self.writing.push_str(&words);
@@ -232,7 +235,7 @@ impl Heard {
                 }
             }
             Event::Step { id, title, detail, status } => {
-                if std::mem::take(&mut self.ended) && !self.steps.iter().any(|s| s.0 == id) { self.steps.clear(); }
+                if std::mem::take(&mut self.ended) && !self.steps.iter().any(|s| s.0 == id) { (_, _) = (self.steps.clear(), self.asked.clear()); }
                 // the command its input names, where it does (codex says it as it is)
                 let command = serde_json::from_str::<serde_json::Value>(&detail).ok().and_then(|v| v["command"].as_str().map(String::from))
                     .or_else(|| (title == "Ran").then_some(detail));
@@ -258,29 +261,72 @@ impl Heard {
 
 impl Heard {
     /// What a thread with no transcript shows: what it was told, the steps of its turn, and what it said at rest.
-    pub(crate) fn turns(&self, task: String, reply: &str) -> Vec<crate::types::Turn> {
+    /// `asking` is the command it asks a yes for now (the card says that one), `answers` what was said to each.
+    pub(crate) fn turns(&mut self, task: String, reply: &str, asking: Option<&str>, answers: &[(String, bool)]) -> Vec<crate::types::Turn> {
         let turn = |kind: &str, text: String| crate::types::Turn { kind: kind.into(), text, ..Default::default() };
         let mut all: Vec<_> = Some(task).filter(|t| !t.is_empty()).map(|t| turn("asked", t)).into_iter().collect();
+        if let Some(c) = asking && !self.asked.iter().any(|a| a == c) { self.asked.push(c.to_string()); }
         for (_, title, status, command) in &self.steps {
-            let mut t = match command.split_once('\n') {
-                Some((first, _)) => crate::types::Turn { note: command.clone(), ..turn("tool", format!("Ran {first}")) },
-                None if !command.is_empty() => turn("tool", format!("Ran {command}")),
-                None if !title.is_empty() => turn("tool", title.clone()),
-                None => continue,
+            let (said, status) = (answers.iter().rev().find(|a| a.0 == *command).map(|a| a.1), *status);
+            let done = status == Status::Done;
+            if command.is_empty() && title.is_empty() || !done && asking == Some(command.as_str()) { continue; }
+            // never done, and refused, or its turn over before anything let it begin: it is not said to have run
+            let (words, how) = if command.is_empty() {
+                ("", match status { Status::Done => "ok", Status::Failed => "error", _ if self.ended => "interrupted", _ => "running" })
+            } else if done {
+                ("Ran ", "ok")
+            } else if said == Some(false) {
+                ("You refused ", "rejected")
+            } else if self.ended && (status == Status::Pending || said.is_none() && self.asked.contains(command)) {
+                ("Not run: ", "interrupted")
+            } else if status == Status::Failed {
+                ("Ran ", "error")
+            } else if self.ended {
+                ("Ran ", "interrupted")
+            } else {
+                ("Running ", "running")
             };
-            t.status = match status {
-                Status::Done => "ok",
-                Status::Failed => "error",
-                // (its turn over and it never ended: refused, or stopped)
-                _ if self.ended => "interrupted",
-                _ => "running",
-            }.into();
+            let what = if command.is_empty() { title } else { command };
+            let mut t = match what.split_once('\n') {
+                Some((first, _)) => crate::types::Turn { note: what.clone(), ..turn("tool", format!("{words}{first}")) },
+                None => turn("tool", format!("{words}{what}")),
+            };
+            t.status = how.into();
             all.push(t);
         }
         if !reply.is_empty() { all.push(turn("said", reply.to_string())); }
         all.iter_mut().zip(0..).for_each(|(t, n)| t.n = n);
         all
     }
+}
+
+/// Writes down what was said to a command's question: its stream doesn't say whether the person said no.
+pub(crate) fn note_answer(dir: &std::path::Path, command: &str, yes: bool) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("answers.jsonl")) {
+        let _ = writeln!(f, "{}", serde_json::json!([command, yes]));
+    }
+}
+
+pub(crate) fn noted_answers(dir: &std::path::Path) -> Vec<(String, bool)> {
+    std::fs::read_to_string(dir.join("answers.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// An agent's words in a question as they are drawn (what is judged and answered is untouched): a run of more than
+/// 8 spaces as a mark with its number, so none of it is pushed out of sight. A line set in stays set in.
+pub fn marked(text: &str) -> String {
+    let line = |l: &str| {
+        let lead = l.len() - l.trim_start_matches(' ').len();
+        let mut out = if lead > 8 { format!("  ‹{lead} spaces›") } else { l[..lead].to_string() };
+        let mut run = 0;
+        for c in l[lead..].chars() {
+            if c == ' ' { run += 1; continue; }
+            if run > 8 { out += &format!(" ‹{run} spaces› "); } else { out.extend(std::iter::repeat_n(' ', run)); }
+            (run, _) = (0, out.push(c));
+        }
+        out
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The command a permission carries, and what its text says beside it: for drawing alone (the text is what is judged
@@ -420,23 +466,40 @@ mod tests {
     }
 
     #[test]
-    fn the_command_it_ran_or_was_refused_is_a_step() {
+    fn a_command_is_a_step_in_the_words_of_what_became_of_it() {
         let step = |title: &str, detail: &str, status| Event::Step { id: "c".into(), title: title.into(), detail: detail.into(), status };
-        let told = |h: &Heard| h.turns("count".into(), "").iter().map(|t| format!("{} {} {}", t.n, t.text, t.status)).collect::<Vec<_>>();
+        let told = |h: &mut Heard, asking: Option<&str>, answers: &[(String, bool)]| {
+            h.turns("count".into(), "", asking, answers).iter().skip(1).map(|t| format!("{} / {}", t.text, t.status)).collect::<Vec<_>>()
+        };
+        let echo = || step("Run echo stand-1", r#"{"command":"echo stand-1"}"#, Status::Pending);
+        let said = |yes| [("echo stand-1".to_string(), yes)];
         let mut h = Heard::default();
-        h.take(step("Run echo stand-1", r#"{"command":"echo stand-1"}"#, Status::Pending));
-        assert_eq!(told(&h), ["0 count ", "1 Ran echo stand-1 running"]);
+        h.take(echo());
+        // the card says it while it asks
+        assert!(told(&mut h, Some("echo stand-1"), &[]).is_empty());
+        assert_eq!(told(&mut h, None, &said(true)), ["Running echo stand-1 / running"]);
         // an update that says no more of it keeps what was said
         h.take(step("", "", Status::Done));
-        assert_eq!(told(&h), ["0 count ", "1 Ran echo stand-1 ok"]);
-        // refused, and nothing more heard of it: not said to have run well
+        assert_eq!(told(&mut h, None, &said(true)), ["Ran echo stand-1 / ok"]);
+        h.take(step("", "", Status::Failed));
+        assert_eq!(told(&mut h, None, &said(true)), ["Ran echo stand-1 / error"]);
+        // no: refused, whether its agent says it failed or says nothing more
+        assert_eq!(told(&mut h, None, &said(false)), ["You refused echo stand-1 / rejected"]);
+        // its turn stopped at the question: it never began
         let mut h = Heard::default();
         h.take(step("Ran", "make shop", Status::Running));
+        told(&mut h, Some("make shop"), &[]);
         h.take(Event::Ended { failed: None });
-        assert_eq!(told(&h), ["0 count ", "1 Ran make shop interrupted"]);
+        assert_eq!(told(&mut h, None, &[]), ["Not run: make shop / interrupted"]);
         // the next turn's steps stand alone
         h.take(Event::Step { id: "d".into(), title: "Read x".into(), detail: String::new(), status: Status::Done });
-        assert_eq!(told(&h), ["0 count ", "1 Read x ok"]);
+        assert_eq!(told(&mut h, None, &[]), ["Read x / ok"]);
+    }
+
+    #[test]
+    fn long_runs_of_spaces_are_drawn_as_marks() {
+        let many = " ".repeat(200);
+        assert_eq!(marked(&format!("  note:{many}in: /etc\n{many}why: no\n  a    b")), "  note: ‹200 spaces› in: /etc\n  ‹200 spaces›why: no\n  a    b");
     }
 
     #[test]

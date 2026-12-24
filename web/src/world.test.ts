@@ -24,6 +24,17 @@ test("a thread is shown once all of it is here, and then changes by number", () 
   assert.deepEqual(texts(after(w, { event: "reset", count: 0 })), []);
 });
 
+// A thread shown from its stream is told afresh when a step goes: what is read, and a card open over it, stay.
+test("many steps told afresh: what is shown and what it asks stay until the new is whole", () => {
+  const n = 40;
+  const all = (from: number, word: string) => Array.from({ length: n }, (_, i) => turn(from + i, `${word} ${i}`));
+  const before = after(opened("a"), { event: "reset", count: n }, ...all(0, "step"), stateOf("a", { asks: { text: "Run it?" } }));
+  const half = after(before, { event: "reset", count: n }, ...all(0, "step").slice(0, n - 1));
+  assert.deepEqual([half.open?.entries, half.open?.state], [before.open?.entries, before.open?.state]);
+  const whole = after(half, turn(n - 1, `step ${n - 1}`));
+  assert.deepEqual([texts(whole), whole.open?.state], [texts(before), before.open?.state]);
+});
+
 test("until a thread is open, what comes is of the one before it", () => {
   const first = after(opened("a"), { event: "reset", count: 1 }, turn(1, "first"), stateOf("a"));
   let w = after(ask(first, "b"), turn(2, "late"), stateOf("a"), { event: "taken", thread: "a" }, { event: "opened", thread: "a" }, turn(3, "later"));

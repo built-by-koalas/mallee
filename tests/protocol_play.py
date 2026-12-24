@@ -212,7 +212,8 @@ def play(agent: str, browser) -> list[str]:
         time.sleep(3)
         page.screenshot(path=OUT / f"{name}-browser-answered.png")
         ran = "make shop" if agent == "codex" else "echo stand-1"
-        assert page.get_by_role("main").get_by_text(ran).count(), "the command it asked about is no step of the talk"
+        assert page.get_by_role("main").get_by_text(f"You refused {ran}").count(), "the command it asked about is no step of the talk"
+        assert not page.get_by_role("main").get_by_text(f"Ran {ran}").count(), "said to have run, after a no"
         page.close()
         time.sleep(2)
         picture("terminal-answered", screen())

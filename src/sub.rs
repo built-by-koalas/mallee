@@ -2174,10 +2174,15 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
         asks::Reply::Note(..) => return Err("This question does not take notes".into()),
     };
     use mallee_driver::wire::Unanswered;
-    mallee_driver::wire::at(dir).answer(dir, request, a, &words).map_err(|e| match e {
+    // the command it asks a yes for, and whether this is one
+    let asked = wire_pending(&dir.to_string_lossy()).filter(|q| q.id == request)
+        .and_then(|q| Some(([q.once, q.always].into_iter().flatten().any(|i| q.asks.options.get(i) == Some(&words)), q.command?)));
+    let told = mallee_driver::wire::at(dir).answer(dir, request, a, &words).map_err(|e| match e {
         Unanswered::Gone | Unanswered::Changed => CHANGED.to_string(),
         refused => refused.to_string(),
-    })
+    })?;
+    if let Some((yes, command)) = asked { crate::wired::note_answer(dir, &command, yes); }
+    Ok(told)
 }
 
 /// An answer a screen gives to a thread with no terminal: to the request it was shown for (`prompt`), once.

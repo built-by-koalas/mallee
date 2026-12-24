@@ -302,7 +302,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
           {under !== "" && <p class="q-text">{under.split("\n").map((line, i) => {
             // (a line set in stays set in as it wraps: what begins at the edge reads as a field of the question)
             const inset = line.length - line.replace(/^ +/, "").length;
-            return <span key={i} style={{ paddingLeft: `${inset}ch` }}><Exact of={line.slice(inset) || " "} /></span>;
+            return <span key={i} style={{ paddingLeft: `min(${inset}ch, 25%)` }}><Exact of={line.slice(inset) || " "} /></span>;
           })}</p>}
           {q.full !== undefined && <details class="q-command"><summary>Show all of it</summary><pre tabIndex={0} aria-label="The whole request"><bdo dir="ltr"><Exact of={q.full} /></bdo></pre></details>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}

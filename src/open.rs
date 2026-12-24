@@ -151,6 +151,8 @@ impl Opened {
             if whole && !question && let Some((command, rest)) = now.as_ref().and_then(crate::wired::split) {
                 (asks["command"], asks["text"]) = (json!(command), json!(rest));
             }
+            // as drawn: its agent's long runs of spaces marked
+            if let Some(text) = asks["text"].as_str() { asks["text"] = json!(crate::wired::marked(text)); }
             if let Some(q) = now.filter(|_| !question) {
                 if let Some(n) = q.once { asks["once"] = json!(n + 1); }
                 // (a yes for good alone is still a yes the terminal lists)
