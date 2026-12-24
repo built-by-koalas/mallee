@@ -263,6 +263,7 @@ def at_work(browser: Browser, m: Mallee, agent: str) -> None:
         pane = goes_on(m, agent, t, shops(agent)[0], [first], [])
         if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost by the switch that waited: {launched(m)[-1]}\n{screen(m, pane)}"
         assert boxed(t) == "And the fence", f"the switch that waited took the words: {boxed(t)!r}\n{whole(t)}"
+        time.sleep(1)  # (an Enter right after the switch is not taken; the words stay)
         t.keys("Enter")
         told_just(m, agent, t, ["Paint the gate", "And the fence"])
         rests(m, agent, pane, t)
@@ -301,6 +302,30 @@ def mode_kept(browser: Browser, m: Mallee, agent: str) -> None:
         print(f"      {mode}: {'kept' if kept else 'LOST'}, begun with {launched(m)[-1][2]}", flush=True)
         if not kept: lost.append(mode)
     assert not lost, f"{agent} didn't come back in {lost}"
+
+
+def resumed(browser: Browser, m: Mallee, agent: str) -> None:
+    """A model chosen for a thread stays with it when its pane is gone and no mallee is open: `mallee thread resume` starts it on that one,
+    unless another is named. (issue #207)"""
+    m.agent("Count the pears")
+    switching(m, agent)
+    t = begins_in_terminal(m, agent, "Paint the gate, quick", stay=True)
+    rests(m, agent, launched(m)[0][0], t)
+    one, two = shops(agent)
+    pane = switches(m, agent, t, one)
+    rests(m, agent, pane, t)
+    t.tmux("kill-session", "-t", t.target)
+    for more, model in (((), one), (("--model", two), two)):
+        before = launched(m)
+        mux(m.home, "kill-pane", "-t", pane)
+        done = subprocess.run([tui_terminal.BIN, "thread", "resume", before[-1][1], *more], cwd=m.repo, env=m.env, capture_output=True, text=True, timeout=90)
+        now = launched(m)
+        assert len(now) == len(before) + 1 and now[-1][1] == before[-1][1], f"not one start more on its conversation: {done}, {now}"
+        print(f"      resume {' '.join(more)}: begun with {now[-1][2][:200]}", flush=True)
+        other = two if model == one else one
+        assert model in now[-1][2] and other not in now[-1][2], f"{model} was chosen, and it was begun with {now[-1][2]}; mallee said {done}"
+        assert not done.returncode and now[-1][0] in panes(m), f"it didn't come up: {done}, open {panes(m)}"
+        pane = now[-1][0]
 
 
 def start_fails(browser: Browser, m: Mallee, agent: str) -> None:
@@ -817,7 +842,7 @@ def handed(row: tuple[str, str, str, str], fork: bool) -> Callable[[Browser], No
 
 if __name__ == "__main__":
     ends_cleanly()
-    main(once(each(at_work, RESTARTED + TYPED) | each(mode_kept, RESTARTED) | each(start_fails, RESTARTED)
+    main(once(each(at_work, RESTARTED + TYPED) | each(mode_kept, RESTARTED) | each(resumed, RESTARTED + TYPED) | each(start_fails, RESTARTED)
               | each(while_it_asks, RESTARTED + ("claude", "codex")) | each(just_sent, RESTARTED + TYPED) | each(another_at_work, RESTARTED + TYPED)
               | each(half_written, RESTARTED + ("claude",)) | each(own_shell, RESTARTED + ("claude",)) | each(helper_forked, ("claude", "opencode"))
               | each(quiet_turn, RESTARTED + TYPED) | {"quiet_turn_hooked_pi": with_mallee(lambda browser, m: quiet_turn(browser, m, "pi", True))}

@@ -7,6 +7,7 @@ import type { Row, RowState, ThreadId } from "../wire.ts";
 import type { FindAsk, Listed, Shelf } from "./calls.ts";
 import { bits, lately, look, tidy, titled, when, type Sought } from "./find.ts";
 import { Over, step } from "./Over.tsx";
+import { StopLines } from "../stop/Stop.tsx";
 import "./find.css";
 
 /** So many older ones, and places where something was said, stand there at first. */
@@ -144,6 +145,7 @@ export function Find({ rows, others, open, ask, up, onClose }: FindProps) {
         {failed !== undefined && <p class="fd-none" role="alert">{failed}</p>}
         {words !== "" ? (
           <>
+            <StopLines words={words} />
             <Part title="Threads">{had.map(row)}{rest.map(line)}</Part>
             <Part title="Said in">
               {its?.said.slice(0, places).map((s) => (

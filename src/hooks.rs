@@ -24,7 +24,7 @@ const CLAUDE: &[(&str, &str)] = &[
     ("Stop", "done"),
     ("StopFailure", "failed"),
     // /compact says no UserPromptSubmit and no Stop: at work from PreCompact, done at PostCompact
-    ("PreCompact", "busy"),
+    ("PreCompact", "compacting"),
     ("PostCompact", "compacted"),
     ("SessionStart", "start:claude"),
     ("SessionEnd", "end:claude"),
@@ -344,16 +344,19 @@ fn command(state: &str) -> String {
     const K: &str = r#"k(){ if [ "$MALLEE_MUX" = hc ]; then hc label "$HC_TERMINAL_ID" "mallee_$1=$2"; elif [ -n "$2" ]; then tmux set-option -p -t "$TMUX_PANE" "@mallee_$1" "$2"; else tmux set-option -p -u -t "$TMUX_PANE" "@mallee_$1"; fi; }"#;
     const IN: &str = r#"{ [ -n "$TMUX_PANE" ] || [ "$MALLEE_MUX" = hc ]; }"#;
     let session = r#"s=$(tr -d '\n' | sed -n 's/.*"session_id" *: *"\([^"]*\)".*/\1/p'); [ -n "$s" ] && k session "$s""#;
-    // a compact you asked for ("trigger":"manual") ends there; one claude began itself is mid-turn, at work still
-    if state == "compacted" {
-        let set = r#"case "$(tr -d '\n' | sed -n 's/.*"trigger" *: *"\([^"]*\)".*/\1/p')" in manual) st=done;; *) st=busy;; esac; k state "$st""#;
+    // only a compact you asked for ("trigger":"manual") is work of its own. One claude begins itself leaves the state as it
+    // is: mid-turn it says busy already, and at rest no Stop would follow
+    if let Some(st) = match state { "compacting" => Some("busy"), "compacted" => Some("done"), _ => None } {
+        let set = format!(r#"case "$(tr -d '\n' | sed -n 's/.*"trigger" *: *"\([^"]*\)".*/\1/p')" in manual) k state {st};; esac"#);
         return format!("{K}; {IN} && {{ {set}; }} >/dev/null 2>&1; true {MARK}");
     }
     // started by hand in a tmux pane (not by mallee, which says MALLEE_MUX): mallee adopts it, as its own
     let adopt = |agent: &str, off: &str| format!(r#"{{ [ -z "$MALLEE_MUX" ] && [ -n "$TMUX_PANE" ] && command -v mallee >/dev/null && mallee adopt {agent}{off}; }} >/dev/null 2>&1"#);
     // at its start, besides: what mallee's memory holds here, which the agent takes in (claude, codex)
     if let Some(agent) = state.strip_prefix("start:") {
-        return format!("{}; {K}; {IN} && {{ k state \"\"; {session}; }} >/dev/null 2>&1; command -v mallee >/dev/null 2>&1 && mallee memory context 2>/dev/null; true {MARK}", adopt(agent, ""));
+        // (a start after a compact is no new one: the state stays)
+        let fresh = r#"j=$(tr -d '\n'); case "$(printf %s "$j" | sed -n 's/.*"source" *: *"\([^"]*\)".*/\1/p')" in compact) ;; *) k state "";; esac"#;
+        return format!("{}; {K}; {IN} && {{ {fresh}; printf %s \"$j\" | {{ {session}; }}; }} >/dev/null 2>&1; command -v mallee >/dev/null 2>&1 && mallee memory context 2>/dev/null; true {MARK}", adopt(agent, ""));
     }
     if let Some(agent) = state.strip_prefix("end:") {
         return format!("{K}; {IN} && {{ k state \"\"; {session}; }} >/dev/null 2>&1; {}; true {MARK}", adopt(agent, " --off"));
@@ -781,6 +784,12 @@ mod tests {
         assert!(!said("start:claude", &[("TMUX_PANE", "%9"), ("MALLEE_MUX", "tmux")]).contains("adopt"));
         // an agent in no terminal of mallee's says nothing
         assert_eq!(said("busy", &[("HC_TERMINAL_ID", "t5f")]), "");
+        // claude compacting by itself changes no state, at rest or at work; `/compact` is work, then done
+        assert_eq!(said("compacting", &[("TMUX_PANE", "%9")]), "tmux set-option -p -t %9 @mallee_state busy\n");
+        std::fs::write(&input, br#"{"session_id": "abc", "trigger": "auto", "source": "compact"}"#).unwrap();
+        for state in ["compacting", "compacted"] { assert_eq!(said(state, &[("TMUX_PANE", "%9")]), "", "{state}"); }
+        let after = said("start:claude", &[("TMUX_PANE", "%9"), ("MALLEE_MUX", "tmux")]);
+        assert!(!after.contains("@mallee_state") && after.contains("@mallee_session abc"), "{after}");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(current(&apply(json!({}), CLAUDE, true), CLAUDE) && !current(&json!({}), CLAUDE));
         assert!(OPENCODE.starts_with(FILE_MARK) && OPENCODE_WINDOW.starts_with(FILE_MARK) && PI.starts_with(FILE_MARK));

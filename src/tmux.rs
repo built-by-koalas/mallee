@@ -233,6 +233,15 @@ pub(crate) fn after_paste(agent: &str, before: &str, after: &str, words: &str, c
     holds(agent, &prompt, words).then_some(ui)
 }
 
+/// `after_paste` where `pictures` went in before the words: the editor has just as many signs for them, and then the
+/// words. One that wasn't taken, or one more that someone else put in, and Enter isn't pressed.
+pub(crate) fn after_pictures(agent: &str, before: &str, after: &str, words: &str, canonical: bool, pictures: usize) -> Option<String> {
+    if pictures == 0 { return after_paste(agent, before, after, words, canonical); }
+    let (prompt, ui) = boxed(agent, after)?;
+    let rest = past_images(&prompt);
+    (prompt[..prompt.len() - rest.len()].matches("[Image #").count() == pictures && holds(agent, rest, words)).then_some(ui)
+}
+
 fn same(text: &str, words: &str) -> bool { text.split_whitespace().eq(words.split_whitespace()) }
 
 /// Whether an agent's editor with `prompt` in it has these words: as they are, or as it folds a long paste.
@@ -594,6 +603,15 @@ pub use mallee_driver::quote;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_follows_pictures_only_when_each_left_its_sign() {
+        let shown = |typed: &str| format!("────────\n❯ {typed}\n────────\n");
+        let with = |typed: &str, pictures| after_pictures("claude", "", &shown(typed), "Water the beds", false, pictures).is_some();
+        assert!(with("[Image #1] Water the beds", 1) && with("[Image #1] [Image #2] Water the beds", 2) && with("Water the beds", 0));
+        // not taken as a picture, one too few, one more than was pasted, other words
+        assert!(!with("/tmp/a.png Water the beds", 1) && !with("[Image #1] Water the beds", 2) && !with("[Image #1] [Image #2] Water the beds", 1) && !with("[Image #1] Water", 1));
+    }
 
     #[test]
     fn a_phone_never_submits_a_desktop_draft() {

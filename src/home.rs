@@ -311,11 +311,16 @@ impl Home {
         if away > 0 { machines[0]["away"] = json!(away); }
         machines.extend(self.links.iter().map(|l| machine(&l.name, l.state, &l.said, l.more)));
         let mut list = json!({"event": "home", "host": self.host, "machines": machines, "threads": self.beside(mine)});
-        let stopped: Vec<Value> = crate::halt::all().into_iter().map(|h| {
-            if h.place == crate::halt::EVERYWHERE { json!({"place": crate::web::EVERYWHERE, "at": h.at}) }
-            else { json!({"place": h.place, "name": crate::halt::named(&h.place), "at": h.at}) }
-        }).collect();
-        if !stopped.is_empty() { list["stopped"] = stopped.into(); }
+        let stopped: Vec<Value> = crate::halt::all().iter().map(crate::web::halt_said).collect();
+        if !stopped.is_empty() {
+            list["stopped"] = stopped.into();
+            // (asked of tmux only while something is stopped)
+            let held: HashSet<&str> = self.threads.iter().filter(|t| !t.away && t.pane.as_ref().is_some_and(|p| crate::halt::of(&p.id).is_some()))
+                .map(|t| t.row.thread.as_str()).collect();
+            for row in list["threads"].as_array_mut().into_iter().flatten() {
+                if row["thread"].as_str().is_some_and(|t| held.contains(t)) { row["held"] = true.into(); }
+            }
+        }
         list
     }
 
@@ -420,6 +425,7 @@ fn read(project: PathBuf, host: String, marks: bool, front: Arc<Mutex<String>>, 
             let front = front.lock().unwrap().clone();
             let Sources { panes, states, .. } = &mut sources;
             crate::acts::turns(panes, &front, |p| states.get(&p.id).copied());
+            crate::sub::back::note(panes);
             // a pane with no transcript yet has no time of its own: 0, and the time it was first seen below
             let heads = sources.every_head(conversations, 0);
             let home = crate::tmux::session(&sources.home);

@@ -29,6 +29,15 @@ export function groupInbox(rows: readonly Row[]): InboxGroups {
   return { waiting, failed, unread };
 }
 
+/** What the start page shows: the first of what waits and how many more do, who works, and the newest of what nobody looked at. */
+export function glance(rows: readonly Row[]): { waiting: Row[]; more: number; working: Row[]; unread: Row[] } {
+  const groups = groupInbox(rows);
+  const { unread } = groups;
+  const waiting = [...groups.waiting, ...groups.failed]; // (what ended early waits for the person too)
+  const working = rows.filter((r) => r.state === "working").sort(newest);
+  return { waiting: waiting.slice(0, 3), more: Math.max(0, waiting.length - 3), working, unread: unread.slice(0, 5) };
+}
+
 /** Its question can be answered in the inbox. A helper's is its lead's, and one on another computer has its own page there. */
 export const opensHere = (row: Row, host: string | undefined): boolean => row.state === "asks" && row.parent === undefined && row.machine === host;
 

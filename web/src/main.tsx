@@ -1,4 +1,5 @@
 import { render } from "preact";
+import { keepsDrops, pictureOf } from "./Added.tsx";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { withAdded } from "./places.ts";
@@ -17,6 +18,7 @@ import "./theme.css";
 import "./page.css";
 
 const KEY = "mallee-key";
+keepsDrops();
 
 /** The key for the code in the address, which leaves it at once, then the one that was good before: any page can open
  *  this address with a code of its own making, so that one stays until a new one was given. */
@@ -59,7 +61,11 @@ class Page implements Does {
   private readonly link: Link;
   /** "Go on" was pressed for it in the inbox: it goes as the thread is open and what was asked last is known. */
   private goesOn = false;
-  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT);
+  readonly desk = new Desk((method, params, key) => this.link.ask(method, params, key), (now) => (now ? this.shows() : this.draw()), SENT, async (thread, file) => {
+    const told = await this.link.add(thread, file);
+    if ("result" in told) await pictureOf(told.result.id, file);
+    return told;
+  });
   /** ponytail: only the made-up mallee has one, until the server's `switch` is there (P2). Then it is made here. */
   switcher?: NonNullable<Does["switcher"]>;
   private readonly root: Element;
@@ -338,7 +344,10 @@ async function made(): Promise<Made | undefined> {
 
 dresses();
 const root = document.getElementById("page");
-if (root) {
+// (not remembered for the tab: the frames on it are samples of their own)
+if (root && import.meta.env.DEV && new URLSearchParams(location.search).get("sample") === "parts") {
+  void import("./parts.tsx").then((its) => its.parts(root));
+} else if (root) {
   const start = (link: Connect, switches?: Made["switches"]): void => {
     root.replaceChildren();
     new Page(root, link, switches);

@@ -4,6 +4,9 @@ import type { Link } from "./link.ts";
 import { lastNameOf } from "./start/logic.ts";
 import type { Agent, Calls, Method, Places, Row, Told } from "./wire.ts";
 
+/** In place of a project: none, so a koala starts. No folder's id has a colon at its end. */
+export const KOALA = "koala:";
+
 export interface Where {
   project: string;
   agent: string;
@@ -83,7 +86,7 @@ export function places(told: Places, host: string | undefined, name: string | un
   const agents = (here?.agents ?? []).filter((a) => a.installed);
   // (where it isn't known whether somebody is signed in, it can be tried: after one that surely is, before one that surely isn't)
   const usable = agents.filter((a) => a.signed_in !== false);
-  const project = projects.find((p) => p.id === picked.project) ?? called(projects, name) ?? (name === undefined ? projects[0] : undefined);
+  const project = picked.project === KOALA ? undefined : projects.find((p) => p.id === picked.project) ?? called(projects, name) ?? (name === undefined ? projects[0] : undefined);
   // (one asked for that isn't there is none: the words must not go to work in another folder)
   // The agent that was started last in this project, by the person: a helper's was somebody else's choice.
   const last = rows.filter((r) => r.project === project?.name && r.parent === undefined && !r.koala).toSorted((a, b) => b.active - a.active)[0];

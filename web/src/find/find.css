@@ -45,7 +45,7 @@
 
 .dl { top: 28vh; left: 50%; width: min(420px, calc(100vw - 32px)); translate: -50%; }
 .dl > div { max-height: 66vh; overflow: hidden auto; padding: 16px 16px 12px; }
-.dl h2 { font-weight: 600; overflow-wrap: anywhere; }
+.dl h2 { font-size: 17px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
 .dl p { padding-top: 8px; color: var(--t2); overflow-wrap: anywhere; }
 .dl p:empty { display: none; }
 .dl .dl-loses { color: var(--wait); }
@@ -55,7 +55,7 @@
 .ks { top: 12vh; left: 50%; width: min(720px, calc(100vw - 32px)); translate: -50%; }
 .ks > div { max-height: 76vh; overflow: hidden auto; padding: 16px 20px; }
 .ks header { display: flex; justify-content: space-between; }
-.ks h2 { font-weight: 600; }
+.ks h2 { font-size: 17px; line-height: 24px; font-weight: 600; }
 .ks h3 { padding-inline: 0; }
 .ks header .link { display: none; }
 .ks-all { columns: 2; column-gap: 24px; }
@@ -94,7 +94,8 @@
 
 /* In the list, and at the head of a page. */
 .line .day-dots { position: absolute; z-index: 1; top: 50%; right: 6px; translate: 0 -50%; }
-.line:has(> .day-dots) > .row { padding-right: 34px; }
+/* (the title has the whole width until the dots are shown; a finger's window always shows them, below) */
+@media (min-width: 721px) and (pointer: fine) { .line:has(> .day-dots):is(:hover, :focus-within, :has([aria-current])) > .row { padding-right: 34px; } }
 .line:not(:hover, :focus-within, :has([aria-current])) > .day-dots { opacity: 0; }
 .day-dots .icon { stroke-width: 3; }
 .day-note:empty { display: none; }

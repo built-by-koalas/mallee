@@ -99,6 +99,7 @@ impl Opened {
         // (its hook's word comes in the same line as that it no longer works: the list is up to 2 s behind it, and doesn't
         // have every thread. With no hook to go by, at rest or its agent gone, what was last seen of it)
         state["failed"] = json!(if s.hook.is_empty() { row.state == State::Failed } else { sub::State::word(&s.hook) == Some(sub::State::Failed) });
+        if let Some(halt) = crate::halt::of(&s.pane()) { state["held"] = crate::web::halt_said(&halt); }
         // what it may do without the person: pi in its place asks for nothing, which the page says first
         if !s.pane().is_empty() { state["may"] = json!(crate::agents::may(s.runs(), &s.mode, &crate::mux::tagged(&s.pane(), "mode"))); }
         if let Some(says) = s.at_limit() { state["limit"] = json!({"says": says, "over": says == crate::acts::OVER}); }

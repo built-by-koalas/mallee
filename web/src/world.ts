@@ -1,5 +1,6 @@
 // All the page knows, and how each line from the server changes it. Pure: the same lines give the same page.
 import type { Agent, Code, FromServer, OpenState, Row, ThreadId, Turn } from "./wire.ts";
+import type { Halt } from "./stop/calls.ts";
 import { isStopNote } from "./words.ts";
 
 /** A turn with a name of its own: an earlier conversation's turns can have the numbers of this one's. */
@@ -35,6 +36,8 @@ export interface World {
   os?: "mac" | "linux";
   threads?: Row[];
   machines?: { name: string; more?: number; away?: number }[];
+  /** The stops of all agents that stand. */
+  stopped?: Halt[];
   agents?: Agent[];
   open?: Open;
 }
@@ -44,12 +47,13 @@ export function apply(world: World, line: FromServer): World {
     case "hello":
       return { ...world, os: line.os };
     case "home": {
-      const { machines: _, ...rest } = world;
+      const { machines: _, stopped: __, ...rest } = world;
       return {
         ...rest,
         host: line.host,
         threads: listed(world.threads, line),
         ...(line.machines !== undefined && { machines: line.machines }),
+        ...(line.stopped !== undefined && { stopped: line.stopped }),
       };
     }
     case "agents":

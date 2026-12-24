@@ -1,7 +1,7 @@
 // A conversation as the page shows it: turns gathered into blocks, and what a folded block says.
 // The same rules as src/transcript.rs.
 import { pieces, type Inline } from "./markdown.ts";
-import type { AgentName, OpenState, Turn } from "./wire.ts";
+import type { AgentName, OpenState, Turn, Row } from "./wire.ts";
 import type { Entry } from "./world.ts";
 
 export type Kind = "person" | "prose" | "tools" | "edit" | "command" | "thought" | "helpers" | "news" | "question" | "marker";
@@ -28,7 +28,7 @@ function isEdit(t: Turn): boolean {
 function kindOf(t: Turn): Kind | undefined {
   switch (t.kind) {
     case "asked":
-      if (t.text.trim() === "") return undefined;
+      if (t.text.trim() === "" && !t.added) return undefined;
       if (t.text.startsWith("[Request interrupted")) return "marker";
       return t.text.startsWith("[mallee] ") ? "news" : "person";
     case "said":
@@ -55,6 +55,40 @@ function kindOf(t: Turn): Kind | undefined {
       return "marker";
   }
 }
+
+/** Of these helpers, the ones that mallee's news names: each line of it begins "[<tag>] <name> <agent> ". */
+export const toldOf = (news: string, helpers: readonly Row[]): Row[] =>
+  helpers.filter((h) => h.name !== "" && news.split("\n").some((line) => line.startsWith("[") && line.includes(`] ${h.name} ${h.agent} `)));
+
+/** All that was said in answer to one message, under the id of its last part. `open`: the last reply is still being written. */
+export function replies(all: readonly Block[], open: boolean): Map<string, string> {
+  const told = new Map<string, string>();
+  let parts: string[] = [], last: string | undefined;
+  const end = (): void => { if (last !== undefined) told.set(last, parts.join("\n\n")); parts = []; last = undefined; };
+  for (const b of all) {
+    if (b.kind === "person" || b.kind === "news") end();
+    else if (b.kind === "prose" && b.turns[0]) { parts.push(b.turns[0].text); last = b.id; }
+  }
+  if (!open) end();
+  return told;
+}
+
+/** The commands a box that holds only "/…" can go on with: those that begin so first, then those that have it. */
+export function slashed<C extends { name: string }>(box: string, all: readonly C[]): C[] {
+  const typed = /^\/(\S*)$/.exec(box)?.[1]?.toLowerCase();
+  if (typed === undefined) return [];
+  const at = (c: C): number => c.name.replace(/^\//, "").toLowerCase().indexOf(typed);
+  return all.filter((c) => at(c) >= 0).sort((a, b) => Math.min(at(a), 1) - Math.min(at(b), 1));
+}
+
+/** An `@` and what follows it, where the box ends with them: after a space or at its start, so an address isn't one. */
+export function atOf(box: string): { from: number; typed: string } | undefined {
+  const found = /(?:^|\s)@(\S*)$/.exec(box);
+  return found ? { from: box.length - (found[1]?.length ?? 0) - 1, typed: found[1] ?? "" } : undefined;
+}
+
+/** A file's size as it is said: whole bytes and kB, a tenth of a MB. */
+export const sizeOf = (bytes: number): string => (bytes < 1000 ? `${bytes} B` : bytes < 999_500 ? `${Math.round(bytes / 1000)} kB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
 
 export function blocks(entries: readonly Entry[]): Block[] {
   const all: { id: string; kind: Kind; turns: Turn[] }[] = [];

@@ -57,9 +57,9 @@ export function useModes(open: Open, ask: Link["ask"], up: boolean): Moding | un
 export function ModeButton({ state, shown, show }: Moding) {
   const free = modeOf(state.agent, state.mode)?.free;
   return (
-    <button type="button" class={free === undefined ? "mode" : "mode free"} data-mode aria-haspopup="menu" aria-expanded={shown} title={free}
+    <button type="button" class="mode-tap" data-mode aria-haspopup="menu" aria-expanded={shown} title={free}
       onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }} onClick={() => show(!shown)}>
-      {titled(state.mode)}<span class="hidden">{free}</span>
+      <span class={free === undefined ? "mode" : "mode free"}>{modeOf(state.agent, state.mode)?.name ?? state.mode}<span class="hidden">{free}</span></span>
     </button>
   );
 }

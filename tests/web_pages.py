@@ -18,7 +18,7 @@ import time
 from typing import Callable, Literal, Optional
 
 import playwright
-from playwright.sync_api import APIResponse, Browser, Error, Locator, Route, expect
+from playwright.sync_api import APIResponse, Browser, Error, Locator, Request, Route, expect
 
 import phone_home
 import tui_terminal
@@ -1124,8 +1124,17 @@ def cut(browser: Browser, m: Mallee, act: str, nth: int, arrives: bool, leave: s
                 phase = "pass"   # (offline, nothing passes)
                 for route, _, _ in held: route.abort()
                 if act == "take back": adds(w, "More words")
+            # (when the page asked, answered or not: an answer that doesn't come in time is another fault than no question)
+            sent: list[float] = []
+            def asks(r: Request) -> None:
+                if r.url.endswith("/api/do") and (r.post_data_json or {}).get("method") == "kept": sent.append(time.monotonic())
+            w.page.on("request", asks)
             w.breaks(gone)
-            w.until("the line did not break: what is kept was not asked for again", lambda: len(w.told("kept")) > asked)
+            back = time.monotonic()
+            try: w.until("the line did not break: what is kept was not asked for again", lambda: len(w.told("kept")) > asked)
+            except AssertionError as no:
+                when = ", ".join(f"{t - back:+.2f}" for t in sent) or "never"
+                raise AssertionError(f"{no}; the page asked {len(sent)} times, seconds from when the line was back: {when}") from None
             in_one_place(m, pane, w, None, words, waits)
             if act == "take back": once_in_the_box(w, "Own words", "More words")
         elif leave == "loaded again":

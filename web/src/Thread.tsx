@@ -1,6 +1,8 @@
 import type { ComponentChildren } from "preact";
+import { Added } from "./Added.tsx";
 import { memo } from "preact/compat";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { follow, shiftOf, usePaced } from "./motion.ts";
@@ -13,8 +15,10 @@ import { Plan } from "./cards/Plan.tsx";
 import { QuestionCard } from "./cards/Question.tsx";
 import { RestPlan } from "./cards/Rest.tsx";
 import type { Link } from "./link.ts";
-import type { AgentName, Turn } from "./wire.ts";
-import { blocks, command, fileOf, label, marker, sameBlock, stopNote, summary, writingOf, type Block } from "./words.ts";
+import { Go } from "./Go.tsx";
+import { clock } from "./stop/words.ts";
+import type { AgentName, Row, Turn } from "./wire.ts";
+import { blocks, command, fileOf, label, marker, sameBlock, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
@@ -35,10 +39,12 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
     return <div class="scroll"><div class="column">{sent.length > 0 && !open.coming ? going : <><Rows count={7} label="Reading the thread" /><p class="now late">Still opening. Words sent just before may still be on their way there.</p></>}</div></div>;
   }
   const last = all.at(-1);
+  const whole = replies(all, state?.busy === true);
   const folder = state?.cwd ?? "";
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
+    <Helpers.Provider value={state?.helpers ?? []}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => <BlockView key={b.id} block={b} reply={whole.get(b.id)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
@@ -55,6 +61,20 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
         </div>
       )}
     </Log>
+    </Helpers.Provider>
+  );
+}
+
+/** The open thread's helpers, which have threads of their own. */
+const Helpers = createContext<readonly Row[]>([]);
+
+function News({ text }: { text: string }) {
+  const told = toldOf(text, useContext(Helpers));
+  return (
+    <>
+      <Fold says={{ parts: [{ text: "News from a helper", name: false }], failed: 0 }}><Markdown text={text.split("\n").slice(1).join("\n") || text} /></Fold>
+      {told.length > 0 && <p class="leads">{told.map((h) => <Go key={h.thread} class="more" to={{ at: "thread", thread: h.thread }}>Open {h.name}</Go>)}</p>}
+    </>
   );
 }
 
@@ -70,7 +90,7 @@ function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: numb
   if (s.sign_in) return <p class="now wait">◆ {s.agent} asks you to sign in. Do that in its own terminal.</p>;
   if (s.asks) return null;
   if (!s.busy && !s.starting) {
-    const says = open.note || (s.interrupted ? `You stopped ${s.agent}. What it changed so far is kept.` : "");
+    const says = open.note || (s.interrupted ? `You stopped ${s.held ? `all agents${s.held.at > 0 ? ` at ${clock(s.held.at)}` : ""}` : s.agent}. What ${s.held ? s.agent : "it"} changed so far is kept.` : "");
     return says ? <p class="now">{says}</p> : null;
   }
   if (!live) return <p class="now">{koala ? <Koala thinks={false} /> : <Logo agent={s.agent} />}Was working when this was last heard of</p>;
@@ -310,18 +330,20 @@ interface BlockProps {
   folder: string;
   live: boolean;
   agent: AgentName;
+  /** the whole reply that ends here */
+  reply: string | undefined;
 }
 
 const BlockView = memo(
-  function BlockView({ block, folder, live, agent }: BlockProps) {
+  function BlockView({ block, folder, live, agent, reply }: BlockProps) {
     const t = block.turns[0];
     if (!t) return null;
-    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} />}<Plan turn={t} agent={agent} /></>;
+    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} />}<Plan turn={t} agent={agent} /></>;
     switch (block.kind) {
       case "person":
-        return <Person text={t.text} />;
+        return <Person text={t.text} files={t.added} />;
       case "prose":
-        return <Markdown text={t.text} />;
+        return <Markdown text={t.text} reply={reply} />;
       case "edit":
         return <><Steps block={block} folder={folder} /><Diff turn={t} file={fileOf(t, folder)} /></>;
       case "command":
@@ -329,7 +351,7 @@ const BlockView = memo(
       case "thought":
         return <Fold says={summary(block.turns, folder)}><Markdown text={t.text} /></Fold>;
       case "news":
-        return <Fold says={{ parts: [{ text: "News from a helper", name: false }], failed: 0 }}><Markdown text={t.text.split("\n").slice(1).join("\n") || t.text} /></Fold>;
+        return <News text={t.text} />;
       case "helpers":
         return <ul class="helpers">{block.turns.map((h) => <Helper key={h.n} turn={h} live={live} />)}</ul>;
       case "question":
@@ -340,7 +362,7 @@ const BlockView = memo(
         return <p class="marker">{marker(t)}</p>;
     }
   },
-  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent,
+  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply,
 );
 
 /** Words of this window that no turn has yet, and what became of them. */
@@ -357,6 +379,7 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
   return (
     <Person
       text={sent.text}
+      files={sent.files}
       bad={sent.at === "failed" || sent.at === "maybe"}
       note={
         sent.at === "failed" ? <>Not sent. {sent.error} {again("Try again")} {back("Change it")}</>
@@ -369,12 +392,13 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
   );
 }
 
-function Person({ text, note, bad = false }: { text: string; note?: ComponentChildren; bad?: boolean }) {
+function Person({ text, files, note, bad = false }: { text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
   return (
     <div class="person">
       <span class="avatar" aria-hidden="true"><Icon of="person" /></span>
       <span class="hidden">You:</span>
-      <Markdown text={text} />
+      <Added files={files} label="Sent with it" />
+      {text !== "" && <Markdown text={text} />}
       {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}
     </div>
   );

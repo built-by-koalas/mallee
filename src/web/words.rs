@@ -542,6 +542,9 @@ impl Words {
     }
 
     /// Whether a message waits there, by the name it has now. One can, where that can't be read.
+    /// Whether this one that waits has files with it.
+    pub fn carries(&self, thread: &str, id: &str) -> bool { read(&self.file(&self.now(thread))).is_ok_and(|k| k.queue.iter().any(|w| w.id == id && !w.files.is_empty())) }
+
     pub fn waits(&self, thread: &str) -> bool { read(&self.file(thread)).map_or(true, |k| !k.queue.is_empty()) }
 
     /// How many messages wait for it, whether words or files stand in its box, and a mark that is another once either is; can they not

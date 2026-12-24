@@ -69,8 +69,9 @@ const STATES: Record<RowState, { sign: string; says: string } | undefined> = {
 /** Whether what is shown is so now: without a connection an agent was working, as far as anybody knows. */
 export const Live = createContext(true);
 
-export function Glyph({ state }: { state: RowState }) {
+export function Glyph({ state, held }: { state: RowState; /** by a stop of all agents */ held?: boolean | undefined }) {
   const live = useContext(Live);
-  const is = !live && state === "working" ? { sign: "○", says: "was working" } : STATES[state];
-  return is ? <span class={`glyph ${state}`} role="img" aria-label={is.says} title={is.says}>{is.sign}</span> : <span class="glyph" />;
+  const is = !live && state === "working" ? { sign: "●", says: "was working" } : STATES[state];
+  if (held && state === "idle") return <span class="glyph held" role="img" aria-label="stopped" title="stopped">■</span>;
+  return is ? <span class={`glyph ${state}${!live && state === "working" ? " was" : ""}`} role="img" aria-label={is.says} title={is.says}>{is.sign}</span> : <span class="glyph" aria-hidden="true">{state === "idle" && "○"}</span>;
 }

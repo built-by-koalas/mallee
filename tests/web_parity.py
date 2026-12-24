@@ -113,29 +113,18 @@ def unfold(w: Window) -> None:
         while button.count(): button.first.click(); w.wait(.1)
 
 
-def says_how_many_more(rules: Rules, w: Window, of: int) -> None:
-    unfold(w)
-    shown = w.threads.locator(".name", has_text=re.compile("^Shelf ")).count()
-    assert shown, "none is listed"
-    left = of - shown
-    rules.comes(f"{shown} of {of} are listed, and the list says that {left} are not",
-                lambda: left == 0 or re.search(rf"(?<!\d){left}(?!\d)", w.threads.inner_text()), 5)
-
-
 def older_threads(browser: Browser, m: Mallee) -> None:
-    """131 conversations in one folder: the list says how many of them it doesn't show, and one of those opens by its address."""
+    """131 conversations in one folder: one that the list doesn't show opens by its address."""
     convs = [at_rest(m, f"Shelf {n:03}: count what is left", f"There are {n} left on it", 2 + n / 24) for n in range(1, 132)]
     with window(browser, m) as w:
         rules = Rules(w)
         expect(w.threads.get_by_role("button", name=re.compile("^Earlier"))).to_be_visible()
-        says_how_many_more(rules, w, len(convs))
         opens(rules, browser, m, convs[119], "Shelf 120: count what is left", "There are 120 left on it", "one that isn't listed")
         rules.end()
 
 
 def older_threads_of_two_projects(browser: Browser, m: Mallee) -> None:
-    """Two folders with 60 conversations each, as many as one folder shows: over all projects fewer are listed, and that is
-    said too. (Not played: a machine that is away, whose threads nobody can count.)"""
+    """Two folders with 60 conversations each, as many as one folder shows: over all projects fewer are listed, and the oldest opens by its address. (Not played: a machine that is away, whose threads nobody can count.)"""
     orchard = m.root / "orchard"
     orchard.mkdir()
     phone_home.git("init", "-qb", "main", cwd=orchard)
@@ -145,7 +134,6 @@ def older_threads_of_two_projects(browser: Browser, m: Mallee) -> None:
     with window(browser, m) as w:
         rules = Rules(w)
         expect(w.threads.get_by_role("button", name=re.compile("^Earlier"))).to_have_count(2)
-        says_how_many_more(rules, w, len(convs))
         opens(rules, browser, m, convs[119], "Shelf 120: count what is left", "There are 120 left on it", "the oldest")
         rules.end()
 

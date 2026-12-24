@@ -3,6 +3,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Changes } from "./changes/Changes.tsx";
 import { Day, Dots, Named } from "./find/Day.tsx";
 import { Go, Going } from "./Go.tsx";
+import { Back } from "./back/Back.tsx";
+import { Glance } from "./inbox/Glance.tsx";
+import { sameFile } from "./changes/changes.ts";
+import { FileLeads } from "./pieces/Cards.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
@@ -54,6 +58,9 @@ export interface Does {
 
 export function App({ world, status, route, projects, listed, came, now, does }: Shown & { does: Does }) {
   const [adds, setAdds] = useState(false);
+  const narrow = useMedia("(max-width: 720px)");
+  /** room for the thread and its changes side by side */
+  const wide = useMedia("(min-width: 1200px)");
   if (status.at === "key") {
     const terminal = terminalSteps(resolveOs(world.os));
     return (
@@ -76,21 +83,31 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   const here = route.at === "inbox" ? undefined : open;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
+  const home = route.at === "list" && world.threads !== undefined && world.threads.length > 0 && (
+    <>
+      {!narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>}
+      <div class="gl-scroll">
+        <New key={`home ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start}
+          over={<Back ask={does.ask} up={up} />}
+          under={<Glance threads={world.threads} nowMs={now} host={world.host} />} />
+      </div>
+    </>
+  );
   return (
     <Going.Provider value={does.go}>
       <Live.Provider value={up}>
-      <Day ask={does.ask} rows={world.threads} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
+      <Day ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
-        <Sidebar threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
+        <Sidebar over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
-          {route.at === "thread" ? <Page {...{ world, now, does, up }} thread={route.thread} />
+          {route.at === "thread" || (route.at === "changes" && wide) ? <Beside talk={<Page {...{ world, now, does, up }} thread={route.thread} />} files={route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} /> : undefined} />
             : route.at === "changes" ? <Changes thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} />
             : route.at === "inbox" ? <Inbox threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads ?? []} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
-            : <Choose world={world} />}
+            : route.at === "list" ? !narrow && home : null}
         </main>
         <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
         <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />
@@ -115,12 +132,34 @@ function hears(open: Open, row: Row | undefined): string {
   return early ? `${name} ended before it was done` : row?.state === "asks" ? "" : `${name} is done`;
 }
 
-function Choose({ world }: { world: World }) {
+function useMedia(query: string): boolean {
+  const [is, set] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const at = matchMedia(query);
+    const to = (): void => set(at.matches);
+    to();
+    at.addEventListener("change", to);
+    return () => at.removeEventListener("change", to);
+  }, [query]);
+  return is;
+}
+
+/** The thread at the left, what it changed at the right. A file's name in the thread leads to it. */
+function Beside({ talk, files }: { talk: VNode; files: VNode | undefined }) {
+  const right = useRef<HTMLDivElement>(null);
+  const to = (said: string): void => {
+    const card = [...right.current?.querySelectorAll<HTMLElement>(".ch-card") ?? []].find((c) => sameFile(said, c.getAttribute("aria-label") ?? ""));
+    card?.scrollIntoView({ block: "start" });
+    card?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+  };
   return (
-    <>
-      <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>
-      {world.threads && world.threads.length > 0 && <Empty title="Choose a thread" />}
-    </>
+    <div class={files ? "beside" : "beside alone"}>
+      {/* (a name in the agent's own words is code) */}
+      <div class="beside-talk" onClick={(e) => { const code = files && e.target instanceof Element && e.target.closest("code"); if (code) to(code.textContent ?? ""); }}>
+        <FileLeads.Provider value={files && to}>{talk}</FileLeads.Provider>
+      </div>
+      {files && <div class="beside-files" ref={right}>{files}</div>}
+    </div>
   );
 }
 
@@ -135,7 +174,7 @@ function Page({ world, now, does, thread, up }: { world: World; now: number; doe
   const project = row ? (koala ? undefined : row.project) : (state?.project || undefined);
   return (
     <>
-      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
+      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row?.branch && <> · <span title="Branch">{row.branch}</span></>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
         {state?.review && (total && total.added + total.removed > 0
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}

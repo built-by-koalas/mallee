@@ -1445,7 +1445,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
         }
         let sub = replaces.as_ref().filter(|(_, helper)| *helper).map(|_| (mux::SWITCHING, ""));
         let (turn, conv) = match resumes { Some((turn, conv)) => (Ok(Some(turn)), conv), None => (mux::starts(&agent), String::new()) };
-        let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub, pressed)?, turn))).and_then(|(pane, turn)| {
+        let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub, &made_for, pressed)?, turn))).and_then(|(pane, turn)| {
             // (first of all: whoever finds its switch left in the middle knows it by this)
             if !made_for.is_empty() { mux::tag(&pane, crate::switching::MADE_FOR, &made_for); }
             // before anyone can find it by its conversation: what they say waits for `ready`
@@ -2517,17 +2517,25 @@ impl Session {
         let act = crate::acts::said_to(&listed);
         crate::acts::mark(&target.pane, act);
         let deliver = || {
-            mux::under().paste(&target.pane, words)?;
-            // from here the words are there: whoever sent them hears that they didn't go
+            // from the first paste on the words are there: whoever sent them hears that they didn't go
             let unsure = |why: &str| format!("Text may already be in Terminal. Check it before retrying. {why}");
             let unsent = |why: String| unsure(&format!("Mallee didn't press Enter. {}", why.trim_end_matches("Nothing was sent.").trim_end()));
-            thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             let there = || crate::halt::may(&target.pane, who).and_then(|()| looked_again(|| target.check_input()));
+            // a picture goes in by itself, as from the terminal. Only where the sign it leaves in the box is known
+            let (rest, pictures) = if !canonical && matches!(self.agent.as_str(), "claude" | "codex") {
+                let files = crate::config_file("web-files");
+                mallee_mux::tmux::paste_images(words, |path| added_file(&files, path),
+                    |path, one| mux::under().paste(&target.pane, path).map_err(|e| if one { unsure(&e) } else { e }),
+                    // after each the same is asked as before Enter
+                    || there().and_then(|()| if ready(&read()) && mux::try_asked(&target.pane)? == asked { Ok(()) } else { Err("The agent asks something now, or works.".into()) }).map_err(unsent))?
+            } else { (words.to_string(), 0) };
+            if !rest.is_empty() { mux::under().paste(&target.pane, &rest).map_err(|e| if pictures > 0 { unsure(&e) } else { e })?; }
+            thread::sleep(Duration::from_millis(if matches!(self.agent.as_str(), "claude" | "codex") { 400 } else { 80 }));
             there().map_err(unsent)?;
-            let sent = |shown: &str| tmux::after_paste(&self.agent, &screen, shown, words, canonical).is_some_and(|ui| ready(&ui));
+            let sent = |shown: &str| tmux::after_pictures(&self.agent, &screen, shown, &rest, canonical, pictures).is_some_and(|ui| ready(&ui));
             // each look is at the same thread still: Enter follows the last one at once
             let look = || there().map(|()| read());
-            if !tmux::arrived(&self.agent, words, look, sent).map_err(unsent)? {
+            if !tmux::arrived(&self.agent, &rest, look, sent).map_err(unsent)? {
                 return Err(unsent("The prompt changed after paste.".into()));
             }
             // the words stand in its message box: a question answered before them is gone (as in `mux::stands`)
@@ -4888,8 +4896,27 @@ pub fn model_name(m: &str) -> String {
     format!("{} {}", parts.join("-"), version.join("."))
 }
 
+/// Whether a path in words that came from the browser or a phone is of a file added there, which mallee names. Only such
+/// a picture is pasted by itself: a path somebody typed stays in the words, for the page knows its own message again by
+/// them, and would offer to send it a second time.
+fn added_file(files: &std::path::Path, path: &str) -> bool { std::path::Path::new(path).parent() == Some(files) }
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn of_words_from_the_browser_only_an_added_picture_is_pasted_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("web-files");
+        std::fs::create_dir(&files).unwrap();
+        let (typed, added) = (dir.path().join("bed.png"), files.join("0123456789ab.png"));
+        for p in [&typed, &added] { std::fs::write(p, "x").unwrap(); }
+        let (typed, added) = (typed.display(), added.to_string_lossy().into_owned());
+        let pasted = std::cell::RefCell::new(Vec::new());
+        let told = mallee_mux::tmux::paste_images(&format!("Look at {typed} before noon {added}"), |p| super::added_file(&files, p), |p, _| { pasted.borrow_mut().push(p.to_owned()); Ok(()) }, || Ok(()));
+        assert_eq!(told, Ok((format!("Look at {typed} before noon"), 1)));
+        assert_eq!(*pasted.borrow(), [added]);
+    }
+
     #[test]
     fn words_held_for_an_agent_that_starts_are_there_to_take_back_until_they_go() {
         let (tx, rx) = std::sync::mpsc::channel();

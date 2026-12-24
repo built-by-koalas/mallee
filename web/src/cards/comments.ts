@@ -19,6 +19,8 @@ export interface Line {
   heading: boolean;
   /** a comment can stand on it */
   takes: boolean;
+  /** in a block of code, or its edge: shown as it is */
+  fenced?: true;
 }
 type Steps = Calls["plan"]["result"]["steps"];
 
@@ -31,9 +33,13 @@ export function linesOf(plan: string, steps: Steps): Line[] {
     if (fence) code = !code;
     const step = !fence && !code && steps[next]?.line === text ? steps[next++] : undefined;
     const heading = !fence && !code && /^#{1,6} /.test(text);
-    return { text, heading, takes: text.trim() !== "" && !fence && (!heading || step !== undefined), ...(step && { n: step.n }) };
+    return { text, heading, takes: text.trim() !== "" && !fence && (!heading || step !== undefined), ...(step && { n: step.n }), ...((fence || code) && { fenced: true as const }) };
   });
 }
+
+/** A line's words and its code words, without the backticks. The line itself stays as it is: a comment is sent with it. */
+export const spans = (line: string): { code: boolean; text: string }[] =>
+  line.split(/(`[^`]+`)/).filter(Boolean).map((text) => (/^`[^`]+`$/.test(text) ? { code: true, text: text.slice(1, -1) } : { code: false, text }));
 
 /** What stands in the margin beside a line: every sign of it stays, for the plan is approved as it was written. */
 export function margin(line: string): [string, string] {

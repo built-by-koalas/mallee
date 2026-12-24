@@ -1,9 +1,10 @@
-import { Fragment } from "preact";
-import { useState } from "preact/hooks";
+import { Fragment, type ComponentChildren } from "preact";
+import { useContext, useState } from "preact/hooks";
 import { holds, list, nameOf, olderOn, parts, wants, type Came, type Node, type Project } from "./list.ts";
 import { Dots, FindRow, KeysButton, Named, TellButton } from "./find/Day.tsx";
+import { StopRow } from "./stop/Stop.tsx";
 import { turnList, turnTheme } from "./looks.ts";
-import { Glyph, Icon, Koala, Logo } from "./Marks.tsx";
+import { Glyph, Icon, Koala, Live, Logo } from "./Marks.tsx";
 import { Rows } from "./pieces/Empty.tsx";
 import { Go } from "./Go.tsx";
 import type { Route } from "./route.ts";
@@ -13,7 +14,7 @@ import type { World } from "./world.ts";
 /** So many of the earlier threads are drawn at first, and with each press more. */
 const SOME = 50;
 
-export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void }) {
+export function Sidebar(props: { threads: readonly Row[] | undefined; projects: readonly string[]; machines: World["machines"]; came: Came; open: ThreadId | undefined; host: string | undefined; now: Date; route: Route; onAdd: () => void; /** the start page of a narrow window, which has no room beside the list */ over?: ComponentChildren }) {
   const { threads, open, host, now, route } = props;
   const waits = threads?.filter((t) => t.state === "asks").length ?? 0;
   const some = threads !== undefined && threads.length > 0;
@@ -32,6 +33,9 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
         {!all && <Rows count={8} label="Reading your threads" />}
         {all && (
           <div class="part">
+            {/* (a narrow window: the start page's box first, then what waits, and these in one row) */}
+            {props.over}
+            <div class={props.over ? "gl-nav" : undefined}>
             {some && <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
@@ -41,6 +45,8 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
               <Icon of="usage" /><span class="name">Usage</span>
             </Go>
             {some && <FindRow />}
+            </div>
+            {some && <StopRow />}
             {first && koalas(first.koalas)}
           </div>
         )}
@@ -107,7 +113,9 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
   const { row, subs } = node;
   const name = koala ? "koala" : nameOf(row);
   const shown: RowState = row.muted && row.state === "unread" ? "idle" : row.state;
-  const glyph = <Glyph state={folded ? wants(node) : shown} />;
+  const stands = folded ? wants(node) : shown;
+  const live = useContext(Live);
+  const glyph = <Glyph state={stands} held={row.held} />;
   return (
     <>
       <div class="line" style={{ paddingLeft: `${depth * 16}px` }}>
@@ -125,6 +133,7 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
           {host !== undefined && row.machine !== host && <span class="count">{row.machine}</span>}
           {row.pinned && <span class="count" title="Pinned to the top">pinned</span>}
           {row.muted && <span class="count" title="Muted: no unread mark">muted</span>}
+          {!live && stands === "working" && <span class="count">not connected</span>}
           {koala && glyph}
         </Go></Named>
         <Dots row={row} />

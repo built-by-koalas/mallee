@@ -26,6 +26,7 @@ class Mallee {
     if (method === "kept") told = gives(this.keeps.kept(p["mine"] as string[] | undefined));
     if (method === "draft") told = gives(this.keeps.save(params as Calls["draft"]["params"]));
     if (method === "queue") told = gives(this.keeps.wait(params as Calls["queue"]["params"], key ?? ""));
+    if (method === "unadd") this.keeps.files = this.keeps.files.filter((f) => f.id !== p["id"]);
     if (method === "say") {
       const says = params as Calls["say"]["params"];
       const kept = "text" in says ? this.keeps.say(says, key ?? "") : true;
@@ -57,6 +58,8 @@ const open = (state: Partial<OpenState> = {}, asked: [n: number, text: string, k
   state: { event: "state", thread: "a", agent: "claude", busy: false, stopping: false, interrupted: false, starting: false, sign_in: false, unconfirmed: false, ...state } as OpenState,
   entries: asked.map(([n, text, kind = "asked"]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind, text, at: `t${n}` })) })),
 });
+
+const withFiles = (of: Open, added: { id: string; name: string }[]): Open => ({ ...of, entries: (of.entries ?? []).map((e) => ({ ...e, turn: { ...e.turn, added } })) });
 
 const memory = (): Memory => {
   let kept: string | undefined;
@@ -2651,4 +2654,116 @@ test("after a Stop and one sent since, the next goes too, however late mallee ta
     assert.deepEqual([how, again, ...mallee.of("say").map((p) => p["queued"])], [how, again, ...goes]);
     t.mock.timers.reset();
   }
+});
+
+test("the box has the files mallee keeps, and one is gone only once mallee has said so", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "f1", name: "a.png", size: 3 }, { id: "f2", name: "b.csv", size: 4 }];
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  await desk.load("a");
+  assert.deepEqual(desk.box("a").files?.map((f) => f.id), ["f1", "f2"]);
+  mallee.told["unadd"] = { error: "Another window has this thread now.", code: "changed" };
+  await desk.unadd("a", "f1");
+  assert.deepEqual([desk.box("a").files?.length, desk.box("a").error], [2, "Another window has this thread now."]);
+  delete mallee.told["unadd"];
+  await desk.unadd("a", "f1");
+  assert.deepEqual(desk.box("a").files?.map((f) => f.id), ["f2"]);
+});
+
+test("files go with the words that are sent or wait, leave the box at the press, and compact takes none", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "f1", name: "a.png", size: 3 }];
+  const desk = new Desk(mallee.ask, () => {}, memory(), async (_, file) => ({ result: { id: "f2", name: file.name, size: file.size } }));
+  await desk.load("a");
+  const its = open({ target });
+  desk.compact(its);
+  for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done));
+  assert.equal(mallee.asked.findLast((a) => a.method === "say")?.params["files"], undefined);
+  desk.type("a", "Look");
+  assert.equal(desk.send(its), true);
+  assert.deepEqual(desk.box("a").files, []);
+  for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done));
+  assert.deepEqual(mallee.asked.findLast((a) => a.method === "say")?.params["files"], ["f1"]);
+  assert.deepEqual([desk.box("a").files, mallee.keeps.files], [[], []]);
+  const adding = desk.add("a", [new File(["abc"], "b.csv")]);
+  assert.equal(desk.box("a").adding, 1);
+  desk.type("a", "Too soon");
+  assert.equal(desk.send(its), false);
+  await adding;
+  assert.deepEqual(desk.box("a").files?.map((f) => f.name), ["b.csv"]);
+});
+
+test("files come back with words that did not go, and with one taken back, and one taken out stays out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const idle = async (): Promise<void> => { for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); t.mock.timers.tick(2000); for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); };
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "f1", name: "a.png", size: 3 }, { id: "f2", name: "b.csv", size: 4 }];
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  await desk.load("a");
+  const its = open({ target });
+  const ids = (): string[] => (desk.box("a").files ?? []).map((f) => f.id).sort();
+  mallee.said = { error: "Its agent is at a limit. Nothing was sent.", code: "limit" };
+  desk.type("a", "Look");
+  desk.send(its);
+  await idle();
+  const failed = desk.box("a").sent[0];
+  // (at once, with the draft that lets mallee forget the words)
+  // (mallee isn't asked what is in the box before it has that draft: it would answer without them)
+  const since = mallee.asked.slice(mallee.asked.findLastIndex((x) => x.method === "say")).map((x) => x.method);
+  assert.ok(!since.slice(0, since.indexOf("draft")).includes("kept"), since.join());
+  assert.deepEqual([failed?.at, ids(), mallee.keeps.files.map((f) => f.id).sort()], ["failed", ["f1", "f2"], ["f1", "f2"]]);
+  desk.back("a", failed?.key ?? "");
+  await idle();
+  assert.deepEqual([desk.box("a").text, ids()], ["Look", ["f1", "f2"]]);
+  await desk.wait(open({ target, busy: true }));
+  await idle();
+  assert.deepEqual(ids(), []);
+  const one = desk.box("a").queue[0];
+  assert.ok(one);
+  await desk.takeBack("a", one.id);
+  await idle();
+  assert.deepEqual([desk.box("a").text, ids()], ["Look", ["f1", "f2"]]);
+  await desk.unadd("a", "f2");
+  desk.type("a", "Look again");
+  await idle();
+  assert.deepEqual([ids(), mallee.keeps.files.map((f) => f.id)], [["f1"], ["f1"]]);
+});
+
+test("a file goes without words, is seen as arrived by its id, and one too big never leaves the page", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const idle = async (): Promise<void> => { for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); };
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "0123456789ab", name: "a.png", size: 3 }];
+  let went = 0;
+  const desk = new Desk(mallee.ask, () => {}, memory(), async (_, file) => (went++, { result: { id: "f2", name: file.name, size: file.size } }));
+  await desk.load("a");
+  await desk.add("a", [{ name: "big.mov", size: (20 << 20) + 1 } as File]);
+  assert.deepEqual([went, desk.box("a").error], [0, "big.mov is too big: at most 20 MB. It wasn’t added."]);
+  assert.equal(desk.send(open({ target })), true);
+  await idle();
+  assert.deepEqual(mallee.asked.findLast((a) => a.method === "say")?.params["files"], ["0123456789ab"]);
+  assert.equal(desk.box("a").sent.length, 1);
+  // (as mallee tells the turn: the file's line taken out of its words, and named beside them)
+  desk.look(withFiles(open({ target }, [[99, ""]]), [{ id: "0123456789ab", name: "a.png" }]));
+  assert.deepEqual(desk.box("a").sent, []);
+});
+
+test("files in New thread's box go with its first words, and are the box's again where surely none began", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "f1", name: "a.png", size: 3 }];
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  await desk.load("new");
+  const ids = (): string[] => (desk.box("new").files ?? []).map((f) => f.id);
+  const params = { machine: "here", agent: "claude" as const, model: "", effort: "", text: "Look" };
+  desk.type("new", "Look");
+  mallee.told["start"] = { error: "Nothing was started.", code: "not_started" };
+  assert.equal(await desk.starts(params), undefined);
+  assert.deepEqual(mallee.asked.findLast((a) => a.method === "start")?.params["files"], ["f1"]);
+  assert.deepEqual(ids(), ["f1"]);
+  mallee.told["start"] = { result: { thread: "t1" } };
+  assert.equal(await desk.starts(params), "t1");
+  assert.deepEqual(mallee.asked.findLast((a) => a.method === "start")?.params["files"], ["f1"]);
 });

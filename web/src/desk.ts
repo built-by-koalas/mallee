@@ -1,7 +1,7 @@
 // What the person writes, on its way: the message box of each thread, what was sent, and what waits for its agent.
 // The rule under all of it: words are never lost, and never sent twice. The terminal can write to the same agent.
 import type { Link } from "./link.ts";
-import type { Choice, OpenState, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
+import type { Added, Choice, OpenState, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
 import type { Open } from "./world.ts";
 
 /** Words that left the box, until a turn of the conversation has them. */
@@ -18,6 +18,8 @@ export interface Sent {
   late?: true;
   /** Its agent was seen at work since. */
   ran?: true;
+  /** What went with them. */
+  files?: readonly Added[];
   /** Sent again, in the place of this one. `unsure`: of which nobody knew. */
   instead?: string;
   unsure?: true;
@@ -68,6 +70,10 @@ export interface Box {
   moved?: ThreadId;
   sent: readonly Sent[];
   queue: readonly Waiting[];
+  /** The pictures and files that mallee has in this box. */
+  files?: readonly Added[] | undefined;
+  /** How many are on their way into it: nothing is sent meanwhile, for it would go without them. */
+  adding?: number | undefined;
   /** Stop was pressed, and not answered yet. */
   stops?: true | undefined;
   /** Why what waits doesn't go by itself now: a Stop, here or in the terminal, holds it, or it isn't sure that its agent is
@@ -164,9 +170,11 @@ interface Remembered {
   forked: Record<ThreadId, Forked>;
   notes: Record<ThreadId, Note[]>;
   start?: { key: string; params: Start };
+  gives: Record<string, string[]>;
 }
 
 export const NEW = "new";
+const BIG = 20 << 20;
 const COMPACT = "/compact";
 interface Forked { key: string; asked: string }
 const LOOK = "Nobody knows whether the helper started. Look for it in the list first.";
@@ -265,10 +273,10 @@ function holds(turn: string, text: string): boolean {
 
 const lastOf = (open: Open): number => open.entries?.findLast((e) => !e.before)?.turn.n ?? 0;
 
-/** At rest and nothing in the way: what waits can go. After a stop only where the person `pressed`. */
+/** At rest and nothing in the way: what waits can go. After a stop, its own or one of all agents, only where the person `pressed`. */
 function rests(open: Open, pressed = false): Target | undefined {
   const s = open.state;
-  if (!s || open.asked || open.refused || s.busy || s.stopping || (s.interrupted && !pressed) || s.starting || s.sign_in || s.asks || s.pending !== undefined) return undefined;
+  if (!s || open.asked || open.refused || s.busy || s.stopping || ((s.interrupted || s.held) && !pressed) || s.starting || s.sign_in || s.asks || s.pending !== undefined) return undefined;
   // (the switch goes first. One that failed holds what waited, till the person sends it to the agent as it is)
   if (s.cut || (s.switch && !(pressed && s.switch.at === "failed"))) return undefined;
   return s.target;
@@ -326,11 +334,21 @@ export class Desk {
   private readonly changed: (now: boolean) => void;
   private readonly memory: Memory;
 
-  constructor(ask: Link["ask"], changed: (now: boolean) => void, memory: Memory) {
+  /** Ids of files that left the box with words that aren't answered: not shown there, whatever is read meanwhile. */
+  private flying = new Set<string>();
+  /** By the key of words that came back into the box: the files that went with them. Each draft that lets mallee forget the
+   *  key names them, else they would be gone with it. */
+  private gives: Record<string, string[]> = {};
+
+  private readonly upload: Link["add"] | undefined;
+
+  constructor(ask: Link["ask"], changed: (now: boolean) => void, memory: Memory, upload?: Link["add"]) {
+    this.upload = upload;
     this.ask = ask;
     this.changed = changed;
     this.memory = memory;
-    const { notes, typed, chose, forked, start } = this.remembered();
+    const { notes, typed, chose, forked, start, gives } = this.remembered();
+    this.gives = gives;
     this.chose = chose;
     this.forked = forked;
     this.notes = notes;
@@ -405,15 +423,15 @@ export class Desk {
   // --- What outlasts this window
 
   private remember(): void {
-    this.memory.write(JSON.stringify({ notes: this.notes, typed: this.typed, chose: this.chose, forked: this.forked, ...(this.start && this.begin.at !== "failed" && { start: this.start }) } satisfies Remembered));
+    this.memory.write(JSON.stringify({ notes: this.notes, typed: this.typed, chose: this.chose, forked: this.forked, gives: this.gives, ...(this.start && this.begin.at !== "failed" && { start: this.start }) } satisfies Remembered));
   }
 
   private remembered(): Remembered {
     try {
-      const { notes = {}, typed = {}, chose = {}, forked = {}, start } = JSON.parse(this.memory.read() ?? "{}") as Partial<Remembered>;
-      return { notes, typed, chose, forked, ...(start && { start }) };
+      const { notes = {}, typed = {}, chose = {}, forked = {}, start, gives = {} } = JSON.parse(this.memory.read() ?? "{}") as Partial<Remembered>;
+      return { notes, typed, chose, forked, gives, ...(start && { start }) };
     } catch {
-      return { notes: {}, typed: {}, chose: {}, forked: {} };
+      return { notes: {}, typed: {}, chose: {}, forked: {}, gives: {} };
     }
   }
 
@@ -472,6 +490,7 @@ export class Desk {
     // (what was said of not reading it is no longer so)
     if ([this.unread.get(thread), UNREAD].includes(this.kept(thread).error)) this.set(thread, { error: undefined });
     this.unread.delete(thread);
+    this.stands(thread, told.result.files);
     const box = this.kept(thread);
     const typed = before === undefined ? this.prior[thread] : undefined;
     const { draft, queue, never = [] } = told.result;
@@ -480,6 +499,8 @@ export class Desk {
     // (a "Go on" that was refused in another window is nobody's words)
     const idle = told.result.sent.filter((s) => s.failed !== undefined && s.from !== undefined && !box.sent.some((b) => b.key === s.key)).map((s) => s.key);
     const sent = told.result.sent.filter((s) => !typed?.done.includes(s.key) && !idle.includes(s.key));
+    // (failed ones are let go of with the next draft, which has to name their files)
+    for (const s of sent) if (s.failed !== undefined && s.files) this.gives[s.key] = s.files.map((f) => f.id);
     const none = (key: string): boolean => never.includes(key);
     for (const { key } of former) this.out.delete(key);
     const gone = box.queue.filter((w) => none(w.id));
@@ -587,7 +608,7 @@ export class Desk {
     const said = words(own, ...back.values());
     const asked: Asked = { text: said, ...(back.size > 0 && { back: [...back.values()], ids: [...back.keys()] }) };
     this.set(thread, { asked: [...box.asked, asked] });
-    const ask = (more: { unqueue?: string[] }) => this.ask("draft", { thread, text: said, over, ...(done.length > 0 && { done }), ...more, n: ++this.n });
+    const ask = (more: { unqueue?: string[] }) => this.ask("draft", { thread, text: said, over, ...(done.length > 0 && { done }), ...this.named(done), ...more, n: ++this.n });
     let told = await ask(back.size > 0 ? { unqueue: [...back.keys()] } : {});
     // (mallee was started again since, and knows nothing of a take-back before)
     if ("error" in told && told.code === "changed" && back.size > 0) told = await ask({});
@@ -742,7 +763,7 @@ export class Desk {
     const over = this.over(thread, box);
     const done = this.replaced(box, left);
     this.set(thread, { asked: [...box.asked, ...asked] });
-    const told = await this.ask("draft", { thread, text, over, ...(done.length > 0 && { done }), left, n: ++this.n });
+    const told = await this.ask("draft", { thread, text, over, ...(done.length > 0 && { done }), ...this.named(done), left, n: ++this.n });
     const at = this.at(thread);
     if ("error" in told) {
       if (nothingSent(told.code)) this.set(at, { asked: this.kept(at).asked.filter((a) => !asked.includes(a)) });
@@ -774,11 +795,16 @@ export class Desk {
     await this.saves(thread, this.writeAll(thread)).finally(() => this.twice.delete(thread));
   }
 
+  private named(done: readonly string[]): { files?: string[] } {
+    const files = done.flatMap((key) => this.gives[key] ?? []);
+    return files.length > 0 ? { files } : {};
+  }
+
   /** What mallee lets go of as it saves a draft. */
-  private leaves({ done, taking }: Kept): { done?: string[]; unqueue?: string[]; anyway?: true } {
+  private leaves({ done, taking }: Kept): { done?: string[]; files?: string[]; unqueue?: string[]; anyway?: true } {
     // (the list said that it may be there, and the person takes it back all the same)
     const anyway = taking.length > 0 && taking.every((id) => this.anyway.has(id));
-    return { ...(done.length > 0 && { done: [...done] }), ...(taking.length > 0 && { unqueue: [...taking] }), ...(anyway && { anyway }) };
+    return { ...(done.length > 0 && { done: [...done] }), ...this.named(done), ...(taking.length > 0 && { unqueue: [...taking] }), ...(anyway && { anyway }) };
   }
 
   /** Whether it is known what mallee has. Not before that was read, nor after a take-back without an answer: written over,
@@ -847,6 +873,8 @@ export class Desk {
       }
       for (const { key } of left) this.doubtful.delete(key);
       this.forget(left.map((l) => l.key));
+      // (files that came back into the box with their words, here or out of the queue)
+      if (this.named(done).files || goes.some((w) => w.files)) void this.counts(this.at(thread));
       this.answers(this.at(thread), taking, own, told.result);
       const now = this.boxes.get(this.at(thread));
       // (the answer to the one before can have put them into the box already)
@@ -885,7 +913,7 @@ export class Desk {
       const taken = ids.length > 0 && { back: [...back.values()], ids };
       this.set(thread, { asked: [...box.asked, { text, ...taken }, ...(left.length > 0 ? [{ text: words(...left.map((l) => l.text), text), ...taken }] : [])] });
       const { anyway } = this.leaves({ ...box, taking: ids });
-      void this.ask("draft", { thread, text, over, ...(done.length > 0 && { done }), ...(ids.length > 0 && { unqueue: ids }), ...(anyway && { anyway }), ...(left.length > 0 && { left }), n: ++this.n });
+      void this.ask("draft", { thread, text, over, ...(done.length > 0 && { done }), ...this.named(done), ...(ids.length > 0 && { unqueue: ids }), ...(anyway && { anyway }), ...(left.length > 0 && { left }), n: ++this.n });
     }
   }
 
@@ -929,8 +957,8 @@ export class Desk {
 
   /** Sends what is in the box. False where nothing can go now. */
   send(open: Open): boolean {
-    const { text, chosen, queue, forks } = this.kept(open.thread);
-    if (!mayWrite(open) || text.trim() === "" || forks) return false;
+    const { text, chosen, queue, forks, adding } = this.kept(open.thread);
+    if (!mayWrite(open) || (text.trim() === "" && !this.kept(open.thread).files?.length) || forks || adding) return false;
     if (chosen && open.state) {
       const why = outdated(chosen, open.state);
       if (why !== undefined) return this.set(open.thread, { chosen: undefined, error: why }), false;
@@ -938,8 +966,71 @@ export class Desk {
       if (chosen.to.agent !== open.state.agent && (open.state.busy || queue.length > 0)) return false;
     }
     this.set(open.thread, { text: "", error: undefined, told: undefined, stays: [], chosen: undefined });
-    void this.say(open, text, undefined, undefined, chosen);
+    void this.say(open, text, undefined, undefined, chosen, this.takes(open.thread));
     return true;
+  }
+
+  private stands(thread: ThreadId, files: readonly Added[] = []): void {
+    this.set(thread, { files: files.filter((f) => !this.flying.has(f.id)) });
+  }
+
+  refuse(thread: ThreadId, why: string): void {
+    this.set(thread, { error: why });
+  }
+
+  /** One after another, as mallee takes no more than two at once. */
+  async add(thread: ThreadId, files: readonly File[]): Promise<void> {
+    if (!this.upload || files.length === 0) return;
+    const more = (by: number): void => this.set(thread, { adding: (this.kept(thread).adding ?? 0) + by || undefined });
+    more(files.length);
+    this.set(thread, { error: undefined });
+    for (const file of files) {
+      // (mallee's own limit, said before the bytes go)
+      const told = file.size > BIG ? { error: `${file.name} is too big: at most 20 MB. It wasn’t added.` } : await this.upload(this.at(thread), file);
+      if ("error" in told) this.set(thread, { error: told.error });
+      else this.set(thread, { files: [...(this.kept(thread).files ?? []).filter((f) => f.id !== told.result.id), told.result] });
+      more(-1);
+    }
+  }
+
+  /** What goes with the words that are sent now: it leaves the box at the press, so that a second press can't take it too. */
+  private takes(thread: ThreadId, files: readonly Added[] = this.kept(thread).files ?? []): readonly Added[] {
+    for (const f of files) this.flying.add(f.id);
+    if (files.length > 0) this.set(thread, { files: (this.kept(thread).files ?? []).filter((f) => !this.flying.has(f.id)) });
+    return files;
+  }
+
+  /** The files of words that surely didn't go are the box's again. Mallee has them there from the next draft on, which
+   *  lets go of the words. */
+  private returns(thread: ThreadId, key: string, files: readonly Added[] = []): void {
+    if (files.length === 0) return;
+    this.gives[key] = files.map((f) => f.id);
+    this.remember();
+    for (const f of files) this.flying.delete(f.id);
+    this.set(thread, { files: [...(this.kept(thread).files ?? []).filter((f) => !files.some((o) => o.id === f.id)), ...files] });
+  }
+
+  /** After its words were answered, or weren't: mallee says what is in the box. */
+  private async unflies(thread: ThreadId, files: readonly Added[]): Promise<void> {
+    if (files.length === 0) return;
+    // (those that came back are shown already, and mallee has them there only once the draft that names them is taken)
+    if (files.filter((f) => this.flying.delete(f.id)).length > 0) await this.counts(thread);
+  }
+
+  /** Mallee says what is in the box. */
+  private async counts(thread: ThreadId): Promise<void> {
+    const told = await this.ask("kept", { thread: this.at(thread) });
+    if ("result" in told) this.stands(thread, told.result.files);
+  }
+
+  /** Takes one out of the box. It stays there until mallee has said so. */
+  async unadd(thread: ThreadId, id: string): Promise<void> {
+    const told = await this.ask("unadd", { thread: this.at(thread), id });
+    if ("error" in told) return this.set(thread, { error: told.error });
+    // (taken out: no draft brings it back)
+    for (const [key, ids] of Object.entries(this.gives)) this.gives[key] = ids.filter((i) => i !== id);
+    this.remember();
+    this.set(thread, { files: this.kept(thread).files?.filter((f) => f.id !== id) });
   }
 
   /** What the words in the box are to go to, or nothing else any more. */
@@ -1014,12 +1105,14 @@ export class Desk {
   }
 
   /** `old`: the one these words were sent as before, which goes in the same write as they are sent. */
-  private async say(open: Open, text: string, old?: Sent, from = old?.from, chosen?: Chosen): Promise<void> {
+  private async say(open: Open, text: string, old?: Sent, from = old?.from, chosen?: Chosen, files: readonly Added[] = old?.files ?? []): Promise<void> {
     const { thread } = open;
-    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }), ...(old?.with && { with: old.with }), ...(chosen && { with: chosen.to }) };
+    this.takes(thread, files); // (sent again, they can stand in the box meanwhile)
+    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }), ...(old?.with && { with: old.with }), ...(chosen && { with: chosen.to }), ...(files.length > 0 && { files: [...files] }) };
     this.note(thread, sent.key, text, sent.unsure, from);
     this.set(thread, { sent: [...this.kept(thread).sent, sent], ...this.goes(thread, sent.key) });
     await this.inLine(thread, () => this.says(open, sent, old, chosen));
+    await this.unflies(thread, files);
   }
 
   private async says(open: Open, sent: Sent, old: Sent | undefined, chosen?: Chosen): Promise<void> {
@@ -1041,8 +1134,9 @@ export class Desk {
     const over = this.over(thread, box);
     const draft = this.leavesDraft(thread);
     const asked = Date.now();
-    const done = [...box.done, ...(old ? [old.key] : [])];
-    const told = await this.ask("say", { thread: this.at(thread), text, draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...((!target || chosen) && state && sent.with && { with: sent.with, ...(chosen?.never_asks && { never_asks: true as const }), ...(chosen?.ends_programs && { ends_programs: true as const }), from: { agent: state.agent, model: state.model, effort: state.effort } }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
+    // (a key whose files don't go with these words waits for the next draft, which names them)
+    const done = [...box.done, ...(old ? [old.key] : [])].filter((key) => this.gives[key]?.every((id) => sent.files?.some((f) => f.id === id)) ?? true);
+    const told = await this.ask("say", { thread: this.at(thread), text, ...(sent.files && { files: sent.files.map((f) => f.id) }), draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...((!target || chosen) && state && sent.with && { with: sent.with, ...(chosen?.never_asks && { never_asks: true as const }), ...(chosen?.ends_programs && { ends_programs: true as const }), from: { agent: state.agent, model: state.model, effort: state.effort } }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n }, sent.key);
     // (refused before it was kept as sent, the draft is still the one before)
     if ("result" in told) this.set(thread, { ...this.drafted(thread, draft), done: this.kept(thread).done.filter((k) => !done.includes(k)) });
     if (chosen && "error" in told && nothingSent(told.code)) returns(told.error);
@@ -1159,6 +1253,7 @@ export class Desk {
   private mark(key: string, more: Partial<Sent>): void {
     for (const [thread, box] of this.boxes) {
       if (!box.sent.some((s) => s.key === key)) continue;
+      if (more.at === "failed") this.returns(thread, key, box.sent.find((s) => s.key === key)?.files);
       this.set(thread, { sent: box.sent.map((s) => (s.key === key ? { ...s, ...more } : s)), ...(more.at === "failed" && { done: [...box.done, key], goes: box.goes?.filter((k) => k !== key) }) });
       if (more.at === "failed") this.forget([key]); // (its words are the draft's again, and noted with it)
       this.save(thread, 0);
@@ -1182,6 +1277,7 @@ export class Desk {
     const box = this.kept(thread);
     const sent = box.sent.find((s) => s.key === key);
     if (!sent) return;
+    this.returns(thread, key, sent.files);
     this.set(thread, { sent: box.sent.filter((s) => s !== sent), text: words(sent.text, box.text), done: [...box.done, key] });
     this.forget([key]);
     this.save(thread, 0);
@@ -1203,21 +1299,22 @@ export class Desk {
   async wait(open: Open): Promise<void> {
     const { thread } = open;
     const target = open.state?.target;
-    const { text, forks } = this.kept(thread);
-    if (!target || text.trim() === "" || forks) return;
-    await this.waits(thread, target, text, "", text);
+    const { text, forks, adding } = this.kept(thread);
+    if (!target || (text.trim() === "" && !this.kept(thread).files?.length) || forks || adding) return;
+    await this.waits(thread, target, text, "", text, this.takes(thread));
   }
 
   /** `left`: what stands in the box then. `back`: what comes back into it where these can't wait. */
-  private async waits(thread: ThreadId, target: Target, text: string, left: string, back: string): Promise<void> {
+  private async waits(thread: ThreadId, target: Target, text: string, left: string, back: string, files: readonly Added[] = []): Promise<void> {
     const id = crypto.randomUUID();
     this.note(thread, id, text);
-    this.set(thread, { text: left, queue: [...this.kept(thread).queue, { id, text }], error: undefined });
+    this.set(thread, { text: left, queue: [...this.kept(thread).queue, { id, text, ...(files.length > 0 && { files: [...files] }) }], error: undefined });
     this.soon.add(id);
-    await this.inLine(thread, () => this.queues(thread, target, id, text, back));
+    await this.inLine(thread, () => this.queues(thread, target, id, text, back, files));
+    await this.unflies(thread, files);
   }
 
-  private async queues(thread: ThreadId, target: Target, id: string, text: string, back: string): Promise<void> {
+  private async queues(thread: ThreadId, target: Target, id: string, text: string, back: string, files: readonly Added[]): Promise<void> {
     const ready = await this.ready(thread);
     this.soon.delete(id);
     if (!ready) {
@@ -1229,7 +1326,7 @@ export class Desk {
     const over = this.over(thread, this.kept(thread));
     const draft = this.leavesDraft(thread);
     const asked = Date.now();
-    const told = await this.ask("queue", { thread: this.at(thread), target, text, draft: draft.text, over, n: ++this.n }, id);
+    const told = await this.ask("queue", { thread: this.at(thread), target, text, ...(files.length > 0 && { files: files.map((f) => f.id) }), draft: draft.text, over, n: ++this.n }, id);
     if ("error" in told && !nothingSent(told.code)) return this.lost(thread, id);
     this.out.delete(id);
     const now = this.kept(thread);
@@ -1339,17 +1436,24 @@ export class Desk {
   /** Begins a thread. Pressed again it is the same start until it began: mallee goes on with it where it failed, and gives
    *  the thread where it had begun after all. */
   async starts(params: Start): Promise<ThreadId | undefined> {
-    if (this.begin.at === "starting") return undefined;
-    const start = this.start && JSON.stringify(this.start.params) === JSON.stringify(params) ? this.start : { key: crypto.randomUUID(), params };
+    if (this.begin.at === "starting" || this.kept(NEW).adding) return undefined;
+    // What is in the box goes with the words. One that is asked for again names its own.
+    const held = params.files ? [] : (this.kept(NEW).files ?? []);
+    const whole = held.length > 0 ? { ...params, files: held.map((f) => f.id) } : params;
+    const start = this.start && JSON.stringify(this.start.params) === JSON.stringify(whole) ? this.start : { key: crypto.randomUUID(), params: whole };
     const { done } = this.kept(NEW);
     if (this.start && this.start !== start) this.set(NEW, { done: [...done, this.start.key] });
     this.start = start;
     this.begin = { at: "starting" };
     this.remember();
     this.changed(true);
+    this.takes(NEW, held);
     await this.write(NEW); // (mallee takes them out of the draft as it begins)
-    const told = await this.ask("start", { ...params, n: ++this.n }, start.key);
+    const told = await this.ask("start", { ...start.params, n: ++this.n }, start.key);
     if ("error" in told) {
+      // (surely not begun, they are the box's again; else mallee says whose they are)
+      if (told.code !== "maybe") this.returns(NEW, start.key, held);
+      await this.unflies(NEW, held);
       this.begin = { at: told.code === "maybe" ? "maybe" : "failed", error: told.error };
       this.remember();
       this.changed(false);
@@ -1358,6 +1462,7 @@ export class Desk {
     this.start = undefined;
     this.begin = { at: "idle" };
     this.began(told.result.thread, params.text, start.key);
+    await this.unflies(NEW, held);
     return told.result.thread;
   }
 
@@ -1407,7 +1512,7 @@ export class Desk {
     const used = new Set<Turn>();
     const still = !state?.busy && !state?.asks && state?.pending === undefined && !state?.starting;
     const left = sent.flatMap((s): Sent[] => {
-      const own = theirs.find((t) => t.n > s.through && holds(t.text, s.text) && !(used.has(t) && t.text.trim() === s.text.trim()));
+      const own = theirs.find((t) => t.n > s.through && (s.files?.[0] ? t.added?.some((f) => f.id === s.files?.[0]?.id) === true : holds(t.text, s.text)) && !(used.has(t) && t.text.trim() === s.text.trim()));
       if (own) {
         used.add(own);
         return [];

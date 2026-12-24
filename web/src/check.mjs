@@ -17,8 +17,9 @@ async function open(path) {
   if (path.startsWith("/t/")) await page.locator(".runs").waitFor();
   return page;
 }
-const box = (p) => p.getByRole("textbox");
-const stop = (p) => p.getByRole("button", { name: /^Stop/ });
+// (not New thread's field for a branch)
+const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input)"));
+const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
 const project = (p) => p.getByLabel("Project").evaluate((e) => e.selectedOptions[0].textContent);
@@ -72,8 +73,77 @@ async function working() {
 }
 
 const rules = {
+  async "from 1200 wide the changes stand beside the thread, a file's name there leads to its changes, and the list folds away under 1500"() {
+    for (const width of [1280, 1600]) {
+      const p = await browser.newPage({ viewport: { width, height: 860 } });
+      p.setDefaultTimeout(6000);
+      await p.goto(`${AT}/t/till?sample=changes`);
+      await p.locator(".main .nums").first().click();
+      await p.locator(".beside .beside-talk textarea").waitFor();
+      await p.locator(".beside-files .ch-card").first().waitFor();
+      assert.equal(await p.locator(".ch-files").isVisible(), width >= 1500, `${width}`);
+      await p.locator(".beside-talk .mc-leads", { hasText: "src/till.ts" }).first().click();
+      assert.equal(await p.evaluate(() => document.activeElement.textContent), "src/till.ts");
+      if (width < 1500) {
+        await p.locator(".ch-fold").click();
+        assert.equal(await p.locator(".ch-files").isVisible(), true);
+      }
+      await p.getByRole("link", { name: /Close/ }).click();
+      await p.locator(".beside-files").waitFor({ state: "detached" });
+      await p.close();
+    }
+  },
+  async "after a restart the start page offers what was working: nothing chosen, no click before it has stood, and one answer takes it away"() {
+    for (const [width, says] of [[1280, "Go on"], [390, "Not now"]]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      p.setDefaultTimeout(6000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=back`);
+      const block = p.getByRole("region", { name: "These were working" });
+      await block.getByText("Paint the shelf").waitFor();
+      await block.getByText("pi asks for nothing: it changes things without asking.").waitFor();
+      await block.getByRole("button", { name: says }).click();
+      await p.waitForTimeout(100);
+      assert.equal(await block.count(), 1, "a click as it is drawn is none");
+      assert.equal(await block.evaluate((b) => b.contains(document.activeElement) && document.activeElement.matches(":focus-visible")), false, "nothing is chosen");
+      await p.waitForTimeout(800);
+      await p.keyboard.press("Enter");
+      await p.waitForTimeout(100);
+      assert.equal(await block.count(), 1, "Enter with nothing chosen answers nothing");
+      await p.mouse.move(0, 0);
+      if (width === 390) for (const b of await block.locator(".bk-go button").all()) assert.ok((await b.boundingBox()).height >= 44, "44 px");
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/back-${width}.png` });
+      await block.getByRole("button", { name: says }).click();
+      await block.waitFor({ state: "detached" });
+      await p.close();
+    }
+  },
+  async "stop all asks first, names who works, stops them, and lifting frees them again; at 390 the question's buttons are high enough"() {
+    for (const width of [1280, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      p.setDefaultTimeout(6000);
+      p.on("pageerror", (e) => { console.error(e); process.exitCode = 1; });
+      await p.goto(`${AT}/?sample=stops`);
+      const row = p.getByRole("group", { name: "All agents" });
+      await row.getByRole("button", { name: "Stop all" }).click();
+      const asked = p.getByRole("alertdialog", { name: "Stop all agents" });
+      await asked.getByText("Every thread stays open.").waitFor();
+      await asked.locator('button[aria-disabled="false"]', { hasText: "Stop their work" }).waitFor();
+      if (width === 390) for (const b of await asked.locator(".dl-go button").all()) assert.ok((await b.boundingBox()).height >= 44, "44 px");
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/stop-${width}.png` });
+      await asked.getByRole("button", { name: "Stop their work" }).click();
+      await row.getByText("shop is stopped").waitFor();
+      assert.equal(await p.getByRole("alertdialog").count(), 0);
+      if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/stopped-${width}.png` });
+      await row.getByRole("button", { name: "Lift the stop" }).click();
+      const lift = p.getByRole("alertdialog", { name: "Lift the stop?" });
+      await lift.locator('button[aria-disabled="false"]', { hasText: "Lift the stop" }).click();
+      await row.getByText("shop is stopped").waitFor({ state: "detached" });
+      await p.close();
+    }
+  },
   async "while the changes are open no row of the files moves: a new one comes below, one that is gone stays, and opened again all are in their places"() {
-    for (const width of [1200, 800, 420]) {
+    for (const width of [1199, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changes`);
       await p.locator(".ch-file-btn").first().waitFor();
@@ -102,7 +172,7 @@ const rules = {
     await p.locator(".ch-card").first().waitFor();
     p = await open("/t/labels?sample=shop");
     assert.equal(await p.locator(".nums").count(), 0);
-    p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    p = await browser.newPage({ viewport: { width: 1199, height: 860 } });
     await p.goto(`${AT}/t/till/changes?sample=shop`);
     await p.getByRole("button", { name: "till.ts src +3 −1", exact: true }).waitFor();
   },
@@ -134,7 +204,7 @@ const rules = {
     await p.close();
   },
   async "when a finding arrives on refresh nothing above moves, at 1200, 800 and 420"() {
-    for (const width of [1200, 800, 420]) {
+    for (const width of [1199, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changesFindingsRefresh`);
       const card = p.locator(".ch-card").first();
@@ -182,7 +252,7 @@ const rules = {
     await p.close();
   },
   async "with every file put back the head says so, over the rows that stay"() {
-    const p = await browser.newPage({ viewport: { width: 1200, height: 700 } });
+    const p = await browser.newPage({ viewport: { width: 1199, height: 700 } });
     await p.goto(`${AT}/t/till/changes?sample=changesBack`);
     const head = p.locator(".ch-files-head");
     await head.filter({ hasText: /^\d files? · / }).waitFor();
@@ -225,7 +295,7 @@ const rules = {
     assert.ok((await p.locator(".ch-empty-act a").boundingBox()).height >= 44);
   },
   async "the file being read stays where it is as the one above it grows and others come"() {
-    for (const width of [1200, 800, 420]) {
+    for (const width of [1199, 800, 420]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till/changes?sample=changes`);
       await p.locator(".ch-card").first().waitFor();
@@ -269,7 +339,7 @@ const rules = {
     }
   },
   async "nothing that can be pressed moves as the changes come"() {
-    for (const width of [1280, 420]) for (const at of ["till", "shed"]) {
+    for (const width of [1199, 420]) for (const at of ["till", "shed"]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });
       await p.addInitScript(() => {
         window.moved = [];
@@ -504,7 +574,7 @@ const rules = {
   },
   async "a new thread begins at a quick Enter, and no project that isn't there is taken for another"() {
     let p = await open("/new/shop?sample=shop");
-    await p.getByLabel("Agent").waitFor();
+    await p.getByLabel("Agent", { exact: true }).waitFor();
     await box(p).fill("Paint the door");
     await p.keyboard.press("Enter");
     await p.waitForURL(/\/t\/new/);
@@ -518,7 +588,7 @@ const rules = {
   },
   async "a start nobody knows of stays in its own project"() {
     const p = await open("/new/garden?sample=lostStart");
-    await p.getByLabel("Agent").waitFor();
+    await p.getByLabel("Agent", { exact: true }).waitFor();
     await box(p).fill("Weed it");
     await p.keyboard.press("Enter");
     await p.getByText(/Nobody knows yet/).waitFor();
@@ -896,6 +966,232 @@ const rules = {
       assert.deepEqual([got.moved > 0, got.button], ends ? [false, 1] : [true, 0], `${way}: ${JSON.stringify(got)}`);
       await p.close();
     }
+  },
+  async "a thread's head says its branch, also in a narrow window"() {
+    const p = await open("/t/till?sample=shop");
+    await p.setViewportSize({ width: 390, height: 700 });
+    await p.locator(".top .who [title=Branch]", { hasText: "till" }).waitFor();
+    await p.close();
+  },
+  async "Esc twice within a second stops the agent, and once or slowly does not"() {
+    const p = await open("/t/till?sample=shop");
+    await stop(p).waitFor();
+    await box(p).press("Escape");
+    await p.waitForTimeout(1200);
+    await box(p).press("Escape");
+    await p.waitForTimeout(400);
+    assert.equal(await stop(p).count(), 1);
+    await box(p).press("Escape");
+    await stop(p).waitFor({ state: "detached" });
+    await p.close();
+  },
+  async "an @ lists files, and taking one only writes its name into the box"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("read @READ");
+    await p.getByRole("group", { name: "Files to name" }).getByRole("button", { name: "README.md" }).click();
+    await p.waitForFunction(() => document.querySelector("textarea").value === "read @README.md ");
+    await p.close();
+  },
+  async "New thread can start a koala, and name the branch of a new copy"() {
+    const p = await open("/new?sample=shop");
+    await p.getByLabel("New branch").fill("tidy-up");
+    await p.getByLabel("Project").selectOption({ label: "New koala: no project" });
+    await p.getByText("What should the koala see to?").waitFor();
+    assert.equal(await p.getByLabel("Where it works").count() + await p.getByLabel("New branch").count(), 0);
+    await box(p).fill("Mind the shop");
+    await p.getByRole("button", { name: "Start", exact: true }).click();
+    await p.waitForURL(/\/t\/new/);
+    await p.close();
+  },
+  async "the start page sends no branch: one kept from a start nobody knows of is not seen there"() {
+    const p = await open("/new?sample=lostStart");
+    const sent = [];
+    p.on("console", (m) => m.text().startsWith("start ") && sent.push(JSON.parse(m.text().slice(6))));
+    await p.getByLabel("New branch").fill("tidy-up");
+    await box(p).fill("Weed it");
+    await p.getByRole("button", { name: "Start", exact: true }).click();
+    await p.getByText(/Nobody knows yet/).waitFor();
+    await p.evaluate(() => { history.pushState(undefined, "", "/"); dispatchEvent(new PopStateEvent("popstate")); });
+    await p.getByText(/Start now begins another one/).waitFor();
+    for (const words of ["Weed it", "Water it"]) {
+      await box(p).fill(words);
+      const before = sent.length;
+      await p.getByRole("button", { name: "Start", exact: true }).click();
+      // (a start whose answer is lost says so only after a while: the next one is pressed once it has)
+      for (let i = 0; i < 200 && sent.length === before; i++) await p.waitForTimeout(100);
+      assert.equal(sent.length, before + 1, words);
+      await p.getByText("Starting…").waitFor({ state: "detached", timeout: 30000 });
+    }
+    assert.deepEqual(sent.map((s) => s.branch), ["tidy-up", undefined, undefined]);
+    await p.close();
+  },
+  async "a new thread can work in a copy that is there already"() {
+    const p = await open("/new?sample=shop");
+    await p.getByLabel("Where it works").selectOption({ label: "In the copy “till”" });
+    assert.equal(await p.getByLabel("Where it works").inputValue(), "copy:till");
+    await p.getByText("Changes show up in till right away.").waitFor();
+    await p.close();
+  },
+  async "Esc twice stops the agent as it is now, not as it was when its work began"() {
+    const p = await open("/t/till?sample=retargets");
+    await stop(p).waitFor();
+    await p.waitForTimeout(1500);
+    await box(p).press("Escape");
+    await box(p).press("Escape");
+    await stop(p).waitFor({ state: "detached" });
+    await p.close();
+  },
+  async "what was added to the box is said with its name and size, and can be taken out"() {
+    const p = await open("/t/window?sample=added");
+    const files = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await files.nth(1).waitFor();
+    assert.deepEqual(await files.allTextContents(), ["receipt.png48 kB", "stock.csv612 B"]);
+    await p.getByRole("button", { name: "Remove receipt.png" }).click();
+    await files.nth(1).waitFor({ state: "detached" });
+    await p.close();
+  },
+  async "a pasted picture and a chosen file are added, and go with Send and not before"() {
+    const p = await open("/t/window?sample=shop");
+    const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await box(p).evaluate((el) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["abc"], "shot.png", { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    await p.locator("input[type=file]").setInputFiles({ name: "stock.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") });
+    await chips.nth(1).waitFor();
+    // (words copied out of a document come with a picture of themselves: they are the words)
+    assert.equal(await box(p).evaluate((el) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "three kettles");
+      data.items.add(new File(["x"], "image.png", { type: "image/png" }));
+      return el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    }), true);
+    assert.deepEqual(await chips.allTextContents(), ["shot.png3 B", "stock.csv3 B"]);
+    await box(p).fill("Look at these");
+    await send(p).click();
+    await chips.first().waitFor({ state: "detached" });
+    await said(p, "Look at these").waitFor();
+    await p.close();
+  },
+  async "a file dropped anywhere never opens in mallee's place: where none can go, that is said"() {
+    // (the browser opens a dropped file unless both the drag over and the drop are kept from it)
+    const drop = (where) => where.evaluate((on) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["x"], "shot.png", { type: "image/png" }));
+      return ["dragover", "drop"].map((type) => on.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data })));
+    });
+    const no = "A file can’t be added here. Nothing was opened or sent.";
+    // where no box for words is: said
+    for (const path of ["/usage?sample=shop", "/inbox?sample=shop", "/start?sample=shop"]) {
+      // (`open` waits for a box, and these have none)
+      const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+      p.setDefaultTimeout(6000);
+      await p.goto(`${AT}${path}`);
+      await p.locator("nav").first().waitFor();
+      await p.waitForTimeout(500);
+      for (const on of ["body", "nav"]) assert.deepEqual(await drop(p.locator(on).first()), [false, false], `${path} ${on}`);
+      await p.getByText(no).waitFor().catch(() => assert.fail(`${path}: not said`));
+      assert.equal(await p.getByText(no).count(), 1);
+      await p.close();
+    }
+    // a box for words takes it, wherever on the page it fell
+    for (const path of ["/?sample=shop", "/new?sample=shop", "/t/window?sample=shop"]) {
+      const p = await open(path);
+      const thread = path.startsWith("/t/");
+      if (thread) await p.locator('input[type="file"]').first().waitFor({ state: "attached" });
+      assert.deepEqual(await drop(p.locator("nav").first()), [false, false], path);
+      // a thread's box has it; a new thread's says why not
+      const answer = thread ? p.getByRole("list", { name: "Added to the message" }) : p.getByRole("alert");
+      await answer.first().waitFor().catch(() => assert.fail(`${path}: nothing said`));
+      assert.equal(await p.getByText(no).count(), 0, path);
+      await p.close();
+    }
+  },
+  async "a dropped picture is drawn small, goes without words and is named in the queue; one too big is said"() {
+    const p = await open("/t/window?sample=shop");
+    const drop = (name, size) => p.evaluate(async ([name, size]) => {
+      const c = new OffscreenCanvas(200, 100);
+      c.getContext("2d").fillRect(0, 0, 200, 100);
+      const data = new DataTransfer();
+      data.items.add(new File([size ? new Uint8Array(size) : await c.convertToBlob()], name, { type: "image/png" }));
+      document.body.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, [name, size]);
+    await box(p).waitFor();
+    await drop("big.png", (20 << 20) + 1);
+    await p.getByText("big.png is too big: at most 20 MB. It wasn’t added.").waitFor();
+    await drop("shot.png");
+    const chips = p.getByRole("list", { name: "Added to the message" });
+    await chips.locator("canvas").waitFor();
+    assert.equal(await chips.locator("canvas").evaluate((c) => c.height), 96);
+    await chips.getByRole("button", { name: "Remove shot.png" }).focus();
+    await p.keyboard.press("Enter");
+    await chips.waitFor({ state: "detached" });
+    assert.equal(await p.evaluate(() => document.activeElement.tagName), "TEXTAREA");
+    await drop("shot.png");
+    await chips.waitFor();
+    await send(p).click();
+    // (the agent's turn takes the bubble's place, with the file beside its words: not sent twice)
+    await p.getByText("Sending…").waitFor({ state: "detached" });
+    await p.waitForTimeout(1500);
+    assert.equal(await p.getByRole("list", { name: "Sent with it" }).count(), 1);
+    assert.equal(await p.getByRole("list", { name: "Sent with it" }).locator("canvas").count(), 1);
+    assert.equal(await p.getByRole("button", { name: "Send it again" }).count(), 0);
+    await p.close();
+  },
+  async "a new thread takes no picture yet: it says to send it with the next message"() {
+    const p = await open("/new?sample=listed");
+    const later = p.getByText("Send the picture with your next message", { exact: true });
+    await later.waitFor();
+    assert.equal(await p.locator('input[type="file"]').count(), 0);
+    await box(p).evaluate((on) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["png"], "shot.png", { type: "image/png" }));
+      on.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    await p.getByText("Nothing was added. Send the picture with your next message.").waitFor();
+    assert.equal(await p.getByRole("list", { name: "Added to the message" }).count(), 0);
+    await p.getByLabel("Agent", { exact: true }).selectOption("codex");
+    await later.waitFor({ state: "detached" });
+    await p.close();
+  },
+  async "a slash lists commands, and picking one only fills the box"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("/re");
+    await p.getByRole("group", { name: /commands and skills/ }).waitFor();
+    await box(p).press("Tab");
+    await p.waitForFunction(() => document.querySelector("textarea").value === "/review ");
+    await box(p).fill("/co");
+    await p.getByRole("button", { name: /^\/compact/ }).click();
+    await p.waitForFunction(() => document.querySelector("textarea").value === "/compact ");
+    await p.close();
+  },
+  async "a reply that ends with a plan can be copied too"() {
+    const p = await open("/t/k2?sample=shop");
+    await p.getByRole("button", { name: "Copy reply" }).waitFor();
+    await p.close();
+  },
+  async "a whole reply is copied with one press"() {
+    const q = await open("/t/window?sample=shop");
+    await q.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
+    await q.getByRole("button", { name: "Copy reply" }).click();
+    await q.getByRole("button", { name: "Copied" }).waitFor();
+    assert.match(await q.evaluate(() => window.copied), /^There is no folder[\s\S]*mkdir beds/);
+    await q.close();
+  },
+  async "news from a helper leads to its thread"() {
+    const p = await open("/t/k?sample=shop");
+    await p.getByRole("link", { name: "Open price-check" }).click();
+    await p.waitForURL(/\/t\/k2/);
+    await p.close();
+  },
+  async "a block of code is copied whole with one press, and says so"() {
+    const p = await open("/t/window?sample=shop");
+    await p.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.copied = text; }; });
+    await p.locator(".prose .pre").getByRole("button", { name: "Copy code", exact: true }).click();
+    await p.locator(".prose .pre").getByRole("button", { name: "Copied" }).waitFor();
+    assert.equal(await p.evaluate(() => window.copied), "mkdir beds\nls beds");
+    await p.close();
   },
   async "a turn up that moved nothing is taken back by one down, by wheel, finger or key"() {
     const p = await open("/t/till?sample=long");
@@ -1416,18 +1712,20 @@ const rules = {
       if (kind === "listed") await p.locator(".side .thread", { hasText: "Oil the hinges" }).getByText("fedora").waitFor();
       await p.waitForTimeout(400);
       if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/list-${kind}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-390.png` });
+      // (on the start page the box and what waits come first: the three are one row under them)
+      await p.locator(".side .gl-nav").scrollIntoViewIfNeeded();
       const seen = await p.locator(".side").evaluate((side) => {
         const text = (e) => e.textContent.trim().slice(0, 40);
         const box = (e) => e.getBoundingClientRect();
         const name = (row) => row.querySelector(".name");
-        const top = [...side.querySelectorAll(".part:first-child > .row")].map((row) => {
+        const top = [...side.querySelectorAll(".part:first-child .gl-nav > .row")].map((row) => {
           const { left, right, top, bottom, height } = box(row);
           const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
           return { name: text(name(row)), height: Math.round(height), wide: Math.round(right - left), seen: top >= 0 && bottom <= innerHeight, pressed: row.contains(hit) };
         });
         const rows = [...side.querySelectorAll(".row")];
         const low = [...rows, ...side.querySelectorAll(".foot button, .fold, .day-dots")].filter((e) => box(e).height < 43.5).map((e) => `${text(e) || e.ariaLabel}: ${box(e).height}`);
-        const out = [...side.querySelectorAll("*")].filter((e) => !e.closest("svg") && box(e).width > 0 && (box(e).left < -0.5 || box(e).right > innerWidth + 0.5)).map((e) => text(e) || e.className);
+        const out = [...side.querySelectorAll("*")].filter((e) => !e.closest("svg, .picks") && box(e).width > 0 && (box(e).left < -0.5 || box(e).right > innerWidth + 0.5)).map((e) => text(e) || e.className);
         // Only a thread's own title may be too long for its row, and then the whole of it is told.
         const cut = [...side.querySelectorAll(".name, .count, h2, h4, .elsewhere")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" && !(e.matches(".thread .name") && e.title !== "" && e.textContent.startsWith(e.title) && !e.title.endsWith("…"))).map(text);
         /** What is drawn in a row, each with its place: words as far as they are seen, pictures, and the button at the end. */
@@ -1446,7 +1744,7 @@ const rules = {
         let end = -Infinity;
         for (const line of side.querySelectorAll(".line, .list .row:not(.line .row)")) {
           const its = drawn(line), all = box(line);
-          if (all.top < end - 0.5) over.push(`${text(line)}: on the row before`);
+          if (all.top < end - 0.5 && !line.matches(".gl-nav > :not(:first-child)")) over.push(`${text(line)}: on the row before`);
           end = all.bottom;
           for (const [i, a] of its.entries()) {
             if (a.at.top < all.top - 0.5 || a.at.bottom > all.bottom + 0.5) over.push(a.what);
@@ -1457,7 +1755,7 @@ const rules = {
         const list = side.querySelector(".list");
         return { top, whole: list.clientWidth, count: rows.length, faults: { low, out, cut, touch, over, sideways: Math.max(document.documentElement.scrollWidth - innerWidth, list.scrollWidth - list.clientWidth) }, ground: getComputedStyle(side).backgroundColor };
       });
-      assert.deepEqual(seen.top, ["Inbox", "Usage", "Find"].map((name) => ({ name, height: 44, wide: seen.whole, seen: true, pressed: true })), at);
+      assert.deepEqual(seen.top, ["Inbox", "Usage", "Find"].map((name) => ({ name, height: 44, wide: Math.round(seen.whole / 3), seen: true, pressed: true })), at);
       assert.ok(seen.count > 12, `${at}: only ${seen.count} rows looked at`);
       assert.deepEqual(seen.faults, { low: [], out: [], cut: [], touch: [], over: [], sideways: 0 }, at);
       grounds.push(seen.ground);
@@ -1564,16 +1862,16 @@ const rules = {
     p.on("console", (m) => m.text().startsWith("mode ") && heard.push(JSON.parse(m.text().slice(5))));
     const mode = p.locator("[data-mode]");
     const has = () => p.evaluate(() => document.activeElement.innerText.split("\n")[0].trim());
-    await mode.filter({ hasText: /^Manual/ }).click();
+    await mode.filter({ hasText: /^manual/ }).click();
     const rows = p.getByRole("menuitemradio");
     assert.deepEqual(await rows.locator("b").allInnerTexts(), ["Plan", "Manual", "Accept edits", "Auto"]);
     assert.equal(await p.getByRole("menuitemradio", { checked: true }).locator("b").innerText(), "Manual");
     assert.match(await has(), /^Manual/);
     await p.keyboard.press("ArrowUp");
     await p.keyboard.press("Enter");
-    await mode.filter({ hasText: /^Plan/ }).waitFor();
+    await mode.filter({ hasText: /^plan/ }).waitFor();
     assert.equal(await rows.count(), 0);
-    assert.match(await has(), /^Plan/, "the keyboard is back on the button");
+    assert.match(await has(), /^plan/, "the keyboard is back on the button");
     // Auto: the keyboard stands on the No, and Esc goes back to the list
     await p.keyboard.press("Enter");
     await p.keyboard.press("End");
@@ -1593,12 +1891,12 @@ const rules = {
     await p.waitForTimeout(600);
     assert.equal(heard.length, 1, "no yes by a double click");
     await second.getByRole("button", { name: "Turn it on" }).click();
-    await mode.filter({ hasText: /^Auto/ }).waitFor();
+    await mode.filter({ hasText: /^auto/ }).waitFor();
     assert.deepEqual(heard.map((h) => [h.from, h.to, h.never_asks]), [["manual", "plan", undefined], ["plan", "auto", true]]);
     // back to a stricter one: nothing is asked
     await mode.click();
     await rows.filter({ hasText: "Manual" }).click();
-    await mode.filter({ hasText: /^Manual/ }).waitFor();
+    await mode.filter({ hasText: /^manual/ }).waitFor();
     assert.equal(heard.length, 3);
     await p.close();
   },
@@ -1671,7 +1969,7 @@ const rules = {
     await no.locator("[data-mode]").click();
     await no.getByRole("menuitemradio", { name: /^Plan/ }).click();
     await no.getByText("Its own screen is open in the terminal. Close it there first.", { exact: true }).waitFor();
-    assert.match(await no.locator("[data-mode]").innerText(), /^Build/);
+    assert.match(await no.locator("[data-mode]").innerText(), /^build/);
     await no.close();
   },
   async "at work the modes are to be read and not to be chosen, and where the screen doesn't say it there is no menu"() {
@@ -1713,6 +2011,47 @@ const rules = {
       await look("mode-second");
       await p.close();
     }
+  },
+  async "what ended early waits on the start page, and it doesn't say nothing does"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await p.goto(`${AT}/?sample=early`);
+    await p.getByRole("region", { name: "Waits for you" }).getByText("Reprint the labels").waitFor();
+    assert.equal(await p.getByText("Nothing waits for you").count(), 0);
+    await p.close();
+  },
+  async "the start page's box takes no keys by itself: ? opens the keys and n puts one in a box"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await p.goto(`${AT}/?sample=shop`);
+    await box(p).waitFor();
+    await p.waitForTimeout(300);
+    assert.equal(await p.evaluate(() => document.activeElement.tagName), "BODY");
+    await p.keyboard.press("?");
+    await p.getByRole("dialog", { name: /Keys/ }).waitFor();
+    await p.keyboard.press("Escape");
+    await p.getByRole("dialog").waitFor({ state: "detached" });
+    await p.keyboard.press("n");
+    await p.waitForFunction(() => document.activeElement.tagName === "TEXTAREA");
+    await p.close();
+  },
+  async "on the start page the folder itself says that changes show at once"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+    await p.goto(`${AT}/?sample=shop`);
+    await p.getByLabel("Where it works").selectOption({ label: "In the folder itself" });
+    await p.getByText(/^Changes show up in .+ right away\.$/).waitFor();
+    await p.close();
+  },
+  async "opening and closing Changes beside the thread keeps the place in it"() {
+    const p = await open("/t/till?sample=changes");
+    // (the same element, not one drawn anew, and as far from the end as it was: at the end)
+    await p.locator(".log .scroll").evaluate((e) => { window.was = e; });
+    const same = () => p.evaluate(() => document.querySelector(".log .scroll") === window.was);
+    await p.locator(".main .nums").first().click();
+    await p.locator(".beside .ch-card").first().waitFor();
+    assert.equal(await same(), true);
+    await p.getByRole("link", { name: /Close/ }).click();
+    await p.locator(".beside-files").waitFor({ state: "detached" });
+    assert.equal(await same(), true);
+    await p.close();
   },
 };
 

@@ -41,20 +41,20 @@ const TAKES = 8000;
 /** What was answered last. The rest is how its row stood then. */
 interface Done { thread: ThreadId; agent: string; name: string; says: string; asks: string | undefined; since: number | undefined; late: boolean }
 
-function Text({ row, all, headline }: { row: Row; all: readonly Row[]; headline: ComponentChildren }) {
+export function Text({ row, all, headline, meta = inboxMeta(row, all) }: { row: Row; all: readonly Row[]; headline: ComponentChildren; meta?: string }) {
   return (
     <>
       {row.koala ? <Koala thinks={false} /> : <Logo agent={row.agent} />}
       <Glyph state={row.state} />
       <span class="in-text">
         <span class="in-headline">{headline}</span>
-        <span class="in-meta">{inboxMeta(row, all)}</span>
+        <span class="in-meta">{meta}</span>
       </span>
     </>
   );
 }
 
-function When({ row, nowMs }: { row: Row; nowMs: number }) {
+export function When({ row, nowMs }: { row: Row; nowMs: number }) {
   const ago = inboxAgo(row, nowMs);
   const at = row.since ?? row.active;
   return ago === "" ? null : <time class="in-time" dateTime={at > 0 ? new Date(at * 1000).toISOString() : undefined}>{ago}</time>;

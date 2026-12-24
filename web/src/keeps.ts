@@ -1,6 +1,6 @@
 // What mallee keeps of the words of one thread, by the rules `kept`, `draft`, `queue` and `say` have in wire.ts: for the
 // made-up shop, and for tests of the page.
-import type { Calls, Sent as Said, Waiting } from "./wire.ts";
+import type { Added, Calls, Sent as Said, Waiting } from "./wire.ts";
 
 type Refused = { error: string; code: "changed" };
 type Says = Extract<Calls["say"]["params"], { text: string }>;
@@ -36,6 +36,7 @@ export class Keeps {
   draft = "";
   queue: Waiting[] = [];
   sent: Said[] = [];
+  files: Added[] = [];
   /** Keys that were taken, or will never be. */
   private past = new Set<string>();
   private none = new Set<string>();
@@ -55,10 +56,10 @@ export class Keeps {
     const doubt = this.mark === undefined ? [] : mine.filter((k) => !this.past.has(k));
     const never = this.mark === undefined ? mine.filter((k) => !this.past.has(k)) : [];
     for (const k of never) this.none.add(k);
-    return { draft: this.draft, queue: [...this.queue], sent: [...this.sent], ...(never.length > 0 && { never }), ...(doubt.length > 0 && { doubt }), ...(this.mark !== undefined && { lost: this.mark }) };
+    return { draft: this.draft, queue: [...this.queue], sent: [...this.sent], ...(this.files.length > 0 && { files: [...this.files] }), ...(never.length > 0 && { never }), ...(doubt.length > 0 && { doubt }), ...(this.mark !== undefined && { lost: this.mark }) };
   }
 
-  save({ text, done = [], unqueue = [], left = [], anyway, over, n = 0 }: Calls["draft"]["params"]): true | { draft: string } | Refused {
+  save({ text, files = [], done = [], unqueue = [], left = [], anyway, over, n = 0 }: Calls["draft"]["params"]): true | { draft: string } | Refused {
     if (n < this.n) return { error: "Something was written after this.", code: "changed" };
     this.n = n;
     const waits = (id: string): boolean => this.queue.some((w) => w.id === id && (anyway || !w.maybe));
@@ -84,7 +85,11 @@ export class Keeps {
     const back = left.filter((l) => !lost.includes(l) && !this.none.has(l.key) && ![...this.sent.map((s) => s.key), ...this.queue.map((w) => w.id)].includes(l.key) && holds(this.draft, l.text) && !holds(text, l.text));
     const said = [...left.filter((l) => lost.includes(l) || back.includes(l)).map((l) => l.text), text].filter((t) => t !== "").join("\n\n");
     this.draft = over ? joined(this.draft, over, said) : said;
+    this.files.push(...this.queue.filter((w) => unqueue.includes(w.id) && waits(w.id)).flatMap((w) => w.files ?? []));
     this.queue = this.queue.filter((w) => !(unqueue.includes(w.id) && waits(w.id)));
+    // (before what they were sent with is let go of)
+    const came = [...this.sent.flatMap((s) => s.files ?? []), ...this.files].filter((f, i, all) => files.includes(f.id) && all.findIndex((o) => o.id === f.id) === i);
+    this.files = [...this.files.filter((f) => !files.includes(f.id)), ...came];
     this.sent = this.sent.filter((s) => !done.includes(s.key));
     return this.draft === asked ? true : { draft: this.draft };
   }
@@ -106,20 +111,26 @@ export class Keeps {
     this.draft = stays ? without(now, text) : now;
   }
 
-  wait({ text, draft, over, n = 0 }: Calls["queue"]["params"], id: string): { id: string } | Refused {
+  private goes(ids: readonly string[] = []): { files?: Added[] } {
+    const files = this.files.filter((f) => ids.includes(f.id));
+    this.files = this.files.filter((f) => !ids.includes(f.id));
+    return files.length > 0 ? { files } : {};
+  }
+
+  wait({ text, files, draft, over, n = 0 }: Calls["queue"]["params"], id: string): { id: string } | Refused {
     if (this.none.has(id)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(id);
-    this.queue = [...this.queue, { id, text }];
+    this.queue = [...this.queue, { id, text, ...this.goes(files) }];
     this.left.set(id, { words: text, back: false });
     this.leaves(text, draft, n, over);
     return { id };
   }
 
   /** Before anything is typed. */
-  say({ text, draft, over, seen = 0, done = [], goes_on, n = 0 }: Says, key: string): true | Refused {
+  say({ text, files, draft, over, seen = 0, done = [], goes_on, n = 0 }: Says, key: string): true | Refused {
     if (this.none.has(key)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(key);
-    this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen, ...(goes_on !== undefined && { from: goes_on }) }];
+    this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen, ...this.goes(files), ...(goes_on !== undefined && { from: goes_on }) }];
     this.leaves(text, draft ?? (this.draft.trim() === text.trim() ? "" : undefined), n, over);
     return true;
   }

@@ -1044,6 +1044,7 @@ exec /bin/sh -c "$*"
     (home / "offline").unlink()
     t.keys("r")
     t.expect("web quick")
+    time.sleep(1)  # (a choice counts once the question has stood there for 0.7 s)
     t.keys("1", "Enter")
     t.expect("Sent to claude on lab")
     t.expect("Nothing waits on you")
@@ -1085,7 +1086,7 @@ def layout(root: Path):
     t.expect("s Save")
     t.keys("Right")
     t.expect("Layout · preview")
-    t.keys("End")
+    t.keys("End", "Up")  # (Theme is the last row)
     t.expect("Background")
     t.keys("Left")
     t.expect("solid")
@@ -1816,6 +1817,7 @@ while True:
     t.keys("Enter")
     t.expect("Send to", absent="Show #1")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "12")
+    time.sleep(1)  # (a choice counts once the question has stood there for 0.7 s)
     t.keys("5")
     assert "Fifth choice" in t.expect("❯ 5")
     assert not (repo / "keys").exists()
@@ -2773,9 +2775,10 @@ def private(home, *args):
 
 def pane_of(home, cwd, state, **tags):
     """An agent's pane, as mallee labels one, that only sleeps."""
+    # (it says which thread it shows, as a real agent does: a delete is refused beside one that doesn't)
     new = ["new-window", "-dP", "-t", "agents:"] if (home / "private.sock").exists() else ["new-session", "-dP", "-s", "agents"]
     pane = private(home, *new, "-F", "#{pane_id}", "-c", str(cwd), "-n", "work", "sleep", "600")
-    for key, value in {"started": "1", "agent": "claude", "state": state, **tags}.items():
+    for key, value in {"started": "1", "agent": "claude", "state": state, "session": "s-said-%d" % time.time_ns(), **tags}.items():
         private(home, "set-option", "-p", "-t", pane, "@mallee_" + key, value)
     private(home, "set-option", "-p", "-t", pane, "remain-on-exit", "on")
     return pane
