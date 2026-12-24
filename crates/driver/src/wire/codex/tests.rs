@@ -343,3 +343,40 @@ fn a_long_stream_is_read_once() {
     // 9 MB read anew each of these 40 times takes seconds
     assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
 }
+
+#[test]
+fn an_id_used_again_after_its_answer_is_a_new_request_also_to_a_mallee_started_since() {
+    let (_run, s) = run("reused", "run", &[]);
+    Codex.start(&s).unwrap();
+    let r = asked(&s.dir);
+    Codex.answer(&s.dir, &r.id, &r.asks, "No").unwrap();
+    rests(&s.dir);
+    Codex.tell(&s.dir, "run", &[]).unwrap();
+    until(|| Codex.pending(&s.dir));
+    // as a mallee that has read nothing yet sees it
+    SEEN.lock().unwrap().remove(&s.dir);
+    let again = Codex.pending(&s.dir).expect("the new one is open");
+    assert_ne!(again.id, r.id);
+    Codex.answer(&s.dir, &again.id, &again.asks, "No").unwrap();
+    SEEN.lock().unwrap().remove(&s.dir);
+    assert!(Codex.pending(&s.dir).is_none());
+}
+
+#[test]
+fn a_question_that_takes_your_own_words_says_so_to_every_screen() {
+    let (_run, s) = run("own", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    assert!(crate::asks::own_key(&first.asks, "codex").is_none(), "only its options");
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    // no options at all: a row to write in, or the browser shows no question
+    let next = asked(&s.dir);
+    assert_eq!((next.asks.options.len(), crate::asks::own_key(&next.asks, "codex").as_deref()), (1, Some("1")));
+    assert!(Codex.answer(&s.dir, &next.id, &next.asks, &next.asks.options[0]).is_err());
+    Codex.answer(&s.dir, &next.id, &next.asks, "no pears").unwrap();
+    rests(&s.dir);
+    let (_b, s) = run("other", "other", &[]);
+    Codex.start(&s).unwrap();
+    let q = asked(&s.dir);
+    assert!(q.custom && q.asks.options == ["Apple"] && crate::asks::own_key(&q.asks, "codex").is_some());
+}

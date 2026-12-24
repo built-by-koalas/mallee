@@ -31,6 +31,8 @@ pub fn bridge_with(program: PathBuf) {
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Longer than this and it is not shown whole, so it can only be refused.
 const SHOWN: usize = 20_000;
+/// The row of a question that has no options: `asks::own_key` knows it.
+const WRITE: &str = "Type your own answer";
 const WORDS: usize = 1 << 20;
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -120,7 +122,7 @@ impl Wire for Codex {
         let (Some(thread), Some(turn)) = (seen.thread.as_ref(), seen.turn.as_ref()) else { return Ok(()) };
         for r in &seen.open {
             if let Some(result) = refusal(r) {
-                write(&mut f, &json!({"id": r["id"], "result": result}))?;
+                reply(dir, &mut f, r, "result", result)?;
             }
         }
         write(&mut f, &json!({"id": id("stop"), "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}}))?;
@@ -164,6 +166,9 @@ impl Wire for Codex {
             if listed.is_none() && !now.custom {
                 return Err("Choose one of its options.".into());
             }
+            if now.custom && said == WRITE {
+                return Err("Write your answer.".into());
+            }
             let kept = dir.join(format!("answers-{}.json", nanos_of(&r["id"])));
             let mut answers: Map<String, Value> = std::fs::read(&kept).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
             let q = next_question(params, &answers).ok_or("it asks nothing now")?;
@@ -187,7 +192,7 @@ impl Wire for Codex {
                 _ => json!({"decision": if yes { "accept" } else if always { "acceptForSession" } else { "decline" }}),
             }
         };
-        write(&mut f, &json!({"id": r["id"], "result": result}))?;
+        reply(dir, &mut f, r, "result", result)?;
         Ok(said.to_owned())
     }
 
@@ -473,8 +478,6 @@ struct Seen {
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
     count: u64,
-    /// ids answered whose request has not been read yet
-    answered: Vec<Value>,
     /// file changes by item id
     changes: HashMap<String, Value>,
     /// the answers to the session's start and to `model/list`
@@ -496,22 +499,14 @@ impl Seen {
         let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
         let (told, told_to) = read(&dir.join("in.jsonl"), s.told);
         (s.heard, s.told) = (heard_to, told_to);
-        for t in told {
-            match t.get("method") {
-                Some(m) if m == "turn/start" => s.asked_turns.push(t["id"].clone()),
-                None => s.answered.extend(t.get("id").cloned()),
-                _ => {}
-            }
-        }
+        s.asked_turns.extend(told.into_iter().filter(|t| t["method"] == "turn/start").map(|t| t["id"].clone()));
         for l in heard {
             s.take(l);
         }
-        let Seen { open, answered, .. } = s;
-        answered.retain(|a| {
-            let had = open.len();
-            open.retain(|r| r["id"] != *a);
-            open.len() == had
-        });
+        if !s.open.is_empty() {
+            let (answered, _) = read(&dir.join("answered.jsonl"), 0);
+            s.open.retain(|r| !answered.contains(&r["n"]));
+        }
         s.starting = !s.asked_turns.is_empty();
         s.clone()
     }
@@ -593,8 +588,19 @@ fn known(r: &Value) -> bool {
 fn refuse_unknown(dir: &Path) {
     let Ok(mut f) = lock(dir) else { return };
     for r in Seen::of(dir).open.iter().filter(|r| !known(r)) {
-        let _ = write(&mut f, &json!({"id": r["id"], "error": {"code": -32601, "message": "mallee does not do this"}}));
+        let _ = reply(dir, &mut f, r, "error", json!({"code": -32601, "message": "mallee does not do this"}));
     }
+}
+
+/// The answer to request `r`, under the lock, and mallee's number of it kept as answered: codex's id may
+/// be used again, the number never is.
+fn reply(dir: &Path, f: &mut std::fs::File, r: &Value, key: &str, body: Value) -> Result<(), String> {
+    let mut line = json!({"id": r["id"]});
+    line[key] = body;
+    write(f, &line)?;
+    // (after it: a mallee killed between shows it open still, and codex drops a second answer)
+    let done = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("answered.jsonl"));
+    write(&mut done.map_err(|e| e.to_string())?, &r["n"])
 }
 
 /// The answer that refuses a request, where one is needed to stop its turn.
@@ -632,10 +638,17 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
         let secret = q["isSecret"] == true;
         out.custom = !secret && (q["isOther"] == true || options.is_empty());
         let text = word(&q["question"]);
+        let mut labels: Vec<String> = options.iter().map(|o| word(&o["label"])).collect();
+        // no options at all: a row to write in, as a screen with none shows no question
+        if out.custom && labels.is_empty() {
+            labels.push(WRITE.into());
+        }
         out.asks = Asks {
             text: if secret { format!("{text}\n(a secret: mallee sends none; skip it here or answer in codex's own terminal)") } else { text },
-            options: if secret { vec!["Skip".into()] } else { options.iter().map(|o| word(&o["label"])).collect() },
+            options: if secret { vec!["Skip".into()] } else { labels },
             notes: if secret { vec![] } else { options.iter().map(|o| word(&o["description"])).collect() },
+            // what every screen reads for "takes your own words" (asks::own_key)
+            own: if out.custom && !options.is_empty() { "words".into() } else { String::new() },
             numbered: true,
             ..Default::default()
         };
