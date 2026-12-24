@@ -59,6 +59,8 @@ const open = (state: Partial<OpenState> = {}, asked: [n: number, text: string, k
   entries: asked.map(([n, text, kind = "asked"]) => ({ id: `${n}`, before: false, turn: read(JSON.stringify({ n, kind, text, at: `t${n}` })) })),
 });
 
+const withFiles = (of: Open, added: { id: string; name: string }[]): Open => ({ ...of, entries: (of.entries ?? []).map((e) => ({ ...e, turn: { ...e.turn, added } })) });
+
 const memory = (): Memory => {
   let kept: string | undefined;
   return { read: () => kept, write: (text) => (kept = text) };
@@ -2743,6 +2745,7 @@ test("a file goes without words, is seen as arrived by its id, and one too big n
   await idle();
   assert.deepEqual(mallee.asked.findLast((a) => a.method === "say")?.params["files"], ["0123456789ab"]);
   assert.equal(desk.box("a").sent.length, 1);
-  desk.look(open({ target }, [[99, "a.png (0123456789ab): /h/web-files/0123456789ab.png"]]));
+  // (as mallee tells the turn: the file's line taken out of its words, and named beside them)
+  desk.look(withFiles(open({ target }, [[99, ""]]), [{ id: "0123456789ab", name: "a.png" }]));
   assert.deepEqual(desk.box("a").sent, []);
 });

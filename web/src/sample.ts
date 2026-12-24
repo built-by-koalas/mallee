@@ -520,7 +520,7 @@ class Host {
   }
 
   /** An agent that reads what is said, works for a while and says that it did. */
-  private take(thread: string, text: string): { through: number } {
+  private take(thread: string, text: string, files: readonly Added[] = []): { through: number } {
     const turns = this.turns(thread);
     const through = turns.at(-1)?.n ?? 0;
     if (this.kind === "deaf") {
@@ -540,7 +540,7 @@ class Host {
     const mine = ++this.takes;
     const n = through + 1 + (Date.now() % 1000);
     this.after(300, () => {
-      add(turn(n, "asked", text));
+      add(turn(n, "asked", text, files.length > 0 ? { added: files.map(({ id, name }) => ({ id, name })) } : {}));
       be({ state: "working", since: now(), live: true, doing: "Reading" });
     });
     if (this.kind === "writes") return this.write(add, be, n + 1), { through };
@@ -657,7 +657,7 @@ class Host {
           this.take(thread, ask.params.text);
           return { through: 0, thread };
         }
-        if ("text" in ask.params) return this.take(id, ask.params.text);
+        if ("text" in ask.params) return this.take(id, ask.params.text, kept.sent.find((s) => s.key === key)?.files);
         const [first, ...queue] = kept.queue;
         kept.queue = queue;
         return this.take(id, first?.text ?? "");

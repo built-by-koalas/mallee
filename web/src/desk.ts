@@ -1504,7 +1504,7 @@ export class Desk {
     const used = new Set<Turn>();
     const still = !state?.busy && !state?.asks && state?.pending === undefined && !state?.starting;
     const left = sent.flatMap((s): Sent[] => {
-      const own = theirs.find((t) => t.n > s.through && (s.files?.[0] ? t.text.includes(s.files[0].id) : holds(t.text, s.text)) && !(used.has(t) && t.text.trim() === s.text.trim()));
+      const own = theirs.find((t) => t.n > s.through && (s.files?.[0] ? t.added?.some((f) => f.id === s.files?.[0]?.id) === true : holds(t.text, s.text)) && !(used.has(t) && t.text.trim() === s.text.trim()));
       if (own) {
         used.add(own);
         return [];

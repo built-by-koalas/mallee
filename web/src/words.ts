@@ -28,7 +28,7 @@ function isEdit(t: Turn): boolean {
 function kindOf(t: Turn): Kind | undefined {
   switch (t.kind) {
     case "asked":
-      if (t.text.trim() === "") return undefined;
+      if (t.text.trim() === "" && !t.added) return undefined;
       if (t.text.startsWith("[Request interrupted")) return "marker";
       return t.text.startsWith("[mallee] ") ? "news" : "person";
     case "said":
@@ -297,12 +297,4 @@ export function writingOf(state: OpenState, entries: readonly Entry[], extraSent
   const head = lettersAndDigits(plainWords(text)).slice(0, 60);
   if (head !== "" && entries.filter((e) => e.turn.kind === "said").slice(-3).some((e) => saidMatches(e.turn.text, head))) return undefined;
   return text;
-}
-
-/** A turn's words as mallee typed them, apart from the files it named at their end (added.rs). */
-export function sentWith(typed: string): { text: string; files: { id: string; name: string }[] } {
-  const lines = typed.split("\n");
-  const files: { id: string; name: string }[] = [];
-  for (let file; (file = /^(.+) \(([0-9a-f]{12})\): .*web-files.*$/.exec(lines.at(-1) ?? "")); lines.pop()) files.unshift({ name: file[1] ?? "", id: file[2] ?? "" });
-  return { text: files.length > 0 ? lines.join("\n").trimEnd() : typed, files };
 }
