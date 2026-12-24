@@ -2880,6 +2880,18 @@ impl App {
     /// Its thread is in front again: a key for what was there till now is no answer to what it asks.
     fn comes_back(&mut self) { self.question.up.set(None); }
 
+    /// A frame begun at `began` has been written out. What it first put on the screen stands there from now, not from
+    /// when it was drawn: with a slow write the 0.7 s before a key or a click counts would run ahead of the eye.
+    fn on_screen(&mut self, began: Instant) {
+        let now = Instant::now();
+        let seen = |at: Instant| if at >= began { now } else { at };
+        self.question.up.set(self.question.up.get().map(seen));
+        self.question.send.set(self.question.send.get().map(|(rect, at)| (rect, seen(at))));
+        for (_, at) in self.card_rows.get_mut().values_mut() { *at = at.map(seen); }
+        if let Some((_, _, at)) = self.dash_shown.get_mut() { *at = seen(*at); }
+        if let Some(menu) = &self.halting { menu.asked.set(menu.asked.get().map(seen)); }
+    }
+
     /// A draft stays with the conversation it was written for, including across subagent tabs.
     fn leave_thread(&mut self) -> bool { self.put_away().is_some() }
 
@@ -9343,6 +9355,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             terminal.resize(size.into()).map_err(|e| e.to_string())?;
         }
         app.goes_on();
+        let began = Instant::now();
         if due { terminal.draw(|f| {
             if let Some(t) = &mut app.tabs.typing { t.cursor = None; }
             view::draw(app, f);
@@ -9369,7 +9382,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
             }
             view::lit(f.buffer_mut());
-        }).map_err(|e| e.to_string())?; }
+        }).map_err(|e| e.to_string())?;
+            app.on_screen(began);
+        }
         app.goes_on();
         if let Some(text) = copy && let Some(sel) = &mut app.selection {
             if !text.is_empty() {
