@@ -35,6 +35,8 @@ export const askHint = (agent: AgentName, may: string | undefined): string | und
 
 /** Whether it needs a yes of its own: it lets more go ahead unasked than the one it is in. Where nobody can tell, it does. */
 export function loosens(modes: readonly ModeOf[], from: string, to: ModeOf): boolean {
+  // grok's "default" asks what its own settings say: more may go ahead there than what was reviewed (ids of grok's alone)
+  if (from === "auto-review" && to.id === "default") return true;
   const was = modes.find((m) => m.id === from);
   return to.free && (!was || rank(to) >= rank(was));
 }

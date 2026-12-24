@@ -186,7 +186,9 @@ test("of opencode it is said that it asks before commands and edits, not before 
   const grok: AgentOf = { ...opencode, name: "grok" };
   const theirs: Choice = { agent: "grok", model: "shop/one", effort: "" };
   const all = [...AGENTS.filter((a) => a.name !== "grok"), grok];
-  assert.equal(planOf(now({ at: "sleeps" }), theirs, all, today).also[0], "grok decides by its own settings what it asks.");
+  const warned = "Grok decides by its own settings what it asks.";
+  for (const more of [{ at: "sleeps" }, { at: "rests", may: "ask" }] as const) assert.equal(planOf(now(more), theirs, all, today).yes, warned);
+  assert.equal(planOf(now({ at: "rests", may: "" }), theirs, all, today).yes, undefined, "nothing held it");
   assert.equal(planOf(now({ runs: theirs, at: "rests" }), { agent: "pi", model: pi.models[0]!.id, effort: "" }, all, today).yes, "grok decides by its own settings what it asks, pi never asks. Go on with pi all the same.");
   assert.equal(said({ runs: its, at: "rests" }, { agent: "pi", model: pi.models[0]!.id, effort: "" }).yes, "opencode asks you before commands and edits, pi never does. Go on with pi all the same.");
 });

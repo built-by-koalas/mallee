@@ -2752,8 +2752,12 @@ impl App {
         let on = self.starts_on(&agent).and_then(|on| on.as_ref().ok()).filter(|on| model.is_empty() && !on.is_empty()).map(|on| format!(" on {on}")).unwrap_or_default();
         Some(Ok(if other && agent == "pi" {
             // (all of it in the first sentence, which stands in a narrow window too)
-            if s.pi_was_said() { format!("pi takes over{on} with this message, and never asks first. {stay}") }
+            if s.was_said_first("pi") { format!("pi takes over{on} with this message, and never asks first. {stay}") }
             else { format!("pi never asks first, and may want a second Enter; then it takes over{on} with this message. {stay}") }
+        } else if other && agent == "grok" && s.conv.is_some() {
+            let says = mallee::session::GROK_DECIDES;
+            if s.was_said_first("grok") { format!("grok takes over{on} with this message. {says} {stay}") }
+            else { format!("{says} It may want a second Enter; then grok takes over{on} with this message. {stay}") }
         } else if other {
             format!("{agent} takes over{on} with this message. {stay}")
         } else if restarts {

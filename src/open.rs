@@ -658,8 +658,9 @@ impl Home {
         let model = if agent == s.agent && model == s.model && unlisted { String::new() } else { model };
         // never more allowed than the thread it comes from
         let may = s.may(&s.agent);
-        if agent == "pi" && !may.is_empty() && p["never_asks"] != true {
-            return Err(Refusal::NotSwitched("never_asks", "pi never asks before it does something. Nothing was started.".into()));
+        if (agent == "pi" || agent == "grok" && s.agent != "grok") && !may.is_empty() && p["never_asks"] != true {
+            let says = if agent == "pi" { "pi never asks before it does something." } else { crate::session::GROK_DECIDES };
+            return Err(Refusal::NotSwitched("never_asks", format!("{says} Nothing was started.")));
         }
         let mode = if agent == "pi" { "" } else { crate::agents::helper_mode(agent, may) };
         crate::start::words(p).map_err(|e| Refusal::NotSwitched("failed", e.said()))?;
@@ -725,8 +726,9 @@ impl Home {
             (target.pane, target.pid, target.conv)
         };
         if conv.is_empty() { return no("Nothing was said there yet: begin a new thread with that agent. Nothing was sent."); }
-        if to == "pi" && !s.may(&s.agent).is_empty() && p["never_asks"] != true {
-            return Err(Refusal::NotSwitched("never_asks", "pi never asks before it does something. Nothing was sent.".into()));
+        if (to == "pi" || to == "grok" && s.agent != "grok") && !s.may(&s.agent).is_empty() && p["never_asks"] != true {
+            let says = if to == "pi" { "pi never asks before it does something." } else { crate::session::GROK_DECIDES };
+            return Err(Refusal::NotSwitched("never_asks", format!("{says} Nothing was sent.")));
         }
         if s.state.background > 0 && p["ends_programs"] != true {
             return Err(Refusal::NotSwitched("gone", "Programs it left running would end with it. Look again, then send this. Nothing was sent.".into()));
@@ -1563,6 +1565,11 @@ mod tests {
         assert_eq!(fork(&home, &s, &pi), "never_asks");
         pi["never_asks"] = json!(true);
         assert_eq!(fork(&home, &s, &pi)["mode"], "", "pi has no mode that asks");
+        s.agents.push(crate::agents::AgentInfo { name: "grok".into(), ..s.agents[0].clone() });
+        let mut grok = forks_but("to", choice("grok", "two", "high"));
+        assert_eq!(fork(&home, &s, &grok), "never_asks");
+        grok["never_asks"] = json!(true);
+        assert_eq!(fork(&home, &s, &grok)["agent"], "grok");
         s.busy = true;
         assert_eq!(fork(&home, &s, &forks), "busy");
         s.busy = false;
@@ -1611,6 +1618,11 @@ mod tests {
         assert_eq!(ask(&mut home, &mut s, 5, "say", pi.clone())[0]["code"], "never_asks");
         pi["never_asks"] = json!(true);
         assert_eq!(ask(&mut home, &mut s, 6, "say", pi)[0]["result"]["over"]["agent"], "pi");
+        s.agents.push(crate::agents::AgentInfo { name: "grok".into(), ..s.agents[0].clone() });
+        let mut grok = but("with", choice("grok", "two"));
+        assert_eq!(ask(&mut home, &mut s, 8, "say", grok.clone())[0]["code"], "never_asks");
+        grok["never_asks"] = json!(true);
+        assert_eq!(ask(&mut home, &mut s, 9, "say", grok)[0]["result"]["over"]["agent"], "grok");
         s.state.background = 1;
         assert_eq!(ask(&mut home, &mut s, 7, "say", but("with", choice("codex", "two")))[0]["code"], "gone", "a program would end with it");
         assert!(home.phone.resuming.is_empty(), "none was started");

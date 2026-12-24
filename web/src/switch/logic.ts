@@ -167,6 +167,8 @@ const LOSES: Record<Exclude<Now["may"], "" | undefined>, (agent: string) => stri
   auto: (agent) => `${agent} stops before what is risky,`,
 };
 
+const GROK_DECIDES = "Grok decides by its own settings what it asks.";
+
 const programs = (n: number): string[] => (n === 0 ? [] : [n === 1 ? "The program it left running may end." : `The ${n} programs it left running may end.`]);
 
 const refused = (says: string): Plan => ({ does: "refused", says, also: [] });
@@ -200,12 +202,13 @@ export function planOf(now: Now, to: Choice, agents: readonly AgentOf[], today: 
       says: `${agent.name} takes over with this message.`,
       also: [
         // (nobody knows any more what the one before was allowed)
-        ...(sleeps && agent.name !== "pi" ? [agent.name === "grok" ? "grok decides by its own settings what it asks." : `It asks you before ${agent.name === "opencode" ? "commands and edits" : "changes and commands"}, whatever ${runs.agent} was allowed.`] : []),
+        ...(sleeps && agent.name !== "pi" && agent.name !== "grok" ? [`It asks you before ${agent.name === "opencode" ? "commands and edits" : "changes and commands"}, whatever ${runs.agent} was allowed.`] : []),
         `${agent.name} gets this thread. A model sums it up first, which counts as usage. Thoughts and tool output stay with ${runs.agent}.`,
         ...programs(now.background),
       ],
-      ...(agent.name === "pi" && (sleeps || now.may === undefined ? { yes: "pi never asks before it does something. Go on with pi all the same." }
-        : now.may !== "" && { yes: runs.agent === "grok" ? "grok decides by its own settings what it asks, pi never asks. Go on with pi all the same." : `${now.may === "ask" && runs.agent === "opencode" ? "opencode asks you before commands and edits," : LOSES[now.may](runs.agent)} pi never does. Go on with pi all the same.` })),
+      // (pi never asks, and grok by its own settings: a yes of its own where the one before asked, or nobody knows)
+      ...((agent.name === "pi" || agent.name === "grok") && (sleeps || now.may === undefined ? { yes: agent.name === "grok" ? GROK_DECIDES : "pi never asks before it does something. Go on with pi all the same." }
+        : now.may !== "" && { yes: agent.name === "grok" ? GROK_DECIDES : runs.agent === "grok" ? "grok decides by its own settings what it asks, pi never asks. Go on with pi all the same." : `${now.may === "ask" && runs.agent === "opencode" ? "opencode asks you before commands and edits," : LOSES[now.may](runs.agent)} pi never does. Go on with pi all the same.` })),
     };
   }
   // Nothing runs that a switch could wait for or be typed into: it goes with the message that starts the agent.

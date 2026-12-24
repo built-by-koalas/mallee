@@ -1557,6 +1557,9 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
     });
 }
 
+/// Said before a thread that asks is handed to grok.
+pub const GROK_DECIDES: &str = "Grok decides by its own settings what it asks.";
+
 /// A menu that says so at its foot.
 fn closes_with_esc(screen: &str) -> bool {
     screen.lines().rev().filter(|l| !l.trim().is_empty()).take(4).any(|l| l.to_lowercase().contains("esc to close"))
@@ -1883,7 +1886,7 @@ pub struct Session {
     /// switched to another agent: it is started with the next thing said
     pub hand_next: Option<Hand>,
     /// pi was picked in place of an agent that asks, and it was said that it never does: picked again, it is meant
-    pi_said: bool,
+    first_said: String,
     /// what the agent being started was started in, for its pane (`mode_of`)
     mode_next: String,
     /// the model being typed into the agent under this epoch, not yet the one shown
@@ -2112,7 +2115,7 @@ impl Session {
             if h.agent == self.agent {
                 return self.note = format!("it is {}'s already: enter takes it up", h.agent);
             }
-            if self.pi_first_said(&h.agent, &self.agent.clone()) { return; }
+            if self.said_first(&h.agent, &self.agent.clone()) { return; }
             let turns = readers::Follower::new(h.conv.clone()).changes();
             let (agent, model, effort) = (self.agent.clone(), self.model.clone(), self.effort.clone());
             // that conversation, handed to the agent in hand: started with what is said next
@@ -2912,7 +2915,7 @@ impl Session {
             conv: None,
             named: String::new(),
             hand_next: None,
-            pi_said: false,
+            first_said: String::new(),
             mode_next: String::new(),
             hand_was: None,
             hand_began: None,
@@ -3475,8 +3478,8 @@ impl Session {
         self.note = why;
     }
 
-    /// Whether pi can be picked now without being told first that it never asks (`pi_first_said`).
-    pub fn pi_was_said(&self) -> bool { self.pi_said }
+    /// Whether pi can be picked now without being told first that it never asks (`said_first`).
+    pub fn was_said_first(&self, agent: &str) -> bool { self.first_said == agent }
 
     /// claude asks what to do about its limit, no other question.
     pub fn asks_of_limit(&self) -> bool { self.state.asks.as_ref().is_some_and(|a| sub::asks_of_limit(self.runs(), a)) }
@@ -3505,7 +3508,7 @@ impl Session {
         };
         let to = agent.unwrap_or(&was_agent).to_string();
         let from = self.hand_next.as_ref().map_or(self.agent.clone(), |h| h.from.clone());
-        if self.pi_first_said(&from, &to) { return; }
+        if self.said_first(&from, &to) { return; }
         // the same agent keeps its model and effort unless others are named
         let same = to == was_agent;
         let model_named = model.is_some();
@@ -3644,7 +3647,7 @@ impl Session {
         };
         let from = self.hand_next.as_ref().map_or(self.agent.clone(), |h| h.from.clone());
         // (on the home with nothing said, it takes nobody's place)
-        if !(self.home() && self.before.is_empty() && self.live.is_empty()) && self.pi_first_said(&from, agent) { return; }
+        if !(self.home() && self.before.is_empty() && self.live.is_empty()) && self.said_first(&from, agent) { return; }
         let h = match self.hand_next.take() {
             // switched again before saying anything: the same conversation, another agent
             Some(mut h) => {
@@ -3883,12 +3886,18 @@ impl Session {
         agents::may(from, &shown, &started)
     }
 
-    /// pi can't be made to ask. In place of one that does, that is said first, and it takes a second pick.
-    fn pi_first_said(&mut self, from: &str, to: &str) -> bool {
-        let said = std::mem::take(&mut self.pi_said);
-        if to != "pi" || said || self.may(from).is_empty() { return false; }
-        self.pi_said = true;
-        self.note = format!("{}. Pick pi again to go on", agents::asks("pi", ""));
+    /// pi can't be made to ask, and grok decides by its own settings. In place of one that asks, that is said
+    /// first, and it takes a second pick.
+    fn said_first(&mut self, from: &str, to: &str) -> bool {
+        let said = std::mem::take(&mut self.first_said);
+        let says = match to {
+            "pi" => agents::asks("pi", ""),
+            "grok" if from != "grok" => GROK_DECIDES.trim_end_matches('.').into(),
+            _ => return false,
+        };
+        if said == to || self.may(from).is_empty() { return false; }
+        self.first_said = to.into();
+        self.note = format!("{says}. Pick {to} again to go on");
         true
     }
 
@@ -4027,7 +4036,7 @@ impl Session {
         drop(t);
         self.state = WindowState::default();
         self.mode.clear();
-        self.pi_said = false;
+        self.first_said.clear();
         self.since = None;
         self.sent = None;
         self.busy = false;
@@ -5878,8 +5887,9 @@ mod tests {
         assert_eq!(s.note, "claude is on opus · high");
     }
 
+    /// pi can't be made to ask, and grok decides by its own settings: in place of one that asks, that is said first.
     #[test]
-    fn pi_takes_the_place_of_an_agent_that_asks_only_when_picked_twice() {
+    fn pi_and_grok_take_the_place_of_an_agent_that_asks_only_when_picked_twice() {
         let new = |agent: &str, mode: &str| {
             let (tx, rx) = std::sync::mpsc::channel();
             let target = Arc::new(Mutex::new(Target { agent: agent.into(), ..Default::default() }));
@@ -5888,11 +5898,22 @@ mod tests {
             s.live.insert(1, Box::new(Turn { n: 1, kind: "asked".into(), text: "add mul".into(), ..Default::default() }));
             s
         };
-        let to_pi: [fn(&mut Session); 2] = [|s| s.hand("pi", None, None), |s| s.fork(Some("pi"), None, None, None)];
-        for go in to_pi {
+        type Go = fn(&mut Session);
+        let picks: [(&str, &str, Go, Go); 4] = [
+            ("pi", "pi never asks", |s| s.hand("pi", None, None), |s| _ = s),
+            ("pi", "pi never asks", |s| s.fork(Some("pi"), None, None, None), |s| _ = s),
+            ("grok", "Grok decides by its own settings what it asks.", |s| s.hand("grok", None, None), |s| _ = s),
+            ("grok", "Grok decides by its own settings what it asks.", |s| s.fork(Some("grok"), None, None, None), |s| _ = s),
+        ];
+        // said for one of the two is not said for the other
+        let mut s = new("claude", "manual");
+        s.hand("pi", None, None);
+        s.hand("grok", None, None);
+        assert!(s.hand_next.is_none() && s.note.starts_with("Grok decides"), "{}", s.note);
+        for (to, says, go, _) in picks {
             let mut s = new("claude", "manual");
             go(&mut s);
-            assert!(s.hand_next.is_none() && s.agent == "claude" && s.note.starts_with("pi never asks"), "{}", s.note);
+            assert!(s.hand_next.is_none() && s.agent == "claude" && s.note.starts_with(says), "{}", s.note);
             // another picked meanwhile: said again for the next one
             s.hand("codex", None, None);
             assert!(s.hand_next.is_some());
@@ -5900,11 +5921,13 @@ mod tests {
             go(&mut s);
             assert!(s.hand_next.is_none(), "{}", s.note);
             go(&mut s);
-            assert!(s.hand_next.is_some() && s.agent == "pi", "{}", s.note);
+            assert!(s.hand_next.is_some() && s.agent == to, "{}", s.note);
             // nothing held the one before
-            let mut s = new("grok", "always-approve");
-            go(&mut s);
-            assert!(s.hand_next.is_some() && s.agent == "pi", "{}", s.note);
+            let mut s = new("pi", "high");
+            if to == "grok" {
+                go(&mut s);
+                assert!(s.hand_next.is_some() && s.agent == to, "{}", s.note);
+            }
         }
     }
 
