@@ -480,7 +480,6 @@ const rules = {
         assert.deepEqual(await places(), stood, `${width}: a sign moved as ${name} was chosen`);
       }
       const buttons = p.locator(".wk-head button:visible");
-      await p.waitForFunction(() => customElements.get("ui-tooltip"));
       for (const button of await buttons.all()) {
         const name = await button.getAttribute("aria-label");
         assert.ok(name, "a button without words has no name");
@@ -498,6 +497,26 @@ const rules = {
       }
       await p.close();
     }
+  },
+  async "one tooltip for the whole page, none before a button is asked about, and a row's … is one element"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+    await p.goto(`${AT}/t/till?sample=shop`);
+    await p.locator(".column .prose").first().waitFor();
+    const count = () => p.evaluate(() => [document.querySelectorAll("tip-at").length, document.querySelectorAll("ui-tooltip, ui-tooltip-trigger, ui-tooltip-content").length, document.querySelectorAll(".day-dots *").length]);
+    const [buttons, ...before] = await count();
+    assert.ok(buttons > 1 && (await p.locator(".day-dots").count()) > 1, "nothing to count");
+    assert.deepEqual(before, [0, 0]);
+    for (const button of (await p.locator("tip-at > :visible").all()).slice(0, 3)) {
+      await button.hover();
+      await p.locator("ui-tooltip-content:visible").waitFor({ timeout: 2000 });
+      assert.ok((await p.locator("ui-tooltip-content:visible").innerText()).startsWith(await button.getAttribute("aria-label")));
+      assert.equal((await count())[1], 2);
+      const [of, words] = [await button.boundingBox(), await p.locator("ui-tooltip-content:visible").boundingBox()];
+      assert.ok(Math.abs(words.y - of.y) < 60 && words.x < of.x + of.width + 30 && words.x + words.width > of.x - 30, `the words are not at their button: ${JSON.stringify({ of, words })}`);
+      await p.mouse.move(0, 0);
+      await p.locator("ui-tooltip-content:visible").waitFor({ state: "hidden" });
+    }
+    await p.close();
   },
   async "one card a file; looked at, it folds, stays so, and its head stays while its lines pass"() {
     const p = await browser.newPage({ viewport: { width: 1280, height: 500 } });
