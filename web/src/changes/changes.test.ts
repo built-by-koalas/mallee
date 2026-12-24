@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Changes } from "../wire.ts";
 import {
+  across,
   between,
+  changedWords,
   byFile,
   hashOf,
   diffRowNumber,
@@ -192,4 +194,14 @@ test("a changed line makes another hash", () => {
   const part = (text: string) => [{ added: 1, removed: 0, rows: [{ kind: "add" as const, new: 1, text }] }];
   assert.equal(hashOf(part("a")), hashOf(part("a")));
   assert.notEqual(hashOf(part("a")), hashOf(part("b")));
+});
+
+test("a removed line stands beside the one that took its place", () => {
+  const rows = ["same", "del", "del", "add", "same"].map((kind, i) => ({ kind: kind as "same" | "add" | "del", text: String(i) }));
+  assert.deepEqual(across(rows).map((a) => [a.left?.text, a.right?.text]), [["0", "0"], ["1", "3"], ["2", undefined], ["4", "4"]]);
+});
+
+test("only the words that changed are marked", () => {
+  assert.deepEqual(changedWords("return round(a);", "return floor(a);"), [[[7, 12]], [[7, 12]]]);
+  assert.deepEqual(changedWords("alpha", "beta"), [[], []]);
 });

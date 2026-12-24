@@ -445,6 +445,25 @@ const rules = {
     assert.ok((await card.locator(".mc-row").count()) > 0);
     await p.close();
   },
+  async "the file being read is marked, changed words are too, two columns only where there is room, and no line is cut"() {
+    for (const [width, room] of [[1500, true], [800, false]]) {
+      const p = await browser.newPage({ viewport: { width, height: 500 } });
+      await p.goto(`${AT}/t/till/changes?sample=shop`);
+      await p.locator(".ch-card").first().waitFor();
+      assert.equal(await p.locator(".ch-file-btn[aria-current]").count(), 1);
+      await p.getByText("0 of 3 looked at").waitFor();
+      assert.ok((await p.locator(".mc-add .mc-word").count()) > 0);
+      assert.equal(await p.getByRole("button", { name: "Two columns" }).count(), room ? 1 : 0, `${width}`);
+      if (room) {
+        await p.getByRole("button", { name: "Two columns" }).click();
+        const sides = await p.locator(".ch-two").first().evaluate((e) => [...e.children].slice(0, 2).map((c) => c.getBoundingClientRect().x));
+        assert.ok(sides[1] > sides[0]);
+      }
+      await p.getByRole("button", { name: "Wrap long lines" }).click();
+      assert.ok(await p.locator(".ch-scroll").evaluateAll((all) => all.every((e) => e.scrollWidth <= e.clientWidth)), `${width}: a line runs past its card`);
+      await p.close();
+    }
+  },
   async "nothing that can be pressed moves as the changes come"() {
     for (const width of [1199, 420]) for (const at of ["till", "shed"]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });

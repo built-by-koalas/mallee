@@ -128,6 +128,20 @@
 .ch-sign[aria-pressed="true"] .icon { stroke: var(--tint-t); }
 .ch-sign[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .ch-part + .ch-part { margin-top: 8px; }
+.ch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-bottom: 8px; font-size: 13px; color: var(--t2); }
+.ch-bar > span { margin-right: auto; font-variant-numeric: tabular-nums; }
+.ch-file-btn[aria-current] { background: var(--sel); }
+/* The words that changed in a changed line. */
+.mc-add .mc-word { background: color-mix(in srgb, var(--addt) 30%, transparent); }
+.mc-del .mc-word { background: color-mix(in srgb, var(--delt) 30%, transparent); }
+/* Long lines break, or the card scrolls sideways: none is cut. */
+.ch-wrap .ch-rows { min-width: 0; }
+.ch-wrap .mc-row { white-space: pre-wrap; }
+.ch-wrap .mc-code { min-width: 0; overflow-wrap: anywhere; }
+.ch-two { display: grid; grid-template-columns: repeat(2, minmax(max-content, 1fr)); }
+.ch-wrap .ch-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ch-two > :nth-child(even) { border-left: 1px solid var(--line); }
+.ch-two > .ch-across { grid-column: 1 / -1; border-left: 0; }
 .ch-part .ch-card-why { font-family: var(--sans); white-space: normal; border-bottom: 0; }
 /* One inner edge in every card, and the code begins at one place. */
 .ch-card .mc-num { min-width: 40px; margin-right: 12px; }

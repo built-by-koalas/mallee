@@ -9,13 +9,15 @@ import type { Link } from "../link.ts";
 import { DiffGap, DiffLine, extOf, FileIcon, useScrollable } from "../pieces/Cards.tsx";
 import { Empty, Rows } from "../pieces/Empty.tsx";
 import { Top } from "../Top.tsx";
-import type { Changes as ChangesData, ThreadId } from "../wire.ts";
+import type { Changes as ChangesData, DiffRow, ThreadId } from "../wire.ts";
 import {
   diffRowNumber,
   diffRowSign,
   fileEntries,
+  across,
   between,
   byFile,
+  changedWords,
   byFolder,
   fileList,
   hashOf,
@@ -31,6 +33,7 @@ import {
   toldOf,
   type FileEntry,
   type FileListItem,
+  type Range,
 } from "./changes.ts";
 import "./changes.css";
 
@@ -47,6 +50,8 @@ export interface ChangesProps {
 }
 
 const FILES_PAGE = 40;
+/** Two columns only where the lines have this much room. */
+const TWO_FROM = 900;
 const NONE: readonly FileEntry[] = [];
 
 interface ScrollAnchor {
@@ -77,6 +82,33 @@ function Counts(props: { added: number; removed: number; told?: string }): JSX.E
   );
 }
 
+/** One part's lines, in one column or as it was beside as it is, the words that changed marked in both. */
+function PartLines({ rows, lang, two }: { rows: FileEntry["rows"]; lang: string; two: boolean }): JSX.Element {
+  const beside = useMemo(() => across(rows), [rows]);
+  const marks = useMemo(() => {
+    const of = new Map<DiffRow, readonly Range[]>();
+    for (const { left, right } of beside) {
+      if (left?.kind !== "del" || right?.kind !== "add") continue;
+      const [was, is] = changedWords(left.text, right.text);
+      of.set(left, was);
+      of.set(right, is);
+    }
+    return of;
+  }, [beside]);
+  const line = (row: DiffRow | undefined, key: number | string, side?: "old" | "new"): JSX.Element => {
+    if (row === undefined) return <div key={key} class="mc-row ch-nothing" />;
+    if (row.kind === "skip") return <DiffGap key={key} text={row.text} />;
+    const n = side === undefined ? diffRowNumber(row) : row[side];
+    return <DiffLine key={key} sign={diffRowSign(row)} text={row.text} lang={lang} marks={marks.get(row)} {...(n !== undefined && { n })} />;
+  };
+  if (!two) return <>{rows.map((row, i) => line(row, i))}</>;
+  return (
+    <div class="ch-two">
+      {beside.flatMap(({ left, right }, i) => (left?.kind === "skip" ? [<div key={i} class="ch-across">{line(left, "skip")}</div>] : [line(left, `l${i}`, "old"), line(right, `r${i}`, "new")]))}
+    </div>
+  );
+}
+
 /** "since": it was looked at, and has changed after that. */
 type Looked = "yes" | "no" | "since";
 
@@ -98,6 +130,7 @@ const FileCard = memo(function FileCard(props: {
   parts: readonly FileEntry[];
   looked: Looked;
   folded: boolean;
+  two: boolean;
   onFold: (path: string, folded: boolean) => void;
   onLook: (path: string, hash: string | undefined) => void;
 }): JSX.Element {
@@ -164,11 +197,7 @@ const FileCard = memo(function FileCard(props: {
                         {part.why !== "" && ` \u2014 ${part.why}`}
                       </p>
                     )}
-                    {part.rows.map((row, i) => {
-                      if (row.kind === "skip") return <DiffGap key={i} text={row.text} />;
-                      const n = diffRowNumber(row);
-                      return <DiffLine key={i} sign={diffRowSign(row)} text={row.text} lang={lang} {...(n !== undefined && { n })} />;
-                    })}
+                    <PartLines rows={part.rows} lang={lang} two={props.two} />
                   </div>
                 );
               })}
@@ -259,6 +288,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
     anchor.current = undefined;
     setView((prev) => (prev.thread === thread ? prev : { thread }));
     setLimit(FILES_PAGE);
+    setReading(undefined);
     return () => {
       gen.current += 1;
       inFlight.current = false;
@@ -302,6 +332,37 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
   const files = useMemo(() => fileList(entries), [entries]);
   const cards = useMemo(() => byFile(entries), [entries]);
 
+  const [wraps, setWraps] = useState(() => local.get("mallee.wrap") === "on");
+  const [two, setTwo] = useState(() => local.get("mallee.two") === "on");
+  const [wide, setWide] = useState(false);
+  /** the file at the top of what is read */
+  const [reading, setReading] = useState<string>();
+  const readingNow = (): void => {
+    const scroller = activeScroller();
+    if (!scroller) return;
+    const under = scroller.getBoundingClientRect().top + 60;
+    const cards = [...scroller.querySelectorAll<HTMLElement>(".ch-card")];
+    const at = cards.findLast((card) => card.getBoundingClientRect().top <= under) ?? cards[0];
+    setReading(at?.getAttribute("aria-label") ?? undefined);
+  };
+  useEffect(() => {
+    // (either of the two may be the one that scrolls, and a scroll isn't heard further up)
+    const moved = (e: Event): void => { if (e.target === scrollRef.current || e.target === splitRef.current) readingNow(); };
+    addEventListener("scroll", moved, true);
+    return () => removeEventListener("scroll", moved, true);
+  }, []);
+  useEffect(() => {
+    const lines = scrollRef.current;
+    if (!lines) return;
+    const watch = new ResizeObserver(() => setWide(lines.clientWidth >= TWO_FROM));
+    watch.observe(lines);
+    return () => watch.disconnect();
+  }, [view]);
+  const set = (name: string, on: boolean, keep: (on: boolean) => void): void => {
+    local.set(name, on ? "on" : "off");
+    keep(on);
+  };
+
   const [looks, setLooks] = useState(() => ({ thread, of: readLooked(thread) }));
   /** folded or opened by hand; else a file that was looked at is folded */
   const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -336,7 +397,8 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
       if (!step) return;
       const at = [...scroller.querySelectorAll<HTMLElement>(step.to === "file" ? ".ch-card" : step.to === "finding" ? ".ch-card[data-open]" : ".mc-add, .mc-del")]
         // (of a change, its first line)
-        .filter((el) => step.to !== "change" || !el.previousElementSibling?.matches(".mc-add, .mc-del"));
+        // (in two columns, the line over it is two back)
+        .filter((el) => step.to !== "change" || !(el.closest(".ch-two") ? el.previousElementSibling?.previousElementSibling : el.previousElementSibling)?.matches(".mc-add, .mc-del"));
       // (a little under the upper edge, so that what stands over a change is seen)
       const under = step.to === "change" ? 60 : 0;
       const top = scroller.getBoundingClientRect().top + under;
@@ -361,6 +423,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
       <button
         type="button"
         class="ch-file-btn"
+        aria-current={file.path === marked ? "true" : undefined}
         onClick={() => {
           const idx = cards.findIndex((parts) => parts[0]!.id === file.id);
           if (idx >= limit) setLimit(idx + 1);
@@ -433,6 +496,9 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
     );
   }
 
+  const there = cards.filter((parts) => !parts[0]!.gone);
+  const lookedAt = there.filter((parts) => looks.of.get(parts[0]!.path) === hashOf(parts)).length;
+  const marked = reading ?? cards[0]?.[0]?.path;
   const visible = cards.slice(0, limit);
   const remaining = cards.length - visible.length;
   const fileCount = changes.files > 0 ? changes.files : files.filter((f) => entries.some((e) => e.path === f.path && !e.gone)).length;
@@ -461,12 +527,23 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
           </ul>
         </nav>
         <div class="scroll" ref={scrollRef} tabIndex={0} role="region" aria-label="Changed lines">
-          <div class="ch-wide">
+          <div class={wraps ? "ch-wide ch-wrap" : "ch-wide"}>
+            <div class="ch-bar">
+              <span>{lookedAt} of {there.length} looked at</span>
+              <Tip words="Wrap long lines">
+                <button type="button" class="sign ch-sign" aria-pressed={wraps} onClick={() => set("mallee.wrap", !wraps, setWraps)}><Icon of="wrap" /></button>
+              </Tip>
+              {wide && (
+                <Tip words="Two columns">
+                  <button type="button" class="sign ch-sign" aria-pressed={two} onClick={() => set("mallee.two", !two, setTwo)}><Icon of="columns" /></button>
+                </Tip>
+              )}
+            </div>
             {visible.map((parts) => {
               const { path } = parts[0]!;
               const was = looks.of.get(path);
               const looked: Looked = was === undefined ? "no" : was === hashOf(parts) ? "yes" : "since";
-              return <FileCard key={path} parts={parts} looked={looked} folded={folds.get(path) ?? looked === "yes"} onFold={onFold} onLook={onLook} />;
+              return <FileCard key={path} parts={parts} looked={looked} folded={folds.get(path) ?? looked === "yes"} two={two && wide} onFold={onFold} onLook={onLook} />;
             })}
             {remaining > 0 && (
               <p class="ch-more">
