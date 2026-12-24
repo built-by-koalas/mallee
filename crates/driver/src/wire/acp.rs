@@ -9,7 +9,7 @@
 //! (`_meta`), so that an id it uses again is a new question. One is open until it is answered, its
 //! turn ends, the turn is stopped, the id comes again, or the agent is gone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -29,6 +29,7 @@ const WORDS: usize = 1 << 20;
 struct Seen {
     told: u64,
     heard: u64,
+    session: Option<String>,
     /// ids of the requests we made that have no answer yet, with their method and the mode asked for
     open: Vec<(u64, String, Option<String>)>,
     /// the config options and the mode, as it last said them
@@ -52,12 +53,33 @@ struct Seen {
     failed: Option<String>,
 }
 
+impl Seen {
+    fn update_config(&mut self, options: &Value) {
+        fn mode(options: &Value) -> Option<&str> {
+            options.as_array()?.iter().find(|o| o["category"] == "mode")?["currentValue"].as_str()
+        }
+        // A model or effort change can repeat all the options, including the opening mode.
+        if let Some(now) = mode(options) && self.mode.as_deref().or_else(|| self.config.as_ref().and_then(mode)) != Some(now) {
+            self.mode = Some(now.into());
+        }
+        self.config = Some(options.clone());
+    }
+
+    fn for_this_session(&self, line: &Value) -> bool {
+        match line["params"].get("sessionId") {
+            Some(id) => self.session.as_deref().is_some_and(|s| id == s),
+            None => !matches!(line["method"].as_str(), Some(PERMISSION | "session/update")),
+        }
+    }
+}
+
 static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
 
 /// Reads on in both files. Under `lock` what it says of requests holds.
 fn seen(dir: &Path) -> Seen {
     let mut all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let s = all.entry(dir.to_owned()).or_default();
+    if s.session.is_none() { s.session = session_id(dir).ok().filter(|id| !id.is_empty()); }
     // out.jsonl is read first: what it answers was asked before, and so is in the look at in.jsonl
     let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
     let (told, at) = read(&dir.join("in.jsonl"), s.told);
@@ -79,18 +101,18 @@ fn seen(dir: &Path) -> Seen {
     s.heard = heard_to;
     for l in heard {
         match (l["method"].as_str(), l.get("id")) {
-            // an id used again closes what had it
+            // Even a foreign request reusing an RPC id closes the old card and keeps its place in the log.
             (Some(_), Some(id)) => {
                 s.asked.retain(|(_, a)| a["id"] != *id);
                 s.count += 1;
-                s.asked.push((s.count, l));
+                if s.for_this_session(&l) { s.asked.push((s.count, l)); }
             }
-            (Some("session/update"), None) => {
+            (Some("session/update"), None) if s.for_this_session(&l) => {
                 let u = &l["params"]["update"];
                 match u["sessionUpdate"].as_str() {
                     Some("agent_message_chunk") if s.saying.len() < WORDS => s.saying += u["content"]["text"].as_str().unwrap_or(""),
-                    Some("config_option_update") => s.config = Some(u["configOptions"].clone()),
-                    Some("current_mode_update") => s.mode = u["currentModeId"].as_str().map(String::from),
+                    Some("config_option_update") => s.update_config(&u["configOptions"]),
+                    Some("current_mode_update") => if let Some(mode) = u["currentModeId"].as_str() { s.mode = Some(mode.into()); },
                     Some("tool_call" | "tool_call_update") => {
                         let kept = s.tools.entry(u["toolCallId"].as_str().unwrap_or("").into()).or_insert_with(|| json!({}));
                         merge(kept, u);
@@ -101,7 +123,9 @@ fn seen(dir: &Path) -> Seen {
             (None, Some(id)) => {
                 let Some(i) = s.open.iter().position(|(ours, ..)| Some(*ours) == id.as_u64()) else { continue };
                 let (_, method, mode) = s.open.remove(i);
-                if let Some(o) = l["result"].get("configOptions") { s.config = Some(o.clone()); }
+                if let Some(o) = l["result"].get("configOptions") {
+                    if method == "session/set_config_option" { s.update_config(o); } else { s.config = Some(o.clone()); }
+                }
                 if method == MODES && l.get("error").is_none() { s.mode = mode; }
                 if method == "session/prompt" {
                     s.said = std::mem::take(&mut s.saying);
@@ -171,9 +195,12 @@ const MAX_NAME: usize = 500;
 /// The options a person may be shown: (label, optionId, kind). One of an unknown kind is not offered.
 fn options(r: &Value) -> Vec<(String, String, &'static str)> {
     let mut out: Vec<(String, String, &str)> = Vec::new();
-    let all = r["params"]["options"].as_array();
-    let has_once = all.into_iter().flatten().any(|o| o["kind"] == "reject_once");
-    for o in all.into_iter().flatten().take(MAX_OPTIONS) {
+    let Some(all) = r["params"]["options"].as_array() else { return out };
+    // The reply carries only the id, so even an option we won't show must not share it.
+    let mut ids = HashSet::new();
+    if all.iter().filter_map(|o| o["optionId"].as_str()).any(|id| !ids.insert(id)) { return out; }
+    let has_once = all.iter().any(|o| o["kind"] == "reject_once");
+    for o in all.iter().take(MAX_OPTIONS) {
         let (kind, action) = match o["kind"].as_str() {
             Some("allow_once") => ("allow_once", "Allow once"),
             Some("allow_always") => ("allow_always", "Allow always"),
@@ -270,25 +297,28 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
             what += &format!("\n{}: {}", super::one_line(k), super::set_in(&v.as_str().map_or_else(|| v.to_string(), String::from)));
         }
     }
+    // A literal backslash must not spell the escape for a different target.
+    let target = |path: &str| super::one_line(&path.replace('\\', "\\\\"));
     let (mut paths, mut unshown) = (false, false);
     for place in whole["locations"].as_array().into_iter().flatten() {
         if let Some(path) = place["path"].as_str().filter(|p| !p.is_empty()) {
             paths = true;
-            what += &format!("\npath: {}", super::one_line(path));
+            what += &format!("\npath: {}", target(path));
         } else {
             unshown = true;
         }
     }
-    // what it would change, where it says so beside the input
+    // A bar keeps even the last empty line and separates the margin from the file's spaces.
+    let block = |text: &str| format!("\n  │{}", crate::asks::visible(text).replace('\n', "\n  │"));
     let mut diffs = false;
     for c in whole["content"].as_array().into_iter().flatten() {
         match (c["type"].as_str(), c["content"]["text"].as_str()) {
             (Some("diff"), _) => {
                 diffs = true;
-                let text = |k: &str| super::set_in(c[k].as_str().unwrap_or(""));
-                what += &format!("\npath: {}\nold:\n  {}\nnew:\n  {}", super::one_line(c["path"].as_str().unwrap_or("")), text("oldText"), text("newText"));
+                let text = |k: &str| block(c[k].as_str().unwrap_or(""));
+                what += &format!("\npath: {}\nold:{}\nnew:{}", target(c["path"].as_str().unwrap_or("")), text("oldText"), text("newText"));
             }
-            (Some("content"), Some(text)) => what += &format!("\nThe agent adds:\n  {}", super::set_in(text)),
+            (Some("content"), Some(text)) => what += &format!("\nThe agent adds:{}", block(text)),
             _ => unshown = true,
         }
     }
@@ -593,7 +623,7 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "agent", &s.agent)?;
     keep(dir, "cwd", &cwd.to_string_lossy())?;
     keep(dir, "mode", &s.mode)?;
-    keep(dir, "mode.id", &acp.mode_now(dir))?;
+    keep(dir, "mode.id", &seen(dir).mode_now(dir))?;
     // grok takes these on its line
     if s.agent != "grok" {
         for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort)] {
@@ -637,9 +667,20 @@ pub(super) fn can_switch(dir: &Path, value: &str) -> bool {
         || super::started_in(dir).is_ok_and(|m| matches!(m.trim(), "ask" | "plan"))
 }
 
-impl Acp {
+impl Seen {
+    fn settings(self, dir: &Path) -> Vec<Setting> {
+        let mut now = kept(dir, "session.json");
+        if let Some(config) = self.config { now["configOptions"] = config; }
+        let mut settings = settings_of(&now);
+        if let Some(mode) = self.mode && let Some(s) = settings.iter_mut().find(|s| s.kind == Kind::Mode) {
+            s.current = clean(&mode, 500);
+        }
+        settings
+    }
+
     /// The id of the mode the session says it is in, "" where it says none.
-    fn mode_now(&self, dir: &Path) -> String {
+    fn mode_now(self, dir: &Path) -> String {
+        if let Some(mode) = self.mode { return mode; }
         self.settings(dir).into_iter().find(|s| s.kind == Kind::Mode).map(|s| s.current).unwrap_or_default()
     }
 }
@@ -754,11 +795,7 @@ impl Wire for Acp {
     }
 
     fn settings(&self, dir: &Path) -> Vec<Setting> {
-        // what it began with, then what it has said since
-        let (mut now, s) = (kept(dir, "session.json"), seen(dir));
-        if let Some(config) = s.config { now["configOptions"] = config; }
-        if let Some(mode) = s.mode { now["modes"]["currentModeId"] = json!(mode); }
-        settings_of(&now)
+        seen(dir).settings(dir)
     }
 
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
@@ -781,7 +818,7 @@ impl Wire for Acp {
         let s = seen(dir);
         // an update that says no status leaves a step as it was: as told earlier in this look, else as last heard
         let mut told = HashMap::new();
-        let events = lines.iter().filter_map(|l| {
+        let events = lines.iter().filter(|l| s.for_this_session(l)).filter_map(|l| {
             let update = &l["params"]["update"];
             let mut event = event(l, &s.prompts)?;
             if let Event::Step { id, status, .. } = &mut event {
@@ -819,10 +856,12 @@ impl Wire for Acp {
 
     fn mode(&self, dir: &Path) -> Result<String, String> {
         let started = super::started_in(dir)?;
-        let now = self.mode_now(dir);
-        // An explicit choice can return to the opening id without restoring the launch flags.
+        let s = seen(dir);
+        let reported = s.mode.is_some();
+        let now = s.mode_now(dir);
+        // A peer update can return to the opening id without restoring the launch flags.
         let opening = std::fs::read_to_string(dir.join("mode.id")).is_ok_and(|then| then == now);
-        if opening && (!dir.join("mode.set").try_exists().map_err(|e| e.to_string())? || now == "build" && started == "ask") {
+        if opening && (!reported && !dir.join("mode.set").try_exists().map_err(|e| e.to_string())? || now == "build" && started == "ask") {
             return Ok(started);
         }
         match now.as_str() {

@@ -438,7 +438,7 @@ fn the_agents_own_words_never_read_as_a_field_or_as_mallees() {
             assert!(!["Allow it?", "path: /etc", "mallee: safe", "x"].iter().any(|p| line.starts_with(p)), "{task}: {said}");
         }
         if task != "posing-bare" {
-            assert!(said.contains("\nThe agent adds:\n  x\n"), "{task}: {said}");
+            assert!(said.contains("\nThe agent adds:\n  │x\n"), "{task}: {said}");
         }
     }
 }

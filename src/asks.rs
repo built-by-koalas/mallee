@@ -539,7 +539,13 @@ pub(crate) fn shown_id(pane: &str, agent: &str, a: &Asks, request: Option<&str>)
         Some(request) => prompt_id(a, agent, &format!("{pane} {request}")),
         None => pane_prompt(pane, agent, a)?,
     };
-    Some(exact_id(&prompt, a)[..8].into())
+    // A stream has no screen wraps. Even the last space can name a different file.
+    let id = if crate::wired::is(pane) {
+        digest(json!([prompt, a.text, a.drawn, a.options, a.notes]).to_string())
+    } else {
+        exact_id(&prompt, a)
+    };
+    Some(id[..8].into())
 }
 
 /// The id of a question for a caller that has only the id to go by: a space in the command counts.
@@ -1444,6 +1450,16 @@ fn groks_review_is_the_same_question_however_often_it_is_drawn() {
     assert!(takes_words(Some(&review)));
     assert!(!takes_words(Some(&Asks { own: "s".into(), ..review })), "a would approve");
     assert!(!takes_words(Some(&other)) && !takes_words(None));
+}
+
+#[test]
+fn a_wire_answer_token_keeps_the_targets_final_spaces() {
+    let shown = |pane: &str, path: &str| {
+        let a = Asks { text: format!("Allow it? Delete\npath: {path}"), options: vec!["Yes".into(), "No".into()], ..Default::default() };
+        shown_id(pane, "grok", &a, Some("1")).unwrap()
+    };
+    assert_ne!(shown("w-a12345", "/work/a"), shown("w-a12345", "/work/a "));
+    assert_eq!(shown("%1", "/work/a"), shown("%1", "/work/a "));
 }
 
 #[test]

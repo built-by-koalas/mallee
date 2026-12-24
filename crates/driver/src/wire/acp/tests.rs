@@ -38,6 +38,69 @@ fn permission(call: Value, options: Value) -> Request {
     request(1, &r, &HashMap::new(), Path::new("/nowhere"))
 }
 
+fn active_stream(name: &str) -> (PathBuf, std::fs::File) {
+    let dir = std::env::temp_dir().join(format!("mallee-driver-acp-{name}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let held = std::fs::File::create(dir.join("held")).unwrap();
+    held.lock().unwrap();
+    keep(&dir, "session", "A").unwrap();
+    ask(&dir, &mut lock(&dir).unwrap(), "session/prompt", json!({"sessionId":"A"})).unwrap();
+    (dir, held)
+}
+
+#[test]
+fn a_duplicate_option_id_cancels_the_permission_once() {
+    let (dir, _held) = active_stream("options");
+    let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+    let r = json!({"id":17,"method":PERMISSION,"params":{"sessionId":"A",
+        "toolCall":{"toolCallId":"t","kind":"execute","rawInput":{"command":"pwd"}},
+        "options":[{"optionId":"x","kind":"allow_once","name":"Yes"},{"optionId":"x","kind":"reject_once","name":"No"}]}});
+    write(&mut out, &r).unwrap();
+    assert!(Acp.pending(&dir).is_none());
+    assert_eq!(Acp.answer(&dir, "1", &Asks::default(), "No"), Err(wire::Unanswered::Gone));
+    let (sent, _) = read(&dir.join("in.jsonl"), 0);
+    assert_eq!(sent.len(), 2, "only prompt and one cancellation");
+    assert_eq!(sent[1], outcome(1, &r, json!({"outcome":"cancelled"})));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn another_sessions_requests_and_updates_stay_out_of_this_one() {
+    let (dir, _held) = active_stream("owner");
+    let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+    let mut r = json!({"id":17,"method":PERMISSION,"params":{"sessionId":"B",
+        "toolCall":{"toolCallId":"t","kind":"execute","rawInput":{"command":"pwd"}},
+        "options":[{"optionId":"once","kind":"allow_once","name":"Yes"}]}});
+    write(&mut out, &r).unwrap();
+    let expected = request(1, &r, &HashMap::new(), &dir).asks;
+    assert!(Acp.pending(&dir).is_none());
+    assert_eq!(Acp.answer(&dir, "1", &expected, "Yes"), Err(wire::Unanswered::Gone));
+    r["params"].as_object_mut().unwrap().remove("sessionId");
+    write(&mut out, &r).unwrap();
+    assert!(Acp.pending(&dir).is_none());
+
+    for (session, command) in [("A", "pwd"), ("B", "other")] {
+        write(&mut out, &json!({"method":"session/update","params":{"sessionId":session,"update":{
+            "sessionUpdate":"tool_call","toolCallId":"t","kind":"execute","rawInput":{"command":command}}}})).unwrap();
+    }
+    r["params"]["sessionId"] = json!("A");
+    r["params"]["toolCall"] = json!({"toolCallId":"t"});
+    write(&mut out, &r).unwrap();
+    let local = Acp.pending(&dir).unwrap();
+    assert_eq!(local.id, "3", "request numbers keep their place across a restart");
+    assert_eq!(local.asks, expected);
+    assert_eq!(Acp.events(&dir, 0).0.len(), 1);
+    // Reusing the RPC id closes the old card, even when the replacement belongs elsewhere.
+    r["params"]["sessionId"] = json!("B");
+    write(&mut out, &r).unwrap();
+    assert_eq!(Acp.answer(&dir, &local.id, &local.asks, "Yes"), Err(wire::Unanswered::Gone));
+    SEEN.lock().unwrap().remove(&dir);
+    assert!(Acp.pending(&dir).is_none());
+    Acp.stop_turn(&dir).unwrap();
+    assert_eq!(read(&dir.join("in.jsonl"), 0).0.len(), 2, "only prompt and stop, no replies");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_no_never_selects_an_approval() {
     for call in [
@@ -57,6 +120,39 @@ fn a_no_never_selects_an_approval() {
     ]));
     assert_eq!(q.asks.options, ["Allow always (agent label “Reject”)", "Reject once (agent label “Yes”)"]);
     assert_eq!((q.always, q.deny), (Some(0), Some(1)));
+}
+
+#[test]
+fn blank_diff_lines_keep_only_the_source_spaces() {
+    let q = permission(json!({"kind":"edit","title":"Edit","content":[
+        {"type":"diff","path":"notes.md","oldText":"","newText":"  "},
+        {"type":"diff","path":"more.md","oldText":"a\n\nb","newText":"a\n \t\nb"}
+    ]}), json!([{"kind":"allow_once","optionId":"y","name":"Yes"}]));
+    assert_eq!(q.asks.text, "Allow it? Edit\npath: notes.md\nold:\n  │\nnew:\n  │  \npath: more.md\nold:\n  │a\n  │\n  │b\nnew:\n  │a\n  │ \t\n  │b");
+}
+
+#[test]
+fn a_literal_backslash_and_a_line_break_name_different_targets() {
+    let (dir, _held) = active_stream("location");
+    let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+    let location = |update: &str, path: &str| json!({"method":"session/update","params":{"sessionId":"A","update":{
+        "sessionUpdate":update,"toolCallId":"t","locations":[{"path":path}]}}});
+    let mut call = location("tool_call", r"/work/a\nb");
+    call["params"]["update"]["kind"] = json!("delete");
+    call["params"]["update"]["title"] = json!("Delete");
+    write(&mut out, &call).unwrap();
+    write(&mut out, &json!({"id":9,"method":PERMISSION,"params":{"sessionId":"A","toolCall":{"toolCallId":"t"},
+        "options":[{"optionId":"yes","kind":"allow_once","name":"Yes"},{"optionId":"no","kind":"reject_once","name":"No"}]}})).unwrap();
+    let first = Acp.pending(&dir).unwrap();
+    assert_eq!(first.once, Some(0));
+    write(&mut out, &location("tool_call_update", "/work/a\nb")).unwrap();
+    assert_eq!(Acp.answer(&dir, &first.id, &first.asks, "Yes"), Err(wire::Unanswered::Changed));
+    assert_eq!(read(&dir.join("in.jsonl"), 0).0.len(), 1, "only the prompt");
+    let now = Acp.pending(&dir).unwrap();
+    assert!(first.asks.text.ends_with(r"path: /work/a\\nb"));
+    assert!(now.asks.text.ends_with(r"path: /work/a\nb"));
+    assert!(Acp.answer(&dir, &now.id, &now.asks, "Yes").is_ok());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -88,6 +184,36 @@ fn an_option_cut_short_leaves_only_refusal() {
 }
 
 #[test]
+fn peer_reported_modes_do_not_restore_the_auto_flag() {
+    for config in [false, true] {
+        let (dir, _held) = active_stream(if config { "config" } else { "modes" });
+        keep(&dir, "agent", "grok").unwrap();
+        keep(&dir, "mode", "auto").unwrap();
+        keep(&dir, "mode.id", "ask").unwrap();
+        keep(&dir, "session.json", r#"{"modes":{"currentModeId":"ask","availableModes":[]}}"#).unwrap();
+        let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+        let mut report = |session: &str, mode: &str| {
+            let update = if config {
+                json!({"sessionUpdate":"config_option_update","configOptions":[
+                    {"id":"mode","category":"mode","currentValue":mode,"options":[]}]})
+            } else {
+                json!({"sessionUpdate":"current_mode_update","currentModeId":mode})
+            };
+            write(&mut out, &json!({"method":"session/update","params":{"sessionId":session,"update":update}})).unwrap();
+        };
+        report("B", "plan");
+        assert_eq!(Acp.mode(&dir).unwrap(), "auto");
+        report("A", "plan");
+        assert_eq!(seen(&dir).mode_now(&dir), "plan");
+        report("A", "ask");
+        SEEN.lock().unwrap().remove(&dir);
+        assert_eq!(seen(&dir).mode_now(&dir), "ask");
+        assert_eq!(Acp.terminal(&dir, "grok", "A").unwrap(), ["grok", "--resume", "A", "--permission-mode", "plan"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn returning_to_ask_does_not_restore_the_auto_flag() {
     let root = std::env::temp_dir().join(format!("mallee-driver-acp-mode-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -98,7 +224,7 @@ fn returning_to_ask_does_not_restore_the_auto_flag() {
     let dir = root.join("stream");
     Acp.start(&Start { dir: dir.clone(), cwd: root.clone(), agent: "grok".into(), mode: "auto".into(),
         env: vec![("PATH".into(), path), ("MALLEE_ACP_TRY".into(), "grok".into())], ..Default::default() }).unwrap();
-    assert_eq!(Acp.mode_now(&dir), "ask");
+    assert_eq!(seen(&dir).mode_now(&dir), "ask");
     Acp.set(&dir, MODES, "plan").unwrap();
     Acp.set(&dir, MODES, "ask").unwrap();
     let argv = Acp.terminal(&dir, "grok", "s").unwrap();

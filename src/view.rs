@@ -284,7 +284,9 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     let turn = if crate::sub::leave(a) { "↪ " } else { "" };
     // (its agent's words have no hidden sign left in them: the mark is ours)
     let mut parts = if q.no_cursor.get() { a.text.split(SMALL).collect() } else { vec![a.text.as_str()] }.into_iter();
-    let asked = question_lines(&crate::sub::drawn(parts.next().unwrap_or_default().trim_end()), usize::MAX);
+    let text = parts.next().unwrap_or_default();
+    let marked = (q.no_cursor.get() || !turn.is_empty()).then(|| mallee::wired::marked(text));
+    let asked = question_lines(&crate::sub::drawn(marked.as_deref().unwrap_or(text).trim_end()), usize::MAX);
     let small = parts.map(|p| (crate::sub::drawn(p.trim_end()), Some(grey())));
     for (line, said_small) in asked.into_iter().map(|l| (l, None)).chain(small) {
         // a diff's numbered lines in its colours, as the agent shows them
@@ -429,11 +431,11 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
             let of = mallee::wired::apart(&app.session.pane(), a);
             let text = match &of.command {
                 Some((command, rest)) => {
-                    let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
-                    let rest = small_fields(&mallee::wired::marked(rest), &of);
+                    let block = command.lines().map(|l| if l.trim().is_empty() { l.to_string() } else { format!("  {l}") }).collect::<Vec<_>>().join("\n");
+                    let rest = small_fields(rest, &of);
                     format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" })
                 }
-                None => small_fields(&mallee::wired::marked(&a.text), &of),
+                None => small_fields(&a.text, &of),
             };
             crate::types::Asks { text, ..a.clone() }
         });
@@ -7235,6 +7237,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_acp_edit_keeps_each_line_break_including_the_last() {
+        assert!(edit_card("line", "line\n").ends_with("old:\n  │line\nnew:\n  │line\n  │"));
+        assert!(edit_card("a\n\nb", "a\n\n\nb").ends_with("old:\n  │a\n  │\n  │b\nnew:\n  │a\n  │\n  │\n  │b"));
+    }
+
+    #[test]
+    fn an_acp_edit_counts_only_the_files_indentation() {
+        let shown = edit_card("x", "       x\n            y");
+        assert!(shown.ends_with("new:\n  │       x\n  │ ‹12 spaces› y"), "{shown}");
+    }
+
+    #[test]
+    fn an_acp_edit_distinguishes_a_tab_from_four_spaces() {
+        assert!(edit_card("\tx", "    x").ends_with("old:\n  │‹1 tab›x\nnew:\n  │    x"));
+    }
+
+    fn edit_card(old: &str, new: &str) -> String {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        std::fs::write(dir.join("session"), "A").unwrap();
+        let prompt = json!({"id":1,"method":"session/prompt","params":{"sessionId":"A"}});
+        let edit = json!({"id":9,"method":"session/request_permission","params":{"sessionId":"A",
+            "toolCall":{"toolCallId":"t","kind":"edit","title":"Edit",
+                "content":[{"type":"diff","path":"notes.md","oldText":old,"newText":new}]},
+            "options":[{"optionId":"yes","kind":"allow_once","name":"Yes"},{"optionId":"no","kind":"reject_once","name":"No"}]}});
+        std::fs::write(dir.join("in.jsonl"), format!("{prompt}\n")).unwrap();
+        std::fs::write(dir.join("out.jsonl"), format!("{edit}\n")).unwrap();
+        let request = mallee_driver::wire::of("grok").unwrap().pending(dir).unwrap();
+        assert_eq!(request.once, Some(0));
+        let rows = super::question_body(&crate::Question::default(), &request.asks, None, 80, crate::tui::Notes::All, 40);
+        rows[..super::question_text(&rows)].iter().map(|(line, _)| line.to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
     fn an_approvals_lines_stand_as_they_came_and_a_plain_question_reads_as_a_paragraph() {
         let rows = |text: &str, options: &[&str], w| {
             let a = crate::types::Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };
@@ -7242,6 +7281,12 @@ pub(crate) mod tests {
             all[..super::question_text(&all)].iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>()
         };
         let asks = |command: &str, w| rows(&format!("Bash command\n{command}\nDo you want to proceed?"), &["Yes", "No"], w);
+        // A helper's card and the Inbox draw the question directly, without the open thread's fields.
+        assert_eq!(rows("Allow it? Edit\nold:\n  line\nnew:\n  line  ", &["Yes", "No"], 60),
+            ["Allow it? Edit", "old:", "  line", "new:", "  line ‹2 spaces›"]);
+        assert_eq!(rows("Allow it? Edit\nold:\n  line\nnew:\n  line\u{a0}", &["Yes", "No"], 60),
+            ["Allow it? Edit", "old:", "  line", "new:", "  line ‹U+00A0›"]);
+        assert_eq!(rows("Allow it? Delete\npath: /a ‹2 spaces›", &["Yes", "No"], 60)[1], "path: /a ‹‹2 spaces›");
         assert_eq!(asks("echo\nrm -rf ~", 60), ["Bash command", "echo", "rm -rf ~", "Do you want to proceed?"]);
         assert_eq!(asks("if true\n    rm -rf ~", 60)[1..3], ["if true", "    rm -rf ~"]);
         assert_eq!(asks("echo\n\nrm -rf ~", 60)[1..4], ["echo", "", "rm -rf ~"]);

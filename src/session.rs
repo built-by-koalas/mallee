@@ -2055,9 +2055,6 @@ pub struct Session {
     pub first_after: Option<Instant>,
     pub state: WindowState,
     pub said_at_end: Vec<String>,
-    /// the last words said to the agent (not an answer, not a command): said again when
-    /// an answer asks for that (grok's "Switch to Grok 4.7  Then send your prompt again")
-    pub said_last: String,
     /// since when the agent's own screen has shown it resting, while it has
     pub resting_since: Option<Instant>,
     /// when what its screen writes or does last changed
@@ -2899,21 +2896,9 @@ impl Session {
         self.sent_after = self.live.keys().next_back().copied().unwrap_or(0);
         // answered: the question is gone until the agent's screen says it still asks, so a key after it
         // (enter, as after a number) is not taken for another answer
-        let asked_now = if answer.is_some() || owned { self.state.asks.take() } else { None };
+        if answer.is_some() || owned { self.state.asks = None; }
         if answer.is_some() && self.first.is_some() {
             self.first_after = Some(Instant::now() + Duration::from_secs(3));
-        }
-        // an answer that wants what was said sent again: mallee sends it once the question is gone
-        let again = |o: &str| o.to_lowercase().contains("send your prompt again");
-        if let (Some(n), Some(a)) = (answer, &asked_now) {
-            let chosen = a.options.get(n as usize - 1).map(String::as_str).unwrap_or("");
-            if self.phone_lease.is_none() && again(chosen) && !self.said_last.is_empty() && self.first.is_none() {
-                (self.first, self.said_at) = (Some(self.said_last.clone()), crate::acts::now());
-                self.first_after = Some(Instant::now() + Duration::from_secs(2));
-            }
-        }
-        if answer.is_none() && !owned && !text.starts_with('/') {
-            self.said_last = text.to_string();
         }
         if answer.is_none() && !owned && !text.starts_with('/') && text != self.handed {
             self.pending = Some(text.to_string());
@@ -3028,7 +3013,6 @@ impl Session {
             queue: Vec::new(),
             rested: false,
             said_at_end: Vec::new(),
-            said_last: String::new(),
             resting_since: None,
             screen_moved: Instant::now(),
             failed: None,
@@ -5228,6 +5212,7 @@ mod tests {
         let (pane, dir) = crate::wired::fresh().unwrap();
         let options = |model: &str| serde_json::json!({"configOptions": [{"id": "model", "category": "model", "type": "select", "name": "Model", "currentValue": model, "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]}]});
         std::fs::write(dir.join("wire"), "acp").unwrap();
+        std::fs::write(dir.join("session"), "shop").unwrap();
         std::fs::write(dir.join("session.json"), options("a").to_string()).unwrap();
         let t = super::Target { pane, epoch: 1, ..Default::default() };
         let (target, (tx, rx)) = (std::sync::Arc::new(std::sync::Mutex::new(t.clone())), std::sync::mpsc::channel());
@@ -5235,7 +5220,7 @@ mod tests {
         let looks = std::thread::spawn(move || super::wired_screen(&held, &its, &tx));
         let mut update = options("b");
         update["sessionUpdate"] = "config_option_update".into();
-        std::fs::write(dir.join("out.jsonl"), format!("{}\n", serde_json::json!({"method": "session/update", "params": {"update": update}}))).unwrap();
+        std::fs::write(dir.join("out.jsonl"), format!("{}\n", serde_json::json!({"method": "session/update", "params": {"sessionId": "shop", "update": update}}))).unwrap();
         // (its state comes each second, so the wait has its own end)
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let heard = std::iter::from_fn(|| rx.recv_timeout(until.checked_duration_since(std::time::Instant::now())?).ok()).find_map(|m| match m { super::Msg::Model(_, model, _) if model == "b" => Some(model), _ => None });
@@ -6069,6 +6054,39 @@ mod tests {
                 go(&mut s);
                 assert!(s.hand_next.is_some() && s.agent == to, "{}", s.note);
             }
+        }
+    }
+
+    fn check_no_resend(pane: &str, a: types::Asks) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "grok".into(), Default::default(), tx, rx);
+        s.target.lock().unwrap().pane = pane.into();
+        s.record_send("review the note", None, false);
+        s.state.asks = Some(a.clone());
+        s.take(Msg::Answered(s.target().epoch, Box::new(a), Ok(Some(2))));
+        assert!(s.state.asks.is_none(), "the answer was recorded");
+        assert!(s.first.is_none() && s.first_after.is_none(), "queued again: {:?}", s.first);
+        // A first message held at startup still goes after a question.
+        s.first = Some("held".into());
+        s.record_send("", Some(1), true);
+        assert_eq!(s.first.as_deref(), Some("held"));
+        assert!(s.first_after.is_some());
+    }
+
+    #[test]
+    fn a_protocol_label_cannot_resend_the_last_prompt() {
+        check_no_resend("w-a12345", types::Asks { prompt: Some("9".into()), text: "Allow it? Edit".into(),
+            options: vec!["Yes".into(), "Reject once (agent label “Do not send your prompt again”)".into()],
+            ..Default::default() });
+    }
+
+    #[test]
+    fn a_screen_option_cannot_resend_the_last_prompt() {
+        for label in ["Do not send your prompt again", "Switch to Grok 4.7  Then send your prompt again"] {
+            let screen = format!("  ┃  Continue?\n  ┃\n  ┃  1 (○) Continue\n  ┃  2 (○) {label}\n  ┃\n  ┃  ↑/↓ navigate · y copy   Enter:submit\n");
+            let a = mallee_driver::asks::by("grok", &screen).unwrap();
+            assert_eq!(a.options[1], label);
+            check_no_resend("%1", a);
         }
     }
 

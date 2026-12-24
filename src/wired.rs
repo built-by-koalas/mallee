@@ -458,17 +458,39 @@ pub(crate) fn turn_of(dir: &std::path::Path) -> usize {
 /// The request's reason as a card draws it, on one line.
 pub fn one_line_reason(reason: &str) -> String { marked(&reason.replace("\\n", " ⏎ ")) }
 
-/// An agent's words in a question as they are drawn (what is judged and answered is untouched): a run of more than
-/// 8 spaces as a mark with its number, so none of it is pushed out of sight. A line set in stays set in.
+/// Mark tabs, long runs of spaces and the blanks a screen would trim off each line. Only for drawing.
 pub fn marked(text: &str) -> String {
-    let line = |l: &str| {
+    let line = |raw: &str| {
+        let l = raw.trim_end();
         let lead = l.len() - l.trim_start_matches(' ').len();
         let mut out = if lead > 8 { format!("  ‹{lead} spaces›") } else { l[..lead].to_string() };
         let mut run = 0;
         for c in l[lead..].chars() {
             if c == ' ' { run += 1; continue; }
             if run > 8 { out += &format!(" ‹{run} spaces› "); } else { out.extend(std::iter::repeat_n(' ', run)); }
-            (run, _) = (0, out.push(c));
+            // Double a literal opening quote so a file cannot spell a mark of our own.
+            match c {
+                '‹' => out += "‹‹",
+                '\t' => out += "‹1 tab›",
+                _ => out.push(c),
+            }
+            run = 0;
+        }
+        if l.is_empty() && !raw.is_empty() { out.push(' '); }
+        let trailing: Vec<_> = raw[l.len()..].chars().collect();
+        for blanks in trailing.chunk_by(|a, b| a == b) {
+            let what = match blanks[0] {
+                ' ' => "space",
+                '\t' => "tab",
+                c => {
+                    let n = blanks.len();
+                    if n == 1 { out += &format!(" ‹U+{:04X}›", c as u32); }
+                    else { out += &format!(" ‹{n} × U+{:04X}›", c as u32); }
+                    continue;
+                }
+            };
+            let plural = if blanks.len() == 1 { "" } else { "s" };
+            out += &format!(" ‹{} {what}{plural}›", blanks.len());
         }
         out
     };
@@ -607,16 +629,18 @@ mod tests {
     fn a_command_is_drawn_from_the_pending_request_alone() {
         let (_, dir) = fresh().unwrap();
         std::fs::write(dir.join("wire"), "acp").unwrap();
+        std::fs::write(dir.join("session"), "shop").unwrap();
         // one at work there, as `held` says it
         let held = std::fs::File::create(dir.join("held")).unwrap();
         held.lock().unwrap();
         let asks = |id: u64, command: &str, kind: &str| serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "shop",
             "toolCall": {"toolCallId": id.to_string(), "kind": kind, "rawInput": {"command": command}, "locations": [{"path": "/w"}]},
             "options": [{"optionId": "y", "name": "Yes", "kind": "allow_once"}, {"optionId": "n", "name": "No", "kind": "reject_once"}]}}).to_string() + "\n";
         // one asked and answered before, whose command reads like all of what is asked now
         std::fs::write(dir.join("out.jsonl"), asks(5, "make clean\npath: /w", "execute") + &asks(6, "make clean", "execute")).unwrap();
         let line = |v: serde_json::Value| v.to_string() + "\n";
-        std::fs::write(dir.join("in.jsonl"), line(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt"}))
+        std::fs::write(dir.join("in.jsonl"), line(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {"sessionId": "shop"}}))
             + &line(serde_json::json!({"jsonrpc": "2.0", "id": 5, "result": {"_meta": {"mallee": 1}}}))).unwrap();
         let q = wire::at(&dir).pending(&dir).unwrap();
         let shown = crate::types::Asks { prompt: Some(q.id.clone()), ..q.asks.clone() };
@@ -781,6 +805,26 @@ mod tests {
     fn long_runs_of_spaces_are_drawn_as_marks() {
         let many = " ".repeat(200);
         assert_eq!(marked(&format!("  note:{many}in: /etc\n{many}why: no\n  a    b")), "  note: ‹200 spaces› in: /etc\n  ‹200 spaces›why: no\n  a    b");
+    }
+
+    #[test]
+    fn a_literal_space_mark_stays_distinct_from_spaces() {
+        assert_eq!(marked("  line ‹2 spaces›\n  line  "), "  line ‹‹2 spaces›\n  line ‹2 spaces›");
+        assert_ne!(marked("path: /a ‹1 space›"), marked("path: /a "));
+    }
+
+    #[test]
+    fn a_nonbreaking_space_at_the_end_of_a_path_is_visible() {
+        assert_eq!(marked("path: /a\u{a0}"), "path: /a ‹U+00A0›");
+    }
+
+    #[test]
+    fn the_card_marks_trailing_spaces_in_edits_paths_and_commands() {
+        assert_eq!(marked("old:\n  line\nnew:\n  line  \npath: /work/report "), "old:\n  line\nnew:\n  line ‹2 spaces›\npath: /work/report ‹1 space›");
+        assert_eq!(marked("   \n\nend\t "), "  ‹3 spaces›\n\nend ‹1 tab› ‹1 space›");
+        let mut q = wire::Request { command: Some("echo a  \necho b ".into()), ..Default::default() };
+        q.asks.text = "Allow it? Ran echo a  \necho b ".into();
+        assert_eq!(marked(&split(&q).unwrap().0), "echo a ‹2 spaces›\necho b ‹1 space›");
     }
 
     #[test]
