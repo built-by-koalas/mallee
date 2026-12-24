@@ -18,7 +18,14 @@ PYTHON = sys.executable
 
 
 class Client:
-    def __init__(self, play: str = "grok", fault: str = "", home: str | None = None, extra: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        play: str = "grok",
+        fault: str = "",
+        home: str | None = None,
+        extra: list[str] | None = None,
+        env_extra: dict[str, str] | None = None,
+    ) -> None:
         cmd = [PYTHON, str(STAND), "--play", play]
         if fault:
             cmd += ["--fault", fault]
@@ -29,6 +36,9 @@ class Client:
         env = os.environ.copy()
         env.pop("ACP_STAND_PLAY", None)
         env.pop("ACP_STAND_FAULT", None)
+        env.pop("OPENCODE_CONFIG_CONTENT", None)
+        if env_extra:
+            env.update(env_extra)
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -493,6 +503,58 @@ class StandTest(unittest.TestCase):
         rid = c.request("session/fork", {"sessionId": sid, "cwd": self.cwd})
         _, msg = c.read_until(lambda m: m.get("id") == rid)
         self.assertIn("sessionId", msg["result"])
+
+    def test_opencode_measured_shapes(self) -> None:
+        # 1. session/new returns configOptions only (model, effort, mode) and no legacy modes object.
+        c = self.client(play="opencode")
+        init = c.initialize()["result"]
+        self.assertEqual(init["_meta"], {"steering": {"supported": True}})
+        self.assertTrue(init["agentCapabilities"]["promptCapabilities"]["embeddedContext"])
+        created = c.new_session(self.cwd)["result"]
+        self.assertNotIn("modes", created)
+        by_id = {o["id"]: o for o in created["configOptions"]}
+        self.assertEqual(set(by_id), {"model", "effort", "mode"})
+        self.assertEqual(by_id["mode"]["category"], "mode")
+        self.assertEqual(by_id["mode"]["currentValue"], "build")
+        self.assertEqual(by_id["effort"]["currentValue"], "default")
+        sid = created["sessionId"]
+
+        # 2. session/set_config_option switches mode to plan.
+        rid = c.request("session/set_config_option", {"sessionId": sid, "configId": "mode", "value": "plan"})
+        _, resp = c.read_until(lambda m: m.get("id") == rid)
+        self.assertEqual({o["id"]: o["currentValue"] for o in resp["result"]["configOptions"]}["mode"], "plan")
+
+        # 3. Normal turn emits usage_update and end-turn usage on session/prompt result.
+        rid = c.prompt(sid, "hello")
+        seen, end = c.read_until(lambda m: m.get("id") == rid)
+        self.assertEqual(end["result"]["stopReason"], "end_turn")
+        self.assertEqual(end["result"]["usage"]["totalTokens"], 12)
+        self.assertTrue(any(
+            m.get("method") == "session/update" and m["params"]["update"].get("sessionUpdate") == "usage_update"
+            for m in seen
+        ))
+
+        # 4. Under OPENCODE_CONFIG_CONTENT experimental.tool.auto deny: permission offers only once + reject,
+        #    and rejecting fails the tool call, emits usage_update, and ends with stopReason=cancelled.
+        cfg = json.dumps({"policies": [
+            {"action": "experimental.tool.auto", "resource": "shell:*", "effect": "deny"},
+            {"action": "experimental.tool.auto", "resource": "edit:*", "effect": "deny"},
+        ]})
+        c2 = self.client(play="opencode", env_extra={"OPENCODE_CONFIG_CONTENT": cfg})
+        c2.initialize()
+        sid2 = c2.new_session(self.cwd)["result"]["sessionId"]
+        rid = c2.prompt(sid2, "stand:ask")
+        _, ask = c2.read_until(lambda m: m.get("method") == "session/request_permission")
+        opts = ask["params"]["options"]
+        self.assertEqual([o["optionId"] for o in opts], ["once", "reject"])
+        self.assertEqual([o["kind"] for o in opts], ["allow_once", "reject_once"])
+        c2.send({"jsonrpc": "2.0", "id": ask["id"], "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})
+        seen, end = c2.read_until(lambda m: m.get("id") == rid)
+        self.assertEqual(end["result"]["stopReason"], "cancelled")
+        self.assertIn("usage", end["result"])
+        updates = [m["params"]["update"] for m in seen if m.get("method") == "session/update"]
+        self.assertTrue(any(u.get("sessionUpdate") == "tool_call_update" and u.get("status") == "failed" for u in updates))
+        self.assertTrue(any(u.get("sessionUpdate") == "usage_update" for u in updates))
 
     def test_prompt_order_overrides(self) -> None:
         c, sid = self.ready()

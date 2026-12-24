@@ -53,7 +53,10 @@ HUGE = 20 * 1024 * 1024
 # stand-in defaults so a client can set model, effort and mode.
 MODES = {
     "grok": [("ask", "Ask"), ("plan", "Plan"), ("auto-review", "Auto-review")],
-    "opencode": [("build", "Build"), ("plan", "Plan")],
+    "opencode": [
+        ("build", "Build", "The default agent. Executes tools based on configured permissions."),
+        ("plan", "Plan", "Read-only agent for exploring the codebase and planning work before implementation."),
+    ],
     "agy": [("auto", "Auto"), ("plan", "Plan"), ("ask", "Ask"), ("accept-edits", "Accept edits")],
 }
 START_MODE = {"grok": "ask", "opencode": "build", "agy": "ask"}
@@ -63,8 +66,30 @@ MODELS = {
     "agy": [("gemini-4-neon", "Gemini 4 Neon"), ("shop-zero", "Shop Zero")],
 }
 EFFORTS = [("low", "Low"), ("medium", "Medium"), ("high", "High")]
+OPENCODE_EFFORTS = [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Xhigh"), ("default", "Default")]
 START_MODEL = {"grok": "grok-4.7", "opencode": "kimi-k3.1-pro", "agy": "gemini-4-neon"}
-START_EFFORT = {"grok": "high", "opencode": "medium", "agy": "low"}
+START_EFFORT = {"grok": "high", "opencode": "default", "agy": "low"}
+
+
+def opencode_policy_asks() -> bool:
+    raw = os.environ.get("OPENCODE_CONFIG_CONTENT", "").strip()
+    if not raw:
+        return False
+    try:
+        doc = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(doc, dict):
+        return False
+    policies = doc.get("policies")
+    if not isinstance(policies, list):
+        return False
+    return any(
+        isinstance(p, dict)
+        and p.get("action") == "experimental.tool.auto"
+        and p.get("effect") == "deny"
+        for p in policies
+    )
 
 
 def play_of(argv0: str, flag: str | None) -> str:
@@ -160,17 +185,20 @@ class Stand:
             session.update({"delete": {}, "fork": {}, "additionalDirectories": {}})
         elif self.play == "agy":
             session.update({"load": {}, "fork": {}, "additionalDirectories": {}})
-        return {
+        caps: dict[str, Any] = {
             "loadSession": True,
             "promptCapabilities": {
                 "image": self.image_ok(),
                 "audio": self.audio_ok(),
-                "embeddedContext": False,
+                "embeddedContext": self.play == "opencode",
             },
-            "mcpCapabilities": {"http": False, "sse": False},
+            "mcpCapabilities": {"http": self.play == "opencode", "sse": False},
             "sessionCapabilities": session,
             "auth": {},
         }
+        if self.play == "opencode":
+            caps["_meta"] = {"opencode/child-session-updates": True}
+        return caps
 
     def auth_methods(self) -> list[dict[str, Any]]:
         if self.play == "grok":
@@ -200,7 +228,7 @@ class Stand:
                 "x.ai/session/fork": True,
             }
         if self.play == "opencode":
-            return {"steering": True, "childSessions": True}
+            return {"steering": {"supported": True}}
         return {"antigravity": {"turnUsage": True, "autoReview": True}}
 
     def config_options(self, sess: dict[str, Any]) -> list[dict[str, Any]]:
@@ -208,7 +236,8 @@ class Stand:
         options = [{"value": i, "name": n} for i, n in MODELS[self.play]]
         if self.fault == "model-gone" or sess.get("modelGone"):
             model = "gone-model"
-        return [
+        efforts = OPENCODE_EFFORTS if self.play == "opencode" else EFFORTS
+        out: list[dict[str, Any]] = [
             {
                 "id": "model",
                 "name": "Model",
@@ -223,21 +252,37 @@ class Stand:
                 "category": "thought_level",
                 "type": "select",
                 "currentValue": sess["effort"],
-                "options": [{"value": i, "name": n} for i, n in EFFORTS],
+                "options": [{"value": i, "name": n} for i, n in efforts],
             },
         ]
+        if self.play == "opencode":
+            out[1]["description"] = "Available effort levels for this model"
+            out.append({
+                "id": "mode",
+                "name": "Session Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": sess["mode"],
+                "options": [
+                    {"value": m[0], "name": m[1], "description": m[2]}
+                    for m in MODES["opencode"]
+                ],
+            })
+        return out
 
     def modes(self, sess: dict[str, Any]) -> dict[str, Any]:
         return {
             "currentModeId": sess["mode"],
-            "availableModes": [{"id": i, "name": n} for i, n in MODES[self.play]],
+            "availableModes": [{"id": m[0], "name": m[1]} for m in MODES[self.play]],
         }
 
     def setup_result(self, sess: dict[str, Any], with_id: bool) -> dict[str, Any]:
         out: dict[str, Any] = {
-            "modes": self.modes(sess),
             "configOptions": self.config_options(sess),
         }
+        # Measured (OC-ACP-FACTS): opencode v2.5.1 returns configOptions only, no legacy modes object.
+        if self.play != "opencode":
+            out["modes"] = self.modes(sess)
         if with_id:
             out["sessionId"] = sess["id"]
         return out
@@ -543,11 +588,18 @@ class Stand:
             sess["model"] = value
             sess["modelGone"] = False
         elif cid in ("effort", "reasoning_effort"):
-            allowed = {i for i, _ in EFFORTS}
+            efforts = OPENCODE_EFFORTS if self.play == "opencode" else EFFORTS
+            allowed = {i for i, _ in efforts}
             if value not in allowed:
                 self.fail(rid, -32602, "unknown effort")
                 return
             sess["effort"] = value
+        elif cid == "mode" and self.play == "opencode":
+            allowed = {m[0] for m in MODES["opencode"]}
+            if value not in allowed:
+                self.fail(rid, -32602, "unknown mode")
+                return
+            sess["mode"] = value
         else:
             self.fail(rid, -32602, "unknown config option")
             return
@@ -564,16 +616,44 @@ class Stand:
         if not sess:
             return
         mode = params.get("modeId")
-        allowed = {i for i, _ in MODES[self.play]}
+        allowed = {m[0] for m in MODES[self.play]}
         if mode not in allowed:
             self.fail(rid, -32602, "unknown mode")
             return
         sess["mode"] = mode
         self._save(sess)
-        self.update(sess["id"], {"sessionUpdate": "current_mode_update", "currentModeId": mode})
+        if self.play == "opencode":
+            self.update(sess["id"], {
+                "sessionUpdate": "config_option_update",
+                "configOptions": self.config_options(sess),
+            })
+        else:
+            self.update(sess["id"], {"sessionUpdate": "current_mode_update", "currentModeId": mode})
         self.reply(rid, {})
 
     def permission_params(self, sid: str, n: int) -> dict[str, Any]:
+        if self.play == "opencode":
+            sess = self.sessions.get(sid) or {}
+            cwd = sess.get("cwd", "/")
+            opts: list[dict[str, str]] = [
+                {"optionId": "once", "kind": "allow_once", "name": "Allow once"},
+            ]
+            if not opencode_policy_asks():
+                opts.append({"optionId": "always", "kind": "allow_always", "name": "Always allow"})
+            opts.append({"optionId": "reject", "kind": "reject_once", "name": "Reject"})
+            return {
+                "sessionId": sid,
+                "toolCall": {
+                    "toolCallId": f"call-{n}",
+                    "name": "shell",
+                    "title": f"echo stand-{n}",
+                    "kind": "execute",
+                    "status": "pending",
+                    "locations": [{"path": cwd}],
+                    "rawInput": {"command": f"echo stand-{n}", "cwd": cwd},
+                },
+                "options": opts,
+            }
         return {
             "sessionId": sid,
             "toolCall": {
@@ -595,7 +675,11 @@ class Stand:
         turn = self.turn
         if not turn:
             return
-        self.reply(turn["id"], {"stopReason": reason})
+        result: dict[str, Any] = {"stopReason": reason}
+        if self.play == "opencode":
+            result["usage"] = {"inputTokens": 10, "outputTokens": 2, "totalTokens": 12}
+            result["_meta"] = {}
+        self.reply(turn["id"], result)
         self.turn = None
 
     def die(self) -> None:
@@ -694,6 +778,25 @@ class Stand:
             if order == "kill-permission":
                 self.die()
             self.wait_permissions()
+            if self.turn and self.turn.get("rejected") and self.play == "opencode":
+                self.update(sid, {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call-1",
+                    "status": "failed",
+                    "kind": "execute",
+                    "title": "echo stand-1",
+                    "rawInput": {"command": "echo stand-1", "cwd": sess["cwd"]},
+                    "content": [{"type": "content", "content": {"type": "text", "text": "The user declined this tool call"}}],
+                    "rawOutput": {"metadata": {}, "error": "The user declined this tool call"},
+                })
+                self.update(sid, {
+                    "sessionUpdate": "usage_update",
+                    "used": 12,
+                    "size": 128000,
+                    "cost": {"amount": 0.0, "currency": "USD"},
+                })
+                self.finish_turn("cancelled")
+                return
             if self.turn and self.turn["cancelled"]:
                 self.finish_turn("cancelled")
                 return
@@ -771,6 +874,9 @@ class Stand:
     def handle_client_response(self, msg: dict[str, Any]) -> None:
         rid = msg.get("id")
         if self.turn and rid in self.turn["waiting"]:
+            outcome = msg.get("result", {}).get("outcome", {})
+            if outcome.get("outcome") == "selected" and outcome.get("optionId") in ("reject", "reject-once", "reject-always"):
+                self.turn["rejected"] = True
             self.turn["waiting"].pop(rid, None)
             self.open_out.pop(rid, None)
             return

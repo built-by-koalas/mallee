@@ -18,7 +18,7 @@ prompt = None
 for line in sys.stdin:
     m = json.loads(line)
     k = m.get("method")
-    if k == "initialize": out(dict(id=m["id"], result=dict(protocolVersion=1, agentCapabilities=dict(promptCapabilities=dict(image=True)))))
+    if k == "initialize": out(dict(id=m["id"], result=dict(protocolVersion=1, agentInfo=dict(name="OpenCode", version="2.5.1"), agentCapabilities=dict(promptCapabilities=dict(image=True)))))
     elif k == "session/new": out(dict(id=m["id"], result=dict(sessionId="s1", modes=dict(currentModeId="build", availableModes=[dict(id="build", name="Build"), dict(id="plan", name="Plan")]),
         configOptions=[dict(id="model", category="model", name="Model", currentValue="a", options=[dict(value="a", name="A"), dict(value="b", name="B")])])))
     elif k == "session/set_mode": out(dict(id=m["id"], result={}))
@@ -226,10 +226,20 @@ fn after_a_change_of_mode_its_terminal_has_the_new_one_or_is_refused() {
     };
     let (dir, _) = st.told("hold");
     assert_eq!(plan(&dir), Ok(false));
-    set(&dir, "plan");
-    assert_eq!(plan(&dir), Ok(true));
-    set(&dir, "build");
-    assert_eq!(plan(&dir), Ok(false));
+    // started without asking policies: switching to plan mid-session is refused
+    let mode_setting = wire::of("opencode").unwrap().settings(&dir).into_iter().find(|s| s.kind == wire::Kind::Mode).unwrap();
+    assert!(wire::of("opencode").unwrap().set(&dir, &mode_setting.id, "plan").is_err());
+    // started in ask (with asking policies): switching to plan and back works and keeps asking in terminal()
+    let mut s_ask = st.spec("opencode", "hold");
+    s_ask.dir = st.0.join("s-ask-switch");
+    s_ask.mode = "ask".into();
+    wire::of("opencode").unwrap().start(&s_ask).unwrap();
+    assert_eq!(plan(&s_ask.dir), Ok(false));
+    set(&s_ask.dir, "plan");
+    assert_eq!(plan(&s_ask.dir), Ok(true));
+    assert!(wire::of("opencode").unwrap().terminal(&s_ask.dir, "opencode", "x").unwrap().join(" ").contains("\"resource\":\"shell:*\""));
+    set(&s_ask.dir, "build");
+    assert_eq!(plan(&s_ask.dir), Ok(false));
     // started in plan, taken out of it: "build" is no mode of mallee's to open it in
     let mut s = st.spec("opencode", "ask");
     s.mode = "plan".into();

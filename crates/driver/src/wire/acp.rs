@@ -367,9 +367,75 @@ fn choose(dir: &Path, wire: &Acp, kind: Kind, value: &str) -> Result<(), String>
         s.choices.iter().find(|c| c.value == value || c.name.eq_ignore_ascii_case(value)).map(|c| (s.id.clone(), c.value.clone()))
     });
     match found {
-        Some((id, value)) => wire.set(dir, &id, &value),
+        Some((id, value)) => set_raw(dir, &id, &value),
         None => Err(format!("it offers no {} \"{value}\"", match kind { Kind::Model => "model", Kind::Effort => "effort", _ => "mode" })),
     }
+}
+
+fn set_raw(dir: &Path, setting: &str, value: &str) -> Result<(), String> {
+    let session = session_id(dir)?;
+    if setting == MODES {
+        return call(dir, MODES, json!({"sessionId": session, "modeId": value})).map(drop);
+    }
+    call(dir, "session/set_config_option", json!({"sessionId": session, "configId": setting, "value": value}))?;
+    Ok(())
+}
+
+/// `experimental.tool.auto` was added in opencode 2.4.4; older versions silently ignore it.
+fn opencode_policy_supported(version: &str) -> bool {
+    let core = version.trim().trim_start_matches('v').split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.');
+    let (Some(maj), Some(min), Some(pat)) = (
+        parts.next().and_then(|p| p.parse::<u64>().ok()),
+        parts.next().and_then(|p| p.parse::<u64>().ok()),
+        parts.next().and_then(|p| p.parse::<u64>().ok()),
+    ) else {
+        return false;
+    };
+    (maj, min, pat) >= (2, 4, 4)
+}
+
+/// Child environment for `hold`. For opencode in `ask` or `plan`, merges any existing
+/// `OPENCODE_CONFIG_CONTENT` (from `Start.env`, or else the process environment so existing deny
+/// rules are preserved) and appends `experimental.tool.auto` denies for `shell:*` and `edit:*`
+/// for this process only.
+fn env_for(s: &Start) -> Result<Vec<(String, String)>, String> {
+    let inherited = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+    env_for_with(s, inherited.as_deref())
+}
+
+fn env_for_with(s: &Start, inherited: Option<&str>) -> Result<Vec<(String, String)>, String> {
+    let mut env = s.env.clone();
+    if s.agent != "opencode" || !matches!(s.mode.as_str(), "ask" | "plan") {
+        return Ok(env);
+    }
+    const KEY: &str = "OPENCODE_CONFIG_CONTENT";
+    let mut from_start: Option<String> = None;
+    env.retain(|(k, v)| {
+        if k == KEY {
+            from_start = Some(v.clone());
+            false
+        } else {
+            true
+        }
+    });
+    let existing = match from_start.as_deref() {
+        Some(v) => Some(v),
+        None => inherited,
+    };
+    let mut config = match existing.map(str::trim).filter(|v| !v.is_empty()) {
+        None => serde_json::Map::new(),
+        Some(raw) => crate::commands::parse_jsonc(raw, &s.env)
+            .and_then(|v| v.as_object().cloned())
+            .ok_or_else(|| "opencode config OPENCODE_CONFIG_CONTENT could not be verified".to_string())?,
+    };
+    let policies = config.entry("policies").or_insert_with(|| json!([]));
+    let list = policies.as_array_mut().ok_or_else(|| "opencode config OPENCODE_CONFIG_CONTENT policies must be an array".to_string())?;
+    for what in ["shell:*", "edit:*"] {
+        list.push(json!({"action": "experimental.tool.auto", "resource": what, "effect": "deny"}));
+    }
+    env.push((KEY.into(), Value::Object(config).to_string()));
+    Ok(env)
 }
 
 fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
@@ -381,6 +447,16 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     }))?;
     if hello["protocolVersion"] != 1 {
         return Err("it speaks a version of the protocol this mallee doesn't".into());
+    }
+    if s.agent == "opencode" && matches!(s.mode.as_str(), "ask" | "plan") {
+        let ver = hello["agentInfo"]["version"].as_str().unwrap_or("");
+        if !opencode_policy_supported(ver) {
+            return Err(format!(
+                "opencode {} is too old to hold {} over its protocol (needs 2.4.4 or newer)",
+                if ver.is_empty() { "unknown" } else { ver },
+                s.mode
+            ));
+        }
     }
     keep(dir, "hello", &hello.to_string())?;
     let caps = &hello["agentCapabilities"];
@@ -419,6 +495,8 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "session", &session)?;
     keep(dir, "session.json", &result.to_string())?;
     hold_to(acp, s)?;
+    keep(dir, "agent", &s.agent)?;
+    keep(dir, "cwd", &cwd.to_string_lossy())?;
     keep(dir, "mode", &s.mode)?;
     keep(dir, "mode.id", &acp.mode_now(dir))?;
     // grok takes these on its line
@@ -449,6 +527,9 @@ fn hold_to(acp: &Acp, s: &Start) -> Result<(), String> {
             if acp.settings(&s.dir).iter().any(|x| x.kind == Kind::Mode && asks(&x.current)) { return Ok(()); }
             choose(&s.dir, acp, Kind::Mode, "ask").or_else(|_| choose(&s.dir, acp, Kind::Mode, "default")).map_err(|_| no())
         }
+        // opencode's ask is held by OPENCODE_CONFIG_CONTENT (experimental.tool.auto denies shell and
+        // edit; version >= 2.4.4 and config check ran before starting)
+        "ask" if s.agent == "opencode" => Ok(()),
         // looser than the default, and grok's line has it
         "auto" if s.agent == "grok" => Ok(()),
         _ => Err(no()),
@@ -481,12 +562,16 @@ impl Wire for Acp {
 
     fn start(&self, s: &Start) -> Result<u32, String> {
         super::off(&s.agent, &s.env)?;
+        if s.agent == "opencode" && matches!(s.mode.as_str(), "ask" | "plan") {
+            crate::commands::opencode_ask_allowed(&s.cwd, &s.env)?;
+        }
         std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
         if s.dir.join("in.jsonl").exists() {
             return Err("this stream folder has had its process".into());
         }
         keep(&s.dir, "wire", "acp")?;
-        let pid = hold(&s.dir, &argv(s)?, &s.cwd, &s.env)?;
+        let env = env_for(s)?;
+        let pid = hold(&s.dir, &argv(s)?, &s.cwd, &env)?;
         begin(self, s).inspect_err(|_| {
             let _ = crate::headless::stop(&s.dir);
         })?;
@@ -495,6 +580,12 @@ impl Wire for Acp {
 
     fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), String> {
         let session = session_id(dir)?;
+        if std::fs::read_to_string(dir.join("agent")).is_ok_and(|a| a.trim() == "opencode")
+            && matches!(super::started_in(dir).as_deref(), Ok("ask" | "plan"))
+        {
+            let cwd = std::fs::read_to_string(dir.join("cwd")).map_err(|_| "opencode working folder could not be checked".to_string())?;
+            crate::commands::opencode_ask_allowed(Path::new(cwd.trim()), &[])?;
+        }
         if !images.is_empty() && !self.can(dir).images {
             return Err("it takes no pictures".into());
         }
@@ -570,17 +661,19 @@ impl Wire for Acp {
     }
 
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
-        let session = session_id(dir)?;
         let all = self.settings(dir);
         let s = all.iter().find(|s| s.id == setting).ok_or("it has no such setting")?;
         if !s.choices.iter().any(|c| c.value == value) {
             return Err(format!("{} has no such choice", s.name));
         }
-        if setting == MODES {
-            return call(dir, MODES, json!({"sessionId": session, "modeId": value})).map(drop);
+        let is_opencode = std::fs::read_to_string(dir.join("agent")).is_ok_and(|a| a.trim() == "opencode");
+        if is_opencode && s.kind == Kind::Mode && matches!(value.to_ascii_lowercase().as_str(), "plan" | "ask") {
+            let started = super::started_in(dir).unwrap_or_default();
+            if !matches!(started.trim(), "ask" | "plan") {
+                return Err(format!("opencode was started without asking policies and cannot be switched to {value}; start it in {value} mode"));
+            }
         }
-        call(dir, "session/set_config_option", json!({"sessionId": session, "configId": setting, "value": value}))?;
-        Ok(())
+        set_raw(dir, setting, value)
     }
 
     fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64) {
@@ -602,7 +695,12 @@ impl Wire for Acp {
             "agy" => "--conversation",
             other => return Err(format!("{other} has no session to open")),
         };
-        super::mode_argv(agent, &self.mode(dir)?, vec![agent.into(), flag.into(), id.into()])
+        let mode = self.mode(dir)?;
+        let base = vec![agent.into(), flag.into(), id.into()];
+        if agent == "opencode" && mode == "plan" {
+            return Ok(crate::commands::in_shown_mode("opencode", "plan", "ask", "", base));
+        }
+        super::mode_argv(agent, &mode, base)
     }
 
     fn mode(&self, dir: &Path) -> Result<String, String> {
