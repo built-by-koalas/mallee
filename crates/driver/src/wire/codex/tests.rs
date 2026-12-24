@@ -143,6 +143,8 @@ fn a_damaged_receipt_cannot_reopen_a_sent_approval() {
     send().unwrap();
     let log = dir.join("in.jsonl");
     let original = std::fs::read_to_string(&log).unwrap();
+    // Detach the fixture from tail -f. Truncating its live input can replay turn/start and close both requests.
+    std::fs::rename(&log, dir.join("original.jsonl")).unwrap();
     // 2 is a real number, but belongs to the other request.
     for number in ["null", "0", "2", "3", r#""1""#] {
         let damaged = original.replace(r#""mallee":1"#, &format!(r#""mallee":{number}"#));
