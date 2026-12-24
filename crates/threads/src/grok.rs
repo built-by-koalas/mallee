@@ -276,7 +276,7 @@ fn attach_input_patch(t: &mut Turn, name: &str, input: &Value) {
 }
 
 /// An agent host session's own folder: its meta.json (when it began) and its model.
-fn host_session(id: &str) -> PathBuf {
+pub(crate) fn host_session(id: &str) -> PathBuf {
     grok_home().join("agent-host").join("sessions").join(id)
 }
 

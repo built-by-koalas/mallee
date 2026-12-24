@@ -204,6 +204,14 @@ impl Reply {
     }
 }
 
+/// A reply still being written can appear several times with increasing counts.
+fn keep_largest(replies: &mut HashMap<u64, Reply>, r: Reply) {
+    match replies.entry(r.id) {
+        std::collections::hash_map::Entry::Vacant(v) => { v.insert(r); }
+        std::collections::hash_map::Entry::Occupied(mut o) => o.get_mut().merge(r, |_| Default::default()),
+    }
+}
+
 /// How far a file was read, and whose it is.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct File {
@@ -221,6 +229,38 @@ struct File {
     model: String,
     total: u64,
     names: bool,
+    #[serde(skip)]
+    speed: Option<Speed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Speed { Fast, Standard }
+
+#[derive(Default, Debug, PartialEq)]
+pub struct ThreadUsage {
+    pub tokens: Option<u64>,
+    pub since: Option<u64>,
+    pub speed: Option<Speed>,
+}
+
+/// Count this transcript alone, without folding helpers into their parent or scanning unrelated projects.
+pub fn thread_usage(c: &crate::Conversation, since: i64) -> ThreadUsage {
+    let path = if c.agent == "grok" { crate::grok::host_session(&c.id).join("usage.json") } else { c.file.clone() };
+    let source = Source { agent: c.agent, written: c.active, path };
+    let mut file = File { agent: c.agent.into(), ..Default::default() };
+    let mut replies = HashMap::<u64, Reply>::new();
+    if read_on(&source, &mut file, &mut |batch, _| {
+        for r in batch { keep_largest(&mut replies, r); }
+        Ok(())
+    }).is_err() { return ThreadUsage::default(); }
+    let mut usage = ThreadUsage { speed: file.speed, ..Default::default() };
+    for r in replies.into_values() {
+        let tokens = r.given() + r.output;
+        *usage.tokens.get_or_insert(0) += tokens;
+        *usage.since.get_or_insert(0) += if r.at >= since { tokens } else { 0 };
+    }
+    usage
 }
 
 type Files = BTreeMap<String, File>;
@@ -671,19 +711,13 @@ fn lines(s: &Source, file: &mut File, keep: Keep) -> std::io::Result<()> {
         if n == 0 { return Ok(()); } // half a line at the end is left for the next time
         let Some(end) = memrchr(b'\n', &buf[held..held + n]).map(|i| held + i + 1) else { held += n; continue };
         let mut new: HashMap<u64, Reply> = HashMap::new();
-        let mut one = |r: Reply| {
-            // an answer still being written says a smaller number first
-            match new.entry(r.id) {
-                std::collections::hash_map::Entry::Vacant(v) => { v.insert(r); }
-                std::collections::hash_map::Entry::Occupied(mut o) => o.get_mut().merge(r, |_| Default::default()),
-            }
-        };
+        let mut one = |r: Reply| keep_largest(&mut new, r);
         let mut next = file.clone();
         match s.agent {
             "codex" => codex(&buf[..end], &mut next, of, &mut one),
             "agy" => marked(&buf[..end], b"\"output_tokens\":", |l| if let Some(r) = agy(l, of) { one(r) }),
             "pi" => marked(&buf[..end], b"\"usage\":{", |l| if let Some(r) = pi(l, of) { one(r) }),
-            _ => marked(&buf[..end], b"\"usage\":{", |l| if let Some(r) = claude(l, of) { one(r) }),
+            _ => marked(&buf[..end], b"\"usage\":{", |l| if let Some(r) = claude(l, of, &mut next.speed) { one(r) }),
         }
         next.read += end as u64;
         keep(new.into_values().collect(), &next)?;
@@ -739,7 +773,7 @@ fn marked(buf: &[u8], mark: &[u8], mut each: impl FnMut(&[u8])) {
     }
 }
 
-fn claude(line: &[u8], of: u64) -> Option<Reply> {
+fn claude(line: &[u8], of: u64, speed: &mut Option<Speed>) -> Option<Reply> {
     #[derive(Deserialize)]
     struct Entry { r#type: String, timestamp: String, message: Message }
     #[derive(Deserialize)]
@@ -757,6 +791,7 @@ fn claude(line: &[u8], of: u64) -> Option<Reply> {
     struct Written { #[serde(default)] ephemeral_1h_input_tokens: u64 }
     let Entry { r#type, timestamp, message: Message { id, model, usage: u } } = serde_json::from_slice(line).ok()?;
     if r#type != "assistant" || model == "<synthetic>" { return None; }
+    *speed = match u.speed.as_deref() { Some("fast") => Some(Speed::Fast), Some("standard") => Some(Speed::Standard), _ => None };
     let write_long = u.cache_creation.map_or(0, |w| w.ephemeral_1h_input_tokens).min(u.cache_creation_input_tokens);
     Some(Reply {
         id: hash(&id), at: seconds(&timestamp)?, thread: of, model, input: u.input_tokens, cache_read: u.cache_read_input_tokens,
@@ -800,7 +835,7 @@ fn codex(buf: &[u8], file: &mut File, of: u64, one: &mut impl FnMut(Reply)) {
         from = end + 1;
         // (its kind stands first in the line)
         let head = &line[..line.len().min(200)];
-        if !["\"token_usage_record\"", "\"token_count\"", "\"turn_context\""].iter().any(|k| memmem::find(head, k.as_bytes()).is_some()) { continue; }
+        if !["\"token_usage_record\"", "\"token_count\"", "\"turn_context\"", "\"thread_settings_applied\""].iter().any(|k| memmem::find(head, k.as_bytes()).is_some()) { continue; }
         let Ok(e) = serde_json::from_slice::<Value>(line) else { continue };
         let (p, Some(at)) = (&e["payload"], e["timestamp"].as_str()) else { continue };
         let reply = |id: &str, model: &str, u: &Value| {
@@ -810,7 +845,11 @@ fn codex(buf: &[u8], file: &mut File, of: u64, one: &mut impl FnMut(Reply)) {
                 write_short: n("cache_write_input_tokens"), output: n("output_tokens"), ..Default::default()
             })
         };
-        if e["type"] == "turn_context" {
+        if e["type"] == "event_msg" && p["type"] == "thread_settings_applied" {
+            file.speed = match p["thread_settings"]["service_tier"].as_str() {
+                Some("priority") => Some(Speed::Fast), Some("default") => Some(Speed::Standard), _ => None,
+            };
+        } else if e["type"] == "turn_context" {
             if let Some(m) = p["model"].as_str() { file.model = m.into(); }
         } else if e["type"] == "token_usage_record" && let Some(id) = p["response_id"].as_str() {
             file.names = true;
@@ -985,13 +1024,13 @@ mod tests {
         let mut e = claude("m1", 50, 5);
         e["message"]["usage"]["cache_creation"] = json!({"ephemeral_5m_input_tokens": 3, "ephemeral_1h_input_tokens": 4});
         e["message"]["usage"]["speed"] = "fast".into();
-        let r = super::claude(e.to_string().as_bytes(), 1).unwrap();
+        let r = super::claude(e.to_string().as_bytes(), 1, &mut None).unwrap();
         assert_eq!((r.write_short, r.write_long, r.given(), r.fast), (3, 4, 60, true));
         assert_eq!(serde_json::from_str::<Reply>(&serde_json::to_string(&r).unwrap()).unwrap(), r);
         // codex's input holds the cached, and what went into the cache unless its total says that it doesn't
         let u = |total: u64| json!({"input_tokens": 1000, "cached_input_tokens": 700, "cache_write_input_tokens": 100, "output_tokens": 50, "total_tokens": total});
         assert_eq!((crate::codex::fresh(&u(1050)), crate::codex::fresh(&u(1150))), (200, 300));
-        let r = super::claude(claude("m1", 50, 5).to_string().as_bytes(), 1).unwrap();
+        let r = super::claude(claude("m1", 50, 5).to_string().as_bytes(), 1, &mut None).unwrap();
         assert_eq!((r.write_short, r.write_long, r.fast), (7, 0, false));
     }
 
@@ -1007,6 +1046,24 @@ mod tests {
         let days = h.used(&f, 31, &[By::Day], -4 * 3600);
         assert_eq!(days.iter().map(|u| (u.day.as_deref().unwrap(), u.output)).collect::<Vec<_>>(), [("2026-12-23", 0), ("2026-12-22", 6)][1..]);
         assert!(std::fs::read_dir(h.0.join("kept")).unwrap().flatten().all(|e| day_kept(&e.path()).is_none_or(|(_, d)| d >= NOW.div_euclid(DAY) - 1)));
+    }
+
+    #[test]
+    fn helper_counts_keep_unknown_separate_from_zero_and_use_the_last_speed() {
+        let h = Home::new("helper");
+        let c = crate::Conversation { agent: "codex", file: h.0.join("helper.jsonl"), ..Default::default() };
+        let speed = |tier| json!({"type":"event_msg","timestamp":rfc3339(NOW),"payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":tier}}});
+        h.add("helper.jsonl", &[speed("priority")]);
+        assert_eq!(thread_usage(&c, NOW), ThreadUsage { speed: Some(Speed::Fast), ..Default::default() });
+        let reply = |id, at, n| json!({"type":"token_usage_record","timestamp":rfc3339(at),"payload":{"response_id":id,"usage":{"input_tokens":n,"cached_input_tokens":2,"output_tokens":3}}});
+        h.add("helper.jsonl", &[reply("old", NOW-1, 7), reply("new", NOW, 17), reply("new", NOW, 17), speed("default")]);
+        assert_eq!(thread_usage(&c, NOW), ThreadUsage { tokens: Some(30), since: Some(20), speed: Some(Speed::Standard) });
+        assert_eq!(thread_usage(&c, NOW + 1).since, Some(0));
+        let mut entry = claude("a", 5, 10);
+        entry["message"]["usage"]["speed"] = "fast".into();
+        h.add("helper2.jsonl", &[entry]);
+        let claude = crate::Conversation { agent: "claude", file: h.0.join("helper2.jsonl"), ..Default::default() };
+        assert_eq!(thread_usage(&claude, NOW - 10), ThreadUsage { tokens: Some(70), since: Some(70), speed: Some(Speed::Fast) });
     }
 
     #[test]
