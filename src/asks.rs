@@ -1625,8 +1625,10 @@ pub fn auto_notice(a: &Asks) -> bool {
     a.text.starts_with(AUTO_NOTICE) && a.keys == ["Enter", "Escape"] && a.options.len() == 2
 }
 
+fn has_notice(text: &str) -> bool { squeezed(text).contains(&squeezed(AUTO_NOTICE)) }
+
 /// The notice, which changes what is allowed from then on, or the approval that follows it.
-pub fn unchecked(a: &Asks) -> bool { a.text.contains(AUTO_NOTICE) }
+pub fn unchecked(a: &Asks) -> bool { has_notice(&a.text) }
 
 /// The approval that follows the notice also explicitly requires the person to check the action.
 pub fn manual_only(a: &Asks) -> bool {
@@ -1656,6 +1658,10 @@ pub(crate) fn on_screen(agent: &str, screen: &str) -> Option<Asks> {
     // asking leave, it is shown to the letter wherever it is drawn: with what a screen would hide. By its words alone
     // one of claude's own questions can look so, and that is compared with its transcript
     if mallee_driver::asks::approval(agent, &a) || agent != "claude" && crate::sub::permission(&a) {
+        // With the top of the approval off screen the driver may keep only the last question.
+        if agent == "claude" && a.drawn.is_empty() && !unchecked(&a) && has_notice(screen) {
+            a.text = format!("{AUTO_NOTICE}\n{}", a.text);
+        }
         for said in std::iter::once(&mut a.text).chain(&mut a.options).chain(&mut a.notes) { *said = visible(said); }
     }
     Some(a)

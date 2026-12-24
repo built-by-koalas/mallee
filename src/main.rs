@@ -725,7 +725,7 @@ const CLICK_FIRST: &str = "Nothing was sent. Click a choice first, then Send.";
 const ASKS_ANEW: &str = "Another question now. Look, then choose.";
 const CHOOSE: &str = "Choose first, with an arrow or a number.";
 const CARD_GONE: &str = "That question is gone. Esc, then Enter sends your message.";
-const CARD_MOVED: &str = "The card just moved. Nothing was done: click again.";
+const CARD_MOVED: &str = "The card just moved. Nothing was done. Try again.";
 /// Why a sub's card did nothing, said in it in place of how it gets the keys.
 const CARD_REFUSED: [&str; 4] = [CLICK_FIRST, CHOOSE, ASKS_ANEW, CARD_MOVED];
 const ON_ITS_WAY: &str = "The answer before is still on its way.";
@@ -5783,10 +5783,10 @@ impl App {
         true
     }
 
-    /// The card goes up or down some rows as its agent begins or ends a turn. A click right after was meant for what stood
-    /// there before: a choice could be another one, or Send.
+    /// A key can reach a row that was laid out but did not make it onto the screen.
     fn card_moved(&self, key: &str) -> bool {
-        card_line(key).and_then(|at| self.card_rows.borrow().get(at)?.1).is_some_and(|at| at.elapsed() < Duration::from_millis(700))
+        card_line(key).is_some_and(|line| !self.card_seen.borrow().contains(line)
+            || self.card_rows.borrow().get(line).is_none_or(|(_, at)| at.is_some_and(|at| at.elapsed() < CLOSED)))
     }
 
     /// A line's key as the line was drawn: a Send button drawn as one that opens the sub's thread does that.
@@ -5809,25 +5809,28 @@ impl App {
                 self.input.set(words.to_owned());
                 self.session.note = "Not sent yet: enter sends it".into();
             }
-            Some(("pick", rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
+            Some((kind @ ("pick" | "send"), rest)) => if let Some((pane, n)) = rest.rsplit_once('|') && let Ok(n) = n.parse()
                 && let Some((pane, asked)) = pane.rsplit_once('|') && let Ok(asked) = asked.parse() {
-                self.sub_answer.insert(pane.into(), (asked, n));
-                // its send is new, also where one stood before: the second click of two doesn't send
-                self.card_rows.borrow_mut().remove(&format!("send|{pane}|{asked}"));
-                self.to_card(pane, asked);
-                if CARD_REFUSED.contains(&self.session.note.as_str()) { self.session.note.clear(); }
-                self.sub_changed.remove(pane);
-            },
-            Some(("send", rest)) => if let [pane, asked, n] = rest.rsplitn(3, '|').collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>()[..]
-                && let (Ok(asked), Ok(n)) = (asked.parse(), n.parse()) {
-                // only what was chosen in it goes, never the sub's own mark: a click that was meant for a choice can land
-                // here, as the card goes up and down with its agent's turns, or on a Send still drawn for the choice before
-                if self.sub_answer.get(pane) != Some(&(asked, n)) {
-                    // (an Enter after it is meant for the card as well)
+                if self.card_moved(key) {
+                    // A later Enter is for this card, never the choice before a refused pick.
+                    if kind == "pick" { self.sub_answer.remove(pane); }
                     self.to_card(pane, asked);
-                    return self.session.note = CLICK_FIRST.into();
+                    return self.session.note = CARD_MOVED.into();
                 }
-                self.answer_sub(pane, asked, n)
+                if kind == "pick" {
+                    self.sub_answer.insert(pane.into(), (asked, n));
+                    // Send is new even where one stood before.
+                    self.card_rows.borrow_mut().remove(&format!("send|{pane}|{asked}"));
+                    self.to_card(pane, asked);
+                    if CARD_REFUSED.contains(&self.session.note.as_str()) { self.session.note.clear(); }
+                    self.sub_changed.remove(pane);
+                } else if self.sub_answer.get(pane) == Some(&(asked, n)) {
+                    self.answer_sub(pane, asked, n);
+                } else {
+                    // Send may still be drawn for the previous choice.
+                    self.to_card(pane, asked);
+                    self.session.note = CLICK_FIRST.into();
+                }
             },
             _ => if !self.opened_folds.remove(key) { self.opened_folds.insert(key.into()); },
         }
@@ -7461,15 +7464,6 @@ impl App {
                 self.overlay_key(enter);
             }
             Some(Hit::Row(id)) => match self.folds.iter().find(|(_, k)| view::row_id(k) == id).map(|(_, k)| self.drawn_key(k)) {
-                Some(key) if self.card_moved(&key) => {
-                    // an Enter after it is meant for the card, and never for the choice before the one clicked
-                    if let [kind, pane, asked, _] = key.split('|').collect::<Vec<_>>()[..] && let Ok(asked) = asked.parse() {
-                        if kind == "pick" { self.sub_answer.remove(pane); }
-                        self.to_card(pane, asked);
-                    }
-                    self.session.note = CARD_MOVED.into();
-                    self.session.dirty = true;
-                }
                 Some(key) => self.open_row(&key),
                 // (the card keeps the keys it had: an Enter after it is no draft's)
                 None => (self.sub_card, self.session.note) = (card, "That line changed. Nothing was done.".into()),

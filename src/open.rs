@@ -140,7 +140,7 @@ impl Opened {
             let now = sub::wire_pending(&p.stream).filter(|q| Some(&q.id) == a.prompt.as_ref());
             let question = now.as_ref().is_some_and(|q| !q.permission);
             asks["kind"] = json!(if question { "question" } else { "permission" });
-            // only where the request takes words of one's own (`describe` says so for every stream)
+            // only where the request takes words of one's own
             asks["custom"] = json!(now.as_ref().is_some_and(|q| q.custom));
             // (one with no yes at all can approve none)
             asks["no_plan"] = json!(now.as_ref().is_some_and(|q| !q.plan || q.permission && q.once.is_none() && q.always.is_none()));
@@ -2124,15 +2124,29 @@ mod tests {
         s.state.asks = Some(types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], prompt: Some("r1".into()), numbered: true, ..Default::default() });
         let told = |s: &Session| {
             let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude");
+            asks["request"] = json!("r1");
             Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
             asks
         };
         let lost = told(&s);
         assert_eq!((lost["kind"].as_str(), lost["whole"].as_bool(), lost.get("once"), lost.get("command")), (Some("permission"), Some(false), None, None), "{lost}");
-        // while its own question is read, it is one
-        let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {}}});
-        std::fs::write(dir.path().join("out.jsonl"), line.to_string()).unwrap();
-        assert_eq!(told(&s)["kind"], "question");
+        let mut card = |tool: &str, input: Value| {
+            let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}});
+            std::fs::write(dir.path().join("out.jsonl"), line.to_string()).unwrap();
+            let p = crate::headless::pending(dir.path()).unwrap();
+            s.state.asks = Some(types::Asks { prompt: Some(p.id.clone()), ..crate::headless::asks(&p) });
+            told(&s)
+        };
+        let field = json!({"question": "Which?", "options": [{"label": "Here"}, {"label": "There"}]});
+        assert_eq!(card("AskUserQuestion", json!({"questions": [field]}))["kind"], "question");
+        let named = card("publish", json!({"include":"docs"}));
+        assert!(named["text"].as_str().unwrap().contains("include") && named["whole"] == true && named["once"] == 1);
+        let plan = card("ExitPlanMode", json!({}));
+        assert!(plan["no_plan"] == true && plan["text"].as_str().unwrap().contains("plan"));
+        for held in [plan, card("AskUserQuestion", json!({"questions": [field, field]}))] {
+            assert!(held["only_no"] == true && held["custom"] == false, "{held}");
+            assert!(held["kind"] == "permission" && held["whole"] == false && held["deny"] == 1 && held.get("once").is_none(), "{held}");
+        }
     }
 
     /// What the terminal's card can say yes to, the browser's can: claude's stream goes by the one rule of every

@@ -52,7 +52,7 @@ impl Wire for Claude {
         refuse_unknown(dir);
         let p = headless::pending(dir)?;
         let asks = headless::asks(&p);
-        let question = p.tool == "AskUserQuestion";
+        let question = headless::question(&p).is_some();
         let once = (!question && asks.options.len() > 1).then_some(0);
         let folder = std::fs::read_to_string(dir.join("cwd")).ok().filter(|_| !question).map(|at| super::one_line(&at));
         Some(Request {

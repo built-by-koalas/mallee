@@ -2755,12 +2755,12 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
         // a sub's line, or an action under it, does its own thing: its key says which
         if let Some(key) = app.fold_at(i).filter(|k| k.starts_with(char::is_alphabetic)) {
             // (a choice of several rows has one key: where its first one stands is where it is)
-            if i == 0 || top == area.y || app.fold_at(i - 1) != Some(key) { app.card_drawn(key, top); }
+            if !covered && (i == 0 || top == area.y || app.fold_at(i - 1) != Some(key)) { app.card_drawn(key, top); }
             hit(app, area.x, top, wide, y - top, Hit::Row(row_id(key)));
             // `Enter send` at the end of a choice does its own thing (drawn last, it takes the click)
             if let Some(end) = app.fold_end(i) && let Some(at) = line.spans.iter().rposition(|s| s.content == crate::subs::SEND || s.content == crate::subs::OPEN) {
                 let left = line.spans[..at].iter().map(Span::width).sum::<usize>().min(wide as usize) as u16;
-                app.card_drawn(end, top);
+                if !covered && app.sub_sends.borrow().contains(end) { app.card_drawn(end, top); }
                 hit(app, area.x + left, top, wide - left, 1, Hit::Row(row_id(end)));
             }
         } else if is_fold(&line) && line.spans.iter().rev().nth(1).is_some_and(|s| s.content == FOLD) || first.is_some_and(is_step) {
@@ -6048,7 +6048,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     app.hits.borrow_mut().clear();
     app.rows.borrow_mut().clear();
     app.tabs.clear_body();
-    // a card the last frame didn't draw has left: back where it stood, it has only just come, and takes no click at once
+    // a card the last frame didn't draw has left: back where it stood, it has only just come, and takes no key or click at once
     let seen = std::mem::take(&mut *app.card_seen.borrow_mut());
     app.card_rows.borrow_mut().retain(|line, _| seen.contains(line));
     if app.overlay == Overlay::Stack { return stack_page(app, frame); }

@@ -1208,7 +1208,7 @@ pub(crate) fn send_typed(owner: &Pane, words: &str, who: Who) -> Result<bool, St
     }
 }
 
-fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
+pub(crate) fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
     if wired::is(pane) {
@@ -2281,7 +2281,7 @@ mod tests {
             let added = board(&["add", "Paint the gate"]);
             let given = board(&["give", "1", "gate"]);
             let tasks = crate::board::read(&crate::board::file(&root));
-            let takes = || crate::sub::free(&root, "claude", "").unwrap().map(|(p, _)| p.id);
+            let takes = || crate::sub::free(&root, "claude", "").unwrap().next().map(|(p, _)| p.id);
             let first = takes();
             let _ = tmux::run(&["kill-pane", "-t", &helpers[1].id]);
             let (alone, nothing) = (takes(), typed("gate"));
