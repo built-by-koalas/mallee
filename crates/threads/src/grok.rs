@@ -178,6 +178,12 @@ fn by_turn(turns: &mut [Turn], usage: &Value) {
         let end = asks.get(k + 1).copied().unwrap_or(turns.len());
         let Some(last) = (a + 1..end).rev().find(|&i| turns[i].kind == "said") else { continue };
         let n = |key: &str| u[key].as_u64().unwrap_or(0);
+        // the transcript line has no time; resume keeps a chosen model only where the reply that names it says when
+        if turns[last].at.is_empty()
+            && let Some(at) = u["endedAt"].as_str().filter(|at| crate::seconds(at).is_some())
+        {
+            turns[last].at = at.to_string();
+        }
         turns[last].usage = Some(Box::new(Usage {
             model: u["primaryModelId"].as_str().unwrap_or("").to_string(),
             input: fresh(u),
@@ -402,6 +408,18 @@ mod tests {
         by_turn(&mut turns, &u);
         let m = |i: usize| turns[i].usage.as_ref().map(|u| (u.model.clone(), u.out));
         assert_eq!((m(2), m(4), m(1)), (Some(("grok-5".into(), 40)), Some(("grok-5-fast".into(), 9)), None));
+    }
+
+    #[test]
+    fn each_reply_says_when_it_ended() {
+        // the host's transcript has no time on a line; usage.json keeps when the turn ended, and resume needs that
+        let t = |kind: &str| Turn { kind: kind.into(), ..Default::default() };
+        let mut turns = vec![t("asked"), t("said")];
+        let u = serde_json::json!({"turns": [
+            {"turnNumber": 1, "primaryModelId": "grok-4.7", "endedAt": "2026-12-24T05:00:00Z", "outputTokens": 4}]});
+        by_turn(&mut turns, &u);
+        assert_eq!((turns[1].at.as_str(), turns[1].usage.as_ref().map(|u| u.model.as_str())), ("2026-12-24T05:00:00Z", Some("grok-4.7")));
+        assert!(turns[0].at.is_empty());
     }
 
     #[test]

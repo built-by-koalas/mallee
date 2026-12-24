@@ -9,7 +9,7 @@ const PAGES = [
   "/t/till?sample=talk", "/t/shed?sample=talk", "/t/till?sample=shop", "/t/labels?sample=shop", "/t/window?sample=planRests",
   "/t/ask-one?sample=cards", "/t/ask-many?sample=cards", "/t/ask-permission?sample=cards", "/t/ask-plan?sample=cards",
   "/?sample=shop", "/new?sample=shop", "/inbox?sample=shop", "/inbox?sample=cards", "/usage?sample=usage",
-  "/t/till/changes?sample=changes",
+  "/t/till/changes?sample=changes", "/t/till/changes?sample=changesPictures",
 ];
 
 /** What stands on the page: each value with the first element that has it. */

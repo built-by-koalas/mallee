@@ -26,9 +26,9 @@ A good task says what's wrong and how you'll know it's fixed. While the agent wo
 
 ## 3. Watch it work
 
-Every file it reads, every edit and every command appears in the conversation as it happens. Edits show as diffs.
+Every file it reads, every edit and every command appears in the thread as it happens. Edits show as diffs.
 
-![The finished conversation: the edits, the test run and the summary](screens/conversation.png)
+![The finished thread: the edits, the test run and the summary](screens/conversation.png)
 
 **Ctrl+O** shows or hides tool calls. If you'd rather see the agent's own screen, press **Ctrl+Q** then **V**; **F12** comes back.
 
@@ -36,9 +36,9 @@ Every file it reads, every edit and every command appears in the conversation as
 
 ## 4. Review the change
 
-Press **Ctrl+R**. The diff opens beside the conversation: **J** and **K** move between files, **n** between findings, **Tab** between the file list and the diff.
+Press **Ctrl+R**. The diff opens beside the thread: **J** and **K** move between files, **n** between findings, **Tab** between the file list and the diff.
 
-![Review beside the conversation](screens/review.png)
+![Review beside the thread](screens/review.png)
 
 Select a line and press **c** to leave a comment. A finding sits on its line until it's resolved.
 
@@ -46,7 +46,7 @@ Select a line and press **c** to leave a comment. A finding sits on its line unt
 
 ## 5. Send it back
 
-Press **F** in the review, or type `/fix` in the conversation. The agent gets every open finding, fixes them, and marks each one addressed. Read the diff again; resolve what's done, or reopen it.
+Press **F** in the review, or type `/fix` in the thread. The agent gets every open finding, fixes them, and marks each one addressed. Read the diff again; resolve what's done, or reopen it.
 
 ## 6. Commit and hand it on
 

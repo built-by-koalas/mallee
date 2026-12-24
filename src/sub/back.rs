@@ -167,7 +167,7 @@ pub(crate) fn offer() -> Option<Offer> {
     let rows = lost.iter().map(|c| row(c, || close::conversation(&c.agent, &c.conv, &c.cwd).map(|t| t.asked).unwrap_or_default())).collect();
     let mut notes = vec![];
     if unlisted { notes.push("agy and grok aren't in this list.".into()); }
-    notes.push("They come back in their conversations and ask before they change anything. Nothing is sent to them.".into());
+    notes.push("They come back in their threads and ask before they change anything. Nothing is sent to them.".into());
     // (it has no such question to put: `agents::may`)
     if lost.iter().any(|c| c.agent == "pi") { notes.push("pi asks for nothing: it changes things without asking.".into()); }
     let everywhere = halt::all().iter().any(|h| h.place == halt::EVERYWHERE);

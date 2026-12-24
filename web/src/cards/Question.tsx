@@ -405,8 +405,8 @@ function Noted({ note, agent, text }: { note: Note; agent: string; text: string 
   const answer = "before" in note && note.before ? "Your answer to the question before" : "Your answer";
   const says =
     note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
-    : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the conversation before you answer again.`
-    : note.of === "answered" ? (note.before ? "Nobody knows whether your answer to the question before arrived. Look at the conversation before you answer this one." : note.error)
+    : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the thread before you answer again.`
+    : note.of === "answered" ? (note.before ? "Nobody knows whether your answer to the question before arrived. Look at the thread before you answer this one." : note.error)
     : note.of === "taken" ? "What can be shown of this change is different now, so your choice was taken back. Read it before you choose again."
     : note.of === "still" ? `Your answer was given to ${agent}, but it still asks this, or asks it again. Read it before you answer again.`
     : note.sure ? `${answer} was not sent. ${note.error}${note.before ? "" : " Read the question as it stands now, then press Send again."}` : `${answer} may have arrived. ${note.error} Look in the thread before you answer again.`;

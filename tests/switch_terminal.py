@@ -43,7 +43,7 @@ SWITCHED = changed(web_long.PLAIN,
         if agent in ("claude", "pi"): rows[-1]["message"].update(model="shop-zero", usage={})
         if agent == "agy": rows[-1].update(model="shop-zero", output_tokens=1)
         if agent == "codex": rows = [*rows[:-1], dict(type="turn_context", timestamp=stamp(), payload=dict(model="shop-zero")), rows[-1], dict(type="event_msg", timestamp=stamp(), payload=dict(type="token_count", info=dict(last_token_usage={})))]
-        if agent == "grok": write(host / "sessions" / cid / "usage.json", json.dumps(dict(turns=[dict(turnNumber=1, primaryModelId="shop-zero")])), "w")
+        if agent == "grok": write(host / "sessions" / cid / "usage.json", json.dumps(dict(turns=[dict(turnNumber=1, primaryModelId="shop-zero", endedAt=stamp())])), "w")
     write(log, "".join('''),
     ('with (home / "begun").open("a") as out:', f'''if sys.argv[1:2] == ["models"] or not os.isatty(0): sys.exit(1)   # (or asked for a recap)
 said, config = " ".join(sys.argv[1:]), json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{{}}"))
@@ -501,8 +501,8 @@ def in_page(w: Window, model: str) -> None:
     """By the page's panel: Ctrl-P, the model's name, Enter takes the first row of that name, and its button chooses it."""
     w.box.press("Control+p")
     panel = w.page.get_by_role("dialog", name="Switch")
-    panel.get_by_label("Find a model, command or thread").fill(model)
-    panel.get_by_label("Find a model, command or thread").press("Enter")
+    panel.get_by_label("Find a model, a command or a thread").fill(model)
+    panel.get_by_label("Find a model, a command or a thread").press("Enter")
     panel.get_by_role("button", name=re.compile("^(Switch|Choose)")).click()
 
 

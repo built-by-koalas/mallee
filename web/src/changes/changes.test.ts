@@ -21,7 +21,7 @@ import {
   openFindings,
   scrollDelta,
   showNote,
-  toldOf, sameFile } from "./changes.ts";
+  toldOf, sameFile, isPicture, fitWidth } from "./changes.ts";
 
 const sampleChanges: Changes = {
   added: 3,
@@ -153,7 +153,7 @@ test("counts only open findings across all stops, including The whole change", (
   assert.equal(findingsNote(openFindings(settled)), "");
 });
 
-test("a name in the conversation is its file, as a whole path too, and not another that ends alike", () => {
+test("a name in the thread is its file, as a whole path too, and not another that ends alike", () => {
   assert.ok(sameFile("src/till.ts", "src/till.ts"));
   assert.ok(sameFile("/home/k/shop/src/till.ts", "src/till.ts"));
   assert.ok(!sameFile("src/untill.ts", "till.ts"));
@@ -204,4 +204,24 @@ test("a removed line stands beside the one that took its place", () => {
 test("only the words that changed are marked", () => {
   assert.deepEqual(changedWords("return round(a);", "return floor(a);"), [[[7, 12]], [[7, 12]]]);
   assert.deepEqual(changedWords("alpha", "beta"), [[], []]);
+});
+
+test("a picture is known by its name, and an svg is none", () => {
+  assert.deepEqual(["a/shelf.PNG", "b.jpeg", "c.webp", "d.gif", "e.svg", "png", "f.png.txt"].map(isPicture), [true, true, true, true, false, false, false]);
+});
+
+test("a picture whose bytes changed isn't the one that was looked at", () => {
+  const part = { added: 0, removed: 0, rows: [] };
+  assert.notEqual(hashOf([{ ...part, blob: "a1" }]), hashOf([{ ...part, blob: "b2" }]));
+  assert.notEqual(hashOf([{ ...part, blob: "a1" }]), hashOf([part]));
+});
+
+test("a file with no lines to count is told in the server's word", () => {
+  const part = { added: 0, removed: 0, rows: [] };
+  assert.deepEqual((["new", "deleted", "renamed", "changed", undefined] as const).map((change) => toldOf([{ ...part, ...(change && { change }) }])), ["new", "deleted", "renamed", "changed", "changed"]);
+  assert.equal(toldOf([{ ...part, added: 1, change: "new" }]), "");
+});
+
+test("a picture is decoded no larger than 1600 either way: a tall one too", () => {
+  assert.deepEqual([fitWidth(800, 600), fitWidth(3200, 1000), fitWidth(1600, 25000), fitWidth(400, 3200)], [undefined, 1600, 102, 200]);
 });

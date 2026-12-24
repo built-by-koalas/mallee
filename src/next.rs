@@ -72,8 +72,8 @@ impl Queued {
     }
 }
 
-const SILENT: &str = "does not say which conversation it is in";
-const OLDER: &str = "may have changed conversation or been stopped: the Mallee there is older and does not check";
+const SILENT: &str = "does not say which thread it is in";
+const OLDER: &str = "may have changed thread or been stopped: the Mallee there is older and does not check";
 
 fn pane_of(r: &DashRow, d: Option<&Detail>) -> String {
     if r.pane.is_empty() && r.machine == "local" { d.map(|d| d.pane.clone()).unwrap_or_default() } else { r.pane.clone() }

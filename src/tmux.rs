@@ -603,7 +603,54 @@ pub fn session(root: &str) -> String {
 pub use mallee_driver::quote;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    /// Grok Build 2.0.25's screen, made up: its conversation (`said`, then its box and `keys`), `wide` columns in all, with
+    /// its sidebar of 39 columns and their rule left of it where `bar`.
+    pub(crate) fn grok_screen(wide: usize, bar: bool, said: &[&str], typed: &str, keys: &str) -> String {
+        let wide = if bar { wide - 40 } else { wide };
+        let mut rows: Vec<String> = said.iter().map(|l| l.to_string()).collect();
+        let line = "─".repeat(wide - 6);
+        rows.extend([format!("  ╭{line}╮"), format!("  │ ❯ {typed:<w$}│", w = wide - 9), format!("  ╰{} Grok 4.7 (high) ─╯", "─".repeat(wide - 24)), String::new(), format!("  {keys}")]);
+        let side = ["", "  + New Agent", "", "  Projects                        [+]", "  Sessions", "  ◇ Round the till once · 店      now", "  ◇ Count the shop's jars…       2d"];
+        rows.iter().enumerate().map(|(n, row)| {
+            if !bar { return format!("{row}\n"); }
+            let left = side.get(n).copied().unwrap_or("");
+            format!("{left}{}│{row}\n", " ".repeat(39 - ratatui::text::Line::from(left).width()))
+        }).collect()
+    }
+
+    /// With its sidebar and without, at any width, mallee reads the same: its box, what is typed there, whether it works, its
+    /// mode, its approval and its plan's review. A table or a tree of the person's own is no sidebar.
+    #[test]
+    fn groks_sidebar_is_not_read_as_its_conversation() {
+        const BUSY: &str = "Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts";
+        const REST: &str = "Shift+Tab:mode  │  Ctrl+x:shortcuts";
+        let said = ["", "  [Sidebar] main ~/shop", "     ❯ Round the till once", "     ◈ Exploring 3 files", "   ⠴ Running 4 hooks… 0.4s   8.4s [stop]", "", ""];
+        for wide in [80, 120, 200] {
+            for bar in [false, true] {
+                let read = |said: &[&str], typed: &str, keys: &str| mallee_mux::one_pane(grok_screen(wide, bar, said, typed, keys));
+                let screen = read(&said, "", BUSY);
+                assert!(!screen.contains("New Agent"), "{wide} {bar}\n{screen}");
+                // (as it stands on the pane its box is not read: that is why it is cut)
+                assert_eq!(check_box("grok", &grok_screen(wide, bar, &said, "", BUSY), false).is_err(), bar, "{wide} {bar}");
+                assert!(check_box("grok", &screen, false).is_ok(), "{wide} {bar}\n{screen}");
+                assert!(crate::live::working("grok", &screen) && !crate::live::working("grok", &read(&said[..4], "", REST)), "{wide} {bar}");
+                assert_eq!(crate::live::mode("grok", &screen).as_deref(), Some("default"), "{wide} {bar}");
+                assert!(crate::session::takes_words("grok", &screen) && crate::asks::on_screen("grok", &screen).is_none(), "{wide} {bar}");
+                assert_eq!(pasted("grok", &read(&said, "Paint the gate", BUSY), "Paint the gate"), Some(true), "{wide} {bar}");
+                let step = ["", "   ›  Tidy up", "   │ rm -rf build", "   2 (●) Yes, proceed", "   3 (○) No, reject", "   2/3:select  │  Tab:next option"];
+                let asked = crate::asks::on_screen("grok", &read(&step, "", REST)).unwrap_or_else(|| panic!("{wide} {bar}"));
+                assert!(asked.text.starts_with("grok asks to: Tidy up"), "{}", asked.text);
+                let plan = mallee_mux::one_pane(grok_screen(wide, bar, &["", "  │ a approve  |  q quit plan │"], "", "c:comment  │  a:approve  │  Tab:prompt").replace("(high) ─╯", "(high) · plan approval ─╯"));
+                assert_eq!(crate::asks::on_screen("grok", &plan).map(|a| a.text), Some(mallee_driver::asks::GROK_PLAN.into()), "{wide} {bar}\n{plan}");
+            }
+        }
+        // what stands in a person's words has not every row: a table, a tree, a screen of this kind quoted in a transcript
+        for own in ["  Name        │ Price\n  ───────────┼──\n  plum        │ 2\n❯ \n", "  + New Agent         │ quoted\nand a row with no rule\n", "\n            │ a\n            │ b\n"] {
+            assert_eq!(mallee_mux::one_pane(own.into()), own);
+        }
+    }
+
     use super::*;
 
     #[test]

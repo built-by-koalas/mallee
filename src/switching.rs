@@ -58,7 +58,7 @@ impl Why {
             Self::NotOffered => "that model can't be used now",
             Self::NotStarted => "it couldn't be started with it",
             Self::NotTyped => "its terminal didn't take it",
-            Self::Elsewhere => "it is in another conversation now",
+            Self::Elsewhere => "it is in another thread now",
             Self::Never => "it can't be switched from here",
             Self::Maybe => "it may have been switched, look in its terminal",
         }
@@ -348,10 +348,13 @@ fn of(kept: &[(String, String)], agent: &str, conv: &str) -> Option<Chosen> {
 /// An effort stands in no reply: it holds only until the next one, then the model alone does.
 fn holds(c: &Chosen, turns: &[readers::Turn]) -> Option<(String, String)> {
     let at = |t: &readers::Turn| crate::types::seconds(&t.at);
-    let (last, model) = turns.iter().rev().find_map(|t| t.usage.as_ref().filter(|u| !u.model.is_empty() && !u.model.starts_with('<')).map(|u| (t, &u.model)))?;
+    let last = turns.iter().rev().find_map(|t| t.usage.as_ref().filter(|u| !u.model.is_empty() && !u.model.starts_with('<')).map(|u| (t, &u.model)));
     let same = |t: &readers::Turn| t.text == format!("/model {}", c.model) || t.text == format!("/effort {}", c.effort);
     let typed = turns.iter().any(|t| t.kind == "command" && ["/model", "/effort", "/config"].iter().any(|c| t.text.starts_with(c)) && at(t).is_none_or(|at| at > c.at) && !same(t));
-    let replied = at(last)?;
+    // an older grok thread names no model, or not when: nothing says the choice was taken back, and it isn't dropped unsaid
+    let Some((replied, model)) = last.and_then(|(t, model)| Some((at(t)?, model))) else {
+        return (c.agent == "grok" && !typed).then(|| (c.model.clone(), c.effort.clone()));
+    };
     if typed || replied > c.at && !sub::same_model(&c.agent, &c.model, model) { return None; }
     Some((c.model.clone(), if replied <= c.effort_at { c.effort.clone() } else { String::new() }))
 }
@@ -648,7 +651,7 @@ impl Job {
     fn start(&self, find: impl Fn(&str, &str, &str) -> Option<readers::Conversation>) -> Result<String, NotSwitched> {
         let (old, s) = (&self.held.pane, &self.switch);
         let folder = Some(mux::tagged(old, "worktree")).filter(|w| !w.is_empty()).unwrap_or_else(|| mux::cwd(old));
-        let conv = find(&self.agent, &folder, &s.conv).ok_or_else(|| NotSwitched::Gone("Not switched: its conversation isn't found.".into()))?;
+        let conv = find(&self.agent, &folder, &s.conv).ok_or_else(|| NotSwitched::Gone("Not switched: its thread isn't found.".into()))?;
         let root = if conv.cwd.is_empty() { folder } else { conv.cwd.clone() };
         let (tx, rx) = std::sync::mpsc::channel();
         let target = Target { pane: old.clone(), agent: self.agent.clone(), conversation: s.conv.clone(), ..Default::default() };
@@ -736,7 +739,7 @@ fn over_to(id: &str, over: &Over, text: &str, shown: Option<crate::session::Hand
 }
 
 fn found(find: Find, over: &Over) -> Result<readers::Conversation, NotSwitched> {
-    find(&over.from, &over.folder, &over.conv).ok_or_else(|| NotSwitched::Gone("Its conversation isn't found. Nothing was sent.".into()))
+    find(&over.from, &over.folder, &over.conv).ok_or_else(|| NotSwitched::Gone("Its thread isn't found. Nothing was sent.".into()))
 }
 
 /// By a session of its own that nobody sees. It keeps the new agent claimed till the message is typed: a terminal that goes
@@ -755,7 +758,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
         None => {
             let turns = conv.clone().map_or(vec![], |c| readers::Follower::new(c).changes());
             // (told nothing, the new one would go on as if there had been nothing)
-            if !turns.iter().any(|t| t.kind == "asked" || t.kind == "said") { return Err(failed("Its conversation can't be read. Nothing was sent.".into())); }
+            if !turns.iter().any(|t| t.kind == "asked" || t.kind == "said") { return Err(failed("Its thread can't be read. Nothing was sent.".into())); }
             crate::session::Hand { from: over.from.clone(), id: over.conv.clone(), turns, was: (over.from.clone(), over.was.0.clone(), over.was.1.clone()), fork: false }
         }
     };
@@ -838,7 +841,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
             if !placed && mux::try_all_panes().is_ok_and(ended) {
                 if let Err(e) = sub::not_replaced(old, &new) { crate::session::log(format!("switch: {e}")); }
                 mux::close(&new);
-                return Err(NotSwitched::Maybe(format!("{} ended, and your message may already be in its conversation. {} is still here.", over.agent, over.from)));
+                return Err(NotSwitched::Maybe(format!("{} ended, and your message may already be in its thread. {} is still here.", over.agent, over.from)));
             }
             if has { None } else {
                 let why = told.err().map_or(String::new(), |why| format!(" {why}"));
@@ -1011,7 +1014,7 @@ mod tests {
         assert_eq!(of(&[("c1".into(), "{}".into())], "claude", "c1"), None);
         let pane = |id: &str, agent: &str, conv: &str, ssh: &str| mux::Pane { id: id.into(), agent: agent.into(), conv: conv.into(), ssh: ssh.into(), ..Default::default() };
         let panes = [pane("%9", "claude", "c1", ""), pane("%10", "claude", "c1", ""), pane("%11", "codex", "c1", ""), pane("%12", "claude", "c2", ""), pane("%13", "claude", "c1", "box")];
-        assert_eq!(noted_on(&panes, "claude", "c1").as_deref(), Some("%10"), "0.4.8's note counts where that conversation was last");
+        assert_eq!(noted_on(&panes, "claude", "c1").as_deref(), Some("%10"), "0.4.8's note counts where that thread was last");
     }
 
     #[test]
@@ -1034,6 +1037,15 @@ mod tests {
             assert_eq!(holds(&opus("high"), &[before(), typed(110, line)]), None, "{line}");
             assert_eq!(holds(&opus("high"), &[before(), typed(110, line), reply(120, "claude-opus-5-6")]), None, "{line}");
         }
+        // an older grok thread names no model, or not when: the choice holds, unless one was typed since
+        let grok = Chosen { agent: "grok".into(), model: "grok-4.7".into(), ..opus("high") };
+        let kept = Some(("grok-4.7".to_string(), "high".to_string()));
+        let undated = readers::Turn { at: String::new(), ..reply(0, "grok-4.6") };
+        for turns in [vec![], vec![undated.clone()]] {
+            assert_eq!(holds(&grok, &turns), kept);
+            assert_eq!(holds(&opus("high"), &turns), None, "claude says when");
+        }
+        assert_eq!(holds(&grok, &[undated, typed(110, "/model grok-4.6")]), None);
         let codex = Chosen { agent: "codex".into(), model: "gpt-6-luna".into(), ..opus("high") };
         assert_eq!(holds(&codex, &[reply(90, "gpt-6-luna"), reply(120, "gpt-6-luna")]), Some(("gpt-6-luna".into(), String::new())));
         // the effort chosen later, alone: the model counts from its own time, and mallee's own line takes nothing back

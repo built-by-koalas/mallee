@@ -13,6 +13,12 @@ from run_all import run_all
 from tui_terminal import BIN, READY, Terminal, end_servers, ends_cleanly, environment
 
 
+def heading(screen: str) -> re.Match:
+    """The "New thread" at the head of the page: of those after the line's start or a border, the one furthest right. The
+    sidebar's row stands left of it, and the tab has its agent's mark before it."""
+    return max((m for row in screen.splitlines() if (m := re.search(r"(?:^|.*│) *(New thread)", row))), key=lambda m: m.start(1))
+
+
 def shortcuts(root: Path):
     home = root / "home"
     config = home / "config/mallee"
@@ -188,8 +194,8 @@ def canvas(root: Path):
     t = Terminal(home, cwd=repo, args=("claude", "--new"))
     for cols, rows in [(112, 32), (46, 16)]:
         t.tmux("resize-window", "-t", t.target, "-x", str(cols), "-y", str(rows))
-        start = t.expect("New conversation")
-        x = next(row.index("New conversation") for row in start.splitlines() if "New conversation" in row)
+        start = t.expect("work on?")   # only a thread not begun yet asks that
+        x = heading(start).start(1)
         t.keys("first line", "C-j", "second line")
         screen = t.expect("second line").splitlines()
         y = next(i for i, row in enumerate(screen) if "second line" in row)
@@ -210,7 +216,7 @@ def canvas(root: Path):
         t.keys("!")
         t.expect("firs!t line")
         t.keys("C-u")
-        t.expect("New conversation", absent="second line")
+        t.expect("work on?", absent="second line")
     # A first draft is part of the page even before an agent has replied.
     t.paste("\n".join(f"first note {i}" for i in range(30)))
     t.expect("first note 29")
@@ -224,7 +230,7 @@ def canvas(root: Path):
     t.keys("Right", "X")
     t.expect("!fXirst note 16")
     t.keys("C-u")
-    t.expect("New conversation", absent="first note 29")
+    t.expect("work on?", absent="first note 29")
     # A wrapped row and the button have separate click targets, even in the narrow view.
     t.paste("x" * 31 + "tail")
     line = next(line for line in t.expect("tail").splitlines() if "tail" in line)
@@ -268,7 +274,7 @@ def menus(root: Path):
     t.click("acme/arc")
     t.click(" high ")
     t.keys("Enter")
-    t.expect("New conversation")
+    t.expect("work on?")
     t.keys("Tab")
     assert "Effort" in t.expect("acme/arc") and " high " in t.expect("Effort")
     t.tmux("resize-window", "-t", t.target, "-x", "46", "-y", "16")
@@ -280,10 +286,10 @@ def menus(root: Path):
     t.paste("acme/arc-h\nignored")
     t.expect("acme/arc-high", absent="ignored")
     t.keys("Home", "X")
-    t.expect("nothing matches")
+    t.expect("Nothing matches")
     t.keys("BSpace")
     t.click("acme/arc-high")
-    t.expect("New conversation")
+    t.expect("work on")   # (46 columns cut the question mark)
     t.keys("/lay")
     assert "F6 then I" in t.expect("/layout")
     t.click("/layout")
@@ -298,13 +304,13 @@ def menus(root: Path):
     t.keys("Escape")
     t.expect("Search all settings")
     t.click("Cancel")
-    t.expect("New conversation")
+    t.expect("work on")   # (46 columns cut the question mark)
     t.keys("C-k", "settings")
     assert "F6 i" in t.expect("Settings · Layout and appearance")
     t.keys("Enter")
     t.expect("F4 Search all settings")
     t.keys("Escape")
-    t.expect("New conversation")
+    t.expect("work on")   # (46 columns cut the question mark)
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
     t.keys("draft remains")
     t.expect("⌃Q : find", absent="⌃K find")
@@ -1362,7 +1368,7 @@ def right_sidebar(root: Path):
     assert re.search(r"▾ src +\+1\b.*\n.*A   basket\.rs +\+1", screen) and re.search(r"M fruit +\+1 −1", screen), screen
     assert not (repo / ".git/mallee-review/current").exists()
     # Docked beside the thread: a click in the thread types to the agent; ⌃L gives the keys back.
-    t.click("New conversation")
+    t.click(heading(t.expect("draft stays"))[0])   # the heading, which the sidebar's row and the tab also say
     t.keys(" too")
     screen = t.expect("draft stays too")
     assert header in screen, screen
@@ -2250,9 +2256,9 @@ def sidebar_mouse(root: Path):
     t.keys("Escape")
     t.expect("keep my draft", absent="Projects & tools")
     t.click("+")
-    t.expect("a command, a conversation or a file")
+    t.expect("a command, a thread or a file")
     t.keys("Escape")
-    t.expect("keep my draft", absent="a command, a conversation or a file")
+    t.expect("keep my draft", absent="a command, a thread or a file")
     t.keys("C-u", "C-z")
     t.click("Hide sidebar")
     t.expect("⌃Z E sidebar", absent="PROJECTS")

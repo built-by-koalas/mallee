@@ -570,8 +570,8 @@ pub(crate) fn current(pane: &str, agent: &str, expected: &Asks) -> Result<Asks, 
 
 /// Why a request that is `unread` gets no yes from here.
 pub fn elsewhere(agent: &str, a: &Asks) -> String {
-    if mallee_driver::asks::cut(agent, a) { return "The whole command isn't on the screen. Open this conversation in Terminal to answer.".into(); }
-    format!("This request is answered in {agent}'s own terminal. Open this conversation in Terminal to answer.")
+    if mallee_driver::asks::cut(agent, a) { return "The whole command isn't on the screen. Open this thread in Terminal to answer.".into(); }
+    format!("This request is answered in {agent}'s own terminal. Open this thread in Terminal to answer.")
 }
 
 /// The choice, from 1, that is the no to a request that is `unread`: the one answer it takes from here (`refuse`). None

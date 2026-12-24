@@ -1478,7 +1478,7 @@ impl App {
             .find_map(|l| l.strip_prefix("/dev/")?.split_once(' ').filter(|(t, _)| *t == tty).map(|(_, id)| id.into()))
     }
 
-    fn left_do(&mut self, row: Row) {
+    pub(super) fn left_do(&mut self, row: Row) {
         let focused = self.left_at.take().is_some();
         if let Item::Thread { id, .. } = &row.item { self.sidebar.returned.remove(id); }
         if matches!(row.item, Item::Koala | Item::Project(_) | Item::Thread { .. } | Item::Agent(_) | Item::Remote { .. } | Item::Pane(_) | Item::New | Item::NewIn(_) | Item::Archived)

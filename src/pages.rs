@@ -237,7 +237,7 @@ impl App {
 
     fn page_thread(&mut self, pane: &str, conversation: &str, folder: &str) {
         if pane.is_empty() && conversation.is_empty() {
-            return self.session.note = "This agent left no conversation to open".into();
+            return self.session.note = "This agent left no thread to open".into();
         }
         if !self.leave_page() { return; }
         if let Some(i) = self.session.tabs.iter().position(|t| !pane.is_empty() && t.pane == pane) { return self.to_tab(i); }

@@ -61,6 +61,10 @@ pub fn claude(screen: &str) -> Live {
     let tool_at = above.iter().rposition(|l| folded(l));
     // ⏺ on macOS, ● where its font has no ⏺ (Linux)
     let mark = |l: &str| l.trim_start().starts_with(['⏺', '●']);
+    // stopped: the call it stopped at still stands, and runs no more, whatever claude draws under it
+    let last = above.iter().rposition(|l| mark(l) || folded(l)).unwrap_or(0);
+    // (but for a turn that has begun since, which says so by its spinner)
+    if !working("claude", screen) && above[last..].iter().any(|l| l.trim_start().strip_prefix('⎿').is_some_and(|t| t.trim_start().starts_with("Interrupted · "))) { return Live::default(); }
     // a running call's ⏺ blinks: drawn off, its line is two in with its ⎿ result right under it (text never has one)
     let blinked = |i: usize| {
         let l = above[i];
@@ -307,7 +311,7 @@ pub fn sign_in(screen: &str) -> bool {
         let l = l.to_lowercase();
         let status = l.trim_start_matches(|c: char| !c.is_alphanumeric());
         if l.trim_start().starts_with(['❯', '›', '>']) { return false; }
-        status.starts_with("sign in with your") || status.starts_with("waiting for approval") || l.contains("please run /login")
+        status.starts_with("sign in with your") || status.starts_with("waiting for approval") || l.contains("please run /login") || l.contains("sign-in expired. run /connect")
             || status.starts_with("not authenticated") || status.starts_with("you are not authenticated")
             || l.contains(": not authenticated") || status.starts_with("select login method")
     })
@@ -338,6 +342,21 @@ mod tests {
     use super::*;
 
     const RULE: &str = "────────────────────────────────────────";
+
+    #[test]
+    fn an_expired_sign_in_is_a_sign_in() {
+        assert!(sign_in("  ┃  Error: sign-in expired. Run /connect\n"));
+    }
+
+    #[test]
+    fn a_stopped_call_runs_no_more_under_a_notice() {
+        for call in ["⏺ Bash(sleep 100)", "  Running 1 shell command…"] {
+            let screen = format!("❯ count the pears\n\n{call}\n  ⎿  Interrupted · What should Claude do instead?\n\n                                        new task? /clear to save 90k tokens\n{RULE}\n❯ \n{RULE}\n  ? for shortcuts\n");
+            assert!(!working("claude", &screen) && claude(&screen).doing.is_empty(), "{screen}");
+            let again = screen.replace("new task? /clear to save 90k tokens", "✻ Working… (2s · esc to interrupt)");
+            assert!(working("claude", &again) && !claude(&again).doing.is_empty(), "{again}");
+        }
+    }
 
     #[test]
     fn a_reply_drawn_again_and_a_notice_are_not_the_reply() {

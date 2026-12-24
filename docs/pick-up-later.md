@@ -4,29 +4,29 @@ Mallee runs your agents in tmux, so closing the terminal stops nothing. Coming b
 
 ## Come back
 
-Run `mallee` in the project. koala's home has **Resume conversation** at the top: **Ctrl+Z** then **L**.
+Run `mallee` in the project. koala's home has **Resume thread** at the top: **Ctrl+Z** then **L**.
 
-![This project's conversations](screens/conversations.png)
+![This project's threads](screens/conversations.png)
 
-**Enter** takes a conversation up again with its agent. **Tab** hands it to a different agent.
+**Enter** takes a thread up again with its agent. **Tab** hands it to a different agent.
 
-## Find an old conversation
+## Find an old thread
 
-- **Ctrl+K** on an empty prompt searches commands and conversations together.
-- **Ctrl+Z** then **P** lists your projects, each with its conversations.
-- From a shell, `mallee thread search <words>` finds the turns that said them, in every agent's conversations.
+- **Ctrl+K** on an empty prompt searches commands and threads together.
+- **Ctrl+Z** then **P** lists your projects, each with its threads.
+- From a shell, `mallee thread search <words>` finds the turns that said them, in every agent's threads.
 
-![Projects, and the conversations of the selected one](screens/projects.png)
+![Projects, and the threads of the selected one](screens/projects.png)
 
-![Ctrl+K: commands and conversations](screens/find.png)
+![Ctrl+K: commands and threads](screens/find.png)
 
 ## Ask why
 
-`mallee thread why src/search.js:5` finds the conversation that made the commit that changed that line, and what was asked. It works with a commit too: `mallee thread why a1b2c3d`.
+`mallee thread why src/search.js:5` finds the thread that made the commit that changed that line, and what was asked. It works with a commit too: `mallee thread why a1b2c3d`.
 
 ## Keep what matters
 
-Decisions that should outlast a conversation, such as *"tests use node --test, not jest"*, go in memory:
+Decisions that should outlast a thread, such as *"tests use node --test, not jest"*, go in memory:
 
 ```sh
 mallee memory add "Tests use node --test, not jest"

@@ -32,7 +32,7 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 - **Start a thread.** Press **New thread** under a project, say what you want, and choose the agent and its model. An agent that nobody has signed in to says so in the list. **In its own copy** leaves your files as they are. **In the folder itself** changes them right away.
 - **Add a project.** Press **Add a folder…** and choose its folder.
 - **Write to an agent.** Enter sends, **Shift+Enter** starts a new line. While the agent works, Enter or **Send now** reaches it at once; **Send when done** (**Alt+Enter**, on a Mac **Option+Enter**) waits for it.
-- **Switch the agent, model or effort.** Press the agent's name under the message box, or **Ctrl+P**. Choose, then press the button beside the line that says what will happen. If the agent is at work, a new model waits until it is done; for another agent, stop this one first. **Compact**, **New conversation** and **Fork to a helper** are there too. For a fork, write the helper's task in the message box first; it works in the same folder. A helper's own agent and model can't be switched in the browser.
+- **Switch the agent, model or effort.** Press the agent's name under the message box, or **Ctrl+P**. Choose, then press the button beside the line that says what will happen. If the agent is at work, a new model waits until it is done; for another agent, stop this one first. **Compact**, **New thread** and **Fork to a helper** are there too. For a fork, write the helper's task in the message box first; it works in the same folder. A helper's own agent and model can't be switched in the browser.
 - **Read its changes.** Press **Changes** at the top of a thread for all changed files in its folder, with their added and removed lines. It is there once the agent has edited files. In the folder itself it lists only what isn't committed yet. If you opened a [review](review.md) in that folder, it is there too, and shows what that review covers. Very long changes are cut short, and the page says so. Of a file that can hold secrets, such as `.env`, it shows the name and the counts, not the lines. To take them over from its own copy, ask its agent to commit, then merge its branch with git.
 - **Stop an agent** with the square button beside the message box. What it changed so far is kept.
 - **Answer questions.** Pick an answer, then press **Send answer**. Picking alone sends nothing.
@@ -114,7 +114,7 @@ These are in the terminal app:
 : The page tries again by itself. If it stays so, run `mallee web`. Your agents go on.
 
 **"This may or may not have arrived"**
-: The connection broke while your message was on its way. Look at the conversation first, then press **Send it again** or **Put it back in the box**.
+: The connection broke while your message was on its way. Look at the thread first, then press **Send it again** or **Put it back in the box**.
 
 **"The agent's own screen is open in the terminal. Close it there first."**
 : You or someone else has the agent's own terminal open, and the browser doesn't type into that. Go back to the thread there, then send again.
