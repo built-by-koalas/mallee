@@ -222,8 +222,9 @@ def measure(root: Path) -> dict[str, float]:
         data = f"\033[<0;8;{row}M\033[<0;8;{row}m".encode()
         began = c.press("-H", *(f"{b:02x}" for b in data))
         switch_ms.append(c.until(lambda s, m=f"Mark{n:02d}x2": m in s, began))
+        c.until(lambda s: "waking" not in s, began)   # (no other thread is taken up while one starts)
     out["open_ms"], out["switch_ms"] = statistics.median(switch_ms[:3]), statistics.median(switch_ms[3:])
-    print(f"a thread opened from the list for the first time (its agent starts): {p(switch_ms[:3])}", flush=True)
+    print(f"a thread opened from the list for the first time (its words; its agent starts): {p(switch_ms[:3])}", flush=True)
     print(f"back to a thread already open: {p(switch_ms[3:])}", flush=True)
 
     # an agent that takes 3 s to show its box: are the thread's words there before it?

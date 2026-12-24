@@ -1587,7 +1587,7 @@ impl App {
     /// Show Koala until there is a conversation, but leave home as soon as a message is sent.
     fn welcome(&self) -> bool {
         (self.session.home() || self.is_koala() && self.shown.is_empty() && !self.session.working())
-            && !self.session.disconnected() && !self.session.starting.as_ref().is_some_and(|s| s.words.is_some())
+            && !self.session.disconnected() && !self.session.starting.as_ref().is_some_and(|s| s.words.is_some() || s.conv.is_some())
     }
 
     fn koala_welcome(&self) -> bool {
