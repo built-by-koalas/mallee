@@ -155,7 +155,7 @@ test("a name in the conversation is its file, as a whole path too, and not anoth
 
 test("files by folder, and the terminal review's keys", () => {
   const files = [{ dir: "src", n: 1 }, { dir: "docs", n: 2 }, { dir: "src", n: 3 }];
-  assert.deepEqual(byFolder(files).map(([dir, its]) => [dir, its.map((f) => f.n)]), [["src", [1, 3]], ["docs", [2]]]);
+  assert.deepEqual(byFolder(files).map(([dir, its]) => [dir, its.map((f) => f.n)]), [["src", [1]], ["docs", [2]], ["src", [3]]]);
   assert.deepEqual(stepOf("", "n"), { to: "finding", way: 1 });
   assert.deepEqual(stepOf("[", "h"), { to: "change", way: -1 });
   assert.deepEqual(stepOf("]", "f"), { to: "file", way: 1 });

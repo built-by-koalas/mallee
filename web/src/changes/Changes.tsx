@@ -339,8 +339,8 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
             {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}<Counts added={changes.added} removed={changes.removed} /></>}
           </p>
           <ul class="ch-files-list">
-            {byFolder(files).flatMap(([dir, its]) => [
-              dir !== "" && <li key={`${dir}/`} class="ch-folder">{dir}/</li>,
+            {byFolder(files).flatMap(([dir, its], run) => [
+              dir !== "" && <li key={`${run} ${dir}/`} class="ch-folder" aria-hidden="true">{dir}/</li>,
               ...its.map((file) => (
               <li key={file.path}>
                 <button
@@ -355,6 +355,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
                   <FileIcon />
                   <span class="ch-file-label">
                     <span class="ch-file-base">{file.base}</span>{" "}
+                    {file.dir !== "" && <span class="hidden">{file.dir}</span>}
                   </span>{" "}
                   <Counts added={file.added} removed={file.removed} told={file.told} />
                 </button>

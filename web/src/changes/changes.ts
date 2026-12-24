@@ -162,11 +162,15 @@ export function diffRowSign(row: DiffRow): "" | " " | "-" | "+" {
 /** Whether a name in the conversation is this file: it can be the whole path or from the root of the folder. */
 export const sameFile = (said: string, file: string): boolean => said === file || said.endsWith(`/${file}`);
 
-/** The files by folder, as the terminal's review lists them: folders in the order their first file came. */
+/** The files under their folders, in the order they stand: none moves, so a folder that comes again is named again. */
 export function byFolder<T extends { dir: string }>(files: readonly T[]): [string, T[]][] {
-  const folders = new Map<string, T[]>();
-  for (const file of files) folders.set(file.dir, [...(folders.get(file.dir) ?? []), file]);
-  return [...folders];
+  const runs: [string, T[]][] = [];
+  for (const file of files) {
+    const last = runs.at(-1);
+    if (last?.[0] === file.dir) last[1].push(file);
+    else runs.push([file.dir, [file]]);
+  }
+  return runs;
 }
 
 export interface Step {
