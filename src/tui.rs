@@ -230,7 +230,7 @@ impl Default for Layout {
             background: Background::Black,
             theme: Theme::Dark,
             hints: true,
-            mode: if fs::read_to_string(config_file("write")).is_ok_and(|s| s.trim() == "canvas") { Mode::Canvas } else { Mode::Chat },
+            mode: unchosen(&fs::read_to_string(config_file("write")).unwrap_or_default()),
             vim_keys: false,
             width,
             centered: false,
@@ -242,6 +242,9 @@ impl Default for Layout {
         }
     }
 }
+
+/// The layout where tui.toml names none: Canvas, but for one who chose Chat in the file that held the choice before it.
+fn unchosen(write: &str) -> Mode { if write.trim() == "chat" { Mode::Chat } else { Mode::Canvas } }
 
 pub fn written() -> Option<std::time::SystemTime> {
     fs::metadata(config_file("tui.toml")).and_then(|m| m.modified()).ok()
@@ -668,6 +671,18 @@ mod tests {
         assert_eq!(l.chat.tool_detail("claude", "Bash").0, Detail::Folded);
         assert_eq!(l.chat.tool_detail("claude", "ToolSearch").0, Detail::Hidden);
         assert_eq!(parse("[chat]\ntools = 'hidden'").unwrap().chat.tool_detail("codex", "apply_patch").0, Detail::Hidden);
+    }
+
+    #[test]
+    fn canvas_where_nobody_chose_and_a_choice_stays() {
+        assert_eq!(["", "canvas\n", "chat\n", "?"].map(unchosen), [Mode::Canvas, Mode::Canvas, Mode::Chat, Mode::Canvas]);
+        assert_eq!(parse("mode = 'chat'").unwrap().mode, Mode::Chat);
+        assert_eq!(parse("mode = 'canvas'").unwrap().mode, Mode::Canvas);
+        // (switched to Chat, it is written down, though Chat was what one had without choosing before)
+        let start = parse("mode = 'canvas'").unwrap();
+        let mut chat = start.clone();
+        chat.switch();
+        assert_eq!(parse(&edited("mode = 'canvas'", &start, &chat).unwrap()).unwrap().mode, Mode::Chat);
     }
 
     #[test]

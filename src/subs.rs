@@ -250,8 +250,18 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
     let (pane, question) = match &s.live { Some((p, Some(t))) => (Some(p), t.question.as_ref()), Some((p, None)) => (Some(p), None), None => (None, None) };
     let inner = ask_card::text_width(width);
     let host = pane.map_or(String::new(), |p| format!(" · {}", host_label(&p.machine)));
-    let who = view::one_row(vec![view::agent_mark(&s.agent), Span::styled(format!("◆{}", view::CLEAR), Style::new().fg(Color::Yellow)),
-        Span::styled(format!("{} asks · {}, sub of {}{host}", s.name, s.agent, app.agent_name()), view::grey())], inner);
+    // on a canvas one card stands of all that wait: where it is in the line, at its head's right end
+    let order = app.asked_order.borrow();
+    let count = pane.filter(|_| app.canvas_on() && order.len() > 1).and_then(|p| order.iter().position(|o| o.0 == p.id))
+        .map(|at| format!("{} of {} · tab next", at + 1, order.len()));
+    drop(order);
+    let taken = count.as_ref().map_or(0, |c| Line::from(c.as_str()).width() + 2);
+    let mut who = view::one_row(vec![view::agent_mark(&s.agent), Span::styled(format!("◆{}", view::CLEAR), Style::new().fg(Color::Yellow)),
+        Span::styled(format!("{} asks · {}, sub of {}{host}", s.name, s.agent, app.agent_name()), view::grey())], inner.saturating_sub(taken));
+    if let Some(count) = count {
+        let pad = inner.saturating_sub(who.width() + taken - 2);
+        who.spans.extend([Span::raw(" ".repeat(pad)), Span::styled(count, view::grey())]);
+    }
     // what a stream asks is answered in it; a sub on another machine has its pane here
     // (nor claude's yes to a plan, whose words are in its own thread)
     let terminal = |q: &sub::Question| q.request.is_none() && crate::asks::unread(&s.agent, &q.asks) || mallee::plan::claudes(&s.agent, &q.asks);
@@ -309,9 +319,17 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         (view::one_row(vec![Span::styled(said, style)], inner), (quick.is_none() && !sending).then(|| format!("tab|{}", p.id)))
     });
     let (foot, opens) = foot.map_or((None, None), |(line, key)| (Some(line), key));
-    let mut card = ask_card::rows(&ask_card::Ask { who, text: "", command: None, choices: &choices, picked: picked.map(|n| n as usize - 1),
-        send: (picked.is_some() && !sending).then_some(if sends { "send" } else { "open" }), keys: keyed, foot }, width).into_iter();
+    let card = ask_card::rows(&ask_card::Ask { who, text: "", command: None, choices: &choices, picked: picked.map(|n| n as usize - 1),
+        send: (picked.is_some() && !sending).then_some(if sends { "send" } else { "open" }), keys: keyed, foot }, width);
     page.blank();
+    // a canvas's card stands over the writing line with three rows of the thread over it, and choices are never cut: where
+    // they don't fit, one line that opens the sub's thread
+    if app.canvas_on() && card.len() + 3 > usize::from(app.card_room) && let Some(p) = pane {
+        let line = view::one_row(vec![Span::styled("◆ ", Style::new().fg(Color::Yellow)), Span::styled(format!("{} asks · tab or click to answer", s.name), Style::new().bold())], width);
+        page.actions(line, vec![format!("fit|{}", p.id)]);
+        return page.blank();
+    }
+    let mut card = card.into_iter();
     page.out.extend(card.next().map(|row| row.line));
     let barred = |line: Line<'static>| {
         let mut spans = vec![ask_card::bar(keyed)];
@@ -663,6 +681,19 @@ mod tests {
             let hit = row(&app, "pick|");
             crate::plan_comments::click(&mut app, hit);
             assert_eq!(app.sub_answer.get("%docs"), Some(&(question("two").key(), 2)));
+            // the thread's own question takes the card's place and goes: back where it stood, with its mark, the card has
+            // only just come, and a click at once on Send sends nothing
+            draw(&mut app, "two");
+            app.card_rows.borrow_mut().values_mut().for_each(|at| at.1 = None);
+            app.session.state.asks = Some(crate::plan_comments::runs("ls"));
+            app.session.dirty = true;
+            draw(&mut app, "two");
+            app.session.state.asks = None;
+            app.session.dirty = true;
+            draw(&mut app, "two");
+            let hit = row(&app, "send|");
+            crate::plan_comments::click(&mut app, hit);
+            assert!(app.session.note == crate::CARD_MOVED && app.sending_choice.is_empty(), "{} {:?}", app.session.note, app.sending_choice);
         });
     }
 
@@ -1073,6 +1104,8 @@ while True:
                 app.sub_answer.insert("%docs".into(), (question.key(), n));
                 app.sub_card = Some(("%docs".into(), question.key()));
                 (app.cols, app.reading) = (80, 74);
+                // (the heights below are Chat's)
+                app.layout.mode = crate::tui::Mode::Chat;
                 app.layout_thread();
                 over(&mut app);
                 let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, h)).unwrap();
@@ -1112,6 +1145,9 @@ while True:
                 assert!(h < 39 || rows.contains("Which first?"), "{rows}");
             }
             assert!(gave_way);
+            // Canvas, the layout where nobody chose: cut, a yes only opens there too
+            let (rows, key) = under(&|a: &mut App| { a.layout.mode = crate::tui::Mode::Canvas; a.layout_thread(); }, &long, 1, 24);
+            assert!(rows.contains(OPEN) && !rows.contains(SEND) && key == "tab", "{key} {rows}");
             // scrolled, a yes goes only with the card's last row in view as well as its first
             let mut seen = [false; 2];
             for scroll in 0..14 {
@@ -1208,6 +1244,8 @@ while True:
     fn a_subs_two_commands_are_two_in_its_card_and_under_the_fold() {
         crate::plan_comments::alone("subs::tests::a_subs_two_commands_are_two_in_its_card_and_under_the_fold", || {
             let (mut app, _tx) = crate::plan_comments::app();
+            // (two cards on one page: a canvas stands one at a time)
+            app.layout.mode = crate::tui::Mode::Chat;
             let question = sub::Question { asks: crate::plan_comments::runs("echo\nrm -rf ~"), request: None, custom: false };
             for name in ["docs", "tests"] {
                 let (mut pane, tab) = running(name, "asks", &question.asks.text);
@@ -1231,6 +1269,7 @@ while True:
     fn a_reply_that_ends_in_a_folds_mark_takes_no_ones_key() {
         crate::plan_comments::alone("subs::tests::a_reply_that_ends_in_a_folds_mark_takes_no_ones_key", || {
             let (mut app, _tx) = crate::plan_comments::app();
+            app.layout.mode = crate::tui::Mode::Chat;
             for (n, text) in [(2, "Press ` ›`\n\nthen ` ⌄`"), (3, "| a | b |\n|---|---|\n| x | ` ›` |")] {
                 app.session.live.insert(n, Box::new(Turn { n, kind: "said".into(), text: text.into(), ..Default::default() }));
             }
@@ -1274,10 +1313,12 @@ while True:
             assert_eq!(sent, [true; 2]);
             // Canvas: the keys back with the message box, the draft that enter sends is in view again
             app.layout.mode = crate::tui::Mode::Canvas;
+            app.session.dirty = true;
             app.sub_answer.clear();
+            // (18 rows: at 16 the card would leave the thread under three lines, and is one line instead)
             for keys in [&[tab, tab, tab][..], &[tab, tab, ratatui::crossterm::event::KeyCode::Esc]] {
                 (app.sub_card, app.scroll) = (None, 0);
-                for key in keys { draw(&mut app, 16); app.key((*key).into()); }
+                for key in keys { draw(&mut app, 18); app.key((*key).into()); }
                 assert!(app.sub_card.is_none() && app.scroll == 0, "{keys:?} {}", app.scroll);
             }
             // a yes chosen, then a draft over all of the page: Tab shows the card, before that nothing goes from it
@@ -1288,10 +1329,11 @@ while True:
             assert!(!app.sub_sends.borrow().is_empty());
             app.sub_card = None;
             app.input.set(&"a line\n".repeat(60));
-            draw(&mut app, 16);
+            draw(&mut app, 18);
             assert!(app.sub_sends.borrow().is_empty());
+            // (the one asked first is in hand, the other waits behind it)
             app.key(tab.into());
-            assert!(draw(&mut app, 16).contains("tests no"));
+            assert!(draw(&mut app, 18).contains("docs no"));
             app.input.clear();
             app.layout.mode = crate::tui::Mode::Chat;
             app.sub_answer.clear();

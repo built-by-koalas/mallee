@@ -19,6 +19,17 @@ def environment(home: Path):
             "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data")}
 
 
+def in_both_layouts():
+    """A safety suite runs in Canvas, where mallee is to open for who chose nothing, and again in Chat. Both count.
+    MALLEE_TEST_LAYOUT=canvas (or chat) runs one of them alone."""
+    if os.environ.get("MALLEE_TEST_LAYOUT"): return
+    worst = 0
+    for layout in ("canvas", "chat"):
+        print(f"== layout {layout}", flush=True)
+        worst = max(worst, abs(subprocess.run([sys.executable, *sys.argv], env={**os.environ, "MALLEE_TEST_LAYOUT": layout}).returncode))
+    sys.exit(worst)
+
+
 # Always on the thread's tab line, whatever else is drawn: mallee is up and shows the thread.
 READY = "◨"
 
@@ -33,6 +44,12 @@ class Terminal:
             path = cache / f"models-{provider}.json"
             if not path.exists():
                 path.write_text("[]")
+        # The suites on this were written for Chat: each home is one whose person chose it, unless a part says otherwise.
+        # (the safety suites choose Canvas too: `in_both_layouts`)
+        chose = home / "config/mallee/write"
+        if not chose.exists():
+            chose.parent.mkdir(parents=True, exist_ok=True)
+            chose.write_text(os.environ.get("MALLEE_TEST_LAYOUT", "chat") + "\n")
         self.home = home
         self.target = target or home.name
         self.clicked = ""

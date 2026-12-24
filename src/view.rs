@@ -2071,6 +2071,23 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     // a question open in one: its card is drawn last, under the reply being written, and so stands still over the message
     // box while the agent works. A card that climbs gets clicks meant for another row of it
     let open = |s: &crate::sub::Sub| !s.compared && s.live.as_ref().is_some_and(|(_, t)| t.as_ref().is_some_and(|t| t.question.is_some()));
+    // On a canvas one card stands at a time: of the one asked first, or the one Tab or a click brought. The others have
+    // their one line where they were started; under the thread's own question they all do.
+    let canvas = app.canvas_on() && sub.is_none();
+    let of = |s: &crate::sub::Sub| s.live.as_ref().and_then(|(p, t)| Some((p.id.clone(), t.as_ref()?.question.as_ref()?.key())));
+    if canvas {
+        let asking: Vec<(String, u64)> = subs.iter().filter(|s| open(s)).filter_map(of).collect();
+        let mut order = app.asked_order.borrow_mut();
+        // by when each was asked: a new question of the same sub goes to the back, or one that asks a lot holds up the rest
+        order.retain(|o| asking.contains(o));
+        for a in asking { if !order.contains(&a) { order.push(a); } }
+    }
+    let in_hand = canvas.then(|| {
+        let order = app.asked_order.borrow();
+        let at = app.sub_card.as_ref().and_then(|on| order.iter().position(|o| o.0 == on.0)).unwrap_or(0);
+        order.get(at).map(|o| o.0.clone())
+    }).flatten();
+    let below = |s: &crate::sub::Sub| -> Line<'static> { Line::from(vec![Span::styled("◆ ", Style::new().fg(Color::Yellow)), Span::styled(s.name.clone(), Style::new().bold()), Span::styled(format!("  {}  asks, below", s.agent), grey())]) };
     let mut due: Vec<&crate::sub::Sub> = Vec::new();
     let last_at = turns.len();
     let handed_at = turns.iter().rposition(|t| t.kind == "switch");
@@ -2082,6 +2099,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             stepped.set(false);
         }
         due.extend(subs.iter().filter(|s| s.at == at && !open(s)));
+        if canvas { for s in subs.iter().filter(|s| s.at == at && open(s)) { out.extend([Line::default(), below(s)]); } }
         // The live question card already shows this request. It isn't a permission prompt.
         if last_turn == Some(t as *const Turn) && t.status.is_empty() && matches!(t.kind.as_str(), "tool" | "did")
             && let Some(a) = &app.session.state.asks
@@ -2358,8 +2376,15 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             out.push(Line::styled(SPINNING, Style::new().fg(BLUE)));
         }
     }
-    due.extend(subs.iter().filter(|s| open(s)));
-    block(&mut due, &mut out);
+    if canvas { for s in subs.iter().filter(|s| s.at == last_at && open(s)) { out.extend([Line::default(), below(s)]); } }
+    if canvas && app.session.state.asks.is_some() {
+        for s in subs.iter().filter(|s| open(s)) {
+            out.extend([Line::default(), Line::styled(format!("◆ {} asks too · after yours", s.name), Style::new().fg(Color::Yellow))]);
+        }
+    } else {
+        due.extend(subs.iter().filter(|s| open(s) && (!canvas || of(s).is_some_and(|o| in_hand.as_ref().is_some_and(|h| *h == o.0)))));
+        block(&mut due, &mut out);
+    }
     charge("end", &mut since);
     laid_done();
     costs.sort_by_key(|(_, d)| std::cmp::Reverse(*d));
@@ -4839,54 +4864,64 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
     let labels = app.labels();
     let mut room = app.tab_action_space(w, &labels);
     let branch = app.canvas_on() && !app.session.branch.is_empty();
+    let wt = app.world.as_ref().and_then(|m| m.here(&app.session.root.to_string_lossy()));
+    // the worktree by the name the person gave it, else its folder's, and the machine where it is another one: in both layouts
+    let name = wt.map(|wt| {
+        let on = if !wt.machine.is_empty() && wt.machine != "local" { format!("@{}", wt.machine) } else { String::new() };
+        format!("{}{on}", wt.label.as_deref().unwrap_or(&wt.name))
+    });
+    let name = name.as_deref().unwrap_or(&app.session.branch);
     let show_subs = !side_open(app, frame.area().width);
     // the sidebar says it where it is open
     let focus = if left_open(app, frame.area().width) { None } else { app.in_focus() };
-    let mut item = |text: String, style: Style, action: Hit| {
+    let mut item = |text: String, style: Style, action: Hit, after: &str| {
         if room < 6 { return; }
         let text = if matches!(action, Hit::Machines) && branch {
-            let space = (room as usize).saturating_sub((shown(&app.session.branch) + 7).min(21));
+            let space = (room as usize).saturating_sub((shown(name) + 7).min(21));
             let summary = text.split_once(" · ").map_or(&*text, |(_, state)| state);
             if shown(&text) <= space { text }
             else if shown(summary) <= space { summary.to_owned() }
             else if space >= 7 { "Remotes".into() }
             else { return; }
         } else { cut(&text, room as usize) };
-        let len = Span::raw(&text).width() as u16;
+        let mut line = Line::styled(text, style);
+        // `after` in grey before the ▾, where all of it has room with the gap the tabs keep from it
+        if !after.is_empty() && line.width() + shown(after) + 4 <= room as usize {
+            let words = line.to_string();
+            line = Line::from(vec![Span::styled(words.trim_end_matches(" ▾").to_owned(), style), Span::styled(format!(" {after}"), grey()), Span::styled(" ▾", style)]);
+        }
+        let len = line.width() as u16;
         edge -= len;
-        put(frame, edge, 0, len, Line::styled(text, style));
+        put(frame, edge, 0, len, line);
         hit(app, edge, 0, len, 1, action);
         edge = edge.saturating_sub(3);
         room = room.saturating_sub(len + 3);
     };
     if !matches!(app.overlay, Overlay::None | Overlay::Modes | Overlay::Split(_) | Overlay::Palette | Overlay::Ribbon) {
-        item(app.keys.hint("esc", "back"), grey(), Hit::Back);
+        item(app.keys.hint("esc", "back"), grey(), Hit::Back, "");
     }
     if let Some(only) = focus {
-        item(format!("⑂ {} ×", only.name), grey(), Hit::Leader('f'));
+        item(format!("⑂ {} ×", only.name), grey(), Hit::Leader('f'), "");
     }
     let subs = app.session.tabs.get(1..).unwrap_or_default();
     if !subs.is_empty() && show_subs {
         let asks = subs.iter().filter(|t| t.state == "asks").count();
         if asks > 0 {
-            item(format!("{asks} waiting"), Style::new().fg(Color::Yellow).bold(), Hit::Subs);
+            item(format!("{asks} waiting"), Style::new().fg(Color::Yellow).bold(), Hit::Subs, "");
         } else {
             let working = subs.iter().filter(|t| t.state == "working").count();
-            item(format!("{working}/{} active", subs.len()), grey(), Hit::Subs);
+            item(format!("{working}/{} active", subs.len()), grey(), Hit::Subs, "");
         }
     }
     if (branch || w >= 72) && let Some(m) = &app.world
         && let Some(status) = machine_status(&m.standing.machines, app.checking_machines) {
-        item(status, HOME_META, Hit::Machines);
+        item(status, HOME_META, Hit::Machines, "");
     }
     if branch {
-        item(format!("⑂ {} ▾", app.session.branch), home_key(), Hit::Leader('w'));
-    } else if let Some(wt) = app.world.as_ref().and_then(|m| m.here(&app.session.root.to_string_lossy())) {
-        let name = wt.label.as_deref().unwrap_or(&wt.name);
-        let on = if !wt.machine.is_empty() && wt.machine != "local" { format!("@{}", wt.machine) } else { String::new() };
-        item(format!("{name}{on} ▾"), grey(), Hit::Leader('w'));
-    } else if !app.session.branch.is_empty() {
-        item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
+        let after = if wt.is_some_and(|wt| wt.label.as_deref().unwrap_or(&wt.name) != app.session.branch) { &*app.session.branch } else { "" };
+        item(format!("⑂ {name} ▾"), home_key(), Hit::Leader('w'), after);
+    } else if !name.is_empty() {
+        item(format!("{name} ▾"), grey(), Hit::Leader('w'), "");
     }
     let end = app.tab_line(frame, x, edge.saturating_sub(x), labels);
     // the folder has the end of the line in koala's home
@@ -5964,6 +5999,9 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     app.hits.borrow_mut().clear();
     app.rows.borrow_mut().clear();
     app.tabs.clear_body();
+    // a card the last frame didn't draw has left: back where it stood, it has only just come, and takes no click at once
+    let seen = std::mem::take(&mut *app.card_seen.borrow_mut());
+    app.card_rows.borrow_mut().retain(|line, _| seen.contains(line));
     if app.overlay == Overlay::Stack { return stack_page(app, frame); }
     if app.overlay == Overlay::NewWorktree { return new_wt_card(app, frame); }
     if app.page.is_none() && let Some(says) = opening(app) {
@@ -6067,12 +6105,15 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     }
     let mut below = if opened.is_empty() { top_y } else { grid::RULE + 2 + opened.len() as u16 };
     let editing = draft_visible(app) && asking(app).is_none();
-    let inline = editing && app.canvas_on();
+    // a sub's question that waits stands still right over the writing line: a canvas is laid out as Chat while one does,
+    // the line at the bottom and the agent's new words above the card (features/canvas-card/DRAWING.md)
+    let standing = if app.canvas_on() && asking(app).is_none() { crate::subs::last_card(&app.shown) } else { None };
+    let inline = editing && app.canvas_on() && standing.is_none();
     let modes = app.overlay == Overlay::Modes;
     let chips = composer_chips(app);
     let bottom = footer.saturating_sub(margin + if editing { gap } else { 0 });
     // the thread's text keeps its readable width; the card and the status line run to the margins
-    let wide = editing && !inline && !app.layout.centered && split_rule(app, full.width).is_none();
+    let wide = editing && !app.canvas_on() && !app.layout.centered && split_rule(app, full.width).is_none();
     let (cx, cw) = if wide || !editing && asking(app).is_none() { (px, pw) } else { (x, w) };
     let field = editing.then(|| draft(app, cw));
     let rows = field.as_ref().map_or(0, |d| d.lines.len().max(1));
@@ -6081,8 +6122,8 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     // ponytail: its card counted as in view by lines, not by wrapped rows
     let taken = if inline { rows as u16 } else if editing { rows.min(COMPOSER_ROWS as usize) as u16 } else { composer_rows(app, cw, full.height) + 1 };
     let free = bottom.saturating_sub(below + chips + taken + gap + 1) as usize;
-    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r <= free);
-    let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
+    let in_view = |pane: &str| (app.scroll == 0 || standing.is_some()) && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r <= free);
+    let asking_sub = (!side && standing.is_none()).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
     // with the blank row over it, where rows are not short
     let notice = if asking_sub.is_some() { 1 + gap } else { 0 };
     let turn = if app.short_window || app.layout.thread().compact { 3 } else if inline { TURN_ROWS } else { TURN_ROWS - 2 };
@@ -6158,6 +6199,12 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let tail = if inline { separation + chips as usize + if modes { n as usize } else { rows } } else { 0 };
     let after = field.as_ref().map_or(0, |d| if modes { 0 } else { rows.saturating_sub(d.cursor.0 + 1) });
     let rows = app.fit_page(body.height, tail, after);
+    // (by what stands around the page, not by how the page is laid out: else a card too big and its one line take turns)
+    let card_room = bottom.saturating_sub(below + chips + gap + 2);
+    if card_room != app.card_room {
+        app.card_room = card_room;
+        if app.canvas_on() && !app.asked_order.borrow().is_empty() { app.session.dirty = true; }
+    }
     let visible = tail.saturating_sub(app.scroll);
     if inline {
         // A note starts at the top and only follows the bottom once it fills the viewport.
@@ -6172,11 +6219,27 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         first_chip = queued - queue.height;
         if modes && app.scroll == 0 { picker = body.bottom() + u16::from(options > 1); }
     }
+    // scrolled up, the card stays where it is and the page goes by above it: drawn by itself, the thread over it
+    let mut pinned = None;
     if !welcome {
         let mut transcript = body;
         transcript.height -= visible.min(transcript.height as usize) as u16;
         let scroll = app.scroll.saturating_sub(tail);
-        draw_lines(app, frame, transcript, &app.shown, scroll);
+        let card = standing.as_ref().filter(|_| scroll > 0)
+            .map(|c| (c.start..app.shown.len()).map(|i| app.height(i, w)).sum::<u16>())
+            // (with three rows of the thread left over it, else it goes by with the page as before)
+            .filter(|rows| rows + 4 <= transcript.height);
+        match card {
+            Some(rows) => {
+                let mut above = transcript;
+                above.height -= rows + 1;
+                draw_lines(app, frame, above, &app.shown, scroll + rows as usize);
+                // (drawn last: what it may send is noted as it is drawn)
+                draw_lines(app, frame, Rect { y: transcript.bottom() - rows, height: rows, ..transcript }, &app.shown, 0);
+                pinned = Some(above.bottom());
+            }
+            None => draw_lines(app, frame, transcript, &app.shown, scroll),
+        }
     }
     app.composer_at.set(if inline { (queue.y, input.bottom()) } else { (top, bottom) });
     if let Some(field) = field {
@@ -6188,8 +6251,9 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     if app.scroll > 0 {
         let more = Line::styled(format!("↓ {} lines below · pgdn", app.scroll), HOME_META);
         let mw = w.min(more.width() as u16);
-        hit(app, x + w - mw, body.bottom(), mw, 1, Hit::Latest);
-        put_right(frame, x, body.bottom(), w, more);
+        let y = pinned.unwrap_or(body.bottom());
+        hit(app, x + w - mw, y, mw, 1, Hit::Latest);
+        put_right(frame, x, y, w, more);
     }
     if modes {
         if options == 1 {

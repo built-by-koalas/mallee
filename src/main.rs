@@ -881,6 +881,10 @@ struct App {
     pub sub_answer: std::collections::HashMap<String, (u64, u64)>,
     /// where each choice and Send of the subs' cards was last drawn, and when it last moved from there
     pub card_rows: std::cell::RefCell<std::collections::HashMap<String, (u16, Option<Instant>)>>,
+    /// the lines of cards the frame now drawn has on it: what it hasn't, comes anew
+    card_seen: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// the subs that ask, the one asked first at the front, with each's question (a canvas draws one card at a time)
+    pub asked_order: std::cell::RefCell<Vec<(String, u64)>>,
     /// a sub's question last answered, kept where another had taken its place: its pane, which
     pub sub_changed: std::collections::HashMap<String, u64>,
     /// the sub whose card in the thread has the keys (its pane), and for which question, by Tab or a choice clicked; what the
@@ -1012,6 +1016,8 @@ struct App {
     pub vim_ed: mallee::vim::Vim,
     /// Viewport height and the editable rows after the transcript in Canvas.
     body_rows: u16,
+    /// the rows a card may have over the writing line, however the page is laid out just now
+    pub(crate) card_room: u16,
     inline_rows: usize,
     reveal_caret: bool,
     /// Screen rows of the thread, bottom up, and whether each wraps into the next.
@@ -1261,6 +1267,7 @@ impl App {
             vim: false,
             vim_ed: mallee::vim::Vim::default(),
             body_rows: 20,
+            card_room: u16::MAX,
             inline_rows: 0,
             reveal_caret: false,
             rows: std::cell::RefCell::new(Vec::new()),
@@ -1319,6 +1326,8 @@ impl App {
             unfold_tools: false,
             sub_answer: Default::default(),
             card_rows: Default::default(),
+            card_seen: Default::default(),
+            asked_order: Default::default(),
             stop: None,
             halting: None,
             composer_at: Default::default(),
@@ -5513,6 +5522,7 @@ impl App {
     /// A line of a sub's card is drawn at this row.
     pub fn card_drawn(&self, key: &str, y: u16) {
         let Some(at) = card_line(key) else { return };
+        self.card_seen.borrow_mut().insert(at.into());
         let mut rows = self.card_rows.borrow_mut();
         let row = rows.entry(at.into()).or_insert((y, Some(Instant::now())));
         if row.0 != y { *row = (y, Some(Instant::now())); }
@@ -5526,6 +5536,12 @@ impl App {
 
     /// Tab: the keys to the card of the next sub up that asks in the thread, after the topmost one back to the message box.
     fn next_card(&mut self) -> bool {
+        // no room for its choices on a canvas: Tab goes to where they are
+        if let Some(pane) = self.folds.iter().find_map(|(_, k)| k.strip_prefix("fit|"))
+            && let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) {
+            self.to_tab(i);
+            return true;
+        }
         let mut cards: Vec<(String, u64)> = self.folds.iter().filter_map(|(_, k)| {
             let mut of = k.strip_prefix("pick|")?.split('|');
             Some((of.next()?.into(), of.next()?.parse().ok()?))
@@ -5533,6 +5549,8 @@ impl App {
         cards.dedup();
         // the lowest first: that is the one in view, whose words say Tab
         cards.reverse();
+        // on a canvas only one is drawn: the others are the ones that wait behind it
+        if self.canvas_on() { cards = self.asked_order.borrow().clone(); }
         let i = self.sub_card.as_ref().and_then(|on| cards.iter().position(|c| c.0 == on.0)).map_or(0, |i| i + 1);
         let (next, any) = (cards.get(i).cloned(), !cards.is_empty());
         // (its question gone, the card keeps them as its words say: till Esc)
@@ -5670,7 +5688,7 @@ impl App {
         self.session.dirty = true;
         match key.split_once('|') {
             Some(("sub", id)) => self.sub_open = Some(id.into()),
-            Some(("tab", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
+            Some(("tab" | "fit", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
             Some(("stage", words)) => {
                 if !self.input.text.trim().is_empty() { return self.session.note = "Send or clear your draft first".into(); }
                 self.input.set(words.to_owned());
@@ -5742,7 +5760,7 @@ impl App {
             }
             self.open_row(&f);
             // gone into a sub, or words put in the message box: reading is over
-            if f.starts_with("tab|") || f.starts_with("stage|") { return; }
+            if f.starts_with("tab|") || f.starts_with("fit|") || f.starts_with("stage|") { return; }
             (self.shown, self.folds) = view::lines(self);
             self.nav = Some(n);
             return self.follow_nav();
