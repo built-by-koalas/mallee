@@ -9,9 +9,12 @@ use std::{
     process::Command,
 };
 
+mod discoveries;
 mod local;
 
-const HELP: &str = "mallee context read [--since STAMP] PATH       read a checkout file
+const HELP: &str = "mallee context discoveries add file|entry|tests|all_entries --for AGENT,… PATH…
+mallee context discoveries [list | rm ID]      inspect or remove a project discovery
+mallee context read [--since STAMP] PATH       read a checkout file
 mallee context grep [--since STAMP] TEXT PATH…  literal search in up to 16 checkout files
 mallee context connect [MACHINE]     trust and pull this project's context (default: all configured machines)
 mallee context refresh                refresh linked machines
@@ -318,6 +321,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let repo = mallee_branches::Repo::open(Path::new("."))?;
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
+        ["discoveries", args @ ..] => return discoveries::run(&repo, args),
         [op @ ("read" | "grep"), args @ ..] => return local::run(&repo, op, args),
         ["export"] => println!("{}", serde_json::to_string(&export(&repo.root.to_string_lossy())).map_err(|e| e.to_string())?),
         [action @ ("source" | "resume"), token] => {
