@@ -305,6 +305,8 @@ Repeat the same command in the same directory to reuse outputs. Different direct
 | `mallee machine remove <name>` | Forget it here; what is on it stays |
 | `mallee machine map <name> <folder>` · `unmap <name>` | Where the clone is there |
 | `mallee go <worktree>@<machine>` | This terminal on a session there |
+| `mallee context read [--since STAMP] PATH` | Read one checkout file, or confirm a previously read result is current |
+| `mallee context grep [--since STAMP] TEXT PATH…` | Search for literal text in up to 16 checkout files. See [conditional reads](efficiency.md#reuse-a-local-result) |
 | `mallee context connect [machine]` | See its threads and memory |
 | `mallee context list \| show \| open \| pull …` | Find, read, join or copy one |
 | `mallee context refresh` · `disconnect [machine]` | Refresh, forget |

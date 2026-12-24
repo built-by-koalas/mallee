@@ -45,3 +45,11 @@ compact_reports = false
 A false `enabled` at either scope switches off automatic reductions. Otherwise a project setting for `compact_reports` overrides the user default. Both switches default to true. An unreadable setting falls back to full reports. `--raw` and `MALLEE_COMPACT_REPORTS=0` take precedence for a single report or process. Changes apply on the next request. This optimization schedules no background jobs and cannot recall output already delivered.
 
 Press **e** in terminal Usage or expand **Efficiency decisions** in browser Usage. The views read receipts for saved local projects on demand. The terminal and `mallee factory decisions` include the current checkout as well. The ten newest entries show the job, action, delivered bytes and reason. Use the job’s first eight characters as the run ID to retrieve the full report. A receipt never approves a request. Questions remain in Inbox, and the factory keeps its explicit model choice across restarts.
+
+## Reuse a local result
+
+Run `mallee context read src/main.rs` or `mallee context grep "fn run" src/main.rs src/context.rs` from a checkout. Paths are relative to its root. Keep the JSON result and its stamp together. For the same request use `mallee context read --since "$stamp" src/main.rs` or `mallee context grep --since "$stamp" "fn run" src/main.rs src/context.rs`.
+
+An unchanged response includes the source paths, a renewed stamp and the age in seconds of the reference supplied. Reuse your original result only when `unchanged` is true. Without that original, omit `--since`. No results are stored by Mallee. Each request opens the current files under the checkout reader’s permission rules and checks their contents again. A hit saves repeated context and search formatting, not disk reads.
+
+Search is a case-sensitive literal match in 1–16 explicitly listed files, including eligible untracked files. One request accepts up to 4 MiB of UTF-8 text and 10,000 matching lines. Other searches and all build or test commands keep their usual execution path. Set `local_reads = false` under `[efficiency]` to always return the full result.
