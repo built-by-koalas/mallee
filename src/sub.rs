@@ -2045,7 +2045,7 @@ fn describe(a: &Asks, agent: &str, request: Option<&str>) -> serde_json::Value {
     let mut q = asks::describe(a, agent);
     if let Some(id) = request {
         q["request"] = id.into();
-        q["custom"] = true.into();
+        q["custom"] = (a.options != ["No"]).into();
     }
     q
 }
@@ -2095,7 +2095,7 @@ pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: 
     let no = match reply {
         asks::Reply::Choices(ns) => !ns.is_empty() && ns.iter().all(|&n| (n as usize).checked_sub(1).and_then(|i| a.options.get(i)).is_some_and(|o| says_no(o) || o.starts_with("Tell Claude what to change"))),
         // where it takes words of one's own, they are what to change
-        asks::Reply::Words(w) if request.is_some() => !a.options.iter().any(|o| o.eq_ignore_ascii_case(w.trim()) && !says_no(o)),
+        asks::Reply::Words(w) if request.is_some() => !w.trim().eq_ignore_ascii_case("Yes"),
         asks::Reply::Words(_) => asks::own_key(a, &p.agent).is_some(),
         asks::Reply::Note(..) => false,
     };
@@ -2262,7 +2262,10 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
-    let who = if asks_for_plan(p, a, request) { "a plan: only the person can say yes, in mallee's Inbox. You can send it back" } else if permission(a) { "a permission: leave it to the person, unless they said to allow it" } else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
+    let who = if request.is_some() && a.options == ["No"] { "send it back" }
+        else if asks_for_plan(p, a, request) { "a plan: only the person can say yes, in mallee's Inbox. You can send it back" }
+        else if permission(a) { "a permission: leave it to the person, unless they said to allow it" }
+        else { "about its task: answer it yourself where what the person asked settles it, else ask them" };
     let to = asks::shown_id(&p.id, &p.agent, a, request).map_or_else(|| "in its own terminal, for another in the same words can't be told from it".into(),
         |id| format!("mallee sub answer {target} --ask {id} {how}"));
     format!("{}\n{}\nanswer it ({who}): {to}", a.text, opts.join("\n"))
@@ -2532,7 +2535,8 @@ impl Sub {
 
 fn stream_question(stream: &str) -> Option<Question> {
     let q = crate::headless::pending(std::path::Path::new(stream))?;
-    Some(Question { asks: crate::headless::asks(&q), request: Some(q.id), custom: q.tool == "AskUserQuestion" })
+    let custom = crate::headless::question(&q).is_some();
+    Some(Question { asks: crate::headless::asks(&q), request: Some(q.id), custom })
 }
 
 /// Read the selected agent's actual screen even when its last hook still says busy.
@@ -3286,6 +3290,77 @@ mod tests {
         assert!(!copy.same(&next));
     }
 
+    fn stream_card(dir: &std::path::Path, tool: &str, input: serde_json::Value) -> Question {
+        let request = serde_json::json!({"type":"control_request", "request_id":"r1", "request":{
+            "subtype":"can_use_tool", "tool_name":tool, "input":input}});
+        std::fs::write(dir.join("out.jsonl"), request.to_string()).unwrap();
+        stream_question(dir.to_str().unwrap()).unwrap()
+    }
+
+    fn stream_reply(dir: &std::path::Path) -> serde_json::Value {
+        let sent: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("in.jsonl")).unwrap()).unwrap();
+        assert_eq!(sent["response"]["request_id"], "r1");
+        sent["response"]["response"].clone()
+    }
+
+    fn only_no(tool: &str, input: serde_json::Value) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let q = stream_card(dir, tool, input);
+        assert!(answer_stream(dir, "r1", &q.asks, asks::Reply::Words("Yes".into())).is_err());
+        answer_stream(dir, "r1", &q.asks, asks::Reply::Choices(vec![1])).unwrap();
+        assert_eq!(stream_reply(dir)["behavior"], "deny");
+        assert_eq!(q.asks.options, ["No"]);
+        assert!(!q.custom);
+        assert_eq!(describe(&q.asks, "claude", q.request.as_deref())["custom"], false);
+        assert!(crate::headless::pending(dir).is_none());
+    }
+
+    #[test]
+    fn stream_card_needs_separate_answers() {
+        only_no("AskUserQuestion", serde_json::json!({"questions":[
+            {"header":"First", "question":"Which?", "options":[{"label":"Red"},{"label":"Blue"}]},
+            {"header":"Second", "question":"Which?", "options":[{"label":"One"},{"label":"Two"}]}
+        ]}));
+    }
+
+    #[test]
+    fn stream_card_names_one_field() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let field = |header, question| serde_json::json!({"header":header, "question":question, "options":[{"label":"Red"},{"label":"Blue"}]});
+        let first = stream_card(dir, "AskUserQuestion", serde_json::json!({"questions":[field("First", "Choose AB"), field("Second", "Choose A\nB")]}));
+        let id = |q: &Question| asks::shown_id("pane", "claude", &q.asks, q.request.as_deref()).unwrap();
+        answer_stream(dir, "r1", &first.asks, asks::Reply::Choices(vec![1])).unwrap();
+        let next = stream_question(dir.to_str().unwrap()).unwrap();
+        assert_eq!((first.asks.tab, next.asks.tab), (0, 1));
+        assert_ne!(id(&first), id(&next));
+        assert_ne!(id(&first), id(&Question { asks: Asks { tab: 1, ..first.asks.clone() }, ..first.clone() }));
+        assert!(!first.same(&next));
+        assert!(answer_stream(dir, "r1", &first.asks, asks::Reply::Choices(vec![1])).is_err());
+        answer_stream(dir, "r1", &next.asks, asks::Reply::Choices(vec![2])).unwrap();
+        assert_eq!(stream_reply(dir)["updatedInput"]["answers"], serde_json::json!({"Choose AB":"Red","Choose A\nB":"Blue"}));
+    }
+
+    #[test]
+    fn stream_card_names_the_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = |input| stream_card(dir.path(), "publish", input).asks;
+        let include = card(serde_json::json!({"include":"docs"}));
+        let exclude = card(serde_json::json!({"exclude":"docs"}));
+        assert_ne!(include.text, exclude.text);
+        assert!(include.text.contains("include") && exclude.text.contains("exclude") && exclude.text.contains("docs"));
+        assert!(answer_stream(dir.path(), "r1", &include, asks::Reply::Choices(vec![1])).is_err());
+        answer_stream(dir.path(), "r1", &exclude, asks::Reply::Choices(vec![1])).unwrap();
+        assert_eq!(stream_reply(dir.path())["updatedInput"], serde_json::json!({"exclude":"docs"}));
+    }
+
+    #[test]
+    fn stream_card_needs_a_reviewed_plan() {
+        only_no("ExitPlanMode", serde_json::json!({}));
+        only_no("ExitPlanMode", serde_json::json!({"plan":"Dig"}));
+    }
+
     #[test]
     fn stream_answer_keeps_written_numbers_separate_from_choices() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3368,8 +3443,8 @@ mod tests {
         let p = mux::Pane { stream: tmp.path().to_string_lossy().into_owned(), ..pane("claude") };
         let goes = |reply: asks::Reply| by_command(&p, &crate::headless::asks(&crate::headless::pending(tmp.path()).unwrap()), Some("r1"), &reply).is_ok();
         request("ExitPlanMode");
-        assert!(!goes(Choices(vec![1])) && !goes(Words("Yes".into())) && !goes(Words(" yes ".into())));
-        assert!(goes(Choices(vec![2])) && goes(Words("smaller steps".into())));
+        assert!(!goes(Choices(vec![2])) && !goes(Words("Yes".into())) && !goes(Words(" yes ".into())));
+        assert!(goes(Choices(vec![1])) && goes(Words("smaller steps".into())));
         request("Bash");
         assert!(goes(Choices(vec![1])), "a lead still answers for its helper's command");
     }
