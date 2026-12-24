@@ -441,6 +441,8 @@ const rules = {
         assert.equal(await button.getAttribute("title"), null);
         const at = await button.boundingBox();
         assert.ok(at.width >= 28 && at.height >= 28 && at.x + at.width <= width, `${width} ${name}: ${JSON.stringify(at)}`);
+        // (away first: what was just pressed says nothing until the pointer has left it)
+        await p.mouse.move(0, 0);
         await button.hover();
         const words = p.locator("ui-tooltip-content:visible").filter({ hasText: name });
         await words.first().waitFor({ timeout: 2000 });
@@ -477,7 +479,8 @@ const rules = {
     await p.close();
   },
   async "the file being read is marked, changed words are too, two columns only where there is room, and no line is cut"() {
-    for (const [width, room] of [[1500, true], [800, false]]) {
+    // (in a wide window the changes stand beside the talk, so the window is far wider than the lines)
+    for (const [width, room] of [[2560, true], [800, false]]) {
       const p = await browser.newPage({ viewport: { width, height: 500 } });
       await p.goto(`${AT}/t/till/changes?sample=shop`);
       await p.locator(".ch-card").first().waitFor();
@@ -504,7 +507,11 @@ const rules = {
       await p.locator(".ch-card").first().waitFor();
       const where = p.locator(".ch-where");
       const stood = (await where.boundingBox()).y;
-      await p.locator(".ch-split").evaluate((e) => e.scrollTo(0, 600));
+      // a little into a file, where its head has to stay
+      await p.locator(".ch-split").evaluate((e) => {
+        const cards = e.querySelectorAll(".ch-card");
+        e.scrollTop += (cards[5] ?? cards[0]).getBoundingClientRect().top - e.querySelector(".ch-stays").getBoundingClientRect().bottom + 10;
+      });
       await p.waitForTimeout(200);
       assert.deepEqual(await p.evaluate(() => [document.scrollingElement.scrollHeight - innerHeight, document.scrollingElement.scrollWidth - innerWidth]), [0, 0], `${at}: the page scrolls`);
       assert.ok(Math.abs((await where.boundingBox()).y - stood) <= 4, `${at}: the line left the top`);
