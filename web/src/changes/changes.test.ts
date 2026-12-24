@@ -21,7 +21,7 @@ import {
   openFindings,
   scrollDelta,
   showNote,
-  toldOf, sameFile, isPicture, fitWidth } from "./changes.ts";
+  toldOf, sameFile, isPicture, fitWidth, beginOpenedFile, applyOpenedFile } from "./changes.ts";
 
 const sampleChanges: Changes = {
   added: 3,
@@ -224,4 +224,30 @@ test("a file with no lines to count is told in the server's word", () => {
 
 test("a picture is decoded no larger than 1600 either way: a tall one too", () => {
   assert.deepEqual([fitWidth(800, 600), fitWidth(3200, 1000), fitWidth(1600, 25000), fitWidth(400, 3200)], [undefined, 1600, 102, 200]);
+});
+
+test("opened file keeps its shown result while refreshing on mark, and clears stale content on error", () => {
+  const first = beginOpenedFile(undefined, "t1", "src/a.ts");
+  assert.deepEqual(first, { state: { thread: "t1", path: "src/a.ts" }, fresh: true });
+  const loaded = applyOpenedFile(first.state, "t1", "src/a.ts", { result: { file: "src/a.ts", rows: [], cut: false } });
+  assert.equal(loaded.jump, true);
+  assert.deepEqual(loaded.state.result, { file: "src/a.ts", rows: [], cut: false });
+
+  // Refreshing the same thread+path when mark changes keeps the existing result in place and does not steal focus
+  const refreshing = beginOpenedFile(loaded.state, "t1", "src/a.ts");
+  assert.equal(refreshing.fresh, false);
+  assert.deepEqual(refreshing.state.result, { file: "src/a.ts", rows: [], cut: false });
+  const updated = applyOpenedFile(refreshing.state, "t1", "src/a.ts", { result: { file: "src/a.ts", rows: [], cut: true } });
+  assert.equal(updated.jump, false);
+  assert.equal(updated.state.result?.cut, true);
+
+  // If refresh returns an error (e.g. file became shut or removed), stale content is not kept
+  const errored = applyOpenedFile(updated.state, "t1", "src/a.ts", { error: "This file can’t be shown here." });
+  assert.equal(errored.jump, false);
+  assert.equal(errored.state.result, undefined);
+  assert.equal(errored.state.error, "This file can’t be shown here.");
+
+  // Switching to another file starts fresh
+  const next = beginOpenedFile(updated.state, "t1", "src/b.ts");
+  assert.deepEqual(next, { state: { thread: "t1", path: "src/b.ts" }, fresh: true });
 });

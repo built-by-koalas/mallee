@@ -2230,15 +2230,18 @@ mod tests {
         std::fs::create_dir_all(shop.join("src/sub")).unwrap();
         std::fs::create_dir_all(shop.join(".ssh")).unwrap();
         for (rel, body) in [
+            ("till.rs", "top till\n"),
             ("src/till_extra.rs", "extra\n"),
             ("src/till.rs", "fn till() {}\n"),
             ("src/sub/cart.rs", "cart\n"),
-            (".env", "API_KEY=secret\n"),
+            ("tracked_dir/config", "tracked ok\n"),
+            (".env", "API_KEY=secret\nDB_PASS=xyz\n"),
             ("secrets.yaml", "token: 123\n"),
             (".ssh/id_rsa", "PRIVATE\n"),
             ("ignored.log", "ignored\n"),
             (".gitignore", "ignored.log\n"),
         ] {
+            std::fs::create_dir_all(shop.join(rel).parent().unwrap()).unwrap();
             std::fs::write(shop.join(rel), body).unwrap();
         }
         std::os::unix::fs::symlink(&outside, shop.join("link_out.txt")).unwrap();
@@ -2247,6 +2250,10 @@ mod tests {
         git(&["init", "-q", "-b", "main"]);
         git(&["add", "."]);
         git(&["commit", "-qm", "init"]);
+
+        // Test FIFO and >4 MB file on disk
+        assert!(std::process::Command::new("mkfifo").arg(shop.join("tracked_fifo")).status().unwrap().success());
+        std::fs::write(shop.join("big.txt"), vec![b'a'; (4 << 20) + 1]).unwrap();
 
         let (mut home, mut s) = (Home::new("/project".into()), session());
         (home.host, home.watched, home.read, home.web) = ("MacBook".into(), true, true, true);
@@ -2263,7 +2270,7 @@ mod tests {
         let r = search(&mut home, &mut s, json!({"words": "src/till.rs", "thread": "claude:a"}));
         assert_eq!(r["result"]["files"], json!(["src/till.rs"]));
         let r = search(&mut home, &mut s, json!({"words": "till", "thread": "claude:a"}));
-        assert_eq!(r["result"]["files"], json!(["src/till.rs", "src/till_extra.rs"]));
+        assert_eq!(r["result"]["files"], json!(["src/till.rs", "src/till_extra.rs", "till.rs"]));
         let r = search(&mut home, &mut s, json!({"words": "CART SRC", "thread": "claude:a"}));
         assert_eq!(r["result"]["files"], json!(["src/sub/cart.rs"]));
         for shut_q in [".env", "secrets", "id_rsa"] {
@@ -2281,11 +2288,46 @@ mod tests {
         let opened = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 11 { break res.unwrap(); } };
         assert_eq!(opened["file"], "src/till.rs");
         assert_eq!(opened["rows"][0]["text"], "fn till() {}");
-        for bad in [".env", "secrets.yaml", ".ssh/id_rsa", "ignored.log", "../secret.txt", "link_out.txt", ""] {
+        for bad in [".env", "secrets.yaml", ".ssh/id_rsa", "ignored.log", "../secret.txt", "link_out.txt", "tracked_fifo", ""] {
             assert!(ask(&mut home, &mut s, 12, "file", json!({"thread": "claude:a", "path": bad})).is_empty());
             let res = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 12 { break res; } };
             assert!(res.is_err(), "{bad} must be refused");
         }
+        // >4 MB returns only a notice, never its lines
+        assert!(ask(&mut home, &mut s, 15, "file", json!({"thread": "claude:a", "path": "big.txt"})).is_empty());
+        let big = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 15 { break res.unwrap(); } };
+        assert_eq!(big["rows"].as_array().unwrap().len(), 1);
+        assert!(big["rows"][0]["text"].as_str().unwrap().starts_with("too large to show"));
+
+        // Subfolder thread: search and file() share checkout root, distinguishing top till.rs from src/till.rs
+        let mut sub_thread = at_rest("sub", &shop.join("src"));
+        sub_thread.row.thread = "claude:sub".into();
+        home.threads.push(sub_thread);
+        ask(&mut home, &mut s, 16, "open", json!({"thread": "claude:sub"}));
+        let r = search(&mut home, &mut s, json!({"words": "till", "thread": "claude:sub"}));
+        assert_eq!(r["result"]["files"], json!(["src/till.rs", "src/till_extra.rs", "till.rs"]));
+        assert!(ask(&mut home, &mut s, 17, "file", json!({"thread": "claude:sub", "path": "till.rs"})).is_empty());
+        let top_till = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 17 { break res.unwrap(); } };
+        assert_eq!(top_till["rows"][0]["text"], "top till");
+        assert!(ask(&mut home, &mut s, 18, "file", json!({"thread": "claude:sub", "path": "src/till.rs"})).is_empty());
+        let sub_till = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 18 { break res.unwrap(); } };
+        assert_eq!(sub_till["rows"][0]["text"], "fn till() {}");
+
+        // Tracked dir swapped for a symlink to .git inside the checkout must be refused by its real path
+        std::fs::remove_dir_all(shop.join("tracked_dir")).unwrap();
+        std::os::unix::fs::symlink(shop.join(".git"), shop.join("tracked_dir")).unwrap();
+        assert!(ask(&mut home, &mut s, 19, "file", json!({"thread": "claude:sub", "path": "tracked_dir/config"})).is_empty());
+        let dir_link = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 19 { break res; } };
+        assert!(dir_link.is_err(), "symlinked dir to .git must be refused");
+
+        // Renamed kept-shut file (.env -> env.bak) hidden by Changes must also be refused by file()
+        std::fs::rename(shop.join(".env"), shop.join("env.bak")).unwrap();
+        assert!(ask(&mut home, &mut s, 20, "file", json!({"thread": "claude:sub", "path": "env.bak"})).is_empty());
+        let renamed_shut = loop { if let Msg::Home(News::Reviewed(id, res)) = s.rx.recv_timeout(Duration::from_secs(20)).unwrap() && id == 20 { break res; } };
+        assert!(renamed_shut.is_err(), "renamed kept-shut file must be refused");
+
+        // Restore claude:a open before checking remote/phone refusal
+        ask(&mut home, &mut s, 21, "open", json!({"thread": "claude:a"}));
 
         // Phone (!self.web) and remote threads are refused
         home.sample_elsewhere(&mut s);
