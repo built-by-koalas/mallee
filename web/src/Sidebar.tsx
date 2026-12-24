@@ -31,7 +31,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
         <b class="name">mallee</b>
         <button type="button" class="tic hide" aria-label="Hide the list" title="Hide the list" onClick={turnList}><Icon of="sidebar" /></button>
       </div>
-      <div class="list">
+      <div class={props.over ? "list scroll" : "list"}>
         {!all && <Rows count={8} label="Reading your threads" />}
         {all && (
           <div class="part">

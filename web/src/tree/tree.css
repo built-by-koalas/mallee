@@ -77,3 +77,4 @@
 .tr-koala { height: 24px; }
 .side.bare .part > div { display: contents; }
 .at-home:has(> .tr-home) { box-sizing: border-box; }
+.side .list.scroll { height: auto; }
