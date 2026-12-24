@@ -29,16 +29,25 @@ export function groupInbox(rows: readonly Row[]): InboxGroups {
   return { waiting, failed, unread };
 }
 
-/** What the start page shows: the first of what waits (what ended early too) and how many more do, who works, and the newest of what was done today: looked at or not. */
-export function glance(rows: readonly Row[], nowMs: number): { waiting: Row[]; more: number; working: Row[]; done: Row[] } {
+/** What the start page shows: the first of what waits and how many more do, who works, and the newest of what nobody looked at. */
+export function glance(rows: readonly Row[]): { waiting: Row[]; more: number; working: Row[]; unread: Row[] } {
   const groups = groupInbox(rows);
+  const { unread } = groups;
+  const waiting = [...groups.waiting, ...groups.failed]; // (what ended early waits for the person too)
   const working = rows.filter((r) => r.state === "working").sort(newest);
-  const today = new Date(nowMs).setHours(0, 0, 0, 0) / 1000;
-  // (what nobody looked at is kept however old; what was looked at, for the day)
-  const done = [...groups.unread, ...rows.filter((r) => r.state === "idle" && !r.muted && !r.koala && r.parent === undefined && r.active >= today)].sort(newest);
-  // (who has waited longest stands first: the start page answers that one)
-  const waiting = [...groups.waiting.reverse(), ...groups.failed];
-  return { waiting: waiting.slice(0, 3), more: Math.max(0, waiting.length - 3), working, done: done.slice(0, 5) };
+  return { waiting: waiting.slice(0, 3), more: Math.max(0, waiting.length - 3), working, unread: unread.slice(0, 5) };
+}
+
+/** The question that has waited longest of those that can be answered from this page: the start page has its card. */
+export function longest(rows: readonly Row[], host: string | undefined): Row | undefined {
+  const since = (r: Row) => r.since ?? r.active;
+  return rows.filter((r) => r.state === "asks" && opensHere(r, host)).sort((a, b) => since(a) - since(b) || a.thread.localeCompare(b.thread))[0];
+}
+
+/** What waits as the start page shows it, with the one that can be answered never cut off behind ones that can't. */
+export function answerable(shown: readonly Row[], rows: readonly Row[], host: string | undefined): Row[] {
+  const first = longest(rows, host);
+  return !first || shown.some((r) => r.thread === first.thread) ? [...shown] : [first, ...shown.slice(0, -1)];
 }
 
 /** Its question can be answered in the inbox. A helper's is its lead's, and one on another computer has its own page there. */

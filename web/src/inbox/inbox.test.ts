@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Row } from "../wire.ts";
-import { glance, groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere } from "./inbox.ts";
+import { glance, groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere, answerable } from "./inbox.ts";
 
 const NOW = 1_766_400_000_000;
 const ago = (minutes: number): number => NOW / 1000 - minutes * 60;
@@ -90,13 +90,20 @@ test("after an answer the next question opens that can be answered here, and nev
 
 test("the start page shows three that wait and says how many more, everyone at work, and five that are done", () => {
   const rows = (state: string, many: number) => Array.from({ length: many }, (_, i) => ({ thread: `${state}${i}`, state, since: i, active: i }) as Row);
-  const its = glance([...rows("asks", 5), ...rows("working", 7), ...rows("unread", 6), ...rows("idle", 2)], 100_000_000_000);
-  assert.deepEqual([its.waiting.length, its.more, its.working.length, its.done.length], [3, 2, 7, 5]);
-  assert.equal(its.waiting[0]?.thread, "asks0", "who has waited longest stands first");
-  assert.deepEqual(glance(rows("idle", 2), 0).done.map((r) => r.thread), ["idle1", "idle0"], "looked at, and done today");
+  const its = glance([...rows("asks", 5), ...rows("working", 7), ...rows("unread", 6), ...rows("idle", 2)]);
+  assert.deepEqual([its.waiting.length, its.more, its.working.length, its.unread.length], [3, 2, 7, 5]);
+  assert.equal(its.waiting[0]?.thread, "asks4");
 });
 
 test("what ended early stands with what waits", () => {
-  const its = glance([{ thread: "labels", state: "failed", since: 1, active: 1 } as Row], 0);
+  const its = glance([{ thread: "labels", state: "failed", since: 1, active: 1 } as Row]);
   assert.deepEqual(its.waiting.map((r) => r.thread), ["labels"]);
+});
+
+test("the question that can be answered is shown, however many others wait that can't", () => {
+  const row = (thread: string, more: Partial<Row>) => ({ thread, state: "asks", since: 1, active: 1, ...more }) as Row;
+  const far = [1, 2, 3].map((i) => row(`far${i}`, { machine: "fedora" }));
+  const here = row("here", { since: 9, machine: "macbook" });
+  assert.deepEqual(answerable(far, [...far, here], "macbook").map((r) => r.thread), ["here", "far1", "far2"]);
+  assert.deepEqual(answerable([here], [here], "macbook").map((r) => r.thread), ["here"]);
 });

@@ -1,0 +1,27 @@
+:root { color-scheme: light dark; --bg: light-dark(#f6f4ec, #141a17); --card: light-dark(#fffdf7, #1c2420); --ink: light-dark(#22302a, #e6ece3); --dim: light-dark(#66736a, #93a398); --line: light-dark(#e3ddcc, #2b362f); --leaf: light-dark(#38755c, #7cc3a4); --bad: light-dark(#b23a32, #ee7b70); }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, sans-serif; }
+.split { height: 100vh; }
+ui-resizable-panel { padding: 12px; overflow: auto; box-sizing: border-box; }
+ui-resizable-handle { width: 5px; background: var(--line); cursor: col-resize; }
+ui-resizable-handle:focus-visible, ui-resizable-handle[data-dragging] { background: var(--leaf); }
+header { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+header b { margin-right: auto; }
+button, textarea { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+textarea { width: 100%; box-sizing: border-box; }
+button.bad { color: var(--bad); }
+:focus-visible { outline: 2px solid var(--leaf); outline-offset: 2px; }
+ui-menu-content, ui-trigger-menu-content, ui-dialog-content, [data-slot="trigger-menu-content"] { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 4px; box-shadow: 0 10px 30px #0003; min-width: 180px; }
+ui-menu-item, ui-trigger-menu-item, [data-slot="trigger-menu-item"] { display: block; padding: 6px 10px; border-radius: 6px; cursor: default; }
+ui-menu-item[data-highlighted], ui-trigger-menu-item[data-highlighted], [data-highlighted][data-slot="trigger-menu-item"] { background: color-mix(in srgb, var(--leaf) 18%, transparent); }
+ui-menu-separator { display: block; height: 1px; background: var(--line); margin: 4px 0; }
+ui-dialog-backdrop { position: fixed; inset: 0; background: #0006; }
+ui-dialog-content { position: fixed; top: 30%; left: 50%; translate: -50% 0; width: 360px; padding: 18px; }
+ui-dialog-title { display: block; font-weight: 600; }
+ui-dialog-description { display: block; color: var(--dim); margin: 6px 0 14px; }
+.row { display: flex; gap: 8px; justify-content: flex-end; }
+ui-tree, ui-tree-item, ui-tree-group { display: block; }
+ui-tree-item-label, [data-slot="tree-item-label"] { display: flex; gap: 6px; padding: 4px 8px; border-radius: 6px; }
+ui-tree-item [data-slot="tree-group"], ui-tree-group { padding-left: 14px; }
+ui-tree-item[data-selected] > ui-tree-item-label { background: color-mix(in srgb, var(--leaf) 18%, transparent); }
+[hidden] { display: none !important; }
+pre { color: var(--dim); }

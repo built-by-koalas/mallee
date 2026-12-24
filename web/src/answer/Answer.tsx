@@ -1,10 +1,10 @@
-// 060 layer 4 (close-back): a question answered in the tree's branch, by cards/answer.ts and question.ts themselves.
-// The tree draws it under a thread that asks. The thread is opened for it with `does.glance`.
+// 060 layer 4 (close-back): a question answered on the start page, by cards/answer.ts and question.ts themselves.
+// The start page draws it under a thread that asks. The thread is opened for it with `does.glance`.
 import { useEffect } from "preact/hooks";
 import type { Does } from "../App.tsx";
 import { QuestionCard } from "../cards/Question.tsx";
 import { Go } from "../Go.tsx";
-import { opensHere } from "../inbox/inbox.ts";
+import { longest } from "../inbox/inbox.ts";
 import { Rows } from "../pieces/Empty.tsx";
 import type { ThreadId } from "../wire.ts";
 import { find, type World } from "../world.ts";
@@ -12,9 +12,8 @@ import { find, type World } from "../world.ts";
 /** The same card as in its thread, with all that guards a press there. One thread is open at a time, so only the one
  *  that waits longest has it: the others are their rows. It counts no press before it was seen inside a `.scroll`. */
 export function Answer({ thread, world, does, up }: { thread: ThreadId; world: World; does: Does; up: boolean; now: number }) {
-  // ponytail: web-cards' `longest` of tree.ts once it is here: it puts the koala on this row
-  const since = (r: { since?: number; active: number }) => r.since ?? r.active;
-  const first = (world.threads ?? []).filter((r) => opensHere(r, world.host)).sort((a, b) => since(a) - since(b))[0];
+  // (the one that has waited longest: the list never cuts that one off)
+  const first = longest(world.threads ?? [], world.host);
   const here = first !== undefined && find(world.threads, thread)?.thread === first.thread;
   useEffect(() => {
     if (!here) return;
