@@ -219,11 +219,12 @@ th { font-weight: 600; }
 .queue .why.bad { color: var(--delt); }
 .first { padding-top: 80px; }
 .first .koala { display: block; transform: scale(2); transform-origin: 0 0; margin-bottom: 32px; }
-.first h2 { margin: 0 0 6px; font-size: 22px; line-height: 28px; font-weight: 600; text-wrap: balance; }
+.first h2 { margin: 0 0 8px; font-size: 22px; line-height: 28px; font-weight: 600; text-wrap: balance; }
 .lead { max-width: 560px; color: var(--t2); font-size: 15px; line-height: 22px; }
-.first .box { margin: 22px 0 8px; }
-.picks { display: flex; flex-wrap: wrap; gap: 6px; min-height: 30px; margin: 0; }
-.picks select { height: 30px; max-width: 100%; padding: 0 6px; border: 0; border-radius: 7px; background: var(--bg); color: var(--t2); font: 13px var(--sans); }
+.first .box { margin: 24px 0 8px; }
+.picks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; margin: 0; }
+/* (as wide as what it says, so that the gaps between them are the same) */
+.picks select { field-sizing: content; height: 32px; max-width: 100%; padding: 0 4px; border: 0; border-radius: 7px; background: var(--bg); color: var(--t2); font: 13px var(--sans); }
 .picks select:hover { background: var(--sel); }
 .ideas { margin-top: 26px; max-width: 620px; font-size: 14px; }
 .ideas p { color: var(--t3); font-size: 13px; }
@@ -266,10 +267,7 @@ th { font-weight: 600; }
   .steps > button, .more, .link, .mc-toggle:not(.mc-cmd-toggle) { position: relative; }
   .steps > button::after, .more::after, .link::after, .mc-toggle::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; translate: 0 -50%; }
   .b.sq, .tic { width: 44px; }
-  /* (out by what a select keeps inside: its words and arrow end where the text around does) */
-  .picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 -4px 0 -10px; }
-  .picks select { width: 100%; height: 44px; }
-  .picks > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .picks select { height: 44px; }
   .under .hint { display: none; }
   .under { flex-wrap: wrap; }
   .under .runs { flex: 1 0 auto; }
@@ -315,8 +313,8 @@ th { font-weight: 600; }
 .gl-scroll .in-item .q-by { display: none; }
 /* (a sign and a count, apart from what stands before it) */
 .top .waits { margin-left: 10px; }
-/* (on the title's edge: the icon 14, the sign 13, two gaps of 10) */
-.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding: 0 0 14px 47px; }
+/* (on the title's edge: the icon 14, the sign 13, two gaps of 8) */
+.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding: 0 0 16px 43px; }
 
 .added { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
 .added li { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0 0 0 10px; border: 1px solid var(--line2); border-radius: 8px; }
@@ -330,8 +328,8 @@ th { font-weight: 600; }
 .attach:focus-within { outline: 2px solid var(--tint); }
 /* (a narrow head: the thread's title keeps its room) */
 @media (max-width: 720px) { .top .title { min-width: 50vw; } .top .waits { margin-left: 0; } }
-@media (max-width: 720px) { .top:has(.works) { gap: 2px; padding-right: 4px; } .top:has(.works) .space { display: none; } .top:has(.works) .title { flex: 1; } }
+@media (max-width: 720px) { .top:has(.works) { gap: 4px; padding-right: 4px; } .top:has(.works) .space { display: none; } .top:has(.works) .title { flex: 1; } }
 /* (a picker: its icon, then the value) */
-.picks .pick { display: flex; align-items: center; gap: 2px; min-width: 0; color: var(--t3); }
-.picks .pick select { flex: 1; min-width: 0; }
-.top .sign.nums, .top .sign.waits { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.picks .pick { display: flex; align-items: center; gap: 4px; max-width: 100%; color: var(--t3); }
+.picks .pick select { min-width: 0; }
+.top .sign.nums, .top .sign.waits { display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-variant-numeric: tabular-nums; }
