@@ -782,9 +782,9 @@ def number(root: Path):
 
 
 def answers(g):
-    """What the agent said was chosen."""
+    """What the agent said was chosen. Whole lines only: the agent may be halfway through writing one."""
     logs = (g.home / ".claude/projects").rglob("*.jsonl")
-    texts = [c.get("text", "") for log in logs for line in log.read_text().splitlines() for c in json.loads(line)["message"]["content"] if isinstance(c, dict)]
+    texts = [c.get("text", "") for log in logs for line in log.read_text().split("\n")[:-1] for c in json.loads(line)["message"]["content"] if isinstance(c, dict)]
     return [t for t in texts if t.startswith("Chosen")]
 
 
