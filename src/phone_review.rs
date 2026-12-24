@@ -741,4 +741,21 @@ mod tests {
         std::fs::rename(dir.join(".env"), dir.join("env.bak")).unwrap();
         assert!(super::file(dir.to_str().unwrap(), "env.bak").is_err(), "env.bak moved after review opened must be refused");
     }
+
+    #[test]
+    fn a_kept_shut_file_emptied_and_moved_to_another_name_is_hidden_by_changes_and_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("shop");
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=A", "-c", "user.email=a@example.com"]).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join(".env"), "KEY=hidden_one\nPORT=hidden_two\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "init"]);
+        std::fs::write(dir.join("env.bak"), "KEY=hidden_one\nPORT=hidden_two\n").unwrap();
+        std::fs::write(dir.join(".env"), "").unwrap();
+        let v = read(dir.to_str().unwrap()).unwrap();
+        assert!(!v.to_string().contains("hidden_"), "Changes must hide env.bak when .env was emptied: {v}");
+        assert!(super::file(dir.to_str().unwrap(), "env.bak").is_err(), "file() must refuse env.bak when .env was emptied");
+    }
 }
