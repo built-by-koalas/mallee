@@ -455,7 +455,8 @@ def stats(root: Path):
     chat = t.expect("Enter Send")
     for tiny in (page, chat):
         assert "Esc" in tiny and "sample request 23" in tiny and "sample reply 23" in tiny, tiny
-        assert "draft row 59" in tiny and "› auto" in tiny, tiny
+        # (32 columns, less "Enter Send": the draft's last row wraps, so it is read across rows)
+        assert "draft row 59" in "".join(row.strip() for row in tiny.splitlines()) and "› auto" in tiny, tiny
     t.keys("Down", "Down")
     t.expect("› accept edits")
     t.keys("C-n")
@@ -785,7 +786,11 @@ def exercise(root: Path):
     wide = "研究-" * 22 + "END-91"
     data = f"\033[200~first\rsecond\r\n{wide}\033[201~"
     t.tmux("send-keys", "-H", "-t", t.target, *(f"{b:02x}" for b in data.encode()))
-    screen = t.expect("END-91")
+    # (the box is narrower by "Enter Send": the last character stands on the next row)
+    screen = t.expect("END-9")
+    rows = screen.splitlines()
+    end = next(i for i, row in enumerate(rows) if "END-9" in row)
+    assert "END-91" in rows[end] or rows[end + 1].split("│")[-1].strip().startswith("1"), screen
     assert screen.count("研") == screen.count("究") == 22 and "first" in screen and "second" in screen, screen
     assert any(json.loads(p.read_text())[0] == "first\nsecond\n" + wide for p in drafts.iterdir())
     t.keys("C-u")
