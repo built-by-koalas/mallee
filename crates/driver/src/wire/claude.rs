@@ -97,13 +97,17 @@ impl Wire for Claude {
                     // (the only thing mallee asks of it is to stop)
                     Some("control_response") => (turn.2, turn.4) = (Some(State::Resting), true),
                     // (the result of a turn that didn't take this message leaves it under way)
-                    Some("result") if headless::answers(e, &id) => turn.2 = Some(if (e["is_error"] == true || e["subtype"].as_str().is_some_and(|s| s.starts_with("error"))) && !turn.4 {
-                        let why = e["result"].as_str().filter(|why| !why.is_empty()).or_else(|| e["subtype"].as_str());
-                        State::Failed(clean(why.unwrap_or("its turn failed"), 400))
-                    } else {
-                        State::Resting
-                    }),
-                    Some("assistant" | "stream_event") => (turn.2, turn.4) = (None, false),
+                    // (a stopped turn's may name none, and lines still on their way can follow the stop's answer)
+                    Some("result") if headless::answers(e, &id) || turn.4 => {
+                        turn.2 = Some(if (e["is_error"] == true || e["subtype"].as_str().is_some_and(|s| s.starts_with("error"))) && !turn.4 {
+                            let why = e["result"].as_str().filter(|why| !why.is_empty()).or_else(|| e["subtype"].as_str());
+                            State::Failed(clean(why.unwrap_or("its turn failed"), 400))
+                        } else {
+                            State::Resting
+                        });
+                        turn.4 = false;
+                    }
+                    Some("assistant" | "stream_event") => turn.2 = None,
                     Some("control_request") => (turn.2, turn.3) = (None, true),
                     _ => {}
                 }
@@ -298,6 +302,12 @@ mod tests {
         assert_eq!(Claude.state(&dir), Some(State::Resting));
         // (the error a stop ends in, where one comes, is the stop's)
         out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true}));
+        assert_eq!(Claude.state(&dir), Some(State::Resting));
+        // what was still on its way when the stop was answered is the stop's too, and its result may name no message
+        Claude.tell(&dir, "stopped", &[]).unwrap();
+        out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "mallee-2"}}));
+        out(json!({"type": "stream_event", "event": {"type": "content_block_stop"}}));
+        out(json!({"type": "result", "subtype": "error_during_execution", "is_error": true, "user_message_uuids": []}));
         assert_eq!(Claude.state(&dir), Some(State::Resting));
         // a turn that failed is not done
         Claude.tell(&dir, "three", &[]).unwrap();
